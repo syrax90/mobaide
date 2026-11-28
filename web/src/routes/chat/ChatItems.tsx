@@ -29,6 +29,7 @@ import {
   CircleIcon,
   CrossIcon,
   BulbIcon,
+  ForkIcon,
   SlashedCircleIcon,
   StepsIcon,
   ToolKindIcon,
@@ -866,6 +867,7 @@ export const ChatItemView = memo(function ChatItemView({
                 onFork(item.id);
               }}
             >
+              <ForkIcon />
               {forking ? 'Forking…' : 'Fork from here'}
             </button>
           )}

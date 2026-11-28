@@ -4956,7 +4956,9 @@ body:has(dialog[open]) {
 
 /* Under an answer the chat can fork at: quiet until pointed at. */
 .chat-fork-button {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
   margin-top: 0.35rem;
   padding: 0.35rem 0.25rem;
   color: var(--text-muted);
