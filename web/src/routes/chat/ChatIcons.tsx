@@ -445,6 +445,24 @@ export const BrainIcon = glyph([
   '....###.###',
 ]);
 
+/** Fork a chat: a stem that splits in two, as the apps' branch icons. */
+export const ForkIcon = glyph([
+  '',
+  '.####....####',
+  '.##........##',
+  '.#.#......#.#',
+  '.#..#....#..#',
+  '.....#..#',
+  '......##',
+  '......##',
+  '......##',
+  '......##',
+  '......##',
+  '......##',
+  '......##',
+  '......##',
+]);
+
 export const ChevronIcon = glyph([
   '',
   '',
