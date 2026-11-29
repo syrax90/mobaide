@@ -40,7 +40,14 @@ from mobaide.core.cli_launcher import (
     build_cli_capabilities,
     warm_cli_model_caches,
 )
-from mobaide.core.hook_settings import sweep_hooks_dir
+from mobaide.core.held_pty import (
+    build_held_sessions,
+    end_leftover_holders,
+    holder_namespace,
+    holder_session_ids,
+    holder_socket_dir,
+)
+from mobaide.core.hook_settings import persistent_hooks_dir, sweep_hooks_dir
 from mobaide.core.macos_access import full_disk_access
 from mobaide.linear.config import AutoScanConfig
 from mobaide.linear.rate_limiter import LinearRateLimiter
@@ -355,10 +362,12 @@ async def _start_relay_in_process(
     if installed or app.state.config.is_test_mode:
 
         async def _on_uninstall_requested() -> None:
+            held = getattr(app.state, "held_sessions", None)
             await handle_uninstall_request(
                 uninstall_layout.prefix,
                 installed=installed,
                 voice=getattr(app.state, "voice", None),
+                end_held_sessions=held.end_all if held is not None else None,
             )
 
         relay_client.set_uninstall_callback(_on_uninstall_requested)
@@ -471,9 +480,47 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         fda = await asyncio.to_thread(full_disk_access)
         if fda is not None:
             logger.info("agent.macos_full_disk_access", granted=fda)
+        held = app.state.held_sessions
+        if held is not None and pairing_pending:
+            # Not paired: whoever pairs this agent next may be another
+            # account, and must not get the sessions of the last one.
+            adopted: frozenset[str] = frozenset()
+            if held.claim():
+                ended = await asyncio.to_thread(held.end_own)
+                logger.warning(
+                    "session.adoption_skipped", reason="pairing_pending", ended=ended,
+                )
+        else:
+            # Before anything can list or attach sessions: take over the
+            # terminal sessions that kept running in their holders while no
+            # agent ran.
+            adopted = await app.state.session_manager.adopt_held_sessions()
         # Clear hook settings files orphaned by a prior run (crashed sessions
         # never reach the SessionEnd delete). Scoped to this agent's port.
         sweep_hooks_dir(config.port)
+        # In the kept-sessions folder, a file stays while its holder is
+        # there: also one this process did not take over (it did not answer
+        # in time, or it belongs to an agent process that still runs).
+        if held is not None and app.state.hooks_dir is not None:
+            sweep_hooks_dir(
+                config.port,
+                hooks_dir=app.state.hooks_dir,
+                keep=adopted | holder_session_ids(held.runtime.socket_dir),
+            )
+        elif sys.platform != "win32":
+            # Sessions are not kept (any more): nothing would show the ones a
+            # run with the setting on left in their holders.
+            leftover_prefix = state_prefix(test_mode=config.is_test_mode)
+            await asyncio.to_thread(end_leftover_holders, leftover_prefix, config.port)
+            sweep_hooks_dir(
+                config.port,
+                hooks_dir=persistent_hooks_dir(leftover_prefix, config.port),
+                keep=holder_session_ids(
+                    holder_socket_dir(
+                        leftover_prefix, holder_namespace(leftover_prefix, config.port),
+                    )
+                ),
+            )
         await app.state.session_manager.start_liveness_monitor()
         # Warm the per-CLI model-list caches off the request path: /api/version
         # reads the in-memory caches (waiting at most a short bound for this
@@ -830,11 +877,39 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     # Per-agent secret baked into each session's hook URLs and re-checked by
     # /internal/hook so a stray local process can't spoof attention events.
     app.state.hook_token = secrets.token_urlsafe(32)
+    # MOBAIDE_ENV=test → in-process echo backend (no real shells); the
+    # default real backend is byte-for-byte unchanged in production.
+    backend_factory = FakePtyBackend if config.is_test_mode else create_pty_backend
+    # PERSIST_TERMINAL_SESSIONS: terminal sessions run in holder processes
+    # and outlive this process. None when the setting is off or holders
+    # cannot outlive the agent on this host; then nothing below changes.
+    app.state.held_sessions = None
+    app.state.hooks_dir = None
+    if config.persist_terminal_sessions:
+        holder_prefix = state_prefix(test_mode=config.is_test_mode)
+        hooks_dir = persistent_hooks_dir(holder_prefix, config.port)
+        app.state.held_sessions = build_held_sessions(
+            enabled=True,
+            prefix=holder_prefix,
+            port=config.port,
+            test_mode=config.is_test_mode,
+            test_opt_in=config.test_pty_holder,
+            orphan_hours=config.persist_terminal_sessions_orphan_hours,
+            agent_version=__version__,
+            fallback_factory=backend_factory,
+            hook_token=app.state.hook_token,
+            hooks_dir=hooks_dir,
+        )
+        if app.state.held_sessions is not None:
+            # A session that outlives the agent still reads its hook file,
+            # so the files leave the temp directory.
+            app.state.hooks_dir = hooks_dir
     app.state.claude_launcher = ClaudeLauncher(
         worktree_mgr=worktree_mgr,
         claude_bin_override=config.claude_bin,
         hook_port=config.port,
         hook_token=app.state.hook_token,
+        hooks_dir=app.state.hooks_dir,
     )
     # Codex CLI launcher — shares the WorktreeManager so stored-workspace sessions
     # can create a git worktree (same as Claude's Standard mode); no attention
@@ -880,6 +955,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         worktree_mgr=worktree_mgr,
         hook_port=config.port,
         hook_token=app.state.hook_token,
+        hooks_dir=app.state.hooks_dir,
     )
     # Pi launcher — sibling of Antigravity: no hooks and no auth probe (Pi
     # shows its own sign-in in the PTY when needed, and a chat session offers
@@ -989,10 +1065,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         event_bus=app.state.event_bus,
         on_session_created=_on_session_created,
         on_session_removed=_on_session_removed,
-        # MOBAIDE_ENV=test → in-process echo backend (no real shells); the
-        # default real backend is byte-for-byte unchanged in production.
-        backend_factory=FakePtyBackend if config.is_test_mode else create_pty_backend,
+        backend_factory=backend_factory,
         chat_agents=app.state.chat_agents,
+        held_sessions=app.state.held_sessions,
     )
     app.state.jwt_service = JwtService(
         secret_key=config.jwt_secret_key,

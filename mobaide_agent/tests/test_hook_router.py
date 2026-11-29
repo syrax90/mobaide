@@ -263,3 +263,99 @@ class TestMultiSessionCorrelation:
         assert _kinds(sessions["session-A"]) == [HookKind.PERMISSION]
         # The crux: session B must be completely untouched.
         assert sessions["session-B"].hooks == []
+
+
+class _AdoptedSession(_FakeSession):
+    """A terminal session that an earlier agent process started and this one
+    took over (``PERSIST_TERMINAL_SESSIONS``). Its hooks still send the token
+    of the process that started it."""
+
+    def __init__(self, session_id: str, adopted_hook_token: str | None) -> None:
+        super().__init__(session_id)
+        self.adopted_hook_token = adopted_hook_token
+
+
+class TestAdoptedSessionToken:
+    """The token of an agent process that is gone opens the endpoint for the
+    session that was started with it, and for nothing else."""
+
+    @pytest.fixture
+    def sessions(self, app) -> dict[str, _FakeSession]:
+        sessions: dict[str, _FakeSession] = {
+            "kept": _AdoptedSession("kept", "token-of-the-old-process"),
+            "other-kept": _AdoptedSession("other-kept", "token-of-an-older-process"),
+            "new": _FakeSession("new"),
+        }
+        app.state.session_manager._sessions.update(sessions)
+        return sessions
+
+    async def _post(self, client, session_id: str, token: str, **kwargs):
+        return await client.post(
+            "/internal/hook",
+            params={"session_id": session_id, "token": token, "hook": "stop"},
+            json={"hook_event_name": "Stop"},
+            **kwargs,
+        )
+
+    async def test_the_old_token_is_accepted_for_its_own_session(
+        self, app, client, sessions,
+    ):
+        resp = await self._post(client, "kept", "token-of-the-old-process")
+
+        assert resp.status_code == 200
+        assert _kinds(sessions["kept"]) == [HookKind.STOP]
+
+    @pytest.mark.parametrize("session_id", ["other-kept", "new", "ghost", ""])
+    async def test_the_old_token_opens_no_other_session(
+        self, app, client, sessions, session_id,
+    ):
+        resp = await self._post(client, session_id, "token-of-the-old-process")
+
+        assert resp.status_code == 403
+        assert all(session.hooks == [] for session in sessions.values())
+
+    async def test_this_process_token_still_works_for_a_kept_session(
+        self, app, client, sessions,
+    ):
+        resp = await self._post(client, "kept", _hook_token(app))
+
+        assert resp.status_code == 200
+        assert _kinds(sessions["kept"]) == [HookKind.STOP]
+
+    async def test_a_kept_session_without_a_recorded_token_accepts_no_empty_one(
+        self, app, client,
+    ):
+        sessions = {"kept": _AdoptedSession("kept", None)}
+        app.state.session_manager._sessions.update(sessions)
+
+        resp = await self._post(client, "kept", "")
+
+        assert resp.status_code == 403
+        assert sessions["kept"].hooks == []
+
+    async def test_the_old_token_does_not_lift_the_loopback_guard(self, app, sessions):
+        async with await _loopback_client(app, host="10.0.0.5") as remote:
+            resp = await self._post(remote, "kept", "token-of-the-old-process")
+
+        assert resp.status_code == 403
+        assert sessions["kept"].hooks == []
+
+    async def test_session_end_removes_the_hook_file_from_the_kept_folder(
+        self, app, client, sessions, tmp_path,
+    ):
+        from mobaide.core import hook_settings
+
+        port = app.state.config.port
+        app.state.hooks_dir = tmp_path / "run" / f"hooks-{port}"
+        hook_file = hook_settings.write_session_hooks(
+            "kept", port, "token-of-the-old-process", hooks_dir=app.state.hooks_dir,
+        )
+
+        resp = await client.post(
+            "/internal/hook",
+            params={"session_id": "kept", "token": "token-of-the-old-process", "hook": "end"},
+            json={"hook_event_name": "SessionEnd"},
+        )
+
+        assert resp.status_code == 200
+        assert not hook_file.exists()

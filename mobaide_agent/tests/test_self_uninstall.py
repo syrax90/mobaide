@@ -1014,3 +1014,69 @@ class TestHandleUninstallRequest:
         await self._drain_loop()
 
         assert exits == [0]
+
+    async def test_held_sessions_are_ended_before_the_files_are_deleted(
+        self, prefix, monkeypatch
+    ):
+        # Terminal sessions in holder processes outlive this process: its
+        # exit no longer ends them.
+        events: list[str] = []
+        monkeypatch.setattr(
+            self_uninstall,
+            "uninstall",
+            lambda p, voice_root=None: events.append("uninstall"),
+        )
+        exits: list[int] = []
+
+        def end_held_sessions() -> int:
+            events.append("end_held_sessions")
+            return 2
+
+        await handle_uninstall_request(
+            prefix,
+            installed=True,
+            end_held_sessions=end_held_sessions,
+            exit_func=exits.append,
+        )
+        await self._drain_loop()
+
+        assert events == ["end_held_sessions", "uninstall"]
+        assert exits == [0]
+
+    async def test_a_failure_to_end_held_sessions_does_not_stop_the_uninstall(
+        self, prefix, monkeypatch
+    ):
+        removed: list[Path] = []
+        monkeypatch.setattr(
+            self_uninstall,
+            "uninstall",
+            lambda p, voice_root=None: removed.append(p),
+        )
+        exits: list[int] = []
+
+        def end_held_sessions() -> int:
+            raise OSError("socket folder gone")
+
+        await handle_uninstall_request(
+            prefix,
+            installed=True,
+            end_held_sessions=end_held_sessions,
+            exit_func=exits.append,
+        )
+        await self._drain_loop()
+
+        assert removed == [prefix]
+        assert exits == [0]
+
+    async def test_a_source_run_ends_no_held_session(self, prefix):
+        ended: list[str] = []
+
+        await handle_uninstall_request(
+            prefix,
+            installed=False,
+            end_held_sessions=lambda: ended.append("end_held_sessions") or 0,
+            exit_func=lambda _code: None,
+        )
+        await self._drain_loop()
+
+        assert ended == []

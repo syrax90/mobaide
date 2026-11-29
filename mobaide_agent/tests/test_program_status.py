@@ -959,3 +959,66 @@ class TestGateBlockedSettle:
         gate.handle(_status(ProgramState.IDLE, app="opencode"))
         scheduler.elapse()
         assert session.alerts == ["awaiting_permission", "turn_finished"]
+
+
+class TestGateRestore:
+    """A terminal session can outlive the agent process
+    (``PERSIST_TERMINAL_SESSIONS``). The next process reads the reports the
+    CLI wrote meanwhile: they say where the CLI stands now, and every turn end
+    and prompt in them is in the past."""
+
+    async def test_recorded_reports_set_the_state_and_alert_nobody(
+        self, session, scheduler,
+    ) -> None:
+        activities: list[str] = []
+        gate = ProgramStatusGate(
+            on_alert=session.on_alert,
+            on_clear_permission=session.on_clear_permission,
+            on_activity=activities.append,
+            is_running=lambda: session.running,
+            current_attention=lambda: session.attention,
+            clock=_Clock(),
+        )
+
+        gate.restore(
+            [
+                _status(ProgramState.DONE, app="codex"),
+                _status(ProgramState.WORKING),
+                _status(ProgramState.BLOCKED, "permission"),
+            ]
+        )
+
+        # ``blocked`` keeps the activity of the turn it belongs to.
+        assert activities == ["working"]
+        assert gate.last_app == "codex"
+        assert session.alerts == []
+        assert session.permission_clears == 0
+        assert scheduler.handles == []
+
+    async def test_the_turn_that_ran_through_the_restart_alerts_at_its_end(
+        self, session, scheduler,
+    ) -> None:
+        # OpenCode ends a turn with ``idle`` after ``working``: both the app
+        # and the last state must come from the recorded reports.
+        gate = _gate(session)
+        gate.restore([_status(ProgramState.WORKING, app="opencode")])
+
+        gate.handle(_status(ProgramState.IDLE))
+
+        assert scheduler.elapse() == 1
+        assert session.alerts == ["turn_finished"]
+
+    @pytest.mark.parametrize(
+        ("state", "kind"),
+        [(ProgramState.BLOCKED, "permission"), (ProgramState.DONE, None)],
+    )
+    async def test_a_live_repeat_of_the_last_recorded_report_alerts_nobody(
+        self, session, scheduler, state, kind,
+    ) -> None:
+        gate = _gate(session)
+        gate.restore([_status(ProgramState.WORKING), _status(state, kind)])
+
+        gate.handle(_status(state, kind))
+
+        assert scheduler.elapse() == 0
+        assert session.alerts == []

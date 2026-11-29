@@ -134,6 +134,7 @@ class JunieLauncher:
         worktree_mgr: WorktreeManager | None = None,
         hook_port: int | None = None,
         hook_token: str | None = None,
+        hooks_dir: Path | None = None,
     ) -> None:
         self._junie_bin_override = junie_bin_override
         self._worktree_mgr = worktree_mgr
@@ -142,6 +143,7 @@ class JunieLauncher:
         # to the agent's ``/internal/hook`` endpoint.
         self._hook_port = hook_port
         self._hook_token = hook_token
+        self._hooks_dir = hooks_dir
         # Binary paths whose ``--help`` lists the flag, and the monotonic time
         # until which a negative or failed probe stands.
         self._config_flag_supported: set[str] = set()
@@ -199,7 +201,9 @@ class JunieLauncher:
         if not await self.supports_config_location(env):
             return None
         try:
-            return write_junie_session_hooks(session_id, self._hook_port)
+            return write_junie_session_hooks(
+                session_id, self._hook_port, hooks_dir=self._hooks_dir,
+            )
         except OSError:
             logger.warning(
                 "junie_launcher.hook_config_write_failed session=%s",
@@ -213,7 +217,7 @@ class JunieLauncher:
         goes, or when it was built but never spawned."""
         if self._hook_port is None:
             return
-        remove_session_hooks(session_id, self._hook_port)
+        remove_session_hooks(session_id, self._hook_port, hooks_dir=self._hooks_dir)
 
     async def supports_config_location(self, env: Mapping[str, str]) -> bool:
         """Whether the resolved ``junie`` lists ``--config-location`` in its

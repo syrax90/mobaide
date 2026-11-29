@@ -31,6 +31,9 @@ STT helper would hold its DLLs and model files open. The Cursor settings
 folder of the transcript cleanup goes the same way: such a helper does not
 list it either, and it holds a copy of the user's Cursor settings.
 
+Terminal sessions that run in holder processes (``PERSIST_TERMINAL_SESSIONS``)
+outlive the agent process, so they are ended first as well.
+
 Only the known install entries are deleted, never the whole prefix:
 ``MOBAIDE_AGENT_PREFIX`` can point at a directory that holds other files.
 """
@@ -167,6 +170,7 @@ async def handle_uninstall_request(
     *,
     installed: bool,
     voice: VoiceService | None = None,
+    end_held_sessions: Callable[[], int] | None = None,
     exit_func: Callable[[int], object] = sys.exit,
 ) -> None:
     """Uninstall the agent at ``prefix`` and schedule a clean exit.
@@ -174,6 +178,10 @@ async def handle_uninstall_request(
     ``installed`` is false for a developer / source run, which shares the
     default prefix with a real install: such a run deletes and rewrites
     nothing, so a test relay can never take out the installed agent.
+
+    ``end_held_sessions`` ends the terminal sessions that run in holder
+    processes (``PERSIST_TERMINAL_SESSIONS``). Those outlive the agent
+    process, so its exit no longer ends them.
     """
     if not installed:
         logger.warning(
@@ -187,6 +195,12 @@ async def handle_uninstall_request(
     if voice is not None:
         voice_root = voice.paths.root
         await voice.shutdown()
+    if end_held_sessions is not None:
+        try:
+            ended = await asyncio.to_thread(end_held_sessions)
+            logger.info("agent.uninstall.held_sessions_ended count=%d", ended)
+        except Exception:
+            logger.exception("agent.uninstall.held_sessions_end_failed prefix=%s", prefix)
     try:
         await asyncio.to_thread(uninstall, prefix, voice_root=voice_root)
     except Exception:

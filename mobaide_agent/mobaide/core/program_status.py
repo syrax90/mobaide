@@ -224,6 +224,12 @@ class ProgramStatusResponder:
         return replies
 
 
+def strip_support_queries(data: bytes) -> bytes:
+    """Remove every support query from a complete buffer and answer none (see
+    :func:`~mobaide.core.da_responder.strip_da_queries`)."""
+    return _QUERY_RE.sub(b"", data)
+
+
 # The session activity a report implies. ``blocked`` is absent: the turn is
 # still underway, parked on a prompt that the attention reports.
 _ACTIVITY_BY_STATE: dict[ProgramState, str] = {
@@ -338,6 +344,31 @@ class ProgramStatusGate:
                 and not self._input_just_now()
             ):
                 self._schedule("turn_finished", self._quiet_seconds)
+
+    def restore(self, statuses: list[ProgramStatus]) -> None:
+        """Take over the state from reports written while no agent listened.
+
+        Sets the activity and the last report, and never alerts: those turns
+        and prompts are in the past, and the session's stored attention says
+        what the user was last told.
+        """
+        if not statuses:
+            return
+        for status in statuses:
+            if status.app:
+                self.last_app = status.app
+        last = statuses[-1]
+        self._last = None if last.state is ProgramState.CLEAR else (last.state, last.kind)
+        activity = next(
+            (
+                _ACTIVITY_BY_STATE[status.state]
+                for status in reversed(statuses)
+                if status.state in _ACTIVITY_BY_STATE
+            ),
+            None,
+        )
+        if activity is not None and self._on_activity is not None:
+            self._on_activity(activity)
 
     def on_input(self) -> None:
         """Client input reached the program: the user is present, so a

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import functools
 import logging
 import re
 import sys
@@ -13,12 +14,20 @@ from typing import Any
 from .attention_dedupe import SHARED_THREAD_APPS, SharedTurnDedupe, real_cwd
 from .attention_gate import AttentionGate, HookKind
 from .interrupt_watch import INTERRUPT_KEYS, InterruptWatch
-from .da_responder import DaResponder
+from .da_responder import DaResponder, strip_da_queries
+from .held_pty import HELD_READER_POOL, HOLDER_POOL, HeldPtyBackend
 from .macos_access import full_disk_access
 from .models import SessionConfig, SessionEvent, SessionInfo, SessionKind, SessionState
 from .osc_color_responder import OscColorResponder
 from .osc_parser import OscTitleExtractor
-from .program_status import ProgramStatusGate, ProgramStatusResponder, ProgramStatusTap
+from .program_status import (
+    ProgramState,
+    ProgramStatus,
+    ProgramStatusGate,
+    ProgramStatusResponder,
+    ProgramStatusTap,
+    strip_support_queries,
+)
 from .pty_backend import PtyBackend, create_pty_backend
 
 logger = logging.getLogger(__name__)
@@ -157,6 +166,13 @@ _TURN_BOUNDARY_HOOKS = frozenset(
     },
 )
 
+# Chunk size for recorded output seeded into the scrollback deque: the size of
+# one live PTY read.
+_HISTORY_SCROLLBACK_CHUNK_BYTES = 4096
+_HISTORY_FILTER_SLICE_BYTES = 64 * 1024
+# How much recorded output after the last title sequence is parsed for it.
+_TITLE_SCAN_BYTES = 8192
+
 # Upper bound on joining each background task (reader, title, stall) during
 # teardown. The reader may be parked in an uncancellable os.read() inside the
 # thread pool; we cancel and wait at most this long, then abandon it rather
@@ -168,6 +184,14 @@ def _kind_value(kind: SessionKind | str) -> str:
     return kind.value if isinstance(kind, SessionKind) else kind
 
 
+def _last_title(history: bytes) -> str | None:
+    """The last window title (OSC 0/1/2) set in recorded output, if any."""
+    start = max(history.rfind(intro) for intro in (b"\x1b]0;", b"\x1b]1;", b"\x1b]2;"))
+    if start < 0:
+        return None
+    return OscTitleExtractor().feed(history[start : start + _TITLE_SCAN_BYTES])
+
+
 class TerminalSession:
     """Owns a single PTY session with async I/O, scrollback, ring buffer,
     and bounded event queue."""
@@ -177,9 +201,18 @@ class TerminalSession:
         config: SessionConfig,
         backend: PtyBackend | None = None,
         attention_dedupe: SharedTurnDedupe | None = None,
+        hook_token: str | None = None,
     ) -> None:
         self._config = config
         self._backend = backend or create_pty_backend()
+        # Set when the PTY lives in a holder process, so the session can
+        # outlive this agent process (see ``held_pty``).
+        self._held = self._backend if isinstance(self._backend, HeldPtyBackend) else None
+        # The hook token of the agent process that started the session. Its
+        # hooks keep sending it after a later agent process took the session
+        # over.
+        self._hook_token = hook_token
+        self._adopted = False
         self._attention_dedupe = attention_dedupe
         self._state = SessionState.STARTING
         self._scrollback: collections.deque[bytes] = collections.deque(
@@ -288,15 +321,32 @@ class TerminalSession:
     def is_alive(self) -> bool:
         return self._backend.is_alive()
 
+    @property
+    def is_held(self) -> bool:
+        """Whether the CLI runs in a holder process and survives the agent."""
+        return self._held is not None and self._held.held
+
+    @property
+    def adopted_hook_token(self) -> str | None:
+        """The token this session's hooks send, when an earlier agent process
+        started the session; else ``None``."""
+        return self._hook_token if self._adopted else None
+
     async def start(self) -> None:
         """Spawn the PTY process and start the async reader loop."""
-        self._backend.spawn(
+        spawn = functools.partial(
+            self._backend.spawn,
             cmd=self._config.command,
             cwd=self._config.cwd,
             env=self._config.env,
             rows=self._config.rows,
             cols=self._config.cols,
         )
+        if self._held is not None:
+            self._held.set_meta(self._held_meta())
+            await self._spawn_held(spawn)
+        else:
+            spawn()
         self._state = SessionState.RUNNING
         await self._event_queue.put(
             SessionEvent("started", self._config.session_id, timestamp=time.time()),
@@ -319,13 +369,153 @@ class TerminalSession:
             )
         logger.info("Session %s started (pid=%s)", self.session_id, self.pid)
 
+    async def adopt(
+        self,
+        *,
+        created_at: datetime,
+        title: str | None,
+        attention: str | None,
+        exit_reason: str | None,
+    ) -> None:
+        """Take over a session whose holder kept its CLI running while no
+        agent process ran. The counterpart of :meth:`start`.
+
+        The output the holder recorded seeds the replay ring. Title, attention
+        and exit reason come back as they were, with no event: the user was
+        told already. No startup-stall watchdog: the CLI started long ago.
+        """
+        if self._held is None:
+            raise RuntimeError("only a held session can be adopted")
+        loop = asyncio.get_running_loop()
+        history = await loop.run_in_executor(HOLDER_POOL, self._held.read_history)
+        reports, recorded_title = await loop.run_in_executor(
+            HOLDER_POOL, self._seed_history, history,
+        )
+        if reports and attention != "ended":
+            # What the program last reported is what holds now: a prompt it
+            # still shows gets its badge (no alert: the event is not sent),
+            # and a prompt that was answered meanwhile loses it.
+            last = reports[-1]
+            if last.state is ProgramState.BLOCKED:
+                if last.kind != "auth":
+                    attention = "awaiting_permission"
+            elif attention == "awaiting_permission":
+                attention = None
+        self._adopted = True
+        self._created_at = created_at
+        self._title = self._pending_title = recorded_title or title
+        self._attention = attention
+        self._exit_reason = exit_reason
+        self._user_input_seen = True
+        self._state = SessionState.RUNNING
+        await self._event_queue.put(
+            SessionEvent("started", self._config.session_id, timestamp=time.time()),
+        )
+        if self._status_gate is not None:
+            self._status_gate.restore(reports)
+        self._reader_task = asyncio.create_task(
+            self._reader_loop(),
+            name=f"pty-reader-{self._config.session_id}",
+        )
+        self._title_task = asyncio.create_task(
+            self._title_coalescer(),
+            name=f"title-coalescer-{self._config.session_id}",
+        )
+        # The title and the attention may differ from what the holder stored.
+        self._sync_held_meta()
+        logger.info("Session %s adopted (pid=%s)", self.session_id, self.pid)
+
+    async def _spawn_held(self, spawn: functools.partial[None]) -> None:
+        """Start the holder off the event loop. A create that is cancelled
+        meanwhile must not leave a CLI that no session shows: the worker
+        thread cannot be stopped, so what it started is ended when it is done."""
+        held = self._held
+        assert held is not None
+        future = asyncio.get_running_loop().run_in_executor(HOLDER_POOL, spawn)
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            def _end_abandoned(done: asyncio.Future[None]) -> None:
+                if done.cancelled() or done.exception() is not None:
+                    return
+                HOLDER_POOL.submit(held.terminate, True)
+                HOLDER_POOL.submit(held.close)
+
+            future.add_done_callback(_end_abandoned)
+            raise
+
+    def _seed_history(self, history: bytes) -> tuple[list[ProgramStatus], str | None]:
+        """Put recorded output into the replay buffers; return the program
+        status reports in it and the last window title it set. Runs in a
+        worker thread, before the reader.
+
+        Terminal queries in it are removed and never answered: the CLI
+        stopped waiting for those answers, so a reply would be typed into it.
+        Left in the ring, they would make a client's emulator answer on replay.
+        """
+        history = strip_da_queries(history)
+        if self._status_responder is not None:
+            history = strip_support_queries(history)
+        # In slices: the color filter and the status tap are written for one
+        # PTY read, and are quadratic on a whole history.
+        cleaned = bytearray()
+        for start in range(0, len(history), _HISTORY_FILTER_SLICE_BYTES):
+            cleaned += self._osc_color.process(
+                history[start : start + _HISTORY_FILTER_SLICE_BYTES]
+            )
+        self._osc_color.pending_replies()
+        history = bytes(cleaned)
+        reports: list[ProgramStatus] = []
+        if self._status_tap is not None:
+            for start in range(0, len(history), _HISTORY_FILTER_SLICE_BYTES):
+                reports += self._status_tap.feed(
+                    history[start : start + _HISTORY_FILTER_SLICE_BYTES]
+                )
+        for start in range(0, len(history), _HISTORY_SCROLLBACK_CHUNK_BYTES):
+            self._scrollback.append(history[start : start + _HISTORY_SCROLLBACK_CHUNK_BYTES])
+        self._append_ring(history)
+        return reports, _last_title(history)
+
+    def _held_meta(self) -> dict[str, Any]:
+        """What a later agent process needs to show this session again. Never
+        the environment."""
+        config = self._config
+        return {
+            "session_id": config.session_id,
+            "command": list(config.command),
+            "cwd": config.cwd,
+            "kind": _kind_value(config.kind),
+            "kind_label": config.kind_label,
+            "project_name": config.project_name,
+            "worktree_branch": config.worktree_branch,
+            "worktree_workspace": config.worktree_workspace,
+            "exits_when_done": config.exits_when_done,
+            "ring_buffer_bytes": config.ring_buffer_bytes,
+            "scrollback_size": config.scrollback_size,
+            "attention_quiet_seconds": config.attention_quiet_seconds,
+            "created_at": self._created_at.isoformat(),
+            "title": self._title,
+            "attention": self._attention,
+            "exit_reason": self._exit_reason,
+            "hook_token": self._hook_token,
+        }
+
+    def _sync_held_meta(self) -> None:
+        """Hand the holder the current title and attention, so they survive an
+        agent process that ends without warning."""
+        if self._held is not None:
+            self._held.set_meta(self._held_meta())
+
     async def _reader_loop(self) -> None:
         """Read PTY output in a thread executor and feed the event queue."""
         loop = asyncio.get_running_loop()
+        # A held session's read waits in a pool of its own (see
+        # ``HELD_READER_POOL``); every other session uses the default one.
+        executor = HELD_READER_POOL if self.is_held else None
         while self._state == SessionState.RUNNING:
             try:
                 data: bytes = await loop.run_in_executor(
-                    None, self._backend.read, 4096,
+                    executor, self._backend.read, 4096,
                 )
                 if not data:
                     break
@@ -429,6 +619,7 @@ class TerminalSession:
                 if snapshot == self._title:
                     continue
                 self._title = snapshot
+                self._sync_held_meta()
                 event = SessionEvent(
                     "title",
                     self._config.session_id,
@@ -654,6 +845,7 @@ class TerminalSession:
         if exit_reason is not None:
             self._exit_reason = exit_reason
         if changed:
+            self._sync_held_meta()
             self._emit_attention(attention)
 
     def clear_attention(self) -> None:
@@ -666,6 +858,7 @@ class TerminalSession:
         if self._attention is None:
             return
         self._attention = None
+        self._sync_held_meta()
         self._emit_attention(None)
 
     def _emit_attention(self, attention: str | None) -> None:
@@ -794,6 +987,25 @@ class TerminalSession:
         except asyncio.QueueFull:
             pass
         logger.info("Session %s stopped", self.session_id)
+
+    async def detach(self) -> None:
+        """Let go of a held session and leave its CLI running: this agent
+        process is ending, and the next one takes the session over."""
+        held = self._held
+        if held is None or not held.held:
+            return
+        if self._state in (SessionState.STOPPED, SessionState.STOPPING):
+            return
+        self._state = SessionState.STOPPING
+        logger.info("Detaching session %s", self.session_id)
+        self.cancel_attention_window()
+        self._sync_held_meta()
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(HOLDER_POOL, held.detach)
+        await self._join_task(self._reader_task, TASK_JOIN_TIMEOUT_SECONDS)
+        await self._join_task(self._title_task, TASK_JOIN_TIMEOUT_SECONDS)
+        await self._join_task(self._stall_task, TASK_JOIN_TIMEOUT_SECONDS)
+        self._state = SessionState.STOPPED
 
     async def _terminate_child(
         self, loop: asyncio.AbstractEventLoop, force: bool

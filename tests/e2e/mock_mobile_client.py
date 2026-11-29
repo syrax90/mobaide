@@ -24,6 +24,7 @@ from mobaide.agent.ws.session_io import (
     FRAME_EXECUTE,
     FRAME_INPUT,
     FRAME_OUTPUT,
+    FRAME_REPLAY,
     FRAME_REPLAY_END,
     FRAME_SUBMIT,
 )
@@ -263,6 +264,32 @@ class MockMobileClient:
             await ws.send(frame)
             return await self._collect_output(ws, expect, io_timeout)
 
+    async def replay_and_drive(
+        self,
+        agent_id: str,
+        session_id: str,
+        mobile_token: str,
+        *,
+        frame: bytes,
+        expect: bytes,
+        attach_timeout: float = 15.0,
+        io_timeout: float = 15.0,
+    ) -> tuple[bytes, bytes]:
+        """Like ``drive_session``, but also return what the attach replayed.
+
+        Returns the ``FRAME_OUTPUT`` payloads between ``FRAME_REPLAY`` and
+        ``FRAME_REPLAY_END`` (the ring a reconnecting client redraws from),
+        then the live output up to ``expect``. Raises ``TimeoutError`` when
+        the handshake has no replay or the echo does not arrive in time.
+        """
+        url = self._session_ws_url(agent_id, session_id, mobile_token)
+        async with websockets.connect(
+            url, open_timeout=attach_timeout, max_size=8 * 1024 * 1024
+        ) as ws:
+            replay = await self._collect_replay(ws, attach_timeout)
+            await ws.send(frame)
+            return replay, await self._collect_output(ws, expect, io_timeout)
+
     async def read_sessions_list(
         self, agent_id: str, mobile_token: str, *, timeout: float = 15.0
     ) -> list[dict]:
@@ -323,6 +350,23 @@ class MockMobileClient:
                     return
 
         await asyncio.wait_for(_loop(), timeout=timeout)
+
+    @staticmethod
+    async def _collect_replay(ws, timeout: float) -> bytes:
+        async def _loop() -> bytes:
+            replay: bytearray | None = None
+            while True:
+                msg = await ws.recv()
+                if isinstance(msg, str) or not msg:
+                    continue
+                if msg[:1] == FRAME_REPLAY:
+                    replay = bytearray()
+                elif msg[:1] == FRAME_OUTPUT and replay is not None:
+                    replay.extend(msg[1:])
+                elif msg[:1] == FRAME_REPLAY_END and replay is not None:
+                    return bytes(replay)
+
+        return await asyncio.wait_for(_loop(), timeout=timeout)
 
     @staticmethod
     async def _collect_output(ws, expect: bytes, timeout: float) -> bytes:

@@ -184,6 +184,7 @@ class ClaudeLauncher:
         claude_bin_override: str | None = None,
         hook_port: int | None = None,
         hook_token: str | None = None,
+        hooks_dir: Path | None = None,
     ) -> None:
         self._worktree_mgr: WorktreeManager | None = worktree_mgr
         self._claude_bin_override = claude_bin_override
@@ -194,6 +195,9 @@ class ClaudeLauncher:
         # endpoint.
         self._hook_port = hook_port
         self._hook_token = hook_token
+        # Where the settings files go instead of the temp directory, for an
+        # agent whose sessions outlive it (see ``hook_settings``).
+        self._hooks_dir = hooks_dir
 
     @property
     def hook_endpoint(self) -> tuple[int, str] | None:
@@ -287,7 +291,7 @@ class ClaudeLauncher:
         try:
             return write_session_hooks(
                 session_id, self._hook_port, self._hook_token, extra=extra,
-                fail_open=fail_open,
+                fail_open=fail_open, hooks_dir=self._hooks_dir,
             )
         except OSError:
             logger.warning(
@@ -306,7 +310,7 @@ class ClaudeLauncher:
         """
         if self._hook_port is None:
             return
-        remove_session_hooks(session_id, self._hook_port)
+        remove_session_hooks(session_id, self._hook_port, hooks_dir=self._hooks_dir)
 
     def _build_argv(
         self,

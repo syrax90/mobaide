@@ -312,6 +312,8 @@ A per-session replay buffer ensures seamless reconnect after network drops. Ther
 
 So "10K lines" is not the reconnect guarantee.
 
+**Agent restarts.** By default a terminal session ends when the agent process ends. With `PERSIST_TERMINAL_SESSIONS=true` in the agent `.env` (off by default; macOS, and Linux without systemd), each terminal session runs in a holder process and comes back after the restart with the same id and screen. Clients see a normal reconnect. Chat sessions are not kept. See [persistent-terminal-sessions.md](persistent-terminal-sessions.md).
+
 ## Secure Access
 
 Going through the relay, every hop is authenticated over WSS:

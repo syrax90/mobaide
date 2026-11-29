@@ -176,43 +176,12 @@ class LinuxPtyBackend:
         rows: int,
         cols: int,
     ) -> None:
-        import fcntl
-        import pty
-        import struct
-        import termios
+        from .pty_spawn import spawn_on_pty
 
-        master_fd, slave_fd = pty.openpty()
-
-        winsize = struct.pack("HHHH", rows, cols, 0, 0)
-        fcntl.ioctl(master_fd, termios.TIOCSWINSZ, winsize)
-
-        spawn_env = _terminal_env(env)
-
-        # Runs in the forked child after the slave fd is dup'd onto stdin and
-        # after setsid() (start_new_session): adopt the PTY slave as the
-        # controlling terminal. Without TIOCSCTTY the tty has no foreground
-        # process group, so TIOCSWINSZ resizes never deliver SIGWINCH and
-        # TUIs (Claude Code, vim, htop) keep rendering at the spawn size, and
-        # the line discipline cannot generate SIGINT for ^C.
-        def _acquire_controlling_tty() -> None:
-            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-
-        self._process = subprocess.Popen(
-            cmd,
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            cwd=cwd,
-            env=spawn_env,
-            start_new_session=True,
-            preexec_fn=_acquire_controlling_tty,
-            close_fds=True,
+        self._master_fd, self._process = spawn_on_pty(
+            cmd, cwd, _terminal_env(env), rows, cols,
         )
-
-        # Close slave fd in parent — child owns it now
-        os.close(slave_fd)
         self._slave_fd = None
-        self._master_fd = master_fd
 
         logger.info("Linux PTY spawned pid=%s cmd=%s", self.get_pid(), cmd)
 
