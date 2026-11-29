@@ -1,5 +1,12 @@
 # central_server Changelog
 
+## [0.2.37](https://github.com/syrax90/mobaide/compare/server-v0.2.36...server-v0.2.37) (2026-11-29)
+
+
+### Features
+
+* **server:** add an Auto Scan page for GitHub issues ([#1010](https://github.com/syrax90/mobaide/issues/1010)) ([ef5bda2](https://github.com/syrax90/mobaide/commit/ef5bda2227a7e2d5470d84720126509467b86133))
+
 ## [0.2.36](https://github.com/syrax90/mobaide/compare/server-v0.2.35...server-v0.2.36) (2026-11-28)
 
 
