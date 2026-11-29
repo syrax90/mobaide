@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -260,6 +261,26 @@ def _no_real_sleep_lock(monkeypatch):
     )
     yield
 
+@pytest.fixture(autouse=True)
+def _no_real_pty_holders(monkeypatch, tmp_path_factory):
+    """No test ends a real agent's kept terminal sessions.
+
+    With ``PERSIST_TERMINAL_SESSIONS`` off, an app lifespan ends the PTY
+    holders left under the state prefix and sweeps their hook files.
+    ``create_app`` resolves the real prefix, and on a developer machine those
+    are the installed agent's live sessions. Tests of that clean-up put the
+    real functions back and use a state folder of their own.
+    """
+    from mobaide.agent import app as agent_app
+
+    monkeypatch.setattr(agent_app, "end_leftover_holders", lambda *_a, **_kw: 0)
+    monkeypatch.setattr(
+        agent_app, "persistent_hooks_dir",
+        lambda _prefix, port: tmp_path_factory.mktemp("kept-hooks") / f"hooks-{port}",
+    )
+    yield
+
+
 TEST_JWT_SECRET = "test-secret-key-for-jwt-signing-do-not-use-in-prod"
 TEST_USERNAME = "testuser"
 TEST_PASSWORD = "testpass123"
@@ -331,6 +352,36 @@ def make_release(prefix: Path, version: str, *, complete: bool = True) -> Path:
 def release_names(prefix: Path) -> set[str]:
     """Return the directory names under ``<prefix>/releases/``."""
     return {p.name for p in (prefix / "releases").iterdir()}
+
+
+@pytest.fixture
+def holder_home():
+    """A short state folder for tests that start PTY holders.
+
+    A holder's socket path must fit a Unix socket address (104 bytes on
+    macOS), and pytest's ``tmp_path`` is too long for that there. Every holder
+    still running under the folder is ended before the folder goes.
+    """
+    from mobaide.core.held_pty import end_all_holders
+
+    home = Path(tempfile.mkdtemp(prefix="mobaide-t-", dir="/tmp"))
+    try:
+        yield home
+    finally:
+        for socket_dir in (home / "run").glob("pty-*"):
+            if not socket_dir.is_dir():
+                continue
+            end_all_holders(socket_dir, timeout=3.0)
+        shutil.rmtree(home, ignore_errors=True)
+
+
+@pytest.fixture
+def runtime(holder_home: Path):
+    """Where the PTY holders of the agent under test live: ``holder_home``."""
+    from .held_pty_support import make_runtime
+
+    (holder_home / "logs").mkdir()
+    return make_runtime(holder_home)
 
 
 @pytest.fixture

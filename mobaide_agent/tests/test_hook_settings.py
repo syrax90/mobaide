@@ -348,3 +348,51 @@ class TestHooksDirectoryOwnership:
             write()
 
         assert victim.read_text(encoding="utf-8") == "keep"
+
+
+class TestKeptSessionsHooksDir:
+    """An agent that keeps terminal sessions through its own restarts
+    (``PERSIST_TERMINAL_SESSIONS``) passes a folder under its state prefix: a
+    kept session still reads its file, and the temp folder of a service can
+    go with the agent process."""
+
+    @pytest.fixture
+    def hooks_dir(self, tmp_path) -> Path:
+        return hook_settings.persistent_hooks_dir(tmp_path / "state", 9001)
+
+    def test_files_are_written_to_and_removed_from_that_folder(self, tmp_path, hooks_dir):
+        claude = hook_settings.write_session_hooks(
+            "claude-1", port=9001, token="tok", hooks_dir=hooks_dir,
+        )
+        junie = hook_settings.write_junie_session_hooks("junie-1", 9001, hooks_dir=hooks_dir)
+
+        assert hooks_dir == tmp_path / "state" / "run" / "hooks-9001"
+        assert (claude.parent, junie.parent) == (hooks_dir, hooks_dir)
+        # Nothing goes to the temp folder any more.
+        assert not (tmp_path / "mobaide_hooks_9001").exists()
+        if sys.platform != "win32":
+            assert stat.S_IMODE(os.stat(hooks_dir).st_mode) == 0o700
+            assert stat.S_IMODE(os.stat(claude).st_mode) == 0o600
+
+        hook_settings.remove_session_hooks("claude-1", 9001, hooks_dir=hooks_dir)
+
+        assert not claude.exists()
+        assert junie.exists()
+
+    def test_the_start_sweep_keeps_the_files_of_sessions_that_were_taken_over(
+        self, hooks_dir,
+    ):
+        kept = hook_settings.write_session_hooks(
+            "kept", port=9001, token="tok", hooks_dir=hooks_dir,
+        )
+        orphan = hook_settings.write_session_hooks(
+            "orphan", port=9001, token="tok", hooks_dir=hooks_dir,
+        )
+        elsewhere = hook_settings.write_session_hooks("kept", port=9001, token="tok")
+
+        hook_settings.sweep_hooks_dir(9001, hooks_dir=hooks_dir, keep=frozenset({"kept"}))
+
+        assert kept.exists()
+        assert not orphan.exists()
+        # The temp folder is another sweep's business.
+        assert elsewhere.exists()

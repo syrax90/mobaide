@@ -2155,6 +2155,7 @@ The following codes are used in the application-private range (4000–4999). The
 * Also emitted to paired mobile clients when an agent's tunnel disconnects mid-session.
 * Credentials remain valid; the client **must** continue its exponential-backoff reconnect loop.
 * Deliberately distinct from 4010 so Android does not treat a transient agent restart as a destructive admin-revoke.
+* An agent with `PERSIST_TERMINAL_SESSIONS` on keeps its terminal sessions through the restart (`docs/persistent-terminal-sessions.md`). The wire is the same: after the reconnect, the first `sessions.changed` lists the same session ids as `running`, and an attach gets the usual `FRAME_REPLAY` → ring → `FRAME_REPLAY_END`.
 
 ## proto-v1 (superseded by proto-v2)
 

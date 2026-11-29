@@ -12,6 +12,12 @@ It also garbage-collects superseded release dirs on each boot, keeping
 the current version plus the rollback target (see ``_prune_old_releases``),
 so updates don't leak a full venv per version forever.
 
+Terminal sessions can outlive the agent in PTY holder processes
+(``PERSIST_TERMINAL_SESSIONS``, ``mobaide/core/pty_holder.py``). A release that
+a running holder was started from is never pruned, and before the launcher
+boots a release that does not know holders it ends them, because nothing in
+that release would ever show or stop their sessions.
+
 Stdlib-only on purpose — this module imports nothing from the rest of
 ``mobaide`` so it keeps working across release boundaries (GC'ing a
 half-staged sibling, rolling back a crash-looping release). It is invoked
@@ -42,10 +48,14 @@ the launcher itself is terminated.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import NoReturn
@@ -222,6 +232,130 @@ def _find_rollback_target(
     return eligible[0][1]
 
 
+# Where the agent keeps the sockets of its PTY holders, and the frame that
+# ends a holder and its CLI (4-byte payload length 0, frame type 9). Keep in
+# sync with ``mobaide.core.held_pty`` (``holder_socket_dir``, ``end_holder``,
+# ``remove_holder_files``) and with ``mobaide.core.pty_holder``
+# (``FRAME_SHUTDOWN``, which never changes; the ``.sock`` / ``.json`` suffixes;
+# the ``release`` and ``holder_pid`` keys of the record; the folder rule of
+# ``check_private_directory``) — this module is
+# import-isolated (stdlib-only) and cannot import them.
+_HOLDER_DIR_GLOB = "pty-*"
+_HOLDER_SHUTDOWN_FRAME = struct.pack("!IB", 0, 9)
+_HOLDER_CONNECT_SECONDS = 2.0
+_HOLDER_END_SECONDS = 10.0
+
+
+def _holder_records(prefix: Path) -> list[tuple[Path, str, int]]:
+    """``(socket path, release, holder pid)`` of each holder an installed
+    release started. A source run's holders name no release and are not
+    listed."""
+    if sys.platform == "win32":
+        return []
+    found: list[tuple[Path, str, int]] = []
+    try:
+        directories = sorted((prefix / "run").glob(_HOLDER_DIR_GLOB))
+    except OSError:
+        return []
+    for directory in directories:
+        try:
+            info = os.lstat(directory)
+            if not os.path.isdir(directory) or os.path.islink(directory):
+                continue
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                continue
+            records = sorted(directory.glob("*.json"))
+        except OSError:
+            continue
+        for record in records:
+            # The record is a file on disk: whatever it holds must not stop
+            # the boot.
+            try:
+                data = json.loads(record.read_text(encoding="utf-8"))
+                release = data["release"]
+                pid = int(data["holder_pid"])
+            except (
+                OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError,
+            ):
+                continue
+            if isinstance(release, str) and release and 0 < pid < 2**31:
+                found.append((record.with_suffix(".sock"), release, pid))
+    return found
+
+
+def _process_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _held_releases(prefix: Path) -> set[str]:
+    """The releases that running PTY holders were started from. Their CLIs'
+    hook commands and the holders' own interpreter point into them."""
+    return {
+        release
+        for _socket_path, release, pid in _holder_records(prefix)
+        if _process_exists(pid)
+    }
+
+
+def _release_knows_holders(release_dir: Path) -> bool:
+    return any(release_dir.glob("venv/lib/python*/site-packages/mobaide/core/pty_holder.py"))
+
+
+def _end_holder(socket_path: Path) -> None:
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(_HOLDER_CONNECT_SECONDS)
+            conn.connect(str(socket_path))
+            conn.sendall(_HOLDER_SHUTDOWN_FRAME)
+            conn.settimeout(_HOLDER_END_SECONDS)
+            # The holder closes the connection when it has ended its CLI.
+            while conn.recv(65536):
+                pass
+    except OSError:
+        pass
+
+
+def _end_holders_before(prefix: Path, version: str) -> int:
+    """End the PTY holders before a release that does not know them boots.
+
+    A rollback can land on such a release: its agent would neither show the
+    holders' sessions nor ever stop them. Returns how many were asked to end.
+    Bounded, and never raises: it must not block the boot.
+    """
+    records = _holder_records(prefix)
+    if not records or _release_knows_holders(prefix / "releases" / version):
+        return 0
+    threads = [
+        threading.Thread(target=_end_holder, args=(socket_path,), daemon=True)
+        for socket_path, _release, _pid in records
+    ]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + _HOLDER_END_SECONDS
+    for thread in threads:
+        thread.join(max(deadline - time.monotonic(), 0.0))
+    # Here, not in the worker threads: the exec that follows ends a thread
+    # that still waits. Nothing after this boot would remove the files, and a
+    # holder that did not answer ends its CLI when its socket file is gone.
+    for socket_path, _release, _pid in records:
+        for path in (socket_path, socket_path.with_suffix(".json")):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    sys.stderr.write(
+        f"mobaide-agent-launcher: release {version} does not keep terminal "
+        f"sessions through restarts; ended {len(records)} of them\n"
+    )
+    return len(records)
+
+
 def _resolve_keep_releases() -> int:
     raw = os.environ.get(KEEP_RELEASES_ENV)
     if not raw:
@@ -245,7 +379,8 @@ def _prune_old_releases(
     interpreter, or that is not yet finalized (``_is_release_complete`` — a
     foreign dir, a half-staged release the updater is still building, or one
     swapped into place but not yet pip-installed) is never a deletion
-    candidate.
+    candidate. A release that a running PTY holder was started from is kept
+    too, on top of ``keep``.
 
     Best-effort: a failed ``rmtree`` (e.g. a Windows file lock on a stale
     interpreter) is logged and retried on the next boot. Cleanup must never
@@ -276,6 +411,7 @@ def _prune_old_releases(
         if len(keep_names) >= keep:
             break
         keep_names.add(version)
+    keep_names |= _held_releases(prefix)
 
     kept: list[str] = []
     pruned: list[str] = []
@@ -480,6 +616,7 @@ def main() -> None:
                 )
                 version = rollback
 
+    _end_holders_before(prefix, version)
     _prune_old_releases(prefix, version)
     _exec_release(prefix, version)
 

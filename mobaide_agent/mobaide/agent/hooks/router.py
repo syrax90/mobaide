@@ -15,7 +15,10 @@ Routing is all this layer does — whether a hook becomes a user-visible alert i
 :mod:`mobaide.core.attention_gate`'s decision.
 
 Security: this endpoint is guarded by a loopback source check **and** the
-per-agent token, also when a test stack binds another address. It carries no auth dependency on
+per-agent token, also when a test stack binds another address. A terminal
+session that outlived an agent restart (``PERSIST_TERMINAL_SESSIONS``) still
+sends the token of the process that started it: that token is accepted for
+that session id only. It carries no auth dependency on
 purpose — the only intended caller is the local ``claude`` child process, which
 cannot present a user JWT. Handlers stay non-blocking (look-up + in-memory
 enqueue, then 200) so a ``Stop`` or ``PreToolUse`` hook — which blocks Claude
@@ -47,6 +50,18 @@ router = APIRouter(prefix="/internal", tags=["internal"])
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 
 
+def _token_matches(token: str, expected: object) -> bool:
+    """Constant-time compare (repo convention for secret comparison).
+
+    An unset or non-string ``expected`` never matches, so the digest call
+    never sees None. Compared as bytes so a non-ASCII token query param fails
+    closed instead of raising.
+    """
+    if not isinstance(expected, str) or not expected:
+        return False
+    return secrets.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
+
+
 @router.post("/hook")
 async def receive_hook(
     request: Request, session_id: str = "", token: str = "", hook: str = "",
@@ -58,13 +73,14 @@ async def receive_hook(
     expected = getattr(request.app.state, "hook_token", None)
     # A chat session's hooks send the token in a header (``chat_hook_settings``).
     token = token or request.headers.get(HOOK_TOKEN_HEADER, "")
-    # Short-circuit on an unset token so the digest call never sees None, then
-    # constant-time compare (repo convention for secret comparison). Compare as
-    # bytes so a non-ASCII token query param fails closed instead of raising.
-    if not expected or not secrets.compare_digest(
-        token.encode("utf-8"), expected.encode("utf-8")
-    ):
-        return Response(status_code=status.HTTP_403_FORBIDDEN)
+    if not _token_matches(token, expected):
+        addressed = (
+            await request.app.state.session_manager.get_session(session_id)
+            if session_id
+            else None
+        )
+        if not _token_matches(token, getattr(addressed, "adopted_hook_token", None)):
+            return Response(status_code=status.HTTP_403_FORBIDDEN)
 
     try:
         parsed = await request.json()
@@ -86,7 +102,11 @@ async def receive_hook(
     session.on_claude_hook(kind, body)
     summary = summarize_hook_payload(body)
     if kind is HookKind.END:
-        remove_session_hooks(session_id, request.app.state.config.port)
+        remove_session_hooks(
+            session_id,
+            request.app.state.config.port,
+            hooks_dir=getattr(request.app.state, "hooks_dir", None),
+        )
         logger.info(
             "hook.session_ended",
             session_id=session_id,

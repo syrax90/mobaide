@@ -196,6 +196,17 @@ class AgentConfig(BaseSettings):
     voice_fake: bool = Field(default=False, validation_alias="MOBAIDE_VOICE_FAKE")
     voice_dir: str | None = Field(default=None, validation_alias="MOBAIDE_VOICE_DIR")
 
+    # Keep terminal sessions running while the agent process restarts: each
+    # one runs in a small holder process of its own (macOS, and Linux without
+    # systemd; see docs/persistent-terminal-sessions.md). Off: the agent owns
+    # every PTY and its exit ends every session.
+    persist_terminal_sessions: bool = False
+    # A holder that no agent connects to for this long ends its session.
+    persist_terminal_sessions_orphan_hours: float = 24.0
+    # MOBAIDE_ENV=test keeps the in-process echo backend unless a test asks
+    # for real holders with this.
+    test_pty_holder: bool = Field(default=False, validation_alias="MOBAIDE_TEST_PTY_HOLDER")
+
     auto_scan_config: AutoScanConfig | None = Field(default=None, exclude=True)
     relay_config: RelayConfig | None = Field(default=None, exclude=True)
 
@@ -220,7 +231,14 @@ class AgentConfig(BaseSettings):
             return None
         return value
 
-    @field_validator("log_sample_ws", "enable_api_docs", "voice_fake", mode="before")
+    @field_validator(
+        "log_sample_ws",
+        "enable_api_docs",
+        "voice_fake",
+        "persist_terminal_sessions",
+        "test_pty_holder",
+        mode="before",
+    )
     @classmethod
     def _parse_env_bool(cls, value: Any) -> bool:
         if isinstance(value, bool):

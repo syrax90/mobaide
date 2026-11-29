@@ -52,6 +52,8 @@ Mobaide bridges this gap with a client-agent-relay architecture:
 
 Chat sessions run the coding agent through an [Agent Client Protocol](https://agentclientprotocol.com) adapter (`mobaide_agent/mobaide/acp/`) and stream a structured timeline on the same per-session socket. See [features.md](features.md#chat-sessions).
 
+With `PERSIST_TERMINAL_SESSIONS` on, a small holder process per terminal session sits between the agent and the PTY, so the session outlives an agent restart. See [persistent-terminal-sessions.md](persistent-terminal-sessions.md).
+
 One path skips the agent. With Mobaide Cloud voice input, a client sends dictation audio to the central server. The central server passes it to a hosted speech service and returns the text. See [voice-input.md](voice-input.md).
 
 ## Agent stack
@@ -68,7 +70,7 @@ One path skips the agent. With Mobaide Cloud voice input, a client sends dictati
 
 | Component | Tech | Description |
 |-----------|------|-------------|
-| `mobaide_agent/mobaide/core/` | Python 3.12+ | PTY backend abstraction, session manager, domain models |
+| `mobaide_agent/mobaide/core/` | Python 3.12+ | PTY backend abstraction, the optional per-session PTY holder, session manager, domain models |
 | `mobaide_agent/mobaide/acp/` | Python 3.12+ | Chat sessions: ACP client over stdio, agent launch specs, timeline, stored-session listing |
 | `mobaide_agent/mobaide/agent/` | FastAPI | WebSocket endpoints, JWT auth, REST API |
 | `mobaide_agent/mobaide/linear/` | Python (gql) | Linear GraphQL client, Auto Scan engine (Linear and GitHub sources), worktree manager |

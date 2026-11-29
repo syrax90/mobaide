@@ -26,6 +26,8 @@ Subcommands:
                          or rotating an agent's relay credentials.
 * ``voice``            — ``status | install | remove | benchmark`` for the
                          opt-in on-PC speech-to-text (see ``mobaide.voice.cli``).
+* ``sessions stop-all`` — end every terminal session that keeps running
+                         while the agent is stopped (``PERSIST_TERMINAL_SESSIONS``).
 * ``--version``        — print ``__version__`` and exit.
 """
 from __future__ import annotations
@@ -264,6 +266,21 @@ def _build_parser() -> argparse.ArgumentParser:
                 default="10,30,60,115",
                 help="Comma-separated dictation lengths to measure (default: 10,30,60,115).",
             )
+    sessions = sub.add_parser(
+        "sessions",
+        help=(
+            "Manage the terminal sessions that keep running while the agent "
+            "restarts (PERSIST_TERMINAL_SESSIONS)."
+        ),
+    )
+    sessions_sub = sessions.add_subparsers(dest="sessions_command", required=True)
+    sessions_sub.add_parser(
+        "stop-all",
+        help=(
+            "End every terminal session of this agent that runs in a holder "
+            "process. Stopping the agent service does not end them."
+        ),
+    )
     return parser
 
 
@@ -339,8 +356,74 @@ def _dispatch(
         from mobaide.voice.cli import run as run_voice
 
         return run_voice(args)
+    if command == "sessions":
+        return _run_sessions_stop_all()
     parser.print_help()
     return 2
+
+
+def _run_sessions_stop_all() -> int:
+    """End the terminal sessions that this agent's holders keep running."""
+    if sys.platform == "win32":
+        sys.stdout.write(
+            "On Windows, terminal sessions end with the agent. Nothing to stop.\n"
+        )
+        return 0
+    try:
+        ended = _end_kept_sessions(None)
+    except Exception as exc:
+        sys.stderr.write(f"mobaide-agent: cannot read the agent configuration: {exc}\n")
+        return 1
+    sys.stdout.write(
+        f"Ended {ended} terminal session{'' if ended == 1 else 's'}.\n"
+        if ended
+        else "No terminal session is running outside the agent.\n"
+    )
+    return 0
+
+
+def _end_kept_sessions(prefix: Path | None) -> int:
+    """End the terminal sessions that holder processes keep running for the
+    agent at ``prefix`` (``None``: the agent this command belongs to).
+    Returns how many ran. Raises when the agent's configuration is unreadable."""
+    if sys.platform == "win32":
+        return 0
+    from mobaide.agent._env_writer import env_path_for_prefix
+    from mobaide.agent.app import _resolve_env_file
+    from mobaide.agent.config import AgentConfig
+    from mobaide.agent.install_paths import state_prefix
+    from mobaide.core.held_pty import (
+        end_all_holders,
+        holder_namespace,
+        holder_socket_dir,
+    )
+
+    if prefix is None:
+        config = AgentConfig.from_env(env_file=_resolve_env_file())
+        prefix = state_prefix(test_mode=config.is_test_mode)
+    else:
+        config = AgentConfig.from_env(env_file=env_path_for_prefix(prefix))
+    return end_all_holders(holder_socket_dir(prefix, holder_namespace(prefix, config.port)))
+
+
+def _end_kept_sessions_for_new_owner(prefix: Path) -> None:
+    """Before this host goes to another account: its kept terminal sessions
+    and their recorded output must not go with it. The restart alone ended
+    them before sessions could outlive the agent."""
+    try:
+        ended = _end_kept_sessions(prefix)
+    except Exception as exc:
+        sys.stderr.write(
+            f"[mobaide-agent] Could not end the terminal sessions that keep "
+            f"running outside the agent ({exc}). Run 'mobaide-agent sessions "
+            f"stop-all'.\n"
+        )
+        return
+    if ended:
+        sys.stdout.write(
+            f"[mobaide-agent] Ended {ended} terminal session"
+            f"{'' if ended == 1 else 's'} of the previous pairing.\n"
+        )
 
 
 def _report_permission_denied(
@@ -1024,6 +1107,9 @@ def _run_pair(args: argparse.Namespace) -> int:
         f"[mobaide-agent] Paired as agent_id={claim.agent_id} "
         f"({claim.agent_friendly_name}).\n"
     )
+    if current_agent_id:
+        # This host was paired before: the code may come from another account.
+        _end_kept_sessions_for_new_owner(prefix)
     if args.no_restart:
         return 0
     return _try_restart_service(prefix)
@@ -1266,6 +1352,7 @@ def _run_re_pair(args: argparse.Namespace) -> int:
     fresh = getattr(args, "fresh", False)
     blank_relay_credentials(env_file, clear_agent_id=fresh)
     clear_pending_pairing(layout)
+    _end_kept_sessions_for_new_owner(prefix)
     if fresh:
         sys.stdout.write(
             "[mobaide-agent] Blanked RELAY_AGENT_ID and RELAY_AGENT_TOKEN in "

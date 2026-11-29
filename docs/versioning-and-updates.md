@@ -873,7 +873,11 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
   **complete** siblings (default: one previous release). Dirs that are
   incomplete, lack a usable venv, or whose name is not a parseable version are
   never selected. Set `MOBAIDE_AGENT_KEEP_RELEASES=<n>` (floor `2`) to retain
-  more rollback targets.
+  more rollback targets. A release that a running PTY holder was started from
+  (`PERSIST_TERMINAL_SESSIONS`, see
+  [persistent-terminal-sessions.md](persistent-terminal-sessions.md)) is kept
+  on top of that count. Before the launcher boots a release without that
+  feature, it ends the holders.
 
 ### HTTPS bootstrap (side-channel update path)
 

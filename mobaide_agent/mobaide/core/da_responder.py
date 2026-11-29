@@ -42,6 +42,16 @@ _FINAL_LO = 0x40
 _FINAL_HI = 0x7E
 
 
+def strip_da_queries(data: bytes) -> bytes:
+    """Remove every DA query from a complete buffer and answer none.
+
+    For output recorded while no agent read the PTY: the program stopped
+    waiting for those answers long ago, so a reply now would arrive as typed
+    input.
+    """
+    return _DA_RE.sub(b"", data)
+
+
 def _csi_has_final(buf: bytes) -> bool:
     """Return True if ``buf`` (starting with ESC[) contains a CSI final byte."""
     for ch in buf[2:]:

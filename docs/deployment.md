@@ -1187,6 +1187,7 @@ The option appears only when the agent's build reported that it can uninstall it
    - It deletes only the known install entries (`releases/`, `trust/`, `mobaide_agent/`, `run/`, `state/`, `logs/`, `svc/`, `bin/`, `current_version`, logs, `users.json`, `projects.json`, `autoscan_templates.json`, `voice/`, …) and then the prefix itself if that left it empty.
    - It never runs a blanket `rm -rf` of a prefix that `MOBAIDE_AGENT_PREFIX` may have pointed somewhere shared.
    - First it stops voice input and deletes the voice model and runtime itself, on every OS. A voice dir moved by `MOBAIDE_VOICE_DIR` (or reached through a symlinked `voice/`) loses only what `mobaide-agent voice remove` deletes plus `settings.json` and `.lock`, and is then removed if it is left empty.
+   - Then it ends the terminal sessions that run in holder processes (`PERSIST_TERMINAL_SESSIONS`, see [persistent-terminal-sessions.md](persistent-terminal-sessions.md)): they would outlive the agent.
    - **Linux:** the agent runs unprivileged, so it only drops `<prefix>/run/uninstall-requested`.
      - `install.sh` installs a root-owned `mobaide-agent-uninstall.path` unit that watches for that marker. It starts `mobaide-agent-uninstall.service`, which runs `/usr/local/libexec/mobaide-agent-uninstall`.
      - That script disables and stops `mobaide-agent`, deletes the install and the `/usr/local/bin/mobaide-agent` command, removes all three units and finally itself.

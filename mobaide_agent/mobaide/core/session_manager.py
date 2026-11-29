@@ -5,6 +5,7 @@ import functools
 import uuid
 from collections.abc import Mapping
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
@@ -30,6 +31,14 @@ from .cli_launcher import CliLauncher, append_path_dir
 from .codex_launcher import CodexLauncher, CodexOptions
 from .copilot_launcher import CopilotLauncher, CopilotOptions
 from .cursor_launcher import CursorLauncher, CursorOptions
+from .held_pty import (
+    HOLDER_POOL,
+    SUPPORTED_PROTOCOLS,
+    HeldSessions,
+    HolderProbe,
+    valid_session_id,
+)
+from .pty_holder import SOCKET_SUFFIX
 from .junie_launcher import JunieLauncher, JunieOptions
 from .models import (
     SessionConfig,
@@ -57,6 +66,59 @@ class MaxSessionsError(RuntimeError):
     """Raised when the session limit has been reached."""
 
 
+def _restore_session(
+    meta: Mapping[str, Any], session_id: str,
+) -> tuple[SessionConfig, dict[str, Any]]:
+    """Rebuild a session's config, and the state to restore, from what its
+    holder stored. Raises ``KeyError``, ``TypeError`` or ``ValueError`` when
+    the stored data cannot describe a session."""
+    if meta["session_id"] != session_id:
+        raise ValueError("metadata of another session")
+    command = meta["command"]
+    if not isinstance(command, list) or not all(isinstance(a, str) for a in command):
+        raise TypeError("command is not a list of strings")
+    kind_value = meta["kind"]
+    if not isinstance(kind_value, str):
+        raise TypeError("kind is not a string")
+    try:
+        kind: SessionKind | str = SessionKind(kind_value)
+    except ValueError:
+        # An account's custom agent type: the raw ``custom_<id>`` wire value.
+        kind = kind_value
+    created_at = datetime.fromisoformat(meta["created_at"])
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    defaults = SessionConfig(session_id=session_id, command=command)
+    quiet = meta.get("attention_quiet_seconds")
+    config = SessionConfig(
+        session_id=session_id,
+        command=command,
+        cwd=_optional_str(meta.get("cwd")),
+        kind=kind,
+        kind_label=_optional_str(meta.get("kind_label")),
+        project_name=_optional_str(meta.get("project_name")),
+        worktree_branch=_optional_str(meta.get("worktree_branch")),
+        worktree_workspace=_optional_str(meta.get("worktree_workspace")),
+        ring_buffer_bytes=int(meta.get("ring_buffer_bytes") or defaults.ring_buffer_bytes),
+        scrollback_size=int(meta.get("scrollback_size") or defaults.scrollback_size),
+        attention_quiet_seconds=float(quiet) if isinstance(quiet, (int, float)) else None,
+        # The CLI started long ago: a quiet terminal is not a stalled start.
+        startup_stall_seconds=0,
+    )
+    restored = {
+        "created_at": created_at,
+        "title": _optional_str(meta.get("title")),
+        "attention": _optional_str(meta.get("attention")),
+        "exit_reason": _optional_str(meta.get("exit_reason")),
+        "hook_token": _optional_str(meta.get("hook_token")),
+    }
+    return config, restored
+
+
+def _optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
 class SessionManager:
     """Manages multiple TerminalSession instances with liveness monitoring."""
 
@@ -79,6 +141,7 @@ class SessionManager:
         session_dto_factory: Callable[[SessionInfo], dict] | None = None,
         backend_factory: Callable[[], PtyBackend] = create_pty_backend,
         chat_agents: Mapping[str, ChatAgentSpec] | None = None,
+        held_sessions: HeldSessions | None = None,
     ) -> None:
         self._sessions: dict[str, TerminalSession | ChatSession] = {}
         self._lock = asyncio.Lock()
@@ -106,6 +169,10 @@ class SessionManager:
         # platform backend; ``create_app`` swaps in ``FakePtyBackend`` when
         # ``MOBAIDE_ENV=test`` so a disposable agent spawns no real shells.
         self._backend_factory = backend_factory
+        # Set when terminal sessions run in holder processes and so outlive
+        # this agent process (``PERSIST_TERMINAL_SESSIONS``). ``None``: every
+        # session uses ``backend_factory``.
+        self._held = held_sessions
         # Agents that can run a session in the chat UI (over ACP), by kind.
         self._chat_agents: Mapping[str, ChatAgentSpec] = chat_agents or {}
         # Shared by every session so a chat and a terminal showing one live
@@ -189,11 +256,7 @@ class SessionManager:
                 raise ValueError(
                     f"Session with id '{config.session_id}' already exists",
                 )
-            session = TerminalSession(
-                config,
-                backend=self._backend_factory(),
-                attention_dedupe=self._attention_dedupe,
-            )
+            session = self._new_terminal_session(config)
             await session.start()
             self._sessions[config.session_id] = session
             logger.info(
@@ -204,6 +267,22 @@ class SessionManager:
             )
         await self._after_create(session)
         return session
+
+    def _new_terminal_session(self, config: SessionConfig) -> TerminalSession:
+        held = self._held
+        held_backend = held.backend_for(config) if held is not None else None
+        if held is None or held_backend is None:
+            return TerminalSession(
+                config,
+                backend=self._backend_factory(),
+                attention_dedupe=self._attention_dedupe,
+            )
+        return TerminalSession(
+            config,
+            backend=held_backend,
+            attention_dedupe=self._attention_dedupe,
+            hook_token=held.hook_token,
+        )
 
     def find_chat_session(self, kind: str, chat_resume_id: str) -> ChatSession | None:
         """The live chat session already showing the agent session
@@ -579,6 +658,15 @@ class SessionManager:
         if (kind.value if isinstance(kind, SessionKind) else kind) == SessionKind.JUNIE.value:
             self._junie_launcher.discard_session_hooks(session.session_id)
 
+    @staticmethod
+    def _end_holder_of(session: TerminalSession | ChatSession) -> None:
+        """A session that ended by itself is dropped with no ``stop()``. If a
+        holder still has its CLI (the session failed in the agent, not in the
+        CLI), end both: the row is gone, so the CLI must not run on unseen and
+        come back at the next agent start."""
+        if getattr(session, "is_held", False) is True:
+            HOLDER_POOL.submit(session._backend.close)  # type: ignore[union-attr]
+
     @log_call(name="session_manager.stop_session", log_args=("session_id", "force"))
     async def stop_session(self, session_id: str, force: bool = False) -> None:
         """Stop and remove a session."""
@@ -605,17 +693,193 @@ class SessionManager:
                 logger.exception("session_manager.on_removed_hook_failed")
         await self._publish_sessions_changed()
 
-    async def stop_all(self) -> None:
-        """Stop all sessions concurrently."""
+    async def stop_all(self, *, detach_held: bool = False) -> None:
+        """Stop all sessions concurrently.
+
+        With ``detach_held``, a session whose CLI runs in a holder process is
+        let go instead: its CLI keeps running for the next agent process.
+        """
         async with self._lock:
             sessions = list(self._sessions.values())
             self._sessions.clear()
         if sessions:
+            detached = {
+                id(s) for s in sessions if detach_held and getattr(s, "is_held", False) is True
+            }
             await asyncio.gather(
-                *(s.stop(force=True) for s in sessions),
+                *(
+                    s.detach() if id(s) in detached else s.stop(force=True)  # type: ignore[union-attr]
+                    for s in sessions
+                ),
                 return_exceptions=True,
             )
-            logger.info("All %d sessions stopped", len(sessions))
+            logger.info(
+                "All %d sessions stopped (%d left running in their holders)",
+                len(sessions), len(detached),
+            )
+
+    async def adopt_held_sessions(self) -> frozenset[str]:
+        """Take over the terminal sessions an earlier agent process left
+        running in their holders. Returns their ids.
+
+        Run it before anything can list or attach sessions: a client that
+        asks first would get "gone" for a session that is alive. Each holder
+        gets a bounded time to answer, so one that hangs cannot hold up the
+        start. A live session is never ended to fit ``max_sessions``; new
+        ones are refused until there is room.
+        """
+        if self._held is None:
+            return frozenset()
+        if not self._held.claim():
+            # A second agent process on the same state folder and port (or a
+            # holder folder that cannot be used): the sessions there are not
+            # this process's to take.
+            logger.warning("session.adoption_skipped", reason="holder_dir_not_claimed")
+            return frozenset()
+        loop = asyncio.get_running_loop()
+        try:
+            probes = await loop.run_in_executor(HOLDER_POOL, self._held.probe)
+        except Exception:
+            # The agent must start even when the holder folder is unreadable.
+            logger.exception("session.adoption_failed")
+            return frozenset()
+        results = await asyncio.gather(
+            *(self._adopt_one(probe) for probe in probes), return_exceptions=True
+        )
+        taken: list[TerminalSession] = []
+        for probe, result in zip(probes, results):
+            if isinstance(result, BaseException):
+                logger.error(
+                    "session.adopt_failed",
+                    socket=probe.path.name,
+                    error=repr(result),
+                )
+            elif result is not None:
+                taken.append(result)
+        # In creation order, as before the restart: the session list keeps
+        # the order in which sessions are registered.
+        taken.sort(key=lambda session: session.created_at)
+        adopted: set[str] = set()
+        for session in taken:
+            if await self._register_adopted(session):
+                adopted.add(session.session_id)
+        if probes:
+            logger.info(
+                "session.adoption_done", found=len(probes), adopted=len(adopted),
+            )
+        return frozenset(adopted)
+
+    async def _register_adopted(self, session: TerminalSession) -> bool:
+        session_id = session.session_id
+        async with self._lock:
+            if session_id in self._sessions:
+                await session.detach()
+                logger.error(
+                    "session.adopt_failed", session_id=session_id, error="duplicate id",
+                )
+                return False
+            self._sessions[session_id] = session
+        logger.info(
+            "session.adopted",
+            session_id=session_id,
+            pid=session.pid,
+            active=len(self._sessions),
+            max_sessions=self._max_sessions,
+        )
+        audit_event(
+            "audit.session.adopted",
+            target=session_id,
+            outcome="ok",
+            via="session_manager",
+        )
+        await self._after_create(session)
+        return True
+
+    async def _adopt_one(self, probe: HolderProbe) -> TerminalSession | None:
+        """Take the session of one holder over, not yet registered; ``None``
+        when it is not taken."""
+        assert self._held is not None
+        held = self._held
+        loop = asyncio.get_running_loop()
+        hello = probe.hello
+        if hello is None or probe.link is None:
+            if probe.error == "stale":
+                # Nothing listens: a file a killed holder left behind.
+                await loop.run_in_executor(HOLDER_POOL, held.end, probe)
+            else:
+                logger.warning(
+                    "session.adopt_skipped", reason="no_hello", socket=probe.path.name,
+                )
+            return None
+        session_id = hello.session_id
+        if hello.protocol not in SUPPORTED_PROTOCOLS:
+            await loop.run_in_executor(HOLDER_POOL, held.end, probe)
+            logger.warning(
+                "session.adopt_refused",
+                reason="holder_version",
+                socket=probe.path.name,
+                protocol=hello.protocol,
+            )
+            return None
+        if not valid_session_id(session_id) or probe.path.name != session_id + SOCKET_SUFFIX:
+            # The id names files (the hook settings): take it only when it
+            # is the one the socket was made for.
+            await loop.run_in_executor(HOLDER_POOL, held.end, probe)
+            logger.warning(
+                "session.adopt_refused",
+                reason="session_id_mismatch",
+                socket=probe.path.name,
+            )
+            return None
+        if hello.namespace != held.runtime.namespace:
+            probe.link.close()
+            logger.warning(
+                "session.adopt_skipped", reason="other_agent", session_id=session_id,
+            )
+            return None
+        if hello.exit_status is not None:
+            # The CLI ended while no agent ran: the session is gone, as it
+            # would be had the agent seen the exit.
+            await loop.run_in_executor(HOLDER_POOL, held.end, probe)
+            held.discard_hooks(session_id)
+            logger.info(
+                "session.adopt_skipped",
+                reason="child_ended",
+                session_id=session_id,
+                exit_status=hello.exit_status,
+            )
+            return None
+        try:
+            config, restored = _restore_session(hello.meta, session_id)
+        except Exception as exc:  # whatever the stored data holds, the link must not leak
+            await loop.run_in_executor(HOLDER_POOL, held.end, probe)
+            held.discard_hooks(session_id)
+            logger.warning(
+                "session.adopt_refused",
+                reason="bad_metadata",
+                session_id=session_id,
+                error=repr(exc),
+            )
+            return None
+        session = TerminalSession(
+            config,
+            backend=held.adopted_backend(probe),
+            attention_dedupe=self._attention_dedupe,
+            hook_token=restored["hook_token"],
+        )
+        try:
+            await session.adopt(
+                created_at=restored["created_at"],
+                title=restored["title"],
+                attention=restored["attention"],
+                exit_reason=restored["exit_reason"],
+            )
+        except Exception:
+            # The CLI may be fine: leave it to the next start, or to the
+            # holder's own time limit, rather than end a live session.
+            probe.link.close()
+            raise
+        return session
 
     async def start_liveness_monitor(self, interval: float = 5.0) -> None:
         """Start a background task that checks session liveness periodically."""
@@ -682,7 +946,9 @@ class SessionManager:
             for sid in list(self._sessions):
                 state = self._sessions[sid].state
                 if state in (SessionState.STOPPED, SessionState.CRASHED):
-                    self._discard_launch_files(self._sessions.pop(sid))
+                    gone = self._sessions.pop(sid)
+                    self._discard_launch_files(gone)
+                    self._end_holder_of(gone)
                     logger.info("Cleaned up dead session: %s", sid)
                     if state is SessionState.STOPPED:
                         finished.append(sid)
@@ -708,5 +974,7 @@ class SessionManager:
             except asyncio.CancelledError:
                 pass
             self._liveness_task = None
-        await self.stop_all()
+        await self.stop_all(detach_held=True)
+        if self._held is not None:
+            self._held.release()
         logger.info("SessionManager shut down")

@@ -30,6 +30,11 @@ file in the same place instead: see :func:`write_junie_session_hooks`.
 Files live under a per-port temp directory so two agents on one host don't sweep
 each other's files. They are removed on ``SessionEnd`` and swept on startup;
 crash orphans are cleared at the next boot.
+
+An agent that keeps terminal sessions through its own restarts
+(``PERSIST_TERMINAL_SESSIONS``) passes ``hooks_dir``, a folder under its state
+prefix, to every function here: a session that outlives the agent process
+still needs its file, and the temp directory of a service can go with it.
 """
 from __future__ import annotations
 
@@ -83,12 +88,19 @@ REGISTERED_HOOK_EVENTS = (
 )
 
 
-def _hooks_dir(port: int) -> Path:
+def _hooks_dir(port: int, hooks_dir: Path | None = None) -> Path:
+    if hooks_dir is not None:
+        return hooks_dir
     return Path(tempfile.gettempdir()) / f"mobaide_hooks_{port}"
 
 
-def _settings_path(port: int, session_id: str) -> Path:
-    return _hooks_dir(port) / f"{session_id}.json"
+def _settings_path(port: int, session_id: str, hooks_dir: Path | None = None) -> Path:
+    return _hooks_dir(port, hooks_dir) / f"{session_id}.json"
+
+
+def persistent_hooks_dir(state_prefix: Path, port: int) -> Path:
+    """Where the hook files of an agent that keeps its sessions live."""
+    return state_prefix / "run" / f"hooks-{port}"
 
 
 def _hook_url(session_id: str, port: int, kind: HookKind) -> str:
@@ -171,6 +183,7 @@ def write_session_hooks(
     extra: dict | None = None,
     *,
     fail_open: bool = False,
+    hooks_dir: Path | None = None,
 ) -> Path:
     """Write the per-session hook settings file and return its path.
 
@@ -198,7 +211,7 @@ def write_session_hooks(
     settings = _build_settings(session_id, port, token, fail_open=fail_open)
     if extra:
         settings.update(extra)
-    return _write_owner_only(port, session_id, settings)
+    return _write_owner_only(port, session_id, settings, hooks_dir)
 
 
 # Junie runs only ``command`` hooks, so each one starts this stdlib script,
@@ -241,25 +254,31 @@ def junie_hook_config(session_id: str, port: int) -> dict:
     return {"hooks": {event: entry(kind) for event, kind in _JUNIE_HOOK_EVENTS}}
 
 
-def write_junie_session_hooks(session_id: str, port: int) -> Path:
+def write_junie_session_hooks(
+    session_id: str, port: int, *, hooks_dir: Path | None = None,
+) -> Path:
     """Write a Junie terminal session's hook config and return its path.
 
     Same directory and name as :func:`write_session_hooks`, so
     :func:`sweep_hooks_dir` covers it too. Raises ``OSError`` when the file
     cannot be written.
     """
-    return _write_owner_only(port, session_id, junie_hook_config(session_id, port))
+    return _write_owner_only(
+        port, session_id, junie_hook_config(session_id, port), hooks_dir,
+    )
 
 
-def _write_owner_only(port: int, session_id: str, document: dict) -> Path:
-    directory = _hooks_dir(port)
+def _write_owner_only(
+    port: int, session_id: str, document: dict, hooks_dir: Path | None = None,
+) -> Path:
+    directory = _hooks_dir(port, hooks_dir)
     directory.mkdir(parents=True, exist_ok=True)
     _check_own_directory(directory)
     try:
         os.chmod(directory, 0o700)
     except OSError:
         pass  # best-effort (no-op on Windows)
-    target = _settings_path(port, session_id)
+    target = _settings_path(port, session_id, hooks_dir)
     payload = json.dumps(document, indent=2)
     # O_CREAT|O_TRUNC with an explicit 0600 mode makes the file owner-only from
     # creation (modulo umask), closing the write-then-chmod race on POSIX /tmp.
@@ -288,20 +307,33 @@ def _check_own_directory(directory: Path) -> None:
         raise OSError(f"hooks directory belongs to another user: {directory}")
 
 
-def remove_session_hooks(session_id: str, port: int) -> None:
+def remove_session_hooks(
+    session_id: str, port: int, *, hooks_dir: Path | None = None,
+) -> None:
     """Best-effort delete of a session's hook settings file."""
     try:
-        _settings_path(port, session_id).unlink(missing_ok=True)
+        _settings_path(port, session_id, hooks_dir).unlink(missing_ok=True)
     except OSError:
         logger.debug("hook_settings.remove_failed session=%s", session_id, exc_info=True)
 
 
-def sweep_hooks_dir(port: int) -> None:
-    """Remove every hook settings file for this port (stale prior-run orphans)."""
-    directory = _hooks_dir(port)
+def sweep_hooks_dir(
+    port: int,
+    *,
+    hooks_dir: Path | None = None,
+    keep: frozenset[str] = frozenset(),
+) -> None:
+    """Remove every hook settings file for this port (stale prior-run orphans).
+
+    ``keep`` names the sessions that outlived the agent restart: their CLIs
+    still read their files.
+    """
+    directory = _hooks_dir(port, hooks_dir)
     if not directory.is_dir():
         return
     for path in directory.glob("*.json"):
+        if path.stem in keep:
+            continue
         try:
             path.unlink(missing_ok=True)
         except OSError:
