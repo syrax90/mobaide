@@ -83,5 +83,5 @@ AGENT_PAGE_PATHS = frozenset(page.path for page in AGENT_PAGES)
 
 # /auto-scan: GitHub issues picked up by Claude Code, on each client.
 AUTO_SCAN_SLUG = "auto-scan"
-AUTO_SCAN_CLIPS = _clips(44, 44, 44)
+AUTO_SCAN_CLIPS = _clips(44, 44, 41)
 AUTO_SCAN_UPLOAD_DATE = "2026-11-29T00:00:00+00:00"
