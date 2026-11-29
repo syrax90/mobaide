@@ -1,4 +1,4 @@
-"""The per-agent pages at ``/agents/<slug>``.
+"""The per-agent pages at ``/agents/<slug>``, and the clips of ``/auto-scan``.
 
 One shared layout (``marketing_agent.html``) renders every page; each agent's
 own copy lives in ``agents/<slug>.html``, which extends it. The router, the
@@ -8,7 +8,8 @@ adding an agent here is what puts its page on all four.
 The demo clips are ``static/site/video/<slug>-<platform>.mp4`` with a poster
 frame beside each (``.webp``). Their sizes and lengths are restated here for the
 ``<video>`` boxes and the VideoObject JSON-LD; re-encoding a clip means updating
-its entry (``ffprobe`` gives both).
+its entry (``ffprobe`` gives both). The Auto Scan page shows the same demo
+switch, so its clips are listed here too.
 """
 from __future__ import annotations
 
@@ -79,3 +80,8 @@ AGENT_PAGES: tuple[AgentPage, ...] = (
 AGENT_PAGES_BY_SLUG = {page.slug: page for page in AGENT_PAGES}
 
 AGENT_PAGE_PATHS = frozenset(page.path for page in AGENT_PAGES)
+
+# /auto-scan: GitHub issues picked up by Claude Code, on each client.
+AUTO_SCAN_SLUG = "auto-scan"
+AUTO_SCAN_CLIPS = _clips(44, 44, 41)
+AUTO_SCAN_UPLOAD_DATE = "2026-11-29T00:00:00+00:00"

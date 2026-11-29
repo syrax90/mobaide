@@ -164,13 +164,20 @@ _DENIED_FEATURES = "camera=(), microphone=(), geolocation=(), payment=(), usb=()
 _BASELINE_PERMISSIONS_POLICY = f"{_DENIED_FEATURES}, identity-credentials-get=()"
 
 # `/` is deliberately absent: the landing page has its own `_LANDING_CSP`
-# bucket, matched ahead of these sets in `_headers_for()`. `/voice-input` and
-# the `/agents/<slug>` pages load the landing page's own same-origin assets
-# (the demo clips included: `media-src` falls back to `default-src 'self'`) but
-# carry no consent banner, so no Google origin may load there and the strict
-# policy is all they need.
+# bucket, matched ahead of these sets in `_headers_for()`. `/voice-input`,
+# `/auto-scan` and the `/agents/<slug>` pages load the landing page's own
+# same-origin assets (the demo clips included: `media-src` falls back to
+# `default-src 'self'`) but carry no consent banner, so no Google origin may
+# load there and the strict policy is all they need.
 _SITE_PATHS = frozenset(
-    {"/robots.txt", "/sitemap.xml", "/favicon.ico", "/privacy.html", "/voice-input"}
+    {
+        "/robots.txt",
+        "/sitemap.xml",
+        "/favicon.ico",
+        "/privacy.html",
+        "/voice-input",
+        "/auto-scan",
+    }
     | AGENT_PAGE_PATHS
 )
 

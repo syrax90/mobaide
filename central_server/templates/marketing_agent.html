@@ -14,7 +14,7 @@
 
   The title, description and FAQ answers are reused inside the JSON-LD block,
   so they must not contain a double quote or a backslash.
-#}<!DOCTYPE html>
+#}{% import "_demo_switch.html" as demo with context %}<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -157,55 +157,8 @@
     </div>
   </section>
 
-  {# The demo is the page's main content: one clip per client, behind a tab
-     switch that opens on the web app. With scripting off, or before site.js
-     wires it (see setUpDemoSwitch), every panel renders under its own heading
-     with the browser's own video controls, and nothing plays by itself. #}
-  <section id="demo" class="demo" aria-labelledby="demo-title">
-    <h2 id="demo-title" class="sr-only">Watch {{ agent.name }} in Mobaide</h2>
-    <div class="demo-switch" data-demo-switch>
-      <div class="shots-tabs" role="tablist" aria-label="Choose where to watch the demo">
-        {% for clip in agent.clips %}
-        <button class="shots-tab" type="button" role="tab" id="demo-tab-{{ clip.platform }}"
-                aria-controls="demo-panel-{{ clip.platform }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ clip.tab_label }}</button>
-        {% endfor %}
-      </div>
-
-      <div class="demo-stage">
-        {% for clip in agent.clips %}
-        <div class="shots-panel demo-panel demo-panel-{{ 'wide' if clip.platform == 'web' else 'phone' }}"
-             id="demo-panel-{{ clip.platform }}" role="tabpanel" aria-labelledby="demo-tab-{{ clip.platform }}">
-          <h3 class="shots-panel-title">{{ clip.heading }}</h3>
-          <figure class="demo-figure">
-            <div class="{{ 'browser' if clip.platform == 'web' else 'device' }}">
-              {% if clip.platform == 'web' %}
-              <div class="browser-bar" aria-hidden="true"><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-url">app.mobaide.com</span></div>
-              {% endif %}
-              <video class="demo-video" data-demo-video
-                     src="/static/site/video/{{ agent.slug }}-{{ clip.platform }}.mp4?v={{ asset_version }}"
-                     poster="/static/site/video/{{ agent.slug }}-{{ clip.platform }}.webp?v={{ asset_version }}"
-                     width="{{ clip.width }}" height="{{ clip.height }}"
-                     muted loop playsinline controls preload="{{ 'metadata' if loop.first else 'none' }}"
-                     aria-label="Demo: {{ agent.name }} {{ clip.where }} with Mobaide — a new session, a dictated prompt, and the plan {{ agent.name }} writes back"
-                     aria-describedby="demo-steps">
-                <a href="/static/site/video/{{ agent.slug }}-{{ clip.platform }}.mp4">Download the {{ clip.tab_label }} demo</a>
-              </video>
-            </div>
-            <div class="demo-ctl">
-              <button class="demo-btn" type="button" data-demo-play aria-label="Pause the demo">
-                <svg class="ico-pause" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="3" y="2" width="4" height="12"/><rect x="9" y="2" width="4" height="12"/></svg>
-                <svg class="ico-play" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="4" y="2" width="2" height="12"/><rect x="6" y="3" width="2" height="10"/><rect x="8" y="4" width="2" height="8"/><rect x="10" y="5" width="2" height="6"/><rect x="12" y="7" width="2" height="2"/></svg>
-              </button>
-              <span class="demo-progress" data-demo-progress aria-hidden="true"><span class="demo-progress-fill"></span></span>
-              <button class="demo-btn" type="button" data-demo-full aria-label="Watch the demo full screen">
-                <svg viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M1 1h5v2H3v3H1zM10 1h5v5h-2V3h-3zM1 10h2v3h3v2H1zM13 10h2v5h-5v-2h3z"/></svg>
-              </button>
-            </div>
-          </figure>
-        </div>
-        {% endfor %}
-
-        <div class="demo-side">
+  {# The demo is the page's main content; see _demo_switch.html. #}
+  {% call demo.demo_switch(agent.slug, agent.clips, "Watch " ~ agent.name ~ " in Mobaide", agent.name, "a new session, a dictated prompt, and the plan " ~ agent.name ~ " writes back") %}
           <ol class="demo-steps" id="demo-steps">
             <li>
               <h3>Start {{ agent.name }}</h3>
@@ -221,10 +174,7 @@
             </li>
           </ol>
           <p class="fineprint">Recorded in the real apps. The wait for the answer is sped up.</p>
-        </div>
-      </div>
-    </div>
-  </section>
+  {%- endcall %}
 
   <section class="strip" aria-label="At a glance">
     <ul class="strip-list">
@@ -527,6 +477,7 @@
       <li><a class="chip chip-link" href="{{ other.path }}">{{ other.label }}</a></li>
       {% endfor %}
       <li><a class="chip chip-link" href="/voice-input">Voice input</a></li>
+      <li><a class="chip chip-link" href="/auto-scan">Auto Scan</a></li>
     </ul>
     <p class="fineprint">
       Mobaide runs them all from one app, side by side — plus raw shells and

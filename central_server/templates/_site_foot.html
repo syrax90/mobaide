@@ -1,6 +1,6 @@
 {#
-  Footer shared by the marketing pages (`/`, `/voice-input` and the
-  `/agents/<slug>` pages). The
+  Footer shared by the marketing pages (`/`, `/voice-input`, `/auto-scan`
+  and the `/agents/<slug>` pages). The
   "Cookie settings" control is rendered only where the consent banner lives
   (`with_consent_settings`): on a page without the banner, site.js never arms
   it, so it would stay hidden anyway — leaving it out keeps the markup honest.
@@ -11,6 +11,7 @@
          width="227" height="40" alt="Mobaide">
     <nav class="foot-nav" aria-label="Footer">
       <a href="/voice-input">Voice input</a>
+      <a href="/auto-scan">Auto Scan</a>
       <a href="/privacy.html">Privacy policy</a>
       {% if with_consent_settings | default(false) %}
       {# Reopens the consent banner so a stored choice can be reversed on the

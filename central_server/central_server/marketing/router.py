@@ -53,6 +53,13 @@ async def voice_input_page(request: Request) -> HTMLResponse:
     return response
 
 
+@router.api_route("/auto-scan", methods=_PUBLIC_METHODS, response_class=HTMLResponse)
+async def auto_scan_page(request: Request) -> HTMLResponse:
+    response = HTMLResponse(request.app.state.auto_scan_html)
+    response.headers["Cache-Control"] = _CACHE_CONTROL
+    return response
+
+
 @router.api_route(
     "/agents/{slug}", methods=_PUBLIC_METHODS, response_class=HTMLResponse
 )
