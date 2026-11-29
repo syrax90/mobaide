@@ -19,12 +19,19 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoes
 
 from ..logging_setup import get_logger
 from ..templates_dir import resolve_templates_dir
-from .agent_pages import AGENT_PAGES, DEMO_UPLOAD_DATE
+from .agent_pages import (
+    AGENT_PAGES,
+    AUTO_SCAN_CLIPS,
+    AUTO_SCAN_SLUG,
+    AUTO_SCAN_UPLOAD_DATE,
+    DEMO_UPLOAD_DATE,
+)
 
 logger = get_logger(__name__)
 
 _TEMPLATE_NAME = "marketing_landing.html"
 _VOICE_TEMPLATE_NAME = "marketing_voice_input.html"
+_AUTO_SCAN_TEMPLATE_NAME = "marketing_auto_scan.html"
 _FAVICON_RELATIVE_PATH = ("site", "img", "favicon.ico")
 
 _SITE_ASSET_DIR = "site"
@@ -84,6 +91,29 @@ def render_voice_input(
     :func:`render_landing`."""
     return _render_page(
         _VOICE_TEMPLATE_NAME, site_origin, app_origin, asset_version, templates_dir
+    )
+
+
+def render_auto_scan(
+    site_origin: str,
+    app_origin: str,
+    asset_version: str,
+    *,
+    templates_dir: Path | None = None,
+) -> str:
+    """Render the ``/auto-scan`` feature page; same contract as
+    :func:`render_landing`. It shows the agent pages' demo switch, so it gets
+    their clip records, and links every agent page."""
+    return _render_page(
+        _AUTO_SCAN_TEMPLATE_NAME,
+        site_origin,
+        app_origin,
+        asset_version,
+        templates_dir,
+        slug=AUTO_SCAN_SLUG,
+        clips=AUTO_SCAN_CLIPS,
+        agents=AGENT_PAGES,
+        demo_upload_date=AUTO_SCAN_UPLOAD_DATE,
     )
 
 
@@ -199,6 +229,7 @@ def render_robots(site_origin: str) -> str:
 SITEMAP_PAGES = (
     ("/", "weekly", "1.0"),
     ("/voice-input", "monthly", "0.8"),
+    ("/auto-scan", "monthly", "0.8"),
     *((page.path, "monthly", "0.8") for page in AGENT_PAGES),
     ("/privacy.html", "monthly", "0.3"),
 )

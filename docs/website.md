@@ -6,9 +6,9 @@ this page, `https://mobaide.com/` answered `{"detail":"Not Found"}`.
 
 It is served by `central_server`, not by a separate static host, so it ships and
 deploys with the relay and needs no extra infrastructure. The other marketing
-pages are served the same way: the voice input page at `/voice-input` and one
-page per built-in agent at `/agents/<slug>` — see *The voice input page* and
-*The agent pages* below.
+pages are served the same way: the voice input page at `/voice-input`, the Auto
+Scan page at `/auto-scan` and one page per built-in agent at `/agents/<slug>` —
+see *The voice input page*, *The agent pages* and *The Auto Scan page* below.
 
 **On this page**
 
@@ -22,6 +22,7 @@ page per built-in agent at `/agents/<slug>` — see *The voice input page* and
 - [Static-page styling](#static-page-styling)
 - [The voice input page](#the-voice-input-page)
 - [The agent pages](#the-agent-pages)
+- [The Auto Scan page](#the-auto-scan-page)
 - [Screenshots and the platform switch](#screenshots-and-the-platform-switch)
 - [Copyable command blocks](#copyable-command-blocks)
 - [Store badge rules](#store-badge-rules)
@@ -64,11 +65,13 @@ white.
 
 | Path | What |
 |---|---|
-| `central_server/central_server/marketing/router.py` | Routes: `GET /`, `/voice-input`, `/agents/{slug}`, `/robots.txt`, `/sitemap.xml`, `/favicon.ico`. Owns the response headers. |
+| `central_server/central_server/marketing/router.py` | Routes: `GET /`, `/voice-input`, `/auto-scan`, `/agents/{slug}`, `/robots.txt`, `/sitemap.xml`, `/favicon.ico`. Owns the response headers. |
 | `central_server/central_server/marketing/loader.py` | Renders every page + crawler files once at startup. |
-| `central_server/central_server/marketing/agent_pages.py` | The agent page registry: slug, name, maker, and each demo clip's size and length. |
+| `central_server/central_server/marketing/agent_pages.py` | The agent page registry: slug, name, maker, and each demo clip's size and length. Also the Auto Scan page's clips. |
 | `central_server/templates/marketing_landing.html` | **All landing-page copy.** Edit here. |
 | `central_server/templates/marketing_voice_input.html` | **All `/voice-input` copy.** |
+| `central_server/templates/marketing_auto_scan.html` | **All `/auto-scan` copy.** |
+| `central_server/templates/_demo_switch.html` | The demo clip switch (a Jinja macro) shared by the agent pages and `/auto-scan`. |
 | `central_server/templates/marketing_agent.html` | Shared layout of the agent pages (hero, demo switch, sections, FAQ, JSON-LD). |
 | `central_server/templates/agents/<slug>.html` | **Each agent page's own copy.** Extends `marketing_agent.html`. |
 | `central_server/templates/_site_foot.html` | Footer shared by every marketing page (nav, agent page links, trademark disclaimer). |
@@ -76,9 +79,9 @@ white.
 | `central_server/static/site/portal.css` | Additions `site.css` lacks (the landing page has no forms): inputs, labels, radios, alerts, tables, choice fieldsets, legal-doc layout. Loaded **after** `site.css`. Declares no tokens and no `@font-face`. |
 | `central_server/templates/portal_base.html` | Shell for the static pages — loads both sheets, carries the shared chrome markup, and loads **no script at all**. |
 | `central_server/static/style.css` | **Admin dashboard only.** Light sheet (`--primary: #0d6efd`, `--radius: 6px`), not part of this design system. |
-| `central_server/static/site/site.js` | Reveal-on-scroll, the `/voice-input` hero typewriter, copy buttons, the Android/iOS screenshot switch, the agent pages' demo clip switch, and the cookie-consent banner with its post-consent Google Ads gtag.js loader. The two marketing pages only — `portal_base.html` does not load it. |
+| `central_server/static/site/site.js` | Reveal-on-scroll, the `/voice-input` hero typewriter, copy buttons, the Android/iOS screenshot switch, the demo clip switch of the agent pages and `/auto-scan`, and the cookie-consent banner with its post-consent Google Ads gtag.js loader. The two marketing pages only — `portal_base.html` does not load it. |
 | `central_server/static/site/img/`, `fonts/` | Assets — see *Regenerating assets*. |
-| `central_server/static/site/video/` | The agent pages' demo clips (`<slug>-<web\|android\|ios>.mp4`) and their poster frames (`.webp`). |
+| `central_server/static/site/video/` | The demo clips of the agent pages and `/auto-scan` (`<slug>-<web\|android\|ios>.mp4`) and their poster frames (`.webp`). |
 | `README.md` (repo root) | Embeds `og.png`, both store badges, five `shot-android-*.webp` and `shot-web-voice.webp` by relative path. Rename or remove one of those images and the README breaks. Its voice input numbers and section links mirror `/voice-input`, so change them together. |
 
 The page is **pre-rendered once in `create_app()`**, so **a template or copy change
@@ -134,7 +137,7 @@ Spell the products **Claude Code**, **Codex CLI**, **Antigravity CLI**, **OpenCo
 
 `marketing/router.py` sets only `Cache-Control: public, max-age=300` on `/` and the
 two crawler/favicon TTLs. Everything else is set site-wide by
-`central_server/central_server/security_headers.py`. `/voice-input`, the `/agents/<slug>` pages, `/robots.txt`, `/sitemap.xml`, `/favicon.ico` and
+`central_server/central_server/security_headers.py`. `/voice-input`, `/auto-scan`, the `/agents/<slug>` pages, `/robots.txt`, `/sitemap.xml`, `/favicon.ico` and
 `/privacy.html` get the strict site policy:
 
 ```
@@ -640,6 +643,55 @@ ffmpeg -i <src>.mp4 -map 0:v:0 -an -map_metadata -1 \
   Mono (`ios/Mobaide/UI/Theme/Fonts/DepartureMono-Regular.otf`), and the web
   and iPhone posters in pixel frames. Draw it with Pillow, quantized to 256
   colours.
+
+## The Auto Scan page
+
+`/auto-scan` explains Auto Scan (see *Auto Scan Mode* in
+[`docs/features.md`](features.md)) to visitors. **GitHub issues are the
+subject** (owner decision): Linear has one short section near the end, after
+the FAQ, and no screenshot shows it.
+
+- **Same frame as the agent pages.** Strict CSP, no consent banner, the
+  shared footer, and the demo switch from `_demo_switch.html` with three
+  clips: `video/auto-scan-<web|android|ios>.mp4`. The registry entries are
+  `AUTO_SCAN_SLUG`, `AUTO_SCAN_CLIPS` and `AUTO_SCAN_UPLOAD_DATE` in
+  `agent_pages.py`; `TestDemoPages` in `test_marketing.py` runs the agent
+  page checks on it too. The JSON-LD has the same graph, with Mobaide → Auto
+  Scan as the breadcrumb.
+- **Sections.** Hero, demo, strip, *How Auto Scan works* (a four-step
+  `.flow`), *Set up a scan in four steps*, *Follow every issue from your
+  phone*, *Good to know*, the eight agent chips, *What it needs*, FAQ, the
+  Linear note, links, closing CTA.
+- **The wizard crops.** *Set up a scan* shows one crop per wizard step
+  (`img/shot-web-autoscan-<source|issues|agent|schedule>.webp`) in a
+  `.scan-shot-frame`: the pixel ring and brand shadow without a browser bar,
+  because a crop is a part of a page. The rows alternate sides from 900px,
+  and the crop always gets the wider column.
+  - They are 2x captures of the web app in a 600px-wide window, cut inside
+    the step's own border, so the frame draws the only ring. The page caps
+    them at 562px, their real size, so the text stays legible.
+  - The source crop is cut to the GitHub card and stitched over the
+    repository status line of step 2; the schedule crop gets the Start
+    buttons below it. The canvas is the step's background, `#171717`.
+- **The phone shots.** `shot-android-autoscan-sessions.webp`,
+  `shot-ios-autoscan-detail.webp` and `shot-android-autoscan-chat.webp`, 540px
+  wide, in `.device` frames: bare captures with the demo status bar (9:41).
+- **Where the facts come from.** The wizard copy
+  (`web/src/routes/sessions/create/panels/AutoScanPanel.tsx`,
+  `GitHubSourcePanel.tsx`, `autoScanSetup.ts`) and *Auto Scan Mode* in
+  `docs/features.md`: the label removal, the tips, the 1-minute to 24-hour
+  interval, the worktree rules, the eight agents, the 50 templates. Change the
+  page when one of these changes.
+- **Regenerating.** The clips come from
+  `~/Documents/ML/Projects/mobaide-related/videos/auto-scan-github-{web,android,ios}.mp4`;
+  the folder `auto-scan-github-src/` beside them holds the scenario (a `gh`
+  stand-in, the demo repository, a replayed Claude Code). The screenshots
+  come from the same scenario on the manual stack
+  ([`manual-e2e-testing.md`](manual-e2e-testing.md)); the scripts for them
+  and for the social card are in its `site-assets/`. Encode the clips and
+  posters as described under *Regenerating the clips*. A scan there writes
+  folder-trust entries for its worktrees into your real `~/.claude.json`:
+  remove them afterwards.
 
 ## Screenshots and the platform switch
 

@@ -5,20 +5,27 @@ cache and hardening headers, CSP self-containment (no inline style/script, no
 cross-origin subresource), the consent-gated Google tag, the install
 one-liners rendered once each, absolute social URLs on ``site_base_url``,
 ``/robots.txt`` and ``/sitemap.xml``, the static cache tiers, and the
-``/voice-input`` and ``/agents/<slug>`` pages under the strict site policy.
+``/voice-input``, ``/auto-scan`` and ``/agents/<slug>`` pages under the strict
+site policy.
 """
 from __future__ import annotations
 
 import json
 import re
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from central_server.app import create_app
-from central_server.marketing.agent_pages import AGENT_PAGES
+from central_server.marketing.agent_pages import (
+    AGENT_PAGES,
+    AUTO_SCAN_CLIPS,
+    AUTO_SCAN_SLUG,
+    DemoClip,
+)
 from central_server.marketing.loader import (
     LASTMOD_STATE_FILENAME,
     asset_version,
@@ -60,8 +67,8 @@ HARDENING_HEADERS = (
 
 # Every path the marketing router owns.
 MARKETING_PATHS = (
-    "/", "/voice-input", "/robots.txt", "/sitemap.xml", "/favicon.ico",
-    *(page.path for page in AGENT_PAGES),
+    "/", "/voice-input", "/auto-scan", "/robots.txt", "/sitemap.xml",
+    "/favicon.ico", *(page.path for page in AGENT_PAGES),
 )
 
 # Byte-identical to ``security_headers._SITE_CSP``: the voice page carries no
@@ -315,6 +322,7 @@ class TestCrawlerFiles:
         ]
         assert f"{config.site_base_url}/" in locs
         assert f"{config.site_base_url}/voice-input" in locs
+        assert f"{config.site_base_url}/auto-scan" in locs
         for page in AGENT_PAGES:
             assert f"{config.site_base_url}{page.path}" in locs
 
@@ -645,10 +653,24 @@ _SAME_ORIGIN_ASSET_RE = re.compile(
 )
 
 
-@pytest.mark.parametrize("page", AGENT_PAGES, ids=lambda page: page.slug)
-class TestAgentPages:
-    """``/agents/<slug>``: one page per built-in agent, each the target of
-    searches for that agent on a phone, so it must index cleanly."""
+@dataclass(frozen=True)
+class DemoPage:
+    path: str
+    slug: str
+    clips: tuple[DemoClip, ...]
+
+
+# Every page with the demo clip switch: one per built-in agent, plus Auto Scan.
+DEMO_PAGES = (
+    *(DemoPage(page.path, page.slug, page.clips) for page in AGENT_PAGES),
+    DemoPage("/auto-scan", AUTO_SCAN_SLUG, AUTO_SCAN_CLIPS),
+)
+
+
+@pytest.mark.parametrize("page", DEMO_PAGES, ids=lambda page: page.slug)
+class TestDemoPages:
+    """``/agents/<slug>`` and ``/auto-scan``: each the target of searches for
+    its agent or feature, so it must index cleanly."""
 
     async def test_takes_the_strict_policy_without_a_google_tag(
         self, client, page

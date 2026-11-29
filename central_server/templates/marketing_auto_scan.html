@@ -1,0 +1,627 @@
+{#
+  Auto Scan feature page (/auto-scan). Rendered once at startup by
+  marketing/loader.py, like the landing page, and held to the same two hard
+  constraints (central_server/tests/test_marketing.py enforces both):
+
+  1. NO inline `style="..."`, NO inline <script>, NO `on...=` handler. The page
+     takes the strict site CSP (`default-src 'self'`), so it carries no consent
+     banner, and the demo clips are same-origin files under static/site/video.
+  2. Every claim is checked against the code: the wizard copy in
+     web/src/routes/sessions/create/panels/ (AutoScanPanel.tsx,
+     GitHubSourcePanel.tsx, autoScanSetup.ts) and docs/features.md, Auto Scan
+     Mode. Never write "end-to-end" and never describe a direct/LAN mode.
+
+  GitHub issues are the subject; Linear gets one short section near the end.
+  The title, description and the clip texts are reused inside the JSON-LD
+  block, so they must not contain a double quote or a backslash.
+#}{% import "_demo_switch.html" as demo with context %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% set page_url = site_origin ~ "/auto-scan" %}
+{% set title = "Auto Scan: AI agents that work your GitHub issues | Mobaide" %}
+{% set description = "Label a GitHub issue, and Auto Scan starts Claude Code, Codex or another AI agent on it, on your own computer, in its own Git worktree. Follow every session from your phone. Free." %}
+<title>{{ title }}</title>
+<meta name="description" content="{{ description }}">
+<link rel="canonical" href="{{ page_url }}">
+<meta name="theme-color" content="#121212">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Mobaide">
+<meta property="og:url" content="{{ page_url }}">
+<meta property="og:title" content="{{ title }}">
+<meta property="og:description" content="{{ description }}">
+<meta property="og:image" content="{{ site_origin }}/static/site/img/og-auto-scan.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Mobaide Auto Scan: a GitHub issue fixed by Claude Code, in the browser and on an iPhone">
+<meta property="og:locale" content="en_US">
+
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{ title }}">
+<meta name="twitter:description" content="{{ description }}">
+<meta name="twitter:image" content="{{ site_origin }}/static/site/img/og-auto-scan.png">
+
+<link rel="icon" href="/static/site/img/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="apple-touch-icon" href="/static/site/img/apple-touch-icon.png?v={{ asset_version }}">
+{# Byte-identical to the landing page's preload and the @font-face url() —
+   see the note there on why the font carries no `?v=`. #}
+<link rel="preload" href="/static/site/fonts/DepartureMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/site/site.css?v={{ asset_version }}">
+{# Not deferred, for the same reason as on the landing page: its first
+   statement sets the `js` class the reveal start states key on. #}
+<script src="/static/site/site.js?v={{ asset_version }}"></script>
+
+{# A data block, not executable script — CSP's script-src does not apply.
+   The clip and poster URLs carry no `?v=`: crawlers key a video on its URL,
+   and the files answer without the query. #}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": "{{ page_url }}#page",
+      "url": "{{ page_url }}",
+      "name": "{{ title }}",
+      "description": "{{ description }}",
+      "inLanguage": "en",
+      "isPartOf": {"@type": "WebSite", "name": "Mobaide", "url": "{{ site_origin }}/"},
+      "breadcrumb": {"@id": "{{ page_url }}#breadcrumb"},
+      "about": {"@id": "{{ page_url }}#app"},
+      "primaryImageOfPage": "{{ site_origin }}/static/site/video/{{ slug }}-web.webp",
+      "video": [{% for clip in clips %}{"@id": "{{ page_url }}#video-{{ clip.platform }}"}{% if not loop.last %}, {% endif %}{% endfor %}]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "{{ page_url }}#breadcrumb",
+      "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Mobaide", "item": "{{ site_origin }}/"},
+        {"@type": "ListItem", "position": 2, "name": "Auto Scan", "item": "{{ page_url }}"}
+      ]
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "{{ page_url }}#app",
+      "name": "Mobaide",
+      "url": "{{ site_origin }}/",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Android, iOS, Web",
+      "description": "Mobaide runs AI coding agents on your own Windows, macOS or Linux computer and puts them on your phone and in your browser. Its Auto Scan starts an agent on each GitHub issue that gets your label.",
+      "downloadUrl": [
+        "https://play.google.com/store/apps/details?id=com.mobaide.app",
+        "https://apps.apple.com/app/id6797191741"
+      ],
+      "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
+    }{% for clip in clips %},
+    {
+      "@type": "VideoObject",
+      "@id": "{{ page_url }}#video-{{ clip.platform }}",
+      "name": "Auto Scan for GitHub issues {{ clip.where }} with Mobaide",
+      "description": "An Auto Scan set up {{ clip.where }}: GitHub issues with the auto scan label and the Bug type, Claude Code on each one in its own worktree, and the pull request it opens.",
+      "thumbnailUrl": "{{ site_origin }}/static/site/video/{{ slug }}-{{ clip.platform }}.webp",
+      "contentUrl": "{{ site_origin }}/static/site/video/{{ slug }}-{{ clip.platform }}.mp4",
+      "uploadDate": "{{ demo_upload_date }}",
+      "duration": "{{ clip.iso_duration }}",
+      "width": {{ clip.width }},
+      "height": {{ clip.height }}
+    }{% endfor %}
+  ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <a class="brand" href="/" aria-label="Mobaide home">
+    <img class="brand-mark" src="/static/site/img/wordmark.png?v={{ asset_version }}"
+         width="227" height="40" alt="Mobaide">
+  </a>
+  <nav class="site-nav" aria-label="Site">
+    <a href="#demo">Demo</a>
+    <a href="#how">How it works</a>
+    <a href="#setup">Set up</a>
+    <a href="#faq">FAQ</a>
+    <a class="btn btn-ghost" href="{{ app_origin }}/login">Sign in</a>
+    <a class="nav-gh" href="https://github.com/syrax90/mobaide" rel="noopener" aria-label="Mobaide source code on GitHub" title="Source code on GitHub">
+      <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+    </a>
+  </nav>
+</header>
+
+<main id="main">
+
+  <section class="hero hero-agent">
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <ol>
+        <li><a href="/">Mobaide</a></li>
+        <li aria-current="page">Auto Scan</li>
+      </ol>
+    </nav>
+    <p class="hero-kicker"><span class="chip chip-brand chip-sm">Auto Scan</span> GitHub issues · iPhone · Android · Web</p>
+    <h1>Label a GitHub issue. An AI agent takes it from there.</h1>
+    <p class="lede">
+      Auto Scan watches the issues of your GitHub repository. When an issue
+      gets your label, it starts <strong>Claude Code</strong>,
+      <strong>Codex</strong> or another agent on it — on your own computer, in
+      a Git worktree of its own. You follow every session, approve and reply
+      from your iPhone, Android phone or browser.
+    </p>
+    {# Unmodified official badges — see docs/website.md, Store badge rules. #}
+    <div class="cta">
+      <a class="badge-link" href="https://play.google.com/store/apps/details?id=com.mobaide.app" rel="noopener">
+        <img src="/static/site/img/google-play-badge.png?v={{ asset_version }}"
+             width="323" height="125" alt="Get it on Google Play">
+      </a>
+      <a class="badge-link badge-apple" href="https://apps.apple.com/app/id6797191741" rel="noopener">
+        <img src="/static/site/img/app-store-badge.svg?v={{ asset_version }}"
+             width="120" height="40" alt="Download on the App Store">
+      </a>
+      <a class="btn" href="{{ app_origin }}/">Open the web app</a>
+    </div>
+  </section>
+
+  {% call demo.demo_switch(slug, clips, "Watch Auto Scan work through GitHub issues", "Auto Scan for GitHub issues", "a scan for bug issues with the auto scan label, a Claude Code session for each one, and the pull request it opens") %}
+          <ol class="demo-steps" id="demo-steps">
+            <li>
+              <h3>Choose the issues</h3>
+              <p>GitHub Issues with the <strong>auto scan</strong> label, of the type Bug, assigned to you.</p>
+            </li>
+            <li>
+              <h3>Choose the agent</h3>
+              <p>Claude Code in the chat, with Opus and medium effort, and one instruction for every issue.</p>
+            </li>
+            <li>
+              <h3>Read the result</h3>
+              <p>Three issues, three sessions. Claude Code fixes each bug, runs the tests and opens a pull request.</p>
+            </li>
+          </ol>
+          <p class="fineprint">Recorded in the real apps with a demo repository. The wait for the answers is sped up.</p>
+  {%- endcall %}
+
+  <section class="strip" aria-label="At a glance">
+    <ul class="strip-list">
+      <li><span class="px-bullet"></span>Starts from your <strong>GitHub issues</strong></li>
+      <li><span class="px-bullet"></span><strong>8 AI agents</strong> to choose from</li>
+      <li><span class="px-bullet"></span><strong>A Git worktree</strong> for each issue</li>
+      <li><span class="px-bullet"></span>Runs on <strong>your own computer</strong></li>
+    </ul>
+  </section>
+
+  <section id="how" class="section" data-reveal>
+    <h2 class="h-pixel">How Auto Scan works</h2>
+    <p class="section-lede">
+      You decide which issues an agent may take, with a label. Auto Scan does
+      the rest on your computer, scan after scan, until you stop it.
+    </p>
+    <ol class="flow">
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h11l9 9-9 9H2zM4 5v14h8l7-7-7-7z"/><rect x="6" y="10" width="4" height="4"/></svg>
+        </span>
+        <span class="step-n">01</span>
+        <h3>Label an issue</h3>
+        <p>
+          On GitHub, add your trigger label, for example
+          <code>auto-scan</code>, to an issue you want an agent to solve.
+        </p>
+      </li>
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 2h20v20H2zM4 4v16h16V4z"/><path fill-rule="evenodd" d="M7 7h10v10H7zM9 9v6h6V9z"/><rect x="11" y="11" width="2" height="2"/></svg>
+        </span>
+        <span class="step-n">02</span>
+        <h3>Auto Scan finds it</h3>
+        <p>
+          The GitHub CLI on your computer looks for open issues with that
+          label, at the interval you choose: from 1 minute to 24 hours.
+        </p>
+      </li>
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="5" y="2" width="4" height="4"/><rect x="6" y="6" width="2" height="12"/><rect x="5" y="18" width="4" height="4"/><rect x="15" y="4" width="4" height="4"/><rect x="16" y="8" width="2" height="5"/><rect x="8" y="13" width="10" height="2"/></svg>
+        </span>
+        <span class="step-n">03</span>
+        <h3>An agent starts on it</h3>
+        <p>
+          Auto Scan removes the label, makes a worktree and branch for the
+          issue, and starts your agent. Your instructions come first, then the
+          issue's title, link and description.
+        </p>
+      </li>
+      <li class="flow-node">
+        <span class="flow-ico">
+          <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M6 1h12v22H6zM8 3v15h8V3z"/><rect x="11" y="19" width="2" height="2"/><rect x="10" y="9" width="2" height="2"/><rect x="12" y="11" width="2" height="2"/><rect x="14" y="7" width="2" height="4"/></svg>
+        </span>
+        <span class="step-n">04</span>
+        <h3>You follow along</h3>
+        <p>
+          Each issue is a session in your list. Watch it in the chat, approve
+          or answer from your phone, and get a notification when it needs you.
+        </p>
+      </li>
+    </ol>
+  </section>
+
+  <section id="setup" class="section" data-reveal>
+    <h2 class="h-pixel">Set up a scan in four steps</h2>
+    <p class="section-lede">
+      Tap <strong>New session</strong>, pick the workspace, then
+      <strong>Auto Scan</strong>. The wizard is the same on Android, iPhone
+      and the web; the pictures below are from the web app.
+    </p>
+    <ol class="scan-steps">
+      <li class="scan-step">
+        <div class="scan-step-text">
+          <span class="step-n">01</span>
+          <h3>Point it at GitHub</h3>
+          <p>
+            Choose <strong>GitHub Issues</strong>. Auto Scan reads the open
+            issues of the workspace's own repository with the GitHub CLI
+            (<code>gh</code>) on your computer, signed in as you.
+          </p>
+          <p>
+            The wizard checks it first and names the repository and the
+            account. If <code>gh</code> is missing or signed out, the wizard
+            can open a terminal on your computer to install it or to sign in.
+          </p>
+        </div>
+        <figure class="scan-shot">
+          <div class="scan-shot-frame">
+            <img src="/static/site/img/shot-web-autoscan-source.webp?v={{ asset_version }}"
+                 width="1124" height="513" loading="lazy"
+                 alt="Step 1 of the Auto Scan wizard in the web app: GitHub Issues is selected, and a check mark says Repository brightledger/cost-tracker, signed in as samcarter, with a Check again button.">
+          </div>
+        </figure>
+      </li>
+      <li class="scan-step">
+        <div class="scan-step-text">
+          <span class="step-n">02</span>
+          <h3>Choose which issues</h3>
+          <p>
+            Tick the labels that start work; the wizard offers the
+            repository's own labels. Narrow it down by issue type, such as Bug,
+            Task or Feature, and by assignee: <code>@me</code> is you.
+          </p>
+          <p>
+            Optionally, name a label to add when work starts, such as
+            <code>in-progress</code>, so your team sees which issues an agent
+            has taken.
+          </p>
+        </div>
+        <figure class="scan-shot">
+          <div class="scan-shot-frame">
+            <img src="/static/site/img/shot-web-autoscan-issues.webp?v={{ asset_version }}"
+                 width="1124" height="700" loading="lazy"
+                 alt="Step 2 of the wizard: the repository's labels as checkboxes with auto scan ticked, the issue types Task, Bug and Feature with Bug ticked, and @me in the Assigned to field.">
+          </div>
+        </figure>
+      </li>
+      <li class="scan-step">
+        <div class="scan-step-text">
+          <span class="step-n">03</span>
+          <h3>Pick the AI agent</h3>
+          <p>
+            Choose the agent that works on each issue: Claude Code, Codex,
+            Antigravity, OpenCode, GitHub Copilot, Cursor, Junie or Pi.
+          </p>
+          <p>
+            Sessions open in the <strong>Chat</strong> — messages, tool steps
+            and approvals in the app — or in the agent's own
+            <strong>Terminal</strong>. Model, effort and permissions are the
+            options you know from a normal session of that agent.
+          </p>
+        </div>
+        <figure class="scan-shot">
+          <div class="scan-shot-frame">
+            <img src="/static/site/img/shot-web-autoscan-agent.webp?v={{ asset_version }}"
+                 width="1124" height="1297" loading="lazy"
+                 alt="Step 3 of the wizard: eight agents with Claude Code selected, Open sessions in set to Chat, model opus, effort medium, and Skip permissions ticked.">
+          </div>
+        </figure>
+      </li>
+      <li class="scan-step">
+        <div class="scan-step-text">
+          <span class="step-n">04</span>
+          <h3>Write the playbook, then start</h3>
+          <p>
+            Tell the agent once what to do with every issue — for example: fix
+            it, run the tests, then commit, push and open a pull request. Each
+            issue's title, link and description are added after it.
+          </p>
+          <p>
+            Set the time between scans and press
+            <strong>Start Auto Scan</strong>. To reuse the setup, save it as a
+            template first.
+          </p>
+        </div>
+        <figure class="scan-shot">
+          <div class="scan-shot-frame">
+            <img src="/static/site/img/shot-web-autoscan-schedule.webp?v={{ asset_version }}"
+                 width="1124" height="930" loading="lazy"
+                 alt="Step 4 of the wizard: the instructions for the agent, Analyze the issue deeply, resolve the issue, run the tests, then commit, push and open a new PR, a time between scans of 5 minutes, and the Start Auto Scan button.">
+          </div>
+        </figure>
+      </li>
+    </ol>
+  </section>
+
+  <section id="follow" class="section" data-reveal>
+    <h2 class="h-pixel">Follow every issue from your phone</h2>
+    <p class="section-lede">
+      The scan runs on your computer, not in the app. Check in when you like:
+      every issue has its own session, and the scan has its own screen.
+    </p>
+    <div class="scan-phones">
+      <figure class="shot">
+        <div class="device">
+          <img src="/static/site/img/shot-android-autoscan-sessions.webp?v={{ asset_version }}"
+               width="540" height="1200" loading="lazy"
+               alt="Mobaide for Android: the Sessions screen with an active Auto Scan for cost-tracker (GitHub, Claude Code, Chat, 3 issues processed, next scan in 4 minutes) above three Claude Code sessions named after the issues.">
+        </div>
+        <figcaption>One session for each issue, under the scan's card.</figcaption>
+      </figure>
+      <figure class="shot">
+        <div class="device">
+          <img src="/static/site/img/shot-ios-autoscan-detail.webp?v={{ asset_version }}"
+               width="540" height="1174" loading="lazy"
+               alt="Mobaide for iOS: the Auto Scan screen for cost-tracker, scanning, with Run Now and Stop, five passed steps (scan, state, label, worktree, spawn), the recent issues and the log.">
+        </div>
+        <figcaption>The scan's countdown, steps and log, with Run now and Stop.</figcaption>
+      </figure>
+      <figure class="shot">
+        <div class="device">
+          <img src="/static/site/img/shot-android-autoscan-chat.webp?v={{ asset_version }}"
+               width="540" height="1200" loading="lazy"
+               alt="Mobaide for Android: the Claude Code chat of issue 42. The issue text is the first message; Claude Code replies that it fixed the bug, all 7 tests pass, and it opened a pull request, with the link.">
+        </div>
+        <figcaption>The agent's answer, with the pull request link.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="good-to-know" class="section" data-reveal>
+    <h2 class="h-pixel">Good to know</h2>
+    <div class="grid grid-3 grid-compact scan-cards">
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="3" y="12" width="3" height="3"/><rect x="6" y="15" width="3" height="3"/><rect x="9" y="12" width="3" height="3"/><rect x="12" y="9" width="3" height="3"/><rect x="15" y="6" width="3" height="3"/><rect x="18" y="3" width="3" height="3"/></svg>
+          </span>
+          <h3>Each issue runs once</h3>
+        </div>
+        <p>
+          When work starts, Auto Scan removes the trigger label, so an issue
+          never starts twice. Put the label back to run it again.
+        </p>
+      </article>
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h11l9 9-9 9H2zM4 5v14h8l7-7-7-7z"/><rect x="6" y="10" width="4" height="4"/></svg>
+          </span>
+          <h3>A label of its own</h3>
+        </div>
+        <p>
+          Use a dedicated label such as <code>auto-scan</code>, not a common
+          one like <code>bug</code>. Keep it out of issue templates and
+          workflows that label new issues, or anyone who opens an issue could
+          start a session on your computer.
+        </p>
+      </article>
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="5" y="2" width="4" height="4"/><rect x="6" y="6" width="2" height="12"/><rect x="5" y="18" width="4" height="4"/><rect x="15" y="4" width="4" height="4"/><rect x="16" y="8" width="2" height="5"/><rect x="8" y="13" width="10" height="2"/></svg>
+          </span>
+          <h3>Your working copy stays clean</h3>
+        </div>
+        <p>
+          Each issue runs in its own Git worktree and branch, so the agent
+          never touches the folder you work in. Auto Scan trusts each worktree
+          it makes, so the agent does not stop to ask.
+        </p>
+      </article>
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="9" y="2" width="6" height="2"/><rect x="3" y="4" width="18" height="2"/><path fill-rule="evenodd" d="M5 7h14v15H5zM7 9v11h10V9z"/><rect x="9" y="11" width="2" height="7"/><rect x="13" y="11" width="2" height="7"/></svg>
+          </span>
+          <h3>It cleans up</h3>
+        </div>
+        <p>
+          When an issue is closed, Auto Scan removes its worktree. A worktree
+          with uncommitted changes is kept, so no work is lost.
+        </p>
+      </article>
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="10" y="2" width="4" height="2"/><rect x="7" y="4" width="10" height="2"/><rect x="6" y="6" width="12" height="8"/><rect x="4" y="14" width="16" height="2"/><rect x="3" y="16" width="18" height="2"/><rect x="10" y="19" width="4" height="2"/></svg>
+          </span>
+          <h3>Approvals, if you want them</h3>
+        </div>
+        <p>
+          The wizard shows each agent's own option to run without asking.
+          With it off, a session may stop and wait for you: you get a
+          notification and approve it from your phone.
+        </p>
+      </article>
+
+      <article class="card notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M4 2h12l4 4v16H4zM6 4v16h12V7h-3V4z"/><rect x="8" y="10" width="8" height="2"/><rect x="8" y="14" width="8" height="2"/></svg>
+          </span>
+          <h3>A template per kind of work</h3>
+        </div>
+        <p>
+          Save the wizard's choices as a named template — for example one per
+          label, like <code>auto-scan-small</code> and
+          <code>auto-scan-complex</code> — and start the next scan from it. Up
+          to 50, for all your workspaces.
+        </p>
+      </article>
+
+    </div>
+  </section>
+
+  <section id="agents" class="section section-tight" data-reveal>
+    <h2 class="h-pixel">Eight agents to choose from</h2>
+    <p class="section-lede">
+      Auto Scan starts the CLI you already have installed and signed in on
+      your computer, with your settings. See each one at work:
+    </p>
+    <ul class="chips" aria-label="Agents Auto Scan can start">
+      {% for agent in agents %}
+      <li><a class="chip chip-link" href="{{ agent.path }}">{{ agent.label }}</a></li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section id="requirements" class="section" data-reveal>
+    <h2 class="h-pixel">What it needs</h2>
+    <dl class="spec">
+      <div class="spec-row">
+        <dt>Your computer</dt>
+        <dd>The Mobaide agent on Windows, macOS or Linux, paired with your phone or browser. The computer must be on while the scan runs.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>The workspace</dt>
+        <dd>A Git clone of the GitHub repository whose issues you want solved, added in Mobaide as a workspace.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>GitHub CLI</dt>
+        <dd><code>gh</code>, signed in with an account that can read the issues and change their labels. The wizard helps you install it and sign in.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>The AI agent</dt>
+        <dd>The CLI you pick, installed and signed in on the same computer.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>To follow along</dt>
+        <dd>Mobaide for Android or iPhone, or the web app at app.mobaide.com. The scan keeps running when they are closed.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section id="faq" class="section" data-reveal>
+    <h2 class="h-pixel">Questions</h2>
+    <div class="faq">
+
+      <details>
+        <summary>Does Auto Scan run on GitHub's servers?</summary>
+        <p>
+          No. It runs on your own computer, inside the Mobaide agent. The
+          GitHub CLI there reads the issues and changes their labels with your
+          sign-in, and the AI agent works in your folders, with your tools.
+        </p>
+      </details>
+
+      <details>
+        <summary>Does it open pull requests by itself?</summary>
+        <p>
+          Auto Scan starts the session; your instructions decide the rest. In
+          the demo, they ask the agent to commit, push and open a pull request,
+          and Claude Code does that with Git and the GitHub CLI on your
+          computer. Leave that out, and the work stays in the issue's worktree
+          and branch for you to review.
+        </p>
+      </details>
+
+      <details>
+        <summary>Who can start a session on my computer?</summary>
+        <p>
+          Only an issue with your trigger label starts one. On GitHub, adding a
+          label to an issue takes triage or write access to the repository.
+          The exception is an issue template or workflow that adds the label
+          to new issues, so keep your Auto Scan label out of them.
+        </p>
+      </details>
+
+      <details>
+        <summary>How often does it look for new issues?</summary>
+        <p>
+          At the interval you set, from 1 minute to 24 hours; 5 minutes by
+          default. The scan's card counts down to the next scan, and
+          <strong>Run now</strong> scans at once.
+        </p>
+      </details>
+
+      <details>
+        <summary>Do I need to keep the app open?</summary>
+        <p>
+          No. The scan runs in the Mobaide agent on your computer, so only the
+          computer has to stay on. On a laptop, turn on
+          <strong>Keep awake</strong> in the agent's settings, so it does not
+          sleep while idle. Open the app whenever you like to check the
+          sessions.
+        </p>
+      </details>
+
+      <details>
+        <summary>Is it free?</summary>
+        <p>
+          Yes. Auto Scan is part of Mobaide, which has no subscription and no
+          paywalled features. The agent you pick uses your own account or API
+          key: Mobaide does not resell or proxy any model provider.
+        </p>
+      </details>
+
+    </div>
+  </section>
+
+  <section id="linear" class="section section-tight" data-reveal>
+    <h2 class="chips-title">Also works with Linear</h2>
+    <p class="fineprint">
+      Track your work in Linear? Choose <strong>Linear</strong> as the source
+      instead: Auto Scan then reads your Linear team's issues with the
+      workspace's Linear API key, and removes an issue's worktree when it
+      moves to Done. Everything else works as described on this page.
+    </p>
+  </section>
+
+  <section class="section section-tight" data-reveal>
+    <h2 class="chips-title">More from Mobaide</h2>
+    <ul class="chips" aria-label="More from Mobaide">
+      <li><a class="chip chip-link" href="/voice-input">Voice input</a></li>
+      <li><a class="chip chip-link" href="/">All features</a></li>
+    </ul>
+  </section>
+
+  <section class="section" data-reveal>
+    <div class="cta-panel notch">
+      <h2 class="h-pixel">Put your issue backlog to work</h2>
+      <p class="section-lede">
+        Install the agent on your computer, pair your phone with one QR scan,
+        and start your first Auto Scan.
+      </p>
+      <div class="cta">
+        <a class="badge-link" href="https://play.google.com/store/apps/details?id=com.mobaide.app" rel="noopener">
+          <img src="/static/site/img/google-play-badge.png?v={{ asset_version }}"
+               width="323" height="125" alt="Get it on Google Play" loading="lazy">
+        </a>
+        <a class="badge-link badge-apple" href="https://apps.apple.com/app/id6797191741" rel="noopener">
+          <img src="/static/site/img/app-store-badge.svg?v={{ asset_version }}"
+               width="120" height="40" alt="Download on the App Store" loading="lazy">
+        </a>
+      </div>
+      <div class="cta">
+        <a class="btn" href="{{ app_origin }}/">Open the web app</a>
+        <a class="btn btn-ghost" href="/#how">Install the agent</a>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+{% include "_site_foot.html" %}
+</body>
+</html>

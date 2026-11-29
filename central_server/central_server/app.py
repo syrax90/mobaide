@@ -31,6 +31,7 @@ from .marketing.loader import (
     asset_version,
     read_favicon,
     render_agent_pages,
+    render_auto_scan,
     render_landing,
     render_robots,
     render_sitemap,
@@ -516,6 +517,9 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
     app.state.voice_input_html = render_voice_input(
         _site_origin, app.state.web_app_origin, app.state.asset_version
     )
+    app.state.auto_scan_html = render_auto_scan(
+        _site_origin, app.state.web_app_origin, app.state.asset_version
+    )
     app.state.agent_pages_html = render_agent_pages(
         _site_origin, app.state.web_app_origin, app.state.asset_version
     )
@@ -525,6 +529,7 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
         {
             "/": app.state.marketing_html,
             "/voice-input": app.state.voice_input_html,
+            "/auto-scan": app.state.auto_scan_html,
             **{
                 f"/agents/{slug}": html
                 for slug, html in app.state.agent_pages_html.items()

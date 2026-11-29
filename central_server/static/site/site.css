@@ -1060,6 +1060,12 @@ h1 {
   letter-spacing: 0.08em;
 }
 
+/* A two-word chip (Auto Scan, Claude Code) stays on one line; the text
+   beside it wraps instead. */
+.hero-kicker .chip {
+  white-space: nowrap;
+}
+
 /* The hero mock: a session, the dictation bar while recording, and the
    transcript waiting in the command field. Decorative throughout — the panel
    is one role="img" with its own description. */
@@ -1385,7 +1391,9 @@ h1 {
 .card p code,
 .spec dd code,
 .fineprint code,
-.lede code {
+.lede code,
+.flow-node p code,
+.scan-step p code {
   padding: 1px 5px;
   background: var(--surface);
   color: var(--text);
@@ -1760,6 +1768,104 @@ h1 {
 .chip-link:hover {
   color: #fff;
   box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+/* ---------- Auto Scan page (/auto-scan) ---------- */
+
+/* The wizard, one step per row: the words, then a crop of that step from the
+   web app. Side by side from 900px, the crop on alternate sides. */
+.scan-steps {
+  display: grid;
+  gap: clamp(44px, 6vw, 72px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scan-step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+  align-items: center;
+}
+
+.scan-step > * {
+  min-width: 0;
+}
+
+.scan-step h3 {
+  margin: 0 0 10px;
+  color: var(--accent);
+  font-family: "Departure Mono", ui-monospace, monospace;
+  font-size: var(--pix-md);
+  font-weight: 400;
+  line-height: 1.35;
+}
+
+.scan-step p {
+  margin: 0 0 12px;
+  color: var(--text-muted);
+  max-width: 52ch;
+}
+
+.scan-step p:last-child {
+  margin-bottom: 0;
+}
+
+/* Short tokens such as auto-scan: a break at the hyphen reads as two words. */
+.flow-node p code,
+.scan-step p code,
+.scan-cards p code {
+  white-space: nowrap;
+}
+
+/* The crops are 2x captures of a 562px-wide column, so this cap shows their
+   text at its real size. */
+.scan-shot {
+  width: 100%;
+  max-width: 562px;
+  margin: 0 var(--px) var(--px) 0;
+  justify-self: center;
+}
+
+/* A part of a page, not a window: the pixel ring and the brand shadow of
+   .browser, without its title bar. The crops are cut inside the app's own
+   section border, so this ring is the only one. */
+.scan-shot-frame {
+  padding: 2px;
+  background: var(--bg-2);
+  box-shadow:
+    inset 0 0 0 2px var(--rule),
+    var(--px) var(--px) 0 0 var(--brand);
+}
+
+.scan-shot-frame img {
+  display: block;
+  width: 100%;
+}
+
+@media (min-width: 900px) {
+  .scan-step {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    column-gap: clamp(40px, 5vw, 72px);
+  }
+
+  /* The crop keeps the wider column on both sides. */
+  .scan-step:nth-child(even) {
+    grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+  }
+
+  .scan-step:nth-child(even) .scan-step-text {
+    order: 2;
+  }
+}
+
+/* Three phones in a row, then two, then one. */
+.scan-phones {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 290px));
+  justify-content: center;
+  gap: clamp(24px, 4vw, 48px);
 }
 
 /* ---------- motion ---------- */
