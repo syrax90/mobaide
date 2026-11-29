@@ -298,9 +298,9 @@ class _EchoSession:
         )
 
 
-@pytest.mark.parametrize(
-    "how", [signal.SIGTERM, signal.SIGKILL], ids=["stopped", "killed"],
-)
+# Signal names, looked up in the test: Windows collects this module (and then
+# skips it), and its ``signal`` module has no SIGKILL.
+@pytest.mark.parametrize("how", ["SIGTERM", "SIGKILL"], ids=["stopped", "killed"])
 def test_session_survives_an_agent_restart(e2e_stack, agent, how):
     session = _EchoSession(e2e_stack, agent)
     before, gap, after = _unique("BEFORE"), _unique("GAP"), _unique("AFTER")
@@ -308,7 +308,7 @@ def test_session_survives_an_agent_restart(e2e_stack, agent, how):
     cli_pid = session.pid
     holder_pid = agent.holder_pid(session.session_id)
 
-    agent.stop(how)
+    agent.stop(getattr(signal, how))
     assert _pid_alive(cli_pid)
     session.order_and_wait(gap)
     agent.start()
