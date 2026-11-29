@@ -1733,6 +1733,12 @@ h1 {
     grid-template-columns: minmax(0, 1fr);
     gap: 22px;
   }
+
+  /* No steps column (the Auto Scan page): the phone clip stays alone in the
+     middle. */
+  .is-live.demo-switch-solo[data-layout="phone"] .demo-stage {
+    grid-template-columns: minmax(0, 340px);
+  }
 }
 
 .grid-3 {

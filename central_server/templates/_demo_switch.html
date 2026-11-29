@@ -6,18 +6,20 @@
   nothing plays by itself. One switch per page: site.js wires the first
   [data-demo-switch] only.
 
-  Import it `with context` (the clip URLs need `asset_version`). The caller
-  block fills the steps column beside or below the clip; its list must carry
-  id="demo-steps", which every video names in aria-describedby.
+  Import it `with context` (the clip URLs need `asset_version`). Called with
+  a `{% call %}` block, the block fills the steps column beside or below the
+  clip; its list must carry id="demo-steps", which every video then names in
+  aria-describedby. Called plainly, the switch has no steps column.
 
   `slug` names the files: static/site/video/<slug>-<platform>.mp4 and .webp.
   Each video's label reads "Demo: <subject> <clip.where> with Mobaide —
   <summary>".
 #}
 {% macro demo_switch(slug, clips, title, subject, summary) -%}
+  {% set has_steps = caller is defined -%}
   <section id="demo" class="demo" aria-labelledby="demo-title">
     <h2 id="demo-title" class="sr-only">{{ title }}</h2>
-    <div class="demo-switch" data-demo-switch>
+    <div class="demo-switch{{ '' if has_steps else ' demo-switch-solo' }}" data-demo-switch>
       <div class="shots-tabs" role="tablist" aria-label="Choose where to watch the demo">
         {% for clip in clips %}
         <button class="shots-tab" type="button" role="tab" id="demo-tab-{{ clip.platform }}"
@@ -40,8 +42,8 @@
                      poster="/static/site/video/{{ slug }}-{{ clip.platform }}.webp?v={{ asset_version }}"
                      width="{{ clip.width }}" height="{{ clip.height }}"
                      muted loop playsinline controls preload="{{ 'metadata' if loop.first else 'none' }}"
-                     aria-label="Demo: {{ subject }} {{ clip.where }} with Mobaide — {{ summary }}"
-                     aria-describedby="demo-steps">
+                     aria-label="Demo: {{ subject }} {{ clip.where }} with Mobaide — {{ summary }}"{% if has_steps %}
+                     aria-describedby="demo-steps"{% endif %}>
                 <a href="/static/site/video/{{ slug }}-{{ clip.platform }}.mp4">Download the {{ clip.tab_label }} demo</a>
               </video>
             </div>
@@ -58,10 +60,12 @@
           </figure>
         </div>
         {% endfor %}
+        {%- if has_steps %}
 
         <div class="demo-side">
           {{- caller() }}
         </div>
+        {%- endif %}
       </div>
     </div>
   </section>

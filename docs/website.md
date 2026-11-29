@@ -653,7 +653,9 @@ the FAQ, and no screenshot shows it.
 
 - **Same frame as the agent pages.** Strict CSP, no consent banner, the
   shared footer, and the demo switch from `_demo_switch.html` with three
-  clips: `video/auto-scan-<web|android|ios>.mp4`. The registry entries are
+  clips: `video/auto-scan-<web|android|ios>.mp4`. It has no steps column
+  (owner decision): the macro is called without a `{% call %}` block, and
+  `.demo-switch-solo` keeps a phone clip alone in the middle. The registry entries are
   `AUTO_SCAN_SLUG`, `AUTO_SCAN_CLIPS` and `AUTO_SCAN_UPLOAD_DATE` in
   `agent_pages.py`; `TestDemoPages` in `test_marketing.py` runs the agent
   page checks on it too. The JSON-LD has the same graph, with Mobaide → Auto

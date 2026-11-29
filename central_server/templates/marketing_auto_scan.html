@@ -21,7 +21,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {% set page_url = site_origin ~ "/auto-scan" %}
 {% set title = "Auto Scan: AI agents that work your GitHub issues | Mobaide" %}
-{% set description = "Label a GitHub issue, and Auto Scan starts Claude Code, Codex or another AI agent on it, on your own computer, in its own Git worktree. Follow every session from your phone. Free." %}
+{% set description = "Label a GitHub issue, and Auto Scan starts Claude Code, Codex CLI, Antigravity CLI, OpenCode, GitHub Copilot CLI, Cursor CLI, Junie CLI or Pi on it, on your own computer, in its own Git worktree. Free." %}
 <title>{{ title }}</title>
 <meta name="description" content="{{ description }}">
 <link rel="canonical" href="{{ page_url }}">
@@ -144,10 +144,11 @@
     <h1>Label a GitHub issue. An AI agent takes it from there.</h1>
     <p class="lede">
       Auto Scan watches the issues of your GitHub repository. When an issue
-      gets your label, it starts <strong>Claude Code</strong>,
-      <strong>Codex</strong> or another agent on it — on your own computer, in
-      a Git worktree of its own. You follow every session, approve and reply
-      from your iPhone, Android phone or browser.
+      gets your label, it starts the AI agent you chose on it: Claude Code,
+      Codex CLI, Antigravity CLI, OpenCode, GitHub Copilot CLI, Cursor CLI,
+      Junie CLI or Pi. The agent works on your own computer, in a Git worktree
+      of its own. You follow every session, approve and reply from your
+      iPhone, Android phone or browser.
     </p>
     {# Unmodified official badges — see docs/website.md, Store badge rules. #}
     <div class="cta">
@@ -163,23 +164,7 @@
     </div>
   </section>
 
-  {% call demo.demo_switch(slug, clips, "Watch Auto Scan work through GitHub issues", "Auto Scan for GitHub issues", "a scan for bug issues with the auto scan label, a Claude Code session for each one, and the pull request it opens") %}
-          <ol class="demo-steps" id="demo-steps">
-            <li>
-              <h3>Choose the issues</h3>
-              <p>GitHub Issues with the <strong>auto scan</strong> label, of the type Bug, assigned to you.</p>
-            </li>
-            <li>
-              <h3>Choose the agent</h3>
-              <p>Claude Code in the chat, with Opus and medium effort, and one instruction for every issue.</p>
-            </li>
-            <li>
-              <h3>Read the result</h3>
-              <p>Three issues, three sessions. Claude Code fixes each bug, runs the tests and opens a pull request.</p>
-            </li>
-          </ol>
-          <p class="fineprint">Recorded in the real apps with a demo repository. The wait for the answers is sped up.</p>
-  {%- endcall %}
+  {{ demo.demo_switch(slug, clips, "Watch Auto Scan work through GitHub issues", "Auto Scan for GitHub issues", "a scan for bug issues with the auto scan label, a Claude Code session for each one, and the pull request it opens") }}
 
   <section class="strip" aria-label="At a glance">
     <ul class="strip-list">
