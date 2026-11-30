@@ -79,6 +79,10 @@ data class ChatPlanEntry(val content: String, val status: String, val priority: 
 @Immutable
 data class ChatQueuedMessage(val id: String, val text: String, val images: Int)
 
+/** An automatic continue that waits in the queue (as [queueId]) for a usage limit to reset. */
+@Immutable
+data class ChatLimitWait(val queueId: String, val resetsAt: String?, val continuesAt: String, val limitType: String?)
+
 @Immutable
 data class ChatPermissionOption(val id: String, val name: String, val kind: String) {
     val isAllow: Boolean get() = kind.startsWith("allow")
@@ -193,6 +197,17 @@ object ToolKind {
     fun normalize(raw: String?): String = if (raw in KNOWN) raw!! else "other"
 }
 
+object SubagentState {
+    const val RUNNING = "running"
+    const val REQUIRES_ACTION = "requires_action"
+    const val IDLE = "idle"
+    const val UNKNOWN = "unknown"
+
+    private val KNOWN = setOf(RUNNING, REQUIRES_ACTION, IDLE, UNKNOWN)
+
+    fun normalize(raw: String?): String = if (raw in KNOWN) raw!! else UNKNOWN
+}
+
 object ToolStatus {
     const val PENDING = "pending"
     const val IN_PROGRESS = "in_progress"
@@ -211,7 +226,8 @@ sealed interface ChatItem {
         val attachments: List<ChatAttachment>,
     ) : ChatItem
 
-    data class Agent(override val id: String, val text: String) : ChatItem
+    /** [forkPoint]: the final answer of a finished turn, which `fork` can keep the chat up to. */
+    data class Agent(override val id: String, val text: String, val forkPoint: Boolean = false) : ChatItem
 
     data class Thought(override val id: String, val text: String) : ChatItem
 
@@ -224,11 +240,28 @@ sealed interface ChatItem {
         val locations: List<ChatLocation>,
         val content: List<ChatContentPart>,
         val input: String?,
+        /** The subagent that owns this call; its card shows it instead of the main flow. */
+        val subagentId: String? = null,
     ) : ChatItem {
         val diffAdded: Int get() = content.sumOf { (it as? ChatContentPart.Diff)?.added ?: 0 }
         val diffRemoved: Int get() = content.sumOf { (it as? ChatContentPart.Diff)?.removed ?: 0 }
         val hasDiff: Boolean get() = content.any { it is ChatContentPart.Diff }
     }
+
+    /** A subagent the agent started, shown as a card with its own tool calls and nested subagents. */
+    data class Subagent(
+        override val id: String,
+        val subagentId: String,
+        val parentSubagentId: String?,
+        val title: String,
+        val description: String?,
+        val task: String?,
+        val state: String,
+        val stopReason: String?,
+        val result: String?,
+        val canCancel: Boolean,
+        val plan: List<ChatPlanEntry>,
+    ) : ChatItem
 
     data class Notice(
         override val id: String,
@@ -254,6 +287,7 @@ fun ChatItem.appendText(extra: String): ChatItem? = when (this) {
     is ChatItem.TurnEnd -> copy(text = text + extra)
     is ChatItem.Error -> copy(text = text + extra)
     is ChatItem.Tool -> null
+    is ChatItem.Subagent -> null
 }
 
 @Immutable
@@ -271,14 +305,23 @@ data class ChatState(
     val requests: List<ChatRequest> = emptyList(),
     val queue: List<ChatQueuedMessage> = emptyList(),
     val promptImages: Boolean = false,
+    // The agent lists the session's files for `@` suggestions and takes `mentions`.
+    val promptMentions: Boolean = false,
     val turnStartedAt: String? = null,
     val cancelling: Boolean = false,
     // The agent takes a message during a running turn ("Send now" on queued messages).
     val steering: Boolean = false,
     // A [ChatBackgroundWork] value while the turn has ended but its work still runs.
     val background: String? = null,
+    val limitWait: ChatLimitWait? = null,
     // The agent takes `new_conversation`; an older one leaves the key out.
     val newConversation: Boolean = false,
+    // The prompts the agent predicts the user sends next, most likely first.
+    val promptSuggestions: List<String> = emptyList(),
+    // The agent takes `fork` of the whole chat, and at an answer marked `fork_point`;
+    // an older one leaves the key out.
+    val forkChat: Boolean = false,
+    val forkAtAnswer: Boolean = false,
 )
 
 /** Lenient decoding of the agent's JSON: a malformed field never drops its whole frame. */
@@ -310,26 +353,39 @@ internal object ChatJson {
                 },
             )
         },
-        plan = obj.objects("plan").mapNotNull { entry ->
-            val content = entry.str("content") ?: return@mapNotNull null
-            ChatPlanEntry(
-                content = content,
-                status = entry.str("status") ?: "pending",
-                priority = entry.str("priority") ?: "medium",
-            )
-        },
+        plan = obj.objects("plan").mapNotNull(::planEntry),
         requests = obj.objects("requests").mapNotNull(::request),
         queue = obj.objects("queue").mapNotNull { q ->
             val id = q.str("id") ?: return@mapNotNull null
             ChatQueuedMessage(id = id, text = q.str("text").orEmpty(), images = q.long("images")?.toInt() ?: 0)
         },
         promptImages = obj.obj("prompt_caps")?.bool("image") == true,
+        promptMentions = obj.obj("prompt_caps")?.bool("mentions") == true,
         turnStartedAt = obj.str("turn_started_at"),
         cancelling = obj.bool("cancelling") == true,
         steering = obj.bool("steering") == true,
         background = ChatBackgroundWork.normalize(obj.str("background")),
+        limitWait = obj.obj("limit_wait")?.let { wait ->
+            val queueId = wait.str("queue_id") ?: return@let null
+            val continuesAt = wait.str("continues_at") ?: return@let null
+            ChatLimitWait(queueId, wait.str("resets_at"), continuesAt, wait.str("limit_type"))
+        },
         newConversation = obj.bool("new_conversation") == true,
+        promptSuggestions = obj.objects("prompt_suggestions").mapNotNull { suggestion ->
+            suggestion.str("text")?.takeIf { it.isNotBlank() }
+        },
+        forkChat = obj.obj("fork")?.bool("chat") == true,
+        forkAtAnswer = obj.obj("fork")?.bool("at_answer") == true,
     )
+
+    private fun planEntry(entry: JsonObject): ChatPlanEntry? {
+        val content = entry.str("content") ?: return null
+        return ChatPlanEntry(
+            content = content,
+            status = entry.str("status") ?: "pending",
+            priority = entry.str("priority") ?: "medium",
+        )
+    }
 
     private fun configOption(obj: JsonObject): ChatConfigOption? {
         val id = obj.str("id") ?: return null
@@ -462,7 +518,11 @@ internal object ChatJson {
                     }
                 },
             )
-            "agent" -> ChatItem.Agent(id = id, text = obj.str("text").orEmpty())
+            "agent" -> ChatItem.Agent(
+                id = id,
+                text = obj.str("text").orEmpty(),
+                forkPoint = obj.bool("fork_point") == true,
+            )
             "thought" -> ChatItem.Thought(id = id, text = obj.str("text").orEmpty())
             "tool" -> ChatItem.Tool(
                 id = id,
@@ -476,7 +536,24 @@ internal object ChatJson {
                 },
                 content = obj.objects("content").mapNotNull(::contentPart),
                 input = obj.str("input"),
+                subagentId = obj.str("subagent_id"),
             )
+            "subagent" -> {
+                val state = SubagentState.normalize(obj.str("state"))
+                ChatItem.Subagent(
+                    id = id,
+                    subagentId = obj.str("subagent_id") ?: id.removePrefix("sa:"),
+                    parentSubagentId = obj.str("parent_subagent_id"),
+                    title = obj.str("title")?.takeIf { it.isNotBlank() } ?: "Subagent",
+                    description = obj.str("description")?.takeIf { it.isNotBlank() },
+                    task = obj.str("task")?.takeIf { it.isNotBlank() },
+                    state = state,
+                    stopReason = obj.str("stop_reason"),
+                    result = obj.str("result")?.takeIf { it.isNotBlank() },
+                    canCancel = obj.bool("can_cancel") == true,
+                    plan = obj.objects("plan").mapNotNull(::planEntry),
+                )
+            }
             "notice" -> ChatItem.Notice(
                 id = id,
                 severity = obj.str("severity") ?: "info",

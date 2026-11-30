@@ -138,6 +138,7 @@ struct ChatToolCall: Equatable, Sendable {
     var locations: [ChatLocation]
     var content: [ChatContentPart]
     var input: String?
+    var subagentId: String? = nil
 
     var diffStats: (added: Int, removed: Int)? {
         guard ["edit", "delete", "move"].contains(kind) else { return nil }
@@ -161,6 +162,24 @@ struct ChatToolCall: Equatable, Sendable {
     }
 }
 
+/// A subagent the agent runs as a child session. An unknown `state` reads as `unknown`.
+struct ChatSubagent: Equatable, Sendable {
+    static let states: Set<String> = ["running", "requires_action", "idle", "unknown"]
+
+    var subagentId: String
+    var parentSubagentId: String?
+    var title: String
+    var description: String?
+    var task: String?
+    var state: String
+    var stopReason: String?
+    var result: String?
+    var canCancel: Bool
+    var plan: [ChatPlanEntry]
+
+    var isRunning: Bool { state == "running" }
+}
+
 struct ChatItem: Identifiable, Equatable, Sendable, Decodable {
     enum Body: Equatable, Sendable {
         case user(text: String, attachments: [ChatAttachment])
@@ -171,14 +190,19 @@ struct ChatItem: Identifiable, Equatable, Sendable, Decodable {
         case compaction(status: String, text: String)
         case turnEnd(stopReason: String?, text: String)
         case error(text: String)
+        case subagent(ChatSubagent)
     }
 
     let id: String
     var body: Body
+    /// An agent message that is the final answer of a finished turn: `fork`
+    /// can keep the chat up to it.
+    var forkPoint = false
 
-    init(id: String, body: Body) {
+    init(id: String, body: Body, forkPoint: Bool = false) {
         self.id = id
         self.body = body
+        self.forkPoint = forkPoint
     }
 
     init(from decoder: any Decoder) throws {
@@ -191,6 +215,7 @@ struct ChatItem: Identifiable, Equatable, Sendable, Decodable {
             body = .user(text: text, attachments: c.list(ChatAttachment.self, "attachments"))
         case "agent":
             body = .agent(text: text)
+            forkPoint = c.bool("fork_point") ?? false
         case "thought":
             body = .thought(text: text)
         case "tool":
@@ -201,7 +226,8 @@ struct ChatItem: Identifiable, Equatable, Sendable, Decodable {
                 subtitle: c.string("subtitle"),
                 locations: c.list(ChatLocation.self, "locations"),
                 content: c.list(ChatContentPart.self, "content"),
-                input: c.string("input")
+                input: c.string("input"),
+                subagentId: c.string("subagent_id")
             ))
         case "notice":
             body = .notice(severity: c.string("severity") ?? "info", title: c.string("title") ?? "", text: text)
@@ -211,6 +237,22 @@ struct ChatItem: Identifiable, Equatable, Sendable, Decodable {
             body = .turnEnd(stopReason: c.string("stop_reason"), text: text)
         case "error":
             body = .error(text: text)
+        case "subagent":
+            let subagentId = c.string("subagent_id") ?? (id.hasPrefix("sa:") ? String(id.dropFirst(3)) : id)
+            let title = c.string("title") ?? ""
+            let state = c.string("state") ?? "unknown"
+            body = .subagent(ChatSubagent(
+                subagentId: subagentId,
+                parentSubagentId: c.string("parent_subagent_id"),
+                title: title.isEmpty ? "Subagent" : title,
+                description: c.string("description"),
+                task: c.string("task"),
+                state: ChatSubagent.states.contains(state) ? state : "unknown",
+                stopReason: c.string("stop_reason"),
+                result: c.string("result"),
+                canCancel: c.bool("can_cancel") ?? false,
+                plan: c.list(ChatPlanEntry.self, "plan")
+            ))
         default:
             throw ChatSkipError()
         }
@@ -225,7 +267,7 @@ struct ChatItem: Identifiable, Equatable, Sendable, Decodable {
         case .compaction(let status, let text): body = .compaction(status: status, text: text + suffix)
         case .turnEnd(let reason, let text): body = .turnEnd(stopReason: reason, text: text + suffix)
         case .error(let text): body = .error(text: text + suffix)
-        case .tool: break
+        case .tool, .subagent: break
         }
     }
 }
@@ -384,6 +426,25 @@ struct ChatQueuedMessage: Equatable, Sendable, Decodable, Identifiable {
         self.id = id
         text = c.string("text") ?? ""
         images = c.int("images") ?? 0
+    }
+}
+
+/// An automatic continue that waits in the queue (as `queueId`) for a usage limit to reset.
+struct ChatLimitWait: Equatable, Sendable, Decodable {
+    let queueId: String
+    let resetsAt: String?
+    let continuesAt: String
+    let limitType: String?
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: ChatKey.self)
+        guard let queueId = c.string("queue_id"), let continuesAt = c.string("continues_at") else {
+            throw ChatSkipError()
+        }
+        self.queueId = queueId
+        self.continuesAt = continuesAt
+        resetsAt = c.string("resets_at")
+        limitType = c.string("limit_type")
     }
 }
 
@@ -575,6 +636,26 @@ enum ChatPendingRequest: Equatable, Sendable, Decodable, Identifiable {
     }
 }
 
+/// One `prompt_suggestions` entry.
+struct ChatPromptSuggestion: Sendable, Decodable {
+    let text: String
+}
+
+/// The `fork` state key: the agent forks the whole chat, and at an answer
+/// marked `fork_point`. An older agent leaves the key out.
+struct ChatForkSupport: Equatable, Sendable, Decodable {
+    var chat = false
+    var atAnswer = false
+
+    init() {}
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: ChatKey.self)
+        chat = c.bool("chat") ?? false
+        atAnswer = c.bool("at_answer") ?? false
+    }
+}
+
 /// A shallow state patch: a nil field is absent; for nullable fields an inner
 /// nil is an explicit `null`.
 struct ChatStatePatch: Sendable, Decodable {
@@ -591,11 +672,15 @@ struct ChatStatePatch: Sendable, Decodable {
     var requests: [ChatPendingRequest]?
     var queue: [ChatQueuedMessage]?
     var promptImages: Bool?
+    var promptMentions: Bool?
     var turnStartedAt: String??
     var cancelling: Bool?
     var steering: Bool?
     var background: ChatBackgroundWork??
+    var limitWait: ChatLimitWait??
     var newConversation: Bool?
+    var promptSuggestions: [String]?
+    var fork: ChatForkSupport?
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: ChatKey.self)
@@ -620,6 +705,7 @@ struct ChatStatePatch: Sendable, Decodable {
         if c.has("prompt_caps") {
             let caps = try? c.nestedContainer(keyedBy: ChatKey.self, forKey: "prompt_caps")
             promptImages = caps?.bool("image") ?? false
+            promptMentions = caps?.bool("mentions") ?? false
         }
         turnStartedAt = nullable(String.self, "turn_started_at")
         if c.has("cancelling") { cancelling = c.bool("cancelling") ?? false }
@@ -627,7 +713,14 @@ struct ChatStatePatch: Sendable, Decodable {
         if c.has("background") {
             background = .some(c.string("background").flatMap(ChatBackgroundWork.init(rawValue:)))
         }
+        limitWait = nullable(ChatLimitWait.self, "limit_wait")
         if c.has("new_conversation") { newConversation = c.bool("new_conversation") ?? false }
+        if c.has("prompt_suggestions") {
+            promptSuggestions = c.list(ChatPromptSuggestion.self, "prompt_suggestions")
+                .map(\.text)
+                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+        if c.has("fork") { fork = c.value(ChatForkSupport.self, "fork") ?? ChatForkSupport() }
     }
 }
 
@@ -645,14 +738,21 @@ struct ChatState: Equatable, Sendable {
     var requests: [ChatPendingRequest] = []
     var queue: [ChatQueuedMessage] = []
     var promptImages = false
+    /// The agent lists the session's files for `@` suggestions and takes `mentions`.
+    var promptMentions = false
     var turnStartedAt: String?
     var cancelling = false
     /// The agent takes a message during a running turn ("Send now").
     var steering = false
     /// Set while the turn has ended but its work still runs.
     var background: ChatBackgroundWork?
+    /// The queued automatic continue that waits for a usage limit to reset.
+    var limitWait: ChatLimitWait?
     /// The agent takes `new_conversation`; an older one leaves the key out.
     var newConversation = false
+    /// The prompts the agent predicts the user sends next, most likely first.
+    var promptSuggestions: [String] = []
+    var fork = ChatForkSupport()
 
     mutating func apply(_ patch: ChatStatePatch) {
         if let value = patch.status { status = value }
@@ -668,11 +768,15 @@ struct ChatState: Equatable, Sendable {
         if let value = patch.requests { requests = value }
         if let value = patch.queue { queue = value }
         if let value = patch.promptImages { promptImages = value }
+        if let value = patch.promptMentions { promptMentions = value }
         if let value = patch.turnStartedAt { turnStartedAt = value }
         if let value = patch.cancelling { cancelling = value }
         if let value = patch.steering { steering = value }
         if let value = patch.background { background = value }
+        if let value = patch.limitWait { limitWait = value }
         if let value = patch.newConversation { newConversation = value }
+        if let value = patch.promptSuggestions { promptSuggestions = value }
+        if let value = patch.fork { fork = value }
     }
 
     /// Unknown statuses read as `ready`.

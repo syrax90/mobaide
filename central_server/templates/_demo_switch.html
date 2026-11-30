@@ -1,0 +1,72 @@
+{#
+  The demo clip switch shared by the agent pages and the Auto Scan page: one
+  clip per client behind a tab switch that opens on the web app. With
+  scripting off, or before site.js wires it (see setUpDemoSwitch), every panel
+  renders under its own heading with the browser's own video controls, and
+  nothing plays by itself. One switch per page: site.js wires the first
+  [data-demo-switch] only.
+
+  Import it `with context` (the clip URLs need `asset_version`). Called with
+  a `{% call %}` block, the block fills the steps column beside or below the
+  clip; its list must carry id="demo-steps", which every video then names in
+  aria-describedby. Called plainly, the switch has no steps column.
+
+  `slug` names the files: static/site/video/<slug>-<platform>.mp4 and .webp.
+  Each video's label reads "Demo: <subject> <clip.where> with Mobaide —
+  <summary>".
+#}
+{% macro demo_switch(slug, clips, title, subject, summary) -%}
+  {% set has_steps = caller is defined -%}
+  <section id="demo" class="demo" aria-labelledby="demo-title">
+    <h2 id="demo-title" class="sr-only">{{ title }}</h2>
+    <div class="demo-switch{{ '' if has_steps else ' demo-switch-solo' }}" data-demo-switch>
+      <div class="shots-tabs" role="tablist" aria-label="Choose where to watch the demo">
+        {% for clip in clips %}
+        <button class="shots-tab" type="button" role="tab" id="demo-tab-{{ clip.platform }}"
+                aria-controls="demo-panel-{{ clip.platform }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ clip.tab_label }}</button>
+        {% endfor %}
+      </div>
+
+      <div class="demo-stage">
+        {% for clip in clips %}
+        <div class="shots-panel demo-panel demo-panel-{{ 'wide' if clip.platform == 'web' else 'phone' }}"
+             id="demo-panel-{{ clip.platform }}" role="tabpanel" aria-labelledby="demo-tab-{{ clip.platform }}">
+          <h3 class="shots-panel-title">{{ clip.heading }}</h3>
+          <figure class="demo-figure">
+            <div class="{{ 'browser' if clip.platform == 'web' else 'device' }}">
+              {% if clip.platform == 'web' %}
+              <div class="browser-bar" aria-hidden="true"><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-url">app.mobaide.com</span></div>
+              {% endif %}
+              <video class="demo-video" data-demo-video
+                     src="/static/site/video/{{ slug }}-{{ clip.platform }}.mp4?v={{ asset_version }}"
+                     poster="/static/site/video/{{ slug }}-{{ clip.platform }}.webp?v={{ asset_version }}"
+                     width="{{ clip.width }}" height="{{ clip.height }}"
+                     muted loop playsinline controls preload="{{ 'metadata' if loop.first else 'none' }}"
+                     aria-label="Demo: {{ subject }} {{ clip.where }} with Mobaide — {{ summary }}"{% if has_steps %}
+                     aria-describedby="demo-steps"{% endif %}>
+                <a href="/static/site/video/{{ slug }}-{{ clip.platform }}.mp4">Download the {{ clip.tab_label }} demo</a>
+              </video>
+            </div>
+            <div class="demo-ctl">
+              <button class="demo-btn" type="button" data-demo-play aria-label="Pause the demo">
+                <svg class="ico-pause" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="3" y="2" width="4" height="12"/><rect x="9" y="2" width="4" height="12"/></svg>
+                <svg class="ico-play" viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="4" y="2" width="2" height="12"/><rect x="6" y="3" width="2" height="10"/><rect x="8" y="4" width="2" height="8"/><rect x="10" y="5" width="2" height="6"/><rect x="12" y="7" width="2" height="2"/></svg>
+              </button>
+              <span class="demo-progress" data-demo-progress aria-hidden="true"><span class="demo-progress-fill"></span></span>
+              <button class="demo-btn" type="button" data-demo-full aria-label="Watch the demo full screen">
+                <svg viewBox="0 0 16 16" width="16" height="16" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M1 1h5v2H3v3H1zM10 1h5v5h-2V3h-3zM1 10h2v3h3v2H1zM13 10h2v5h-5v-2h3z"/></svg>
+              </button>
+            </div>
+          </figure>
+        </div>
+        {% endfor %}
+        {%- if has_steps %}
+
+        <div class="demo-side">
+          {{- caller() }}
+        </div>
+        {%- endif %}
+      </div>
+    </div>
+  </section>
+{%- endmacro %}

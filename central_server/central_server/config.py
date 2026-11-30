@@ -50,6 +50,28 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _env_ed25519_private_key(name: str) -> str | None:
+    """Read a base64 Ed25519 private key (32 raw bytes); unset gives None.
+
+    A value that is set but not a key stops the start: a relay that came up
+    without its signing key would refuse pairings with no clear cause.
+    """
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return None
+    import base64
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    try:
+        Ed25519PrivateKey.from_private_bytes(base64.b64decode(raw, validate=True))
+    except ValueError as exc:
+        raise ValueError(
+            f"{name} is not a base64 Ed25519 private key (32 raw bytes)"
+        ) from exc
+    return raw
+
+
 _DIGITS_RE = re.compile(r"^\d+$")
 
 
@@ -71,6 +93,42 @@ def _env_int_clamped(name: str, default: int, low: int, high: int) -> int:
     if not raw.isascii() or not raw.isdigit():
         return default
     return max(low, min(high, int(raw)))
+
+
+_SERVICE_URL_RE = re.compile(
+    r"^(?P<scheme>https?)://(?P<host>[A-Za-z0-9.-]+)(?::\d{1,5})?(?:/[A-Za-z0-9._~/-]*)?$"
+)
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+
+
+def normalize_service_url(raw: str) -> str | None:
+    """The base URL of an outbound HTTP service, without a trailing slash,
+    or None when it is unset or not usable. ``https`` only, except for a
+    service on this machine: a key and a user's audio must not cross a
+    network in clear text."""
+    value = raw.strip().rstrip("/")
+    match = _SERVICE_URL_RE.fullmatch(value)
+    if match is None:
+        return None
+    if match.group("scheme") == "http" and match.group("host").lower() not in _LOOPBACK_HOSTS:
+        return None
+    return value
+
+
+def _env_header_token(name: str) -> str | None:
+    """A secret that travels in an HTTP header, or None when it is unset or
+    cannot be one (HTTP header values are printable ASCII without spaces).
+    A mistyped key then reads as "not configured" instead of failing later."""
+    raw = (os.getenv(name) or "").strip()
+    if not raw or not raw.isascii() or not raw.isprintable() or any(c.isspace() for c in raw):
+        return None
+    return raw
+
+
+def _env_email_list(name: str) -> tuple[str, ...]:
+    """Comma-separated e-mail addresses, lower-cased; blanks are dropped."""
+    raw = os.getenv(name) or ""
+    return tuple(part.strip().lower() for part in raw.split(",") if part.strip())
 
 
 def normalize_origin(raw: str) -> str | None:
@@ -331,15 +389,13 @@ class CentralServerConfig:
     # Release / manifest publishing
     release_auth_token: str | None = None
     manifest_signing_public_key_b64: str | None = None
-    # Optional Ed25519 private key paired with ``manifest_signing_public_key_b64``.
-    # Required for the QR pairing flow: the central server signs the
-    # WS-push payload that delivers ``agent_id``/``agent_token`` to the agent,
-    # and the agent verifies with its pinned public key. When this is unset,
-    # ``POST /api/pairing/initiate`` returns 503 — the trust-key endpoint at
-    # ``/api/v1/agent/trust_key`` follows the same fail-closed pattern.
-    # Manifest publishing itself remains driven by the external release
-    # pipeline and does NOT consume this private key.
-    manifest_signing_private_key_b64: str | None = None
+    # The relay's own Ed25519 key for the pairing credential push
+    # (RELAY_PAIRING_PRIVATE_KEY); agents learn its public half from the
+    # signed manifest. Pairing answers 503 without it.
+    relay_pairing_private_key_b64: str | None = None
+    # The release signing private key no longer belongs on the relay; when the
+    # old MANIFEST_SIGNING_PRIVATE_KEY is still set, startup warns the operator.
+    release_private_key_left_in_env: bool = False
     manifest_store_path: str = "data/agent_manifest.json"
     # Content-addressed agent release files the manifest URLs point at.
     agent_release_dir: str = "data/agent_releases"
@@ -392,6 +448,52 @@ class CentralServerConfig:
     # fallback instead. Clamped to the 90-day retention the policy promises.
     google_ads_click_window_days: int = 90
 
+    # The feature is on when all three are set and
+    # `cloud_voice_enabled` (the kill switch) is true; otherwise the clients
+    # are told it is off and keep on-computer voice input only.
+    cloud_voice_url: str | None = None
+    cloud_voice_api_key: str | None = None
+    cloud_voice_model: str | None = None
+    cloud_voice_enabled: bool = True
+    # Replaces the built-in transcription instruction when set.
+    cloud_voice_prompt: str | None = None
+    # Seconds of audio per UTC day: one account, and all accounts together.
+    cloud_voice_user_daily_seconds: int = 0
+    cloud_voice_global_daily_seconds: int = 0
+    # Requests to the speech service in flight at once; the rest wait.
+    cloud_voice_max_concurrency: int = 4
+    # When not empty, only these accounts are offered cloud voice input.
+    cloud_voice_allowed_emails: tuple[str, ...] = ()
+
+    @property
+    def relay_pairing_public_key_b64(self) -> str | None:
+        """Public half of the relay pairing key, or None when it is unset."""
+        if not self.relay_pairing_private_key_b64:
+            return None
+        import base64
+
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        key = Ed25519PrivateKey.from_private_bytes(
+            base64.b64decode(self.relay_pairing_private_key_b64, validate=True)
+        )
+        raw = key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        return base64.b64encode(raw).decode("ascii")
+
+    @property
+    def cloud_voice_missing(self) -> tuple[str, ...]:
+        """Env names of the required cloud voice settings that are unset."""
+        pairs = (
+            ("CLOUD_VOICE_URL", self.cloud_voice_url),
+            ("CLOUD_VOICE_API_KEY", self.cloud_voice_api_key),
+            ("CLOUD_VOICE_MODEL", self.cloud_voice_model),
+        )
+        return tuple(name for name, value in pairs if not value)
+
     @property
     def google_ads_missing(self) -> tuple[str, ...]:
         """Env names of the required Google Ads settings that are unset."""
@@ -438,7 +540,7 @@ class CentralServerConfig:
                 test_storage.append(tempfile.mkdtemp(prefix="mobaide-test-"))
             return os.path.join(test_storage[0], test_name)
 
-        return cls(
+        config = cls(
             jwt_secret_key=secret,
             env=env,
             enable_api_docs=_env_bool("ENABLE_API_DOCS", False),
@@ -589,8 +691,11 @@ class CentralServerConfig:
             manifest_signing_public_key_b64=(
                 os.getenv("MANIFEST_SIGNING_PUBLIC_KEY") or None
             ),
-            manifest_signing_private_key_b64=(
-                os.getenv("MANIFEST_SIGNING_PRIVATE_KEY") or None
+            relay_pairing_private_key_b64=_env_ed25519_private_key(
+                "RELAY_PAIRING_PRIVATE_KEY"
+            ),
+            release_private_key_left_in_env=bool(
+                (os.getenv("MANIFEST_SIGNING_PRIVATE_KEY") or "").strip()
             ),
             manifest_store_path=_storage_path(
                 "MANIFEST_STORE_PATH",
@@ -627,4 +732,29 @@ class CentralServerConfig:
             google_ads_click_window_days=_env_int_clamped(
                 "GOOGLE_ADS_CLICK_WINDOW_DAYS", 90, 1, 90
             ),
+            cloud_voice_url=normalize_service_url(os.getenv("CLOUD_VOICE_URL") or ""),
+            cloud_voice_api_key=_env_header_token("CLOUD_VOICE_API_KEY"),
+            cloud_voice_model=(os.getenv("CLOUD_VOICE_MODEL") or "").strip() or None,
+            cloud_voice_enabled=_env_bool("CLOUD_VOICE_ENABLED", True),
+            cloud_voice_prompt=(os.getenv("CLOUD_VOICE_PROMPT") or "").strip() or None,
+            cloud_voice_user_daily_seconds=_env_int_clamped(
+                "CLOUD_VOICE_USER_DAILY_SECONDS", 0, 0, 86400
+            ),
+            cloud_voice_global_daily_seconds=_env_int_clamped(
+                "CLOUD_VOICE_GLOBAL_DAILY_SECONDS", 0, 0, 10_000_000
+            ),
+            cloud_voice_max_concurrency=_env_int_clamped(
+                "CLOUD_VOICE_MAX_CONCURRENCY", 4, 1, 64
+            ),
+            cloud_voice_allowed_emails=_env_email_list("CLOUD_VOICE_ALLOWED_EMAILS"),
         )
+        if (
+            config.relay_pairing_private_key_b64
+            and config.relay_pairing_public_key_b64 == config.manifest_signing_public_key_b64
+        ):
+            # The release key would then be back on the relay under a new name.
+            raise ValueError(
+                "RELAY_PAIRING_PRIVATE_KEY is the release signing key. Make a separate "
+                "key with 'python deploy/prod/release_agent.py --new-relay-pairing-key'."
+            )
+        return config

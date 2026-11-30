@@ -3,11 +3,13 @@
 message queue, cancel, permission and form requests, config changes, a
 crash with restart, a sandbox mode that every Restart must apply again,
 a new conversation in the same chat (``new_conversation`` and ``/clear``),
+a fork of the chat into a new one (whole, or up to a chosen answer),
 opening a stored session, the adapter install on first
 use, Send now (steering), command output (and how often it is re-sent),
 signing in from the chat (``sign_in`` and ``/login``),
 turns that another app on the PC runs in a shared Codex session (a Stop it
-never answers, a turn already running when the chat opens), extra folders
+never answers, a turn already running when the chat opens), Codex's async
+questions (a card that does not hold the turn), extra folders
 (``additionalDirectories``), the Antigravity model name resolved into the
 session's options, Antigravity's "conversation already open" lock,
 Cursor's own requests (questions, a plan to accept or to start, tasks), and
@@ -24,10 +26,12 @@ import asyncio
 import functools
 import itertools
 import os
+import re
 import sys
 import threading
 from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -35,9 +39,11 @@ import orjson
 import psutil
 import pytest
 
+from mobaide.acp import fork as fk
 from mobaide.acp import session as session_mod
 from mobaide.acp import signin
 from mobaide.acp.agents import (
+    CODEX_ADAPTER,
     FAKE_SIGNED_OUT_ENV,
     JUNIE_BRAVE_OPTION,
     JUNIE_ERROR_HINTS,
@@ -53,9 +59,10 @@ from mobaide.acp.agents import (
     pi_sign_in_methods,
     resolve_antigravity_config,
 )
+from mobaide.acp.fork import STALE_POINT, answer_fingerprint
 from mobaide.acp.install import AdapterInstallError
 from mobaide.acp.presence import ConversationPresence
-from mobaide.acp.rpc import AcpConnection
+from mobaide.acp.rpc import AcpConnection, AcpRpcError
 from mobaide.acp.session import ChatSession
 from mobaide.acp.wake import COPILOT_CLIENT_META, OPENCODE_CLIENT_META
 from mobaide.core.attention_dedupe import SharedTurnDedupe, real_cwd
@@ -554,6 +561,9 @@ async def open_chat(tmp_path):
         settle: bool = True,
         kind: SessionKind = SessionKind.CLAUDE,
         attention_dedupe: SharedTurnDedupe | None = None,
+        fork_opener: Callable[..., Awaitable[dict[str, Any]]] | None = None,
+        fork_answer: str | None = None,
+        title_prefix: str | None = None,
         **plan_fields: Any,
     ) -> TimelineMirror:
         config = SessionConfig(
@@ -562,6 +572,8 @@ async def open_chat(tmp_path):
             cwd=str(tmp_path),
             ui="chat",
             kind=kind,
+            chat_fork_answer=fork_answer,
+            chat_title_prefix=title_prefix,
         )
         plan = ChatLaunchPlan(
             argv=argv or fake_agent_argv(), env=dict(os.environ), cwd=str(tmp_path), **plan_fields
@@ -572,6 +584,7 @@ async def open_chat(tmp_path):
             agent_title="Claude Code",
             load_session_id=load_session_id,
             attention_dedupe=attention_dedupe,
+            fork_opener=fork_opener,
         )
         sessions.append(session)
         await session.start()
@@ -608,7 +621,7 @@ class TestStart:
         m = await open_chat()
 
         assert m.state["agent"] == {"name": "fake-acp-agent", "title": "Fake Agent", "version": "1.0.0"}
-        assert m.state["prompt_caps"] == {"image": True}
+        assert m.state["prompt_caps"] == {"image": True, "mentions": True}
         assert m.state["cwd"] == str(tmp_path)
         assert isinstance(m.state["acp_session_id"], str) and m.state["acp_session_id"]
         assert [o["id"] for o in m.state["config"]] == ["mode", "model", "effort", "fast"]
@@ -849,8 +862,9 @@ class TestTurns:
             ({"text": "x", "images": [{"mime": "image/png", "data": "@@@"}]}, "An image is not valid base64"),
             ({"text": "x", "images": [{"mime": "image/png", "data": PNG_B64}] * 5}, "Attach at most 4 images"),
             ({"text": "x", "images": "nope"}, "Invalid images"),
+            ({"text": "x", "mentions": "src/app.py"}, "Invalid mentions"),
         ],
-        ids=["empty", "mime", "base64", "count", "shape"],
+        ids=["empty", "mime", "base64", "count", "shape", "mentions-shape"],
     )
     async def test_invalid_prompts_are_refused(self, open_chat, fields, error):
         m = await open_chat()
@@ -1125,6 +1139,145 @@ class TestTurnAttention:
         assert m.session.to_info().attention == "turn_finished"
 
 
+class TestUsageLimitWait:
+    """A Claude prompt refused for a usage limit queues a continue that goes
+    out once the limit resets, without a ``turn_failed`` alert."""
+
+    @staticmethod
+    def _wait(m: TimelineMirror) -> dict[str, Any] | None:
+        return m.state.get("limit_wait")
+
+    async def test_the_continue_waits_first_in_the_queue_until_the_user_writes(self, open_chat):
+        m = await open_chat()
+        await m.command("prompt", text="usagelimit")
+        await m.until(lambda: self._wait(m) is not None and m.status == "ready")
+
+        wait = self._wait(m)
+        assert m.state["queue"] == [
+            {"id": wait["queue_id"], "text": session_mod.AUTO_CONTINUE_PROMPT, "images": 0}
+        ]
+        assert wait["limit_type"] == "five_hour"
+        resets_at = datetime.fromisoformat(wait["resets_at"])
+        continues_at = datetime.fromisoformat(wait["continues_at"])
+        assert continues_at - resets_at == timedelta(seconds=session_mod.LIMIT_WAIT_MARGIN)
+        assert "turn_failed" not in m.attention
+
+        steered = await m.command("steer", queue_id=wait["queue_id"])
+        assert steered["error"] == "This message waits for the usage limit to reset"
+
+        await m.command("prompt", text="hello")
+        await m.until(_turn_done(m, "You said: hello"))
+        assert self._wait(m) is None
+        assert m.state["queue"] == []
+        assert m.texts("user") == ["usagelimit", "hello"]
+
+    async def test_the_continue_goes_out_once_the_limit_resets(self, open_chat, monkeypatch):
+        monkeypatch.setattr(session_mod, "LIMIT_WAIT_MARGIN", 0.0)
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_LIMIT_RESET", "0")
+        m = await open_chat()
+
+        await m.command("prompt", text="usagelimit")
+        await m.until(_turn_done(m, f"You said: {session_mod.AUTO_CONTINUE_PROMPT}"))
+
+        assert m.texts("user") == ["usagelimit", session_mod.AUTO_CONTINUE_PROMPT]
+        assert self._wait(m) is None
+        assert m.state["queue"] == []
+        assert "turn_failed" not in m.attention
+
+    async def test_automatic_continues_stop_after_three_in_a_row(self, open_chat, monkeypatch):
+        monkeypatch.setattr(session_mod, "LIMIT_WAIT_MARGIN", 0.0)
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_LIMIT_RESET", "0")
+        m = await open_chat()
+
+        await m.command("prompt", text="usagelimit 9")
+        await m.until(lambda: "turn_failed" in m.attention and m.status == "ready")
+
+        assert m.texts("user") == ["usagelimit 9"] + [session_mod.AUTO_CONTINUE_PROMPT] * 3
+        assert self._wait(m) is None
+        assert m.state["queue"] == []
+
+    async def test_a_reset_too_far_away_alerts_instead(self, open_chat):
+        m = await open_chat()
+
+        await m.command("prompt", text="weeklylimit")
+        await m.until(lambda: "turn_failed" in m.attention and m.status == "ready")
+
+        assert self._wait(m) is None
+        assert m.state["queue"] == []
+
+    @pytest.mark.parametrize("op", ["dequeue", "new_conversation", "clear", "agent_exit"])
+    async def test_the_wait_ends_with_the_conversation_or_on_request(self, open_chat, op):
+        m = await open_chat()
+        await m.command("prompt", text="usagelimit")
+        await m.until(lambda: self._wait(m) is not None and m.status == "ready")
+
+        if op == "agent_exit":
+            psutil.Process(m.session.pid).kill()
+            await m.until(lambda: m.status == "error" and self._wait(m) is None)
+        else:
+            if op == "clear":
+                op, fields = "prompt", {"text": "/clear"}
+            elif op == "dequeue":
+                fields = {"queue_id": self._wait(m)["queue_id"]}
+            else:
+                fields = {}
+            assert (await m.command(op, **fields))["ok"] is True
+            await m.until(lambda: m.status == "ready" and self._wait(m) is None)
+
+        assert m.state["queue"] == []
+        assert m.session._limit_task is None
+
+    @pytest.mark.parametrize("ends_by", ["dequeue", "send_now_in_agents_own_turn"])
+    async def test_a_message_queued_behind_the_continue_goes_out_without_it(
+        self, open_chat, ends_by
+    ):
+        """The continue holds the messages queued behind it. Removing it
+        sends them; so does Send now on one of them while the agent runs a
+        turn by itself, which starts that message as a prompt."""
+        m = await open_chat(hook_port=HOOK_PORT)
+        await m.command("prompt", text="usagelimit")
+        behind = await m.command("prompt", text="after")
+        await m.until(lambda: self._wait(m) is not None and m.status == "ready")
+        assert [q["text"] for q in m.state["queue"]] == [
+            session_mod.AUTO_CONTINUE_PROMPT,
+            "after",
+        ]
+
+        if ends_by == "dequeue":
+            assert (await m.command("dequeue", queue_id=self._wait(m)["queue_id"]))["ok"] is True
+        else:
+            m.session.on_claude_hook(
+                HookKind.PROMPT_SUBMIT, {"prompt_id": "p1", "prompt": TASK_NOTIFICATION}
+            )
+            await m.until(lambda: m.status == "running")
+            steered = await m.command("steer", queue_id=behind["data"]["queue_id"])
+            assert steered["data"] == {"steered": True}
+            assert self._wait(m) is None
+        await m.until(_turn_done(m, "You said: after"))
+
+        assert self._wait(m) is None
+        assert m.state["queue"] == []
+        assert m.session._limit_task is None
+        assert m.texts("user") == ["usagelimit", "after"]
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({"errorKind": "rate_limit", "rateLimit": {"rateLimitType": "five_hour", "resetsAt": 1_800_000_000}}, (1_800_000_000.0, "five_hour")),
+        ({"errorKind": "rate_limit", "rateLimit": {"resetsAt": 1_800_000_000_000}}, (1_800_000_000.0, None)),
+        ({"errorKind": "rate_limit", "rateLimit": {"resetsAt": True}}, None),
+        ({"errorKind": "rate_limit", "rateLimit": {"resetsAt": 0}}, None),
+        ({"errorKind": "overloaded", "rateLimit": {"resetsAt": 1_800_000_000}}, None),
+        (None, None),
+    ],
+    ids=["seconds", "milliseconds", "bool", "zero", "other-kind", "no-data"],
+)
+def test_usage_limit_reset_reads_the_adapter_error_data(data, expected):
+    exc = AcpRpcError(-32603, "You've hit your session limit", data)
+    assert session_mod._usage_limit_reset(exc) == expected
+
+
 class TestRequests:
     async def _permission(self, m: TimelineMirror) -> dict[str, Any]:
         await m.command("prompt", text="permission")
@@ -1341,6 +1494,184 @@ class TestAgentCancelsRequest:
         agent_text = "".join(m.texts("agent"))
         assert "900 -32800" in agent_text
         assert '"optionId": "allow"' not in agent_text
+
+
+# A prompt asks a permission (id 900); a second one (id 901) follows once the
+# file ``<argv[1]>`` exists. Each answer is shown as agent text,
+# "<id> <optionId>"; the turn ends once both are answered.
+TWO_PERMISSIONS_AGENT = r"""
+import json, os, sys, threading, time
+release = sys.argv[1]
+lock = threading.Lock()
+prompt = None
+answered = set()
+
+def send(message):
+    with lock:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        sys.stdout.flush()
+
+def ask(req_id, tool, title):
+    send({"id": req_id, "method": "session/request_permission", "params": {
+        "sessionId": "two",
+        "toolCall": {"toolCallId": tool, "title": title, "kind": "execute"},
+        "options": [
+            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+            {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        ]}})
+
+def ask_again_when_released():
+    while not os.path.exists(release):
+        time.sleep(0.02)
+    ask(901, "t2", "npm test")
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method is None:
+        outcome = (msg.get("result") or {}).get("outcome") or {}
+        send({"method": "session/update", "params": {"sessionId": "two", "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": f"{msg['id']} {outcome.get('optionId')}\n"}}}})
+        answered.add(msg["id"])
+        if answered == {900, 901}:
+            send({"id": prompt, "result": {"stopReason": "end_turn"}})
+        continue
+    if "id" not in msg:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        result = {"sessionId": "two"}
+    elif method == "session/prompt":
+        prompt = msg["id"]
+        ask(900, "t1", "git push")
+        threading.Thread(target=ask_again_when_released, daemon=True).start()
+        continue
+    else:
+        send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+        continue
+    send({"id": msg["id"], "result": result})
+"""
+
+
+def _two_permissions_agent(release) -> list[str]:
+    return [sys.executable, "-c", TWO_PERMISSIONS_AGENT, str(release)]
+
+
+# Like Claude's ExitPlanMode: a prompt asks to switch out of plan mode, with a
+# one-time allow and reject among its options, and waits for the answer.
+PLAN_APPROVAL_AGENT = r"""
+import json, sys
+
+def send(message):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method is None or "id" not in msg:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        result = {"sessionId": "plan"}
+    elif method == "session/prompt":
+        send({"id": 900, "method": "session/request_permission", "params": {
+            "sessionId": "plan",
+            "toolCall": {"toolCallId": "exit-plan", "title": "Ready to code?", "kind": "switch_mode",
+                         "rawInput": {"plan": "1. Write it"}},
+            "options": [
+                {"optionId": "acceptEdits", "name": "Yes, and auto-accept edits", "kind": "allow_always"},
+                {"optionId": "default", "name": "Yes, and manually approve edits", "kind": "allow_once"},
+                {"optionId": "plan", "name": "No, keep planning", "kind": "reject_once"},
+            ]}})
+        continue
+    else:
+        send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+        continue
+    send({"id": msg["id"], "result": result})
+"""
+PLAN_APPROVAL_AGENT_ARGV = [sys.executable, "-c", PLAN_APPROVAL_AGENT]
+
+
+class TestNotificationAnswer:
+    """The one plain tool permission a notification's Allow or Deny can
+    answer (``attention_request`` on the session row), and ``answer_request``,
+    which ``POST /api/sessions/{id}/chat/respond`` calls."""
+
+    async def test_the_request_left_after_an_answer_gets_an_alert_of_its_own(
+        self, open_chat, tmp_path
+    ):
+        release = tmp_path / "release"
+        m = await open_chat(argv=_two_permissions_agent(release))
+        await m.command("prompt", text="go")
+        await m.until(lambda: "awaiting_permission" in m.attention)
+        (first,) = m.state["requests"]
+
+        # The random part keeps a late action from naming a later request.
+        assert re.fullmatch(r"r:\d+:[0-9a-f]{6}", first["id"])
+        assert m.session.to_info().attention_request == {
+            "id": first["id"],
+            "title": "git push",
+            "tool_kind": "execute",
+            "choices": ["allow_once", "reject_once"],
+        }
+
+        release.touch()
+        await m.until(lambda: len(m.state.get("requests") or []) == 2)
+        await m.until(lambda: "requests" in m.session_events)
+
+        # Two open requests: the row drops the actions, and no new alert rings.
+        assert m.session.to_info().attention_request is None
+        assert m.attention == ["awaiting_permission"]
+        (second,) = [r for r in m.state["requests"] if r["id"] != first["id"]]
+
+        answered = await m.command("respond", request_id=first["id"], option_id="reject")
+        assert answered["ok"] is True
+        await m.until(lambda: m.attention.count("awaiting_permission") == 2)
+
+        assert m.session.to_info().attention_request["id"] == second["id"]
+        with pytest.raises(session_mod.RequestGoneError):
+            m.session.answer_request(first["id"], "allow_once")
+
+        m.session.answer_request(second["id"], "allow_once")
+        await m.until(lambda: m.status == "ready" and "901" in "".join(m.texts("agent")))
+
+        assert "".join(m.texts("agent")) == "900 reject\n901 allow\n"
+        assert m.state["requests"] == []
+        assert m.attention.count("awaiting_permission") == 2
+        assert m.session.to_info().attention_request is None
+        with pytest.raises(session_mod.RequestGoneError):
+            m.session.answer_request(second["id"], "reject_once")
+
+    @pytest.mark.parametrize("case", ["folder_trust", "form", "plan_decision", "plan_approval"])
+    async def test_a_request_that_is_not_a_plain_tool_permission_gets_no_actions(
+        self, open_chat, case
+    ):
+        if case == "folder_trust":
+            m = await open_chat(trust=FakeTrust())
+        elif case == "form":
+            m = await open_chat()
+            await m.command("prompt", text="question")
+        elif case == "plan_decision":
+            # Cursor's plan card: one allow_once and one reject_once, but the
+            # choice is the user's own.
+            m = await open_chat(argv=fake_agent_argv("cursor"))
+            await m.command("prompt", text="plan")
+        else:
+            # Claude's plan approval: a mode switch, not a tool to run.
+            m = await open_chat(argv=PLAN_APPROVAL_AGENT_ARGV)
+            await m.command("prompt", text="go")
+        await m.until(lambda: "awaiting_permission" in m.attention)
+        (request,) = m.state["requests"]
+
+        assert m.session.to_info().attention_request is None
+        with pytest.raises(session_mod.ChatCommandError) as refused:
+            m.session.answer_request(request["id"], "allow_once")
+        assert not isinstance(refused.value, session_mod.RequestGoneError)
 
 
 # Asks one permission whose only options are ``allow_always`` and
@@ -1874,6 +2205,334 @@ class TestNewConversation:
         assert m.texts("user") == ["/clear"]
 
 
+class _ForkOpener:
+    """Stands in for ``SessionManager._open_chat_fork``: opens the forked ACP
+    session as a new chat, with the config it is given, the way Continue a
+    session opens a stored one. After ``hold()`` the next fork waits for
+    ``release()`` before it opens."""
+
+    def __init__(self, open_chat, **plan_fields: Any) -> None:
+        self._open_chat = open_chat
+        # The source chat's plan: the new chat runs the same agent.
+        self._plan_fields = plan_fields
+        self.calls: list[tuple[str, str | None, list[ConfigIntent]]] = []
+        self.opened: list[TimelineMirror] = []
+        self.entered = asyncio.Event()
+        self._gate: asyncio.Future[None] | None = None
+
+    def hold(self) -> None:
+        self._gate = asyncio.get_running_loop().create_future()
+
+    def release(self) -> None:
+        assert self._gate is not None
+        self._gate.set_result(None)
+
+    async def __call__(
+        self, acp_session_id: str, answer: str | None, initial_config: list[ConfigIntent]
+    ) -> dict[str, Any]:
+        self.calls.append((acp_session_id, answer, initial_config))
+        self.entered.set()
+        if self._gate is not None:
+            await self._gate
+        mirror = await self._open_chat(
+            load_session_id=acp_session_id,
+            fork_opener=self,
+            fork_answer=answer,
+            title_prefix="Fork: ",
+            initial_config=list(initial_config),
+            **{"fork_at_answer": True, **self._plan_fields},
+        )
+        self.opened.append(mirror)
+        return {"session_id": mirror.session.session_id, "ui": "chat"}
+
+
+def _fork_points(m: TimelineMirror) -> list[dict[str, Any]]:
+    return [item for item in m.of_type("agent") if item.get("fork_point")]
+
+
+def _record_requests(monkeypatch) -> list[tuple[str, Any]]:
+    """Every request the chats send their agents from now on, as (method, params)."""
+    sent: list[tuple[str, Any]] = []
+    request = AcpConnection.request
+
+    async def record(conn, method, params, timeout=None, **options):
+        sent.append((method, params))
+        return await request(conn, method, params, timeout, **options)
+
+    monkeypatch.setattr(AcpConnection, "request", record)
+    return sent
+
+
+class TestFork:
+    MISMATCH = "The fork may hold more of the conversation than you chose"
+
+    @pytest.fixture(autouse=True)
+    def _fork_store(self, tmp_path, monkeypatch):
+        # The fake agent saves a fork there; the new chat's own process loads it.
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_STORE", str(tmp_path / "forks"))
+        return tmp_path / "forks"
+
+    async def test_a_fork_at_an_answer_opens_a_new_chat_that_ends_with_it(self, open_chat, monkeypatch):
+        """The new chat holds the turns up to the chosen answer, with the
+        settings in use and a title that reads apart from its source. The chat
+        it came from stays as it is, and the copy in its process is closed."""
+        opener = _ForkOpener(open_chat)
+        m = await open_chat(fork_opener=opener, fork_at_answer=True)
+        assert m.state["fork"] == {"chat": True, "at_answer": True}
+        assert (await m.command("set_config", config_id="model", value="fast"))["ok"] is True
+        for turns, text in enumerate(["same", "same", "other"], start=1):
+            await m.command("prompt", text=text)
+            await m.until(lambda: m.status == "ready" and len(_fork_points(m)) == turns)
+        sent = _record_requests(monkeypatch)
+        chosen = _fork_points(m)[1]
+
+        result = await m.command("fork", item_id=chosen["id"])
+
+        assert result["ok"] is True
+        [(fork_id, answer, _config)] = opener.calls
+        [fork] = opener.opened
+        assert result["data"] == {
+            "session_id": fork.session.session_id,
+            "session": {"session_id": fork.session.session_id, "ui": "chat"},
+        }
+        [params] = [params for method, params in sent if method == "session/fork"]
+        assert params["sessionId"] == m.state["acp_session_id"]
+        point = params["_meta"]["jetbrains"]["air"]["fork"]
+        # Two answers have this text: the second one is meant.
+        assert point["messageFingerprint"] == answer == answer_fingerprint("You said: same")
+        assert point["messageOccurrence"] == 2
+        assert ("session/close", {"sessionId": fork_id}) in sent
+
+        assert fork.texts("user") == ["same", "same"]
+        assert [bool(item.get("fork_point")) for item in fork.of_type("agent")] == [True, True]
+        assert self.MISMATCH not in _notices(fork)
+        assert {o["id"]: o["value"] for o in fork.state["config"]}["model"] == "fast"
+        assert m.texts("user") == ["same", "same", "other"]
+        assert m.status == "ready"
+        # The agent sends the fork's title in its replay.
+        assert (m.state["title"], fork.state["title"]) == ("same", "Fork: same")
+        assert fork.session.to_info().title == "Fork: same"
+
+        old_epoch = fork.epoch
+        assert (await fork.command("new_conversation"))["ok"] is True
+        await fork.until(lambda: fork.epoch != old_epoch and fork.status == "ready")
+        await fork.command("prompt", text="next")
+        await fork.until(_turn_done(fork, "You said: next"))
+        assert fork.state["title"] == "next"
+        assert fork.session.to_info().title == "next"
+
+    async def test_a_codex_fork_is_made_in_a_process_of_its_own_so_the_new_chat_can_open_it(
+        self, open_chat, monkeypatch
+    ):
+        """Codex keeps a thread locked to the process that opened it until
+        that process exits, ``session/close`` or not: a fork made on the
+        chat's own connection could not open in the new chat."""
+        plan = {"argv": fake_agent_argv("codex"), "fork_aside": True}
+        opener = _ForkOpener(open_chat, **plan)
+        m = await open_chat(fork_opener=opener, fork_at_answer=True, **plan)
+        for text in ("one", "two"):
+            await m.command("prompt", text=text)
+            await m.until(_turn_done(m, f"You said: {text}"))
+        request = AcpConnection.request
+        forked_on: list[AcpConnection] = []
+
+        async def record(conn, method, params, timeout=None, **options):
+            if method == "session/fork":
+                forked_on.append(conn)
+            return await request(conn, method, params, timeout, **options)
+
+        monkeypatch.setattr(AcpConnection, "request", record)
+
+        result = await m.command("fork", item_id=_fork_points(m)[0]["id"])
+
+        assert result["ok"] is True
+        [fork] = opener.opened
+        assert fork.status == "ready"
+        assert fork.texts("user") == ["one"]
+        [fork_conn] = forked_on
+        assert fork_conn is not m.session._conn
+        assert not fork_conn.alive
+        await m.command("prompt", text="three")
+        await m.until(_turn_done(m, "You said: three"))
+        await fork.command("prompt", text="other")
+        await fork.until(_turn_done(fork, "You said: other"))
+
+    async def test_a_message_sent_while_the_fork_opens_waits_and_then_goes_to_this_chat(
+        self, open_chat
+    ):
+        """The fork copies the chat as it was. A message sent meanwhile is
+        queued and sent here after; a new conversation must not replace the
+        session the fork is made from."""
+        opener = _ForkOpener(open_chat)
+        opener.hold()
+        m = await open_chat(fork_opener=opener)
+        await m.command("prompt", text="hi")
+        await m.until(_turn_done(m, "You said: hi"))
+
+        await m.session.handle_command(b'{"id": "f1", "op": "fork"}')
+        await asyncio.wait_for(opener.entered.wait(), 20)
+        sent = await m.command("prompt", text="also this")
+        refused = await m.command("new_conversation")
+
+        assert sent["data"]["queued"] is True
+        assert [q["text"] for q in m.session.timeline.state["queue"]] == ["also this"]
+        assert refused["ok"] is False
+        assert refused["error"] == "Wait for the fork to open, then try again."
+
+        opener.release()
+        await m.until(lambda: "f1" in m.results)
+        assert m.results["f1"]["ok"] is True
+        await m.until(_turn_done(m, "You said: also this"))
+        assert m.texts("user") == ["hi", "also this"]
+        [fork] = opener.opened
+        assert fork.texts("user") == ["hi"]
+
+    async def test_a_fork_made_after_the_command_timed_out_is_closed_and_blocks_another_until_then(
+        self, open_chat, monkeypatch
+    ):
+        """The agent still makes a fork the client gave up on: its copy is
+        closed in this chat's process when it comes, and no new chat opens.
+        Until then another fork is refused."""
+        opener = _ForkOpener(open_chat)
+        m = await open_chat(fork_opener=opener)
+        await m.command("prompt", text="hi")
+        await m.until(_turn_done(m, "You said: hi"))
+        request = AcpConnection.request
+        sent: list[tuple[AcpConnection, str, Any]] = []
+        made: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        resume = asyncio.get_running_loop().create_future()
+        closed = asyncio.Event()
+
+        async def hold_the_first_fork(conn, method, params, timeout=None, **options):
+            sent.append((conn, method, params))
+            result = await request(conn, method, params, timeout, **options)
+            if method == "session/fork" and not made.done():
+                made.set_result(result["sessionId"])
+                await resume
+            elif method == "session/close":
+                closed.set()
+            return result
+
+        monkeypatch.setattr(AcpConnection, "request", hold_the_first_fork)
+        fork_timeout = fk.FORK_TIMEOUT
+        monkeypatch.setattr(fk, "FORK_TIMEOUT", 0.01)
+
+        late = await m.command("fork")
+        refused = await m.command("fork")
+
+        assert late["ok"] is False
+        assert late["error"] == (
+            "The agent did not make the fork in time. A copy may still appear in Continue a session in New session."
+        )
+        assert refused["ok"] is False
+        assert refused["error"] == "The last fork is still being made. Try again in a moment."
+        assert [method for _, method, _ in sent if method.startswith("session/")] == ["session/fork"]
+
+        fork_id = await asyncio.wait_for(made, 20)
+        resume.set_result(None)
+        await asyncio.wait_for(closed.wait(), 20)
+
+        [(fork_conn, _, _)] = [entry for entry in sent if entry[1] == "session/fork"]
+        [(close_conn, _, close_params)] = [entry for entry in sent if entry[1] == "session/close"]
+        assert close_params == {"sessionId": fork_id}
+        assert close_conn is fork_conn
+        assert opener.calls == []
+        assert m.status == "ready"
+
+        monkeypatch.setattr(fk, "FORK_TIMEOUT", fork_timeout)
+        assert (await m.command("fork"))["ok"] is True
+        assert len(opener.opened) == 1
+
+    @pytest.mark.parametrize("case", ["nothing_yet", "turn_running", "stopped_answer", "unknown_item"])
+    async def test_a_fork_that_cannot_be_made_is_refused_before_the_agent_is_asked(
+        self, open_chat, monkeypatch, case
+    ):
+        opener = _ForkOpener(open_chat)
+        m = await open_chat(fork_opener=opener, fork_at_answer=True)
+        fields: dict[str, Any] = {}
+        if case == "turn_running":
+            await m.command("prompt", text="slow")
+            await m.until(lambda: m.status == "running")
+        elif case == "stopped_answer":
+            # Only a turn that ended by itself has a final answer.
+            await m.command("prompt", text="slow")
+            await m.until(lambda: m.status == "running" and bool(m.texts("agent")))
+            await m.command("cancel")
+            await m.until(lambda: m.status == "ready")
+            [partial] = m.of_type("agent")
+            assert not partial.get("fork_point")
+            fields = {"item_id": partial["id"]}
+        elif case == "unknown_item":
+            await m.command("prompt", text="hi")
+            await m.until(_turn_done(m, "You said: hi"))
+            fields = {"item_id": "m:999"}
+        sent = _record_requests(monkeypatch)
+
+        result = await m.command("fork", **fields)
+
+        expected = {
+            "nothing_yet": "Send a message first: there is nothing to fork yet.",
+            "turn_running": session_mod.FORK_BUSY,
+            "stopped_answer": STALE_POINT,
+            "unknown_item": STALE_POINT,
+        }[case]
+        assert result["ok"] is False
+        assert result["error"] == expected
+        assert [method for method, _ in sent if method == "session/fork"] == []
+        assert opener.calls == []
+
+    @pytest.mark.parametrize(
+        ("argv", "fork_at_answer", "expected", "error"),
+        [
+            (None, False, {"chat": True, "at_answer": False}, "Claude Code can only fork the whole chat"),
+            (MINI_AGENT_ARGV, True, {"chat": False, "at_answer": False}, "Claude Code cannot fork a chat"),
+        ],
+        ids=["agent-that-copies-the-whole-chat", "agent-without-fork"],
+    )
+    async def test_the_state_offers_only_the_forks_the_agent_can_make(
+        self, open_chat, argv, fork_at_answer, expected, error
+    ):
+        m = await open_chat(argv=argv, fork_opener=_ForkOpener(open_chat), fork_at_answer=fork_at_answer)
+        await m.command("prompt", text="hi")
+        await m.until(lambda: m.status == "ready" and bool(m.texts("agent")))
+
+        assert m.state["fork"] == expected
+        assert _fork_points(m) == []
+        result = await m.command("fork", item_id=m.of_type("agent")[-1]["id"])
+        assert result["error"] == error
+
+    async def test_a_replay_offers_the_answer_of_each_finished_turn_but_not_of_a_stopped_one(
+        self, open_chat, _fork_store
+    ):
+        """Claude Code replays a turn the user stopped as its partial answer
+        and then a marker message: that answer is not a fork point."""
+        turns = [
+            {"user": "Fix the login", "messages": [{"id": "a1", "text": "Looking at login.py"}]},
+            {"user": "[Request interrupted by user]", "messages": []},
+            {"user": "Go on", "messages": [{"id": "a2", "text": "Fixed the null check."}]},
+            {"user": "Thanks", "messages": [{"id": "a3", "text": "Glad to help."}]},
+        ]
+        _fork_store.mkdir()
+        (_fork_store / "fork-stored.json").write_bytes(orjson.dumps({"turns": turns}))
+
+        m = await open_chat(
+            load_session_id="fork-stored", fork_opener=_ForkOpener(open_chat), fork_at_answer=True
+        )
+
+        assert {item["text"]: bool(item.get("fork_point")) for item in m.of_type("agent")} == {
+            "Looking at login.py": False,
+            "Fixed the null check.": True,
+            "Glad to help.": True,
+        }
+
+    async def test_a_fork_that_does_not_end_with_the_chosen_answer_says_so(self, open_chat):
+        """An agent that ignored the fork point copied more than the user chose."""
+        m = await open_chat(load_session_id="conv-1", fork_answer=answer_fingerprint("An earlier answer"))
+
+        notices = [n for n in m.of_type("notice") if n["title"] == self.MISMATCH]
+        assert [n["severity"] for n in notices] == ["warning"]
+
+
 class TestSyncAndStop:
     async def test_sync_replays_missed_events_or_sends_a_snapshot(self, open_chat):
         m = await open_chat()
@@ -1978,7 +2637,7 @@ class TestAdapterInstall:
     @pytest.mark.parametrize(
         "failure",
         [
-            AdapterInstallError("Could not download @agentclientprotocol/codex-acp@2.5.0: E404"),
+            AdapterInstallError(f"Could not download {CODEX_ADAPTER.spec}: E404"),
             RuntimeError("the adapter folder is locked"),
         ],
         ids=["install-error", "unexpected-error"],
@@ -1995,7 +2654,7 @@ class TestAdapterInstall:
 
     async def test_a_failed_install_shows_the_error_and_restart_tries_again(self, open_chat):
         outcomes: list[Any] = [
-            AdapterInstallError("Could not download @agentclientprotocol/codex-acp@2.5.0: E404"),
+            AdapterInstallError(f"Could not download {CODEX_ADAPTER.spec}: E404"),
             fake_agent_argv(),
         ]
 
@@ -2007,7 +2666,7 @@ class TestAdapterInstall:
 
         m = await open_chat(ensure_argv=ensure)
 
-        message = "Could not download @agentclientprotocol/codex-acp@2.5.0: E404"
+        message = f"Could not download {CODEX_ADAPTER.spec}: E404"
         assert m.status == "error"
         assert m.state["error"] == message
         assert m.texts("error") == [message]
@@ -2135,6 +2794,74 @@ class TestSteering:
         await m.until(_turn_done(m, "echo later"))
 
 
+def _statuses(frames: list[dict[str, Any]]) -> list[str]:
+    seen: list[str] = []
+    for frame in frames:
+        if frame["t"] == "snapshot" and "status" in frame["state"]:
+            seen.append(frame["state"]["status"])
+        elif frame["t"] == "events":
+            seen += [
+                ev["patch"]["status"]
+                for ev in frame["events"]
+                if ev["type"] == "state" and "status" in ev["patch"]
+            ]
+    return seen
+
+
+class TestAntigravitySteering:
+    """agy has no ``_session/steering``: Send now is a second ``session/prompt``,
+    which agy takes by answering the running prompt ``end_turn`` at once."""
+
+    async def test_send_now_hands_the_running_turn_over_to_the_new_prompt(self, open_chat):
+        m = await open_chat(argv=fake_agent_argv("antigravity"), steer_by_prompt=True)
+        assert m.state["steering"] is True
+        await m.command("prompt", text="slow")
+        await m.until(lambda: m.status == "running" and bool(m.of_type("agent")))
+        queued = await m.command("prompt", text="also check the README")
+        before = len(m.frames)
+
+        steered = await m.command("steer", queue_id=queued["data"]["queue_id"])
+
+        assert steered["data"] == {"steered": True}
+        await m.until(
+            lambda: any("(Noted mid-turn: also check the README)" in t for t in m.texts("agent"))
+        )
+        assert m.state["queue"] == []
+        assert m.texts("user") == ["slow", "also check the README"]
+        # The first prompt's end_turn does not end the turn the user sees.
+        assert m.status == "running"
+        assert m.of_type("turn_end") == []
+        assert "ready" not in _statuses(m.frames[before:])
+
+        await m.command("cancel")
+        await m.until(lambda: m.status == "ready" and bool(m.of_type("turn_end")))
+
+        assert [t["stop_reason"] for t in m.of_type("turn_end")] == ["cancelled"]
+        # Steered, so never sent again as a prompt of its own.
+        assert m.texts("user") == ["slow", "also check the README"]
+        assert not any("You said:" in t for t in m.texts("agent"))
+
+    async def test_send_now_waits_while_a_request_is_open(self, open_chat):
+        m = await open_chat(argv=fake_agent_argv("antigravity"), steer_by_prompt=True)
+        await m.command("prompt", text="permission")
+        await m.until(lambda: bool(m.state.get("requests")))
+        request = m.state["requests"][0]
+        queued = await m.command("prompt", text="later")
+        queue_id = queued["data"]["queue_id"]
+
+        refused = await m.command("steer", queue_id=queue_id)
+
+        assert refused["error"] == "Answer the open request first, then send the message"
+        assert [q["id"] for q in m.state["queue"]] == [queue_id]
+        assert m.state["requests"] == [request]
+
+        await m.command("respond", request_id=request["id"], option_id="allow")
+        await m.until(_turn_done(m, "You said: later"))
+
+        assert m.texts("user") == ["permission", "later"]
+        assert any("The build folder is gone." in t for t in m.texts("agent"))
+
+
 class TestExternalTurns:
     """Codex's shared app-server: a message typed into Codex on the PC runs
     a turn this chat did not start (``threadStatus`` in ``_meta``)."""
@@ -2176,6 +2903,28 @@ class TestExternalTurns:
         await m.until(lambda: m.status == "ready" and m.state["cancelling"] is False)
         assert "This answer is for a message typed into Codex on the PC." not in m.texts("agent")
 
+    async def test_the_answer_of_the_other_turn_is_a_fork_point_unless_stopped_here(self, open_chat):
+        """The other turn ends by itself (``threadStatus`` idle): its answer
+        is a final one. After Stop in this chat, its answer is not."""
+        m = await open_chat(
+            argv=fake_agent_argv("codex"), fork_opener=_ForkOpener(open_chat), fork_at_answer=True
+        )
+        assert m.state["fork"] == {"chat": True, "at_answer": True}
+        own = "Sure. Watch for a message from your PC next."
+        other = "This answer is for a message typed into Codex on the PC."
+        await self._external_turn_running(m)
+
+        await m.until(lambda: m.status == "ready" and other in m.texts("agent"))
+
+        assert [item["text"] for item in _fork_points(m)] == [own, other]
+
+        await m.command("prompt", text="external")
+        await m.until(lambda: m.status == "running" and len(m.of_type("agent")) == 4)
+        assert (await m.command("cancel"))["data"] == {"cancelled": True}
+        await m.until(lambda: m.status == "ready" and m.state["cancelling"] is False)
+
+        assert [item["text"] for item in _fork_points(m)] == [own, other, own]
+
     async def test_a_stop_the_other_app_never_answers_frees_the_chat(self, open_chat, monkeypatch):
         """Its app-server went away: no idle status ever comes."""
         monkeypatch.setattr(session_mod, "CANCEL_GRACE", 0.5)
@@ -2208,6 +2957,60 @@ class TestExternalTurns:
         await m.until(_turn_done(m, "echo hello"))
         assert m.texts("user") == ["hello"]
         assert m.state["queue"] == []
+
+
+class TestCodexAsyncQuestion:
+    """codex-acp relays ``request_user_input_async`` as a form
+    (``_meta.codex.delivery: "async"``) that does not hold the turn: the
+    card shows while Codex works on, and goes when the turn ends."""
+
+    async def test_the_card_shows_while_the_turn_runs_and_the_answer_goes_back(
+        self, open_chat, monkeypatch
+    ):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_ASYNC_WORK", "30")
+        m = await open_chat(argv=fake_agent_argv("codex"))
+        await m.command("prompt", text="async question")
+        await m.until(lambda: bool(m.state.get("requests")))
+        (request,) = m.state["requests"]
+
+        assert request["kind"] == "form"
+        assert [f["key"] for f in request["fields"]] == ["question_0", "question_0_note"]
+        await m.until(lambda: "awaiting_permission" in m.attention)
+        before = "".join(m.texts("agent")).count("Working")
+        await m.until(lambda: "".join(m.texts("agent")).count("Working") > before)
+        assert m.status == "running"
+
+        ok = await m.command(
+            "respond",
+            request_id=request["id"],
+            action="accept",
+            values={"question_0": "Production", "question_0_note": "after the tests"},
+        )
+
+        assert ok["ok"] is True
+        said = 'Using your answer: {"question_0": "Production", "question_0_note": "after the tests"}'
+        await m.until(lambda: m.status == "ready" and _says(m, said))
+        assert m.state["requests"] == []
+
+    async def test_an_unanswered_card_is_withdrawn_when_the_turn_ends(self, open_chat, monkeypatch):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_ASYNC_WORK", "0.3")
+        m = await open_chat(argv=fake_agent_argv("codex"))
+
+        await m.command("prompt", text="async question")
+        await m.until(lambda: m.status == "ready" and _says(m, "No answer came, so I used Staging."))
+
+        assert _asked(m.frames)
+        assert m.state["requests"] == []
+        assert m.session.to_info().attention != "awaiting_permission"
+        request_id = next(
+            ev["patch"]["requests"][0]["id"]
+            for f in m.frames
+            if f["t"] == "events"
+            for ev in f["events"]
+            if ev["type"] == "state" and ev["patch"].get("requests")
+        )
+        late = await m.command("respond", request_id=request_id, action="decline")
+        assert late["error"] == "This request was already answered"
 
 
 def _sent_items(m: TimelineMirror, item_id: str) -> list[dict[str, Any]]:
@@ -3068,10 +3871,11 @@ def _slow_mode_agent(log, hold) -> list[str]:
     return [sys.executable, "-c", SLOW_MODE_AGENT, str(log), str(hold)]
 
 # Opens any stored session by replaying the session updates that argv[1]
-# holds as a JSON list.
+# holds as a JSON list; those in argv[2], if any, follow the load's answer.
 REPLAY_AGENT = r"""
 import json, sys
 updates = json.loads(sys.argv[1])
+after = json.loads(sys.argv[2]) if len(sys.argv) > 2 else []
 
 def send(message):
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
@@ -3087,7 +3891,11 @@ for line in sys.stdin:
         for body in updates:
             send({"method": "session/update",
                   "params": {"sessionId": msg["params"]["sessionId"], "update": body}})
-        result = {}
+        send({"id": msg["id"], "result": {}})
+        for body in after:
+            send({"method": "session/update",
+                  "params": {"sessionId": msg["params"]["sessionId"], "update": body}})
+        continue
     else:
         send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
         continue
@@ -3095,8 +3903,16 @@ for line in sys.stdin:
 """
 
 
-def _replay_agent(updates: list[dict[str, Any]]) -> list[str]:
-    return [sys.executable, "-c", REPLAY_AGENT, orjson.dumps(updates).decode()]
+def _replay_agent(
+    updates: list[dict[str, Any]], after: list[dict[str, Any]] | None = None
+) -> list[str]:
+    return [
+        sys.executable,
+        "-c",
+        REPLAY_AGENT,
+        orjson.dumps(updates).decode(),
+        orjson.dumps(after or []).decode(),
+    ]
 
 
 class TestCursorChat:
@@ -3670,6 +4486,16 @@ class TestClientCapabilities:
         await open_chat(load_session_id="conv-9", argv=_stored_title_agent(log, "replayed"))
 
         assert self._capabilities(log) == session_mod.CLIENT_CAPABILITIES
+
+    async def test_a_plan_with_subagents_declares_them(self, open_chat, tmp_path):
+        log = tmp_path / "agent.log"
+
+        await open_chat(
+            load_session_id="conv-9", argv=_stored_title_agent(log, "replayed"), subagents=True
+        )
+
+        assert self._capabilities(log) == {**session_mod.CLIENT_CAPABILITIES, "subagents": {}}
+        assert "subagents" not in session_mod.CLIENT_CAPABILITIES
 
 
 _NOTES_PATH = "/project/notes.md"
@@ -4478,7 +5304,14 @@ class TestSignIn:
         m = await open_chat(**self._pi())
         await m.until(lambda: m.status == "error" and _sign_in(m) is not None)
         assert m.state["error"] == self.NOT_SIGNED_IN
-        assert [x["id"] for x in _sign_in(m)["methods"]] == ["openai-codex", "anthropic"]
+        assert [x["id"] for x in _sign_in(m)["methods"]] == [
+            "openai-codex",
+            "anthropic",
+            "openrouter-key",
+            "google-key",
+            "openai-key",
+            "anthropic-key",
+        ]
         assert _sign_in(m)["text"] == PI_SIGN_IN_PROMPT
 
         await m.command("sign_in", action="start", method="openai-codex")
@@ -5675,3 +6508,753 @@ class TestWakeAfterTurn:
         await m.until(lambda: m.status == "ready")
         assert m.session.to_info().attention == "turn_finished"
         assert wake_windows.pending == 0
+
+
+
+# A Claude-like agent whose subagent outlives the turn's cancel: it asks
+# permission (request 900) and waits. Cancelling the parent ends the prompt
+# only; cancelling the subagent reports idle. The answer to 900 goes to the
+# file named by argv[1].
+SUBAGENT_OUTLIVES_CANCEL_AGENT = r"""
+import json, sys
+SID, CHILD = "parent", "parent-agent-1"
+prompt = None
+
+def send(message):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+    sys.stdout.flush()
+
+def update(sid, body):
+    send({"method": "session/update", "params": {"sessionId": sid, "update": body}})
+
+def subagent(state):
+    update(SID, {"sessionUpdate": "subagent_update", "sessionId": CHILD, "title": "Run the tests",
+                 "capabilities": {"cancel": {}}, "state": state})
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method is None:
+        if msg.get("id") == 900:
+            with open(sys.argv[1], "w", encoding="utf-8") as answer:
+                json.dump(msg.get("result"), answer)
+        continue
+    if method == "session/cancel":
+        if msg["params"]["sessionId"] == SID and prompt is not None:
+            send({"id": prompt, "result": {"stopReason": "cancelled"}})
+            prompt = None
+        elif msg["params"]["sessionId"] == CHILD:
+            subagent({"state": "idle", "stopReason": "cancelled"})
+        continue
+    if "id" not in msg:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif method == "session/new":
+        result = {"sessionId": SID}
+    elif method == "session/prompt":
+        prompt = msg["id"]
+        subagent({"state": "running"})
+        update(CHILD, {"sessionUpdate": "tool_call", "toolCallId": "run", "title": "pytest -q",
+                       "kind": "execute", "status": "pending"})
+        subagent({"state": "requires_action"})
+        send({"id": 900, "method": "session/request_permission", "params": {
+            "sessionId": CHILD,
+            "toolCall": {"toolCallId": "run", "title": "pytest -q", "kind": "execute"},
+            "options": [{"optionId": "allow", "name": "Allow once", "kind": "allow_once"}]}})
+        continue
+    else:
+        send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+        continue
+    send({"id": msg["id"], "result": result})
+"""
+
+
+class TestSubagents:
+    """ACP subagent sessions (``clientCapabilities.subagents``), against the
+    fake agent's ``subagent`` scenario: each child is a ``subagent`` item
+    with its task, checklist and answer; its tool calls are tool items of its
+    own (``<child id>:<tool call id>``). The Claude and Codex flavors send
+    the stable form, Cursor the draft form."""
+
+    FOREGROUND = "Find the login code"
+    BACKGROUND = "Run the tests"
+    ANSWER = "The login handler checks the user in login.py, line 12."
+
+    @staticmethod
+    def _card(m: TimelineMirror, title: str) -> dict[str, Any]:
+        (card,) = [item for item in m.of_type("subagent") if item["title"] == title]
+        return card
+
+    @staticmethod
+    def _tools_of(m: TimelineMirror, card: dict[str, Any]) -> list[dict[str, Any]]:
+        prefix = f"{card['subagent_id']}:"
+        return [item for item in m.of_type("tool") if item["id"].startswith(prefix)]
+
+    @staticmethod
+    async def _run(m: TimelineMirror, answer: str = "The tests run in the background.") -> None:
+        await m.command("prompt", text="subagent")
+        await m.until(lambda: m.status == "ready" and _says(m, answer))
+
+    async def test_a_subagent_is_a_card_with_its_task_checklist_tool_calls_and_answer(
+        self, open_chat, monkeypatch
+    ):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "30")
+        m = await open_chat(subagents=True)
+
+        await self._run(m)
+
+        done = self._card(m, self.FOREGROUND)
+        assert done["id"] == f"sa:{done['subagent_id']}"
+        assert done["parent_subagent_id"] is None
+        assert (done["description"], done["task"]) == (
+            "Explore",
+            "Find where the login handler checks the user.",
+        )
+        assert (done["state"], done["stop_reason"], done["can_cancel"]) == ("idle", "end_turn", False)
+        assert done["result"] == self.ANSWER
+        assert [(e["content"], e["status"]) for e in done["plan"]] == [
+            ("Find the handler", "completed"),
+            ("Check the user test", "completed"),
+        ]
+        (read,) = self._tools_of(m, done)
+        assert (read["subagent_id"], read["title"], read["status"]) == (
+            done["subagent_id"],
+            "Find the login code: Read login.py",
+            "completed",
+        )
+        # The child's checklist and its own text stay on its card.
+        assert not m.state.get("plan")
+        assert not _says(m, "line 12")
+
+        running = self._card(m, self.BACKGROUND)
+        assert (running["state"], running["can_cancel"]) == ("running", True)
+        assert running["task"] == "Run the test suite and report failures."
+        (run,) = self._tools_of(m, running)
+        assert (run["title"], run["status"]) == ("Run the tests: pytest -q", "in_progress")
+
+    async def test_the_chat_s_stop_spares_a_running_subagent_and_its_own_stop_ends_it(
+        self, open_chat, monkeypatch
+    ):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "30")
+        m = await open_chat(subagents=True)
+        await self._run(m)
+        card = self._card(m, self.BACKGROUND)
+        (run,) = self._tools_of(m, card)
+
+        await m.command("prompt", text="slow")
+        await m.until(lambda: m.status == "running" and _says(m, "Working"))
+        await m.command("cancel")
+        await m.until(lambda: m.status == "ready" and bool(m.of_type("turn_end")))
+
+        assert m.of_type("turn_end")[0]["stop_reason"] == "cancelled"
+        assert m.items[run["id"]]["status"] == "in_progress"
+        assert self._card(m, self.BACKGROUND)["state"] == "running"
+
+        ok = await m.command("cancel_subagent", subagent_id=card["subagent_id"])
+
+        assert ok["ok"] is True
+        await m.until(lambda: self._card(m, self.BACKGROUND)["state"] == "idle")
+        stopped = self._card(m, self.BACKGROUND)
+        assert (stopped["stop_reason"], stopped["can_cancel"]) == ("cancelled", False)
+        await m.until(lambda: m.items[run["id"]]["status"] == "cancelled")
+        assert self._card(m, self.FOREGROUND)["state"] == "idle"
+        again = await m.command("cancel_subagent", subagent_id=card["subagent_id"])
+        assert again["error"] == "This subagent cannot be stopped"
+        unknown = await m.command("cancel_subagent", subagent_id="no-such-agent")
+        assert unknown["error"] == "Unknown subagent"
+
+    async def test_a_foreground_subagent_the_chat_s_stop_ends_takes_its_request_with_it(
+        self, open_chat
+    ):
+        m = await open_chat(subagents=True)
+        await m.command("prompt", text="subagent permission")
+        await m.until(lambda: bool(m.state.get("requests")))
+        (request,) = m.state["requests"]
+        await m.until(lambda: self._card(m, self.FOREGROUND)["state"] == "requires_action")
+        card = self._card(m, self.FOREGROUND)
+
+        tool = m.items[request["tool_call_id"]]
+        assert request["tool_call_id"].startswith(f"{card['subagent_id']}:")
+        assert (tool["subagent_id"], tool["title"]) == (
+            card["subagent_id"],
+            "Find the login code: rm -rf build/",
+        )
+
+        await m.command("cancel")
+
+        await m.until(lambda: m.state["requests"] == [])
+        late = await m.command("respond", request_id=request["id"], option_id="allow")
+        assert late["ok"] is False
+        await m.until(lambda: m.status == "ready" and bool(m.of_type("turn_end")))
+        await m.until(lambda: self._card(m, self.FOREGROUND)["state"] == "idle")
+        ended = self._card(m, self.FOREGROUND)
+        assert (ended["stop_reason"], ended["result"]) == ("cancelled", None)
+        read = next(t for t in self._tools_of(m, ended) if t["title"].endswith("Read login.py"))
+        await m.until(lambda: m.items[read["id"]]["status"] == "cancelled")
+        assert m.state["requests"] == []
+
+    async def test_a_request_from_a_session_never_announced_is_refused(self, open_chat):
+        m = await open_chat(argv=CLIENT_REQUEST_AGENT_ARGV, subagents=True)
+        call = {
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "someone-else",
+                "toolCall": {"toolCallId": "t1", "title": "rm -rf build/", "kind": "execute"},
+                "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+            },
+        }
+
+        await m.command("prompt", text=orjson.dumps(call).decode())
+        await m.until(lambda: m.status == "ready" and bool(m.texts("agent")))
+
+        assert orjson.loads(m.texts("agent")[-1]) == {"error": -32602}
+        assert not _asked(m.frames)
+        assert "t1" not in m.items
+
+    async def test_codex_subagents_answer_with_their_last_message_and_keep_the_chat_working(
+        self, open_chat, monkeypatch
+    ):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "30")
+        m = await open_chat(argv=fake_agent_argv("codex"), subagents=True)
+
+        await self._run(m)
+
+        assert self._card(m, self.FOREGROUND)["result"] == self.ANSWER
+        card = self._card(m, self.BACKGROUND)
+        assert card["can_cancel"] is True
+        await m.until(lambda: m.state.get("background") == "working")
+        assert m.session.to_info().activity == "working"
+
+        ok = await m.command("cancel_subagent", subagent_id=card["subagent_id"])
+
+        assert ok["ok"] is True
+        await m.until(lambda: m.state.get("background") is None)
+        assert self._card(m, self.BACKGROUND)["state"] == "idle"
+        assert m.session.to_info().activity == "idle"
+
+    async def test_cursor_s_draft_subagent_is_a_card_tied_to_the_tool_call_that_launched_it(
+        self, open_chat, monkeypatch
+    ):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "0.2")
+        m = await open_chat(argv=fake_agent_argv("cursor"), kind=SessionKind.CURSOR, subagents=True)
+
+        await self._run(m, answer="The subagent finished: all 12 tests passed.")
+
+        (card,) = m.of_type("subagent")
+        assert (card["title"], card["task"]) == ("shell", "Run the test suite and report failures.")
+        assert (card["state"], card["stop_reason"], card["can_cancel"]) == ("idle", "end_turn", False)
+        # Cursor sends the answer only as the launching tool call's output.
+        await m.until(lambda: self._card(m, "shell")["result"] == "All 12 tests passed.")
+        (run,) = self._tools_of(m, card)
+        assert (run["subagent_id"], run["status"]) == (card["subagent_id"], "completed")
+        (launch,) = [
+            item
+            for item in m.of_type("tool")
+            if item.get("subagent_id") == card["subagent_id"] and item is not run
+        ]
+        assert not launch["id"].startswith(f"{card['subagent_id']}:")
+        assert launch["status"] == "completed"
+
+    async def test_a_replayed_subagent_keeps_its_tool_calls_and_cannot_be_stopped(self, open_chat):
+        m = await open_chat(load_session_id="external-1111", subagents=True)
+        await m.until(lambda: m.state.get("title") == "Earlier session")
+
+        (card,) = m.of_type("subagent")
+        child = "external-1111-replay-agent"
+        assert card["subagent_id"] == child
+        assert (card["state"], card["can_cancel"], card["task"]) == (
+            "idle",
+            False,
+            "Find the login handler.",
+        )
+        assert m.items[f"{child}:replay-read"]["subagent_id"] == child
+        assert "replay-read" not in m.items
+
+    async def test_the_chat_s_stop_keeps_a_waiting_subagent_s_request_until_it_reports_idle(
+        self, open_chat, tmp_path
+    ):
+        answer = tmp_path / "answer.json"
+        m = await open_chat(
+            argv=[sys.executable, "-c", SUBAGENT_OUTLIVES_CANCEL_AGENT, str(answer)], subagents=True
+        )
+        await m.command("prompt", text="work")
+        await m.until(lambda: bool(m.state.get("requests")))
+        (request,) = m.state["requests"]
+
+        await m.command("cancel")
+        await m.until(lambda: m.status == "ready" and bool(m.of_type("turn_end")))
+
+        assert [r["id"] for r in m.state["requests"]] == [request["id"]]
+        assert self._card(m, "Run the tests")["state"] == "requires_action"
+        assert not answer.exists()
+
+        ok = await m.command("cancel_subagent", subagent_id="parent-agent-1")
+
+        assert ok["ok"] is True
+        await m.until(lambda: self._card(m, "Run the tests")["state"] == "idle")
+        assert self._card(m, "Run the tests")["stop_reason"] == "cancelled"
+        assert m.state["requests"] == []
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 10
+        while not answer.exists() or not answer.read_text(encoding="utf-8"):
+            assert loop.time() < deadline
+            await asyncio.sleep(0.02)
+        assert orjson.loads(answer.read_text(encoding="utf-8")) == {"outcome": {"outcome": "cancelled"}}
+
+    async def test_after_a_load_a_subagent_the_agent_reports_running_runs_and_the_rest_are_unknown(
+        self, open_chat
+    ):
+        def subagent(child: str, title: str) -> dict[str, Any]:
+            return {
+                "sessionUpdate": "subagent_update",
+                "sessionId": child,
+                "title": title,
+                "capabilities": {"cancel": {}},
+                "state": {"state": "running"},
+            }
+
+        replayed = [subagent("live", "Run the tests"), subagent("left", "Explore")]
+        current = [
+            subagent("live", "Run the tests"),
+            {"sessionUpdate": "session_info_update", "title": "Loaded"},
+        ]
+        m = await open_chat(
+            argv=_replay_agent(replayed, current), load_session_id="stored-1", subagents=True
+        )
+        await m.until(lambda: m.state.get("title") == "Loaded" and len(m.of_type("subagent")) == 2)
+
+        live, left = self._card(m, "Run the tests"), self._card(m, "Explore")
+        assert (live["state"], live["can_cancel"]) == ("running", True)
+        assert (left["state"], left["can_cancel"]) == ("unknown", False)
+
+    async def test_the_agent_s_exit_leaves_no_subagent_running(self, open_chat, monkeypatch):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "30")
+        m = await open_chat(subagents=True)
+        await self._run(m)
+        card = self._card(m, self.BACKGROUND)
+
+        await m.command("prompt", text="crash")
+        await m.until(lambda: m.status == "error")
+        await m.until(lambda: self._card(m, self.BACKGROUND)["state"] == "unknown")
+
+        assert self._card(m, self.BACKGROUND)["can_cancel"] is False
+        gone = await m.command("cancel_subagent", subagent_id=card["subagent_id"])
+        assert gone["error"] == "Unknown subagent"
+
+
+_SUGGESTED = "Run the tests and fix what breaks"
+
+
+def _suggestion_update(*texts: str) -> dict[str, Any]:
+    return {
+        "sessionUpdate": "prompt_suggestions_update",
+        "suggestions": [{"prompt": [{"type": "text", "text": text}]} for text in texts],
+    }
+
+
+def _suggestion_patches(m: TimelineMirror) -> list[Any]:
+    """Each ``prompt_suggestions`` value the session sent, in order."""
+    return [
+        ev["patch"]["prompt_suggestions"]
+        for f in m.frames
+        if f["t"] == "events"
+        for ev in f["events"]
+        if ev["type"] == "state" and "prompt_suggestions" in ev["patch"]
+    ]
+
+
+class TestPromptSuggestions:
+    """Claude Code's predicted next prompt (``prompt_suggestions_update``) as
+    the ``prompt_suggestions`` state key: shown after a turn, withdrawn when
+    the user moves on."""
+
+    async def test_a_suggestion_after_a_turn_stays_until_the_next_prompt_is_dispatched(self, open_chat):
+        m = await open_chat()
+        assert m.state["prompt_suggestions"] == []
+
+        await m.command("prompt", text="suggest something")
+        await m.until(lambda: m.state.get("prompt_suggestions") == [{"text": _SUGGESTED}])
+
+        assert m.status == "ready"
+        assert not any(_SUGGESTED in (item.get("text") or "") for item in m.items.values())
+        seen = len(m.frames)
+
+        await m.command("prompt", text="hello")
+        await m.until(_turn_done(m, "You said: hello"))
+
+        assert m.state["prompt_suggestions"] == []
+        running = next(
+            ev["patch"]
+            for f in m.frames[seen:]
+            if f["t"] == "events"
+            for ev in f["events"]
+            if ev["type"] == "state" and ev["patch"].get("status") == "running"
+        )
+        assert running["prompt_suggestions"] == []
+
+    @pytest.mark.parametrize("op", ["new_conversation", "clear"])
+    async def test_a_new_conversation_clears_the_suggestion(self, open_chat, op):
+        m = await open_chat()
+        await m.command("prompt", text="suggest something")
+        await m.until(lambda: m.state.get("prompt_suggestions") == [{"text": _SUGGESTED}])
+
+        if op == "clear":
+            assert (await m.command("prompt", text="/clear"))["ok"] is True
+        else:
+            assert (await m.command("new_conversation"))["ok"] is True
+        await m.until(lambda: m.status == "ready" and m.state.get("prompt_suggestions") == [])
+
+        assert _suggestion_patches(m)[-1] == []
+
+    async def test_a_steer_clears_the_suggestion(self, open_chat):
+        m = await open_chat()
+        await m.command("prompt", text="slow")
+        await m.until(lambda: m.status == "running" and bool(m.of_type("agent")))
+        _agent_sends_to(m, _suggestion_update("Also check the docs"))
+        await m.until(lambda: m.state.get("prompt_suggestions") == [{"text": "Also check the docs"}])
+        queued = await m.command("prompt", text="also check the README")
+
+        await m.command("steer", queue_id=queued["data"]["queue_id"])
+
+        await m.until(lambda: m.state["queue"] == [] and m.state.get("prompt_suggestions") == [])
+        await m.command("cancel")
+        await m.until(lambda: m.status == "ready")
+
+    async def test_a_malformed_update_is_ignored_and_an_empty_one_withdraws(self, open_chat):
+        m = await open_chat(argv=MINI_AGENT_ARGV)
+        items_before = dict(m.items)
+
+        seen = len(_suggestion_patches(m))
+
+        _agent_sends(m, _suggestion_update("Commit it"))
+        await m.until(lambda: m.state.get("prompt_suggestions") == [{"text": "Commit it"}])
+        _agent_sends(m, {"sessionUpdate": "prompt_suggestions_update", "suggestions": "Push it"})
+        _agent_sends(m, {"sessionUpdate": "prompt_suggestions_update"})
+        _agent_sends(m, _suggestion_update("  "))
+        await m.until(lambda: m.state.get("prompt_suggestions") == [])
+
+        assert _suggestion_patches(m)[seen:] == [[{"text": "Commit it"}], []]
+        assert m.items == items_before
+        assert m.status == "ready"
+        assert m.session.to_info().attention is None
+
+    async def test_an_agent_exit_clears_the_suggestion_and_a_late_one_is_ignored(self, open_chat):
+        m = await open_chat(argv=MINI_AGENT_ARGV)
+        _agent_sends(m, _suggestion_update("Commit it"))
+        await m.until(lambda: m.state.get("prompt_suggestions") == [{"text": "Commit it"}])
+
+        psutil.Process(m.session.pid).kill()
+        await m.until(lambda: m.status == "error")
+
+        assert m.state["prompt_suggestions"] == []
+        _agent_sends(m, _suggestion_update("Push it"))
+        await m.session.handle_command(b'{"op": "sync"}')
+        await m.until(lambda: m.frames[-1]["t"] == "snapshot")
+        assert m.state["prompt_suggestions"] == []
+
+
+def _agent_sends_to(m: TimelineMirror, update: dict[str, Any]) -> None:
+    """Apply one ``session/update`` as if the agent of the chat's session sent it."""
+    m.session._on_notification(
+        "session/update", {"sessionId": m.state["acp_session_id"], "update": update}
+    )
+
+
+# Logs each ``session/prompt`` and ``_session/steering`` request as one JSON
+# line ``{"method", "params"}`` to argv[1]. Advertises steering and takes a
+# steering request at once. The prompt ``hold`` streams "Working" and is
+# answered only by ``session/cancel``; any other prompt is echoed.
+MENTIONS_AGENT = r"""
+import json, sys
+log = open(sys.argv[1], "a", encoding="utf-8")
+pending = None
+
+def send(message):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+    sys.stdout.flush()
+
+def chunk(text):
+    send({"method": "session/update", "params": {"sessionId": "mentions", "update": {
+        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method is None:
+        continue
+    params = msg.get("params") or {}
+    if method in ("session/prompt", "_session/steering"):
+        log.write(json.dumps({"method": method, "params": params}) + "\n")
+        log.flush()
+    if method == "session/cancel":
+        if pending is not None:
+            send({"id": pending, "result": {"stopReason": "cancelled"}})
+            pending = None
+        continue
+    if "id" not in msg:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": 1, "_meta": {"steering": {"supported": True}}, "agentCapabilities": {}}
+    elif method == "session/new":
+        result = {"sessionId": "mentions"}
+    elif method == "session/prompt":
+        text = " ".join(b.get("text", "") for b in params["prompt"] if b.get("type") == "text")
+        if text == "hold":
+            chunk("Working")
+            pending = msg["id"]
+            continue
+        chunk("echo " + text)
+        result = {"stopReason": "end_turn"}
+    elif method == "_session/steering":
+        result = {"outcome": "injected"}
+    else:
+        send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+        continue
+    send({"id": msg["id"], "result": result})
+"""
+
+
+def _mentions_agent(log) -> list[str]:
+    return [sys.executable, "-c", MENTIONS_AGENT, str(log)]
+
+
+def _links(params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [block for block in params["prompt"] if block["type"] == "resource_link"]
+
+
+def _file_chips(item: dict[str, Any]) -> list[str]:
+    return [a["name"] for a in item["attachments"] if a["kind"] == "file"]
+
+
+class TestMentions:
+    """Files a prompt names with ``@``: checked against the session folder,
+    sent to the agent as ``resource_link`` blocks next to the text, and shown
+    as file chips on the user's message, live and after a replay."""
+
+    @pytest.fixture
+    def tree(self, tmp_path) -> Path:
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "config.json").write_text("{}")
+        (tmp_path / "docs").mkdir()
+        return tmp_path
+
+    async def test_mentions_reach_the_agent_as_resource_links_and_show_as_file_chips(
+        self, open_chat, tree
+    ):
+        log = tree / "agent.log"
+        m = await open_chat(argv=_mentions_agent(log))
+        text = "Explain @src/config.json and @docs/"
+
+        await m.command("prompt", text=text, mentions=["src/config.json", "docs/"])
+        await m.until(_turn_done(m, f"echo {text}"))
+
+        assert _params_of(log, "session/prompt")[0]["prompt"] == [
+            {"type": "text", "text": text},
+            {
+                "type": "resource_link",
+                "uri": (tree / "src" / "config.json").as_uri(),
+                "name": "config.json",
+                "title": "src/config.json",
+                "mimeType": "application/json",
+            },
+            # A folder's URI ends with "/", so a replay can tell it apart.
+            {"type": "resource_link", "uri": (tree / "docs").as_uri() + "/", "name": "docs", "title": "docs"},
+        ]
+        user = m.of_type("user")[0]
+        assert user["text"] == text
+        assert user["attachments"] == [
+            {"kind": "file", "name": "src/config.json"},
+            {"kind": "file", "name": "docs/"},
+        ]
+
+    async def test_mentions_outside_the_folder_or_missing_are_dropped(
+        self, open_chat, tree, tmp_path_factory
+    ):
+        outside = tmp_path_factory.mktemp("outside")
+        (outside / "secret.txt").write_text("x")
+        if sys.platform != "win32":
+            (tree / "escape").symlink_to(outside)
+        log = tree / "agent.log"
+        m = await open_chat(argv=_mentions_agent(log))
+        refused = [
+            "/etc/hosts",
+            str(outside / "secret.txt"),
+            "../outside/secret.txt",
+            "src/../../secret.txt",
+            "./src/config.json",
+            "escape/secret.txt",
+            "missing.txt",
+            "C:/Windows/win.ini",
+            "\\\\server\\share\\x",
+            "src/a\x00b",
+            "a" * (session_mod.MENTION_PATH_MAX + 1),
+            "",
+            42,
+        ]
+        # The same file three ways: sent once.
+        same = ["src/config.json", "src\\config.json", "src/config.json/"]
+        # Only the first MENTIONS_MAX entries of a prompt are looked at.
+        batches = [[*refused[:7], "src/config.json"], [*refused[7:], *same]]
+
+        for n, batch in enumerate(batches):
+            await m.command("prompt", text=f"look {n}", mentions=batch)
+            await m.until(_turn_done(m, f"echo look {n}"))
+
+        assert [[link["title"] for link in _links(p)] for p in _params_of(log, "session/prompt")] == [
+            ["src/config.json"],
+            ["src/config.json"],
+        ]
+        assert [_file_chips(u) for u in m.of_type("user")] == [["src/config.json"]] * 2
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="a backslash is a separator on Windows")
+    async def test_a_backslash_in_a_posix_file_name_is_kept(self, open_chat, tmp_path):
+        # The listing offers "back\slash.txt" as is; reading it as a folder
+        # dropped the mention.
+        (tmp_path / "back\\slash.txt").write_text("x")
+        log = tmp_path / "agent.log"
+        m = await open_chat(argv=_mentions_agent(log))
+
+        await m.command("prompt", text="look", mentions=["back\\slash.txt"])
+        await m.until(_turn_done(m, "echo look"))
+
+        assert [link["title"] for link in _links(_params_of(log, "session/prompt")[0])] == [
+            "back\\slash.txt"
+        ]
+
+    async def test_only_the_first_ten_mentions_are_looked_at(self, open_chat, tmp_path):
+        names = [f"f{n:02}.txt" for n in range(session_mod.MENTIONS_MAX + 2)]
+        for name in names:
+            (tmp_path / name).write_text("x")
+        log = tmp_path / "agent.log"
+        m = await open_chat(argv=_mentions_agent(log))
+
+        # A dropped entry still uses up one of the ten: no later one takes its place.
+        await m.command("prompt", text="many", mentions=["missing.txt", *names])
+        await m.until(_turn_done(m, "echo many"))
+
+        kept = names[: session_mod.MENTIONS_MAX - 1]
+        assert [link["title"] for link in _links(_params_of(log, "session/prompt")[0])] == kept
+        assert _file_chips(m.of_type("user")[0]) == kept
+
+    async def test_an_agent_without_prompt_links_gets_the_text_only(self, open_chat, tree):
+        log = tree / "agent.log"
+        m = await open_chat(argv=_mentions_agent(log), prompt_links=False)
+
+        await m.command("prompt", text="read @src/config.json", mentions=["src/config.json"])
+        await m.until(_turn_done(m, "echo read @src/config.json"))
+
+        assert _params_of(log, "session/prompt")[0]["prompt"] == [
+            {"type": "text", "text": "read @src/config.json"}
+        ]
+        assert _file_chips(m.of_type("user")[0]) == ["src/config.json"]
+
+    @pytest.mark.parametrize(
+        ("path", "guessed", "sent"),
+        [
+            ("src/app.ts", "video/mp2t", None),
+            ("dist/app.zip", "application/zip", None),
+            ("src/app.py", "text/x-python", "text/x-python"),
+            ("logo.png", "image/png", "image/png"),
+        ],
+        ids=["ts-as-video", "archive", "text", "image"],
+    )
+    def test_a_file_link_names_only_a_type_an_agent_reads(
+        self, monkeypatch, tmp_path, path, guessed, sent
+    ):
+        # The host's table answers guess_type; pinned, so each host maps the same.
+        monkeypatch.setattr(session_mod.mimetypes, "guess_type", lambda _p, strict=True: (guessed, None))
+        mention = session_mod._Mention(path=path, abs_path=str(tmp_path / path), is_dir=False)
+
+        [link] = session_mod._prompt_blocks("", [], [mention])
+
+        assert link.get("mimeType") == sent
+
+    async def test_queued_messages_keep_their_mentions_through_send_now_and_the_queue(
+        self, open_chat, tree
+    ):
+        log = tree / "agent.log"
+        m = await open_chat(argv=_mentions_agent(log))
+        await m.command("prompt", text="hold")
+        await m.until(lambda: "Working" in m.texts("agent"))
+        steered = await m.command("prompt", text="also @docs/", mentions=["docs/"])
+        queued = await m.command("prompt", text="then @src/config.json", mentions=["src/config.json"])
+
+        result = await m.command("steer", queue_id=steered["data"]["queue_id"])
+        assert result["data"] == {"steered": True}
+        await m.command("cancel")
+        await m.until(_turn_done(m, "echo then @src/config.json"))
+
+        [steering] = _params_of(log, "_session/steering")
+        assert [link["title"] for link in _links(steering)] == ["docs"]
+        prompts = _params_of(log, "session/prompt")
+        assert [[link["title"] for link in _links(p)] for p in prompts] == [[], ["src/config.json"]]
+        assert queued["data"]["queued"] is True
+        assert [(u["text"], _file_chips(u)) for u in m.of_type("user")] == [
+            ("hold", []),
+            ("also @docs/", ["docs/"]),
+            ("then @src/config.json", ["src/config.json"]),
+        ]
+
+    async def test_replayed_file_links_show_as_file_chips(self, open_chat, tree):
+        inside = (tree / "src" / "config.json").as_uri()
+        replayed = (
+            f"Explain @src/config.json\n\n[@config.json]({inside}) "
+            "[@notes.md](file:///elsewhere/notes.md)"
+        )
+        updates = [
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": replayed}},
+            _agent_text("Done."),
+        ]
+
+        m = await open_chat(load_session_id="stored-1", argv=_replay_agent(updates))
+        await m.until(lambda: "Done." in m.texts("agent"))
+
+        user = m.of_type("user")[0]
+        assert user["text"] == "Explain @src/config.json"
+        # A file under the session folder by its path there; any other by its name.
+        assert user["attachments"] == [
+            {"kind": "file", "name": "src/config.json"},
+            {"kind": "file", "name": "notes.md"},
+        ]
+
+    @pytest.mark.parametrize("form", ["block", "claude", "copilot"])
+    async def test_a_replay_shows_the_file_chips_the_live_message_showed(
+        self, open_chat, tree, form
+    ):
+        """Each form an agent replays the links it was sent in: as the
+        ``resource_link`` blocks (Antigravity, OpenCode), as one
+        ``[@name](uri)`` text chunk each (Claude Code, Codex), or as
+        ``[Resource link: uri]`` lines after the text (Copilot)."""
+        (tree / "src" / "my notes.md").write_text("x")
+        log = tree / "agent.log"
+        live = await open_chat(argv=_mentions_agent(log))
+        text = "Explain @src/config.json, @src/my notes.md and @docs/"
+        await live.command(
+            "prompt", text=text, mentions=["src/config.json", "src/my notes.md", "docs/"]
+        )
+        await live.until(_turn_done(live, f"echo {text}"))
+        links = _links(_params_of(log, "session/prompt")[0])
+
+        def user_chunk(content: dict[str, Any]) -> dict[str, Any]:
+            return {"sessionUpdate": "user_message_chunk", "content": content}
+
+        if form == "block":
+            replayed = [user_chunk({"type": "text", "text": text}), *map(user_chunk, links)]
+        elif form == "claude":
+            replayed = [user_chunk({"type": "text", "text": text})] + [
+                user_chunk({"type": "text", "text": f"[@{link['name']}]({link['uri']})"})
+                for link in links
+            ]
+        else:
+            lines = "".join(f"\n[Resource link: {link['uri']}]" for link in links)
+            replayed = [user_chunk({"type": "text", "text": text + lines})]
+        m = await open_chat(
+            load_session_id="stored-1", argv=_replay_agent([*replayed, _agent_text("Done.")])
+        )
+        await m.until(lambda: "Done." in m.texts("agent"))
+
+        user = m.of_type("user")[0]
+        assert user["text"] == text
+        assert _file_chips(user) == _file_chips(live.of_type("user")[0])
+        assert _file_chips(user) == ["src/config.json", "src/my notes.md", "docs/"]

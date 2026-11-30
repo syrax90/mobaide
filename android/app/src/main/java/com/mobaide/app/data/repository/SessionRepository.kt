@@ -1,5 +1,6 @@
 package com.mobaide.app.data.repository
 
+import com.mobaide.app.data.chat.ChatMentions
 import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.RestApi
@@ -10,6 +11,7 @@ import com.mobaide.app.data.network.dto.CodexLoginResponse
 import com.mobaide.app.data.network.dto.CreateSessionRequest
 import com.mobaide.app.data.network.dto.GitHubSetupRequest
 import com.mobaide.app.data.network.dto.ScrollbackResponse
+import com.mobaide.app.data.network.dto.SessionFileEntry
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.VersionInfoResponse
 import kotlinx.coroutines.CoroutineScope
@@ -81,6 +83,11 @@ class SessionRepository(
         return created
     }
 
+    /** A session the agent created for this client (a forked chat), seeded like [createSession]. */
+    fun noteCreatedSession(session: SessionResponse) {
+        _sessions.update { it.upsert(session) }
+    }
+
     private fun List<SessionResponse>.upsert(session: SessionResponse): List<SessionResponse> =
         if (any { it.session_id == session.session_id }) {
             map { if (it.session_id == session.session_id) session else it }
@@ -94,6 +101,8 @@ class SessionRepository(
     suspend fun listChatSessions(kind: String, cwd: String?, cursor: String?): ChatStoredSessionsResponse =
         restApi.listChatSessions(kind, cwd, cursor)
 
+    suspend fun deleteChatSession(kind: String, sessionId: String) = restApi.deleteChatSession(kind, sessionId)
+
     /** One-shot Codex sign-in; the successful retry reconciles the session list
      *  via the existing `SessionsChanged` subscription above. */
     suspend fun codexLogin(apiKey: String): CodexLoginResponse = restApi.codexLogin(apiKey)
@@ -102,6 +111,10 @@ class SessionRepository(
      *  A stateless read, not server-pushed state, so it stays a plain pass-through
      *  (like [codexLogin]) rather than a cached StateFlow with an event subscription. */
     suspend fun getAgentVersion(): VersionInfoResponse = restApi.getAgentVersion()
+
+    /** The agent's best matches for an `@` mention in a chat session's folder. */
+    suspend fun listSessionFiles(sessionId: String, q: String): List<SessionFileEntry> =
+        restApi.listSessionFiles(sessionId, q, ChatMentions.SUGGESTIONS_LIMIT).entries
 
     suspend fun deleteSession(
         sessionId: String,

@@ -187,6 +187,21 @@ def _pin_pi_binary(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _pin_saved_windows_path(monkeypatch):
+    """Pin the saved (registry) PATH to empty for every test.
+
+    On a Windows host a PATH miss re-reads the registry PATH and appends its
+    folders, so a test that empties PATH to model a missing CLI would find the
+    host's real install. Tests of the re-read re-patch
+    ``host_path._saved_windows_path`` in their test body.
+    """
+    from mobaide.core import host_path
+
+    monkeypatch.setattr(host_path, "_saved_windows_path", lambda: [])
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _pin_model_enumeration(monkeypatch):
     """Pin the model-enumeration subprocess seams to canned failures.
 
@@ -224,6 +239,24 @@ def _pin_voice_state_prefix(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(
         voice_service, "state_prefix",
         lambda *_a, **_kw: tmp_path_factory.mktemp("state"),
+    )
+    yield
+
+@pytest.fixture(autouse=True)
+def _no_real_sleep_lock(monkeypatch):
+    """No test takes a real OS sleep lock.
+
+    ``create_app`` builds its ``AgentSettingsService`` on the real state
+    prefix, and a lifespan's ``start()`` re-applies a stored
+    ``keep_awake: true`` — on a developer machine that would be the real
+    agent's choice. Without a backend the service can only answer
+    "unsupported". Tests of keep-awake inject a fake backend.
+    """
+    from mobaide.agent.settings import service as agent_settings_service
+
+    monkeypatch.setattr(
+        agent_settings_service, "detect_backend",
+        lambda: (None, "Tests never take a real sleep lock."),
     )
     yield
 

@@ -74,7 +74,9 @@ from mobaide.agent.git.changes_conflicts import (
     take_session_conflict,
 )
 from mobaide.agent.fs.models import FS_CAPABILITIES
+from mobaide.agent.updater import newer_version
 from mobaide.agent.fs.service import FsListError, list_dirs
+from mobaide.agent.fs.session_files import list_session_files
 from mobaide.agent.git.changes_jobs import job_registry
 from mobaide.agent.git.changes_models import (
     GIT_CAPABILITIES,
@@ -157,6 +159,7 @@ from mobaide.agent.sessions.models import (
     CursorOptionsModel,
     JunieOptionsModel,
     PiOptionsModel,
+    ChatRespondRequest,
     CreateSessionRequest,
 )
 from mobaide.agent.ws.session_list import (
@@ -167,6 +170,15 @@ from mobaide.linear.scanner import (
     AutoScanCapacityReached,
 )
 from mobaide.linear.worktree import WorktreeCreationError
+from mobaide.agent.settings.models import (
+    AGENT_SETTINGS_CAPABILITIES,
+    KeepAwakeSettingsRequest,
+)
+from mobaide.agent.settings.service import (
+    EVENT_TYPE as AGENT_SETTINGS_EVENT,
+    AgentSettingsError,
+    AgentSettingsService,
+)
 from mobaide.voice.errors import VoiceError
 from mobaide.voice.errors import http_error_for as voice_http_error_for
 from mobaide.voice.models import (
@@ -187,7 +199,11 @@ from mobaide.acp.wire import (
     FRAME_CHAT_COMMAND,
     LEGACY_CLIENT_NOTICE,
     is_chat_session,
+    answer_chat_request,
+    delete_chat_session,
     list_chat_sessions,
+    match_chat_respond_route,
+    match_chat_session_route,
     match_chat_sessions_route,
 )
 
@@ -275,12 +291,24 @@ _LINEAR_DISCOVERY_ROUTE = re.compile(r"^/api/projects/[^/]+/linear/(labels|state
 # even the Git screen's own list request — until it ends.
 _GIT_ITEMS_DELETE_ROUTE = re.compile(r"^/api/projects/[^/]+/git/items:delete$")
 MAX_GIT_PROXY_TASKS = 4
+# The base-branch listing fetches the remotes first, so it runs aside too, in
+# its own set: four long delete batches must not turn the picker into a 503.
+_GIT_WORKTREE_BASES_ROUTE = re.compile(r"^/api/projects/[^/]+/git/worktree-bases$")
+MAX_WORKTREE_BASES_TASKS = 4
+# The composer's @ suggestions list a session's folder: git or a walk can
+# take seconds on a large tree, so they run aside too.
+_SESSION_FILES_ROUTE = re.compile(r"^/api/sessions/([^/]+)/files$")
+MAX_FILES_PROXY_TASKS = 8
 # Session creation runs aside as well: a worktree create fetches from the
 # remote and holds the repo lock, and an inline await would freeze input to
 # every session and the pings until it ends.
 MAX_SESSION_CREATE_TASKS = 8
 _VOICE_ROUTE = re.compile(r"^/api/voice/(status|install|install/cancel|model|dictations|cleanup|cleanup/settings)$")
 _VOICE_DICTATION_ROUTE = re.compile(r"^/api/voice/dictations/([^/]+)(?:/(audio|finish))?$")
+# Applying keep-awake on Linux starts an inhibitor and waits for it to take
+# its lock, so these routes run aside from the tunnel reader too.
+_AGENT_SETTINGS_PATH = "/api/agent/settings"
+MAX_SETTINGS_PROXY_TASKS = 8
 
 # PTY frame type bytes — must stay in sync with agent/ws/session_io.py.
 FRAME_OUTPUT = b"o"
@@ -439,6 +467,14 @@ def _attention_user_event(payload: object) -> dict[str, object] | None:
         value = session.get(key)
         if value is not None:
             slim[key] = value
+    # Never the request's title: it can hold the command itself, and an APNs
+    # alert built from this payload passes through Apple.
+    request = session.get("attention_request")
+    if isinstance(request, dict) and isinstance(request.get("id"), str) and request["id"]:
+        slim["request_id"] = request["id"]
+        tool_kind = request.get("tool_kind")
+        if isinstance(tool_kind, str) and tool_kind:
+            slim["request_tool_kind"] = tool_kind
     return {
         "type": "user_event",
         "kind": "session.attention",
@@ -514,12 +550,16 @@ class RelayClient:
         # (the reply goes out on whichever tunnel is live when they finish)
         # and are cancelled only by ``stop()``.
         self._voice_proxy_tasks: set[asyncio.Task] = set()
+        self._settings_proxy_tasks: set[asyncio.Task] = set()
         # In-flight ``/api/chat/{kind}/sessions`` listings, run aside for the
         # same reason (the first one starts the agent process).
         self._chat_proxy_tasks: set[asyncio.Task] = set()
         self._autoscan_proxy_tasks: set[asyncio.Task] = set()
         # In-flight ``POST /api/projects/{name}/git/items:delete`` batches.
         self._git_proxy_tasks: set[asyncio.Task] = set()
+        self._worktree_bases_tasks: set[asyncio.Task] = set()
+        # In-flight ``GET /api/sessions/{id}/files`` listings.
+        self._files_proxy_tasks: set[asyncio.Task] = set()
         # In-flight session creates (``POST /api/sessions`` and the legacy
         # ``create_session`` control message).
         self._session_create_tasks: set[asyncio.Task] = set()
@@ -564,9 +604,12 @@ class RelayClient:
         self._cancel_all_subtasks()
         for task in [
             *self._voice_proxy_tasks,
+            *self._settings_proxy_tasks,
             *self._chat_proxy_tasks,
             *self._autoscan_proxy_tasks,
             *self._git_proxy_tasks,
+            *self._worktree_bases_tasks,
+            *self._files_proxy_tasks,
             *self._session_create_tasks,
         ]:
             task.cancel()
@@ -883,7 +926,12 @@ class RelayClient:
             path = str(ctrl.get("path", ""))
             if path.startswith(_VOICE_PATH_PREFIX):
                 self._spawn_voice_proxy(ctrl)
-            elif match_chat_sessions_route(path) is not None:
+            elif path == _AGENT_SETTINGS_PATH or path.startswith(_AGENT_SETTINGS_PATH + "/"):
+                self._spawn_settings_proxy(ctrl)
+            elif (
+                match_chat_sessions_route(path) is not None
+                or match_chat_session_route(path) is not None
+            ):
                 self._spawn_chat_proxy(ctrl)
             elif (
                 path.startswith(_AUTOSCAN_GITHUB_PREFIX)
@@ -893,6 +941,16 @@ class RelayClient:
                 self._spawn_autoscan_proxy(ctrl, ws)
             elif _GIT_ITEMS_DELETE_ROUTE.match(path):
                 self._spawn_git_proxy(ctrl)
+            elif _GIT_WORKTREE_BASES_ROUTE.match(path):
+                self._spawn_aside(
+                    ctrl,
+                    self._worktree_bases_tasks,
+                    MAX_WORKTREE_BASES_TASKS,
+                    self._run_git_proxy,
+                    "relay-worktree-bases",
+                )
+            elif _SESSION_FILES_ROUTE.match(path):
+                self._spawn_files_proxy(ctrl)
             elif (
                 path == "/api/sessions"
                 and str(ctrl.get("method", "GET")).upper() == "POST"
@@ -1013,6 +1071,15 @@ class RelayClient:
                 )
             except Exception:
                 logger.exception("relay.events_snapshot.voice_publish_failed")
+
+        agent_settings = getattr(self._app_state, "agent_settings", None)
+        if isinstance(agent_settings, AgentSettingsService):
+            try:
+                self._event_bus.publish(
+                    AGENT_SETTINGS_EVENT, agent_settings.status().model_dump(mode="json")
+                )
+            except Exception:
+                logger.exception("relay.events_snapshot.agent_settings_publish_failed")
 
         try:
             await ws.send(
@@ -1805,8 +1872,11 @@ class RelayClient:
                             build_chat_capabilities,
                             getattr(self._app_state, "chat_agents", None) or {},
                         ),
+                        "agent_settings": AGENT_SETTINGS_CAPABILITIES,
                     },
-                    "latest_agent_version": (manifest or {}).get("version"),
+                    "latest_agent_version": newer_version(
+                        (manifest or {}).get("version"), __version__
+                    ),
                 },
             }
 
@@ -2003,6 +2073,20 @@ class RelayClient:
                     "body": {"detail": "Session not found"},
                 }
 
+        chat_session_id = match_chat_respond_route(path)
+        if chat_session_id is not None and method == "POST":
+            try:
+                answer = ChatRespondRequest.model_validate(body or {})
+            except ValidationError as exc:
+                return {
+                    "status": 422,
+                    "body": {"detail": _scrub_validation_errors(exc)},
+                }
+            status_code, payload = await answer_chat_request(
+                self._session_manager, chat_session_id, answer.request_id, answer.choice
+            )
+            return {"status": status_code, "body": payload}
+
         m = _re.match(r"^/api/sessions/([^/]+)/scrollback$", path)
         if m and method == "GET":
             session_id = m.group(1)
@@ -2040,6 +2124,10 @@ class RelayClient:
         if session_git_resp is not None:
             return session_git_resp
 
+        files_resp = await self._dispatch_session_files(method, path, query)
+        if files_resp is not None:
+            return files_resp
+
         linear_resp = await self._dispatch_linear_discovery(method, path)
         if linear_resp is not None:
             return linear_resp
@@ -2047,6 +2135,10 @@ class RelayClient:
         voice_resp = await self._dispatch_voice(method, path, body)
         if voice_resp is not None:
             return voice_resp
+
+        settings_resp = await self._dispatch_agent_settings(method, path, body)
+        if settings_resp is not None:
+            return settings_resp
 
         if method == "GET" and path == "/api/fs/dirs":
             q = (query or {}).get("q") or None
@@ -2687,6 +2779,63 @@ class RelayClient:
             },
         )
 
+    def _spawn_settings_proxy(self, ctrl: dict) -> None:
+        self._spawn_aside(
+            ctrl,
+            self._settings_proxy_tasks,
+            MAX_SETTINGS_PROXY_TASKS,
+            self._run_settings_proxy,
+            "relay-settings-proxy",
+        )
+
+    async def _run_settings_proxy(self, ctrl: dict) -> None:
+        method = str(ctrl.get("method", "GET")).upper()
+        path = str(ctrl.get("path", ""))
+        try:
+            result = await self._dispatch_agent_settings(method, path, ctrl.get("body"))
+            if result is None:
+                result = {
+                    "status": 404,
+                    "body": {"detail": f"Unknown proxy route: {method} {path}"},
+                }
+        except Exception as exc:
+            logger.warning("relay.proxy_request_failed path=%s: %s", path, exc)
+            result = {"status": 500, "body": {"detail": str(exc)}}
+        await self._send_proxy_result(ctrl, result)
+
+    async def _dispatch_agent_settings(
+        self, method: str, path: str, body: dict | None
+    ) -> dict | None:
+        """``/api/agent/settings`` with the same service calls, models and
+        error bodies as ``mobaide.agent.settings.router``; ``None`` for any
+        other path."""
+        if path not in (_AGENT_SETTINGS_PATH, _AGENT_SETTINGS_PATH + "/keep_awake"):
+            return None
+        service = getattr(self._app_state, "agent_settings", None)
+        if not isinstance(service, AgentSettingsService):
+            return {
+                "status": 503,
+                "body": {
+                    "detail": {
+                        "code": "settings_unavailable",
+                        "message": "Agent settings are not available.",
+                    }
+                },
+            }
+        try:
+            if method == "GET" and path == _AGENT_SETTINGS_PATH:
+                resp = service.status()
+            elif method == "PUT" and path.endswith("/keep_awake"):
+                request = KeepAwakeSettingsRequest.model_validate(body or {})
+                resp = await service.set_keep_awake(request.enabled)
+            else:
+                return None
+        except ValidationError as exc:
+            return {"status": 422, "body": {"detail": _scrub_validation_errors(exc)}}
+        except AgentSettingsError as exc:
+            return {"status": exc.status, "body": {"detail": exc.detail()}}
+        return {"status": 200, "body": resp.model_dump(mode="json")}
+
     def _spawn_autoscan_proxy(self, ctrl: dict, ws: ClientConnection) -> None:
         """Run an Auto Scan route aside from the tunnel reader: each call to
         GitHub or Linear can take seconds."""
@@ -2714,8 +2863,8 @@ class RelayClient:
         await self._send_proxy_result(ctrl, result)
 
     def _spawn_chat_proxy(self, ctrl: dict) -> None:
-        """A stored-chat-sessions listing: its first call starts the agent
-        process, which takes seconds."""
+        """A stored-chat-sessions listing or delete: the first call starts
+        the agent process, which takes seconds."""
         self._spawn_aside(
             ctrl,
             self._chat_proxy_tasks,
@@ -2750,13 +2899,72 @@ class RelayClient:
             result = {"status": 500, "body": {"detail": str(exc)}}
         await self._send_proxy_result(ctrl, result)
 
+    def _spawn_files_proxy(self, ctrl: dict) -> None:
+        self._spawn_aside(
+            ctrl,
+            self._files_proxy_tasks,
+            MAX_FILES_PROXY_TASKS,
+            self._run_files_proxy,
+            "relay-session-files",
+        )
+
+    async def _run_files_proxy(self, ctrl: dict) -> None:
+        method = str(ctrl.get("method", "GET")).upper()
+        path = str(ctrl.get("path", ""))
+        try:
+            result = await self._dispatch_session_files(method, path, ctrl.get("query"))
+            if result is None:
+                result = {
+                    "status": 404,
+                    "body": {"detail": f"Unknown proxy route: {method} {path}"},
+                }
+        except Exception as exc:
+            logger.warning("relay.proxy_request_failed path=%s: %s", path, exc)
+            result = {"status": 500, "body": {"detail": str(exc)}}
+        await self._send_proxy_result(ctrl, result)
+
+    async def _dispatch_session_files(
+        self, method: str, path: str, query: dict | None
+    ) -> dict | None:
+        """``GET /api/sessions/{id}/files`` with the same service call and
+        bodies as ``mobaide.agent.fs.router``; ``None`` for any other route."""
+        m = _SESSION_FILES_ROUTE.match(path)
+        if m is None or method != "GET":
+            return None
+        session_id = m.group(1)
+        session = await self._session_manager.get_session(session_id)
+        if session is None:
+            return {
+                "status": 404,
+                "body": {"detail": f"Session '{session_id}' not found"},
+            }
+        q = query or {}
+        raw_limit = q.get("limit")
+        try:
+            limit = int(raw_limit) if raw_limit is not None else None
+        except (TypeError, ValueError):
+            return {"status": 422, "body": {"detail": "limit must be an integer"}}
+        try:
+            listing = await list_session_files(session.to_info().cwd, q.get("q"), limit)
+        except FsListError as exc:
+            return {"status": exc.status, "body": {"detail": exc.detail}}
+        return {"status": 200, "body": listing.model_dump()}
+
     async def _run_chat_proxy(self, ctrl: dict) -> None:
         method = str(ctrl.get("method", "GET")).upper()
         path = str(ctrl.get("path", ""))
         query = ctrl.get("query") or {}
         kind = match_chat_sessions_route(path)
+        stored = match_chat_session_route(path)
         try:
-            if method != "GET" or kind is None:
+            if method == "DELETE" and stored is not None:
+                status, body = await delete_chat_session(
+                    getattr(self._app_state, "chat_catalog", None),
+                    self._session_manager,
+                    *stored,
+                )
+                result = {"status": status, "body": body}
+            elif method != "GET" or kind is None:
                 result = {
                     "status": 405,
                     "body": {"detail": f"Unknown proxy route: {method} {path}"},

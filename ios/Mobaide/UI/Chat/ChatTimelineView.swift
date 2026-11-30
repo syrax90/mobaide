@@ -7,10 +7,19 @@ private let chatBottomId = "chat-bottom"
 /// different heights cross the visible edge while the last row grows. The 1pt
 /// sentinel row only updates plain bookkeeping: a state write at the edge
 /// would flip it back.
-struct ChatTimelineView: View {
+struct ChatTimelineView: View, Equatable {
     let model: ChatSessionModel
     let agentLabel: String
     var focusView = false
+    /// Offers **Fork from here** on the answers marked `fork_point`.
+    var onFork: ((String) -> Void)?
+
+    /// `onFork` is left out: it is rebuilt on each parent pass and only sets
+    /// the parent's state, so an older copy does the same. Comparing it would
+    /// recompute the timeline on every drawer drag frame.
+    nonisolated static func == (lhs: ChatTimelineView, rhs: ChatTimelineView) -> Bool {
+        lhs.model === rhs.model && lhs.agentLabel == rhs.agentLabel && lhs.focusView == rhs.focusView
+    }
 
     @Environment(\.mobaideColors) private var colors
     @State private var following = true
@@ -36,12 +45,14 @@ struct ChatTimelineView: View {
                 let lastErrorId = model.items.last { if case .error = $0.body { return true } else { return false } }?.id
                 let waiting = model.waitingToolIds
                 let canRestart = model.phase == .error && model.isLive && !model.restarting
+                let layout = ChatSubagentLayout(model.items)
                 let rows = ChatFocusView.rows(
                     model.items,
                     focus: focusView,
                     running: model.isRunning,
                     waitingToolIds: waiting,
-                    open: model.expandedItems
+                    open: model.expandedItems,
+                    layout: layout
                 )
                 ForEach(rows) { row in
                     switch row {
@@ -50,6 +61,35 @@ struct ChatTimelineView: View {
                             model.toggleExpanded(id)
                         }
                         .chatTimelineRow()
+                    case .subagents(let id, let cards, _):
+                        ChatSubagentGroup(
+                            id: id,
+                            cards: cards,
+                            nested: false,
+                            expandedItems: model.expandedItems,
+                            waitingToolIds: waiting,
+                            stopping: model.stoppingSubagents,
+                            canStop: model.isLive,
+                            onToggle: { model.toggleExpanded($0) },
+                            onStop: { model.cancelSubagent($0) }
+                        )
+                        .equatable()
+                        .chatTimelineRow()
+                    case .item(let item, _) where layout.nodes[item.id] != nil:
+                        if let node = layout.nodes[item.id] {
+                            ChatSubagentCard(
+                                node: node,
+                                nested: false,
+                                expandedItems: model.expandedItems,
+                                waitingToolIds: waiting,
+                                stopping: model.stoppingSubagents,
+                                canStop: model.isLive,
+                                onToggle: { model.toggleExpanded($0) },
+                                onStop: { model.cancelSubagent($0) }
+                            )
+                            .equatable()
+                            .chatTimelineRow()
+                        }
                     case .item(let item, let nested):
                         ChatItemRow(
                             item: item,
@@ -57,8 +97,12 @@ struct ChatTimelineView: View {
                             expanded: model.expandedItems.contains(item.id),
                             waitingForApproval: waiting.contains(item.id),
                             canRestart: canRestart && item.id == lastErrorId,
+                            forkable: item.forkPoint && model.offersForkAtAnswer && onFork != nil,
+                            forkEnabled: model.canFork,
+                            forkingHere: model.forkingItemId == item.id,
                             onToggle: { model.toggleExpanded(item.id) },
-                            onRestart: { model.restart() }
+                            onRestart: { model.restart() },
+                            onFork: { onFork?(item.id) }
                         )
                         .equatable()
                         .chatNestedStep(nested, rule: colors.surface2)
@@ -77,8 +121,9 @@ struct ChatTimelineView: View {
             .environment(\.defaultMinListRowHeight, 1)
             .scrollDismissesKeyboard(.interactively)
             // A tap hides the keyboard, as outside the field in other chat
-            // apps; a long press is a text selection and keeps it. Both are
-            // simultaneous, so row buttons and text selection keep their taps.
+            // apps, and clears a text selection; the tap that ends a long
+            // press (the selection) is skipped. Both are simultaneous, so row
+            // buttons and text selection keep their taps.
             .simultaneousGesture(TapGesture().onEnded {
                 if press.heldLong {
                     press.heldLong = false

@@ -46,6 +46,9 @@ enum FixtureRegistry {
         "ReRegisterAgentResponse": runner(ReRegisterAgentResponse.self),
         "MobileTokenResponse": runner(MobileTokenResponse.self),
         "MobileTokenRequest": runner(MobileTokenRequest.self),
+        // AgentSettingsDto.swift
+        "AgentSettingsResponse": runner(AgentSettingsResponse.self),
+        "KeepAwakeSettingsRequest": runner(KeepAwakeSettingsRequest.self),
         // AntigravityOptionsModel.swift
         "AntigravityOptionsModel": runner(AntigravityOptionsModel.self),
         // OpenCodeOptionsModel.swift
@@ -92,6 +95,9 @@ enum FixtureRegistry {
         "AutoScanFilterDto": runner(AutoScanFilterDto.self),
         "LinearLabelDto": runner(LinearLabelDto.self),
         "LinearStateDto": runner(LinearStateDto.self),
+        // CloudVoiceDto.swift
+        "CloudVoiceStatus": runner(CloudVoiceStatus.self),
+        "CloudVoiceChangedPayload": runner(CloudVoiceChangedPayload.self),
         // ChatDto.swift
         "ChatStoredSessionsResponse": runner(ChatStoredSessionsResponse.self),
         // ClaudeOptionsModel.swift
@@ -183,6 +189,7 @@ enum FixtureRegistry {
         "FirstAgentPairedPayload": runner(FirstAgentPairedPayload.self),
         // FsDto.swift
         "FsDirsResponse": runner(FsDirsResponse.self),
+        "SessionFilesResponse": runner(SessionFilesResponse.self),
         // VersionDto.swift
         "VersionInfoResponse": runner(VersionInfoResponse.self),
         // VoiceDto.swift

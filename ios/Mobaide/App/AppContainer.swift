@@ -34,12 +34,14 @@ final class AppContainer {
     let sessionRepository: SessionRepository
     let workspacesRepository: WorkspacesRepository
     let voiceRepository: VoiceRepository
+    let agentSettingsRepository: AgentSettingsRepository
     let pathSuggestionRepository: PathSuggestionRepository
     let autoScanRepository: AutoScanRepository
     let agentRepository: AgentRepository
     let templatesRepository: TemplatesRepository
     let shortcutsRepository: ShortcutsRepository
     let customAgentTypesRepository: CustomAgentTypesRepository
+    let cloudVoiceRepository: CloudVoiceRepository
     let deviceRepository: DeviceRepository
     let terminalSessionStore: TerminalSessionStore
     let chatSessionStore: ChatSessionStore
@@ -74,6 +76,7 @@ final class AppContainer {
         let themeStore = ThemeStore(preferences: preferencesStore)
         let trustKeyPinning = TrustKeyPinning()
 
+        tokenStore.clearCredentialsWithoutRelay()
         let initialState = AuthState.initial(
             tokenStore: tokenStore,
             userIdentityStore: userIdentityStore
@@ -124,6 +127,10 @@ final class AppContainer {
             centralAPI: centralAPI,
             userIdentityStore: userIdentityStore
         )
+        let cloudVoiceRepository = CloudVoiceRepository(
+            centralAPI: centralAPI,
+            userIdentityStore: userIdentityStore
+        )
         let deviceRepository = DeviceRepository(
             centralAPI: centralAPI,
             userIdentityStore: userIdentityStore
@@ -152,11 +159,11 @@ final class AppContainer {
             templateSync: templatesRepository,
             shortcutSync: shortcutsRepository,
             customTypeSync: customAgentTypesRepository,
+            cloudVoiceSync: cloudVoiceRepository,
             conversion: agentPairedConversion
         )
 
         let authRepository = AuthRepository(
-            agentAPI: agentAPI,
             centralAPI: centralAPI,
             tokenStore: tokenStore,
             userIdentityStore: userIdentityStore,
@@ -186,6 +193,7 @@ final class AppContainer {
         self.templatesRepository = templatesRepository
         self.shortcutsRepository = shortcutsRepository
         self.customAgentTypesRepository = customAgentTypesRepository
+        self.cloudVoiceRepository = cloudVoiceRepository
         self.deviceRepository = deviceRepository
         self.authRepository = authRepository
         self.signInService = SignInService(
@@ -222,7 +230,12 @@ final class AppContainer {
             sessionManager: sessionManager,
             tokenStore: tokenStore,
             foregroundSessionTracker: foregroundSessionTracker,
-            reviewPrompt: reviewPromptCoordinator
+            reviewPrompt: reviewPromptCoordinator,
+            listSessionFiles: { [agentAPI] sessionId, query in
+                try await agentAPI.listSessionFiles(
+                    sessionId: sessionId, q: query, limit: ChatMentions.suggestionsLimit
+                ).entries
+            }
         )
         let sessionRepository = SessionRepository(
             agentAPI: agentAPI,
@@ -251,6 +264,11 @@ final class AppContainer {
             agentEventBus: agentEventBus
         )
         self.voiceRepository = VoiceRepository(
+            agentAPI: agentAPI,
+            agentEventBus: agentEventBus,
+            sessionManager: sessionManager
+        )
+        self.agentSettingsRepository = AgentSettingsRepository(
             agentAPI: agentAPI,
             agentEventBus: agentEventBus,
             sessionManager: sessionManager
@@ -297,6 +315,21 @@ final class AppContainer {
             }
         )
         self.notificationService = notificationService
+        notificationService.registerCategories()
+        let permissionAnswerSender = PermissionAnswerSender(
+            agentAPI: agentAPI,
+            centralAPI: centralAPI,
+            tokenStore: tokenStore,
+            userIdentityStore: userIdentityStore,
+            deviceIdentityStore: deviceIdentityStore
+        )
+        let permissionActionHandler = PermissionActionHandler(
+            send: { action in try await permissionAnswerSender.send(action) },
+            presenter: notificationService
+        )
+        notificationService.setOnAction { action in
+            await permissionActionHandler.handle(action)
+        }
         let attentionCoordinator = AttentionCoordinator(
             eventStream: { agentEventBus.events() },
             authStates: { sessionManager.authStates() },
@@ -375,6 +408,7 @@ final class AppContainer {
         chatSessionStore.start(sessions: sessionRepository.sessions())
         workspacesRepository.start()
         voiceRepository.start()
+        agentSettingsRepository.start()
         autoScanRepository.start()
         attentionCoordinator.start()
         deepLinkCoordinator.start()

@@ -15,6 +15,10 @@ struct ChatScreen: View {
     @State private var drawerDrag: CGFloat?
     @State private var pendingStop: SessionResponse?
     @State private var confirmNewConversation = false
+    @State private var forkRequest: ChatForkRequest?
+    /// This screen sent a fork: its result opens the new chat. A result from
+    /// an earlier visit (the model outlives the screen) only says so.
+    @State private var awaitingFork = false
     @State private var showTemplates = false
     @State private var showSaveTemplate = false
     @State private var templateName = ""
@@ -25,6 +29,7 @@ struct ChatScreen: View {
     @State private var pickingConfig: ChatConfigOption?
     @State private var screenHeight: CGFloat = 0
     @FocusState private var signInFieldFocused: Bool
+    @FocusState private var composerFocused: Bool
 
     private let container: AppContainer
     private let sessionId: String
@@ -35,6 +40,9 @@ struct ChatScreen: View {
     @Environment(DeepLinkCoordinator.self) private var deepLink
     @Environment(\.mobaideColors) private var colors
     @Environment(\.scenePhase) private var scenePhase
+    /// The model counts the screens showing it, and SwiftUI can fire `onAppear`
+    /// again without an `onDisappear`, so each instance counts once per visit.
+    @State private var countedVisible = false
 
     init(
         container: AppContainer,
@@ -98,11 +106,13 @@ struct ChatScreen: View {
                 ChatTimelineView(
                     model: model,
                     agentLabel: model.state.agent?.displayName ?? kindLabel,
-                    focusView: focusView
+                    focusView: focusView,
+                    onFork: { forkRequest = ChatForkRequest(itemId: $0) }
                 )
+                    .equatable()
                     .overlay(alignment: .leading) { edgePanStrip }
                 // The timeline gives up its height first; inside the dock,
-                // the request card's capped body gives way next.
+                // the request card gives way next (see `dock`).
                 dock.layoutPriority(1)
             }
             if !model.isLive && !model.sessionClosed {
@@ -169,6 +179,17 @@ struct ChatScreen: View {
             Button("Cancel", role: .cancel) {}
         }
         .modifier(NewConversationConfirm(isPresented: $confirmNewConversation, message: newConversationMessage, confirm: { model.newConversation() }))
+        .modifier(ChatForkConfirm(request: $forkRequest) { request in
+            awaitingFork = true
+            model.fork(itemId: request.itemId)
+        })
+        .onChange(of: model.forking) { _, forking in
+            if !forking, model.openedFork == nil { awaitingFork = false }
+        }
+        .onChange(of: model.openedFork?.sessionId, initial: true) { _, id in
+            guard id != nil else { return }
+            openFork()
+        }
         .stopSessionConfirm(pending: $pendingStop, sessions: panel.sessions) { session in
             SessionDisplay.dialogLabel(session, customTypeNames: panel.customTypeNames)
         } onStop: { session, force, removeWorktree in
@@ -181,7 +202,7 @@ struct ChatScreen: View {
             model.setAppActive(phase != .background)
             if phase == .background { voice.interrupt() }
         }
-        .onChange(of: voice.status?.state) { _, _ in voice.statusChanged() }
+        .onChange(of: voice.dictationTarget) { _, _ in voice.dictationTargetChanged() }
         .onChange(of: voice.dictation.isActive) { _, active in
             UIApplication.shared.isIdleTimerDisabled = active
         }
@@ -202,6 +223,7 @@ struct ChatScreen: View {
             await voice.load()
         }
         .task { await voice.watchConnection() }
+        .task(id: voice.localUnreachable) { await voice.pollWhileUnreachable() }
         .task {
             checkSessionStillExists()
             for await sessions in container.sessionRepository.sessions() {
@@ -224,12 +246,20 @@ struct ChatScreen: View {
             }
         }
         .onAppear {
+            // A fork that finished while a child screen was on top.
+            openFork()
             model.setAppActive(scenePhase != .background)
-            model.markVisible()
+            if !countedVisible {
+                countedVisible = true
+                model.markVisible()
+            }
             container.notificationService.remove(sessionId: sessionId)
         }
         .onDisappear {
-            model.markHidden()
+            if countedVisible {
+                countedVisible = false
+                model.markHidden()
+            }
             voice.leave()
             UIApplication.shared.isIdleTimerDisabled = false
         }
@@ -293,6 +323,15 @@ struct ChatScreen: View {
                         .disabled(!model.canStartNew)
                         .accessibilityHint("Clears the chat and keeps the folder and settings")
                     }
+                    if model.offersForkChat {
+                        Button {
+                            forkRequest = ChatForkRequest(itemId: nil)
+                        } label: {
+                            Label("Fork chat", systemImage: "arrow.triangle.branch")
+                        }
+                        .disabled(!model.canForkChat)
+                        .accessibilityHint("Copies the conversation into a new chat; this one stays")
+                    }
                     Button {
                         showSessionInfo = true
                     } label: {
@@ -324,21 +363,32 @@ struct ChatScreen: View {
                     request: request,
                     moreWaiting: model.state.requests.count - 1,
                     bodyCap: max(120, screenHeight * 0.3),
-                    signInFieldFocused: $signInFieldFocused
+                    signInFieldFocused: $signInFieldFocused,
+                    collapsed: requestCollapsed
                 )
                 .id(request.id)
                 .padding(EdgeInsets(top: signInTyping ? 4 : 12, leading: 12, bottom: hasPlanOrQueue && !signInTyping ? 0 : 4, trailing: 12))
             }
-            // While the sign-in code is typed, the card alone stays above
-            // the keyboard: on a small phone there is no room for the rest.
+            // On a small phone there is no room above the keyboard for the
+            // card and the composer both: while the sign-in code is typed,
+            // the card alone stays; while a message is typed, the card
+            // shrinks to its header line.
             if !signInTyping {
                 if hasPlanOrQueue {
                     ChatCappedScroll(maxHeight: planQueueCap) { planAndQueue }
                 }
                 configChips
+                if let suggestion = model.promptSuggestion {
+                    ChatPromptSuggestionChip(text: suggestion) {
+                        model.applyPromptSuggestion(suggestion)
+                        composerFocused = true
+                    }
+                    .padding(EdgeInsets(top: 8, leading: 12, bottom: 0, trailing: 12))
+                }
                 ChatComposer(
                     model: model,
                     voice: voice,
+                    focused: $composerFocused,
                     onOpenTemplates: { showTemplates = true },
                     onSaveTemplate: {
                         templateName = ""
@@ -357,6 +407,10 @@ struct ChatScreen: View {
     private var signInTyping: Bool {
         guard signInFieldFocused, case .signIn(let signIn) = model.state.requests.first else { return false }
         return signIn.waiting && signIn.input != nil
+    }
+
+    private var requestCollapsed: Bool {
+        composerFocused && !signInTyping
     }
 
     private var hasPlanOrQueue: Bool {
@@ -497,6 +551,26 @@ struct ChatScreen: View {
         }
     }
 
+    /// Opens the chat this screen forked, as switching sessions does: the row
+    /// first, as after a create, so the new screen does not read it as ended.
+    private func openFork() {
+        guard router.path.last == .sessionDetail(sessionId: sessionId), let forked = model.takeOpenedFork() else {
+            return
+        }
+        if let row = forked.session {
+            container.sessionRepository.noteCreatedSession(row)
+        }
+        guard awaitingFork else {
+            model.message = ToastMessage(text: "Forked the chat. Open it from Sessions.", tone: .ok)
+            return
+        }
+        awaitingFork = false
+        // The chat the user goes on in, as after a create.
+        container.preferencesStore.setLastUsedSessionId(forked.sessionId)
+        drawerOpen = false
+        router.replaceLast(with: .sessionDetail(sessionId: forked.sessionId))
+    }
+
     private func checkSessionStillExists() {
         let repository = container.sessionRepository
         let isListed = repository.currentSessions.contains { $0.session_id == sessionId }
@@ -601,6 +675,7 @@ enum ChatStatusLine {
     static func text(for model: ChatSessionModel, now: Date?) -> (text: String, tone: PixelTone?) {
         if model.sessionClosed { return ("Session closed", nil) }
         if !model.isLive { return ("Reconnecting…", nil) }
+        if model.forking { return ("Forking the chat…", nil) }
         if !model.state.requests.isEmpty { return ("Waiting for you", .accent) }
         switch model.phase {
         case .starting: return ("Starting…", nil)
@@ -641,6 +716,19 @@ enum ChatDates {
     static func parse(_ raw: String) -> Date? {
         if let date = try? Date(raw, strategy: .iso8601) { return date }
         return try? Date(raw, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+    }
+
+    /// "Usage limit reached. Continues automatically at 5:30 PM." in local
+    /// time, with the date first when it is not today.
+    static func limitWaitText(_ continuesAt: String, now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard let date = parse(continuesAt) else {
+            return "Usage limit reached. Continues automatically when it resets."
+        }
+        let time = date.formatted(date: .omitted, time: .shortened)
+        let day = calendar.isDate(date, inSameDayAs: now)
+            ? ""
+            : date.formatted(.dateTime.month(.abbreviated).day()) + ", "
+        return "Usage limit reached. Continues automatically at \(day)\(time)."
     }
 
     /// "Just now", "5 min ago", "3 h ago", "Yesterday", "4 days ago", then a date.
@@ -724,13 +812,47 @@ private struct ChatSessionInfoSheet: View {
     }
 }
 
+/// The fork the dialog asks about: up to the answer `itemId`, or (nil) the whole chat.
+struct ChatForkRequest: Identifiable, Equatable {
+    let itemId: String?
+
+    var id: String { itemId ?? "chat" }
+}
+
+/// Confirms `fork`, as on Android and web. The chat's confirms are alerts, not
+/// confirmation dialogs: iOS 26 shows those as a popover anchored to the whole
+/// screen, which points at an unrelated message.
+private struct ChatForkConfirm: ViewModifier {
+    @Binding var request: ChatForkRequest?
+    let confirm: (ChatForkRequest) -> Void
+
+    private var isPresented: Binding<Bool> {
+        Binding(get: { request != nil }, set: { if !$0 { request = nil } })
+    }
+
+    func body(content: Content) -> some View {
+        content.alert(
+            request?.itemId == nil ? "Fork this chat?" : "Fork from here?",
+            isPresented: isPresented,
+            presenting: request
+        ) { request in
+            Button("Fork") { confirm(request) }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text(request.itemId == nil
+                ? "Start a new chat with a copy of this conversation? This chat stays as it is. Both chats work in the same folder."
+                : "Start a new chat with the conversation up to this answer? This chat stays as it is. Files on your PC are not changed back.")
+        }
+    }
+}
+
 private struct NewConversationConfirm: ViewModifier {
     @Binding var isPresented: Bool
     let message: String
     let confirm: () -> Void
 
     func body(content: Content) -> some View {
-        content.confirmationDialog("Start a new conversation?", isPresented: $isPresented, titleVisibility: .visible) {
+        content.alert("Start a new conversation?", isPresented: $isPresented) {
             Button("New conversation", action: confirm)
             Button("Cancel", role: .cancel) {}
         } message: {

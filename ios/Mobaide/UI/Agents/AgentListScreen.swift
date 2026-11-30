@@ -181,6 +181,10 @@ private struct AgentListContent: View {
                         .buttonStyle(.plain)
                         Spacer(minLength: 0)
                         Menu {
+                            Button { model.openSettings(agent) } label: {
+                                Label("Settings", systemImage: "gearshape")
+                            }
+                            .disabled(model.isConnecting)
                             Button { model.startReRegister(agent) } label: {
                                 Label("Re-register", systemImage: "arrow.triangle.2.circlepath")
                             }

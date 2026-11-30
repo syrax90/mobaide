@@ -108,6 +108,22 @@ export function cliModelsPending(info: AgentVersionInfo | undefined, cliId: stri
   return (entry as { models_pending?: unknown }).models_pending === true;
 }
 
+/**
+ * Whether the agent advertises the launch option `key` for a CLI
+ * (`capabilities.cli.<id>.<key>`, such as Codex `auto_review`). Only an
+ * explicit JSON `true` counts: an older agent drops an option field it does
+ * not know, so the client must not offer it there.
+ */
+export function cliFeature(
+  info: AgentVersionInfo | undefined,
+  cliId: string,
+  key: string,
+): boolean {
+  const entry = cliEntry(info, cliId);
+  if (typeof entry !== 'object' || entry === null || !Object.hasOwn(entry, key)) return false;
+  return (entry as Record<string, unknown>)[key] === true;
+}
+
 export interface CliModelDetail {
   readonly id: string;
   readonly efforts: readonly string[];
@@ -258,6 +274,20 @@ export function voiceCleanupKinds(info: AgentVersionInfo | undefined): readonly 
   const kinds = (info?.capabilities.voice as Record<string, unknown>).cleanup_kinds;
   if (!Array.isArray(kinds)) return ['claude'];
   return kinds.filter((kind): kind is string => typeof kind === 'string');
+}
+
+/**
+ * `capabilities.agent_settings.keep_awake` (Delta 2026-11-23): the agent can
+ * keep its computer awake (`/api/agent/settings`). Explicit `true` only.
+ */
+export function keepAwakeCapability(info: AgentVersionInfo | undefined): boolean {
+  if (info === undefined) return false;
+  const settings = info.capabilities.agent_settings;
+  if (typeof settings !== 'object' || settings === null) return false;
+  return (
+    Object.hasOwn(settings, 'keep_awake') &&
+    (settings as Record<string, unknown>).keep_awake === true
+  );
 }
 
 /** `capabilities.autoscan` (Delta 2026-11-18): what the Auto Scan wizard may offer. */

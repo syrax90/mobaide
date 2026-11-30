@@ -85,14 +85,32 @@ struct ChatPlanBar: View {
             .accessibilityHint(expanded ? "Collapse" : "Expand")
             if expanded {
                 PixelDivider()
-                ChatCappedScroll(maxHeight: 240) { entries }
+                ChatCappedScroll(maxHeight: 240) {
+                    ChatPlanEntries(plan: plan)
+                        .padding(12)
+                }
             }
         }
         .background(colors.bg2)
         .pixelRing(colors.surface2)
     }
 
-    private var entries: some View {
+    static func statusLabel(_ status: String) -> String {
+        switch status {
+        case "completed": return "Done"
+        case "in_progress": return "In progress"
+        default: return "Pending"
+        }
+    }
+}
+
+/// The plan entries, each with its status mark.
+struct ChatPlanEntries: View {
+    let plan: [ChatPlanEntry]
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(plan.enumerated()), id: \.offset) { _, entry in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -108,7 +126,6 @@ struct ChatPlanBar: View {
                 .accessibilityValue(ChatPlanBar.statusLabel(entry.status))
             }
         }
-        .padding(12)
     }
 
     @ViewBuilder
@@ -122,14 +139,6 @@ struct ChatPlanBar: View {
             Image(systemName: "square").foregroundStyle(colors.gray)
         }
     }
-
-    static func statusLabel(_ status: String) -> String {
-        switch status {
-        case "completed": return "Done"
-        case "in_progress": return "In progress"
-        default: return "Pending"
-        }
-    }
 }
 
 /// Messages waiting for the running turn to end, each removable.
@@ -141,55 +150,100 @@ struct ChatQueueList: View {
     var body: some View {
         VStack(spacing: 6) {
             ForEach(model.state.queue) { queued in
-                HStack(spacing: 8) {
-                    PixelChip("Queued", .status(.muted))
-                    Text(queued.text.isEmpty ? "\(queued.images) image(s)" : queued.text)
-                        .font(.footnote)
-                        .foregroundStyle(colors.text)
-                        .lineLimit(1)
-                    if queued.images > 0, !queued.text.isEmpty {
-                        Image(systemName: "photo")
-                            .font(.caption)
-                            .foregroundStyle(colors.textMuted)
-                    }
-                    Spacer(minLength: 4)
-                    if model.dequeuing.contains(queued.id) {
-                        PixelLoadingBlock(width: 7, height: 12)
-                            .frame(width: 44, height: 44)
-                    } else {
-                        if model.canSteer {
-                            Button {
-                                model.steer(queued)
-                            } label: {
-                                Image(systemName: "arrow.up")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(colors.accent)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!model.isLive)
-                            .accessibilityLabel("Send now")
-                        }
-                        Button {
-                            model.dequeue(queued)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(colors.textMuted)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!model.isLive)
-                        .accessibilityLabel("Remove queued message")
-                    }
+                if let wait = model.state.limitWait, wait.queueId == queued.id {
+                    limitWaitRow(queued, wait)
+                } else {
+                    queuedRow(queued)
                 }
-                .padding(.leading, 10)
-                .background(colors.bg2)
-                .pixelRing(colors.surface2)
             }
         }
+    }
+
+    private func limitWaitRow(_ queued: ChatQueuedMessage, _ wait: ChatLimitWait) -> some View {
+        HStack(spacing: 8) {
+            // The chip above the text: the text wraps, and the chip keeps its
+            // one line even at accessibility text sizes.
+            VStack(alignment: .leading, spacing: 4) {
+                PixelChip("Auto-continue", .status(.accent))
+                    .fixedSize()
+                Text(ChatDates.limitWaitText(wait.continuesAt))
+                    .font(.footnote)
+                    .foregroundStyle(colors.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 8)
+            Spacer(minLength: 4)
+            if model.dequeuing.contains(queued.id) {
+                PixelLoadingBlock(width: 7, height: 12)
+                    .frame(width: 44, height: 44)
+            } else {
+                Button {
+                    model.dequeue(queued)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(colors.textMuted)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.isLive)
+                .accessibilityLabel("Cancel automatic continue")
+            }
+        }
+        .padding(.leading, 10)
+        .background(colors.bg2)
+        .pixelRing(colors.surface2)
+    }
+
+    private func queuedRow(_ queued: ChatQueuedMessage) -> some View {
+        HStack(spacing: 8) {
+            PixelChip("Queued", .status(.muted))
+            Text(queued.text.isEmpty ? "\(queued.images) image(s)" : queued.text)
+                .font(.footnote)
+                .foregroundStyle(colors.text)
+                .lineLimit(1)
+            if queued.images > 0, !queued.text.isEmpty {
+                Image(systemName: "photo")
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+            }
+            Spacer(minLength: 4)
+            if model.dequeuing.contains(queued.id) {
+                PixelLoadingBlock(width: 7, height: 12)
+                    .frame(width: 44, height: 44)
+            } else {
+                if model.canSteer {
+                    Button {
+                        model.steer(queued)
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(colors.accent)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.isLive)
+                    .accessibilityLabel("Send now")
+                }
+                Button {
+                    model.dequeue(queued)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(colors.textMuted)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.isLive)
+                .accessibilityLabel("Remove queued message")
+            }
+        }
+        .padding(.leading, 10)
+        .background(colors.bg2)
+        .pixelRing(colors.surface2)
     }
 }
 
@@ -261,6 +315,39 @@ struct ChatConfigChip: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
+    }
+}
+
+/// The agent's predicted next prompt: a tap fills the composer and never sends.
+struct ChatPromptSuggestionChip: View {
+    let text: String
+    let action: () -> Void
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "lightbulb")
+                    .font(.caption)
+                    .foregroundStyle(colors.accent)
+                Text(text)
+                    .font(.callout)
+                    .foregroundStyle(colors.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
+            .background(colors.surface)
+            .pixelRing(colors.surface2)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel("Suggested prompt: \(text)")
+        .accessibilityHint("Puts the text in the message field")
+        .accessibilityIdentifier("chat-prompt-suggestion")
     }
 }
 

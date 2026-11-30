@@ -41,6 +41,7 @@ from mobaide.relay.envelope import (
     decode,
     encode,
 )
+from mobaide.acp.session import RequestGoneError
 from mobaide.agent.events.bus import AgentEvent
 from mobaide.agent.git.changes_service import (
     GitBadRequestError,
@@ -564,6 +565,7 @@ class TestHandleRequestEventsSnapshot:
         sess_info.ui = "terminal"
         sess_info.activity = None
         sess_info.worktree_branch = None
+        sess_info.attention_request = None
         mock_session_manager.list_sessions = MagicMock(return_value=[sess_info])
 
         ws = AsyncMock()
@@ -595,6 +597,7 @@ class TestHandleRequestEventsSnapshot:
                     "ui": "terminal",
                     "activity": None,
                     "worktree_branch": None,
+                    "attention_request": None,
                 },
             ],
         }
@@ -655,6 +658,7 @@ class TestHandleRequestEventsSnapshot:
         sess_info.ui = "terminal"
         sess_info.activity = None
         sess_info.worktree_branch = None
+        sess_info.attention_request = None
         mock_session_manager.list_sessions = MagicMock(return_value=[sess_info])
 
         ws = AsyncMock()
@@ -689,6 +693,7 @@ class TestHandleRequestEventsSnapshot:
                 "ui": "terminal",
                 "activity": None,
                 "worktree_branch": None,
+                "attention_request": None,
             },
         ]
 
@@ -1721,6 +1726,30 @@ class TestAttentionUserEvent:
             },
         }
 
+    def test_names_the_request_a_notification_answers_but_never_its_title(self):
+        # The title can hold the command itself, and an APNs alert is built
+        # from this payload.
+        session = _attention_session_wire(
+            ui="chat",
+            attention_request={
+                "id": "r:3:a1b2c3",
+                "title": "curl -H 'Authorization: Bearer secret' https://api.example",
+                "tool_kind": "execute",
+                "choices": ["allow_once", "reject_once"],
+            },
+        )
+        ctrl = _attention_user_event({"session": session})
+
+        assert ctrl["payload"] == {
+            "session_id": "s1",
+            "reason": "awaiting_permission",
+            "title": "Fix the bug",
+            "project_name": "proj",
+            "kind": "claude",
+            "request_id": "r:3:a1b2c3",
+            "request_tool_kind": "execute",
+        }
+
     @pytest.mark.parametrize(
         "payload",
         [
@@ -2669,6 +2698,108 @@ class TestProxyWorktreeBases:
         assert result == {"status": 200, "body": resp.model_dump()}
         assert mock_list.await_args.kwargs["last_used"] == "origin/dev"
 
+    def _wire(self, mock_app_state, tmp_path) -> None:
+        (tmp_path / ".git").mkdir(exist_ok=True)
+        workspace = MagicMock()
+        workspace.name = "proj"
+        workspace.path = str(tmp_path)
+        mock_app_state.workspaces_store = MagicMock()
+        mock_app_state.workspaces_store.get = MagicMock(return_value=workspace)
+        mock_app_state.workspaces_store.get_last_worktree_base = MagicMock(return_value=None)
+        mock_app_state.worktree_manager = MagicMock()
+        mock_app_state.session_manager = MagicMock()
+        mock_app_state.event_bus = MagicMock()
+
+    @staticmethod
+    def _proxy(request_id: str, method: str, path: str, body=None) -> bytes:
+        return json.dumps({
+            "type": "proxy_request", "request_id": request_id,
+            "method": method, "path": path, "body": body,
+        }).encode()
+
+    async def test_a_slow_listing_runs_aside_of_later_frames(
+        self, client, mock_app_state, tmp_path,
+    ):
+        """The listing fetches the remotes first; awaited on the tunnel
+        reader it would hold up every later frame until the fetch ends."""
+        from mobaide.agent.git.models import GitItemRead, WorktreeBasesResponse
+
+        self._wire(mock_app_state, tmp_path)
+        gate = asyncio.Event()
+
+        async def slow_list(*args, **kwargs):
+            await gate.wait()
+            return WorktreeBasesResponse(default="origin/main", last_used=None, refs=[])
+
+        ws = AsyncMock()
+        client._ws = ws
+        try:
+            with patch(
+                "mobaide.relay.client.list_worktree_bases", new=slow_list,
+            ), patch(
+                "mobaide.relay.client.list_git_items",
+                new=AsyncMock(return_value=[GitItemRead(kind="branch_only", branch="x")]),
+            ):
+                await asyncio.wait_for(client._handle_control(self._proxy(
+                    "r-bases", "GET", "/api/projects/proj/git/worktree-bases",
+                ), ws), 1)
+                await asyncio.wait_for(client._handle_control(self._proxy(
+                    "r-list", "GET", "/api/projects/proj/git/items",
+                ), ws), 1)
+                await _wait_until(lambda: len(_control_replies(ws)) == 1)
+
+                assert _control_replies(ws)[0]["request_id"] == "r-list"
+
+                gate.set()
+                await _wait_until(lambda: len(_control_replies(ws)) == 2)
+        finally:
+            gate.set()
+            await client.stop()
+
+        assert _control_replies(ws)[1]["request_id"] == "r-bases"
+        assert _control_replies(ws)[1]["status"] == 200
+        assert _control_replies(ws)[1]["body"]["default"] == "origin/main"
+
+    async def test_full_delete_slots_do_not_refuse_the_listing(
+        self, client, mock_app_state, tmp_path,
+    ):
+        from mobaide.agent.git.models import WorktreeBasesResponse
+        from mobaide.relay.client import MAX_GIT_PROXY_TASKS
+
+        self._wire(mock_app_state, tmp_path)
+        gate = asyncio.Event()
+
+        async def slow_delete(*args, **kwargs):
+            await gate.wait()
+
+        ws = AsyncMock()
+        client._ws = ws
+        try:
+            with patch(
+                "mobaide.relay.client.delete_git_items", new=slow_delete,
+            ), patch(
+                "mobaide.relay.client.list_worktree_bases",
+                new=AsyncMock(return_value=WorktreeBasesResponse(
+                    default="origin/main", last_used=None, refs=[],
+                )),
+            ):
+                for i in range(MAX_GIT_PROXY_TASKS):
+                    await client._handle_control(self._proxy(
+                        f"r-del-{i}", "POST", "/api/projects/proj/git/items:delete",
+                        {"items": [{"kind": "branch_only", "branch": "x"}]},
+                    ), ws)
+                await client._handle_control(self._proxy(
+                    "r-bases", "GET", "/api/projects/proj/git/worktree-bases",
+                ), ws)
+                await _wait_until(lambda: len(_control_replies(ws)) == 1)
+        finally:
+            gate.set()
+            await client.stop()
+
+        reply = _control_replies(ws)[0]
+        assert reply["request_id"] == "r-bases"
+        assert reply["status"] == 200
+
 
 class TestProxyGitBranches:
     """Relay parity for the workspace-git routes added next to
@@ -3070,6 +3201,7 @@ class TestProxySessionsWireShape:
             "session_id", "state", "created_at", "pid",
             "command", "cwd", "title", "project_name", "kind",
             "kind_label", "attention", "exit_reason", "ui", "activity", "worktree_branch",
+            "attention_request",
         }
         assert set(a.keys()) == expected_keys
         assert set(b.keys()) == expected_keys
@@ -3130,6 +3262,7 @@ class TestProxySessionsWireShape:
             "session_id", "state", "created_at", "pid",
             "command", "cwd", "title", "project_name", "kind",
             "kind_label", "attention", "exit_reason", "ui", "activity", "worktree_branch",
+            "attention_request",
         }
         # The two new fields are present (even when title is None at create).
         assert body["title"] is None
@@ -3495,6 +3628,7 @@ class TestHandleProxyRequestCodex:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
 
@@ -3654,6 +3788,26 @@ class TestProxyVersionCapabilities:
             "gpt-5.6-sol",
         ]
 
+    @pytest.mark.parametrize(
+        "published, reported",
+        [("99.0.0", "99.0.0"), ("0.0.1", None)],
+        ids=["higher", "lower"],
+    )
+    async def test_version_offers_only_a_higher_published_version(
+        self, client, mock_app_state, published, reported,
+    ):
+        """Relay mirror of the direct handler: a published version that is
+        not higher than the running one is not offered for "Install now"."""
+        mock_app_state.cli_launchers = {}
+        client._latest_manifest = {"version": published}
+
+        result = await client._dispatch_proxy(
+            "GET", "/api/version", None, None, AsyncMock(),
+        )
+
+        assert result["status"] == 200
+        assert result["body"]["latest_agent_version"] == reported
+
     async def test_capabilities_equal_shared_builder_locks_direct_relay_parity(
         self, client, mock_app_state,
     ):
@@ -3663,6 +3817,7 @@ class TestProxyVersionCapabilities:
         hand-rolls the shape instead of calling the shared builder, this fails.
         """
         from mobaide.agent.autoscan.models import AUTOSCAN_CAPABILITIES
+        from mobaide.agent.settings.models import AGENT_SETTINGS_CAPABILITIES
         from mobaide.core.cli_launcher import build_cli_capabilities
         from mobaide.voice.models import VOICE_CAPABILITIES
 
@@ -3700,6 +3855,7 @@ class TestProxyVersionCapabilities:
             "voice": VOICE_CAPABILITIES,
             "fs": {"dirs": True, "windows_paths": sys.platform == "win32"},
             "chat": {},
+            "agent_settings": AGENT_SETTINGS_CAPABILITIES,
         }
 
     async def test_version_body_keeps_core_fields(self, client, mock_app_state):
@@ -3828,6 +3984,7 @@ class TestHandleProxyRequestAntigravity:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
 
@@ -4150,6 +4307,7 @@ class TestHandleProxyRequestCopilot:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
 
@@ -4345,6 +4503,7 @@ class TestHandleProxyRequestCursor:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
 
@@ -4508,6 +4667,7 @@ class TestHandleProxyRequestJunie:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
 
@@ -4852,6 +5012,7 @@ class TestHandleProxyRequestPi:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
 
@@ -5133,3 +5294,90 @@ class TestSessionCreateRunsAside:
         await client.stop()
 
         await _wait_until(lambda: creates.cancelled == 2)
+
+
+class TestProxyChatRespond:
+    """The relay twin of ``POST /api/sessions/{id}/chat/respond``: a phone
+    answers a notification through ``/proxy/{agent_id}/…``, with the REST
+    route's validation and statuses."""
+
+    class _Chat:
+        is_chat = True
+
+        def __init__(self, error: Exception | None = None) -> None:
+            self.error = error
+            self.answers: list[tuple[str, str]] = []
+
+        def answer_request(self, request_id: str, choice: str) -> None:
+            if self.error is not None:
+                raise self.error
+            self.answers.append((request_id, choice))
+
+    @pytest.mark.parametrize(
+        ("error", "choice", "status"),
+        [
+            pytest.param(None, "reject_once", 200, id="answered"),
+            pytest.param(
+                RequestGoneError("This request was already answered"), "allow_once", 409,
+                id="already-answered",
+            ),
+            pytest.param(None, "allow_always", 422, id="allow-always-refused"),
+        ],
+    )
+    async def test_status_per_outcome(self, client, mock_session_manager, error, choice, status):
+        chat = self._Chat(error)
+        mock_session_manager.get_session.return_value = chat
+
+        result = await client._dispatch_proxy(
+            "POST",
+            "/api/sessions/s1/chat/respond",
+            {"request_id": "r:3:a1b2c3", "choice": choice},
+            None,
+            AsyncMock(),
+        )
+
+        assert result["status"] == status
+        if status == 200:
+            assert result["body"] == {"answered": True}
+        assert chat.answers == ([("r:3:a1b2c3", choice)] if status == 200 else [])
+
+
+class TestProxyChatSessionDelete:
+    """``DELETE /api/chat/{kind}/sessions/{id}`` through the relay: the
+    first call starts the agent process, so it must run aside from the
+    tunnel reader and answer when the agent does."""
+
+    async def test_a_slow_delete_runs_aside_and_answers_204(
+        self, client, mock_app_state, mock_session_manager,
+    ):
+        gate = asyncio.Event()
+        deleted: list[tuple[str, str]] = []
+
+        class SlowCatalog:
+            async def delete_session(self, kind, session_id, *, open_in_mobaide):
+                await gate.wait()
+                if not open_in_mobaide():
+                    deleted.append((kind, session_id))
+
+        mock_app_state.chat_catalog = SlowCatalog()
+        mock_session_manager.find_chat_session = MagicMock(return_value=None)
+        ws = AsyncMock()
+        client._ws = ws
+        frame = json.dumps({
+            "type": "proxy_request", "request_id": "r-del", "method": "DELETE",
+            "path": "/api/chat/claude/sessions/external-1111",
+        }).encode()
+        try:
+            await asyncio.wait_for(client._handle_control(frame, ws), 1)
+            assert _control_replies(ws) == []
+
+            gate.set()
+            await _wait_until(lambda: len(_control_replies(ws)) == 1)
+        finally:
+            gate.set()
+            await client.stop()
+
+        assert _control_replies(ws) == [
+            {"type": "proxy_response", "request_id": "r-del", "status": 204, "body": None},
+        ]
+        assert deleted == [("claude", "external-1111")]

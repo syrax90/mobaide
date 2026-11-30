@@ -56,6 +56,14 @@ final class SessionListModel {
     /// navigated, so returning to the list does not replay the cached id.
     func clearAutoResume() { navBroadcaster.clearReplay() }
 
+    /// Auto-resume reopens the last session only for a list the user is still
+    /// looking at. Once the list is covered it never fires: a session the user
+    /// creates from it would otherwise be pushed a second time on top of itself.
+    func endAutoResume() {
+        didAttemptAutoResume = true
+        navBroadcaster.clearReplay()
+    }
+
     func observeSessions() async {
         for await list in repository.sessions() {
             sessions = list
@@ -109,6 +117,8 @@ final class SessionListModel {
     func stopScan(_ workspaceName: String) async {
         do {
             try await autoScanRepository.stopScan(workspaceName: workspaceName)
+        } catch let error as APIError where error.code == 404 {
+            self.error = AutoScanRepository.notRunningMessage(verb: "stop")
         } catch {
             self.error = "Failed to stop auto scan: \(String(describing: error))"
         }
@@ -226,7 +236,7 @@ enum SessionDisplay {
 
     /// Whether the agent is mid-turn, so the row shows the spinner and the
     /// "Working" chip. `activity` is nil where the agent cannot see it (a Codex,
-    /// Antigravity, OpenCode, Copilot, Cursor, Junie, Pi or Terminal PTY session, or an older agent): those rows keep
+    /// Antigravity, OpenCode, Copilot, Cursor, Pi or Terminal PTY session, or an older agent): those rows keep
     /// the plain status square. A pending permission prompt wins — the turn is
     /// blocked on the user, not working.
     static func isWorking(_ session: SessionResponse) -> Bool {

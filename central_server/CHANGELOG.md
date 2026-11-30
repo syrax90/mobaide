@@ -1,5 +1,69 @@
 # central_server Changelog
 
+## [0.2.38](https://github.com/syrax90/mobaide/compare/server-v0.2.37...server-v0.2.38) (2026-11-30)
+
+
+### Features
+
+* **agent,server:** sign pairings with the relay key only and pin the installer's signature check ([#1014](https://github.com/syrax90/mobaide/issues/1014)) ([31dfdad](https://github.com/syrax90/mobaide/commit/31dfdad23b8ab5c7a7c41d1b4148ea51dd5bd78f))
+
+## [0.2.37](https://github.com/syrax90/mobaide/compare/server-v0.2.36...server-v0.2.37) (2026-11-29)
+
+
+### Features
+
+* **server:** add an Auto Scan page for GitHub issues ([#1010](https://github.com/syrax90/mobaide/issues/1010)) ([ef5bda2](https://github.com/syrax90/mobaide/commit/ef5bda2227a7e2d5470d84720126509467b86133))
+
+## [0.2.36](https://github.com/syrax90/mobaide/compare/server-v0.2.35...server-v0.2.36) (2026-11-28)
+
+
+### Features
+
+* **agent,server,android,ios,web:** answer chat permission requests from the notification ([#1000](https://github.com/syrax90/mobaide/issues/1000)) ([c4ac9ee](https://github.com/syrax90/mobaide/commit/c4ac9eee8c7f4e81a9db2d16ffb937e44c01f842))
+
+## [0.2.35](https://github.com/syrax90/mobaide/compare/server-v0.2.34...server-v0.2.35) (2026-11-27)
+
+
+### Features
+
+* **agent,server,android,ios:** harden the agent update trust chain ([#996](https://github.com/syrax90/mobaide/issues/996)) ([07ffd63](https://github.com/syrax90/mobaide/commit/07ffd633bb54b79a1db62f90683eb662d245d7f0))
+
+## [0.2.34](https://github.com/syrax90/mobaide/compare/server-v0.2.33...server-v0.2.34) (2026-11-27)
+
+
+### Documentation
+
+* **server:** let the privacy policy cover service emails ([#988](https://github.com/syrax90/mobaide/issues/988)) ([766e3cd](https://github.com/syrax90/mobaide/commit/766e3cd377ff49ad359a48a8aba15b1b1f1a277d))
+
+## [0.2.33](https://github.com/syrax90/mobaide/compare/server-v0.2.32...server-v0.2.33) (2026-11-25)
+
+
+### Features
+
+* **server:** add a page per AI agent with web, Android and iPhone demos ([#977](https://github.com/syrax90/mobaide/issues/977)) ([3fc056d](https://github.com/syrax90/mobaide/commit/3fc056d916f24a43ca372c8aeb0b6f5d59c09182))
+* **server:** mention Keep awake on the landing page ([#980](https://github.com/syrax90/mobaide/issues/980)) ([5c32e47](https://github.com/syrax90/mobaide/commit/5c32e4712fa94098f9ac0efa8e761a6678257aed))
+
+## [0.2.32](https://github.com/syrax90/mobaide/compare/server-v0.2.31...server-v0.2.32) (2026-11-23)
+
+
+### Documentation
+
+* **server:** list the Mobaide Cloud voice languages ([#952](https://github.com/syrax90/mobaide/issues/952)) ([94a6875](https://github.com/syrax90/mobaide/commit/94a6875bc9b9ccab8bd4377cb8431a27e33f75a0))
+
+## [0.2.31](https://github.com/syrax90/mobaide/compare/server-v0.2.30...server-v0.2.31) (2026-11-23)
+
+
+### Features
+
+* **server,android,ios,web:** drop the daily limits of cloud voice input ([#950](https://github.com/syrax90/mobaide/issues/950)) ([c94e4ad](https://github.com/syrax90/mobaide/commit/c94e4ad45c811b2d3d40b95cf6cc54c16c4e7072))
+
+## [0.2.30](https://github.com/syrax90/mobaide/compare/server-v0.2.29...server-v0.2.30) (2026-11-23)
+
+
+### Features
+
+* **server,android,ios,web:** add cloud voice input (Mobaide Cloud) ([#948](https://github.com/syrax90/mobaide/issues/948)) ([2bdaa26](https://github.com/syrax90/mobaide/commit/2bdaa26a96932689ddcc38e11f26a8aa218b1fde))
+
 ## [0.2.29](https://github.com/syrax90/mobaide/compare/server-v0.2.28...server-v0.2.29) (2026-11-20)
 
 

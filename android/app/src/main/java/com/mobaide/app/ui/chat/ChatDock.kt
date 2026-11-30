@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.IndeterminateCheckBox
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Shield
@@ -59,6 +60,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -69,6 +72,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -88,9 +92,12 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.chat.ChatConfigOption
 import com.mobaide.app.data.chat.ChatImageEncoder
+import com.mobaide.app.data.chat.ChatLimitWait
+import com.mobaide.app.data.chat.ChatMentions
 import com.mobaide.app.data.chat.ChatPlanEntry
 import com.mobaide.app.data.chat.ChatQueuedMessage
 import com.mobaide.app.data.chat.ChatSlashCommand
+import com.mobaide.app.data.network.dto.SessionFileEntry
 import com.mobaide.app.ui.chat.markdown.CodeFontFamily
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
 import com.mobaide.app.ui.common.pixel.PixelButton
@@ -106,6 +113,8 @@ import com.mobaide.app.ui.theme.pixel
 const val CHAT_COMPOSER_FIELD_TAG = "chat_composer_field"
 const val CHAT_SEND_BUTTON_TAG = "chat_send_button"
 const val CHAT_CONFIG_CHIPS_TAG = "chat_config_chips"
+const val CHAT_PROMPT_SUGGESTION_TAG = "chat_prompt_suggestion"
+const val CHAT_MENTION_SUGGESTIONS_TAG = "chat_mention_suggestions"
 const val CHAT_EXPAND_COMPOSER_TAG = "chat_expand_composer"
 
 @Composable
@@ -174,7 +183,7 @@ fun ChatPlanBar(plan: List<ChatPlanEntry>, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun PlanEntryRow(entry: ChatPlanEntry) {
+internal fun PlanEntryRow(entry: ChatPlanEntry) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val (icon, tint, label) = when (entry.status) {
         "completed" -> Triple(Icons.Default.Check, MaterialTheme.pixel.ok, "Done")
@@ -207,9 +216,38 @@ fun ChatQueueRows(
     onSendNow: ((String) -> Unit)? = null,
     // Rows with a command in flight: their buttons wait for its answer.
     busy: Set<String> = emptySet(),
+    // The queued automatic continue that waits for a usage limit to reset.
+    limitWait: ChatLimitWait? = null,
 ) {
+    val context = LocalContext.current
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         queue.forEach { message ->
+            if (message.id == limitWait?.queueId) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .pixelFrame(MaterialTheme.pixel.rule)
+                        .padding(start = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PixelChip("Auto-continue", tone = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = limitWaitText(limitWait.continuesAt, System.currentTimeMillis(), context),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                    )
+                    IconButton(onClick = { onDequeue(message.id) }, enabled = enabled && message.id !in busy) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Cancel automatic continue",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                return@forEach
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -364,6 +402,47 @@ private fun ConfigChip(
     }
 }
 
+/** The agent's predicted next prompt: a tap fills the composer with it and never sends. */
+@Composable
+fun PromptSuggestionChip(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tone = MaterialTheme.colorScheme.onSurface
+    Box(
+        modifier = modifier
+            .testTag(CHAT_PROMPT_SUGGESTION_TAG)
+            .minimumInteractiveComponentSize()
+            .semantics(mergeDescendants = true) { contentDescription = "Suggested prompt: $text" }
+            .clickable(role = Role.Button, onClickLabel = "Put in message field", onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(
+            modifier = Modifier
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                .pixelFrame(MaterialTheme.pixel.surface2)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Outlined.Lightbulb,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = tone,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 fun SlashSuggestions(
     suggestions: List<ChatSlashCommand>,
@@ -399,6 +478,54 @@ fun SlashSuggestions(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The agent's matches for the `@` token at the cursor: name (folders end in `/`), then its folder. */
+@Composable
+fun MentionSuggestions(
+    entries: List<SessionFileEntry>,
+    onPick: (SessionFileEntry) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier
+            .testTag(CHAT_MENTION_SUGGESTIONS_TAG)
+            .fillMaxWidth()
+            .heightIn(max = (48 * 6).dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .pixelFrame(MaterialTheme.pixel.surface2),
+    ) {
+        items(entries, key = { (if (it.dir) "d:" else "f:") + it.path }) { entry ->
+            val cut = entry.path.lastIndexOf('/')
+            val name = ChatMentions.value(entry.path.substring(cut + 1), entry.dir)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClickLabel = "Insert in message") { onPick(entry) }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = CodeFontFamily),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    // Room for the folder after it; a file at the top level takes the row.
+                    modifier = if (cut > 0) Modifier.widthIn(max = 220.dp) else Modifier.weight(1f, fill = false),
+                )
+                if (cut > 0) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    MiddleEllipsisText(
+                        text = entry.path.substring(0, cut),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -450,6 +577,7 @@ fun ChatComposer(
     dictationBar: (@Composable () -> Unit)?,
     modifier: Modifier = Modifier,
     onExpand: (() -> Unit)? = null,
+    focusRequester: FocusRequester? = null,
 ) {
     val hasContent = value.text.isNotBlank() || images.isNotEmpty()
     val showStop = running && !hasContent
@@ -482,6 +610,7 @@ fun ChatComposer(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag(CHAT_COMPOSER_FIELD_TAG)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .onPreviewKeyEvent { event ->
                     val stopKey = event.key == Key.Escape || (event.isCtrlPressed && event.key == Key.C && value.selection.collapsed)
                     if (event.type == KeyEventType.KeyDown && running && stopKey) {
@@ -663,6 +792,14 @@ private fun ChatDockPreview() {
                 enabled = true,
                 onPick = {},
                 onOpenSettings = {},
+            )
+            MentionSuggestions(
+                entries = listOf(
+                    SessionFileEntry("src/app.py", dir = false),
+                    SessionFileEntry("src/app", dir = true),
+                    SessionFileEntry("README.md", dir = false),
+                ),
+                onPick = {},
             )
             ChatComposer(
                 value = TextFieldValue(""),

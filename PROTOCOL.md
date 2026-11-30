@@ -125,6 +125,259 @@ Older clients ignore the kind (``else -> Unit`` / ``default: .none`` / ``{kind: 
 
 A fixture edit must therefore satisfy both arms — and note that Swift's ``Codable`` drops unknown keys on re-encode while the web client's ``z.looseObject`` preserves them, so an unknown-extra-key case added to a shared fixture would fail iOS. Web coverage is deliberately partial and declared in ``web/src/protocol/__fixtures__/coverage.ts``, which fails if a new fixture file is neither asserted nor assigned an owner.
 
+### Delta 2026-11-27: fork a chat
+
+Additive delta within proto-v7 (2026-11-27): **one chat state key, one optional agent item field, one chat command. No version bump; `central_server` is untouched.**
+
+| Where | Change |
+|-------|--------|
+| State key `fork` | `{chat, at_answer}`. `chat` is `true` when the agent advertises `loadSession`, `sessionCapabilities.fork` and `sessionCapabilities.close`. `at_answer` is `true` only when `chat` is and the agent is known to read the fork point: Claude Code and Codex. OpenCode advertises `fork` and copies the whole conversation whatever the point. An older agent sends no key: clients offer no fork. |
+| `agent` item field `fork_point` | `true` on the final answer of a finished turn while `fork.at_answer` is `true`: the last item of the turn's main flow (no thought, tool call or subagent card after it; a subagent's own tool calls do not count) with an ACP `messageId`. Set when the turn ends with `end_turn` (not on a stopped or failed turn), and when a turn this chat did not send ends by itself (another app's turn on a shared Codex host when the thread goes `idle`, Claude Code's own turn after its Stop hook; not after Stop in Mobaide, `systemError`, a failed self turn or the cancel watchdog, and never on the answer that ended the turn before; a turn stopped in another app cannot be told apart); in a `session/load` replay, on the last answer before each user message (not before Claude Code's "[Request interrupted by user" marker) and at the end of the replay (not while another app runs a turn). A replay carries no stop reason: after a reload, the answer of a stopped Codex turn or of a failed turn can be a fork point. A Restart that cannot reload the conversation drops every `fork_point`. Absent = `false`. |
+| `'c'` command `fork` | `item_id?`. Without `item_id`: a copy of the whole conversation. With it: the conversation up to that answer (an `agent` item with `fork_point`). `data: {session_id, session}`, `session` being the new session's row as `sessions.changed` sends it, so a client can open it before its list has it. |
+
+* The PC agent sends `session/fork` (unstable ACP) with `cwd`, `mcpServers: []` and the chat's `additionalDirectories`. For an answer it adds `_meta.jetbrains.air.fork: {version: 1, messageId, messageFingerprint: "sha256:<hex of the item text>", messageOccurrence}`, the JetBrains (AIR) field both pinned adapters read: claude-agent-acp keeps the transcript up to that message, codex-acp up to the end of the turn that holds it. `messageOccurrence` counts the agent messages with the same text up to this one (1-based); the adapters use it with the fingerprint when the id does not match. The fork point code is in `mobaide/acp/fork.py`: clients name Mobaide item ids only, so a later move to ACP session cursors changes no client.
+* Claude Code chats send it on the chat's own connection, then `session/close` of the new ACP session there: claude-agent-acp starts the fork it makes, and two processes must not write one conversation. Codex chats send it from a new adapter process that exits once the fork is made: Codex keeps every thread its app-server opened locked to that process until it exits (`session/close` does not release it), so a fork made on the chat's own connection could not open anywhere else ("thread … already has an active writer"). Live Codex chats join the shared app-server from that process too. Then a new chat session opens the fork with `session/load`, as Continue a session does: the same kind, workspace, folder (a worktree too, never a new one), extra folders and options, the source's config values in use (required ones stay required), no trust question.
+* Refused: "Wait for the turn to end, or stop it, then fork the chat." while a turn runs (also another app's), "Wait for the chat to start, then try again." while it starts, "The agent is not running. Use Restart to start it again." in `error`, "Send a message first: there is nothing to fork yet." for an empty chat, "This answer can no longer be used as a fork point. Pick the last answer of a finished turn." for an unknown item, one without `fork_point`, or an agent error `-32602` for the point. A fork in flight refuses a second one and `new_conversation`; a `prompt` meanwhile queues. After 20 s the command fails ("The agent did not make the fork in time. A copy may still appear in Continue a session in New session."); the PC agent still waits for that fork and closes its copy, and refuses a new fork until it ends. When the new chat cannot open, the error says the copy is saved and Continue a session opens it.
+* The new chat's title starts with "Fork: " (also titles the agent sends), so the sessions list tells it apart from its source even when it cuts a long title; `new_conversation` in it drops the prefix.
+* The new chat compares its replay with the chosen answer: when the last replayed `agent` text differs, it adds a `warning` notice "The fork may hold more of the conversation than you chose".
+* Files on the PC are not rewound: both chats work in the same folder.
+* Clients show **Fork from here** on an `agent` item with `fork_point` while `fork.at_answer` is `true`, and **Fork chat** in the chat menu while `fork.chat` is `true`. Both are enabled only while `status` is `ready` (Fork chat also needs a `user` or `agent` item). Each asks first, shows "Forking the chat…" in the status line while the command runs, then opens the new session and makes it the last-used one. Older clients ignore the key and the field, and never send the command.
+
+### Delta 2026-11-27: file mentions in chat
+
+Additive delta within proto-v7 (2026-11-27): **one agent route, one optional `prompt` field, one `prompt_caps` key. No version bump; `central_server` is untouched.**
+
+| Where | Change |
+|-------|--------|
+| `GET /api/sessions/{session_id}/files?q=&limit=` | `SessionFilesResponse` `{entries: [{path, dir}], truncated}`: files and folders of the session's own folder that match `q`, best first. `limit` 1–50 (default 20; values out of range are clamped). `404` unknown session or missing folder, `403` unreadable folder, `503` no answer within 4 s, `422` a `limit` that is not an integer. |
+| `'c'` command `prompt` | Optional `mentions`: paths relative to the session folder that the text names with `@`. |
+| State key `prompt_caps` | Gains `mentions: true`: `prompt` takes `mentions` and the route above exists. Missing means `false`. |
+
+* Why a state key and not `GET /api/version`: `capabilities.chat` maps agent kinds to their flags, so a boolean there would read as a kind.
+* Listing: `path` is relative to the session's spawn folder (workspace root or worktree), with `/` separators on every host; a folder has no trailing `/`. The client never sends a path. In a git work tree the agent runs `git -c core.fsmonitor=false ls-files -z --cached --others --exclude-standard` (`.gitignore` honoured; 10 s and 8 MiB caps) and lists a nested repository as a folder. The 10 s are not bound to the 4 s reply: a listing that outlives its reply (`503`) still fills the cache, so a slow first git call never falls back to a list that shows ignored files. Outside a git work tree, without git, or when git fails or names nothing in 10 s, the agent lists with a breadth-first walk that skips dot folders, `node_modules` and `__pycache__` and stops after 1 s. Both stop at 40 000 entries. The parent folders of each listed file are entries with `dir: true`. `truncated: true` when a cap stopped the listing. A listing is kept per folder for 30 s. Each entry an answer returns is checked on disk first: one that no longer exists (a tracked file deleted from the work tree, or one removed since the listing) or that a symlink leads out of the folder is left out, by the same rule as `mentions`.
+* Ranking happens on the agent, so every client shows the same order. No query: shallow paths first, dot names last, then by name. A query (case-insensitive; on a Windows agent `\` is read as `/`): name prefix, name substring, path prefix, path substring, then the query's characters in order anywhere in the path; shorter paths win ties.
+* Over the relay the route runs aside from the tunnel reader (at most 8 in flight, then `503`).
+* `mentions`: a list, or the prompt fails with "Invalid mentions". Only the first 10 entries are checked, duplicates once. Each must be a relative path inside the session folder that exists once symlinks are resolved; a trailing `/` is allowed. A Windows agent reads `\` as `/`; elsewhere `\` is part of a file name. An absolute path, a `..` part, a symlink that leads out of the folder or a missing path is dropped silently: the text still names it.
+* Each kept mention goes to the agent as an ACP `resource_link` after the text and images: `uri` the `file://` URI of the path under the session folder as the agent was given it (`file:///C:/…` on Windows; a folder's URI ends with `/`), `name` its last part, `title` the relative path, `mimeType` guessed from a file's extension but only a `text/*` or `image/*` type, `application/pdf` or `application/json` (none for a folder or another type: the host's table calls `.ts` `video/mp2t`). Queued sends, **Send now** (both steering styles), the resend after a sign-in and the resend after a reload keep the links. A per-agent launch switch can turn the links off; that agent gets the `@path` text only.
+* The `user` item gains one attachment `{kind: "file", name}` per kept mention, `name` the relative path (a folder ends with `/`). On `session/load`, a replayed user text that ends with `[@name](file://…)` links (how Claude Code, Codex and the Pi bridge keep a link) or `[Resource link: file://…]` (GitHub Copilot) shows them as file attachments instead (at most 20 per text), named by the path relative to the session folder when it lies inside it (a folder ends with `/`). A replayed `resource_link` block (Antigravity, OpenCode) is named the same way.
+* Pi has no resource links: the bridge adds one `[@name](uri)` line per link to the message text.
+* Clients offer suggestions only while `prompt_caps.mentions` is `true`. When the token at the cursor starts with `@` (at the start of the text or after whitespace), they ask with `q` = the text after the `@` up to the cursor, 150 ms after the last change, and show the answer in the suggestion list. A pick replaces the token with `@path `; a folder with `@path/` and no space, so the list goes on inside it. A path picked before counts as one token even when it has spaces (`@my docs/`), so the list also goes on inside such a folder and a later pick replaces the whole path. On send, `mentions` holds the picked paths whose `@path` token is still in the text; at each `@` only the longest picked path that ends there counts, so `@notes.txt backup` does not also send a `notes.txt` it replaced. A failed request shows no list. Older clients send no `mentions`; an older agent ignores the field and advertises no flag.
+
+### Delta 2026-11-27: answer a chat permission from the notification
+
+Additive delta within proto-v7 (2026-11-27): **one session field, one agent route, two user-event fields and one APNs category. No version bump.**
+
+| Where | Change |
+|-------|--------|
+| Session wire dict `attention_request` | `{id, title, tool_kind, choices}` or `null`. Set only on a chat session whose `attention` is `awaiting_permission`, while exactly one request is open (no sign-in request either) and that request: is a `permission` request with a `tool_call_id`; is not a decision (Cursor's plan card) and not a mode switch (tool kind `switch_mode`, such as Claude's plan approval); has a standard ACP kind on every option the agent sent; and has exactly one `allow_once` and one `reject_once` option. `title` is one line, at most 120 characters. `tool_kind` is the ACP tool kind. `choices` is `["allow_once", "reject_once"]`. |
+| `POST /api/sessions/{session_id}/chat/respond` | Body `{request_id, choice}`; `choice` is `allow_once` or `reject_once`. Answers the request with its single option of that kind, as the `respond` command does (the first answer wins). `200 {answered: true}`; `404` no such chat session; `409` the request is not pending (answered, cancelled or an old id); `422` an invalid body, or a request a notification cannot answer (a form, the folder trust, a plan decision, or options that break the rules above). It answers by id, so it also works while a second request is open. Mobile clients reach it through `/proxy/{agent_id}/…`; the relay has no new route. |
+| Slim `session.attention` user event | Optional `request_id` and `request_tool_kind`, copied from `attention_request`. **Never the request title**: it can hold the command, and the APNs alert is built from this payload. The server relays `request_id` only when it matches `[A-Za-z0-9._:-]{1,64}` and `request_tool_kind` only when it matches `[a-z_]{1,32}`. |
+| APNs payload | For an `awaiting_permission` event with a `request_id`: `aps.category = "CHAT_PERMISSION"` and a custom `request_id` key. The body names the kind of action: `<label> wants to run a command` (`execute`), `wants to edit files` (`edit`), `wants to delete files`, `wants to move files`, `wants to read files`, `wants to search files`, `wants to fetch from the web` (`fetch`). Any other kind keeps `<label> is waiting for your approval`. Without a `request_id` the payload is unchanged. |
+| Chat request ids | `r:<n>:<6 hex>`. The random part makes sure that an old notification action never names a later request, also after the agent restarts. Clients treat ids as opaque. |
+
+* Attention: while the session stays `awaiting_permission`, a change of the request that `attention_request` names raises `session.attention` again. The new alert replaces the old one (the collapse key is the session id), so a second request gets its own alert after the first one is answered. A change to `null` (a second request opened) publishes only `session.updated`. Clients keep an alert they already show: its actions still answer the request it named, by id (`409` once that request is gone).
+* Android and iOS add **Allow** and **Deny** to the alert when `attention_request` is set and its `choices` hold both values. The local alert body is the kind phrase above, then the request title on a second line. Allow needs an unlocked device: iOS `.authenticationRequired`; Android sets `setAuthenticationRequired` (12+), and its receiver also refuses Allow while the device is locked on every version (the flag holds only for a tap in the shade) and posts the alert again with "Unlock your phone first, then tap Allow." On Android 12+ the receiver first waits up to 2 s for the keyguard to go away, so Allow from the lock screen works after the system unlock. An Android alert from an agent that is no longer the connected one answers nothing and says so. Deny works on the lock screen and on a paired Apple Watch. Both answer in the background. On success the alert goes away; on failure the app replaces it with "Could not answer" and the reason ("The request was already answered" for `409`). Neither removes nor replaces a newer alert of the same session (the next request's). iOS registers the `CHAT_PERMISSION` category at launch; for an APNs alert from another agent of the account it mints a token for that agent with `POST /api/agents/{agent_id}/token` and does not keep it.
+* Web: a page `Notification` cannot carry actions (a browser constraint), so the web alert has none. Its body adds the request title when the tab's cached session row names the same request. If the row has not arrived yet, the alert waits up to 750 ms for it.
+* Compatibility: an old agent sends no `attention_request`, an old server drops the two user-event fields, and an old app ignores the category. Each gives the plain alert.
+* Golden fixture: `dto/agent/SessionResponse.json` case `chat_attention_request`.
+
+### Delta 2026-11-27: suggested next prompt in chat
+
+Additive delta within proto-v7 (2026-11-27): **one chat state key. No version bump; `central_server` is untouched.**
+
+| Where | Change |
+|-------|--------|
+| State key `prompt_suggestions` | `[{text}]`, most likely first, at most 3, each `text` at most 2 000 characters. `[]` when there is none. |
+
+* ACP: the agent advertises `clientCapabilities.session.promptSuggestions: {}` to every chat agent (unstable ACP "Prompt suggestions"). The stored-session catalog still sends `{}`. An agent that adopts it sends `session/update` `prompt_suggestions_update` with `suggestions: [{prompt: ContentBlock[]}]`; each update replaces the list. `claude-agent-acp` 0.109.0 or later sends one suggestion after a turn (not after the first turn of a session, not in plan mode, not after an API error).
+* The agent keeps a suggestion only when all its blocks are text; it joins and trims them and skips a blank one. A malformed update is ignored. A non-empty list that comes while the chat starts or loads is ignored. No timeline item, no attention, no self turn (`wake.py` `CONTENT_UPDATES` does not list it), and `status` does not change.
+* The agent clears the key when it dispatches a prompt, when a steer is injected, when a turn from another app or the agent's own wake starts, when the agent process starts (`restart`, the restart after a sign-in, `new_conversation`, `/clear`, `session/load`) and on an agent exit.
+* The user's off switch on the PC wins: Claude Code ANDs the adapter's SDK option with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION` or the `promptSuggestionEnabled` setting.
+* Clients show the first suggestion as one chip above the composer, only while the composer has no text and no images, `status` is `ready`, no request card shows, the session is live and slash suggestions are not open. A tap fills the composer with the full text and focuses it. **It never sends**: a suggestion is model output and can carry injected text. The chip does not come back for the same text after the user typed or cleared the composer. Older clients ignore the key.
+
+### Delta 2026-11-27: Send now in Antigravity chats
+
+Behaviour delta within proto-v7 (2026-11-27): **no wire change, no version bump; `central_server` and the clients are untouched.**
+
+The state key `steering` (Delta 2026-11-08) is now also `true` for an agent that steers a running turn by a second `session/prompt`, though its `initialize` has no `_meta.steering`. Only Antigravity (`agy acp`) does so. An agent that advertises `_meta.steering` keeps `_session/steering`.
+
+* `steer` during an Antigravity turn sends the queued message as a second `session/prompt`. `agy` answers the running prompt `end_turn` at once and goes on with the same reply under the new prompt. The PC agent ignores that first answer: the reply item stays open, open requests stay open, `status` stays `running`, `turn_started_at` stays, and `turn_finished` fires once, at the real end. `data: {steered: true}`; the message leaves the queue and shows as a `user` item.
+* `agy` refuses the prompt while the turn waits for a permission or a question answer. `steer` then fails with "Answer the open request first, then send the message" (or the agent's error), and the message stays in the queue. The turn goes on.
+* `{steered: false}` when the turn's prompt is not sent yet, after Stop, or while another message is being handed over: the message runs next from the queue.
+* `cancel` after a handover sends `session/cancel` as usual; the new prompt answers `cancelled`.
+
+### Delta 2026-11-25: subagent cards in chat
+
+Additive delta within proto-v7 (2026-11-25): **one chat item type, one optional tool item field, one chat command. No version bump; `central_server` is untouched.**
+
+Claude (`claude-agent-acp`), Codex (`codex-acp`) and Cursor (`cursor-agent acp`) chats now declare `clientCapabilities.subagents: {}` in `initialize` (ACP Subagents RFD, stable in ACP v1 since 2026-11-20). The agent then reports each subagent as a child session: Claude and Codex with `subagent_update` and `session_message`, Cursor with the earlier draft `subagent_spawned` and `subagent_state_update`. The other agents' `initialize` is unchanged.
+
+| Where | Change |
+|-------|--------|
+| Item type `subagent` | Id `sa:<child session id>`. Fields: `subagent_id`, `parent_subagent_id` (the subagent that started it, or `null`), `title` (never empty: the agent's title, else its role, else "Subagent"), `description` (the role, or `null` when it is the title), `task` (the prompt the parent sent, or `null`; ≤ 32 KB), `state` (`running`, `requires_action`, `idle`, `unknown`), `stop_reason` (only with `idle`: `end_turn`, `cancelled`, `error`, `max_tokens`, … or `null`), `result` (the subagent's answer, or `null`; ≤ 64 KB), `can_cancel`, `plan` (its checklist, plan entries as in the state key `plan`). Upserted on each change. |
+| Tool item field `subagent_id` | Optional. The subagent that owns the tool call. Its id is `<child session id>:<tool call id>` and its `title` starts with `"<subagent title>: "`. On Cursor, a tool call of the main agent that launched a subagent carries that subagent's id (its own id is not namespaced); a subagent's tool call that launched a nested subagent keeps its own subagent's id. |
+| `'c'` command `cancel_subagent` | `subagent_id`. Sends `session/cancel` with the child session id: only that subagent stops, the parent's turn goes on. `data: {cancelled: true}`. Refused with "Unknown subagent", "This subagent cannot be stopped" (`can_cancel` is false) or "The agent is not running". The subagent's `idle` / `cancelled` update confirms it. |
+
+* Clients show a `subagent` item as a card: title, state, task, the tool items with its `subagent_id` (inside the card, not in the main flow; the title prefix is cut), the checklist progress, the result, and **Stop** while `can_cancel`. State labels: `running` Running, `requires_action` Needs you, `idle` Done (`cancelled`: Stopped; `error`: Failed), `unknown` none. A card nested under another subagent (`parent_subagent_id`) is shown inside that card.
+* Of a subagent's own updates, the agent keeps its tool calls, its checklist (never the chat's `plan` state: a subagent's TodoWrite no longer replaces the plan chip), its own subagents and its messages. Its message text is not shown; when no answer comes as a `session_message`, `result` is its last message (Codex) or, on Cursor, the output of the tool call that launched it (the main agent's or its parent subagent's), once it ends. The agent keeps at most 500 subagents per chat and drops the oldest idle one first.
+* Requests (`session/request_permission`, `elicitation/create`) from a subagent's session get `tool_call_id` `<child id>:<tool call id>`, so the card attaches to that subagent's tool item; auto-approve applies as for the parent. A request that names an unannounced session gets `-32602`. A subagent's open requests stay open until it reports `idle`: also when the parent's turn ends or is cancelled while the subagent goes on (Claude's background subagents), as the ACP v1 subagents page requires.
+* `can_cancel` is true only while the subagent runs and the agent grants `capabilities.cancel`: live Claude subagents, Codex subagents while their turn can be interrupted, never Cursor's. A replayed subagent (`session/load`, Continue) never offers Stop, and one the replay leaves running reads `unknown` at the `session/load` reply, until the agent reports its current state after it.
+* `cancel` (the turn's Stop) leaves the subagents' tool calls alone; a subagent that ends as `cancelled` or `error` ends its running tool calls as `cancelled` or `failed`. Restart, New conversation, `/clear` and an agent exit end every card: `running` turns `unknown`, and Stop goes away.
+* `background`: Claude keeps its hook-driven value. For Codex (no hooks), a subagent still running after the prompt's answer sets `background: "working"` until it ends. A Cursor prompt waits for its background subagents and includes their results in the same turn, so `status` stays `running` and `turn_finished` fires once, after them; Stop ends the prompt and its subagents.
+* Older clients skip the `subagent` item and ignore `subagent_id`: they still show the subagent's tool calls as flat tool cards, with its title before the tool title. They no longer see Claude's Agent/Task tool call, which the adapter replaces with the subagent session.
+* Claude's subagent replay after `session/load` needs `claude-agent-acp` 0.109.1 or later.
+
+### Delta 2026-11-25: Codex Auto review
+
+Additive delta within proto-v7 (2026-11-25, Codex Auto review — agent, web, Android and iOS): **one boolean in `codex_options` and one capability key. No version bump; `central_server` is untouched.**
+
+| Where | Change |
+|-------|--------|
+| `codex_options.auto_review` | `bool`, default `false`, on `POST /api/sessions`, `POST /api/autoscan/start`, workspace `auto_scan.codex_options` and template `settings.codex_options`. Terminal: `codex --approve-for-me` in place of `--sandbox` and `--ask-for-approval` (the flag sets the workspace-write sandbox and the `on-request` policy itself, and a Codex reviewer agent answers each approval request). Chat: the codex-acp mode `agent` (Auto review). Needs Codex 0.147.0 or later. |
+| `capabilities.cli.codex.auto_review` | `true` on `GET /api/version` (both transports). Clients show the **Auto review** preset only when the key is `true`. |
+
+* `auto_review` together with `full_auto` answers `422`.
+* A start with `auto_review` on a Codex older than 0.147.0 answers `400` ("Auto review needs Codex 0.147.0 or later. This PC has X: run `codex update` there, or pick another preset."), before a worktree is created. An Auto Scan start checks it before any issue is claimed. A version that cannot be read does not block the start.
+* Clients send `sandbox: "workspace-write"` and `approval: "on-request"` with `auto_review: true`, so an older agent, which drops the unknown field, asks a person instead of failing or bypassing the sandbox. Old clients send no `auto_review`: nothing changes.
+* On a denial, Codex takes a safer path or stops and asks the user, so an Auto Scan session with Auto review can still wait for a person. Every reviewer call uses Codex usage.
+* Golden fixtures: `auto_review` in `CodexOptionsModel.json` and the `cli_feature_flags` case in `VersionInfoResponse.json`.
+
+### Delta 2026-11-23: keep the computer awake
+
+Additive delta within proto-v7 (2026-11-23, keep awake — agent, web, Android and iOS): **two REST routes, one capability key and one agent event. No version bump; `central_server` is untouched (it already forwards `PUT`).**
+
+An opt-in setting per agent (default off) stops the agent's computer from going to sleep while it is idle, so its sessions stay reachable from a phone. The screen can still turn off, except on a Windows laptop with Modern Standby on battery. Closing a laptop lid still puts the laptop to sleep.
+
+* `capabilities.agent_settings` is `{"keep_awake": true}` on `GET /api/version` (both transports). Clients show the setting only when the key is `true`.
+* `GET /api/agent/settings` → `AgentSettingsResponse {"keep_awake": {"enabled", "state", "message"}}`. Every key is always present.
+  * `enabled`: the stored choice.
+  * `message`: `null`, or text for the user. With `active` it is a note on how the computer stays awake, which clients show under the switch as plain text, not as an error. Today only a Windows laptop with Modern Standby sends one: its screen stays on while it runs on battery.
+  * `state` is an open vocabulary. A client reads a value it does not know as "not active" and shows `message`.
+
+  | `state` | Meaning |
+  |---|---|
+  | `off` | The choice is off. |
+  | `active` | The computer stays awake now. `message` is `null` or a note. |
+  | `failed` | The choice is on, but the OS refused. `message` says why. |
+  | `unsupported` | This computer has no way to stay awake, whatever the choice (for example, an agent inside WSL). `message` says why. Clients disable the switch. |
+
+* `PUT /api/agent/settings/keep_awake` `{"enabled": bool}` (strict bool) → the full `AgentSettingsResponse`. The agent stores the choice in `<state dir>/agent_settings.json` and applies it before it answers, with no restart. A failure to apply is a `200` with `state: "failed"`, not an error. `500 storage_error` when the file cannot be written (then nothing changes); `422` validation. Both transports answer identically. The relay runs these routes off the tunnel reader.
+* The agent event `agent_settings.changed` carries the full `AgentSettingsResponse`. The agent publishes it after every `PUT`, when a lock ends or comes back by itself (Linux), and as a snapshot on every events-channel connect (direct `/ws/events` and the relay's events snapshot).
+* At start, the agent applies the stored choice again. It does this first, in the background, so boot does not wait for it.
+* An update restart leaves a gap before the new process holds its own lock. The old process covers it, first thing in its shutdown: for 120 s on macOS and Linux, for one sleep timeout on Windows:
+  * macOS: `caffeinate -i -t 120`, in a session of its own so launchd does not stop it.
+  * Windows: `SetThreadExecutionState(ES_SYSTEM_REQUIRED)` once, which resets the idle timer. While the agent holds a display request, it adds `ES_DISPLAY_REQUIRED`, so the screen also stays on for one screen timeout.
+  * Linux: each held lock again, with `sleep 120` as the holder, through `systemd-run --user`. systemd stops every process of the agent's unit, so this needs the user's own service manager (a desktop login has one).
+* How each OS stays awake. The OS releases each lock when the agent process ends, also after a crash:
+  * macOS: an IOKit `PreventUserIdleSystemSleep` assertion (`pmset -g assertions` lists it).
+  * Windows: a `PowerRequestSystemRequired` power request (`powercfg /requests` lists it). On a Modern Standby laptop (`AoAc` and a system battery in `SYSTEM_POWER_CAPABILITIES`), Windows ends that request on battery 5 minutes after the sleep timeout. So there the agent reads `GetSystemPowerStatus` at once and every 30 s, and while the laptop runs on battery it also holds `PowerRequestDisplayRequired` on the same request. When it takes it, it resets the idle timers once (`ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED`), so a screen that already turned off turns on again. A display request also stops the screen from locking by itself.
+  * Linux: `systemd-inhibit --what=sleep --mode=block`. When polkit refuses `sleep` (it does for a system service outside a login session), the agent takes `--what=idle` instead. `sleep` blocks suspend on every desktop and leaves the screen lock alone. KDE reads an `idle` lock only as "keep the screen on", so its automatic suspend ignores it. polkit grants `sleep` to a process outside a login session while its user has a graphical session (the `DISPLAY=` session in `/run/systemd/users/<uid>`). So while it holds `idle`, the agent checks that file each minute, tries `sleep` once for each new graphical session and, when it gets it, drops the `idle` lock. GNOME's automatic suspend ignores logind's idle lock, so the agent also runs `gnome-session-inhibit --inhibit suspend` on the user's session bus when that bus exists. Each lock is a child process that holds a pipe from the agent, so it ends with the agent. While the setting is on, the agent tries a missing lock again every minute: a desktop login after the agent started also gets its lock. `gnome-session-inhibit` keeps running after a log-out, but its lock ended with the session. So each minute the agent also checks the session bus socket and the session manager process that the lock belongs to (its pid from `busctl`, its start time from `/proc/<pid>/stat`). When either is gone, it ends that holder and takes the lock again in the new session. Each lock process runs in a process session of its own (setsid), so polkit never asks for a password on the terminal an agent was started from. `state` is `active` when at least one lock is held.
+* Golden fixtures: `AgentSettingsResponse.json` (also the event payload) and `KeepAwakeSettingsRequest.json`; the `agent_settings_capability` case in `VersionInfoResponse.json`.
+
+### Delta 2026-11-23: activity from OSC 7501
+
+Additive delta within proto-v7 (2026-11-23): **the session `activity` (Delta 2026-11-11) now also comes from OSC 7501 reports. No version bump; no wire shape changes; the clients are untouched.**
+
+* Every terminal session that listens to OSC 7501 (Delta 2026-11-10: all terminal sessions except Claude Code, Auto Scan and Junie) sets `activity` from each report at once, with no quiet window: `state=working` → `working`; `idle`, `done`, `error` and `clear` → `idle`; `blocked` keeps the current value, because `awaiting_permission` already shows that the turn waits for the user.
+* So Codex, Antigravity (`AGY_CLI_OSC7501=on`), OpenCode 2, GitHub Copilot and Pi terminal sessions show "Working" while a turn runs. A session whose program writes no report (Cursor, a plain shell) keeps `null`.
+* Attention alerts and their timing do not change. Claude Code, Auto Scan, Junie and chat sessions do not change.
+
+### Delta 2026-11-22: cloud voice input
+
+Additive delta within proto-v7 (2026-11-22, cloud voice input — central server, web, Android and iOS): **six REST routes and one user event on the central server. No version bump; the agent is untouched.**
+
+A user can dictate without a speech model on the computer. The client uploads the recording to the central server, and the central server has a hosted speech service turn it into text. The agent's on-computer voice input (delta 2026-10-14) stays, and the user chooses per agent which one transcribes.
+
+All routes take the user token (`Authorization: Bearer`, the same token as `/api/agents`). A server from before this delta answers `404`; a client reads that as "not offered". The feature is on only when the server's configuration names a speech service (docs/deployment.md, *Cloud voice input*).
+
+#### Cloud voice status
+
+`GET /api/voice/cloud` → `CloudVoiceStatus {"state", "limits": {"sample_rate", "max_seconds", "max_chunk_bytes"}, "usage": {"used_seconds", "limit_seconds", "resets_at"}, "engines": {"<agent_id>": "cloud" | "local"}}`, every key always present. `usage.limit_seconds` is `0` when the server sets no daily limit for an account (the default); clients then show no daily allowance and no "Used today" row.
+
+| `state` | Meaning |
+|---|---|
+| `off` | Not offered to this account: the feature is off, or the account is not in the rollout. Clients behave as before this delta. |
+| `ready` | A dictation can start. |
+| `unavailable` | The speech service does not answer, or the limit for all users is used up. Clients say so and offer on-computer voice. |
+| `limit_reached` | The caller used today's allowance (`usage.limit_seconds`, counted per UTC day). It is back at `usage.resets_at`. |
+
+`state` is an open vocabulary: a client reads a value it does not know as `off`. `limits` has the role of `capabilities.voice` for cloud dictations. `engines` holds the caller's choice per agent; an agent without an entry has no choice yet, and a value a client does not know reads as no choice.
+
+When the last answer of the speech service is older than five minutes, this route asks it again (one small request, at most one at a time) and waits up to 2 s for the answer. After that it answers from the last known state.
+
+#### Voice engine choice
+
+`PUT /api/voice/cloud/engines/{agent_id}` `{"engine": "cloud" | "local"}` → the full `CloudVoiceStatus`. It stores where that agent's dictations are transcribed, for every device of the account. `404 agent_not_found` when the agent is not the caller's; `403 cloud_disabled` for `cloud` while cloud voice input is not offered.
+
+A change publishes the user event `cloud_voice.changed` `{"engines": {…}}` (the whole map) on `/ws/user-events`. Clients refresh their status on it.
+
+How a client resolves an agent:
+
+1. `state` is `off` or unknown: on-computer voice, as before.
+2. The agent has an entry in `engines`: that engine.
+3. No entry, and the agent's own voice input is enabled (`VoiceStatusResponse.enabled`): on-computer voice.
+4. Otherwise the first mic tap opens a chooser. Cloud is preselected there, and nothing is recorded before the user confirms.
+
+Because cloud voice input needs nothing from the agent, the mic is also shown for an agent without `capabilities.voice`.
+
+#### Cloud dictation
+
+The four routes mirror the agent's dictation routes (delta 2026-10-14) body for body, so a client uploads to either with the same code:
+
+1. **Open.** `POST /api/voice/cloud/dictations` → `{"dictation_id", "sample_rate", "max_seconds", "max_chunk_bytes"}`. An account has one open dictation: a new one replaces the previous one.
+2. **Upload audio.** `POST /api/voice/cloud/dictations/{id}/audio` `{"seq", "pcm16_b64"}` → `{"seq", "duration_ms"}`. Same rules as on the agent: 16 kHz mono little-endian PCM16, `seq` from 0, one request in flight, a repeated `seq` is acknowledged without being appended again.
+3. **Finish.** `POST /api/voice/cloud/dictations/{id}/finish` `{"last_seq"}` → `{"dictation_id", "state", "text", "duration_ms"}`. `state` is `done` or `transcribing` (call again; the server waits about 20 s per call for the text). A recording with no speech answers `done` with an empty `text` and is not sent to the speech service.
+4. **Abort.** `DELETE /api/voice/cloud/dictations/{id}` (204, idempotent).
+
+A failed `finish` keeps the audio on the server, so calling `finish` again tries the speech service again. The server spaces these attempts (2, 4, 8, then 16 s): a `finish` that comes sooner gets the previous refusal again. A finished result is kept for 2 minutes. An open dictation expires after 60 s without a request, or 5 minutes after it was opened.
+
+Refusals use the agent's envelope `{"detail": {"code", "message", …}}` and never `401`:
+
+| Status and code | When |
+|---|---|
+| `403 cloud_disabled` | Cloud voice input is not offered to this account. |
+| `503 cloud_unavailable` | The speech service does not answer, or it refused this recording. Checked when a dictation opens (so the user learns it after a few words, not after the whole recording) and when it finishes. The client keeps the audio and offers Retry. |
+| `429 cloud_limit_reached` | Today's allowance is used up; `resets_at` says when it is back. A dictation that was already open may still finish. |
+| `503 voice_busy` | Too many requests at once, or more than 30 dictations in a minute. Clients retry it by themselves, with backoff, as they do for the relay's `503 voice_busy`. |
+| `404 dictation_not_found`, `409 seq_gap` (`expected_seq`), `409 dictation_finished`, `409 too_long` (`max_seconds`), `413 chunk_too_large`, `422 bad_audio` | As on the agent. |
+
+Cloud transcripts skip the transcript cleanup (delta 2026-11-03): the speech service already returns clean text. The central server keeps the audio in memory only, until the speech service has answered, and stores neither audio nor text; it stores the seconds of audio per account and day for the limits. The seconds are counted when the recording is sent, and given back only when the speech service refuses it or cannot be reached, so an aborted `finish` and a request that is not answered in time still count. `central_server/legal/privacy.md` says what the speech service keeps.
+
+#### Cloud voice golden fixtures
+
+`tests/protocol_fixtures/dto/central/CloudVoiceStatus.json` and `CloudVoiceChangedPayload.json`. The dictation bodies are the agent's (`VoiceDictation*.json`).
+
+### Delta 2026-11-21: delete a stored chat session
+
+Additive delta within proto-v7 (2026-11-21): **one route, one response field. No version bump; `central_server` is untouched (it already forwards `DELETE`).**
+
+| Where | Change |
+|-------|--------|
+| `GET /api/chat/{kind}/sessions` | `ChatStoredSessionsResponse` gains `can_delete` (bool, default `false`): the agent advertises ACP `sessionCapabilities.delete`. A missing field (older agent) means `false`. |
+| `DELETE /api/chat/{kind}/sessions/{session_id}` | New. Sends ACP `session/delete` and answers `204`. |
+
+* Clients show Delete only on a page with `can_delete: true`, and only for a row without `open_session_id` and without `open_elsewhere`. They ask for confirmation first. On `204` they remove the row locally and do not reload page 1, so the cursor stays valid. On an error they show `detail` and keep the row.
+* The agent picks a soft or a hard delete. Claude Code removes the transcript, also from its terminal history, and this is permanent. Codex moves the thread to its archive.
+* Errors carry `{"detail"}`: `400` invalid id (same rule as `chat_resume_id`), `404` no chat agent of that kind, `409` the agent cannot delete, or a Mobaide chat has the session open, or another app on the PC has it open (presence lock, Antigravity only), `502` the agent failed, `503` it cannot run here. The agent re-checks the open Mobaide chats right before it sends `session/delete`.
+* An agent answer `-32002` (not found) counts as deleted: `204`.
+* Claude Code and Codex have no presence signal, so a session open in their terminal app cannot be blocked. Delete of an active session is implementation-defined in ACP. The confirm text asks the user to close it there first.
+* On the relay it runs aside from the tunnel reader, like the list: its first call can start the agent process.
+
+### Delta 2026-11-21: Claude chat continues after a usage limit
+
+Additive delta within proto-v7 (2026-11-21): **one chat state key. No version bump; `central_server` is untouched.**
+
+| Where | Change |
+|-------|--------|
+| State key `limit_wait` | `{queue_id, resets_at, continues_at, limit_type}` or `null`. Set while an automatic continue waits in the queue for a usage limit to reset. `resets_at` and `continues_at` are ISO 8601 UTC; `limit_type` is the adapter's `rateLimitType` (`five_hour`, …) or `null`. |
+
+* Trigger: the agent answers the user's prompt with an RPC error whose `data` has `errorKind: "rate_limit"` and a number `rateLimit.resetsAt` (epoch seconds; `claude-agent-acp` 0.107.0 or later). Without that data (an older adapter, another agent) nothing changes.
+* The chat puts a continue ("Continue from where you stopped. The usage limit has reset.") first in `queue` and holds the whole queue until `continues_at` (`resets_at` + 60 s). The time is checked on the wall clock every 30 s, so a PC that slept through the reset sends it on wake. Claude Code is expected to keep the refused message in the conversation, so it is not sent again (to be checked against the real adapter with the bump to 0.108.0, #897).
+* No wait when the reset is more than 6 h away (a weekly limit) or after 3 automatic continues in a row without a prompt from the user. The error text from Claude Code says when the limit resets.
+* `dequeue` of `queue_id` cancels the wait; the messages queued behind it then go out. A `prompt` during the wait cancels it and goes out at once. `new_conversation`, `/clear`, `restart`, the restart after a sign-in and an agent exit drop the wait. `steer` of the held continue fails ("This message waits for the usage limit to reset").
+* Attention: a turn that arms a wait raises no `turn_failed`. The continued turn raises `turn_finished` or `turn_failed` as usual.
+* Clients show the queued continue as an **Auto-continue** row, "Usage limit reached. Continues automatically at <local time>.", with a Cancel button that sends `dequeue`. Older clients ignore the key and show the continue as an ordinary queued message they can remove.
+
 ### Delta 2026-11-21: Copilot sandbox switch
 
 Additive delta within proto-v7 (2026-11-21): **one optional field. No version bump; `central_server` is untouched.**
@@ -205,13 +458,15 @@ Auto Scan can now scan the open issues of the workspace's **GitHub** repository 
 | Agent | Fields (same names, values and checks as in `POST /api/sessions`) |
 |-------|------|
 | Claude Code | `model`, `effort`, `plan_mode`, `skip_permissions`, `no_memory`, `fast_mode`, `ultracode`, `append_system_prompt`, `debug`, `focus_mode`, `code_mode` |
-| Codex | `model`, `reasoning_effort`, `sandbox`, `approval`, `full_auto` |
+| Codex | `model`, `reasoning_effort`, `sandbox`, `approval`, `full_auto`, `auto_review` |
 | Antigravity | `model`, `skip_permissions`, `sandbox`, `add_dirs` (not both `skip_permissions` and `sandbox`) |
 | OpenCode | `auto_approve`, `code_mode` |
 | GitHub Copilot | `allow_all` |
 | Cursor | `force` |
 | Junie | `plan_mode`, `brave` |
 | Pi | `code_mode` |
+
+`claude_options.no_memory` (`bool`, default `false`, here and in `POST /api/sessions`) sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for terminal and chat sessions: Claude Code does not load or write auto memory, and `CLAUDE.md` files still load. With `false` the agent sets nothing.
 
 A start without the chosen agent's object runs it without asking: Codex `full_auto`, Antigravity `skip_permissions`, OpenCode `auto_approve`, Copilot `allow_all`, Cursor `force`, Junie `brave`. The start saves the object on the workspace (`auto_scan.<kind>_options`) with the other choices. An object a newer agent no longer accepts reads as `null`.
 
@@ -287,7 +542,7 @@ Junie CLI (`junie`, JetBrains) is a managed agent of kind `junie`, for terminal 
 
 * Binary: `MOBAIDE_JUNIE_BIN`, then PATH, then `~/.local/bin/junie` (on Windows `%USERPROFILE%\.local\bin\junie.bat`), where Junie's install script puts its launcher. `MOBAIDE_ACP_JUNIE_COMMAND` overrides the chat command.
 * `plan_mode` starts in Junie's Plan mode: Junie prepares a plan and asks before it changes files. `brave` is Brave mode for this session only: Junie runs every command without asking. Junie's own saved Brave setting is not changed.
-* Terminal sessions run the Junie TUI, `junie [--plan] [--brave]`. They raise no attention alert and set no `activity`: the Junie TUI writes its alerts (OSC 9, 777 or 99) only for terminal apps it recognizes, and never OSC 7501.
+* Terminal sessions run the Junie TUI, `junie [--plan] [--brave]`. They raise attention alerts and set `activity` (`working` or `idle`) from Junie CLI command hooks, not OSC 7501: the agent passes a per-session hook file with `--config-location`, and a small script posts each hook to `/internal/hook`. A Junie without `--config-location` in its `--help`, and every Junie session on Windows, starts with no hooks and raises no alert.
 * Chat sessions run the ACP server built into the CLI, `junie --acp=true` (`--brave` added for `brave`), with no adapter. The server takes the session folder from `session/new`.
 * Config options: `mode` (Default, Plan, Goal; no category), `model` (grouped by provider), `effort` (`thought_level`) and `brave_mode` (Auto, Brave, Safe; category `mode`). `plan_mode` applies as `mode` = `plan`. A change of `brave_mode` in the chat changes Junie's saved setting, as in its TUI; a Restart does not apply it again (the new process reads the saved value).
 * Plan mode: the plan arrives as an agent message, then a permission request "Implement this plan?". After **Confirm and implement**, Junie switches `mode` back to Default and does the work in the same turn; the delivery steps become the timeline `plan`. This request (tool call id `junie-plan-review:…`) is never auto-approved, also not when the chat accepts every other request, and its tool call updates never become tool items.
@@ -298,7 +553,7 @@ Junie CLI (`junie`, JetBrains) is a managed agent of kind `junie`, for terminal 
 * Sign-in: none from the chat. Junie signs in only on the welcome screen of its TUI, so a chat that is not signed in (`-32000` on `session/new`) says to sign in from a Junie terminal session, then Restart.
 * No model: Junie offers its free Junie Lite model only in its TUI and in JetBrains apps. A prompt that no model can take answers `-32002` with `data.reason` `model_not_available`; the chat shows an error item that says how to get a model.
 * Voice transcript cleanup: `capabilities.voice.cleanup_kinds` lists `junie`, and `POST /api/voice/cleanup` accepts `kind: "junie"`. The run is `junie --output-format json --model junie-lite --allowed-tools=submit --skip-update-check --config-default-locations=false --mcp-default-locations=false --skill-default-locations=false --agent-default-location=false --command-default-location=false --extensions-default-location=junie-extensions` (docs/voice-input.md, *Transcript cleanup*), with the user's `config.json`, MCP servers, skills, custom agents, commands and extensions turned off; the run's environment drops the `JUNIE_*` variables that would add them back or move the run to another folder or session, and `JAVA_TOOL_OPTIONS` gets `-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8`, because Junie's JVM writes piped output in the system code page. It runs on Junie Lite, JetBrains' free model, the only model of a Lite-only account. `--allowed-tools` leaves only `submit`, the tool that ends a run, so the model can run no command. The rules and the transcript are the task, on stdin: with the transcript alone as the task, Junie Lite tried to carry it out. An answer that reports on the cleanup (Markdown headings, list items, bold, or the word "transcript" when the dictated text has none) is a `cleanup_failed`. For Junie Lite, Junie refuses once per run a `submit` that changed no file when it judges the task to need code changes, so dictated orders to create documentation or config files (a README, `.gitignore`, a license file) fail after 7–13 s and keep the text as heard. The user's `~/.junie/AGENTS.md` still applies, and Junie keeps each run in its session history; the chat's session list hides the `voice-cleanup` work folder.
-* Not supported for Junie: a model or effort picker in the wizard (`junie list-models` lists every model, also those the account cannot use), sign-in from the chat, "your turn" alerts for terminal sessions.
+* Not supported for Junie: a model or effort picker in the wizard (`junie list-models` lists every model, also those the account cannot use), sign-in from the chat.
 * Test mode runs the fake agent with `--flavor junie`.
 
 ### Delta 2026-11-21: OpenCode, Copilot and Antigravity chats follow background work
@@ -379,9 +634,10 @@ The Pi coding agent (`pi`, pi.dev) is a managed agent of kind `pi`, for terminal
 | Session files (`~/.pi/agent/sessions`) | `session/list` and `session/load`: the same sessions that `pi --resume` lists. Pi stores a session with its first message, so a `session/load` of a session with no file (a Restart before the first message) starts it again under the same id (`--session-id`). |
 
 * Not live: a session open in Pi's terminal UI and in the chat is not kept in sync.
-* Usage: the context use of the last answer. No cost: Pi computes it from list prices, also for subscription logins.
+* Usage: the context use of the last answer. After each run, a `/compact` and the history of a Continue, the bridge asks for `get_session_stats` and sends its `cost` (USD, the whole session, with tool and compaction usage) in a `usage_update` with the last `used` and `size`. Pi computes the cost from list prices, also for subscription logins, so the bridge sends it only when `pi auth check --provider <provider of the model> --json --no-refresh` reports a login that is not a subscription: `authType` other than `oauth`, or the OAuth of `openrouter` or `radius` (pay-per-token keys). `kimi-coding` counts as a subscription, as in Pi's footer. An unknown answer (an older Pi, a failed check) and a cost of 0 send no cost. The answer is kept per provider while the bridge runs. The cost is Pi's total for the whole session, also after a model change: a session that switches from a subscription to a pay-per-token login shows the subscription turns at list price too, and one that switches to a subscription keeps showing the last cost.
+* Bridge command: `pi_bridge.py <pi command...> [-- <session options...>]`. The options after `--` (Code Mode's `--tools +codemode`) go to each `pi --mode rpc` only; `pi auth check` and `pi --version` run the bare command.
 * Folder trust: without a terminal Pi skips a folder's own resources instead of asking. So the PC agent asks in the chat when the folder has resources that Pi protects (`.pi/settings.json`, `.pi/mcp.json`, `.pi/extensions`, `.pi/skills`, `.pi/prompts`, `.pi/themes`, `.pi/SYSTEM.md`, `.pi/APPEND_SYSTEM.md`, or `.agents/skills` in the folder or above it), Pi's `defaultProjectTrust` setting is `ask`, and `trust.json` in Pi's folder holds no decision for the folder or a parent. `trust` writes `true` for the real path, as Pi's `/trust` does. A saved "do not trust" is kept: the session starts and Pi skips the resources.
-* Sign-in: the methods `openai-codex` and `anthropic` (see Delta 2026-11-11, sign-in from the chat). It is offered when no provider has credentials (`get_available_models` is empty) or Pi refuses a prompt for a missing key or a login it could not renew. Other providers and API keys are set up in Pi itself (`/login`).
+* Sign-in: the account methods `openai-codex` and `anthropic`, and the API-key methods `openrouter-key`, `google-key`, `openai-key` and `anthropic-key` (see Delta 2026-11-11, sign-in from the chat). It is offered when no provider has credentials (`get_available_models` is empty) or Pi refuses a prompt for a missing key, a wrong key or a login it could not renew. Other providers are set up in Pi itself (`/login`).
 * Voice transcript cleanup: `capabilities.voice.cleanup_kinds` lists `pi`, and `POST /api/voice/cleanup` accepts `kind: "pi"`. The run is `pi --mode json --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-context-files --no-mcp --no-themes --no-approve --offline --thinking off --system-prompt cleanup-prompt.md`, on Pi's default model, with the transcript on stdin (docs/voice-input.md, *Transcript cleanup*). Nothing is stored in Pi's session history.
 * The sign-in request `text` can come from the agent's launch plan: Pi's says where to set up the other providers.
 * Not supported for Pi: a model or thinking-level picker in the wizard.
@@ -401,13 +657,13 @@ Additive delta within proto-v7 (2026-11-12): **one session kind, one create-opti
 
 * Binary lookup: `MOBAIDE_OPENCODE_BIN`, then PATH, then `~/.opencode/bin/opencode`, npm-global, Homebrew and `~/.bun/bin` (Windows: `%USERPROFILE%\.opencode\bin\opencode.exe`, npm shims, Bun). The Windows installer does not detect OpenCode.
 * Terminal sessions run `opencode [--auto]` in the session folder. OpenCode 2 has no `--model` or `--agent` flag, so there is no model option. The launcher sets `OPENCODE_CLI_CONFIG_CONTENT={"tabs":{"mode":"off"}}`, merged into the user's own value (the user's `tabs` key wins), because OpenCode shares one tab set per folder and its status report covers all tabs.
-* Terminal attention comes from OSC 7501 (`app=opencode`), which reports only `idle`, `working` and `blocked`. A `working` to `idle` change is the turn end: `turn_finished` after the usual quiet window, unless client input arrived within 2 s before it (an interrupt). `blocked` gives `awaiting_permission` only after it stands 0.5 s (with `--auto`, OpenCode reports `blocked` for about 10 ms per request). There is no `turn_failed`. OpenCode 1.x reports nothing. `activity` stays `null` for OpenCode terminal sessions.
+* Terminal attention comes from OSC 7501 (`app=opencode`), which reports only `idle`, `working` and `blocked`. A `working` to `idle` change is the turn end: `turn_finished` after the usual quiet window, unless client input arrived within 2 s before it (an interrupt). `blocked` gives `awaiting_permission` only after it stands 0.5 s (with `--auto`, OpenCode reports `blocked` for about 10 ms per request). There is no `turn_failed`. OpenCode 1.x reports nothing. `activity` follows the reports (Delta 2026-11-23): `working` → `working`, `idle` → `idle`.
 * Chat sessions run `opencode acp`, OpenCode's built-in ACP server: no adapter and no Node.js. It runs a server of its own, apart from the TUI's, so a chat and a terminal on one session do not sync. `GET /api/chat/opencode/sessions` lists the stored sessions of a folder, and Continue replays the history. There is no folder-trust gate.
 * Chat config options come from OpenCode: `model` (`provider/model`), `mode` (Build or Plan) and `effort` for models with variants. With `auto_approve`, the agent answers each permission request with its "allow once" option and shows no card.
 * `opencode_options.connect: true` starts a terminal session that runs `opencode auth login`, OpenCode's interactive provider sign-in. `ui` is forced to `terminal`, no worktree is created and the other options are ignored. The command ends the session as a normal `stopped` session (`SessionConfig.exits_when_done`): never `crashed`. Liveness cleanup removes its row and publishes `sessions.changed`, as for a user stop. Clients show a "Connect a provider" entry on the OpenCode options screen and do not remember the launch options for it.
 * The launcher sets `PWD` to the session folder, because OpenCode takes its folder from `PWD` when it is set.
 * A provider auth failure in a chat is not a sign-in card. The chat shows "OpenCode could not sign in to the model provider. In New session, pick OpenCode and use Connect a provider, or run `opencode auth login` on the PC. Then tap Restart."
-* Voice transcript cleanup runs `opencode run --standalone --agent mobaide-voice-cleanup --title Voice-cleanup --format json` with the transcript on stdin, on OpenCode's default model (one request per cleanup). The env drops `PWD` and sets `OPENCODE_DISABLE_PROJECT_CONFIG=1`. The cleanup agent (`system` = the shared cleanup prompt, deny-all permissions) goes inline in `OPENCODE_CONFIG_CONTENT`, merged into the PC's own value, with a top-level deny-all rule last and `share: "disabled"`. No file is written. An `error` event fails the cleanup even at exit code 0, and any tool event discards the run. OpenCode 1.x has no `--standalone`: `cleanup_outdated`. An `OPENCODE_CONFIG_CONTENT` that is not a plain JSON object: `cleanup_failed`. The user's global OpenCode config still applies, and OpenCode keeps each run in its session history (title `Voice-cleanup`).
+* Voice transcript cleanup runs `opencode run --standalone --agent mobaide-voice-cleanup --title Voice-cleanup --archived --format json` with the transcript on stdin, on OpenCode's default model (one request per cleanup). The env drops `PWD` and sets `OPENCODE_DISABLE_PROJECT_CONFIG=1` and `OPENCODE_DISABLE_CLAUDE_CODE=1` (no `~/.claude/CLAUDE.md`). The cleanup agent (`system` = the shared cleanup prompt, deny-all permissions) goes inline in `OPENCODE_CONFIG_CONTENT`, merged into the PC's own value, with a top-level deny-all rule last and `share: "disabled"`. No file is written. An `error` event fails the cleanup even at exit code 0, and any tool event discards the run. OpenCode 1.x has no `--standalone` and OpenCode 2.2.0–2.2.5 have no `--archived`: `cleanup_outdated`. An `OPENCODE_CONFIG_CONTENT` that is not a plain JSON object: `cleanup_failed`. The user's global OpenCode config still applies (its `AGENTS.md`, its MCP servers). Each run (title `Voice-cleanup`) is archived, so it stays out of OpenCode's session picker and `--continue`.
 * `GET /api/chat/{kind}/sessions` never lists rows whose folder is the agent's `voice-cleanup` work dir. A page holding only such rows is read on (up to 10 agent pages), so a client never gets an empty page with a cursor.
 * The env file keys `MOBAIDE_OPENCODE_BIN` and `MOBAIDE_ACP_OPENCODE_COMMAND` override the binary and the `opencode acp` command.
 
@@ -480,7 +736,7 @@ A chat session can now sign its coding agent in on the PC. ACP agents report a m
 | Antigravity | `google` | `agy acp --login`: prints the Google sign-in page, then reads the code (or the address of the page the user lands on). |
 | GitHub Copilot | `github` | `copilot login --device-code`: prints GitHub's device page and a one-time code to enter there. |
 | Cursor | `cursor` | `cursor-agent login`: prints a sign-in page that works on any device. No code to type; it finishes alone. |
-| Pi | `openai-codex`, `anthropic` | `pi auth login <provider> --no-browser`: ChatGPT prints a device page and a one-time code to enter there; Claude prints the sign-in page, then reads the code that the page shows. |
+| Pi | `openai-codex`, `anthropic`, `openrouter-key`, `google-key`, `openai-key`, `anthropic-key` | `pi auth login <provider> --no-browser`: ChatGPT prints a device page and a one-time code to enter there; Claude prints the sign-in page, then reads the code that the page shows. A `*-key` method asks for an API key (`input.secret: true`) and runs `pi auth login <provider> --api-key` (providers `openrouter`, `google`, `openai`, `anthropic`) in a PTY; the key is typed at Pi's prompt, never put in argv. Pi does not check the key; a wrong key fails the first prompt, which offers the sign-in again. `anthropic-key` replaces a Claude account login. |
 
 * When it is offered: `session/new`, `session/load` or a prompt fails with `authRequired`, or claude-agent-acp pushes `_auth/status_update` with `authStatus.kind: "none"`. A user message `/login` (no images) also opens it, unless a turn runs. The state `commands` list gains a `login` entry.
 * The request in `requests`: `{"id": "sign-in", "kind": "sign_in", "tool_call_id": null, "title", "text", "stage", "methods": [{id, name, description}], "url", "user_code", "input", "busy", "error"}`.
@@ -501,7 +757,8 @@ The session wire dict (`sessions.changed`, `session.updated`, the `/ws/sessions`
 |---------|--------|
 | Claude Code and Auto Scan terminal | The attention gate's hooks. `UserPromptSubmit` → `working`. A `Stop` that lists a running background agent → `working`. A `Stop` that lists only passive work (a background shell, a monitor, a scheduled wakeup) or `session_crons` → `waiting`. Otherwise `idle` when the gate's quiet window ends, even when the alert is muted or deduped. A `PreToolUse` heartbeat from the main agent → `working` and cancels a pending quiet window. A sub-agent tool call → `working` only while the last `Stop` listed in-flight work. `idle_prompt` re-reports the activity the last `Stop` implied, or `idle`. `SessionEnd` → `idle`. `null` until the first hook. |
 | Chat (`ui: "chat"`), every kind | The timeline `status`: `running` → `working`, `ready` → `idle`, otherwise `null`. A turn another app on a shared host runs counts too. A Claude chat adds the hooks of Delta 2026-11-15 (`waiting`, and `working` while `ready`). |
-| Codex, Antigravity, OpenCode, GitHub Copilot, Cursor, Junie, Pi, Terminal and custom terminal (PTY) sessions | Always `null`. Their OSC 7501 reports (Delta 2026-11-10) raise alerts but do not set `activity` yet. |
+| Junie terminal | The same hooks, posted by Junie's CLI command hooks: `UserPromptSubmit` → `working`, `Stop` or `StopFailure` → `idle` when the gate's quiet window ends, an Esc interrupt → `idle`. `null` until the first hook, and always `null` when the session started with no hooks. |
+| Codex, Antigravity, OpenCode, GitHub Copilot, Pi, Terminal and custom terminal (PTY) sessions | Their OSC 7501 reports (Delta 2026-11-23): `working` → `working`; `idle`, `done`, `error` and `clear` → `idle`; `blocked` keeps the value. `null` until the first report, and always `null` when the program writes none (Cursor, a plain shell). |
 
 * Only a `running` session reports a value. Clients show a "Working" chip and an animated status square for `working`, and a muted "Background" chip with the static square for `waiting`. A pending `awaiting_permission` or `awaiting_os_permission` outranks it, because the turn waits for the user.
 * Gate rule: an `idle_prompt` no longer raises `turn_finished` while the last `Stop` listed in-flight work. It also does not alert again once the quiet window already alerted for the turn. A passive task still in flight when the user types the next prompt stops counting as in-flight work. Task notifications, sub-agent hand-backs and scheduled wakeups are not typed prompts.
@@ -541,7 +798,7 @@ Antigravity sessions open in the chat view too (`ui: "chat"` with `cli: "antigra
 * Folder trust: `agy acp` skips the "Do you trust the contents of this project?" prompt of the `agy` TUI. The PC agent asks in the chat (as for Claude Code and Codex). The record is `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`; like `agy`, only the exact folder (real path) counts, never a parent or the repository root. `trust` appends the real path, and records nothing for the home folder, a folder above it or a root (that trust lasts for the session).
 * Conversation lock: every `agy` process that opens a conversation holds an exclusive `flock` on `~/.gemini/antigravity-cli/presence/<conversation id>.lock`, and a second `agy` warns that "sending messages from both may cause conflicts". `agy acp` takes no such lock, so the chat session takes it after `session/new` or `session/load` and keeps it until the chat closes or the agent exits; an `agy` in a terminal then shows its warning. When another app already holds it, the chat shows a `notice` item (severity `warning`) and tries again before each turn. Not on Windows.
 * Reload after the lock frees: the other app may have added turns this process never saw. The next message waits in the queue (status `starting`), the session reopens the conversation in a new `agy acp` process (`session/load`, new epoch, as for Restart), shows a `notice` "Loaded the latest messages", and then sends it.
-* Continuing a conversation is not live: a conversation still open in an `agy` terminal does not show that terminal's new messages, and the terminal does not show the chat's. `agy acp` has no `_session/steering`, so clients offer no **Send now**.
+* Continuing a conversation is not live: a conversation still open in an `agy` terminal does not show that terminal's new messages, and the terminal does not show the chat's. `agy acp` has no `_session/steering`; **Send now** goes out as a second `session/prompt` (Delta 2026-11-27).
 * Command output: `agy` reports a finished command as one text, `Command exited with code N.` followed by `Command output:` and the output, or by `No output from the command.`. The PC agent turns it into the same `console` part as other agents' command output (see Delta 2026-11-08, Command output).
 * The env file key `MOBAIDE_ACP_ANTIGRAVITY_COMMAND` overrides the command. Test mode runs the fake agent with `--flavor antigravity`.
 
@@ -569,7 +826,7 @@ Additive delta within proto-v7 (2026-11-09, choose the branch a new session's wo
 * ``default`` is the repository's default branch: ``origin/HEAD`` first, then ``origin/<MAIN_BRANCH>``, then the local ``<MAIN_BRANCH>`` (agent setting, default ``main``). ``null`` when none exists; the agent then branches from ``HEAD``.
 * ``last_used`` is the ``base_branch`` of the last worktree session created in this workspace, from any client. It is stored in the agent's ``projects.json`` (never in the public workspace row) and follows a rename. ``null`` when unset or when that ref no longer exists.
 * ``default`` and ``last_used`` are always ``null`` or a ``ref`` present in ``refs``.
-* The route reads local refs only and never fetches. Errors are the workspace-git ones: ``404`` unknown workspace, ``400`` not a git repository, then the session git vocabulary.
+* The route first runs a best-effort ``git fetch --all --prune`` (no sign-in prompt, 10 s limit, 60 s backoff after a timeout, one shared fetch per repo, a fetch younger than 30 s is reused). Offline, it lists the cached refs, so the reply can take up to about 10 s on a slow remote. Errors are the workspace-git ones: ``404`` unknown workspace, ``400`` not a git repository, then the session git vocabulary.
 
 Clients preselect ``last_used``, then ``default``, then nothing (the agent's own default).
 
@@ -619,7 +876,7 @@ Tool calls can carry command output in `_meta` instead of content: `terminal_out
 
 #### Adapter install
 
-The PC agent no longer runs the adapters through `npx`: `npm exec` exports its own settings (`npm_config_ignore_scripts` …) into the adapter, and from there into every command the coding agent runs. The adapters are pinned (`claude-agent-acp@0.108.1`, `codex-acp@2.5.0`), installed once with `npm install --ignore-scripts --omit=optional --before=<release date>` into `<state prefix>/acp-adapters/<name>-<version>/`, and started with `node`. `--before` resolves the adapters' dependency ranges to versions published before the pinned release. Optional dependencies are the adapters' bundled copies of the CLIs, which chat sessions never use. The first chat session after an install or an update shows a "Setting up …" notice while npm runs. An adapter command on PATH, or `MOBAIDE_ACP_CLAUDE_COMMAND` / `MOBAIDE_ACP_CODEX_COMMAND`, still wins. Test mode runs the fake agent with `--flavor codex` for Codex.
+The PC agent no longer runs the adapters through `npx`: `npm exec` exports its own settings (`npm_config_ignore_scripts` …) into the adapter, and from there into every command the coding agent runs. The adapters are pinned (`claude-agent-acp@0.110.1`, `codex-acp@2.7.0`), installed once with `npm install --ignore-scripts --omit=optional --before=<release date>` into `<state prefix>/acp-adapters/<name>-<version>/`, and started with `node`. `--before` resolves the adapters' dependency ranges to versions published before the pinned release. Optional dependencies are the adapters' bundled copies of the CLIs, which chat sessions never use. The first chat session after an install or an update shows a "Setting up …" notice while npm runs. An adapter command on PATH, or `MOBAIDE_ACP_CLAUDE_COMMAND` / `MOBAIDE_ACP_CODEX_COMMAND`, still wins. Test mode runs the fake agent with `--flavor codex` for Codex.
 
 ### Delta 2026-11-07: chat sessions (ACP)
 
@@ -647,6 +904,7 @@ A session can now run in the structured **chat UI**. The agent then starts an [A
 * `open_session_id` names the open Mobaide chat session that already shows the row.
 * Errors carry `{"detail"}`: `400` bad `cwd` or cursor, `404` no chat agent of that kind, `409` the agent cannot list, `502` the agent failed, `503` it cannot run here, or its adapter is still installing for first use (the install goes on; retry in a minute).
 * On the relay it runs aside from the tunnel reader, like the voice routes: its first call starts the agent process.
+* `can_delete` and `DELETE /api/chat/{kind}/sessions/{session_id}` (→ `204`): see *Delta 2026-11-21: delete a stored chat session*.
 
 #### Chat frames on the session socket
 
@@ -663,13 +921,15 @@ Chat sessions use the same `/ws/session/{id}` and `CH_SESSION_IO` channel. Two f
 | Command `op` | Fields | Effect |
 |--------------|--------|--------|
 | `sync` | `epoch?`, `after_seq?` | The missed `events` (or an empty `events` ack), else a `snapshot`. No `result`. |
-| `prompt` | `text`, `images?` (`[{mime, data}]`, ≤ 4, base64 ≤ 1.5 MB each and ≤ 3.5 MB together, so the frame stays under the 4 MiB tunnel limit) | Sends the message, or queues it while a turn runs (`data: {queued, queue_id}`). |
+| `prompt` | `text`, `images?` (`[{mime, data}]`, ≤ 4, base64 ≤ 1.5 MB each and ≤ 3.5 MB together, so the frame stays under the 4 MiB tunnel limit), `mentions?` (relative paths, ≤ 10; Delta 2026-11-27 file mentions) | Sends the message, or queues it while a turn runs (`data: {queued, queue_id}`). |
 | `cancel` | — | Cancels the turn (`session/cancel`); pending requests are answered as cancelled. |
 | `set_config` | `config_id`, `value` | `session/set_config_option` (or `session/set_mode` for agents without config options). |
 | `respond` | `request_id`, `option_id` or `action` + `values` | Answers a permission or a form question; the first answer wins. |
 | `dequeue` | `queue_id` | Removes a queued message. |
 | `restart` | — | After a failure: respawns the agent and reloads the conversation (new epoch). |
 | `new_conversation` | — | Starts an empty conversation with the same settings in a new agent process (new epoch) (Delta 2026-11-18). |
+| `cancel_subagent` | `subagent_id` | Stops one subagent; the turn goes on (Delta 2026-11-25). |
+| `fork` | `item_id?` | Copies the conversation, all of it or up to that answer, into a new chat session (Delta 2026-11-27 "fork a chat"). |
 | `sign_in` | `action` (`start` + `method`, `submit` + `value`, `cancel`) | Drives the `sign_in` request (Delta 2026-11-11 "sign-in from the chat"). |
 
 | Frame `t` | Fields | Client action |
@@ -678,17 +938,18 @@ Chat sessions use the same `/ws/session/{id}` and `CH_SESSION_IO` channel. Two f
 | `events` | `epoch`, `seq`, `events[]` with own `seq` | Apply in order: `item` (upsert by `id`), `append` (add `text` to an item), `remove` (drop the item with that `id`; an unknown `id` is a no-op), `state` (shallow-merge `patch`). Skip an unknown event type but count its `seq`. On a gap or another epoch, send `sync`. |
 | `result` | `id`, `ok`, `data?`, `error?` | Resolve the command with that `id`; ignore others. |
 
-* State keys: `status`, `error`, `agent`, `title`, `cwd`, `acp_session_id`, `config`, `commands`, `usage`, `plan`, `requests`, `queue`, `prompt_caps`, `turn_started_at`, `cancelling`, `steering` (Delta 2026-11-08), `background` (Delta 2026-11-16), `new_conversation` (Delta 2026-11-18).
-* Item types: `user`, `agent`, `thought`, `tool`, `notice`, `compaction`, `turn_end`, `error`. Tool content parts: `text`, `diff` (a unified diff the agent computes), `image`, `link`, `resource`, `terminal`.
+* State keys: `status`, `error`, `agent`, `title`, `cwd`, `acp_session_id`, `config`, `commands`, `usage`, `plan`, `requests`, `queue`, `prompt_caps`, `turn_started_at`, `cancelling`, `steering` (Delta 2026-11-08), `background` (Delta 2026-11-16), `new_conversation` (Delta 2026-11-18), `limit_wait` (Delta 2026-11-21), `prompt_suggestions` (Delta 2026-11-27), `fork` (Delta 2026-11-27 "fork a chat").
+* Item types: `user`, `agent` (`fork_point`: Delta 2026-11-27 "fork a chat"), `thought`, `tool`, `notice`, `compaction`, `turn_end`, `error`, `subagent` (Delta 2026-11-25). Tool content parts: `text`, `diff` (a unified diff the agent computes), `image`, `link`, `resource`, `terminal`.
 * Bounds: text parts 32 KB, message texts 256 KB, diffs 48 KB / 1 200 lines, a snapshot ~2 MB (`truncated` marks dropped older items).
-* Attention works as for terminal sessions: a pending request raises `awaiting_permission`, a finished turn `turn_finished`, an agent exit `ended` (`exit_reason: process_exited`). A Claude chat raises `turn_finished` from Claude Code hooks (Delta 2026-11-15). An RPC error on the user's own prompt raises `turn_failed` (not after Stop, not on process death, not when a queued prompt starts next).
+* Attention works as for terminal sessions: a pending request raises `awaiting_permission`, a finished turn `turn_finished`, an agent exit `ended` (`exit_reason: process_exited`). A Claude chat raises `turn_finished` from Claude Code hooks (Delta 2026-11-15). An RPC error on the user's own prompt raises `turn_failed` (not after Stop, not on process death, not when a queued prompt starts next, not when a usage-limit wait is armed (Delta 2026-11-21)).
 
 #### ACP use
 
 | ACP surface | Used for |
 |-------------|----------|
-| `initialize` | Client capabilities `session.notices`, `session.compaction`, `session.configOptions.boolean`, `elicitation.form`. No `fs` or `terminal`: the agent already works on the host. |
+| `initialize` | Client capabilities `session.notices`, `session.compaction`, `session.configOptions.boolean`, `elicitation.form`; `subagents` for Claude, Codex and Cursor (Delta 2026-11-25). No `fs` or `terminal`: the agent already works on the host. |
 | `session/new`, `session/load`, `session/list`, `session/close` | Create, continue (with history replay), list, close. |
+| `session/fork` (unstable) | Fork a chat (Delta 2026-11-27 "fork a chat"). |
 | `session/prompt`, `session/cancel`, `session/update` | Turns and the timeline. |
 | `session/set_config_option`, `session/set_mode` | Mode, model, effort and other options. |
 | `session/request_permission`, `elicitation/create` (form) | Approval cards and question forms (Claude's AskUserQuestion). |
@@ -1681,6 +1942,7 @@ The ``create_session`` control message (and the ``POST /api/sessions`` body prox
 | ``approval`` | ``on-request`` \| ``never``. Codex 0.149 retired ``untrusted``; the agent still accepts it (also in saved Auto Scan options) and reads it as ``on-request``. |
 | ``reasoning_effort`` | ``minimal`` \| ``low`` \| ``medium`` \| ``high`` \| null |
 | ``full_auto`` | bool — Codex ``--dangerously-bypass-approvals-and-sandbox`` |
+| ``auto_review`` | bool — Codex ``--approve-for-me`` (Delta 2026-11-25); not with ``full_auto`` |
 | ``initial_prompt`` | str\|null |
 
 #### Codex session kind
@@ -1870,7 +2132,7 @@ Mobile ↔ agent (text frame, after auth + before binary handshake): ``{type:"se
 
 #### Version REST route
 
-REST: ``GET /api/version`` returns ``{name, server_version, protocol_versions, min_client_version, capabilities, latest_agent_version}``. The manifest body / signature is intentionally NOT exposed here — agents receive it on the relay tunnel; install scripts fetch ``GET /api/v1/agent/manifest.json`` directly during bootstrap.
+REST: ``GET /api/version`` returns ``{name, server_version, protocol_versions, min_client_version, capabilities, latest_agent_version}``. ``latest_agent_version`` is the published version only when it is higher than ``server_version``, else ``null``: the updater installs only a higher version, so a lower one is not offered. The manifest body / signature is intentionally NOT exposed here — agents receive it on the relay tunnel; install scripts fetch ``GET /api/v1/agent/manifest.json`` directly during bootstrap.
 
 ## Application-level WebSocket close codes
 

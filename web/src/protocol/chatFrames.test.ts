@@ -8,13 +8,16 @@ import {
   encodeChatCommand,
   formResponseCommand,
   promptCommand,
+  parseForkResult,
   syncCommand,
   type ChatCommand,
   type ChatFrame,
   type EventsFrame,
   type SnapshotFrame,
+  normalizeStatePatch,
 } from '../chat/chatWire';
 import { INITIAL_CHAT_TIMELINE, applyEvents, applySnapshot, chatOpened } from '../chat/chatTimeline';
+import { subagentTree } from '../chat/focusView';
 
 interface CommandCase {
   name: string;
@@ -42,6 +45,8 @@ const BUILDERS: Readonly<Record<string, () => ChatCommand>> = {
   prompt_text: () => promptCommand('Fix the failing test', []),
   prompt_with_image: () =>
     promptCommand('What is on this screen?', [{ mime: 'image/png', data: 'iVBORw0KGgo=' }]),
+  prompt_with_mentions: () =>
+    promptCommand('Explain @src/app.py and @docs/', [], ['src/app.py', 'docs/']),
   cancel: () => ({ op: 'cancel' }),
   set_config_select: () => ({ op: 'set_config', config_id: 'model', value: 'sonnet' }),
   set_config_boolean: () => ({ op: 'set_config', config_id: 'fast', value: true }),
@@ -56,6 +61,9 @@ const BUILDERS: Readonly<Record<string, () => ChatCommand>> = {
   sign_in_submit: () => ({ op: 'sign_in', action: 'submit', value: 'ab12-cd34' }),
   sign_in_cancel: () => ({ op: 'sign_in', action: 'cancel' }),
   new_conversation: () => ({ op: 'new_conversation' }),
+  cancel_subagent: () => ({ op: 'cancel_subagent', subagent_id: 'sess-7f2a-agent-1' }),
+  fork_chat: () => ({ op: 'fork' }),
+  fork_at_answer: () => ({ op: 'fork', item_id: 'm:4' }),
 };
 
 function agentBytes(frame: unknown): Uint8Array {
@@ -132,7 +140,7 @@ describe('chat frame golden fixtures', () => {
       'integer',
     ]);
     expect(state.queue).toEqual([{ id: 'q:14', text: 'Also update the README', images: 0 }]);
-    expect(state.prompt_caps.image).toBe(true);
+    expect(state.prompt_caps).toEqual({ image: true, mentions: true });
     expect(state.steering).toBe(true);
     expect(state.new_conversation).toBe(true);
     const tool = frame.items[3];
@@ -264,6 +272,178 @@ describe('chat frame golden fixtures', () => {
     expect(cleared.seq).toBe(51);
     expect(cleared.state.status).toBe('running');
     expect(cleared.state.background).toBeNull();
+  });
+
+  it('shows the usage-limit continue until a patch clears it', () => {
+    let timeline = applySnapshot(INITIAL_CHAT_TIMELINE, decodeServer('snapshot_full') as SnapshotFrame).timeline;
+    for (const name of ['events_batch', 'events_remove', 'events_sign_in', 'events_background_cleared']) {
+      timeline = applyEvents(timeline, decodeServer(name) as EventsFrame).timeline;
+    }
+
+    const waiting = applyEvents(timeline, decodeServer('events_limit_wait') as EventsFrame);
+
+    expect(waiting.sync).toBeUndefined();
+    expect(waiting.timeline.seq).toBe(53);
+    expect(waiting.timeline.state.queue).toEqual([
+      { id: 'q:20', text: 'Continue from where you stopped. The usage limit has reset.', images: 0 },
+    ]);
+    expect(waiting.timeline.state.limit_wait).toEqual({
+      queue_id: 'q:20',
+      resets_at: '2026-11-07T17:00:00+00:00',
+      continues_at: '2026-11-07T17:01:00+00:00',
+      limit_type: 'five_hour',
+    });
+
+    const { timeline: cleared } = applyEvents(
+      waiting.timeline,
+      decodeServer('events_limit_wait_cleared') as EventsFrame,
+    );
+
+    expect(cleared.seq).toBe(54);
+    expect(cleared.state.queue).toEqual([]);
+    expect(cleared.state.limit_wait).toBeNull();
+  });
+
+  it('applies a subagent card, its tool call and a nested card, then the end of the card', () => {
+    let timeline = applySnapshot(INITIAL_CHAT_TIMELINE, decodeServer('snapshot_full') as SnapshotFrame).timeline;
+    for (const name of [
+      'events_batch',
+      'events_remove',
+      'events_sign_in',
+      'events_background_cleared',
+      'events_limit_wait',
+      'events_limit_wait_cleared',
+    ]) {
+      timeline = applyEvents(timeline, decodeServer(name) as EventsFrame).timeline;
+    }
+
+    const running = applyEvents(timeline, decodeServer('events_subagent_running') as EventsFrame);
+
+    expect(running.sync).toBeUndefined();
+    expect(running.timeline.seq).toBe(57);
+    const byId = (id: string) => running.timeline.items[running.timeline.positions.get(id) ?? -1];
+    expect(byId('sa:sess-7f2a-agent-1')).toEqual({
+      id: 'sa:sess-7f2a-agent-1',
+      type: 'subagent',
+      subagent_id: 'sess-7f2a-agent-1',
+      parent_subagent_id: null,
+      title: 'Find the login code',
+      description: 'Explore',
+      task: 'Find where the login handler checks the user.',
+      state: 'running',
+      stop_reason: null,
+      result: null,
+      can_cancel: true,
+      plan: [
+        { content: 'Find the handler', status: 'completed', priority: 'medium' },
+        { content: 'Check the user test', status: 'in_progress', priority: 'medium' },
+      ],
+    });
+    expect(byId('sess-7f2a-agent-1:toolu_07')).toMatchObject({ type: 'tool', subagent_id: 'sess-7f2a-agent-1' });
+    expect(byId('sa:sess-7f2a-agent-2')).toMatchObject({
+      parent_subagent_id: 'sess-7f2a-agent-1',
+      state: 'requires_action',
+      can_cancel: false,
+    });
+    const tree = subagentTree(running.timeline.items);
+    expect(tree.visible.map((item) => item.id)).not.toContain('sess-7f2a-agent-1:toolu_07');
+    expect(tree.visible.map((item) => item.id)).not.toContain('sa:sess-7f2a-agent-2');
+    expect(tree.tools.get('sess-7f2a-agent-1')?.map((item) => item.id)).toEqual(['sess-7f2a-agent-1:toolu_07']);
+    expect(tree.children.get('sess-7f2a-agent-1')?.map((item) => item.id)).toEqual(['sa:sess-7f2a-agent-2']);
+
+    const done = applyEvents(running.timeline, decodeServer('events_subagent_done') as EventsFrame).timeline;
+
+    expect(done.seq).toBe(58);
+    expect(done.items).toHaveLength(running.timeline.items.length);
+    expect(done.items[done.positions.get('sa:sess-7f2a-agent-1') ?? -1]).toMatchObject({
+      state: 'idle',
+      stop_reason: 'end_turn',
+      result: 'The login handler checks the user in login.py, line 12.',
+      can_cancel: false,
+      plan: [],
+    });
+  });
+
+  it('decodes a suggested next prompt and the turn start that withdraws it', () => {
+    let timeline = applySnapshot(INITIAL_CHAT_TIMELINE, decodeServer('snapshot_full') as SnapshotFrame).timeline;
+    for (const name of [
+      'events_batch',
+      'events_remove',
+      'events_sign_in',
+      'events_background_cleared',
+      'events_limit_wait',
+      'events_limit_wait_cleared',
+      'events_subagent_running',
+      'events_subagent_done',
+    ]) {
+      timeline = applyEvents(timeline, decodeServer(name) as EventsFrame).timeline;
+    }
+    const frame = decodeServer('events_prompt_suggestions') as EventsFrame;
+
+    expect(frame.events[0]).toEqual({
+      type: 'state',
+      seq: 59,
+      patch: { prompt_suggestions: [{ text: 'Run the tests and fix what breaks' }] },
+    });
+    const { timeline: started, sync } = applyEvents(timeline, frame);
+    expect(sync).toBeUndefined();
+    expect(started.seq).toBe(60);
+    expect(started.state.status).toBe('running');
+    expect(started.state.prompt_suggestions).toEqual([]);
+  });
+
+  it('decodes the fork support, a fork point and the fork result', () => {
+    let timeline = applySnapshot(INITIAL_CHAT_TIMELINE, decodeServer('snapshot_full') as SnapshotFrame).timeline;
+    // The snapshot is from an agent without fork: it offers none.
+    expect(timeline.state.fork).toEqual({ chat: false, at_answer: false });
+    const older = timeline.items[timeline.positions.get('m:3') ?? -1];
+    expect(older?.type === 'agent' ? older.fork_point : null).toBeUndefined();
+    for (const name of [
+      'events_batch',
+      'events_remove',
+      'events_sign_in',
+      'events_background_cleared',
+      'events_limit_wait',
+      'events_limit_wait_cleared',
+      'events_subagent_running',
+      'events_subagent_done',
+      'events_prompt_suggestions',
+    ]) {
+      timeline = applyEvents(timeline, decodeServer(name) as EventsFrame).timeline;
+    }
+
+    const { timeline: forkable, sync } = applyEvents(timeline, decodeServer('events_fork') as EventsFrame);
+
+    expect(sync).toBeUndefined();
+    expect(forkable.seq).toBe(62);
+    expect(forkable.state.fork).toEqual({ chat: true, at_answer: true });
+    expect(forkable.items[forkable.positions.get('m:4') ?? -1]).toMatchObject({ type: 'agent', fork_point: true });
+
+    const result = decodeServer('result_fork');
+    if (result.t !== 'result') throw new Error('result_fork is not a result');
+    const forked = parseForkResult(result.data);
+    expect(forked?.sessionId).toBe('5e0c7a9b21f4');
+    expect(forked?.session).toMatchObject({ session_id: '5e0c7a9b21f4', ui: 'chat', kind: 'claude' });
+    // A row of another session is not the new one's: the client opens the id alone.
+    const row = (result.data as { session: Record<string, unknown> }).session;
+    expect(parseForkResult({ session_id: '5e0c7a9b21f4', session: { ...row, session_id: 'other' } })).toEqual({
+      sessionId: '5e0c7a9b21f4',
+      session: null,
+    });
+    expect(parseForkResult({ session: row })).toBeNull();
+  });
+
+  it('reads an agent that does not say mentions as one without them', () => {
+    // An agent from before `@` mentions has no files route and ignores `mentions`.
+    const patch = normalizeStatePatch({ prompt_caps: { image: true } });
+
+    expect(patch.prompt_caps).toEqual({ image: true, mentions: false });
+  });
+
+  it('drops a blank suggested prompt', () => {
+    const patch = normalizeStatePatch({ prompt_suggestions: [{ text: '  ' }, { text: 'Commit it' }] });
+
+    expect(patch.prompt_suggestions).toEqual([{ text: 'Commit it' }]);
   });
 
   it('decodes results', () => {

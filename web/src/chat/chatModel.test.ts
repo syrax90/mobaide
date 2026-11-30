@@ -131,6 +131,7 @@ describe('ChatSessionModel commands', () => {
   it.each([
     { op: 'restart', send: (model: Model) => model.restart(), flag: 'restarting' },
     { op: 'new_conversation', send: (model: Model) => model.newConversation(), flag: 'startingNew' },
+    { op: 'fork', send: (model: Model) => model.fork('m:4'), flag: 'forking' },
   ] as const)('a second $op while one is in flight shares its result', async ({ op, send, flag }) => {
     const { model, socket } = await harness();
 
@@ -256,6 +257,15 @@ describe('ChatSessionModel draft', () => {
     expect(model.draft).toBe('second\ntyped since');
     expect(model.draftImages.map((entry) => entry.name)).toEqual(['b', 'a']);
     expect(revoked).toEqual([]);
+  });
+
+  it("puts a rejected prompt's mentions back first, once each", async () => {
+    const { model } = await harness();
+    model.draftMentions = ['docs/', 'lib/util.ts'];
+
+    model.restoreDraft('explain @src/app.py and @docs/', [], ['src/app.py', 'docs/']);
+
+    expect(model.draftMentions).toEqual(['src/app.py', 'docs/', 'lib/util.ts']);
   });
 
   it('keeps the images within the limits of one prompt and revokes the rest', async () => {

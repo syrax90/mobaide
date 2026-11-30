@@ -1,6 +1,19 @@
 {
   "components": {
     "schemas": {
+      "AgentSettingsResponse": {
+        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload.",
+        "properties": {
+          "keep_awake": {
+            "$ref": "#/components/schemas/KeepAwakeStatus"
+          }
+        },
+        "required": [
+          "keep_awake"
+        ],
+        "title": "AgentSettingsResponse",
+        "type": "object"
+      },
       "AntigravityOptionsModel": {
         "description": "Wire DTO for Antigravity CLI launch options (see :class:`AntigravityOptions`).",
         "properties": {
@@ -98,6 +111,38 @@
           }
         },
         "title": "AntigravityScanOptionsModel",
+        "type": "object"
+      },
+      "AttentionRequest": {
+        "description": "The open chat request a notification can answer with Allow or Deny\n(see ``ChatSession._attention_request``).",
+        "properties": {
+          "choices": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "tool_kind": {
+            "title": "Tool Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "tool_kind",
+          "choices"
+        ],
+        "title": "AttentionRequest",
         "type": "object"
       },
       "AutoScanFilterDraftModel": {
@@ -795,6 +840,44 @@
         "title": "AutoScanTemplatesResponse",
         "type": "object"
       },
+      "ChatRespondRequest": {
+        "description": "``POST /api/sessions/{id}/chat/respond``: answer the request\n``attention_request`` names, as a notification action does.",
+        "properties": {
+          "choice": {
+            "enum": [
+              "allow_once",
+              "reject_once"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "choice"
+        ],
+        "title": "ChatRespondRequest",
+        "type": "object"
+      },
+      "ChatRespondResponse": {
+        "properties": {
+          "answered": {
+            "title": "Answered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answered"
+        ],
+        "title": "ChatRespondResponse",
+        "type": "object"
+      },
       "ChatStoredSession": {
         "description": "One session the agent stored on the host (``session/list``).",
         "properties": {
@@ -854,6 +937,11 @@
       },
       "ChatStoredSessionsResponse": {
         "properties": {
+          "can_delete": {
+            "default": false,
+            "title": "Can Delete",
+            "type": "boolean"
+          },
           "next_cursor": {
             "anyOf": [
               {
@@ -1167,6 +1255,11 @@
             "title": "Approval",
             "type": "string"
           },
+          "auto_review": {
+            "default": false,
+            "title": "Auto Review",
+            "type": "boolean"
+          },
           "base_branch": {
             "anyOf": [
               {
@@ -1248,7 +1341,7 @@
         "type": "object"
       },
       "CodexScanOptionsModel": {
-        "description": "The Codex options an Auto Scan keeps (see :class:`CodexOptionsModel`).\n\n``sandbox`` and ``approval`` are ``Literal``-typed so an invalid value is\nrejected with a 422 at the wire boundary rather than producing a broken\n``codex`` argv. ``reasoning_effort`` is free-form like ``model``: the\nvocabulary is enumerated per-model at runtime and advertised via\n``capabilities.cli.codex.model_details``, so a closed Literal would 422\nvalues the agent itself just advertised whenever the Codex catalog grows.\nThe value is embedded after ``=`` inside a single exec'd argv element\n(``-c model_reasoning_effort=<v>``), so there is no flag-smuggling path.\n``protected_namespaces=()`` silences pydantic's ``model_*`` guard for the\nlegitimately-named ``model`` field.\n\n``approval`` still accepts the retired ``untrusted`` and reads it as\n``on-request``: released clients and saved settings keep sending it.",
+        "description": "The Codex options an Auto Scan keeps (see :class:`CodexOptionsModel`).\n\n``sandbox`` and ``approval`` are ``Literal``-typed so an invalid value is\nrejected with a 422 at the wire boundary rather than producing a broken\n``codex`` argv. ``reasoning_effort`` is free-form like ``model``: the\nvocabulary is enumerated per-model at runtime and advertised via\n``capabilities.cli.codex.model_details``, so a closed Literal would 422\nvalues the agent itself just advertised whenever the Codex catalog grows.\nThe value is embedded after ``=`` inside a single exec'd argv element\n(``-c model_reasoning_effort=<v>``), so there is no flag-smuggling path.\n``protected_namespaces=()`` silences pydantic's ``model_*`` guard for the\nlegitimately-named ``model`` field.\n\n``approval`` still accepts the retired ``untrusted`` and reads it as\n``on-request``: released clients and saved settings keep sending it.\n\n``auto_review`` (Codex ``--approve-for-me``) and ``full_auto`` are\nmutually exclusive: the one bypasses the sandbox the other keeps, so the\npair is rejected with a 422 instead of one silently winning.",
         "properties": {
           "approval": {
             "default": "never",
@@ -1258,6 +1351,11 @@
             ],
             "title": "Approval",
             "type": "string"
+          },
+          "auto_review": {
+            "default": false,
+            "title": "Auto Review",
+            "type": "boolean"
           },
           "full_auto": {
             "default": false,
@@ -3675,6 +3773,51 @@
         "title": "JunieScanOptionsModel",
         "type": "object"
       },
+      "KeepAwakeSettingsRequest": {
+        "description": "``PUT /api/agent/settings/keep_awake``: keep this computer awake, or\nlet it sleep again, for every client of this agent.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "KeepAwakeSettingsRequest",
+        "type": "object"
+      },
+      "KeepAwakeStatus": {
+        "description": "Whether the agent keeps this computer from idle-sleeping.\n\n``enabled`` is the stored choice. ``state``: ``off`` (the choice is\noff), ``active`` (the computer stays awake now; ``message`` is a note on\nhow, or null), ``failed`` (on, but the OS refused; ``message`` says why)\nor ``unsupported`` (this computer has no way to stay awake, whatever the\nchoice; ``message`` says why).",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "state",
+          "message"
+        ],
+        "title": "KeepAwakeStatus",
+        "type": "object"
+      },
       "LinearLabelModel": {
         "description": "Linear label discovered via the per-workspace API key.",
         "properties": {
@@ -3960,6 +4103,47 @@
         "title": "ScrollbackResponse",
         "type": "object"
       },
+      "SessionFileEntry": {
+        "description": "One file or folder of a session's folder, relative to it with ``/``\nseparators on every host; a folder has no trailing separator.",
+        "properties": {
+          "dir": {
+            "title": "Dir",
+            "type": "boolean"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "dir"
+        ],
+        "title": "SessionFileEntry",
+        "type": "object"
+      },
+      "SessionFilesResponse": {
+        "description": "The best matches for an ``@`` mention, best first.\n\n``truncated`` means a cap on count, bytes or time stopped the listing\nbehind them, so a file the query should match may be missing.",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/SessionFileEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "entries",
+          "truncated"
+        ],
+        "title": "SessionFilesResponse",
+        "type": "object"
+      },
       "SessionResponse": {
         "description": "REST response for a single session.\n\nField set is the canonical wire shape \u2014 must stay in lockstep with\n:func:`mobaide.core.models.session_to_wire_dict` and the Android\n``SessionResponse`` DTO. Add or rename a field in one place only.",
         "properties": {
@@ -3984,6 +4168,16 @@
               }
             ],
             "title": "Attention"
+          },
+          "attention_request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttentionRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "command": {
             "items": {
@@ -5184,6 +5378,68 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/agent/settings": {
+      "get": {
+        "operationId": "get_agent_settings_api_agent_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Agent Settings",
+        "tags": [
+          "agent-settings"
+        ]
+      }
+    },
+    "/api/agent/settings/keep_awake": {
+      "put": {
+        "operationId": "put_keep_awake_api_agent_settings_keep_awake_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeepAwakeSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Keep Awake",
+        "tags": [
+          "agent-settings"
+        ]
+      }
+    },
     "/api/agent/update/force_now": {
       "post": {
         "description": "Trigger the staged-binary updater immediately, bypassing idle deferral.\n\nReturns the updater outcome string verbatim (``\"staged\"``,\n``\"signature_failed\"``, ``\"no_change\"``, ``\"deferred\"``) so the client\ncan surface a meaningful toast. On ``\"staged\"`` the supervisor restart\nis scheduled as a FastAPI background task that runs *after* the HTTP\nresponse is flushed, so the client receives the 200 reliably before\nthe agent exits with code ``EXIT_RESTART_REQUESTED``.",
@@ -5804,6 +6060,66 @@
           }
         },
         "summary": "List Stored Chat Sessions",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/chat/{kind}/sessions/{session_id}": {
+      "delete": {
+        "description": "Delete a session the agent stored on this host (ACP ``session/delete``).\n\nThe agent decides how: Claude Code removes the conversation, Codex moves\nit to its archive. An id the agent no longer knows counts as deleted.",
+        "operationId": "delete_stored_chat_session_api_chat__kind__sessions__session_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Invalid session id"
+          },
+          "404": {
+            "description": "No chat agent of this kind"
+          },
+          "409": {
+            "description": "The agent cannot delete its sessions, or the session is open in a Mobaide chat or in another app on the PC"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "The agent failed"
+          },
+          "503": {
+            "description": "The agent cannot run on this host"
+          }
+        },
+        "summary": "Delete Stored Chat Session",
         "tags": [
           "chat"
         ]
@@ -6701,6 +7017,127 @@
         "summary": "Stop Session",
         "tags": [
           "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/chat/respond": {
+      "post": {
+        "description": "Answer the chat request that a session's ``attention_request`` names\nwith its ``allow_once`` or ``reject_once`` option, as a notification's\nAllow or Deny does. The first answer wins.",
+        "operationId": "respond_to_chat_request_api_sessions__session_id__chat_respond_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRespondRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatRespondResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No chat session with this id"
+          },
+          "409": {
+            "description": "The request is not pending: answered, cancelled or old"
+          },
+          "422": {
+            "description": "A notification cannot answer this request"
+          }
+        },
+        "summary": "Respond To Chat Request",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/files": {
+      "get": {
+        "description": "Files and folders of the session's own folder that match ``q``, best\nfirst; ``limit`` is clamped to 1\u201350.",
+        "operationId": "list_session_files_endpoint_api_sessions__session_id__files_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionFilesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Session Files Endpoint",
+        "tags": [
+          "fs"
         ]
       }
     },

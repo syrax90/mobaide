@@ -17,6 +17,11 @@ prompt text picks the scenario:
 * ``permission`` — a command that waits for approval;
 * ``question`` — a form with single choice, multiple choice and text (the
   Cursor flavor asks with ``cursor/ask_question``);
+* ``async question`` — the Codex flavor asks the way codex-acp relays
+  ``request_user_input_async``: the question as an agent message, then a
+  form (``_meta.codex.delivery: "async"``) that does not hold the turn. The
+  turn works on, uses an accepted answer, and when it ends unanswered
+  withdraws the form with ``$/cancel_request``;
 * ``plan`` — a plan that progresses step by step (the Cursor flavor asks to
   accept it with ``cursor/create_plan``, then reports its tasks with
   ``cursor/update_todos``; in Plan mode it stops after the accept, and the
@@ -25,7 +30,10 @@ prompt text picks the scenario:
 * ``nomodel`` — the Junie flavor refuses the prompt: no model can take it;
 * ``markdown`` — a long Markdown answer (headings, lists, code, table);
 * ``slow`` — a slow stream, to try Stop, the message queue and Send now
-  (``_session/steering``);
+  (``_session/steering``; the Antigravity flavor takes a second
+  ``session/prompt`` instead, as agy does: the running prompt answers
+  ``end_turn`` at once and the reply goes on under the new one, and while
+  a permission or question waits the new prompt is refused);
 * ``external`` — after the answer, a turn that another app on the PC
   started (thread status ``_meta`` as Codex sends it);
 * ``background`` — work that outlives the answer: the OpenCode flavor starts
@@ -36,9 +44,49 @@ prompt text picks the scenario:
   wakes the agent, with no prompt pending;
 * ``detached`` — the Copilot flavor's detached shell: it ends after the
   answer and wakes the agent (the other flavors: as ``background``);
+* ``subagent`` — subagent sessions, when the client declares
+  ``clientCapabilities.subagents``. The Claude and Codex flavors use the
+  stable form (``subagent_update``, ``session_message``): a foreground
+  subagent with a tool call and a checklist answers, then a background one
+  runs a command for ``MOBAIDE_FAKE_ACP_SUBAGENT_DELAY`` seconds after the
+  prompt's answer (default 3); ``session/cancel`` with its id stops it. The
+  Claude flavor sends the foreground answer as a ``session_message``; the
+  Codex flavor only as the subagent's own message, and grants ``cancel``
+  only while a subagent runs. With ``permission`` in the prompt the
+  foreground subagent asks to run a command first. The Cursor flavor uses the
+  draft form (``subagent_spawned``, ``subagent_state_update``) and its
+  prompt waits for the background subagent. Without the capability the
+  subagent's tool calls come flat in the parent stream;
 * ``fail`` — the turn fails with an error;
+* ``usagelimit [N]`` — the Claude flavor refuses this prompt and the next
+  N-1 ones (default 1) for a usage limit that resets in
+  ``MOBAIDE_FAKE_ACP_LIMIT_RESET`` seconds (default 5), with the
+  ``rateLimit`` error data of claude-agent-acp ≥ 0.107; ``weeklylimit`` does
+  the same for a limit that resets in 7 days;
+* ``suggest`` — the Claude flavor, when the client declares
+  ``clientCapabilities.session.promptSuggestions``, sends a predicted next
+  prompt (``prompt_suggestions_update``) a moment after the reply. The next
+  prompt withdraws it (an empty list) before its turn starts;
 * ``crash`` — the process exits;
 * anything else — a short echo with a thought.
+
+``session/delete`` (the Claude, Codex, OpenCode and Junie flavors) hides
+a stored session from later ``session/list`` answers of the same process;
+an unknown id gets ``-32002``.
+
+``session/fork`` (the Claude, Codex, OpenCode and Junie flavors) copies the
+messages of a session this process holds into a new one, saved under
+``MOBAIDE_FAKE_ACP_STORE`` (default: a folder in the temp dir) so that
+``session/load`` in another process replays it. With
+``_meta.jetbrains.air.fork`` the Claude flavor keeps the messages up to that
+one and the Codex flavor the turns up to the one that holds it (by message id,
+else by text fingerprint and occurrence; neither matches: ``-32602``); the
+OpenCode flavor ignores the point and copies all, as OpenCode does.
+
+The Codex flavor, like Codex, saves each thread after every turn (so another
+process can fork it) and stays the only writer of every thread it opens until
+it exits: ``session/load`` of such a thread in another process fails with
+"thread … already has an active writer", even after ``session/close``.
 
 While the file named by ``MOBAIDE_FAKE_ACP_SIGNED_OUT`` exists the agent is
 signed out: the Claude flavor pushes ``_auth/status_update`` and fails each
@@ -50,9 +98,11 @@ flavor: only the page) and finishes alone; on success it removes that file.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -61,6 +111,10 @@ from typing import Any
 
 # How long the ``background`` scenario's work runs on after the answer.
 WAKE_DELAY = float(os.environ.get("MOBAIDE_FAKE_ACP_WAKE_DELAY") or 1.0)
+# How long the ``async question`` scenario works before it gives up on an answer.
+ASYNC_QUESTION_WORK = float(os.environ.get("MOBAIDE_FAKE_ACP_ASYNC_WORK") or 3.0)
+# How long the ``subagent`` scenario's background subagent runs.
+SUBAGENT_DELAY = float(os.environ.get("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY") or 3.0)
 
 MODES = [
     {"value": "default", "name": "Ask first", "description": "Ask before edits and commands"},
@@ -73,6 +127,8 @@ MODELS = [
     {"value": "smart", "name": "Smart model", "description": "Best quality"},
 ]
 EFFORTS = [{"value": v, "name": v.capitalize()} for v in ("low", "medium", "high", "max")]
+# The prompt the ``suggest`` scenario predicts.
+SUGGESTED_PROMPT = "Run the tests and fix what breaks"
 
 CODEX_MODES = [
     {"value": "read-only", "name": "Read-only", "description": "Requires approval to edit files and access the internet."},
@@ -148,13 +204,82 @@ JUNIE_BRAVE = [{"value": "brave-auto", "name": "Auto"}, {"value": "on", "name": 
 PI_MODELS = [
     {"value": "openai-codex/gpt-6.1-sol", "name": "GPT-6.1 Sol"},
     {"value": "openai-codex/gpt-5.6-luna", "name": "GPT-5.6 Luna"},
+    {"value": "openrouter/anthropic/claude-sonnet-5.5", "name": "Claude Sonnet 5.5"},
 ]
 PI_LEVELS = [
     {"value": v, "name": n}
     for v, n in (("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"))
 ]
 SIGNED_OUT_ENV = "MOBAIDE_FAKE_ACP_SIGNED_OUT"
+STORE_ENV = "MOBAIDE_FAKE_ACP_STORE"
+# The stored sessions ``session/list`` returns (the Antigravity flavor adds one).
+STORED_SESSION_IDS = frozenset({"external-1111", "external-2222", "external-3333"})
+LIMIT_RESET_ENV = "MOBAIDE_FAKE_ACP_LIMIT_RESET"
 AUTH_REQUIRED = -32000
+
+
+def store_dir() -> str:
+    return os.environ.get(STORE_ENV) or os.path.join(tempfile.gettempdir(), "mobaide-fake-acp")
+
+
+def load_stored(sid: str) -> list[dict[str, Any]] | None:
+    """The turns of a fork saved by ``session/fork``, or None."""
+    if not sid.startswith("fork-"):
+        return None
+    return read_thread(sid)
+
+
+def read_thread(sid: str) -> list[dict[str, Any]] | None:
+    """The turns saved for ``sid`` (a fork, or a Codex thread), or None."""
+    try:
+        with open(os.path.join(store_dir(), f"{sid}.json"), encoding="utf-8") as f:
+            turns = json.load(f).get("turns")
+    except (OSError, ValueError):
+        return None
+    return turns if isinstance(turns, list) else None
+
+
+def save_thread(sid: str, turns: list[dict[str, Any]]) -> None:
+    os.makedirs(store_dir(), exist_ok=True)
+    with open(os.path.join(store_dir(), f"{sid}.json"), "w", encoding="utf-8") as f:
+        json.dump({"turns": turns}, f)
+
+
+def lock_thread(sid: str) -> Any | None:
+    """An exclusive lock on ``sid`` that lasts while the file stays open (and
+    so until this process exits), or None when another process holds it."""
+    os.makedirs(store_dir(), exist_ok=True)
+    f = open(os.path.join(store_dir(), f"{sid}.lock"), "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def fork_point(turns: list[dict[str, Any]], point: dict[str, Any]) -> tuple[int, int] | None:
+    """(turn, message) of the fork point: by message id, else by the text
+    fingerprint and its 1-based occurrence, as both adapters do."""
+    places = [(t, m) for t, turn in enumerate(turns) for m in range(len(turn["messages"]))]
+    for t, m in places:
+        if turns[t]["messages"][m]["id"] == point.get("messageId"):
+            return t, m
+    fingerprint = point.get("messageFingerprint")
+    matches = [
+        (t, m) for t, m in places
+        if "sha256:" + hashlib.sha256(turns[t]["messages"][m]["text"].encode("utf-8")).hexdigest() == fingerprint
+    ]
+    occurrence = point.get("messageOccurrence") or 1
+    return matches[occurrence - 1] if isinstance(occurrence, int) and 0 < occurrence <= len(matches) else None
 
 
 def signed_out() -> bool:
@@ -212,12 +337,39 @@ class FakeAgent:
         self.write_lock = threading.Lock()
         self.next_id = 1000
         self.pending: dict[int, asyncio.Future[Any]] = {}
+        # Stored sessions removed by ``session/delete`` (this process only).
+        self.deleted: set[str] = set()
         self.sessions: dict[str, dict[str, Any]] = {}
         self.cancelled: set[str] = set()
         self.turns: dict[str, asyncio.Task[Any]] = {}
+        # agy: the answer of the prompt the running turn goes on under.
+        self.answers: dict[str, asyncio.Future[Any]] = {}
+        # Sessions whose turn waits for the client to answer a request.
+        self.asking: dict[str, int] = {}
         self.tool_seq = 0
         # ``clientCapabilities._meta`` of ``initialize``.
         self.client_meta: dict[str, Any] = {}
+        # The client declared ``clientCapabilities.subagents``.
+        self.subagents = False
+        # The client declared ``clientCapabilities.session.promptSuggestions``.
+        self.prompt_suggestions = False
+        # Sessions whose client holds a suggestion from this process.
+        self.suggested: set[str] = set()
+        # The messages of each session this process holds, per turn:
+        # ``{"user": text, "messages": [{"id": messageId, "text": text}]}``.
+        self.history: dict[str, list[dict[str, Any]]] = {}
+        # Codex: the locks of the threads this process opened.
+        self.writers: dict[str, Any] = {}
+
+    def hold_writer(self, sid: str) -> None:
+        """Codex: the app-server that opens a thread stays its only writer
+        until it exits; ``session/close`` does not let it go."""
+        if not self.codex or sid in self.writers:
+            return
+        lock = lock_thread(sid)
+        if lock is None:
+            raise _RpcError(-32600, f"Invalid request: thread {sid} already has an active writer")
+        self.writers[sid] = lock
 
     def send(self, message: dict[str, Any]) -> None:
         data = (json.dumps(message) + "\n").encode("utf-8")
@@ -226,15 +378,79 @@ class FakeAgent:
             sys.stdout.buffer.flush()
 
     def update(self, sid: str, update: dict[str, Any]) -> None:
+        self.record(sid, update)
         self.send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": update}})
+
+    def record(self, sid: str, update: dict[str, Any]) -> None:
+        """Keep the messages a fork copies (a session's own, not a subagent's)."""
+        turns = self.history.get(sid)
+        content = update.get("content")
+        if turns is None or not isinstance(content, dict) or content.get("type") != "text":
+            return
+        kind = update.get("sessionUpdate")
+        if kind == "user_message_chunk":
+            turns.append({"user": content.get("text") or "", "messages": []})
+        elif kind == "agent_message_chunk" and turns:
+            messages = turns[-1]["messages"]
+            mid = update.get("messageId") or ""
+            if messages and messages[-1]["id"] == mid:
+                messages[-1]["text"] += content.get("text") or ""
+            else:
+                messages.append({"id": mid, "text": content.get("text") or ""})
+
+    def fork(self, params: dict[str, Any]) -> dict[str, Any]:
+        source = str(params.get("sessionId"))
+        turns = self.history.get(source)
+        if turns is None and self.codex:
+            # Codex forks a thread it has not opened from its saved copy.
+            turns = read_thread(source)
+        if turns is None:
+            raise _RpcError(-32002, f"Session {source} not found")
+        meta = params.get("_meta")
+        air = meta.get("jetbrains", {}).get("air", {}) if isinstance(meta, dict) else {}
+        point = air.get("fork") if isinstance(air, dict) else None
+        kept = [{"user": t["user"], "messages": list(t["messages"])} for t in turns]
+        if isinstance(point, dict) and point.get("version") == 1 and not self.opencode:
+            at = fork_point(turns, point)
+            if at is None:
+                raise _RpcError(-32602, f"Fork point message {point.get('messageId')} was not found in session {source}")
+            turn, message = at
+            kept = kept[: turn + 1]
+            if not self.codex:
+                kept[turn]["messages"] = kept[turn]["messages"][: message + 1]
+        fork_id = f"fork-{uuid.uuid4().hex}"
+        save_thread(fork_id, kept)
+        self.hold_writer(fork_id)
+        # Like the real adapters, the fork is open in this process too.
+        self.new_session(params.get("cwd") or os.getcwd(), sid=fork_id)
+        self.history[fork_id] = kept
+        return {"sessionId": fork_id, "configOptions": self.config(fork_id)}
+
+    async def replay_stored(self, sid: str, turns: list[dict[str, Any]]) -> None:
+        for i, turn in enumerate(turns):
+            self.update(sid, {"sessionUpdate": "user_message_chunk", "messageId": f"{sid}-u{i}",
+                              "content": {"type": "text", "text": turn["user"]}})
+            for message in turn["messages"]:
+                self.update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": message["id"],
+                                  "content": {"type": "text", "text": message["text"]}})
+        title = (turns[0]["user"][:40] if turns else "") or "Forked session"
+        self.sessions[sid]["title"] = title
+        self.update(sid, {"sessionUpdate": "session_info_update", "title": title})
 
     async def call(self, method: str, params: dict[str, Any]) -> Any:
         self.next_id += 1
         req_id = self.next_id
         fut: asyncio.Future[Any] = self.loop.create_future()
         self.pending[req_id] = fut
-        self.send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
-        return await fut
+        sid = params.get("sessionId")
+        if isinstance(sid, str):
+            self.asking[sid] = self.asking.get(sid, 0) + 1
+        try:
+            self.send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            return await fut
+        finally:
+            if isinstance(sid, str):
+                self.asking[sid] -= 1
 
     def config(self, sid: str) -> list[dict[str, Any]]:
         s = self.sessions[sid]
@@ -456,6 +672,11 @@ class FakeAgent:
             caps = params.get("clientCapabilities")
             meta = caps.get("_meta") if isinstance(caps, dict) else None
             self.client_meta = meta if isinstance(meta, dict) else {}
+            self.subagents = isinstance(caps, dict) and isinstance(caps.get("subagents"), dict)
+            session_caps = caps.get("session") if isinstance(caps, dict) else None
+            self.prompt_suggestions = isinstance(session_caps, dict) and isinstance(
+                session_caps.get("promptSuggestions"), dict
+            )
             if self.agy:
                 return {
                     "protocolVersion": 1,
@@ -538,7 +759,7 @@ class FakeAgent:
                 "agentCapabilities": {
                     "loadSession": True,
                     "promptCapabilities": {"image": True, "embeddedContext": True},
-                    "sessionCapabilities": {"list": {}, "close": {}, "resume": {}, "systemPrompt": {}},
+                    "sessionCapabilities": {"list": {}, "close": {}, "delete": {}, "fork": {}, "resume": {}, "systemPrompt": {}},
                 },
                 "agentInfo": info,
                 "authMethods": [],
@@ -547,6 +768,8 @@ class FakeAgent:
         if method == "session/new":
             # agy works in its own working directory, whatever ``cwd`` says.
             sid = self.new_session(os.getcwd() if self.agy else params.get("cwd") or os.getcwd())
+            self.hold_writer(sid)
+            self.history[sid] = []
             self.loop.call_later(0.05, self.commands, sid)
             return {"sessionId": sid, "configOptions": self.config(sid), **self.models_block(sid)}
         if method == "session/list" and self.agy:
@@ -560,6 +783,12 @@ class FakeAgent:
                     {"sessionId": "external-1111", "cwd": params.get("cwd") or here, "title": "Refactor the login flow", "updatedAt": "2026-11-09T08:30:00Z"},
                 ]
             }
+        if method == "session/delete":
+            sid = str(params.get("sessionId"))
+            if sid not in STORED_SESSION_IDS or sid in self.deleted:
+                raise _RpcError(-32002, "Resource not found")
+            self.deleted.add(sid)
+            return {}
         if method == "session/list":
             cwd = params.get("cwd") or os.getcwd()
             now = datetime.now(UTC).isoformat()
@@ -568,20 +797,30 @@ class FakeAgent:
                 if self.codex
                 else ("Refactor the login flow", "Fix flaky upload test")
             )
-            return {
-                "sessions": [
-                    {"sessionId": "external-1111", "cwd": cwd, "title": titles[0], "updatedAt": now},
-                    {"sessionId": "external-2222", "cwd": cwd, "title": titles[1], "updatedAt": now},
-                ]
-            }
+            rows = [
+                {"sessionId": "external-1111", "cwd": cwd, "title": titles[0], "updatedAt": now},
+                {"sessionId": "external-2222", "cwd": cwd, "title": titles[1], "updatedAt": now},
+            ]
+            return {"sessions": [r for r in rows if r["sessionId"] not in self.deleted]}
+        if method == "session/fork" and not (self.agy or self.copilot or self.cursor or self.pi):
+            return self.fork(params)
         if method == "session/load":
             sid = params["sessionId"]
+            if read_thread(sid) is not None:
+                self.hold_writer(sid)
             self.new_session(params.get("cwd") or os.getcwd(), sid=sid, title="Earlier session")
-            await self.replay(sid)
+            self.history[sid] = []
+            stored = load_stored(sid)
+            if stored is not None:
+                await self.replay_stored(sid, stored)
+            else:
+                await self.replay(sid)
             self.commands(sid)
             return {"configOptions": self.config(sid), **self.models_block(sid)}
         if method == "session/resume":
             sid = params["sessionId"]
+            if read_thread(sid) is not None:
+                self.hold_writer(sid)
             self.new_session(params.get("cwd") or os.getcwd(), sid=sid)
             return {"configOptions": self.config(sid)}
         if method == "session/close":
@@ -605,10 +844,24 @@ class FakeAgent:
             sid = params["sessionId"]
             if sid not in self.sessions:
                 raise _RpcError(-32002, "Unknown session")
+            running = self.turns.get(sid)
+            if self.agy and running is not None and not running.done():
+                return await self.agy_steer(sid, running, params.get("prompt") or [])
             self.cancelled.discard(sid)
-            task = asyncio.ensure_future(self.prompt_turn(sid, params.get("prompt") or []))
+            prompt = params.get("prompt") or []
+            if sid in self.history:
+                text = " ".join(b.get("text", "") for b in prompt if b.get("type") == "text").strip()
+                self.history[sid].append({"user": text, "messages": []})
+            self.withdraw_suggestion(sid)
+            task = asyncio.ensure_future(self.prompt_turn(sid, prompt))
             self.turns[sid] = task
-            return await task
+            if self.agy:
+                return await self.agy_answer(sid, task)
+            result = await task
+            if self.codex and sid in self.history:
+                save_thread(sid, self.history[sid])
+            self.suggest_later(sid, prompt, result)
+            return result
         if method == "session/cancel":
             self.cancelled.add(str(params.get("sessionId")))
             return None
@@ -622,6 +875,36 @@ class FakeAgent:
             return {"outcome": "injected"}
         raise _RpcError(-32601, f"Method not found: {method}")
 
+    async def agy_steer(self, sid: str, running: asyncio.Task[Any], prompt: list[dict[str, Any]]) -> Any:
+        """A prompt during a turn steers it, as agy does (no ``_session/steering``)."""
+        if self.asking.get(sid):
+            raise _RpcError(-32603, f"Can't add this prompt to session {sid}: the running prompt is waiting "
+                                    "for a permission or question answer; answer it or send session/cancel, "
+                                    "then send this prompt again")
+        text = " ".join(b.get("text", "") for b in prompt if b.get("type") == "text")
+        self.steers.setdefault(sid, []).append(text.strip())
+        before = self.answers.get(sid)
+        if before is not None and not before.done():
+            before.set_result({"stopReason": "end_turn"})
+        return await self.agy_answer(sid, running)
+
+    async def agy_answer(self, sid: str, task: asyncio.Task[Any]) -> Any:
+        answer: asyncio.Future[Any] = self.loop.create_future()
+        self.answers[sid] = answer
+
+        def settle(t: asyncio.Task[Any]) -> None:
+            if answer.done():
+                return
+            if t.cancelled():
+                answer.cancel()
+            elif t.exception() is not None:
+                answer.set_exception(t.exception())  # type: ignore[arg-type]
+            else:
+                answer.set_result(t.result())
+
+        task.add_done_callback(settle)
+        return await answer
+
     async def replay(self, sid: str) -> None:
         self.update(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Can you check the login handler?"}})
         self.update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "r1", "content": {"type": "text", "text": "Sure — I read the handler and fixed the null check."}})
@@ -633,9 +916,48 @@ class FakeAgent:
             # input, and ``cursor/create_plan`` is not asked again.
             self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": "replay-plan", "title": "Create Plan: Fix the login", "kind": "other", "status": "completed",
                               "rawInput": {"_toolName": "createPlan", "name": "Fix the login", "plan": "## Steps\n\n1. Read the code\n2. Write the fix\n"}})
+        if self.subagents and self.cursor:
+            # Cursor replays a finished subagent with its final state.
+            child = "replay-agent"
+            self.update(sid, {"sessionUpdate": "subagent_spawned", "subagentSessionId": child, "name": "explore",
+                              "task": "Find the login handler", "capabilities": {}})
+            self.update(sid, {"sessionUpdate": "subagent_state_update", "subagentSessionId": child, "state": "completed"})
+        elif self.subagents and (self.codex or not (self.agy or self.opencode or self.copilot or self.junie or self.pi)):
+            # A replayed subagent: idle, with no capabilities.
+            child = f"{sid}-replay-agent"
+            self.update(sid, {"sessionUpdate": "subagent_update", "sessionId": child, "title": "Find the login handler",
+                              "description": "Explore", "state": {"state": "idle", "stopReason": "end_turn"}})
+            self.update(child, {"sessionUpdate": "session_message", "messageId": "replay-task", "senderSessionId": sid,
+                                "recipientSessionId": child, "content": [{"type": "text", "text": "Find the login handler."}]})
+            self.update(child, {"sessionUpdate": "tool_call", "toolCallId": "replay-read", "title": "Read login.py",
+                                "kind": "read", "status": "completed"})
         if not self.copilot:
             # Copilot replays a stored session without its title.
             self.update(sid, {"sessionUpdate": "session_info_update", "title": "Earlier session"})
+
+    def suggest_later(self, sid: str, prompt: list[dict[str, Any]], result: Any) -> None:
+        """Claude Code's predicted next prompt, as claude-agent-acp sends it:
+        a moment after the reply, only to a client that declared the
+        capability, and only after a turn that ended normally."""
+        if not self.prompt_suggestions or self.codex or self.agy or self.opencode or self.copilot \
+                or self.cursor or self.junie or self.pi:
+            return
+        text = " ".join(b.get("text", "") for b in prompt if b.get("type") == "text").lower()
+        if "suggest" not in text or not isinstance(result, dict) or result.get("stopReason") != "end_turn":
+            return
+
+        def send() -> None:
+            if sid in self.sessions and not (sid in self.turns and not self.turns[sid].done()):
+                self.suggested.add(sid)
+                self.update(sid, {"sessionUpdate": "prompt_suggestions_update",
+                                  "suggestions": [{"prompt": [{"type": "text", "text": SUGGESTED_PROMPT}]}]})
+        self.loop.call_later(0.05, send)
+
+    def withdraw_suggestion(self, sid: str) -> None:
+        """A prompt spends the suggestion: the adapter withdraws its list."""
+        if sid in self.suggested:
+            self.suggested.discard(sid)
+            self.update(sid, {"sessionUpdate": "prompt_suggestions_update", "suggestions": []})
 
     def stopped(self, sid: str) -> bool:
         return sid in self.cancelled
@@ -742,6 +1064,147 @@ class FakeAgent:
             asyncio.ensure_future(finish())
         return ok
 
+    def subagent_state(self, sid: str, child: str, state: dict[str, Any], **extra: Any) -> None:
+        self.update(sid, {"sessionUpdate": "subagent_update", "sessionId": child, "state": state, **extra})
+
+    def subagent_task(self, sid: str, child: str, message_id: str, text: str) -> None:
+        """A task as claude-agent-acp sends it: the parent's outgoing view and
+        the child's incoming one, linked."""
+        content = [{"type": "text", "text": text}]
+        self.update(sid, {"sessionUpdate": "session_message", "messageId": message_id, "senderSessionId": sid,
+                          "recipientSessionId": child, "recipientMessageId": message_id, "content": content})
+        self.update(child, {"sessionUpdate": "session_message", "messageId": message_id, "senderSessionId": sid,
+                            "recipientSessionId": child, "senderMessageId": message_id, "content": content})
+
+    async def rfd_subagents(self, sid: str, ask: bool) -> bool:
+        """Subagent sessions in the stable form, as claude-agent-acp and
+        codex-acp send them."""
+        if not self.subagents:
+            # Without the capability the adapter flattens them into the parent stream.
+            launch = self.tool_id("task")
+            self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": launch, "title": "Find the login code",
+                              "kind": "think", "status": "in_progress",
+                              "rawInput": {"subagent_type": "Explore", "description": "Find the login code"}})
+            self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": self.tool_id("read"), "title": "Read login.py",
+                              "kind": "read", "status": "completed", "_meta": {"claudeCode": {"parentToolUseId": launch}}})
+            self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": launch, "status": "completed",
+                              "content": [{"type": "content", "content": {"type": "text", "text": "The handler checks the user."}}]})
+            return await self.stream(sid, "The subagent found the login handler.")
+        # codex-acp grants cancel only while a child's turn runs.
+        idle_caps: dict[str, Any] = {"capabilities": None} if self.codex else {}
+        child = f"{sid}-agent-{self.tool_id('a')}"
+        launch = self.tool_id("task")
+        self.update(sid, {"sessionUpdate": "subagent_update", "sessionId": child, "title": "Find the login code",
+                          "description": "Explore", "capabilities": {"cancel": {}}, "state": {"state": "running"}})
+        self.subagent_task(sid, child, launch, "Find where the login handler checks the user.")
+        read = self.tool_id("read")
+        self.update(child, {"sessionUpdate": "tool_call", "toolCallId": read, "title": "Read login.py", "kind": "read",
+                            "status": "in_progress"})
+        steps = ["Find the handler", "Check the user test"]
+        self.update(child, {"sessionUpdate": "plan", "entries": [
+            {"content": step, "priority": "medium", "status": "in_progress" if i == 0 else "pending"}
+            for i, step in enumerate(steps)]})
+        if ask:
+            perm = self.tool_id("perm")
+            self.update(child, {"sessionUpdate": "tool_call", "toolCallId": perm, "title": "rm -rf build/",
+                                "kind": "execute", "status": "pending"})
+            self.subagent_state(sid, child, {"state": "requires_action"})
+            asked = asyncio.ensure_future(self.call("session/request_permission", {
+                "sessionId": child,
+                "toolCall": {"toolCallId": perm, "title": "rm -rf build/", "kind": "execute"},
+                "options": [{"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+                            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}],
+            }))
+            while not asked.done():
+                if self.stopped(sid) or self.stopped(child):
+                    # As claude-agent-acp: a stop ends the child, which the
+                    # client takes as the end of its open requests.
+                    self.subagent_state(sid, child, {"state": "idle", "stopReason": "cancelled"}, **idle_caps)
+                    break
+                await asyncio.sleep(0.05)
+            result = await asked
+            outcome = (result or {}).get("outcome") or {}
+            allowed = outcome.get("outcome") == "selected" and outcome.get("optionId") == "allow"
+            if not (self.stopped(child) or self.stopped(sid)):
+                self.subagent_state(sid, child, {"state": "running"})
+                self.update(child, {"sessionUpdate": "tool_call_update", "toolCallId": perm,
+                                    "status": "completed" if allowed else "failed"})
+        for _ in range(4):
+            if self.stopped(child) or self.stopped(sid):
+                # A parent's cancel stops the foreground subagent it waits on.
+                self.subagent_state(sid, child, {"state": "idle", "stopReason": "cancelled"}, **idle_caps)
+                return False if self.stopped(sid) else await self.stream(sid, "The subagent was stopped.")
+            await asyncio.sleep(0.05)
+        self.update(child, {"sessionUpdate": "tool_call_update", "toolCallId": read, "status": "completed"})
+        self.update(child, {"sessionUpdate": "plan", "entries": [
+            {"content": step, "priority": "medium", "status": "completed"} for step in steps]})
+        answer = "The login handler checks the user in login.py, line 12."
+        self.update(child, {"sessionUpdate": "agent_message_chunk", "messageId": str(uuid.uuid4()),
+                            "content": {"type": "text", "text": answer}})
+        if not self.codex:
+            # claude-agent-acp: the launch's result as the child's message to the parent.
+            self.update(sid, {"sessionUpdate": "session_message", "messageId": f"{launch}:reply",
+                              "senderSessionId": child, "recipientSessionId": sid,
+                              "content": [{"type": "text", "text": answer}]})
+        self.subagent_state(sid, child, {"state": "idle", "stopReason": "end_turn"}, **idle_caps)
+        background = f"{sid}-agent-{self.tool_id('a')}"
+        self.update(sid, {"sessionUpdate": "subagent_update", "sessionId": background, "title": "Run the tests",
+                          "description": "general-purpose", "capabilities": {"cancel": {}}, "state": {"state": "running"}})
+        self.subagent_task(sid, background, self.tool_id("task"), "Run the test suite and report failures.")
+        run = self.tool_id("exec")
+        self.update(background, {"sessionUpdate": "tool_call", "toolCallId": run, "title": "pytest -q", "kind": "execute",
+                                 "status": "in_progress", "rawInput": {"command": "pytest -q"}})
+        asyncio.ensure_future(self.background_subagent(sid, background, run, idle_caps))
+        return await self.stream(sid, "The login handler checks the user. The tests run in the background.")
+
+    async def background_subagent(self, sid: str, child: str, run: str, idle_caps: dict[str, Any]) -> None:
+        for _ in range(max(1, int(SUBAGENT_DELAY / 0.05))):
+            if sid not in self.sessions:
+                return
+            if self.stopped(child):
+                self.subagent_state(sid, child, {"state": "idle", "stopReason": "cancelled"}, **idle_caps)
+                return
+            await asyncio.sleep(0.05)
+        self.update(child, {"sessionUpdate": "tool_call_update", "toolCallId": run, "status": "completed",
+                            "content": [{"type": "content", "content": {"type": "text", "text": "12 passed"}}]})
+        self.update(child, {"sessionUpdate": "agent_message_chunk", "messageId": str(uuid.uuid4()),
+                            "content": {"type": "text", "text": "All 12 tests passed."}})
+        self.subagent_state(sid, child, {"state": "idle", "stopReason": "end_turn"}, **idle_caps)
+
+    async def cursor_subagents(self, sid: str) -> bool:
+        """A background subagent in Cursor's draft form: the prompt waits for it."""
+        launch = self.tool_id("task")
+        self.update(sid, {"sessionUpdate": "tool_call", "toolCallId": launch, "title": "Run the tests", "kind": "other",
+                          "status": "in_progress", "rawInput": {"_toolName": "task", "description": "Run the tests"}})
+        if not self.subagents:
+            # Without the capability the prompt ends while the subagent runs.
+            return await self.stream(sid, "A subagent runs the tests in the background.")
+        child = f"agent-{self.tool_id('a')}"
+        meta = {"cursor": {"toolCallId": launch, "agentId": child}}
+        self.update(sid, {"sessionUpdate": "subagent_spawned", "subagentSessionId": child, "name": "shell",
+                          "task": "Run the test suite and report failures.", "capabilities": {}, "_meta": meta})
+        run = self.tool_id("exec")
+        self.update(child, {"sessionUpdate": "tool_call", "toolCallId": run, "title": "pytest -q", "kind": "execute",
+                            "status": "in_progress", "rawInput": {"command": "pytest -q"}})
+        if not await self.stream(sid, "A subagent runs the tests in the background."):
+            self.update(sid, {"sessionUpdate": "subagent_state_update", "subagentSessionId": child,
+                              "state": "cancelled", "_meta": meta})
+            return False
+        for _ in range(max(1, int(SUBAGENT_DELAY / 0.05))):
+            if self.stopped(sid):
+                # Stop ends the prompt and its subagents.
+                self.update(sid, {"sessionUpdate": "subagent_state_update", "subagentSessionId": child,
+                                  "state": "cancelled", "_meta": meta})
+                return False
+            await asyncio.sleep(0.05)
+        self.update(child, {"sessionUpdate": "tool_call_update", "toolCallId": run, "status": "completed",
+                            "content": [{"type": "content", "content": {"type": "text", "text": "12 passed"}}]})
+        self.update(sid, {"sessionUpdate": "subagent_state_update", "subagentSessionId": child,
+                          "state": "completed", "_meta": meta})
+        self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": launch, "status": "completed",
+                          "content": [{"type": "content", "content": {"type": "text", "text": "All 12 tests passed."}}]})
+        return await self.stream(sid, "The subagent finished: all 12 tests passed.")
+
     async def copilot_background(self, sid: str) -> bool:
         """An async shell: the prompt stays open after the foreground settled."""
         run = self.tool_id("exec")
@@ -778,13 +1241,19 @@ class FakeAgent:
         if "fail" in lower:
             await asyncio.sleep(0.2)
             raise _RpcError(-32603, "The model request failed (fake error)")
+        if not (self.codex or self.agy or self.opencode or self.copilot or self.cursor or self.junie or self.pi):
+            await self.usage_limit(s, lower)
         if signed_out():
             await asyncio.sleep(0.2)
             raise _RpcError(AUTH_REQUIRED, "Authentication required")
         if self.junie and "nomodel" in lower:
             raise _RpcError(-32002, "No models are currently available for submission", {"reason": "model_not_available"})
         ok = True
-        if "background" in lower and self.opencode:
+        if "subagent" in lower and self.cursor:
+            ok = await self.cursor_subagents(sid)
+        elif "subagent" in lower:
+            ok = await self.rfd_subagents(sid, ask="permission" in lower)
+        elif "background" in lower and self.opencode:
             ok = await self.opencode_background(sid)
         elif "background" in lower and self.copilot:
             ok = await self.copilot_background(sid)
@@ -796,6 +1265,8 @@ class FakeAgent:
             ok = await self.tools(sid)
         elif "permission" in lower:
             ok = await self.permission(sid)
+        elif self.codex and "async question" in lower:
+            ok = await self.async_question(sid)
         elif "question" in lower:
             ok = await (self.cursor_question(sid) if self.cursor else self.question(sid))
         elif self.cursor and lower.startswith("implement the plan"):
@@ -827,8 +1298,11 @@ class FakeAgent:
             # Cursor reports no usage.
             return {"stopReason": "end_turn" if ok else "cancelled"}
         if self.pi:
-            # The Pi bridge reports the context use, but no cost.
+            # The Pi bridge reports the context use, then the session cost.
+            # It sends no cost for a ChatGPT login: a subscription.
             self.update(sid, {"sessionUpdate": "usage_update", "used": s["used"], "size": 500000})
+            if not str(s["model"]).startswith("openai-codex/"):
+                self.update(sid, {"sessionUpdate": "usage_update", "used": s["used"], "size": 500000, "cost": {"amount": round(s["used"] / 1e6, 4), "currency": "USD"}})
             return {"stopReason": "end_turn" if ok else "cancelled"}
         if self.copilot or self.junie:
             # Copilot and Junie report the context use, but no cost.
@@ -837,6 +1311,33 @@ class FakeAgent:
                     "usage": {"inputTokens": s["used"], "outputTokens": 120, "totalTokens": s["used"] + 120}}
         self.update(sid, {"sessionUpdate": "usage_update", "used": s["used"], "size": 200000, "cost": {"amount": round(s["used"] / 1e6, 4), "currency": "USD"}})
         return {"stopReason": "end_turn" if ok else "cancelled"}
+
+    async def usage_limit(self, s: dict[str, Any], lower: str) -> None:
+        """Refuse the prompt for a usage limit, as claude-agent-acp ≥ 0.107 does."""
+        words = lower.split()
+        if "weeklylimit" in words:
+            s["limit_left"], s["limit_type"] = 1, "seven_day"
+        elif "usagelimit" in words:
+            at = words.index("usagelimit")
+            count = words[at + 1] if at + 1 < len(words) else ""
+            s["limit_left"] = int(count) if count.isdigit() and int(count) > 0 else 1
+            s["limit_type"] = "five_hour"
+        if not s.get("limit_left"):
+            return
+        s["limit_left"] -= 1
+        weekly = s["limit_type"] == "seven_day"
+        delay = 7 * 86400 if weekly else float(os.environ.get(LIMIT_RESET_ENV) or 5)
+        resets_at = int(time.time() + delay)
+        when = datetime.fromtimestamp(resets_at, UTC).strftime("%H:%M UTC")
+        await asyncio.sleep(0.2)
+        raise _RpcError(
+            -32603,
+            f"You've hit your {'weekly' if weekly else 'session'} limit · resets {when}",
+            {
+                "errorKind": "rate_limit",
+                "rateLimit": {"status": "rejected", "rateLimitType": s["limit_type"], "resetsAt": resets_at},
+            },
+        )
 
     def thread_status(self, sid: str, kind: str) -> None:
         status: dict[str, Any] = {"type": kind}
@@ -1083,6 +1584,47 @@ class FakeAgent:
             return await self.stream(sid, f"No problem — you chose to {action or 'skip'} the question.")
         content = (result or {}).get("content") or {}
         return await self.stream(sid, f"Got it: {json.dumps(content, sort_keys=True)}")
+
+    async def async_question(self, sid: str) -> bool:
+        ok = await self.stream(sid, "Which environment should I deploy to? Staging or Production.")
+        if not ok:
+            return False
+        req_id = self.next_id + 1
+        answer = asyncio.ensure_future(self.call("elicitation/create", {
+            "sessionId": sid,
+            "mode": "form",
+            "message": "Codex keeps working while you answer. An answer sent after it finishes is not delivered.",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "question_0": {"type": "string", "title": "Which environment?", "oneOf": [
+                        {"const": "Staging", "title": "Staging"},
+                        {"const": "Production", "title": "Production"},
+                        {"const": "None of the above", "title": "None of the above",
+                         "description": "Provide a different answer in the note field."},
+                    ], "_meta": {"codex": {"isOther": True, "isSecret": False}}},
+                    "question_0_note": {"type": "string", "title": "Additional answer or note",
+                                        "_meta": {"codex": {"questionId": "question_0", "role": "user_note",
+                                                            "isSecret": False}}},
+                },
+            },
+            "_meta": {"codex": {"delivery": "async"}},
+        }))
+        deadline = self.loop.time() + ASYNC_QUESTION_WORK
+        while not answer.done() and self.loop.time() < deadline:
+            if not await self.stream(sid, "Working… ", delay=0.05):
+                break
+        if not answer.done():
+            # As codex-acp: the turn that asked ends, so its form is withdrawn.
+            self.send({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": req_id}})
+            if self.stopped(sid):
+                return False
+            return await self.stream(sid, "No answer came, so I used Staging.")
+        result = answer.result() or {}
+        if result.get("action") != "accept":
+            return await self.stream(sid, "No answer, so I used Staging.")
+        content = result.get("content") or {}
+        return await self.stream(sid, f"Using your answer: {json.dumps(content, sort_keys=True)}")
 
     async def cursor_question(self, sid: str) -> bool:
         result = await self.call("cursor/ask_question", {

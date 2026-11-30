@@ -505,12 +505,15 @@ class AutoScanInstance:
                         "log",
                         {"line": f"Scan cycle failed: {exc}", "level": "error", "ansi": False},
                     )
+                    # The detail stream carries only events: without this one it
+                    # would keep counting down to the cycle that just failed.
+                    self._schedule_next_scan()
+                    self._emit_phase("scan_failed")
                 else:
                     self._status = ScanStatus.SCANNING
+                self._publish_status()
 
                 interval = self._interval_seconds
-                self._next_scan_at = datetime.now(timezone.utc) + timedelta(seconds=interval)
-                self._publish_status()
 
                 try:
                     await asyncio.wait_for(self._run_now_event.wait(), timeout=interval)
@@ -595,10 +598,13 @@ class AutoScanInstance:
                 logger.exception("autoscan.cleanup.failed")
 
         # Before the event: clients take the countdown from its next_scan_at.
+        self._schedule_next_scan()
+        self._emit_phase("scan_completed", issues_processed=processed_count)
+
+    def _schedule_next_scan(self) -> None:
         self._next_scan_at = datetime.now(timezone.utc) + timedelta(
             seconds=self._interval_seconds,
         )
-        self._emit_phase("scan_completed", issues_processed=processed_count)
 
     @property
     def _cli_name(self) -> str:
@@ -910,11 +916,16 @@ class AutoScanInstance:
                 issue.identifier, self._cli, exc_info=True,
             )
             return
-        await self._spawn(
+        if not await self._spawn(
             issue, session_id,
             await self._terminal_config(session_id, spec, SessionKind(self._cli)),
             trust_env=spec.env if spec.env is not None else os.environ,
-        )
+        ):
+            # A launcher with hooks (Junie) wrote a hook config no SessionEnd
+            # will delete.
+            discard = getattr(launcher, "discard_session_hooks", None)
+            if discard is not None:
+                discard(session_id)
 
     async def _create_worktree(self, issue: ScanIssue, slug: str) -> str | None:
         """The issue's worktree (``<branch_prefix>/<slug>``), or the workspace
@@ -1323,6 +1334,7 @@ class AutoScanSessionManager:
                 source = self._build_source(workspace, req)
                 await self._check_agent(cli, workspace, ui)
                 await self._check_code_mode(cli, workspace, ui, client_options, req)
+                await self._check_auto_review(cli, workspace, req)
                 instance = AutoScanInstance(
                     workspace_name=workspace_name,
                     workspace_config=workspace,
@@ -1470,6 +1482,24 @@ class AutoScanSessionManager:
             return
         check = getattr(self._launchers.get(cli), "check_code_mode", None)
         if not wanted or check is None:
+            return
+        try:
+            await check(workspace)
+        except CliBinaryNotFoundError:
+            return
+        except ValueError as exc:
+            raise AutoScanSourceError(str(exc)) from exc
+
+    async def _check_auto_review(
+        self, cli: str, workspace: WorkspaceConfig, req: AutoScanStart,
+    ) -> None:
+        """Refuse a Codex start with Auto review on a Codex too old for it,
+        before any issue is claimed."""
+        options = req.agent_options or {}
+        if cli != "codex" or not options.get("auto_review") or options.get("full_auto"):
+            return
+        check = getattr(self._launchers.get(cli), "check_auto_review", None)
+        if check is None:
             return
         try:
             await check(workspace)

@@ -14,6 +14,7 @@
  * advances `seq`, an unknown tool kind renders as `other`.
  */
 import { z } from 'zod';
+import { sessionResponseSchema, type SessionResponse } from '../protocol/dto/session';
 import { decodeTerminalState } from '../protocol/dto/terminalState';
 
 export const CHAT_FRAME_TYPE = {
@@ -41,6 +42,9 @@ export type ToolKind = (typeof TOOL_KINDS)[number];
 
 const TOOL_STATUSES = ['pending', 'in_progress', 'completed', 'failed', 'cancelled'] as const;
 export type ToolStatus = (typeof TOOL_STATUSES)[number];
+
+const SUBAGENT_STATES = ['running', 'requires_action', 'idle', 'unknown'] as const;
+export type SubagentState = (typeof SUBAGENT_STATES)[number];
 
 /** Work a finished turn left running: a workflow or a sub-agent, or only a shell, a monitor or a wakeup. */
 const BACKGROUND_WORK = ['working', 'waiting'] as const;
@@ -120,6 +124,13 @@ export type DiffPart = z.infer<typeof diffPartSchema>;
 
 const contentPartsSchema = lenientArray(contentPartSchema);
 
+const planEntrySchema = z.object({
+  content: text,
+  status: oneOf(['pending', 'in_progress', 'completed'] as const, 'pending'),
+  priority: text,
+});
+export type ChatPlanEntry = z.infer<typeof planEntrySchema>;
+
 // ---------- items ----------
 
 const attachmentSchema = z.object({
@@ -135,7 +146,13 @@ const userItemSchema = z.object({
   attachments: lenientArray(attachmentSchema),
   at: z.string().nullable().optional().catch(null),
 });
-const agentItemSchema = z.object({ id: z.string(), type: z.literal('agent'), text });
+const agentItemSchema = z.object({
+  id: z.string(),
+  type: z.literal('agent'),
+  text,
+  /** The final answer of a finished turn: `fork` can keep the chat up to it. Absent = false. */
+  fork_point: z.boolean().optional().catch(undefined),
+});
 const thoughtItemSchema = z.object({ id: z.string(), type: z.literal('thought'), text });
 const toolItemSchema = z.object({
   id: z.string(),
@@ -149,6 +166,8 @@ const toolItemSchema = z.object({
   ),
   content: contentPartsSchema,
   input: nullableText,
+  /** The subagent that owns this tool call; an older agent leaves it out. */
+  subagent_id: z.string().nullable().optional().catch(null),
 });
 const noticeItemSchema = z.object({
   id: z.string(),
@@ -170,6 +189,21 @@ const turnEndItemSchema = z.object({
   text,
 });
 const errorItemSchema = z.object({ id: z.string(), type: z.literal('error'), text });
+/** A child session the agent started (`sa:<child session id>`). */
+const subagentItemSchema = z.object({
+  id: z.string(),
+  type: z.literal('subagent'),
+  subagent_id: text,
+  parent_subagent_id: nullableText,
+  title: text,
+  description: nullableText,
+  task: nullableText,
+  state: oneOf(SUBAGENT_STATES, 'unknown'),
+  stop_reason: nullableText,
+  result: nullableText,
+  can_cancel: flag,
+  plan: lenientArray(planEntrySchema),
+});
 
 const itemSchema = z.discriminatedUnion('type', [
   userItemSchema,
@@ -180,6 +214,7 @@ const itemSchema = z.discriminatedUnion('type', [
   compactionItemSchema,
   turnEndItemSchema,
   errorItemSchema,
+  subagentItemSchema,
 ]);
 
 export type ChatItem = z.infer<typeof itemSchema>;
@@ -187,6 +222,7 @@ export type UserItem = z.infer<typeof userItemSchema>;
 export type ToolItem = z.infer<typeof toolItemSchema>;
 export type NoticeItem = z.infer<typeof noticeItemSchema>;
 export type CompactionItem = z.infer<typeof compactionItemSchema>;
+export type SubagentItem = z.infer<typeof subagentItemSchema>;
 
 /** `null` for an unknown item type, which the timeline skips. */
 export function parseChatItem(raw: unknown): ChatItem | null {
@@ -233,13 +269,6 @@ const usageSchema = z
   .nullable()
   .catch(null);
 export type ChatUsage = NonNullable<z.infer<typeof usageSchema>>;
-
-const planEntrySchema = z.object({
-  content: text,
-  status: oneOf(['pending', 'in_progress', 'completed'] as const, 'pending'),
-  priority: text,
-});
-export type ChatPlanEntry = z.infer<typeof planEntrySchema>;
 
 const permissionOptionSchema = z.object({ id: z.string(), name: text, kind: text });
 export type PermissionOption = z.infer<typeof permissionOptionSchema>;
@@ -312,6 +341,27 @@ export type SignInRequest = z.infer<typeof signInRequestSchema>;
 const queuedSchema = z.object({ id: z.string(), text, images: count });
 export type ChatQueued = z.infer<typeof queuedSchema>;
 
+/** An automatic continue that waits in the queue for a usage limit to reset. */
+const limitWaitSchema = z
+  .object({
+    queue_id: z.string(),
+    resets_at: nullableText,
+    continues_at: z.string(),
+    limit_type: nullableText,
+  })
+  .nullable()
+  .catch(null);
+export type ChatLimitWait = NonNullable<z.infer<typeof limitWaitSchema>>;
+
+/** Which forks the agent takes; an older agent leaves the key out. */
+const forkSchema = z
+  .object({ chat: flag, at_answer: flag })
+  .catch({ chat: false, at_answer: false });
+export type ChatForkSupport = z.infer<typeof forkSchema>;
+
+/** A prompt the agent predicts the user sends next. */
+const promptSuggestionSchema = z.object({ text: z.string().refine((text) => text.trim() !== '') });
+
 const agentInfoSchema = z
   .object({ name: text, title: text, version: text })
   .nullable()
@@ -330,13 +380,18 @@ const STATE_FIELDS = {
   plan: lenientArray(planEntrySchema),
   requests: lenientArray(requestSchema),
   queue: lenientArray(queuedSchema),
-  prompt_caps: z.object({ image: flag }).catch({ image: false }),
+  /** `mentions`: `prompt` takes `mentions` and the session's files can be listed. */
+  prompt_caps: z.object({ image: flag, mentions: flag }).catch({ image: false, mentions: false }),
   turn_started_at: nullableText,
   cancelling: flag,
   steering: flag,
   background: oneOf(BACKGROUND_WORK, null),
+  limit_wait: limitWaitSchema,
   /** The agent takes `new_conversation`; an older one leaves it out. */
   new_conversation: flag,
+  /** Most likely first; `[]` when the agent predicts nothing. */
+  prompt_suggestions: lenientArray(promptSuggestionSchema),
+  fork: forkSchema,
 };
 
 type StateFields = typeof STATE_FIELDS;
@@ -355,12 +410,15 @@ export const INITIAL_CHAT_STATE: ChatState = {
   plan: [],
   requests: [],
   queue: [],
-  prompt_caps: { image: false },
+  prompt_caps: { image: false, mentions: false },
   turn_started_at: null,
   cancelling: false,
   steering: false,
   background: null,
+  limit_wait: null,
   new_conversation: false,
+  prompt_suggestions: [],
+  fork: { chat: false, at_answer: false },
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -492,8 +550,9 @@ export type FormValue = string | string[] | boolean | number;
 
 export type ChatCommand =
   | { op: 'sync'; epoch?: string; after_seq?: number }
-  | { op: 'prompt'; text: string; images?: ChatImage[] }
+  | { op: 'prompt'; text: string; images?: ChatImage[]; mentions?: string[] }
   | { op: 'cancel' }
+  | { op: 'cancel_subagent'; subagent_id: string }
   | { op: 'set_config'; config_id: string; value: string | boolean }
   | { op: 'respond'; request_id: string; option_id: string }
   | {
@@ -506,9 +565,26 @@ export type ChatCommand =
   | { op: 'steer'; queue_id: string }
   | { op: 'restart' }
   | { op: 'new_conversation' }
+  | { op: 'fork'; item_id?: string }
   | { op: 'sign_in'; action: 'start'; method: string }
   | { op: 'sign_in'; action: 'submit'; value: string }
   | { op: 'sign_in'; action: 'cancel' };
+
+export interface ForkResult {
+  sessionId: string;
+  /** The new session's row, so it can open before the session list has it. */
+  session: SessionResponse | null;
+}
+
+/** The `data` of a successful `fork`, or `null` when it names no session. */
+export function parseForkResult(data: unknown): ForkResult | null {
+  if (!isRecord(data) || typeof data.session_id !== 'string' || data.session_id === '') return null;
+  const session = sessionResponseSchema.safeParse(data.session);
+  return {
+    sessionId: data.session_id,
+    session: session.success && session.data.session_id === data.session_id ? session.data : null,
+  };
+}
 
 export function syncCommand(resume: { epoch: string; seq: number } | null): ChatCommand {
   return resume === null
@@ -516,8 +592,18 @@ export function syncCommand(resume: { epoch: string; seq: number } | null): Chat
     : { op: 'sync', epoch: resume.epoch, after_seq: resume.seq };
 }
 
-export function promptCommand(text: string, images: readonly ChatImage[]): ChatCommand {
-  return images.length === 0 ? { op: 'prompt', text } : { op: 'prompt', text, images: [...images] };
+/** `mentions`: paths relative to the session folder that the text names with `@`. */
+export function promptCommand(
+  text: string,
+  images: readonly ChatImage[],
+  mentions: readonly string[] = [],
+): ChatCommand {
+  return {
+    op: 'prompt',
+    text,
+    ...(images.length > 0 && { images: [...images] }),
+    ...(mentions.length > 0 && { mentions: [...mentions] }),
+  };
 }
 
 export function formResponseCommand(

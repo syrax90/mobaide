@@ -17,7 +17,6 @@ import logging
 import os
 import platform
 import re
-import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -25,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from .host_path import which_first
 from .workspaces_config import WorkspaceConfig
 
 if TYPE_CHECKING:
@@ -300,11 +300,12 @@ def resolve_cli_binary(
     Resolution order (high → low):
       1. ``override`` arg (config-supplied bin path).
       2. ``env_var`` (a direct shell export, e.g. ``MOBAIDE_CODEX_BIN``).
-      3. ``shutil.which`` against the current PATH for each of ``which_names``.
+      3. PATH, for each of ``which_names``, including folders added to the
+         saved PATH since the agent started (:func:`which_first`).
       4. ``fallbacks`` (platform-specific candidate paths the caller built).
 
     Stateless — caching is the caller's responsibility (each launcher caches the
-    result for its lifetime). Raises ``error_cls`` with every probed path tagged
+    result until that file disappears). Raises ``error_cls`` with every probed path tagged
     by source (``override:`` / ``env:`` / ``PATH:name`` / ``fallback:``) so the
     mobile client can tell the operator which lookup channel was tried.
     """
@@ -322,11 +323,10 @@ def resolve_cli_binary(
         if _is_executable_file(path):
             return path
 
-    for name in which_names:
-        hit = shutil.which(name)
-        searched.append(f"PATH:{name}")
-        if hit:
-            return os.path.abspath(hit)
+    searched.extend(f"PATH:{name}" for name in which_names)
+    hit = which_first(which_names)
+    if hit:
+        return hit
 
     for candidate in fallbacks:
         searched.append(f"fallback:{candidate}")
@@ -342,8 +342,9 @@ def probe_cli_available(launcher: CliLauncher) -> bool:
     Wraps the launcher's own ``resolve_binary`` (override → env → PATH →
     fallbacks) so the verdict matches what a real session spawn would resolve —
     an enabled mode in the UI therefore implies a spawnable CLI. Never raises
-    and never spawns a subprocess: resolution only reads PATH and stats
-    candidate files, so a missing binary returns ``False``.
+    and never spawns a subprocess: resolution only reads PATH (and, on Windows,
+    the saved PATH in the registry) and stats candidate files, so a missing
+    binary returns ``False``.
     """
     try:
         launcher.resolve_binary()
@@ -384,6 +385,11 @@ def build_cli_capabilities(
     a CLI whose enumeration deliberately memoizes nothing on failure
     (Antigravity) from ever being reported as eternally pending.
 
+    A launcher's ``capability_flags`` (a mapping of feature keys, such as
+    Codex's ``{"auto_review": true}``) joins its entry: clients show a
+    launch option only behind its key, because an older agent drops an
+    option field it does not know.
+
     Shared by both transports that answer ``GET /api/version`` — the FastAPI
     handler (direct) and the relay client's proxy branch (relay) — so they
     report identical availability; one source here is what stops the two
@@ -406,6 +412,9 @@ def build_cli_capabilities(
             and callable(getattr(launcher, "list_models", None))
         ):
             entry["models_pending"] = True
+        flags = getattr(launcher, "capability_flags", None)
+        if isinstance(flags, Mapping):
+            entry.update(flags)
         capabilities[cli_id] = entry
     return capabilities
 
@@ -514,8 +523,50 @@ def cli_version(
     return version
 
 
+def cli_help_text(
+    cli_bin: str, env: Mapping[str, str] | None = None, timeout: float = _VERSION_TIMEOUT,
+) -> str | None:
+    """``<cli> --help`` output (stdout and stderr), or None when the CLI
+    cannot run. Not cached. Blocking: call it off the event loop."""
+    try:
+        done = subprocess.run(
+            shim_safe_argv(cli_bin, "--help"),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+            creationflags=WINDOWS_NO_WINDOW,
+            env=dict(env) if env is not None else None,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return done.stdout.decode("utf-8", "replace")
+
+
 def _version_text(version: tuple[int, int, int]) -> str:
     return ".".join(str(part) for part in version)
+
+
+async def require_feature_version(
+    cli_bin: str,
+    env: Mapping[str, str],
+    minimum: tuple[int, int, int],
+    *,
+    feature: str,
+    product: str,
+    update_command: str,
+    alternative: str,
+) -> None:
+    """Refuse ``feature`` with a clear message on a CLI older than
+    ``minimum``; ``alternative`` ends the message ("turn Code Mode off").
+    A version that cannot be read does not block the launch."""
+    version = await asyncio.to_thread(cli_version, cli_bin, env)
+    if version is not None and version < minimum:
+        raise ValueError(
+            f"{feature} needs {product} {_version_text(minimum)} or later. "
+            f"This PC has {_version_text(version)}: run `{update_command}` there, "
+            f"or {alternative}."
+        )
 
 
 async def require_code_mode_version(
@@ -526,15 +577,16 @@ async def require_code_mode_version(
     product: str,
     update_command: str,
 ) -> None:
-    """Refuse Code Mode with a clear message on a CLI older than ``minimum``.
-    A version that cannot be read does not block the launch."""
-    version = await asyncio.to_thread(cli_version, cli_bin, env)
-    if version is not None and version < minimum:
-        raise ValueError(
-            f"Code Mode needs {product} {_version_text(minimum)} or later. "
-            f"This PC has {_version_text(version)}: run `{update_command}` there, "
-            "or turn Code Mode off."
-        )
+    """:func:`require_feature_version` for Code Mode."""
+    await require_feature_version(
+        cli_bin,
+        env,
+        minimum,
+        feature="Code Mode",
+        product=product,
+        update_command=update_command,
+        alternative="turn Code Mode off",
+    )
 
 
 def prepend_path_dir(env: dict[str, str], directory: str) -> None:

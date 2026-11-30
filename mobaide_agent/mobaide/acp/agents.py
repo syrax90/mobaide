@@ -13,7 +13,6 @@ import functools
 import hashlib
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import threading
@@ -27,6 +26,7 @@ from mobaide.agent._env_writer import atomic_write
 from mobaide.core.codex_auth import codex_login_with_api_key, sanitize_codex_output
 from mobaide.core.claude_launcher import CLAUDE_SESSION_PRESET_ENV
 from mobaide.core.hook_settings import HOOK_TOKEN_ENV
+from mobaide.core.host_path import which_first
 from mobaide.core.pi_launcher import PI_CODE_MODE_ARGS
 from mobaide.core.cli_launcher import (
     WINDOWS_NO_WINDOW,
@@ -43,7 +43,7 @@ from . import codex_bridge, pi_bridge
 from . import normalize as nz
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstaller, NpmAdapter
 from .presence import ConversationPresence, default_app_data_dir
-from .signin import SignInMethod
+from .signin import SignInMethod, run_secret_login
 from .wake import COPILOT_CLIENT_META, OPENCODE_CLIENT_META
 from .trust import (
     AntigravityFolderTrust,
@@ -75,11 +75,13 @@ if TYPE_CHECKING:
 
 # ``resolve_before`` follows each release: dependencies resolve as they were
 # then, not to whatever a range matches on the day a PC first installs.
+# A bump checks a fork at an answer again: both adapters read a vendor field
+# (``_meta.jetbrains.air.fork``, see :mod:`.fork`) that a release can drop.
 CLAUDE_ADAPTER = NpmAdapter(
-    "@agentclientprotocol/claude-agent-acp", "0.108.1", "claude-agent-acp", "2026-11-19T00:00:00Z"
+    "@agentclientprotocol/claude-agent-acp", "0.110.1", "claude-agent-acp", "2026-11-24T00:00:00Z"
 )
 CODEX_ADAPTER = NpmAdapter(
-    "@agentclientprotocol/codex-acp", "2.5.0", "codex-acp", "2026-10-30T00:00:00Z"
+    "@agentclientprotocol/codex-acp", "2.7.0", "codex-acp", "2026-11-17T00:00:00Z"
 )
 CLAUDE_ACP_PACKAGE = CLAUDE_ADAPTER.spec
 CLAUDE_ACP_BIN = CLAUDE_ADAPTER.bin_name
@@ -153,10 +155,24 @@ PI_HINT = (
     "Pi is not installed on the PC. Install it from "
     "https://pi.dev/docs/latest/quickstart, then try again."
 )
-# Pi works with many model providers; the chat can sign in to two of them.
+# Pi works with many model providers; the chat can sign in to some of them.
 PI_SIGN_IN_PROMPT = (
-    "Pi has no model provider to use on your PC. Sign in to one here. For another "
-    "provider or an API key, run Pi on the PC and use /login there."
+    "Pi has no model provider it can use on your PC, or the provider refused its "
+    "key. Sign in to one here. For another provider, run Pi on the PC and use "
+    "/login there."
+)
+# (method id, Pi provider id, name, description) of the API keys the chat
+# can save for Pi. Pi does not check a key: the first message does.
+PI_KEY_PROVIDERS = (
+    ("openrouter-key", "openrouter", "OpenRouter API key", "API usage billing"),
+    ("google-key", "google", "Gemini API key", "Google AI Studio key"),
+    ("openai-key", "openai", "OpenAI API key", "API usage billing"),
+    (
+        "anthropic-key",
+        "anthropic",
+        "Anthropic API key",
+        "Replaces a Claude account login on this PC",
+    ),
 )
 # Test mode: while this file exists the fake agent is signed out, and its
 # fake login removes it.
@@ -263,6 +279,27 @@ class ChatLaunchPlan:
     # Agent SDK options for claude-agent-acp, sent as
     # ``_meta.claudeCode.options`` with ``session/new`` and ``session/load``.
     claude_sdk_options: Mapping[str, Any] = field(default_factory=dict)
+    # Declare ``clientCapabilities.subagents``: the agent reports its
+    # subagents as child sessions (see :mod:`.subagents`). Only for an agent
+    # whose child traffic the chat routes; others keep the flat tool calls.
+    subagents: bool = False
+    # The agent takes a message during a turn as a second ``session/prompt``
+    # (it answers the running prompt ``end_turn`` and goes on with the same
+    # reply), though ``initialize`` does not say so. Send now then uses that.
+    steer_by_prompt: bool = False
+    # ``session/fork`` keeps the conversation up to a chosen answer (see
+    # :mod:`.fork`). An agent may advertise ``fork`` and still copy the whole
+    # conversation (OpenCode does): only agents known to read the point say so.
+    fork_at_answer: bool = False
+    # ``session/fork`` runs in a process of its own that exits once the fork
+    # is made. Codex keeps every thread its app-server opened locked to that
+    # process until it exits (``session/close`` does not release it), so a
+    # fork made on the chat's own connection could not open in the new chat.
+    fork_aside: bool = False
+    # Files the user mentions with ``@`` go out as ACP ``resource_link``
+    # blocks next to the text. Off for an agent that mishandles them: it then
+    # gets the ``@path`` in the text only.
+    prompt_links: bool = True
 
 
 class ChatAgentSpec(Protocol):
@@ -337,6 +374,9 @@ CODEX_SIGN_IN_TEXT = (
     "The chat continues when you are done."
 )
 CODEX_KEY_TEXT = "Paste an OpenAI API key. Codex keeps it on your PC."
+PI_KEY_TEXT = (
+    "Paste your {name}. Pi keeps it on your PC. Your first message checks it."
+)
 AGY_SIGN_IN_TEXT = (
     "Open the sign-in page and sign in with Google. Then paste the code that the "
     "page shows, or the full address of the page you land on."
@@ -530,7 +570,9 @@ def pi_sign_in_methods(
     """``pi auth login <provider> --no-browser`` for the two account logins
     that need nothing but a browser on any device: ChatGPT prints a device
     page and a one-time code, Claude prints a sign-in page and reads the code
-    that page shows. Every other provider is set up in Pi itself."""
+    that page shows. ``pi auth login <provider> --api-key`` saves the API key
+    of a few common providers: Pi reads it at its own prompt, in a PTY. Every
+    other provider is set up in Pi itself."""
     if pi_bin is None and not fake:
         return []
     home = os.path.expanduser("~")
@@ -540,6 +582,24 @@ def pi_sign_in_methods(
             return [*fake_login_argv("pi"), *fake_args]
         return shim_safe_argv(pi_bin or "", "auth", "login", provider, "--no-browser")
 
+    def key_login(provider: str) -> Callable[[str], Any]:
+        if fake:
+            return _fake_key_login
+        return functools.partial(
+            pi_login_with_api_key, provider, pi_bin=pi_bin or "", env=dict(env)
+        )
+
+    keys = [
+        SignInMethod(
+            method_id,
+            name,
+            description,
+            PI_KEY_TEXT.format(name=name),
+            input_label=name,
+            submit_secret=key_login(provider),
+        )
+        for method_id, provider, name, description in PI_KEY_PROVIDERS
+    ]
     return [
         SignInMethod(
             "openai-codex",
@@ -561,21 +621,33 @@ def pi_sign_in_methods(
             cwd=home,
             reads_code=True,
         ),
+        *keys,
     ]
+
+
+async def pi_login_with_api_key(
+    provider: str, api_key: str, *, pi_bin: str, env: Mapping[str, str]
+) -> tuple[bool, str]:
+    """``pi auth login <provider> --api-key``: Pi refuses a pipe and reads the
+    key without echo at its prompt, so the key goes in through a PTY."""
+    return await run_secret_login(
+        shim_safe_argv(pi_bin, "auth", "login", provider, "--api-key"),
+        api_key,
+        env=dict(env),
+        cwd=os.path.expanduser("~"),
+        name="Pi",
+    )
 
 
 def _which_with_fallbacks(name: str) -> str | None:
     if sys.platform == "win32":
-        for candidate in (f"{name}.cmd", f"{name}.exe", name):
-            hit = shutil.which(candidate)
-            if hit:
-                return os.path.abspath(hit)
+        hit = which_first((f"{name}.cmd", f"{name}.exe", name))
         fallbacks = windows_npm_fallbacks(name)
     else:
-        hit = shutil.which(name)
-        if hit:
-            return os.path.abspath(hit)
+        hit = which_first((name,))
         fallbacks = posix_npm_fallbacks(name)
+    if hit:
+        return hit
     for candidate in fallbacks:
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
@@ -584,8 +656,7 @@ def _which_with_fallbacks(name: str) -> str | None:
 
 def _which_node() -> str | None:
     if sys.platform == "win32":
-        hit = shutil.which("node.exe") or shutil.which("node")
-        return os.path.abspath(hit) if hit else None
+        return which_first(("node.exe", "node"))
     return _which_with_fallbacks("node")
 
 
@@ -802,6 +873,8 @@ class ClaudeChatSpec(_AdapterSpec):
             hook_port=hook_endpoint[0] if hook_endpoint is not None else None,
             # With no terminal, Claude Code writes the log to ~/.claude/debug/.
             claude_sdk_options={"debug": True} if options.debug else {},
+            subagents=True,
+            fork_at_answer=True,
         )
 
     def _claude_bin(self) -> str | None:
@@ -896,6 +969,9 @@ class CodexChatSpec(_AdapterSpec):
             sign_in=codex_sign_in_methods(
                 codex_bin, spec.env, fake=fake, shared_app_server=self.live_sessions
             ),
+            subagents=True,
+            fork_at_answer=True,
+            fork_aside=True,
         )
 
     def _shared_codex_path(
@@ -1085,6 +1161,7 @@ class AntigravityChatSpec(_ChatSpecBase):
                 None if fake else self._agy_identity_path(), spec.env, fake=fake
             ),
             wakes_after_turn=True,
+            steer_by_prompt=True,
         )
 
     def _agy_identity_path(self) -> str | None:
@@ -1321,6 +1398,9 @@ class CursorChatSpec(_ChatSpecBase):
             auto_approve=options.force and fixed,
             client_meta=CURSOR_CLIENT_META,
             markdown_titles=True,
+            # Cursor reads the top-level key too; with it a prompt waits for
+            # its background subagents.
+            subagents=True,
         )
 
 
@@ -1480,8 +1560,9 @@ class PiChatSpec(_ChatSpecBase):
         if options.code_mode and self._fixed_command() is None:
             # Before the worktree, like the missing-binary check.
             await self._launcher.check_code_mode_version(env)
-            # The bridge passes these on to every ``pi`` it starts.
-            argv = [*argv, *PI_CODE_MODE_ARGS]
+            # The bridge passes these on to every ``pi`` session it starts,
+            # and not to ``pi auth check``, which would refuse them.
+            argv = [*argv, pi_bridge.SESSION_OPTIONS_SEPARATOR, *PI_CODE_MODE_ARGS]
         cwd = await self._launcher.resolve_cwd(target, options)
         return ChatLaunchPlan(
             argv=argv,
@@ -1523,11 +1604,18 @@ def claude_config_intents(options: ClaudeOptions) -> list[ConfigIntent]:
 def codex_mode(options: CodexOptions) -> str:
     """The codex-acp mode for the sandbox choice.
 
-    The adapter's modes pair a sandbox with an approval policy. "Never ask"
-    inside the workspace sandbox has no twin; it gets Workspace access, where
-    a person (not a reviewer model) approves each step outside the sandbox.
+    The adapter's modes pair a sandbox with an approval policy. ``auto_review``
+    is its ``agent`` mode (Auto review: a Codex reviewer, not a person,
+    approves each step outside the workspace sandbox). "Never ask" inside the
+    workspace sandbox has no twin; it gets Workspace access, where a person
+    approves each step outside the sandbox.
     """
-    if options.full_auto or (options.sandbox == "danger-full-access" and options.approval == "never"):
+    # The terminal's order: ``--approve-for-me`` ignores sandbox and approval.
+    if options.full_auto:
+        return "agent-full-access"
+    if options.auto_review:
+        return "agent"
+    if options.sandbox == "danger-full-access" and options.approval == "never":
         return "agent-full-access"
     if options.sandbox == "read-only":
         return "read-only"

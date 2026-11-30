@@ -79,6 +79,13 @@ are deferred (CLA-120).
   session.
 - A tapped alert deep-links to the session's terminal once `.fullyConnected`
   (`DeepLinkCoordinator` stashes a `pendingRoute` on a cold start).
+- A chat permission alert with an answerable `attention_request` gets the
+  `CHAT_PERMISSION` category (`ALLOW` with `.authenticationRequired`, `DENY`).
+  `AppContainer` registers the categories at launch. A button tap runs in the
+  background: `PermissionActionHandler` calls `POST /api/sessions/{id}/chat/respond`
+  with a 20 s timeout. On success it removes the alert; on failure it posts
+  "Could not answer". For an alert from another agent, `PermissionAnswerSender`
+  mints a token with `CentralAPI.getMobileTokens` and uses it once.
 
 iOS has no foreground-service equivalent. The events socket lives while the app
 runs, plus a ~30 s `beginBackgroundTask` grace (`AppLifecycleController`). Events
@@ -552,11 +559,9 @@ the wrong hook: it is cleared on both paths.
 
 #### Plaintext scope key (CLA-258 item 6)
 
-The scope key stays plaintext in the key name, deliberately. In DIRECT mode there
-is no `agent_id`, so `TokenStore.getAgentScopeKey()` falls back to the agent URL,
-and an internal hostname becomes part of a preference key
-(`recent_custom_paths::https://build-box.example.internal:8765`). Hashing it
-would protect nothing, because the *values* in the same unencrypted bucket are
+The scope key stays plaintext in the key name, deliberately. It is the
+`agent_id` (`TokenStore.getAgentScopeKey()`). Hashing it would protect
+nothing, because the *values* in the same unencrypted bucket are
 absolute workstation paths. It would also break the key format all three clients
 share and orphan every existing bucket. The sign-out purge removes the key
 outright, name included.
@@ -883,7 +888,7 @@ none.
 | Email address | Linked | App functionality. |
 | User ID | Linked | App functionality. |
 | Device ID | Linked | App functionality plus analytics and developer's advertising. Google Analytics for Firebase keys its events by a Firebase app-instance id; IDFV collection is switched off. |
-| Audio data | Linked | App functionality. The dictated speech of voice input, relayed to the user's own agent and never stored; see docs/voice-input.md. |
+| Audio data | Linked | App functionality. The dictated speech of voice input, relayed to the user's own agent and never stored, or, with Mobaide Cloud, sent through the central server to a speech service that keeps the recognised text up to 14 days and never the audio; see docs/voice-input.md. |
 | Product interaction | Not linked | Analytics and developer's advertising. The SDK's automatic app-open / session events and the single `agent_paired` conversion. |
 | Coarse location | Not linked | Analytics. The location is derived by Google from the request IP. |
 
@@ -1085,7 +1090,12 @@ reviewable file by file:
   `[0x72, rows>>8, rows&0xFF, cols>>8, cols&0xFF]`.
 - **WebSocketCore** mirrors `WebSocketConnection`:
   - 1 s→30 s doubling backoff (reset on open and forceReconnect).
-  - A generation counter that drops events from superseded sockets.
+  - A generation counter that drops events from superseded sockets;
+    `disconnect()` and `forceReconnect()` also bump it, so a connect still
+    waiting on the URL provider never opens a second socket.
+  - `NWWebSocketConnection` pings every 30 s and fails the connection with
+    `ETIMEDOUT` when the previous ping got no pong, so a half-open socket
+    reconnects through the backoff (OkHttp `pingInterval` parity).
   - Terminal close codes 4001/4010/4002 (HTTP 401 at upgrade ≡ 4001).
   - 4011/4012 deliberately fall through to reconnect.
 - **RelayRouting** ports `mapToRelayPath` and the URL assembly, including the raw

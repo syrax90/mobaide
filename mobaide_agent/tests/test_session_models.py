@@ -256,6 +256,27 @@ class TestWorktreeBranchWireField:
         assert SessionResponse.from_info(info).worktree_branch == "feature/x"
 
 
+class TestAttentionRequestWireField:
+    """``attention_request`` names the chat request a notification's Allow or
+    Deny answers. The agent's wire for it is the golden case every client
+    decodes."""
+
+    _FIXTURE = (
+        Path(__file__).resolve().parents[2]
+        / "tests" / "protocol_fixtures" / "dto" / "agent" / "SessionResponse.json"
+    )
+
+    def test_the_golden_chat_case_is_the_agent_s_wire(self):
+        from mobaide.agent.sessions.models import SessionResponse
+        from mobaide.core.models import session_to_wire_dict
+
+        doc = json.loads(self._FIXTURE.read_text(encoding="utf-8"))
+        wire = next(c["wire"] for c in doc["cases"] if c["name"] == "chat_attention_request")
+
+        assert SessionResponse.model_validate(wire).model_dump() == wire
+        assert session_to_wire_dict(_attention_info()).keys() == wire.keys()
+
+
 class TestCodexToOptions:
     """``CodexOptionsModel.to_options()`` must return a real ``CodexOptions``
     dataclass carrying every field verbatim — the same drift guard as the
@@ -286,6 +307,19 @@ class TestCodexToOptions:
         for bad in ({"sandbox": "bogus"}, {"approval": "always"}):
             with pytest.raises(pydantic.ValidationError):
                 CodexOptionsModel.model_validate(bad)
+
+    @pytest.mark.parametrize("model_name", ["CodexOptionsModel", "CodexScanOptionsModel"])
+    def test_auto_review_with_full_auto_is_rejected_at_wire_boundary(self, model_name):
+        """Auto review keeps the sandbox that full_auto turns off: the pair is a
+        422, not one flag silently winning (a session and an Auto Scan start)."""
+        import pydantic
+
+        from mobaide.agent.sessions import models
+
+        model = getattr(models, model_name)
+        with pytest.raises(pydantic.ValidationError, match="mutually exclusive"):
+            model.model_validate({"auto_review": True, "full_auto": True})
+        assert model.model_validate({"auto_review": True}).auto_review is True
 
     def test_reasoning_effort_is_free_form_for_dynamic_catalog(self):
         """``reasoning_effort`` must NOT be a closed Literal: the vocabulary is

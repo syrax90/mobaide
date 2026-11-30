@@ -84,6 +84,19 @@ fun VersionInfoResponse.cliModelsPending(cliId: String): Boolean = runCatching {
 }.getOrNull() == true
 
 /**
+ * Whether the agent advertises the launch option [key] for [cliId]
+ * (`capabilities.cli.<id>.<key>`, such as Codex `auto_review`). Only an
+ * explicit JSON `true` counts: an older agent drops an option field it does
+ * not know, so the client must not offer it there.
+ */
+fun VersionInfoResponse.cliFeature(cliId: String, key: String): Boolean = runCatching {
+    capabilities["cli"]?.jsonObject
+        ?.get(cliId)?.jsonObject
+        ?.get(key)?.jsonPrimitive
+        ?.let { !it.isString && it.booleanOrNull == true }
+}.getOrNull() == true
+
+/**
  * One entry of `capabilities.cli.<id>.model_details`: the reasoning efforts a
  * model supports and (when the catalog names one) its default effort. Plain
  * data class, not `@Serializable` — it is only ever built by the loose walk in
@@ -181,6 +194,16 @@ fun VersionInfoResponse.voiceCapability(): VoiceCapability? = runCatching {
         },
     )
 }.getOrNull()
+
+/**
+ * `capabilities.agent_settings.keep_awake`: the agent can keep its computer
+ * awake (`/api/agent/settings`). Explicit JSON `true` only.
+ */
+fun VersionInfoResponse.keepAwakeCapability(): Boolean = runCatching {
+    capabilities["agent_settings"]?.jsonObject
+        ?.get("keep_awake")?.jsonPrimitive
+        ?.let { !it.isString && it.booleanOrNull == true }
+}.getOrNull() == true
 
 /** `capabilities.fs.<key>`, with [gitCapability]'s explicit-JSON-`true` rule. */
 fun VersionInfoResponse.fsCapability(key: String): Boolean = runCatching {

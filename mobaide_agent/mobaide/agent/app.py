@@ -72,13 +72,16 @@ from .auth.user_store import UserStore
 from .autoscan.router import router as autoscan_router
 from .autoscan.router import ws_router as autoscan_ws_router
 from .codex.router import router as codex_router
-from .config import AgentConfig
+from .config import AgentConfig, migrate_stored_host
 from .git.changes_jobs import job_registry
 from .git.delete_jobs import delete_job_registry
 from .git.changes_models import GIT_CAPABILITIES
 from .git.router import router as git_router
 from .git.session_router import router as session_git_router
 from .hooks.router import router as hooks_router
+from .settings.models import AGENT_SETTINGS_CAPABILITIES
+from .settings.router import router as agent_settings_router
+from .settings.service import SETTINGS_FILE_NAME, AgentSettingsService
 from .install_paths import (
     default_prefix,
     manifest_url_from_relay_server_url,
@@ -96,11 +99,13 @@ from .autoscan.models import AUTOSCAN_CAPABILITIES
 from .autoscan.templates import TEMPLATES_FILE_NAME, AutoScanTemplatesStore
 from .fs.models import FS_CAPABILITIES
 from .fs.router import router as fs_router
+from .fs.router import session_files_router
 from .update_check import (
     PERIODIC_POLL_INTERVAL_SECONDS,
     run_https_update_check,
     run_periodic_check_loop,
 )
+from .updater import newer_version
 from .updater_router import router as updater_router
 from .ws.event_fanout import SessionListBroadcaster
 from .ws.events import router as ws_events_router
@@ -165,7 +170,11 @@ def _build_updater(app: FastAPI):
       installed release when its version differs from the published manifest.
     """
     from mobaide.agent.restart import request_restart
-    from mobaide.agent.updater import InstallLayout, StagedBinaryUpdater
+    from mobaide.agent.updater import (
+        IDLE_RECHECK_SECONDS,
+        InstallLayout,
+        StagedBinaryUpdater,
+    )
 
     layout = InstallLayout(prefix=default_prefix())
     public_key_b64 = read_trust_public_key(layout)
@@ -190,6 +199,7 @@ def _build_updater(app: FastAPI):
         current_version=__version__,
         busy_probe=voice.busy if voice is not None else None,
         exit_func=request_restart,
+        idle_recheck_seconds=IDLE_RECHECK_SECONDS,
     )
 
 
@@ -397,22 +407,18 @@ def _resolve_env_file() -> Path | None:
 
     * **Prefix set** — the install layout wins: the prefix env first, then the
       developer-checkout fallback so an editable install with an unpopulated
-      prefix still boots. The POSIX service supervisors export the prefix into
+      prefix still boots. Every service supervisor exports the prefix into
       the agent's environment (systemd ``Environment=``, launchd plist
-      ``EnvironmentVariables``), so the installed agent always takes this branch.
+      ``EnvironmentVariables``, the Windows Scheduled Task supervisor
+      ``deploy/windows_launcher.py``), so the installed agent always takes
+      this branch.
     * **Prefix unset** — an uncontrolled ``python -m mobaide`` from a source
       tree. The checkout's own env wins over the OS-default install prefix, so
       a source-tree agent keeps its own identity instead of silently adopting a
       co-installed agent's ``<os-default-prefix>/mobaide_agent/.env`` — what
-      makes a dev agent valid alongside the script-installed one. The Windows
-      Scheduled Task install also lands here: it passes ``--prefix`` to the
-      launcher but does not export ``MOBAIDE_AGENT_PREFIX`` to the agent
-      process. That stays correct because every non-dev install is wheel-based
-      and ships no ``<site-packages>/.env`` for the developer candidate to
-      match, so resolution falls through to the install prefix exactly as
-      before; only an editable/source checkout has a checkout ``.env`` to
-      prefer. (Empty string counts as unset, mirroring ``default_prefix``'s
-      ``if explicit:`` check.)
+      makes a dev agent valid alongside the script-installed one. (Empty
+      string counts as unset, mirroring ``default_prefix``'s ``if explicit:``
+      check.)
 
     Returning ``None`` when both candidates miss lets pydantic-settings fall
     back to process-environment vars (which is what tests rely on).
@@ -435,10 +441,19 @@ def _resolve_env_file() -> Path | None:
 
 def create_app(config: AgentConfig | None = None) -> FastAPI:
     """Build and return the FastAPI application."""
+    migrated_host = False
     if config is None:
-        config = AgentConfig.from_env(env_file=_resolve_env_file())
+        env_file = _resolve_env_file()
+        config = AgentConfig.from_env(env_file=env_file)
+        if env_file is not None and not config.is_test_mode:
+            migrated_host = migrate_stored_host(env_file)
 
     configure_logging(config)
+    if migrated_host:
+        logger.warning(
+            "agent.listen_host_migrated: the stored HOST was not a loopback "
+            "address; the agent now listens on %s only", config.host,
+        )
 
     relay_cfg = config.relay_config
     pairing_pending = relay_cfg is not None and relay_cfg.pairing_pending
@@ -452,6 +467,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger.info("agent.starting")
+        # First, before anything slow: after an update restart the computer
+        # must not fall asleep while this process boots.
+        app.state.agent_settings.start_soon()
         # macOS-only: ``False`` means no Full Disk Access, so protected-folder
         # reads pop a host-desktop TCC modal the remote client can't see (the
         # per-session startup-stall watchdog surfaces that). Logged once.
@@ -615,6 +633,8 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             await app.state.voice.start()
         yield
         logger.info("agent.shutting_down")
+        if restart_requested():
+            await app.state.agent_settings.bridge()
         models_warmup = getattr(app.state, "cli_models_warmup", None)
         if models_warmup is not None and not models_warmup.done():
             models_warmup.cancel()
@@ -646,6 +666,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         relay_client = getattr(app.state, "relay_client", None)
         if relay_client is not None:
             await relay_client.stop()
+        updater = getattr(app.state, "updater", None)
+        if updater is not None:
+            await updater.aclose()
         await app.state.voice.shutdown()
         autoscan_mgr = getattr(app.state, "autoscan_manager", None)
         if autoscan_mgr is not None:
@@ -656,11 +679,14 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             fanout.stop()
         await app.state.session_manager.shutdown()
         await app.state.chat_catalog.close()
+        # Last, so the computer stays awake while the sessions stop; an update
+        # restart hands the lock over to the next process.
+        await app.state.agent_settings.shutdown(restarting=restart_requested())
         shutdown_logging()
 
-    # Default-deny on the doc routes: the agent binds every interface, so
-    # FastAPI's stock /docs would publish the full session/workspace/git/codex
-    # surface to the local network. ENABLE_API_DOCS opts a dev box back in.
+    # Default-deny on the doc routes: the stock /docs would publish the
+    # full session/workspace/git/codex surface. ENABLE_API_DOCS opts a dev box
+    # back in.
     docs_enabled = config.enable_api_docs
     app = FastAPI(
         title="Mobaide Agent",
@@ -854,12 +880,14 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         cursor_bin_override=config.cursor_bin,
         worktree_mgr=worktree_mgr,
     )
-    # Junie CLI launcher — sibling of Cursor: no hooks and no auth probe
-    # (Junie's own sign-in screen renders in the PTY when needed). Binary
-    # resolves lazily.
+    # Junie CLI launcher — no auth probe (Junie's own sign-in screen renders
+    # in the PTY when needed). Like Claude, its terminal sessions get attention
+    # hooks posting to /internal/hook. Binary resolves lazily.
     app.state.junie_launcher = JunieLauncher(
         junie_bin_override=config.junie_bin,
         worktree_mgr=worktree_mgr,
+        hook_port=config.port,
+        hook_token=app.state.hook_token,
     )
     # Pi launcher — sibling of Antigravity: no hooks and no auth probe (Pi
     # shows its own sign-in in the PTY when needed, and a chat session offers
@@ -941,6 +969,11 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             work_dir=voice_cleanup_dir,
         ),
     )
+    # Construction does no I/O; start() applies the stored choice.
+    app.state.agent_settings = AgentSettingsService(
+        state_prefix(test_mode=config.is_test_mode) / SETTINGS_FILE_NAME,
+        publish=app.state.event_bus.publish,
+    )
     app.state.fanouts = {}  # session_id -> SessionEventFanout
 
     def _on_session_created(session) -> None:
@@ -1005,6 +1038,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     app.include_router(hooks_router)
     app.include_router(workspaces_router)
     app.include_router(fs_router)
+    app.include_router(session_files_router)
     app.include_router(git_router)
     app.include_router(session_git_router)
     app.include_router(ws_session_io_router)
@@ -1014,6 +1048,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     app.include_router(autoscan_ws_router)
     app.include_router(updater_router)
     app.include_router(voice_router)
+    app.include_router(agent_settings_router)
 
     # Health endpoint (no auth)
     @app.get("/api/health", tags=["health"])
@@ -1068,8 +1103,11 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                 "chat": await asyncio.to_thread(
                     build_chat_capabilities, app.state.chat_agents
                 ),
+                "agent_settings": AGENT_SETTINGS_CAPABILITIES,
             },
-            "latest_agent_version": (manifest or {}).get("version"),
+            "latest_agent_version": newer_version(
+                (manifest or {}).get("version"), __version__
+            ),
         }
 
     return app

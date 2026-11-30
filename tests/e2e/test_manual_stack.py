@@ -9,9 +9,12 @@ subprocesses. Run just this file with::
 from __future__ import annotations
 
 import argparse
+import asyncio
+import io
 import json
 import os
 import shlex
+import tarfile
 import xml.dom.minidom as minidom
 from pathlib import Path
 
@@ -662,3 +665,201 @@ def test_dependency_probe_ignores_the_checkout_source_dirs(monkeypatch):
         ms._require_installed_distributions()
     monkeypatch.setattr(importlib.metadata, "distribution", real)
     ms._require_installed_distributions()  # this env has both
+
+
+def test_wsl_source_copy_leaves_out_the_checkouts_agent_identity(tmp_path):
+    """`up --wsl` copies mobaide_agent into the distro. The checkout's own
+    .env and stores hold the Windows dev agent's identity and must never ride
+    along, or the WSL agent would boot as that agent."""
+    root = tmp_path / "mobaide_agent"
+    for rel in (
+        "pyproject.toml", "mobaide/__init__.py", "mobaide/agent/env.template",
+        "mobaide/agent/state/keep.py", ".env", "users.json", "projects.json",
+        "state/agent.json", "tests/test_x.py", "mobaide/__pycache__/x.pyc",
+        "mobaide_agent.egg-info/PKG-INFO",
+    ):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("x", encoding="utf-8")
+
+    with tarfile.open(fileobj=io.BytesIO(ms.agent_source_tarball(root))) as tar:
+        names = set(tar.getnames())
+
+    assert names == {
+        "pyproject.toml", "mobaide/__init__.py", "mobaide/agent/env.template",
+        "mobaide/agent/state/keep.py",
+    }
+
+
+def test_wsl_agent_token_travels_in_wslenv_not_on_the_command_line(monkeypatch):
+    monkeypatch.setenv("WSLENV", "USERPROFILE/p")
+    monkeypatch.setenv("RELAY_AGENT_TOKEN", "stale-shell-token")
+    state = {**ms.default_state(), "wsl_agent_id": "wsl-id",
+             "wsl_agent_token": "wsl-secret"}
+    args = argparse.Namespace(fake_pty=False, fake_voice=False, port=9000)
+
+    env = ms.build_wsl_agent_env(state, args, "/home/u/.mobaide-manual-e2e",
+                                 "172.20.0.1", 8765)
+
+    assert env["RELAY_AGENT_TOKEN"] == "wsl-secret"
+    assert env["RELAY_SERVER_URL"] == "ws://172.20.0.1:9000"
+    assert env["MOBAIDE_AGENT_PREFIX"] == "/home/u/.mobaide-manual-e2e/agent"
+    forwarded = env["WSLENV"].split(":")
+    assert forwarded[0] == "USERPROFILE/p"
+    assert {"RELAY_AGENT_ID/u", "RELAY_AGENT_TOKEN/u", "MOBAIDE_AGENT_PREFIX/u",
+            "MOBAIDE_ENV/u"} <= set(forwarded)
+    argv = ms.wsl_command("Ubuntu", "", "bash", "-lc", ms._WSL_AGENT_RUN_SCRIPT,
+                          "_", "/home/u/.mobaide-manual-e2e")
+    assert "--exec" in argv
+    assert not any("wsl-secret" in a for a in argv)
+
+
+_WSL_NOW = "{23371C25-B1E9-4492-85F2-B5ADFA5A6C45}"
+
+
+def _fw_rule(name=ms.WSL_FIREWALL_RULE, action="Allow", profile="Any", interfaces="Any",
+             protocol="Any", local_ports="Any", remote="Any"):
+    return {"id": "{rule}", "name": name, "action": action, "profile": profile,
+            "interfaces": interfaces, "protocol": protocol, "local_ports": local_ports,
+            "remote": remote}
+
+
+def _block(**kw):
+    return _fw_rule(name="python.exe", action="Block", profile="Public", **kw)
+
+
+@pytest.mark.parametrize(("rules", "expected"), [
+    # Pinned to the WSL adapter's GUID from before a reboot: the bug this guards.
+    ([_fw_rule(interfaces=["6d0bede9-fe2c-4ac4-a878-024063754413"])], ["no longer exists"]),
+    # ConvertTo-Json collapses a one-item list to the bare item.
+    (_fw_rule(interfaces="23371c25-b1e9-4492-85f2-b5adfa5a6c45"), []),
+    ([_fw_rule()], []),
+    # A "Cancel" on the Defender prompt leaves a block rule; it beats any allow.
+    ([_fw_rule(), _block()], ["Remove-NetFirewallRule -Name"]),
+    ([_block(protocol="TCP", local_ports=["9000-9010"])], ["Remove-NetFirewallRule -Name"]),
+    # Blocks that do not match the forwarder's traffic are never reported.
+    ([_fw_rule(name="python.exe", action="Block", profile="Private")], []),
+    ([_block(protocol="UDP")], []),
+    ([_block(protocol="TCP", local_ports="8080")], []),
+    # Scoped to some addresses: maybe deliberate, so no removal is suggested.
+    ([_block(remote="203.0.113.0/24")], ["check it before"]),
+])
+def test_wsl_firewall_problems_find_rules_that_keep_the_wsl_agent_out(rules, expected):
+    problems = ms.wsl_firewall_problems({"wsl_adapters": _WSL_NOW, "rules": rules}, 9001)
+    assert len(problems) == len(expected)
+    for problem, needle in zip(problems, expected):
+        assert needle in problem
+    assert not any("Remove-" in p for p in problems if "check it before" in p)
+
+
+def test_wsl_firewall_hint_scopes_by_address_range_not_adapter():
+    """The adapter GUID changes on every reboot; the printed rule must not
+    depend on it, and must not open Python to every Public network."""
+    hint = ms.wsl_firewall_hint(9001, "172.31.112.1", [])
+    assert "-RemoteAddress 172.16.0.0/12" in hint
+    assert "-InterfaceAlias" not in hint
+    assert "-LocalPort 9001" in hint
+
+
+def test_wsl_forwarder_relays_on_a_port_of_its_own():
+    """The firewall rule opens only the forwarder's port, so the forwarder
+    must not share the server's port, and must carry traffic to it."""
+    import socket
+    import threading
+
+    server = socket.create_server(("127.0.0.1", 0))
+    server_port = server.getsockname()[1]
+
+    def echo():
+        conn, _ = server.accept()
+        conn.sendall(conn.recv(16).upper())
+        conn.close()
+
+    threading.Thread(target=echo, daemon=True).start()
+    forwarder = ms.LoopbackForwarder("127.0.0.1", 0, ("127.0.0.1", server_port))
+    try:
+        listen_port = forwarder._sock.getsockname()[1]
+        assert listen_port != server_port
+        with socket.create_connection(("127.0.0.1", listen_port), timeout=5) as client:
+            client.sendall(b"ping")
+            assert client.recv(16) == b"PING"
+    finally:
+        forwarder.close()
+        server.close()
+
+
+def test_cloud_voice_settings_reach_the_server_only_when_asked(monkeypatch, tmp_path):
+    """Cloud voice input stays off unless `up` asks for it: a shell that
+    exports CLOUD_VOICE_* (a sourced central_server .env) must not silently
+    send the stack's dictations to a real speech service."""
+    stray = {
+        "CLOUD_VOICE_URL": "https://stray.test",
+        "CLOUD_VOICE_API_KEY": "stray-key",
+        "CLOUD_VOICE_MODEL": "stray-model",
+    }
+    for name, value in stray.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("CLOUD_VOICE_ENABLED", "true")
+    state = {"jwt_secret_key": "secret"}
+
+    def server_env(argv, fake=None):
+        args = ms.build_parser().parse_args(argv)
+        return ms.build_server_env(
+            state, args, tmp_path / "server", ms.cloud_voice_env(args, fake)
+        )
+
+    env = server_env(["up"])
+    assert [name for name in env if name.startswith("CLOUD_VOICE_")] == []
+
+    env = server_env(["up", "--cloud-voice"])
+    assert {name: env[name] for name in stray} == stray
+
+    fake = argparse.Namespace(url="http://127.0.0.1:1", key="fake-key", model="fake-speech")
+    env = server_env(["up", "--fake-cloud-voice"], fake)
+    assert {name: env[name] for name in stray} == {
+        "CLOUD_VOICE_URL": fake.url,
+        "CLOUD_VOICE_API_KEY": fake.key,
+        "CLOUD_VOICE_MODEL": fake.model,
+    }
+
+    # A half-set environment is an error, not a half-configured server.
+    monkeypatch.setenv("MOBAIDE_RELEASE_DIR", str(tmp_path / "release"))
+    monkeypatch.delenv("CLOUD_VOICE_API_KEY")
+    with pytest.raises(SystemExit):
+        server_env(["up", "--cloud-voice"])
+
+
+def test_fake_speech_service_answers_the_servers_own_client(tmp_path):
+    """`up --fake-cloud-voice` is only useful while the fake speaks what
+    central_server sends: the server's real client must get a transcript from
+    it, and the down flag must read as an outage that ends when it is removed."""
+    from central_server.cloud_voice.speech_client import SpeechClient, SpeechServiceError
+
+    down_flag = tmp_path / ms.FAKE_SPEECH_DOWN_NAME
+    fake = ms.FakeSpeechService(down_flag)
+    one_second = bytes(32000)
+
+    async def transcribe(key: str) -> str:
+        client = SpeechClient(base_url=fake.url, api_key=key, model=fake.model)
+        try:
+            answer = await client.transcribe(
+                one_second, user="u1", max_tokens=64, timeout=5.0
+            )
+            return answer.text
+        finally:
+            await client.aclose()
+
+    try:
+        assert asyncio.run(transcribe(fake.key)) == "fake cloud transcript 1000 ms"
+
+        down_flag.touch()
+        with pytest.raises(SpeechServiceError) as outage:
+            asyncio.run(transcribe(fake.key))
+        assert outage.value.kind == "unavailable"
+        down_flag.unlink()
+        assert asyncio.run(transcribe(fake.key)) == "fake cloud transcript 1000 ms"
+
+        with pytest.raises(SpeechServiceError) as rejected:
+            asyncio.run(transcribe("not-the-key"))
+        assert rejected.value.kind == "unavailable"
+    finally:
+        fake.close()

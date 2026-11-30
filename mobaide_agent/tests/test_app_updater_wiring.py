@@ -19,7 +19,11 @@ import pytest
 from fastapi import FastAPI
 
 from mobaide.agent.app import _build_updater, _is_running_managed_release
-from mobaide.agent.updater import InstallLayout, StagedBinaryUpdater
+from mobaide.agent.updater import (
+    IDLE_RECHECK_SECONDS,
+    InstallLayout,
+    StagedBinaryUpdater,
+)
 
 
 def _write_trust_key(prefix: Path) -> str:
@@ -101,6 +105,23 @@ def test_build_updater_defers_while_voice_is_busy(tmp_path, monkeypatch):
 
     busy["value"] = True
     assert updater._is_idle() is False
+
+
+def test_build_updater_retries_a_deferred_release_when_idle(tmp_path, monkeypatch):
+    """The running agent must opt in to the idle retry. Without it a release
+    deferred while a session was open waited for the next manifest delivery."""
+    prefix = tmp_path / "mobaide"
+    prefix.mkdir()
+    _write_trust_key(prefix)
+    monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(prefix))
+    monkeypatch.delenv("MOBAIDE_AGENT_TRUST_KEY", raising=False)
+    monkeypatch.setattr(
+        "mobaide.agent.app._is_running_managed_release", lambda layout: True
+    )
+
+    updater = _build_updater(_fake_app())
+    assert updater is not None
+    assert updater._idle_recheck_seconds == IDLE_RECHECK_SECONDS
 
 
 def test_build_updater_env_trust_key_overrides_disk(tmp_path, monkeypatch):

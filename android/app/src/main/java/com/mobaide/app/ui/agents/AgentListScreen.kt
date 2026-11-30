@@ -86,6 +86,7 @@ fun AgentListScreen(
     viewModel: AgentListViewModel,
     onAgentConnected: () -> Unit,
     onSettingsClick: () -> Unit,
+    onAgentSettings: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -104,6 +105,12 @@ fun AgentListScreen(
     LaunchedEffect(Unit) {
         viewModel.navigateToSessions.collect {
             onAgentConnected()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.navigateToAgentSettings.collect {
+            onAgentSettings()
         }
     }
 
@@ -173,6 +180,7 @@ fun AgentListScreen(
                                 isConnected = agent.agent_id == uiState.connectedAgentId,
                                 isConnecting = uiState.isConnecting,
                                 onClick = { viewModel.connectToAgent(agent) },
+                                onSettings = { viewModel.openAgentSettings(agent) },
                                 onReRegister = { viewModel.showReRegisterDialog(agent) },
                                 onDelete = { viewModel.showDeleteConfirm(agent) },
                             )
@@ -670,6 +678,7 @@ private fun AgentCard(
     isConnected: Boolean,
     isConnecting: Boolean,
     onClick: () -> Unit,
+    onSettings: () -> Unit,
     onReRegister: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -733,6 +742,17 @@ private fun AgentCard(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Settings") },
+                        onClick = {
+                            menuExpanded = false
+                            onSettings()
+                        },
+                        enabled = !isConnecting,
+                        leadingIcon = {
+                            Icon(Icons.Default.Settings, contentDescription = null)
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("Re-register") },
                         onClick = {

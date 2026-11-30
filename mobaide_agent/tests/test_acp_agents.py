@@ -59,7 +59,12 @@ from mobaide.acp.trust import (
     PiFolderTrust,
 )
 from mobaide.core.antigravity_launcher import AntigravityBinaryNotFoundError, AntigravityOptions
-from mobaide.core.claude_launcher import ClaudeBinaryNotFoundError, ClaudeOptions
+from mobaide.core.claude_launcher import (
+    NO_AUTO_MEMORY_ENV,
+    ClaudeBinaryNotFoundError,
+    ClaudeLauncher,
+    ClaudeOptions,
+)
 from mobaide.core.cli_launcher import AdHocLaunch, LaunchSpec
 from mobaide.core import codex_auth
 from mobaide.core.codex_launcher import CodexBinaryNotFoundError, CodexOptions
@@ -528,6 +533,21 @@ class TestPrepare:
 
         assert plan.claude_sdk_options == expected
 
+    @pytest.mark.parametrize(("no_memory", "expected"), [(True, "1"), (False, None)])
+    async def test_no_memory_turns_off_auto_memory_in_the_chat(
+        self, bin_dir, tmp_path, monkeypatch, no_memory, expected
+    ):
+        # The real launcher: the chat must get the env a terminal session gets.
+        monkeypatch.delenv(NO_AUTO_MEMORY_ENV, raising=False)
+        spec = ClaudeChatSpec(ClaudeLauncher(), command_override="adapter")
+
+        plan = await spec.prepare(
+            AdHocLaunch(cwd=str(tmp_path)), ClaudeOptions(no_memory=no_memory)
+        )
+
+        assert plan.env.get(NO_AUTO_MEMORY_ENV) == expected
+        assert "CLAUDE_NO_MEMORY" not in plan.env
+
     async def test_catalog_plan_runs_in_home_with_the_claude_preset(self, bin_dir):
         spec = ClaudeChatSpec(FakeLauncher(), command_override="adapter")
 
@@ -648,7 +668,7 @@ class TestPinnedInstallOnFirstUse:
 
         argv = plan.ensure_argv()
 
-        entry = adapters / "codex-acp-2.5.0" / "node_modules" / "@agentclientprotocol" / "codex-acp"
+        entry = adapters / agents.CODEX_ADAPTER.folder_name / "node_modules" / "@agentclientprotocol" / "codex-acp"
         assert argv == [node, str((entry / "dist" / "index.js").resolve())]
         # The next session starts at once.
         assert spec.command() == argv
@@ -672,6 +692,11 @@ class TestCodexConfigIntents:
         [
             (CodexOptions(full_auto=True, sandbox="read-only"), "agent-full-access"),
             (CodexOptions(sandbox="danger-full-access", approval="never"), "agent-full-access"),
+            (CodexOptions(auto_review=True, sandbox="read-only"), "agent"),
+            (
+                CodexOptions(auto_review=True, sandbox="danger-full-access", approval="never"),
+                "agent",
+            ),
             (CodexOptions(sandbox="danger-full-access", approval="on-request"), "workspace-write"),
             (CodexOptions(sandbox="read-only", approval="never"), "read-only"),
             (CodexOptions(sandbox="workspace-write", approval="never"), "workspace-write"),
@@ -681,6 +706,8 @@ class TestCodexConfigIntents:
         ids=[
             "full-auto-wins",
             "danger-never-ask",
+            "auto-review",
+            "auto-review-beats-danger-never-ask",
             "danger-still-asks",
             "read-only",
             "never-ask-in-workspace",
@@ -2149,7 +2176,9 @@ class TestSignInMethods:
 
     def test_pi_signs_in_to_chatgpt_with_a_code_and_to_claude_with_a_pasted_one(self):
         """The two account logins that need only a browser on any device."""
-        chatgpt, claude = pi_sign_in_methods("/opt/pi/bin/pi", {"PI_CODING_AGENT_DIR": "/p"})
+        chatgpt, claude, *_keys = pi_sign_in_methods(
+            "/opt/pi/bin/pi", {"PI_CODING_AGENT_DIR": "/p"}
+        )
 
         assert chatgpt.id == "openai-codex"
         assert chatgpt.argv == ["/opt/pi/bin/pi", "auth", "login", "openai-codex", "--no-browser"]
@@ -2165,11 +2194,51 @@ class TestSignInMethods:
             assert method.cwd == os.path.expanduser("~")
             assert method.submit_secret is None
 
-    def test_the_fake_pi_login_is_the_fake_agent(self):
-        chatgpt, claude = pi_sign_in_methods(None, {}, fake=True)
+    async def test_pi_saves_an_api_key_typed_at_its_prompt_never_in_argv_or_env(
+        self, monkeypatch
+    ):
+        runs: list[tuple[list[str], str, dict[str, object]]] = []
+
+        async def run(argv, secret, **kw):
+            runs.append((argv, secret, kw))
+            return True, ""
+
+        monkeypatch.setattr(agents, "run_secret_login", run)
+        methods = pi_sign_in_methods("/opt/pi/bin/pi", {"PI_CODING_AGENT_DIR": "/p"})
+        keys = {m.id: m for m in methods if m.submit_secret is not None}
+        assert list(keys) == ["openrouter-key", "google-key", "openai-key", "anthropic-key"]
+        for method in keys.values():
+            assert method.argv is None
+            assert method.input_label
+
+        for method_id, provider in [
+            ("openrouter-key", "openrouter"),
+            ("google-key", "google"),
+            ("openai-key", "openai"),
+            ("anthropic-key", "anthropic"),
+        ]:
+            runs.clear()
+            assert await keys[method_id].submit_secret("sk-test") == (True, "")
+            ((argv, secret, kw),) = runs
+            assert argv == ["/opt/pi/bin/pi", "auth", "login", provider, "--api-key"]
+            assert secret == "sk-test"
+            assert kw["env"] == {"PI_CODING_AGENT_DIR": "/p"}
+            assert kw["cwd"] == os.path.expanduser("~")
+            assert "sk-test" not in kw["env"].values()
+
+    async def test_the_fake_pi_login_is_the_fake_agent(self, tmp_path, monkeypatch):
+        chatgpt, claude, *keys = pi_sign_in_methods(None, {}, fake=True)
 
         assert chatgpt.argv == [*fake_login_argv("pi"), "--device"]
         assert claude.argv == fake_login_argv("pi")
+        marker = tmp_path / "signed-out"
+        marker.write_text("", encoding="utf-8")
+        monkeypatch.setenv(agents.FAKE_SIGNED_OUT_ENV, str(marker))
+        assert len(keys) == 4
+        assert (await keys[0].submit_secret("bad"))[0] is False
+        assert marker.exists()
+        assert await keys[0].submit_secret("sk-test") == (True, "")
+        assert not marker.exists()
 
 
 class TestPiCommand:
@@ -2240,6 +2309,10 @@ class TestPiPrepare:
         assert [(m.id, m.argv) for m in plan.sign_in] == [
             ("openai-codex", ["/opt/pi/bin/pi", "auth", "login", "openai-codex", "--no-browser"]),
             ("anthropic", ["/opt/pi/bin/pi", "auth", "login", "anthropic", "--no-browser"]),
+            ("openrouter-key", None),
+            ("google-key", None),
+            ("openai-key", None),
+            ("anthropic-key", None),
         ]
         assert plan.sign_in[0].env["PI_CODING_AGENT_DIR"] == str(pi_dir)
         assert plan.sign_in_prompt == agents.PI_SIGN_IN_PROMPT
@@ -2281,6 +2354,10 @@ class TestPiPrepare:
         assert [m.argv for m in plan.sign_in] == [
             [*fake_login_argv("pi"), "--device"],
             fake_login_argv("pi"),
+            None,
+            None,
+            None,
+            None,
         ]
 
     async def test_catalog_plan_finds_the_node_next_to_an_npm_pi(self, bin_dir):
@@ -2329,15 +2406,15 @@ class TestCodeModePrepare:
         assert "OPENCODE_CONFIG_CONTENT" not in on.env
 
     async def test_pi_chat_bridge_starts_pi_with_the_codemode_tool(self, tmp_path):
-        """The bridge passes the arguments after Pi's path on to every ``pi``
-        it starts, so Code Mode reaches the chat too."""
+        """The bridge passes the options after ``--`` on to every ``pi``
+        session it starts, so Code Mode reaches the chat too."""
         spec = PiChatSpec(FakePiLauncher())
 
         on = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), PiOptions(code_mode=True))
         off = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), PiOptions())
 
         bridge = [sys.executable, "-I", pi_bridge.__file__, "/opt/pi/bin/pi"]
-        assert on.argv == [*bridge, "--tools", "+codemode"]
+        assert on.argv == [*bridge, "--", "--tools", "+codemode"]
         assert off.argv == bridge
 
     async def test_pi_chat_with_a_command_override_gets_no_extra_arguments(self, tmp_path):

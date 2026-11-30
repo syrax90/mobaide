@@ -77,6 +77,10 @@ class CodexScanOptionsModel(BaseModel):
 
     ``approval`` still accepts the retired ``untrusted`` and reads it as
     ``on-request``: released clients and saved settings keep sending it.
+
+    ``auto_review`` (Codex ``--approve-for-me``) and ``full_auto`` are
+    mutually exclusive: the one bypasses the sandbox the other keeps, so the
+    pair is rejected with a 422 instead of one silently winning.
     """
 
     model_config = ConfigDict(protected_namespaces=())
@@ -88,11 +92,21 @@ class CodexScanOptionsModel(BaseModel):
     approval: Literal["on-request", "never"] = "never"
     reasoning_effort: str | None = "high"
     full_auto: bool = False
+    auto_review: bool = False
 
     @field_validator("approval", mode="before")
     @classmethod
     def _remap_retired_approval(cls, value: object) -> object:
         return current_codex_approval(value) if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _reject_auto_review_with_full_auto(self) -> "CodexScanOptionsModel":
+        if self.auto_review and self.full_auto:
+            raise ValueError(
+                "auto_review and full_auto are mutually exclusive: "
+                "full_auto turns the sandbox and every approval off"
+            )
+        return self
 
 
 class CodexOptionsModel(CodexScanOptionsModel):
@@ -337,6 +351,20 @@ class CreateSessionRequest(BaseModel):
         return self
 
 
+class AttentionRequest(BaseModel):
+    """The open chat request a notification can answer with Allow or Deny
+    (see ``ChatSession._attention_request``)."""
+
+    id: str
+    # One line, at most 120 characters.
+    title: str
+    # The ACP tool kind: ``read``, ``edit``, ``execute``, … or ``other``.
+    tool_kind: str
+    # Always ``["allow_once", "reject_once"]``: the ``choice`` values of
+    # ``POST /api/sessions/{id}/chat/respond``.
+    choices: list[str]
+
+
 class SessionResponse(BaseModel):
     """REST response for a single session.
 
@@ -358,6 +386,9 @@ class SessionResponse(BaseModel):
     # built-in kinds.
     kind_label: str | None = None
     attention: str | None = None
+    # Chat sessions only: set while ``attention`` is ``awaiting_permission``
+    # and one plain tool permission is open.
+    attention_request: AttentionRequest | None = None
     exit_reason: str | None = None
     ui: str = "terminal"
     # ``working`` | ``waiting`` | ``idle`` | null (unknown); see
@@ -370,6 +401,18 @@ class SessionResponse(BaseModel):
     @classmethod
     def from_info(cls, info: SessionInfo) -> SessionResponse:
         return cls(**session_to_wire_dict(info))
+
+
+class ChatRespondRequest(BaseModel):
+    """``POST /api/sessions/{id}/chat/respond``: answer the request
+    ``attention_request`` names, as a notification action does."""
+
+    request_id: str = Field(min_length=1, max_length=200)
+    choice: Literal["allow_once", "reject_once"]
+
+
+class ChatRespondResponse(BaseModel):
+    answered: bool
 
 
 class ScrollbackResponse(BaseModel):
@@ -395,3 +438,6 @@ class ChatStoredSession(BaseModel):
 class ChatStoredSessionsResponse(BaseModel):
     sessions: list[ChatStoredSession]
     next_cursor: str | None = None
+    # The agent advertises ``session/delete``: rows that are not open
+    # anywhere can be deleted with ``DELETE /api/chat/{kind}/sessions/{id}``.
+    can_delete: bool = False

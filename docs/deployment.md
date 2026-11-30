@@ -89,6 +89,7 @@ Follow [`deploy/prod/bootstrap-mobaide.md`](../deploy/prod/bootstrap-mobaide.md)
    - The Cloudflare dialog pre-fills `mobaide.com, *.mobaide.com`; the wildcard must be deleted.
    - Why: a `*.mobaide.com` SAN matches SNI `app.mobaide.com`, Caddy skips ACME for it, and the SPA serves an Origin CA certificate that every browser rejects. See [TLS certificates](#tls-certificates).
 4. On your workstation: add an `~/.ssh/config` entry so `ssh mobaide` works with key-based auth.
+5. Set `RELAY_PAIRING_PRIVATE_KEY` in `/opt/mobaide/.env` (base64 of a 32-byte Ed25519 private key). The relay signs the pairing push with it and serves the public half at `GET /api/v1/agent/pairing_key`. A malformed value stops the relay at start; unset, pairing returns 503. Do not put `MANIFEST_SIGNING_PRIVATE_KEY` on the relay: `deploy_central.py` refuses a deploy while it is there. `python deploy/prod/release_agent.py --new-relay-pairing-key` prints a new key pair. See [versioning-and-updates.md](versioning-and-updates.md).
 
 ### Deploy
 
@@ -344,7 +345,7 @@ The relay never publishes its OpenAPI schema. `create_app` passes `docs_url=None
 
 Set `ENABLE_API_DOCS=1` in `/opt/mobaide/.env` to get the docs back. They are then **admin-gated**: a request must carry either the `dashboard_token` cookie from `/dashboard/login` or an admin `Authorization: Bearer` token. Everything else — anonymous callers and non-admin users alike — still gets a 404, so the flag cannot re-expose the schema publicly. Browsers work as expected: sign in at `/dashboard/login` first, then open `/docs`. The dashboard, portal, marketing routes and `POST /api/internal/agent_manifest` are excluded from the schema (`include_in_schema=False`).
 
-The agent has the same knob with the same name and the same default. It matters more there than it looks: the agent binds `0.0.0.0` so DIRECT mode works over the LAN, so stock FastAPI docs would hand its whole session/workspace/git surface to anything on the same network. Leave it off outside local development.
+The agent has the same knob with the same name and the same default. The agent listens on `127.0.0.1` only. A `HOST` in its `.env` that is not a loopback address is replaced with `127.0.0.1` (and a stored one is rewritten at start), unless `MOBAIDE_ENV=test`, which keeps the configured address. Leave the docs off outside local development.
 
 ### Security response headers
 
@@ -409,7 +410,7 @@ Headers are applied with `setdefault`, so a route that sets its own value still 
 | Surface | Policy |
 | --- | --- |
 | `/` (the landing page) | `default-src 'self'; script-src 'self' https://www.googletagmanager.com https://www.googleadservices.com https://www.google.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net; img-src 'self' https://www.googletagmanager.com https://googleads.g.doubleclick.net https://www.google.com https://www.googleadservices.com https://pagead2.googlesyndication.com; connect-src 'self' https://pagead2.googlesyndication.com https://www.googleadservices.com https://googleads.g.doubleclick.net https://ad.doubleclick.net https://www.google.com; frame-src https://www.googletagmanager.com; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` (note 1) |
-| `/robots.txt`, `/sitemap.xml`, `/favicon.ico`, `/privacy.html` | `default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` |
+| `/robots.txt`, `/sitemap.xml`, `/favicon.ico`, `/privacy.html`, `/voice-input`, `/agents/<slug>` | `default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'` |
 | `/portal/*`, `/dashboard/*` | `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'` (note 2) |
 | everything else — `/api/*`, `/proxy/*`, `/relay/*`, `/static/*`, 404s | `default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` |
 | `/docs`, `/redoc` | **no CSP** — see below |
@@ -693,6 +694,7 @@ Rejections that only happen during processing (such as an expired click, `EVENT_
 - **Automatic**: only if `docker compose up` itself fails (and only on a full deploy, not `--skip-build`) — the script swaps `central_server.prev` back in and rebuilds.
 - **A failed `/api/health` check never rolls back.** The containers running were built from the deployed source, so an automatic swap-and-rebuild would destroy the state the logs describe, and it would also fire for failures no source rollback can fix (DNS, Caddy, the Cloudflare edge, this workstation's own trust store). The script prints the logs command and the rollback command instead.
 - **Manual**: `deploy_central.py --rollback` swaps `central_server.prev` back in on demand — the deliberate response to a failed health check, and to a regression that only surfaces later.
+- **A rollback to a `central_server` that signs pairings with `MANIFEST_SIGNING_PRIVATE_KEY` breaks pairing.** Since the release that signs them with `RELAY_PAIRING_PRIVATE_KEY`, `.env` must not hold the release private key, and older releases need it. After such a rollback every QR and device-code pairing answers 503; paired agents stay online. Putting the release key back in `.env` does not fully repair it: agents that trust only relay pairing keys (the agent releases published after that relay release) refuse a push signed with the release key, and each such scan leaves an agent in the account that never comes online. The automatic rollback of the first deploy of that release lands in the same state. Fix forward instead of rolling back past it.
 
 ### Verify
 
@@ -713,10 +715,12 @@ Then point the Android app (Settings → Add connection) at `https://mobaide.com
 
 The agent (`mobaide_agent/`) runs natively on the user's workstation as a long-lived process that dials OUT to `central-server` over WebSocket. No container, no inbound tunnel, no public hostname, and no port-forwarding are required on the workstation — the relay architecture handles NAT traversal for you.
 
-The Android app never talks to the agent directly; it always goes through `central-server`.
+The mobile and web apps never talk to the agent directly; they always go through `central-server`.
 
 ### Prerequisites
 
+- macOS 11 or newer on a Mac. The agent installs binary packages only, and its dependency lock has none for older macOS versions.
+- 64-bit Python on an x86-64 or ARM64 computer, for the same reason. The install scripts stop on a 32-bit Python or another CPU.
 - Python 3.12+ (the production `install.ps1` flow on Windows auto-installs Python 3.12 via `winget`, with a python.org-installer fallback when `winget` is unavailable; the conda dev path still needs it pre-installed)
 - `git`, `curl`
 - Claude CLI installed on the same machine (the agent spawns `claude` via PTY — see https://claude.ai/code).
@@ -862,7 +866,7 @@ Get-Content "$Prefix\logs\agent.err.log" -Tail 50
 Get-Content "$Prefix\logs\agent.out.log" -Tail 100
 ```
 
-A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. Re-run the installer to replace it; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair`, `pair-qr --wait`, `fetch-trust-key`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
+A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. Re-run the installer to replace it; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
 
 The task runs as the installing user (one task per user); no Group Managed Service Account / virtual account configuration is needed or supported.
 
@@ -1037,6 +1041,50 @@ The one way the text leaves the PC is the opt-in transcript cleanup (web, Androi
 **Testing without the model.** `MOBAIDE_VOICE_FAKE=1` swaps in a tiny generated model and a deterministic engine under `<state prefix>/voice-fake/`. `tests/e2e/manual_stack.py up --fake-voice` sets it.
 
 **Troubleshooting.** `hash_mismatch` behind a proxy usually means TLS interception or a captive portal; `disk_full` needs the space shown in `voice status`; `selftest_failed` means the runtime or model could not load (the message names the cause, e.g. a missing glibc symbol) — `voice remove` then `voice install` reinstalls both.
+
+### Cloud voice input
+
+Cloud voice input lets a user dictate without the model on their computer: the client uploads the recording to the central server, and the central server has a hosted speech service turn it into text. The client side and the routes are in [voice-input.md](voice-input.md) (*Cloud voice input*) and [PROTOCOL.md](../PROTOCOL.md).
+
+#### Turning it on
+
+The speech service is any server that speaks the OpenAI chat-completions API with inline audio (`audio_url` with a `data:` URL). Its address, key and model name are set **only** in the central server's environment (`/opt/mobaide/.env` in production). The repository holds no default for them.
+
+| Variable | Meaning |
+|---|---|
+| `CLOUD_VOICE_URL` | Base URL of the speech service (`https://host`, with or without `/v1`). `http://` is accepted only for `127.0.0.1` and `localhost`. |
+| `CLOUD_VOICE_API_KEY` | The key sent as `Authorization: Bearer`. |
+| `CLOUD_VOICE_MODEL` | The model name to request. |
+| `CLOUD_VOICE_ENABLED` | Kill switch, default `true`. `false` turns the feature off without removing the three settings. |
+| `CLOUD_VOICE_PROMPT` | Optional. Replaces the built-in transcription instruction. The built-in one is a plain sentence; put the wording you tuned for your speech service here. |
+| `CLOUD_VOICE_USER_DAILY_SECONDS` | Optional cap on audio per account per UTC day. Default 0: no limit. |
+| `CLOUD_VOICE_GLOBAL_DAILY_SECONDS` | Optional cap on audio for all accounts per UTC day. Default 0: no limit. |
+| `CLOUD_VOICE_MAX_CONCURRENCY` | Requests to the speech service at once. Default 4. Keep it at or below what the key allows in parallel. |
+| `CLOUD_VOICE_ALLOWED_EMAILS` | Optional, comma-separated. When set, only these accounts are offered cloud voice input (a staged rollout). |
+
+The feature is on when the first three are set and `CLOUD_VOICE_ENABLED` is not `false`. The server reads them at startup, so a change needs a restart (`docker compose up -d`). With all three set it logs `cloud_voice.enabled`. With only some of them set it logs `cloud_voice.misconfigured missing=…` and stays off. While it is off, clients get `state: off` and keep on-computer voice only.
+
+#### What the server sends and keeps
+
+- One request per recording: the transcription instruction, the audio as a WAV `data:` URL, `temperature: 0`, a token limit tied to the recording's length, and `user` = the account's internal id. The id lets the operator of the speech service see who uses it and block an account there.
+- A recording without speech (shorter than 0.3 s, or silent) is answered as empty text and never sent.
+- The audio is in memory only, until the answer arrives. Neither audio nor text is logged or stored. The log line `cloud_voice.transcribed` holds the account id, durations and the text length.
+- SQLite holds the seconds per account and day (`cloud_voice_usage`, kept 35 days; an hourly job deletes older rows) and the engine choice per agent (`voice_engine_choices`). Both are deleted with the account.
+- The seconds are counted when a recording is sent, and given back only when the speech service refuses it or cannot be reached. A request that the client abandons half-way still counts, and so does one that the speech service does not answer in time.
+
+#### When the speech service is down
+
+- A `400`, `413` or `422` answer fails that one recording (`cloud_voice.request_rejected`) and is not an outage. A `400` on every request usually means `CLOUD_VOICE_MODEL` is not a name the service knows.
+- A failed request (no connection, a timeout, a 5xx, or a refused key) marks it as down: the log says `cloud_voice.down reason=…`, and clients get `state: unavailable` and `503 cloud_unavailable`. The apps say so and offer on-computer voice.
+- While it is down, the server asks it again at most every 5 s, and only when a client asks for the status, opens a dictation or retries one. The first answer logs `cloud_voice.up`.
+- `cloud_voice.key_rejected` (401 or 403) means the key in `.env` is wrong or was revoked.
+- A `403` whose body says the user is blocked turns cloud voice input off for that one account (`cloud_voice.user_blocked user=…`); the server asks again after 10 minutes. Never block the user `health-check` there: it is the server's own probe, and blocking it reads as an outage for everyone.
+- After a failed attempt, the same recording is not sent again before 2, 4, 8, then 16 s have passed, however often the client asks.
+- `429` from the speech service reaches the client as `voice_busy`, which the apps retry by themselves.
+
+#### Testing it
+
+`tests/e2e/manual_stack.py up --fake-cloud-voice` starts a built-in fake speech service (transcript `fake cloud transcript <ms> ms`). Creating the file `fake-cloud-voice.down` in the state folder makes it answer 503, which shows the "unavailable" flows. `up --cloud-voice` uses the real service named by `CLOUD_VOICE_URL`, `CLOUD_VOICE_API_KEY` and `CLOUD_VOICE_MODEL` in your shell environment. See [manual-e2e-testing.md](manual-e2e-testing.md).
 
 ### Threat model
 
@@ -1227,7 +1275,7 @@ Common causes:
 - Antigravity CLI not on the service's `PATH` (only relevant if you use the optional Antigravity agent).
   - The agent returns HTTP 503 with an `antigravity_cli_missing` marker and a `searched_paths` list.
   - There is no pre-spawn auth probe: an unauthenticated `agy` simply shows its Google Sign-In prompt in the PTY. Pre-authenticate `agy` on the host before launching a session (there is no in-app login route).
-  - The Windows installer auto-detects `agy` in `%USERPROFILE%\.local\bin` or the `Antigravity` program folders and writes `MOBAIDE_AGY_BIN`. If `agy` was installed after the agent, or lives elsewhere, re-run `irm https://get.mobaide.com/install.ps1 | iex` (it backfills `MOBAIDE_AGY_BIN` without touching pairing credentials), edit `<prefix>\mobaide_agent\.env` directly, or run the `set-env` verb as above with `--key MOBAIDE_AGY_BIN --value "C:\Users\<you>\.local\bin\agy.exe"`.
+  - The Windows installer auto-detects `agy` in `%LOCALAPPDATA%\agy\bin`, `%USERPROFILE%\.local\bin` or the `Antigravity` program folders and writes `MOBAIDE_AGY_BIN`. The running agent also re-reads the saved Windows PATH when it cannot find a CLI, so a CLI installed after the agent shows as available without a restart (model lists are still read at startup). If `agy` lives somewhere else, re-run `irm https://get.mobaide.com/install.ps1 | iex` (it backfills `MOBAIDE_AGY_BIN` without touching pairing credentials), edit `<prefix>\mobaide_agent\.env` directly, or run the `set-env` verb as above with `--key MOBAIDE_AGY_BIN --value "C:\Users\<you>\.local\bin\agy.exe"`.
 - OpenCode not on the service's `PATH` (only relevant if you use the optional OpenCode agent).
   - The agent returns HTTP 503 with an `opencode_cli_missing` marker and a `searched_paths` list.
   - There is no pre-spawn auth probe. Sign in from the app (**Connect a provider** in New session), or on the PC with `opencode auth login`.

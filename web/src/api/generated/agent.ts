@@ -4,6 +4,40 @@
  */
 
 export interface paths {
+    "/api/agent/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Agent Settings */
+        get: operations["get_agent_settings_api_agent_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/settings/keep_awake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Keep Awake */
+        put: operations["put_keep_awake_api_agent_settings_keep_awake_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/update/force_now": {
         parameters: {
             query?: never;
@@ -290,6 +324,29 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat/{kind}/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Stored Chat Session
+         * @description Delete a session the agent stored on this host (ACP ``session/delete``).
+         *
+         *     The agent decides how: Claude Code removes the conversation, Codex moves
+         *     it to its archive. An id the agent no longer knows counts as deleted.
+         */
+        delete: operations["delete_stored_chat_session_api_chat__kind__sessions__session_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -685,6 +742,49 @@ export interface paths {
          *     the agent made for it and that worktree's local branch, in the background.
          */
         delete: operations["stop_session_api_sessions__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/chat/respond": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Respond To Chat Request
+         * @description Answer the chat request that a session's ``attention_request`` names
+         *     with its ``allow_once`` or ``reject_once`` option, as a notification's
+         *     Allow or Deny does. The first answer wins.
+         */
+        post: operations["respond_to_chat_request_api_sessions__session_id__chat_respond_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Session Files Endpoint
+         * @description Files and folders of the session's own folder that match ``q``, best
+         *     first; ``limit`` is clamped to 1–50.
+         */
+        get: operations["list_session_files_endpoint_api_sessions__session_id__files_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1262,6 +1362,14 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AgentSettingsResponse
+         * @description ``GET /api/agent/settings``, every settings write, and the
+         *     ``agent_settings.changed`` event payload.
+         */
+        AgentSettingsResponse: {
+            keep_awake: components["schemas"]["KeepAwakeStatus"];
+        };
+        /**
          * AntigravityOptionsModel
          * @description Wire DTO for Antigravity CLI launch options (see :class:`AntigravityOptions`).
          */
@@ -1331,6 +1439,21 @@ export interface components {
              * @default false
              */
             skip_permissions: boolean;
+        };
+        /**
+         * AttentionRequest
+         * @description The open chat request a notification can answer with Allow or Deny
+         *     (see ``ChatSession._attention_request``).
+         */
+        AttentionRequest: {
+            /** Choices */
+            choices: string[];
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Tool Kind */
+            tool_kind: string;
         };
         /**
          * AutoScanFilterDraftModel
@@ -1580,6 +1703,25 @@ export interface components {
             templates: components["schemas"]["AutoScanTemplate"][];
         };
         /**
+         * ChatRespondRequest
+         * @description ``POST /api/sessions/{id}/chat/respond``: answer the request
+         *     ``attention_request`` names, as a notification action does.
+         */
+        ChatRespondRequest: {
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "allow_once" | "reject_once";
+            /** Request Id */
+            request_id: string;
+        };
+        /** ChatRespondResponse */
+        ChatRespondResponse: {
+            /** Answered */
+            answered: boolean;
+        };
+        /**
          * ChatStoredSession
          * @description One session the agent stored on the host (``session/list``).
          */
@@ -1602,6 +1744,11 @@ export interface components {
         };
         /** ChatStoredSessionsResponse */
         ChatStoredSessionsResponse: {
+            /**
+             * Can Delete
+             * @default false
+             */
+            can_delete: boolean;
             /** Next Cursor */
             next_cursor?: string | null;
             /** Sessions */
@@ -1759,6 +1906,11 @@ export interface components {
              * @enum {string}
              */
             approval: "on-request" | "never";
+            /**
+             * Auto Review
+             * @default false
+             */
+            auto_review: boolean;
             /** Base Branch */
             base_branch?: string | null;
             /** Branch Name */
@@ -1806,6 +1958,10 @@ export interface components {
          *
          *     ``approval`` still accepts the retired ``untrusted`` and reads it as
          *     ``on-request``: released clients and saved settings keep sending it.
+         *
+         *     ``auto_review`` (Codex ``--approve-for-me``) and ``full_auto`` are
+         *     mutually exclusive: the one bypasses the sandbox the other keeps, so the
+         *     pair is rejected with a 422 instead of one silently winning.
          */
         CodexScanOptionsModel: {
             /**
@@ -1814,6 +1970,11 @@ export interface components {
              * @enum {string}
              */
             approval: "on-request" | "never";
+            /**
+             * Auto Review
+             * @default false
+             */
+            auto_review: boolean;
             /**
              * Full Auto
              * @default false
@@ -2924,6 +3085,33 @@ export interface components {
             plan_mode: boolean;
         };
         /**
+         * KeepAwakeSettingsRequest
+         * @description ``PUT /api/agent/settings/keep_awake``: keep this computer awake, or
+         *     let it sleep again, for every client of this agent.
+         */
+        KeepAwakeSettingsRequest: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
+         * KeepAwakeStatus
+         * @description Whether the agent keeps this computer from idle-sleeping.
+         *
+         *     ``enabled`` is the stored choice. ``state``: ``off`` (the choice is
+         *     off), ``active`` (the computer stays awake now; ``message`` is a note on
+         *     how, or null), ``failed`` (on, but the OS refused; ``message`` says why)
+         *     or ``unsupported`` (this computer has no way to stay awake, whatever the
+         *     choice; ``message`` says why).
+         */
+        KeepAwakeStatus: {
+            /** Enabled */
+            enabled: boolean;
+            /** Message */
+            message: string | null;
+            /** State */
+            state: string;
+        };
+        /**
          * LinearLabelModel
          * @description Linear label discovered via the per-workspace API key.
          */
@@ -3093,6 +3281,30 @@ export interface components {
             total: number;
         };
         /**
+         * SessionFileEntry
+         * @description One file or folder of a session's folder, relative to it with ``/``
+         *     separators on every host; a folder has no trailing separator.
+         */
+        SessionFileEntry: {
+            /** Dir */
+            dir: boolean;
+            /** Path */
+            path: string;
+        };
+        /**
+         * SessionFilesResponse
+         * @description The best matches for an ``@`` mention, best first.
+         *
+         *     ``truncated`` means a cap on count, bytes or time stopped the listing
+         *     behind them, so a file the query should match may be missing.
+         */
+        SessionFilesResponse: {
+            /** Entries */
+            entries: components["schemas"]["SessionFileEntry"][];
+            /** Truncated */
+            truncated: boolean;
+        };
+        /**
          * SessionResponse
          * @description REST response for a single session.
          *
@@ -3105,6 +3317,7 @@ export interface components {
             activity?: string | null;
             /** Attention */
             attention?: string | null;
+            attention_request?: components["schemas"]["AttentionRequest"] | null;
             /** Command */
             command: string[];
             /** Created At */
@@ -3504,6 +3717,59 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_agent_settings_api_agent_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettingsResponse"];
+                };
+            };
+        };
+    };
+    put_keep_awake_api_agent_settings_keep_awake_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeepAwakeSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     force_update_now_api_agent_update_force_now_post: {
         parameters: {
             query?: never;
@@ -3963,6 +4229,71 @@ export interface operations {
                 content?: never;
             };
             /** @description The agent cannot list its sessions */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The agent failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The agent cannot run on this host */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_stored_chat_session_api_chat__kind__sessions__session_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid session id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No chat agent of this kind */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The agent cannot delete its sessions, or the session is open in a Mobaide chat or in another app on the PC */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4600,6 +4931,87 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    respond_to_chat_request_api_sessions__session_id__chat_respond_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRespondRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatRespondResponse"];
+                };
+            };
+            /** @description No chat session with this id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request is not pending: answered, cancelled or old */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A notification cannot answer this request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_session_files_endpoint_api_sessions__session_id__files_get: {
+        parameters: {
+            query?: {
+                q?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionFilesResponse"];
+                };
             };
             /** @description Validation Error */
             422: {

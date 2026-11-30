@@ -12,6 +12,9 @@ import {
   type Ref,
 } from 'react';
 import { useStore } from 'zustand';
+import { listSessionFiles, type SessionFileEntry } from '../../api/fsRepository';
+import { splitPath } from '../../chat/chatFormat';
+import { insertMention, mentionAt, mentionValue, mentionsInText } from '../../chat/chatMentions';
 import type { ChatSessionModel } from '../../chat/chatModel';
 import {
   MAX_CHAT_IMAGES,
@@ -30,9 +33,11 @@ import { useSaveTemplate } from '../templates/useSaveTemplate';
 import { TemplatesPicker } from '../terminal/TemplatesPicker';
 import { ComposerVoiceDialogs } from '../terminal/voice/ComposerVoiceDialogs';
 import { VoiceButton } from '../terminal/voice/VoiceButton';
-import { CrossIcon, ImageIcon, SendIcon, StopIcon, TemplateIcon } from './ChatIcons';
+import { BulbIcon, CrossIcon, ImageIcon, SendIcon, StopIcon, TemplateIcon } from './ChatIcons';
+import { MiddleEllipsis } from './MiddleEllipsis';
 
 const MAX_SUGGESTIONS = 50;
+const MENTION_DEBOUNCE_MS = 150;
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp';
 const IMAGES_TOO_LARGE = 'These images are too large to send together.';
 
@@ -55,7 +60,16 @@ interface ComposerProps {
   running: boolean;
   cancelling: boolean;
   acceptsImages: boolean;
+  /** The agent lists the session's files for `@` suggestions and takes `mentions`. */
+  acceptsMentions?: boolean;
   commands: readonly ChatCommandInfo[];
+  /**
+   * The agent's predicted next prompt, offered while the composer is empty;
+   * null when the chat cannot take one now (not ready, a request shows…).
+   */
+  suggestion?: string | null;
+  /** The agent's latest suggestion whatever the gate says; null once it withdraws it. */
+  latestSuggestion?: string | null;
   handleRef?: Ref<ComposerHandle>;
 }
 
@@ -85,7 +99,10 @@ export function Composer({
   running,
   cancelling,
   acceptsImages,
+  acceptsMentions = false,
   commands,
+  suggestion = null,
+  latestSuggestion = null,
   handleRef,
 }: ComposerProps) {
   const [text, setTextState] = useState(() => model.draft);
@@ -97,6 +114,12 @@ export function Composer({
   const [dismissedFor, setDismissedFor] = useState<string | null>(null);
   const [hint, setHint] = useState<{ text: string; hint: string } | null>(null);
   const [panel, setPanel] = useState<TemplatePanel>({ kind: 'none' });
+  // The suggestion the user used or typed over: it does not come back when
+  // the composer is empty again.
+  const [spentSuggestion, setSpentSuggestion] = useState<string | null>(null);
+  // Where the caret is, for the `@` token it sits in; null until the field reports it.
+  const [caret, setCaret] = useState<number | null>(null);
+  const [files, setFiles] = useState<{ start: number; entries: SessionFileEntry[] } | null>(null);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const caretRef = useRef<number | null>(null);
@@ -128,8 +151,38 @@ export function Composer({
     () => (dismissedFor === text ? [] : matchCommands(text, commands)),
     [text, commands, dismissedFor],
   );
-  const open = suggestions.length > 0;
-  const activeIndex = Math.min(active, Math.max(0, suggestions.length - 1));
+  const mention =
+    acceptsMentions && live && !closed
+      ? mentionAt(text, caret ?? text.length, model.draftMentions)
+      : null;
+  const mentionStart = mention?.start ?? null;
+  const mentionQuery = mention?.query ?? null;
+  useEffect(() => {
+    if (mentionStart === null || mentionQuery === null) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      listSessionFiles(model.agentId, model.sessionId, mentionQuery, controller.signal).then(
+        (entries) => {
+          setFiles({ start: mentionStart, entries });
+        },
+        () => {
+          // No suggestions is the whole failure mode: the user types the path.
+          if (!controller.signal.aborted) setFiles(null);
+        },
+      );
+    }, MENTION_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [mentionStart, mentionQuery, model]);
+  // The last answer stays up while the next query loads, but only for this token.
+  const fileEntries =
+    mention !== null && files?.start === mention.start && dismissedFor !== text ? files.entries : [];
+  const fileMode = fileEntries.length > 0;
+  const optionCount = fileMode ? fileEntries.length : suggestions.length;
+  const open = optionCount > 0;
+  const activeIndex = Math.min(active, Math.max(0, optionCount - 1));
 
   const insertAtCaret = useCallback(
     (insert: string) => {
@@ -140,6 +193,7 @@ export function Composer({
       const after = text.slice(end);
       const spliced = spliceTranscript({ before, after }, insert);
       caretRef.current = spliced.caret;
+      setCaret(spliced.caret);
       setText(spliced.text);
     },
     [text, setText],
@@ -198,6 +252,25 @@ export function Composer({
   );
 
   const hasContent = text.trim() !== '' || images.length > 0;
+  const empty = text === '' && images.length === 0 && preparing === 0;
+  const offered =
+    suggestion !== null && suggestion !== spentSuggestion && empty && !closed ? suggestion : null;
+  // Spent once the composer gets content; a withdrawn list (a new turn) resets
+  // it, so the next turn may offer the same text again.
+  useEffect(() => {
+    if (latestSuggestion === null) setSpentSuggestion(null);
+    else if (!empty) setSpentSuggestion(latestSuggestion);
+  }, [empty, latestSuggestion]);
+
+  const fillSuggestion = (value: string) => {
+    // Fills only: the user reads or edits it, then sends it themselves.
+    setSpentSuggestion(value);
+    caretRef.current = value.length;
+    setCaret(value.length);
+    setText(value);
+    setActive(0);
+    setHint(null);
+  };
   const canSend = live && !closed && !halted && hasContent && preparing === 0;
   const showStop = running && !hasContent;
 
@@ -209,13 +282,16 @@ export function Composer({
     }
     const body = text;
     const attached = images;
+    const mentions = mentionsInText(body, model.draftMentions);
     setText('');
     model.draftImages = [];
+    model.draftMentions = [];
     setHint(null);
     void model
       .prompt(
         body,
         attached.map(({ mime, data }) => ({ mime, data })),
+        mentions,
       )
       .then((result) => {
         if (result.ok) {
@@ -223,7 +299,7 @@ export function Composer({
           return;
         }
         // Through the model: the user may have left the session meanwhile.
-        model.restoreDraft(body, attached);
+        model.restoreDraft(body, attached, mentions);
         setTextState(model.draft);
         useToastStore
           .getState()
@@ -248,9 +324,21 @@ export function Composer({
   const pick = (command: ChatCommandInfo) => {
     const next = `/${command.name} `;
     caretRef.current = next.length;
+    setCaret(next.length);
     setText(next);
     setActive(0);
     setHint(command.hint !== null && command.hint !== '' ? { text: next, hint: command.hint } : null);
+  };
+
+  const pickFile = (entry: SessionFileEntry) => {
+    if (mention === null) return;
+    const value = mentionValue(entry.path, entry.dir);
+    const next = insertMention(text, mention, value);
+    model.draftMentions = [...model.draftMentions.filter((picked) => picked !== value), value];
+    caretRef.current = next.caret;
+    setCaret(next.caret);
+    setText(next.text);
+    setActive(0);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -259,11 +347,17 @@ export function Composer({
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         const step = event.key === 'ArrowDown' ? 1 : -1;
-        setActive((activeIndex + step + suggestions.length) % suggestions.length);
+        setActive((activeIndex + step + optionCount) % optionCount);
         return;
       }
       if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
-        const command = suggestions[activeIndex];
+        const entry = fileMode ? fileEntries[activeIndex] : undefined;
+        const command = fileMode ? undefined : suggestions[activeIndex];
+        if (entry !== undefined) {
+          event.preventDefault();
+          pickFile(entry);
+          return;
+        }
         if (command !== undefined) {
           event.preventDefault();
           pick(command);
@@ -340,7 +434,54 @@ export function Composer({
 
   return (
     <div className="chat-composer">
-      {open && (
+      {offered !== null && (
+        <div className="chat-prompt-suggestion-row">
+          <button
+            type="button"
+            className="chat-chip chat-prompt-suggestion"
+            aria-label={`Suggested prompt: ${offered}`}
+            title={offered}
+            onClick={() => {
+              fillSuggestion(offered);
+            }}
+          >
+            <BulbIcon />
+            <span className="chat-chip-text">{offered}</span>
+          </button>
+        </div>
+      )}
+      {fileMode && (
+        <ul className="chat-suggestions" id={listId} role="listbox" aria-label="Files">
+          {fileEntries.map((entry, index) => {
+            const { dir, name } = splitPath(entry.path);
+            return (
+              <li
+                key={`${entry.dir ? 'd' : 'f'}:${entry.path}`}
+                id={`${listId}-${String(index)}`}
+                role="option"
+                aria-selected={index === activeIndex}
+                className={`chat-suggestion chat-suggestion-file${index === activeIndex ? ' chat-suggestion-active' : ''}`}
+                title={entry.path}
+                ref={(node) => {
+                  if (index === activeIndex) node?.scrollIntoView({ block: 'nearest' });
+                }}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                }}
+                onClick={() => {
+                  pickFile(entry);
+                }}
+              >
+                <span className="chat-suggestion-name">{mentionValue(name, entry.dir)}</span>
+                {dir !== '' && (
+                  <MiddleEllipsis className="chat-suggestion-description" text={dir.slice(0, -1)} />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {open && !fileMode && (
         <ul className="chat-suggestions" id={listId} role="listbox" aria-label="Commands">
           {suggestions.map((command, index) => (
             <li
@@ -435,10 +576,14 @@ export function Composer({
             disabled={closed}
             onChange={(event) => {
               setText(event.target.value);
+              setCaret(event.target.selectionStart);
               setActive(0);
               if (dismissedFor !== null && event.target.value !== dismissedFor) setDismissedFor(null);
             }}
             onKeyDown={onKeyDown}
+            onSelect={(event) => {
+              setCaret(event.currentTarget.selectionStart);
+            }}
             onPaste={onPaste}
           />
           {hint !== null && hint.text === text && (
@@ -451,6 +596,7 @@ export function Composer({
         {voice.micMode !== 'hidden' && (
           <VoiceButton
             mode={voice.micMode}
+            route={voice.route}
             status={voice.status}
             disabled={closed}
             onClick={voice.onMicClick}
@@ -497,7 +643,9 @@ export function Composer({
         Enter to send · Shift+Enter for a new line
       </p>
       <p className="visually-hidden" role="status" aria-live="polite">
-        {open ? `${String(suggestions.length)} commands. Use the arrow keys to choose.` : ''}
+        {open
+          ? `${String(optionCount)} ${fileMode ? 'files' : 'commands'}. Use the arrow keys to choose.`
+          : ''}
       </p>
 
       {panel.kind === 'picker' && (

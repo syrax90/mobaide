@@ -10,6 +10,8 @@ import androidx.lifecycle.viewModelScope
 import com.mobaide.app.data.chat.ChatConfigOption
 import com.mobaide.app.data.chat.ChatFrame
 import com.mobaide.app.data.chat.ChatImageEncoder
+import com.mobaide.app.data.chat.ChatItem
+import com.mobaide.app.data.chat.ChatMentions
 import com.mobaide.app.data.chat.ChatProtocol
 import com.mobaide.app.data.chat.ChatReduction
 import com.mobaide.app.data.chat.ChatRequest
@@ -22,6 +24,7 @@ import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.TerminalProtocol
 import com.mobaide.app.data.network.WebSocketConnection
 import com.mobaide.app.data.network.WsEvent
+import com.mobaide.app.data.network.dto.SessionFileEntry
 import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.TemplateDto
@@ -39,6 +42,7 @@ import com.mobaide.app.ui.common.insertAtCursor
 import com.mobaide.app.ui.sessions.sessionKindLabel
 import com.mobaide.app.ui.voice.withTranscript
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -118,13 +122,19 @@ class ChatViewModel @Inject constructor(
     private val reducerLock = Mutex()
 
     private sealed interface PendingCommand {
-        data class Prompt(val text: String, val images: List<ChatComposerImage>) : PendingCommand
+        data class Prompt(
+            val text: String,
+            val images: List<ChatComposerImage>,
+            val mentions: List<String> = emptyList(),
+        ) : PendingCommand
         data class Config(val configId: String) : PendingCommand
         data class Respond(val requestId: String) : PendingCommand
         data class Simple(val failure: String?) : PendingCommand
         data class Queue(val queueId: String, val failure: String?) : PendingCommand
+        data class StopSubagent(val subagentId: String) : PendingCommand
         data object Restart : PendingCommand
         data object NewConversation : PendingCommand
+        data object Fork : PendingCommand
     }
 
     private class ConfigOverride(val value: JsonPrimitive, var confirmed: Boolean = false)
@@ -139,10 +149,27 @@ class ChatViewModel @Inject constructor(
     private val _composer = MutableStateFlow(TextFieldValue(""))
     val composer: StateFlow<TextFieldValue> = _composer.asStateFlow()
 
+    private val _mentionFiles = MutableStateFlow<List<SessionFileEntry>>(emptyList())
+
+    /** The agent's matches for the `@` token at the cursor; empty when none applies. */
+    val mentionFiles: StateFlow<List<SessionFileEntry>> = _mentionFiles.asStateFlow()
+
+    /** The `@` token (start, query) the last listing was asked for, so cursor moves do not ask again. */
+    private var mentionRequest: Pair<Int, String>? = null
+    private var mentionJob: Job? = null
+
+    /** Files picked from the `@` suggestions for the draft, as their tokens name them. */
+    private val pickedMentions = mutableListOf<String>()
+
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages: Flow<String> = _messages.receiveAsFlow()
 
     private val _sessionEnded = Channel<Unit>(Channel.BUFFERED)
+
+    private val _openSession = Channel<String>(Channel.BUFFERED)
+
+    /** A session this screen made (a fork) and should open now. */
+    val openSession: Flow<String> = _openSession.receiveAsFlow()
 
     /** Fires once when the agent proves this session never existed while on screen. */
     val sessionEnded: Flow<Unit> = _sessionEnded.receiveAsFlow()
@@ -288,7 +315,10 @@ class ChatViewModel @Inject constructor(
                 config = ui.state.config,
                 restarting = false,
                 startingNew = false,
+                forking = false,
+                forkingItemId = null,
                 queueBusy = emptySet(),
+                stoppingSubagents = emptyMap(),
             )
         }
     }
@@ -362,6 +392,12 @@ class ChatViewModel @Inject constructor(
                 formDrafts = ui.formDrafts.filterKeys { it in requestIds },
                 restarting = ui.restarting && state.status == ChatStatus.ERROR,
                 queueBusy = ui.queueBusy.filterTo(HashSet()) { it in queueIds },
+                stoppingSubagents = if (ui.stoppingSubagents.isEmpty()) {
+                    ui.stoppingSubagents
+                } else {
+                    val cards = timeline.items.filterIsInstance<ChatItem.Subagent>().associateBy { it.subagentId }
+                    ui.stoppingSubagents.filter { (subagentId, card) -> cards[subagentId] == card }
+                },
             )
         }
     }
@@ -421,6 +457,11 @@ class ChatViewModel @Inject constructor(
                     _messages.trySend(result.error ?: command.failure)
                 }
             }
+            is PendingCommand.StopSubagent -> if (!result.ok) {
+                _ui.update { it.copy(stoppingSubagents = it.stoppingSubagents - command.subagentId) }
+                reviewPromptCoordinator.noteError()
+                _messages.trySend(result.error ?: "Could not stop the subagent")
+            }
             PendingCommand.Restart -> {
                 _ui.update { it.copy(restarting = false) }
                 if (!result.ok) _messages.trySend(result.error ?: "Could not restart the agent")
@@ -429,13 +470,33 @@ class ChatViewModel @Inject constructor(
                 _ui.update { it.copy(startingNew = false) }
                 if (!result.ok) _messages.trySend(result.error ?: "Could not start a new conversation")
             }
+            PendingCommand.Fork -> {
+                _ui.update { it.copy(forking = false, forkingItemId = null) }
+                val forked = if (result.ok) ChatProtocol.forkResult(result.data) else null
+                when {
+                    !result.ok -> {
+                        reviewPromptCoordinator.noteError()
+                        _messages.trySend(result.error ?: "Could not fork the chat")
+                    }
+                    forked == null -> _messages.trySend("Could not open the forked chat")
+                    else -> {
+                        // Seeded first: a synced list without the new row reads as "session ended".
+                        forked.session?.let(sessionRepository::noteCreatedSession)
+                        // The chat the user goes on in, as after a create.
+                        viewModelScope.launch { preferencesStore.setLastUsedSessionId(forked.sessionId) }
+                        _openSession.trySend(forked.sessionId)
+                    }
+                }
+            }
         }
     }
 
     private fun restoreDraft(prompt: PendingCommand.Prompt) {
         val current = _composer.value.text
         val restored = if (current.isBlank()) prompt.text else prompt.text + "\n" + current
-        _composer.value = TextFieldValue(restored, TextRange(restored.length))
+        pickedMentions.removeAll(prompt.mentions)
+        pickedMentions.addAll(0, prompt.mentions)
+        updateComposer(TextFieldValue(restored, TextRange(restored.length)))
         if (_ui.value.images.isEmpty() && prompt.images.isNotEmpty()) {
             _ui.update { it.copy(images = prompt.images) }
         }
@@ -460,10 +521,56 @@ class ChatViewModel @Inject constructor(
 
     fun updateComposer(value: TextFieldValue) {
         _composer.value = value
+        refreshMentions(value)
+    }
+
+    /** Asks the agent for matches when the cursor sits in an `@` token, after a short pause. */
+    private fun refreshMentions(value: TextFieldValue) {
+        val ui = _ui.value
+        val token = if (ui.state.promptMentions && ui.live && !ui.sessionClosed && value.selection.collapsed) {
+            ChatMentions.tokenAt(value.text, value.selection.end, pickedMentions)
+        } else {
+            null
+        }
+        if (token == null) {
+            mentionJob?.cancel()
+            mentionJob = null
+            mentionRequest = null
+            _mentionFiles.value = emptyList()
+            return
+        }
+        val request = token.start to token.query
+        if (request == mentionRequest) return
+        // Another token: the list of the last one does not apply to it.
+        if (token.start != mentionRequest?.first) _mentionFiles.value = emptyList()
+        mentionRequest = request
+        mentionJob?.cancel()
+        mentionJob = viewModelScope.launch {
+            delay(ChatMentions.DEBOUNCE_MS)
+            _mentionFiles.value = try {
+                sessionRepository.listSessionFiles(sessionId, token.query)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // No suggestions is the whole failure mode: the user types the path.
+                emptyList()
+            }
+        }
+    }
+
+    /** Replaces the `@` token at the cursor with [entry]; a folder keeps the list open inside it. */
+    fun pickMention(entry: SessionFileEntry) {
+        val current = _composer.value
+        val token = ChatMentions.tokenAt(current.text, current.selection.end, pickedMentions) ?: return
+        val value = ChatMentions.value(entry.path, entry.dir)
+        val (text, cursor) = ChatMentions.insert(current.text, token, value)
+        pickedMentions.remove(value)
+        pickedMentions.add(value)
+        updateComposer(TextFieldValue(text, TextRange(cursor)))
     }
 
     fun insertTranscript(transcript: String) {
-        _composer.value = _composer.value.withTranscript(transcript) ?: return
+        updateComposer(_composer.value.withTranscript(transcript) ?: return)
     }
 
     fun sendPrompt() {
@@ -479,18 +586,34 @@ class ChatViewModel @Inject constructor(
             return
         }
         val id = nextCommandId()
-        if (!send(ChatProtocol.prompt(id, text, images.map { it.payload }))) {
+        val mentions = ChatMentions.inText(text, pickedMentions)
+        if (!send(ChatProtocol.prompt(id, text, images.map { it.payload }, mentions))) {
             _messages.trySend("Not connected. Try again.")
             return
         }
-        pending[id] = PendingCommand.Prompt(text, images)
-        _composer.value = TextFieldValue("")
+        pending[id] = PendingCommand.Prompt(text, images, mentions)
+        pickedMentions.clear()
+        updateComposer(TextFieldValue(""))
         if (images.isNotEmpty()) _ui.update { it.copy(images = emptyList()) }
     }
 
     fun stop() {
         if (!_ui.value.canAct) return
         sendSimple("Could not stop the turn") { id -> ChatProtocol.cancel(id) }
+    }
+
+    fun stopSubagent(subagentId: String) {
+        val ui = _ui.value
+        if (!ui.canAct || subagentId in ui.stoppingSubagents) return
+        val card = ui.items.firstOrNull { it is ChatItem.Subagent && it.subagentId == subagentId } as? ChatItem.Subagent
+        if (card == null || !card.canCancel) return
+        val id = nextCommandId()
+        if (!send(ChatProtocol.cancelSubagent(id, subagentId))) {
+            _messages.trySend("Not connected. Try again.")
+            return
+        }
+        pending[id] = PendingCommand.StopSubagent(subagentId)
+        _ui.update { it.copy(stoppingSubagents = it.stoppingSubagents + (subagentId to card)) }
     }
 
     fun restart() {
@@ -519,6 +642,22 @@ class ChatViewModel @Inject constructor(
         }
         pending[id] = PendingCommand.NewConversation
         _ui.update { it.copy(startingNew = true) }
+    }
+
+    /** Copy the conversation into a new chat: all of it, or up to the answer [itemId]. */
+    fun fork(itemId: String?) {
+        val ui = _ui.value
+        if (!ui.canFork || !ui.offersForkChat || (itemId != null && !ui.offersForkAtAnswer)) {
+            if (!ui.forking) _messages.trySend("Could not fork the chat now. Try again.")
+            return
+        }
+        val id = nextCommandId()
+        if (!send(ChatProtocol.fork(id, itemId))) {
+            _messages.trySend("Not connected. Try again.")
+            return
+        }
+        pending[id] = PendingCommand.Fork
+        _ui.update { it.copy(forking = true, forkingItemId = itemId) }
     }
 
     fun dequeue(queueId: String) = sendQueueCommand(queueId, "Could not remove the message") { id ->
@@ -697,7 +836,7 @@ class ChatViewModel @Inject constructor(
 
     /** The template body goes in at the cursor (replacing a selection); the rest of the draft stays. */
     fun applyTemplate(template: TemplateDto) {
-        _composer.value = _composer.value.insertAtCursor(template.body)
+        updateComposer(_composer.value.insertAtCursor(template.body))
         viewModelScope.launch { runCatching { templatesRepository.touchTemplate(template.template_id) } }
     }
 

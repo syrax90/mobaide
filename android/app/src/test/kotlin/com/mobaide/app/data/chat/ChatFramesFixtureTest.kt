@@ -47,6 +47,9 @@ class ChatFramesFixtureTest {
         "prompt_with_image" to { id ->
             ChatProtocol.prompt(id, "What is on this screen?", listOf(ChatImagePayload("image/png", "iVBORw0KGgo=")))
         },
+        "prompt_with_mentions" to { id ->
+            ChatProtocol.prompt(id, "Explain @src/app.py and @docs/", emptyList(), listOf("src/app.py", "docs/"))
+        },
         "cancel" to { id -> ChatProtocol.cancel(id) },
         "set_config_select" to { id -> ChatProtocol.setConfig(id, "model", JsonPrimitive("sonnet")) },
         "set_config_boolean" to { id -> ChatProtocol.setConfig(id, "fast", JsonPrimitive(true)) },
@@ -71,6 +74,9 @@ class ChatFramesFixtureTest {
         "sign_in_submit" to { id -> ChatProtocol.signInSubmit(id, "ab12-cd34") },
         "sign_in_cancel" to { id -> ChatProtocol.signInCancel(id) },
         "new_conversation" to { id -> ChatProtocol.newConversation(id) },
+        "cancel_subagent" to { id -> ChatProtocol.cancelSubagent(id, "sess-7f2a-agent-1") },
+        "fork_chat" to { id -> ChatProtocol.fork(id, null) },
+        "fork_at_answer" to { id -> ChatProtocol.fork(id, "m:4") },
     )
 
     private fun sync(id: String, request: ChatSyncRequest): JsonObject = when (request) {
@@ -172,6 +178,7 @@ class ChatFramesFixtureTest {
         )
         assertEquals(listOf(ChatQueuedMessage("q:14", "Also update the README", 0)), state.queue)
         assertTrue(state.promptImages)
+        assertTrue(state.promptMentions)
         assertTrue(state.steering)
         assertTrue(state.newConversation)
     }
@@ -301,6 +308,170 @@ class ChatFramesFixtureTest {
         assertEquals(51L, timeline.seq)
         assertEquals(ChatStatus.RUNNING, timeline.state.status)
         assertNull(timeline.state.background)
+    }
+
+    @Test
+    fun limitWait_staysUntilAPatchClearsIt() {
+        val reducer = loaded().apply {
+            apply(batch())
+            apply(server("events_remove") as ChatFrame.Events)
+            apply(server("events_sign_in") as ChatFrame.Events)
+            apply(server("events_background_cleared") as ChatFrame.Events)
+        }
+
+        val reduction = reducer.apply(server("events_limit_wait") as ChatFrame.Events)
+
+        assertNull(reduction.sync)
+        val waiting = reducer.timeline!!
+        assertEquals(53L, waiting.seq)
+        assertEquals(
+            listOf(ChatQueuedMessage("q:20", "Continue from where you stopped. The usage limit has reset.", 0)),
+            waiting.state.queue,
+        )
+        assertEquals(
+            ChatLimitWait("q:20", "2026-11-07T17:00:00+00:00", "2026-11-07T17:01:00+00:00", "five_hour"),
+            waiting.state.limitWait,
+        )
+
+        reducer.apply(server("events_limit_wait_cleared") as ChatFrame.Events)
+
+        val cleared = reducer.timeline!!
+        assertEquals(54L, cleared.seq)
+        assertEquals(emptyList<ChatQueuedMessage>(), cleared.state.queue)
+        assertNull(cleared.state.limitWait)
+    }
+
+    @Test
+    fun subagentEvents_addACardItsToolCallAndANestedCard_thenEndTheCard() {
+        val reducer = loaded().apply {
+            apply(batch())
+            for (name in listOf(
+                "events_remove",
+                "events_sign_in",
+                "events_background_cleared",
+                "events_limit_wait",
+                "events_limit_wait_cleared",
+            )) {
+                apply(server(name) as ChatFrame.Events)
+            }
+        }
+
+        val reduction = reducer.apply(server("events_subagent_running") as ChatFrame.Events)
+
+        assertNull(reduction.sync)
+        val running = reducer.timeline!!
+        assertEquals(57L, running.seq)
+        assertEquals(
+            ChatItem.Subagent(
+                id = "sa:sess-7f2a-agent-1",
+                subagentId = "sess-7f2a-agent-1",
+                parentSubagentId = null,
+                title = "Find the login code",
+                description = "Explore",
+                task = "Find where the login handler checks the user.",
+                state = SubagentState.RUNNING,
+                stopReason = null,
+                result = null,
+                canCancel = true,
+                plan = listOf(
+                    ChatPlanEntry("Find the handler", "completed", "medium"),
+                    ChatPlanEntry("Check the user test", "in_progress", "medium"),
+                ),
+            ),
+            running.items.single { it.id == "sa:sess-7f2a-agent-1" },
+        )
+        val tool = running.items.single { it.id == "sess-7f2a-agent-1:toolu_07" } as ChatItem.Tool
+        assertEquals("sess-7f2a-agent-1", tool.subagentId)
+        val nested = running.items.single { it.id == "sa:sess-7f2a-agent-2" } as ChatItem.Subagent
+        assertEquals("sess-7f2a-agent-1", nested.parentSubagentId)
+        assertEquals(SubagentState.REQUIRES_ACTION, nested.state)
+        assertFalse(nested.canCancel)
+
+        reducer.apply(server("events_subagent_done") as ChatFrame.Events)
+
+        val done = reducer.timeline!!
+        assertEquals(58L, done.seq)
+        assertEquals(running.items.size, done.items.size)
+        val card = done.items.single { it.id == "sa:sess-7f2a-agent-1" } as ChatItem.Subagent
+        assertEquals(SubagentState.IDLE, card.state)
+        assertEquals("end_turn", card.stopReason)
+        assertEquals("The login handler checks the user in login.py, line 12.", card.result)
+        assertFalse(card.canCancel)
+        assertEquals(emptyList<ChatPlanEntry>(), card.plan)
+    }
+
+    @Test
+    fun promptSuggestions_decode_andTheTurnStartWithdrawsThem() {
+        val reducer = loaded().apply {
+            apply(batch())
+            for (name in listOf(
+                "events_remove",
+                "events_sign_in",
+                "events_background_cleared",
+                "events_limit_wait",
+                "events_limit_wait_cleared",
+                "events_subagent_running",
+                "events_subagent_done",
+            )) {
+                apply(server(name) as ChatFrame.Events)
+            }
+        }
+        val frame = server("events_prompt_suggestions") as ChatFrame.Events
+
+        val offered = frame.events.first() as ChatEvent.StatePatch
+        assertEquals(listOf("Run the tests and fix what breaks"), ChatJson.state(offered.patch).promptSuggestions)
+        val reduction = reducer.apply(frame)
+
+        assertNull(reduction.sync)
+        val started = reducer.timeline!!
+        assertEquals(60L, started.seq)
+        assertEquals(ChatStatus.RUNNING, started.state.status)
+        assertEquals(emptyList<String>(), started.state.promptSuggestions)
+    }
+
+    @Test
+    fun forkEvents_offerTheForksAndMarkTheAnswer_andTheResultNamesTheNewSession() {
+        val reducer = loaded()
+        // The snapshot is from an agent without fork: it offers none.
+        assertFalse(reducer.timeline!!.state.forkChat)
+        assertFalse(reducer.timeline!!.state.forkAtAnswer)
+        assertFalse((reducer.timeline!!.items.single { it.id == "m:3" } as ChatItem.Agent).forkPoint)
+        reducer.apply(batch())
+        for (name in listOf(
+            "events_remove",
+            "events_sign_in",
+            "events_background_cleared",
+            "events_limit_wait",
+            "events_limit_wait_cleared",
+            "events_subagent_running",
+            "events_subagent_done",
+            "events_prompt_suggestions",
+        )) {
+            reducer.apply(server(name) as ChatFrame.Events)
+        }
+
+        val reduction = reducer.apply(server("events_fork") as ChatFrame.Events)
+
+        assertNull(reduction.sync)
+        val timeline = reducer.timeline!!
+        assertEquals(62L, timeline.seq)
+        assertTrue(timeline.state.forkChat)
+        assertTrue(timeline.state.forkAtAnswer)
+        assertEquals(
+            ChatItem.Agent("m:4", "Fixed: the token is now checked before the redirect.", forkPoint = true),
+            timeline.items.single { it.id == "m:4" },
+        )
+
+        val data = (server("result_fork") as ChatFrame.Result).data!!
+        val forked = ChatProtocol.forkResult(data)!!
+        assertEquals("5e0c7a9b21f4", forked.sessionId)
+        assertEquals("5e0c7a9b21f4", forked.session?.session_id)
+        assertTrue(forked.session!!.isChat)
+        // A row of another session is not the new one's: the client opens the id alone.
+        val row = data["session"] as JsonObject
+        val otherRow = JsonObject(data + ("session" to JsonObject(row + ("session_id" to JsonPrimitive("other")))))
+        assertEquals(ChatForkResult("5e0c7a9b21f4", null), ChatProtocol.forkResult(otherRow))
+        assertNull(ChatProtocol.forkResult(JsonObject(mapOf("session" to row))))
     }
 
     @Test

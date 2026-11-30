@@ -29,6 +29,11 @@ export const queryKeys = {
   /** The account's order of the create-session mode picker's cards. */
   sessionModeOrder: () => ['session-mode-order'] as const,
   /**
+   * Cloud voice input for the account: whether it is offered and works, the
+   * limits, today's use, and the per-agent engine choices.
+   */
+  cloudVoice: () => ['cloud-voice'] as const,
+  /**
    * One in-flight device-code pairing request.
    *
    * Polled rather than pushed: pairing is a short foreground handshake with no
@@ -129,6 +134,12 @@ export const queryKeys = {
    * install / cancel / remove answers.
    */
   voiceStatus: (agentId: string) => ['agent', agentId, 'voice'] as const,
+  /**
+   * The agent's own settings (keep awake). Written by `agent_settings.changed`
+   * (a full snapshot, republished on every events-channel connect) and by the
+   * write answers.
+   */
+  agentSettings: (agentId: string) => ['agent', agentId, 'settings'] as const,
   /**
    * `capabilities.fs.dirs` for the path fields. Its own key rather than an
    * observer of `agentCapabilities`, whose wizard observer deliberately keeps

@@ -45,7 +45,10 @@ final class ChatSessionModel {
 
     private(set) var items: [ChatItem] = []
     private(set) var state = ChatState() {
-        didSet { syncReviewMeter() }
+        didSet {
+            syncReviewMeter()
+            spendSuggestionIfDrafting()
+        }
     }
     private(set) var hasSnapshot = false
     private(set) var truncated = false
@@ -62,12 +65,28 @@ final class ChatSessionModel {
         didSet { syncReviewMeter() }
     }
 
-    var composerText = ""
+    var composerText = "" {
+        didSet {
+            spendSuggestionIfDrafting()
+            refreshMentions()
+        }
+    }
+    /// The suggestion the user used or typed over: it does not come back when
+    /// the composer is empty again.
+    private(set) var spentPromptSuggestion: String?
     /// The composer's selection in character offsets (iOS 18+); nil inserts at the end.
-    var composerSelection: Range<Int>?
+    var composerSelection: Range<Int>? {
+        didSet { refreshMentions() }
+    }
+    /// The agent's matches for the `@` token at the cursor; empty when none applies.
+    private(set) var mentionFiles: [SessionFileEntry] = []
     private(set) var composerCursorRequest = 0
-    private(set) var attachments: [ChatComposerImage] = []
-    private(set) var preparingImages = 0
+    private(set) var attachments: [ChatComposerImage] = [] {
+        didSet { spendSuggestionIfDrafting() }
+    }
+    private(set) var preparingImages = 0 {
+        didSet { spendSuggestionIfDrafting() }
+    }
     private var pendingImageLoads: Set<UUID> = []
     var message: ToastMessage?
 
@@ -80,9 +99,24 @@ final class ChatSessionModel {
     private(set) var restarting = false
     /// A `new_conversation` this client sent has no result yet.
     private(set) var startingNew = false
+    /// A `fork` this client sent has no result yet.
+    private(set) var forking = false
+    /// The answer that fork keeps the chat up to; nil for the whole chat.
+    private(set) var forkingItemId: String?
+    /// The chat this screen forked, until the screen opens it.
+    private(set) var openedFork: ChatForkResult?
+    /// Subagents with a Stop in flight, until their item changes or the stop fails.
+    private(set) var stoppingSubagents: Set<String> = []
     /// Rows the user expanded; kept here so a row scrolled out of the lazy
     /// list comes back the way it was left.
     private(set) var expandedItems: Set<String> = []
+
+    /// The `@` token (start, query) the last listing was asked for, so cursor moves do not ask again.
+    @ObservationIgnored private var mentionRequest: (start: Int, query: String)?
+    @ObservationIgnored private var mentionTask: Task<Void, Never>?
+    /// Files picked from the `@` suggestions for the draft, as their tokens name them.
+    @ObservationIgnored private var pickedMentions: [String] = []
+    @ObservationIgnored private let listSessionFiles: SessionFilesLister?
 
     @ObservationIgnored private var timeline = ChatTimeline()
     @ObservationIgnored private let clientId = String(UUID().uuidString.prefix(8)).lowercased()
@@ -102,7 +136,11 @@ final class ChatSessionModel {
     @ObservationIgnored private var detachTask: Task<Void, Never>?
     @ObservationIgnored private let outbound: AsyncStream<Outbound>
     @ObservationIgnored private let outboundContinuation: AsyncStream<Outbound>.Continuation
-    @ObservationIgnored private var screenVisible = false
+    /// Chat screens showing this model. Usually one, but two can overlap: a
+    /// push of the same session, or a new screen that appears before the old one
+    /// disappears. A single flag would read "hidden" while one is on screen.
+    @ObservationIgnored private var visibleScreens = 0
+    private var screenVisible: Bool { visibleScreens > 0 }
     @ObservationIgnored private var appActive = true
     /// Healthy use of this visit, for the review prompt.
     @ObservationIgnored private var reviewMeter = HealthyTimeMeter()
@@ -120,15 +158,17 @@ final class ChatSessionModel {
     }
 
     private enum PendingCommand {
-        case prompt(text: String, images: [ChatComposerImage])
+        case prompt(text: String, images: [ChatComposerImage], mentions: [String])
         case setConfig(configId: String)
         case respond(requestId: String)
         case signIn(requestId: String)
         case dequeue(queueId: String)
         case steer(queueId: String)
         case cancel
+        case cancelSubagent(subagentId: String)
         case restart
         case newConversation
+        case fork
 
         var configId: String? {
             if case .setConfig(let configId) = self { return configId }
@@ -142,7 +182,8 @@ final class ChatSessionModel {
         sessionManager: SessionManager,
         tokenStore: TokenStore,
         foregroundSessionTracker: ForegroundSessionTracker,
-        reviewPrompt: ReviewPromptCoordinator
+        reviewPrompt: ReviewPromptCoordinator,
+        listSessionFiles: SessionFilesLister? = nil
     ) {
         self.sessionId = sessionId
         self.webSocketFactory = webSocketFactory
@@ -150,6 +191,7 @@ final class ChatSessionModel {
         self.tokenStore = tokenStore
         self.foregroundSessionTracker = foregroundSessionTracker
         self.reviewPrompt = reviewPrompt
+        self.listSessionFiles = listSessionFiles
         (outbound, outboundContinuation) = AsyncStream.makeStream(of: Outbound.self)
     }
 
@@ -173,6 +215,43 @@ final class ChatSessionModel {
 
     var showsStop: Bool { isRunning && !hasDraft }
 
+    /// The agent's predicted next prompt, while the chat can take it now: an
+    /// empty composer, ready, live, not restarting, with no request card and no
+    /// queued message.
+    var promptSuggestion: String? {
+        guard let suggestion = state.promptSuggestions.first, suggestion != spentPromptSuggestion,
+              isLive, !sessionClosed, !restarting, !startingNew, phase == .ready,
+              state.requests.isEmpty, state.queue.isEmpty,
+              composerText.isEmpty, attachments.isEmpty, preparingImages == 0
+        else { return nil }
+        return suggestion
+    }
+
+    /// Fills the composer with `text`, the cursor at the end. It never sends:
+    /// the user reads or edits it, then taps Send.
+    func applyPromptSuggestion(_ text: String) {
+        spentPromptSuggestion = text
+        composerText = text
+        composerSelection = nil
+        if #available(iOS 18.0, *) {
+            composerSelection = composerText.count..<composerText.count
+            composerCursorRequest += 1
+        }
+    }
+
+    /// Spent once the composer gets content. A withdrawn list (a new turn)
+    /// resets it, so the next turn may offer the same text again.
+    private func spendSuggestionIfDrafting() {
+        guard let suggestion = state.promptSuggestions.first else {
+            if spentPromptSuggestion != nil { spentPromptSuggestion = nil }
+            return
+        }
+        guard suggestion != spentPromptSuggestion,
+              !composerText.isEmpty || !attachments.isEmpty || preparingImages > 0
+        else { return }
+        spentPromptSuggestion = suggestion
+    }
+
     var canAttachImages: Bool { state.promptImages && attachments.count + preparingImages < Self.maxImages }
 
     /// The tool call ids a pending permission request is waiting on.
@@ -187,20 +266,26 @@ final class ChatSessionModel {
     // MARK: - Lifecycle
 
     func markVisible() {
-        reviewPrompt.terminalVisitStarted()
-        screenVisible = true
+        visibleScreens += 1
+        if visibleScreens == 1 {
+            reviewPrompt.terminalVisitStarted()
+        }
         foregroundSessionTracker.setVisible(sessionId)
         syncWatch()
     }
 
     func markHidden() {
+        guard visibleScreens > 0 else { return }
+        visibleScreens -= 1
+        guard visibleScreens == 0 else { return }
         reportReviewVisit()
-        screenVisible = false
         foregroundSessionTracker.clearVisible(sessionId)
         syncWatch()
     }
 
     func setAppActive(_ active: Bool) {
+        // Every appearing screen reports the scene phase; only a change matters.
+        guard active != appActive else { return }
         appActive = active
         syncWatch()
     }
@@ -384,6 +469,9 @@ final class ChatSessionModel {
             configOverrides = configOverrides.filter { inFlight.contains($0.key) }
         }
         if changes.contains(.items) {
+            if !stoppingSubagents.isEmpty {
+                pruneStoppingSubagents(old: items, new: timeline.items)
+            }
             items = timeline.items
             truncated = timeline.truncated
             itemsVersion &+= 1
@@ -410,6 +498,19 @@ final class ChatSessionModel {
         enqueue(.sync(id: nextCommandId(), epoch: request.epoch, afterSeq: request.afterSeq), pending: nil)
     }
 
+    private func pruneStoppingSubagents(old: [ChatItem], new: [ChatItem]) {
+        func subagent(_ id: String, _ items: [ChatItem]) -> ChatSubagent? {
+            for item in items {
+                if case .subagent(let subagent) = item.body, subagent.subagentId == id { return subagent }
+            }
+            return nil
+        }
+        stoppingSubagents = stoppingSubagents.filter { id in
+            guard let current = subagent(id, new) else { return false }
+            return current == subagent(id, old)
+        }
+    }
+
     private func pruneOptimisticState() {
         let requestIds = Set(state.requests.map(\.id))
         answering = answering.filter { requestIds.contains($0.key) }
@@ -427,9 +528,9 @@ final class ChatSessionModel {
     private func handleResult(_ result: ChatResultFrame) {
         guard let id = result.id, let command = takePending(id) else { return }
         switch command {
-        case .prompt(let text, let images):
+        case .prompt(let text, let images, let mentions):
             guard !result.ok else { return }
-            restoreDraft(text: text, images: images)
+            restoreDraft(text: text, images: images, mentions: mentions)
             message = ToastMessage(text: result.error ?? "The message was not sent", tone: .danger)
         case .setConfig(let configId):
             guard !result.ok else { return }
@@ -462,6 +563,10 @@ final class ChatSessionModel {
             if !result.ok, let error = result.error {
                 message = ToastMessage(text: error, tone: .danger)
             }
+        case .cancelSubagent(let subagentId):
+            guard !result.ok else { return }
+            stoppingSubagents.remove(subagentId)
+            message = ToastMessage(text: result.error ?? "The subagent was not stopped", tone: .danger)
         case .restart:
             restarting = false
             if !result.ok {
@@ -472,6 +577,19 @@ final class ChatSessionModel {
             if !result.ok {
                 message = ToastMessage(text: result.error ?? "Could not start a new conversation", tone: .danger)
             }
+        case .fork:
+            forking = false
+            forkingItemId = nil
+            guard result.ok else {
+                reviewPrompt.noteError()
+                message = ToastMessage(text: result.error ?? "Could not fork the chat", tone: .danger)
+                return
+            }
+            guard let forked = ChatForkResult(data: result.data) else {
+                message = ToastMessage(text: "Could not open the forked chat", tone: .danger)
+                return
+            }
+            openedFork = forked
         case .signIn(let requestId):
             // The request stays across its stages, so the spinner ends with the result.
             answering[requestId] = nil
@@ -507,6 +625,9 @@ final class ChatSessionModel {
         configOverrides = [:]
         restarting = false
         startingNew = false
+        forking = false
+        forkingItemId = nil
+        stoppingSubagents = []
         pending = pending.filter { _, command in
             if case .prompt = command { return true }
             return false
@@ -516,8 +637,8 @@ final class ChatSessionModel {
     private func sendFailed(_ commandId: String?, promptNotice: String = "Not sent. Check the connection.") {
         guard let commandId, let command = takePending(commandId) else { return }
         switch command {
-        case .prompt(let text, let images):
-            restoreDraft(text: text, images: images)
+        case .prompt(let text, let images, let mentions):
+            restoreDraft(text: text, images: images, mentions: mentions)
             message = ToastMessage(text: promptNotice, tone: .danger)
         case .setConfig(let configId):
             configOverrides[configId] = nil
@@ -529,6 +650,11 @@ final class ChatSessionModel {
             restarting = false
         case .newConversation:
             startingNew = false
+        case .fork:
+            forking = false
+            forkingItemId = nil
+        case .cancelSubagent(let subagentId):
+            stoppingSubagents.remove(subagentId)
         case .cancel:
             break
         }
@@ -569,13 +695,14 @@ final class ChatSessionModel {
         deadlines = [:]
     }
 
-    private func restoreDraft(text: String, images: [ChatComposerImage]) {
+    private func restoreDraft(text: String, images: [ChatComposerImage], mentions: [String]) {
         if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             composerText = text
         } else if !text.isEmpty {
             composerText = text + "\n" + composerText
         }
         composerSelection = nil
+        pickedMentions = mentions + pickedMentions.filter { !mentions.contains($0) }
         var total = 0
         attachments = (images + attachments).prefix(Self.maxImages).filter { image in
             total += image.payload.data.utf8.count
@@ -609,17 +736,31 @@ final class ChatSessionModel {
             return
         }
         let images = attachments
+        let mentions = ChatMentions.inText(text, picked: pickedMentions)
+        pickedMentions = []
         composerText = ""
         composerSelection = nil
         attachments = []
         followRequests &+= 1
         let id = nextCommandId()
-        enqueue(.prompt(id: id, text: text, images: images.map(\.payload)), pending: .prompt(text: text, images: images))
+        enqueue(
+            .prompt(id: id, text: text, images: images.map(\.payload), mentions: mentions),
+            pending: .prompt(text: text, images: images, mentions: mentions)
+        )
     }
 
     func stop() {
         guard isLive, isRunning, !state.cancelling else { return }
         enqueue(.cancel(id: nextCommandId()), pending: .cancel)
+    }
+
+    func cancelSubagent(_ subagentId: String) {
+        guard isLive, !stoppingSubagents.contains(subagentId) else { return }
+        stoppingSubagents.insert(subagentId)
+        enqueue(
+            .cancelSubagent(id: nextCommandId(), subagentId: subagentId),
+            pending: .cancelSubagent(subagentId: subagentId)
+        )
     }
 
     func setConfig(_ option: ChatConfigOption, to value: ChatConfigValue) {
@@ -720,6 +861,45 @@ final class ChatSessionModel {
         enqueue(.newConversation(id: nextCommandId()), pending: .newConversation)
     }
 
+    /// **Fork chat** in the `⋯` menu; `canFork` says whether a fork can be sent now.
+    var offersForkChat: Bool { state.fork.chat && !sessionClosed }
+
+    /// **Fork from here** on the answers marked `fork_point`.
+    var offersForkAtAnswer: Bool { state.fork.atAnswer && !sessionClosed }
+
+    /// The agent refuses a fork while a turn runs or the chat starts: the
+    /// control says so by being disabled.
+    var canFork: Bool { isLive && !sessionClosed && !restarting && !startingNew && !forking && phase == .ready }
+
+    /// A whole-chat fork also needs a conversation to copy.
+    var canForkChat: Bool {
+        canFork && items.contains { item in
+            switch item.body {
+            case .user, .agent: return true
+            default: return false
+            }
+        }
+    }
+
+    /// Copies the conversation into a new chat: all of it, or up to the answer `itemId`.
+    func fork(itemId: String?) {
+        guard canFork, offersForkChat, itemId == nil || offersForkAtAnswer else {
+            if !forking {
+                message = ToastMessage(text: "Could not fork the chat now. Try again.", tone: .danger)
+            }
+            return
+        }
+        forking = true
+        forkingItemId = itemId
+        enqueue(.fork(id: nextCommandId(), itemId: itemId), pending: .fork)
+    }
+
+    /// The forked chat to open, once: the screen that opens it takes it.
+    func takeOpenedFork() -> ChatForkResult? {
+        defer { openedFork = nil }
+        return openedFork
+    }
+
     func toggleExpanded(_ id: String) {
         if expandedItems.remove(id) == nil {
             expandedItems.insert(id)
@@ -740,6 +920,57 @@ final class ChatSessionModel {
         if #available(iOS 18.0, *) {
             composerSelection = result.cursor..<result.cursor
             composerCursorRequest += 1
+        }
+    }
+
+    /// Replaces the `@` token at the cursor with `entry`; a folder keeps the list open inside it.
+    func pickMention(_ entry: SessionFileEntry) {
+        guard let token = ChatMentions.token(
+            in: composerText, cursor: mentionCursor ?? composerText.count, picked: pickedMentions
+        ) else { return }
+        let value = ChatMentions.value(path: entry.path, dir: entry.dir)
+        let result = ChatMentions.insert(value, replacing: token, in: composerText)
+        pickedMentions.removeAll { $0 == value }
+        pickedMentions.append(value)
+        composerSelection = nil
+        composerText = result.text
+        if #available(iOS 18.0, *) {
+            composerSelection = result.cursor..<result.cursor
+            composerCursorRequest += 1
+        }
+    }
+
+    /// The cursor for the `@` token: the end of the text where the selection
+    /// is unknown (before iOS 18); nil while a range is selected.
+    private var mentionCursor: Int? {
+        guard let selection = composerSelection else { return composerText.count }
+        return selection.isEmpty ? selection.upperBound : nil
+    }
+
+    /// Asks the agent for matches when the cursor sits in an `@` token, after a short pause.
+    private func refreshMentions() {
+        guard listSessionFiles != nil, state.promptMentions, isLive, !sessionClosed,
+              let cursor = mentionCursor,
+              let token = ChatMentions.token(in: composerText, cursor: cursor, picked: pickedMentions)
+        else {
+            mentionTask?.cancel()
+            mentionTask = nil
+            mentionRequest = nil
+            if !mentionFiles.isEmpty { mentionFiles = [] }
+            return
+        }
+        if let last = mentionRequest, last.start == token.start, last.query == token.query { return }
+        // Another token: the list of the last one does not apply to it.
+        if mentionRequest?.start != token.start, !mentionFiles.isEmpty { mentionFiles = [] }
+        mentionRequest = (token.start, token.query)
+        mentionTask?.cancel()
+        mentionTask = Task { [weak self, sessionId, listSessionFiles] in
+            try? await Task.sleep(for: ChatMentions.debounce)
+            guard !Task.isCancelled, let listSessionFiles else { return }
+            // No suggestions is the whole failure mode: the user types the path.
+            let entries = (try? await listSessionFiles(sessionId, token.query)) ?? []
+            guard !Task.isCancelled else { return }
+            self?.mentionFiles = entries
         }
     }
 

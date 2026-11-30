@@ -1,5 +1,85 @@
 # mobaide_agent Changelog
 
+## [0.3.40](https://github.com/syrax90/mobaide/compare/agent-v0.3.39...agent-v0.3.40) (2026-11-30)
+
+
+### Features
+
+* **agent,server:** sign pairings with the relay key only and pin the installer's signature check ([#1014](https://github.com/syrax90/mobaide/issues/1014)) ([31dfdad](https://github.com/syrax90/mobaide/commit/31dfdad23b8ab5c7a7c41d1b4148ea51dd5bd78f))
+
+## [0.3.39](https://github.com/syrax90/mobaide/compare/agent-v0.3.38...agent-v0.3.39) (2026-11-28)
+
+
+### Features
+
+* **agent,android,ios,web:** add @ file mentions to the chat composer ([#1002](https://github.com/syrax90/mobaide/issues/1002)) ([434048d](https://github.com/syrax90/mobaide/commit/434048d4fee92d5d0d0058a81ede76eb6d15af10))
+* **agent,android,ios,web:** fork a chat from a chosen answer ([#1001](https://github.com/syrax90/mobaide/issues/1001)) ([18ab4ba](https://github.com/syrax90/mobaide/commit/18ab4bafe97f6d9a0604f6466e36b4893c577b75))
+* **agent,server,android,ios,web:** answer chat permission requests from the notification ([#1000](https://github.com/syrax90/mobaide/issues/1000)) ([c4ac9ee](https://github.com/syrax90/mobaide/commit/c4ac9eee8c7f4e81a9db2d16ffb937e44c01f842))
+* **agent:** show the session cost in Pi chats for pay-per-token logins ([#998](https://github.com/syrax90/mobaide/issues/998)) ([cd52680](https://github.com/syrax90/mobaide/commit/cd52680655d94b25a90b8be9672d13bff4227c4d))
+
+
+### Bug Fixes
+
+* **agent:** keep @ mention suggestions right on a slow first listing ([#1007](https://github.com/syrax90/mobaide/issues/1007)) ([1ea942d](https://github.com/syrax90/mobaide/commit/1ea942d33df2aa6675905d60394e2dccd3effdf6))
+* **agent:** list branches pushed since the last fetch in the base branch picker ([#1004](https://github.com/syrax90/mobaide/issues/1004)) ([74ba40b](https://github.com/syrax90/mobaide/commit/74ba40be8bfa95f169ee1c5dd89a90efe1d8fe38))
+* **agent:** open Codex chat forks by making them in a process of their own ([#1008](https://github.com/syrax90/mobaide/issues/1008)) ([66b93af](https://github.com/syrax90/mobaide/commit/66b93af043e47ae0c8eff7a2f8355665c4e7da93))
+
+## [0.3.38](https://github.com/syrax90/mobaide/compare/agent-v0.3.37...agent-v0.3.38) (2026-11-27)
+
+
+### Features
+
+* **agent,android,ios,web:** offer Claude's predicted next prompt as a tap-to-fill chip ([#991](https://github.com/syrax90/mobaide/issues/991)) ([9fdd560](https://github.com/syrax90/mobaide/commit/9fdd5602c0c95a74b904a42b63bff62b953a78d2))
+* **agent,server,android,ios:** harden the agent update trust chain ([#996](https://github.com/syrax90/mobaide/issues/996)) ([07ffd63](https://github.com/syrax90/mobaide/commit/07ffd633bb54b79a1db62f90683eb662d245d7f0))
+* **agent:** offer Send now in Antigravity chats ([#990](https://github.com/syrax90/mobaide/issues/990)) ([5472094](https://github.com/syrax90/mobaide/commit/5472094253bf64c1d973b56ca7adcd9324aa6fa9))
+
+## [0.3.37](https://github.com/syrax90/mobaide/compare/agent-v0.3.36...agent-v0.3.37) (2026-11-25)
+
+
+### Features
+
+* **agent,android,ios,web:** offer Codex Auto review as a launch choice ([#983](https://github.com/syrax90/mobaide/issues/983)) ([035ace9](https://github.com/syrax90/mobaide/commit/035ace9c934b03028284d102510cf9ed430cdb2d))
+* **agent,android,ios,web:** show Claude, Codex and Cursor subagents as cards in chat ([#985](https://github.com/syrax90/mobaide/issues/985)) ([0e31007](https://github.com/syrax90/mobaide/commit/0e310072b5a55562fd158459cf98f662ff3aac53))
+
+
+### Bug Fixes
+
+* **agent:** bump claude-agent-acp from 0.108.1 to 0.110.1 ([#982](https://github.com/syrax90/mobaide/issues/982)) ([c62bd99](https://github.com/syrax90/mobaide/commit/c62bd9937bf28535592110ced04e69806b3b468d))
+
+## [0.3.36](https://github.com/syrax90/mobaide/compare/agent-v0.3.35...agent-v0.3.36) (2026-11-25)
+
+
+### Features
+
+* **agent,android,ios,web:** keep the computer awake ([#957](https://github.com/syrax90/mobaide/issues/957)) ([83a6d10](https://github.com/syrax90/mobaide/commit/83a6d10d73d3dc318273c6eff3e0a61bf2a62ca1))
+* **agent:** show the working state for Codex and Antigravity sessions ([#958](https://github.com/syrax90/mobaide/issues/958)) ([c22c37b](https://github.com/syrax90/mobaide/commit/c22c37b13073f16853732307652b3d96d56d8f4a))
+
+
+### Bug Fixes
+
+* **agent,android,ios,web:** make the No memory toggle turn off Claude Code auto memory ([#978](https://github.com/syrax90/mobaide/issues/978)) ([0d7f422](https://github.com/syrax90/mobaide/commit/0d7f4226cd42fc4412550a31a65621e73c943303))
+* **agent,android,ios,web:** show the next scan time on the Auto Scan detail screen ([#956](https://github.com/syrax90/mobaide/issues/956)) ([11fa545](https://github.com/syrax90/mobaide/commit/11fa54591869b3946d649f2d5aa2f5b7d160f7cc))
+
+## [0.3.35](https://github.com/syrax90/mobaide/compare/agent-v0.3.34...agent-v0.3.35) (2026-11-22)
+
+
+### Features
+
+* **agent,android,ios,web:** add API key sign-in for Pi providers ([#944](https://github.com/syrax90/mobaide/issues/944)) ([1377f4a](https://github.com/syrax90/mobaide/commit/1377f4a425690b1f32777c26b2cd7177653570fe))
+* **agent,android,ios,web:** continue a Claude chat automatically when the usage limit resets ([#938](https://github.com/syrax90/mobaide/issues/938)) ([bcf8f36](https://github.com/syrax90/mobaide/commit/bcf8f36d07378e44eb0e88ece8553ce2880d7041))
+* **agent,android,ios,web:** delete sessions from the Continue a session list ([#943](https://github.com/syrax90/mobaide/issues/943)) ([6b4a0a1](https://github.com/syrax90/mobaide/commit/6b4a0a1aff07eaf18b8c39a55fcb423221eb810a))
+* **agent,android,ios,web:** follow background work in OpenCode, Copilot and Antigravity chats ([#936](https://github.com/syrax90/mobaide/issues/936)) ([9ce7e71](https://github.com/syrax90/mobaide/commit/9ce7e712cb1cb74631eb6394930b543d144b8a97))
+* **agent,ios:** raise your-turn, approval and activity alerts for Junie terminal sessions ([#945](https://github.com/syrax90/mobaide/issues/945)) ([f2eed77](https://github.com/syrax90/mobaide/commit/f2eed77a48f36ee9ea45c4a2826215c8a50c6a7a))
+
+
+### Bug Fixes
+
+* **agent:** bound worktree git calls and create sessions off the event loop ([#935](https://github.com/syrax90/mobaide/issues/935)) ([a198758](https://github.com/syrax90/mobaide/commit/a198758796b24de5b3fc04231ed7d4ccd3b20916))
+* **agent:** bump claude-agent-acp from 0.101.0 to 0.108.1 ([#934](https://github.com/syrax90/mobaide/issues/934)) ([39e61a5](https://github.com/syrax90/mobaide/commit/39e61a5e2dddd8584bfa9b858b1ded62d4a397af))
+* **agent:** bump codex-acp from 2.5.0 to 2.7.0 ([#940](https://github.com/syrax90/mobaide/issues/940)) ([e0f511d](https://github.com/syrax90/mobaide/commit/e0f511d0c6653169a8a7c33e742870f3fbe262cd))
+* **agent:** detect CLIs installed after the agent started ([#946](https://github.com/syrax90/mobaide/issues/946)) ([f5aa0b7](https://github.com/syrax90/mobaide/commit/f5aa0b799ef45680d78642ff3a6a12487a19c297))
+* **agent:** keep OpenCode voice cleanup free of Claude Code context ([#941](https://github.com/syrax90/mobaide/issues/941)) ([b4c6806](https://github.com/syrax90/mobaide/commit/b4c6806cd677f385e0daa4cc7a3fd4f2d2cfa692))
+
 ## [0.3.34](https://github.com/syrax90/mobaide/compare/agent-v0.3.33...agent-v0.3.34) (2026-11-20)
 
 

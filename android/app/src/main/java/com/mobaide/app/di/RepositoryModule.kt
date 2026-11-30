@@ -12,13 +12,14 @@ import com.mobaide.app.data.network.AutoScanWsClient
 import com.mobaide.app.data.network.CentralApi
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.WebSocketManager
-import com.mobaide.app.data.auth.ConnectionStore
 import com.mobaide.app.data.auth.DeviceIdentityStore
 import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.data.repository.AgentSettingsRepository
 import com.mobaide.app.data.repository.AgentUpdateRepository
 import com.mobaide.app.data.repository.AgentVersionMonitor
 import com.mobaide.app.data.repository.AuthRepository
 import com.mobaide.app.data.repository.AutoScanRepository
+import com.mobaide.app.data.repository.CloudVoiceRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.DeviceRepository
 import com.mobaide.app.data.repository.GitRepository
@@ -71,18 +72,12 @@ object RepositoryModule {
     @Provides
     @Singleton
     fun provideAuthRepository(
-        restApi: RestApi,
         centralApi: CentralApi,
-        tokenStore: TokenStore,
         userIdentityStore: UserIdentityStore,
         sessionManager: SessionManager,
-        connectionStore: ConnectionStore,
         deviceIdentityStore: DeviceIdentityStore,
     ): AuthRepository {
-        return AuthRepository(
-            restApi, centralApi, tokenStore, userIdentityStore, sessionManager,
-            connectionStore, deviceIdentityStore,
-        )
+        return AuthRepository(centralApi, userIdentityStore, sessionManager, deviceIdentityStore)
     }
 
     @Provides
@@ -153,6 +148,16 @@ object RepositoryModule {
 
     @Provides
     @Singleton
+    fun provideAgentSettingsRepository(
+        restApi: RestApi,
+        eventBus: AgentEventBus,
+        sessionManager: SessionManager,
+    ): AgentSettingsRepository {
+        return AgentSettingsRepository(restApi, eventBus, sessionManager)
+    }
+
+    @Provides
+    @Singleton
     fun providePathSuggestionRepository(
         restApi: RestApi,
         tokenStore: TokenStore,
@@ -219,6 +224,15 @@ object RepositoryModule {
 
     @Provides
     @Singleton
+    fun provideCloudVoiceRepository(
+        centralApi: CentralApi,
+        userIdentityStore: UserIdentityStore,
+    ): CloudVoiceRepository {
+        return CloudVoiceRepository(centralApi, userIdentityStore)
+    }
+
+    @Provides
+    @Singleton
     fun provideUserEventBus(
         webSocketManager: WebSocketManager,
         sessionManager: SessionManager,
@@ -228,6 +242,7 @@ object RepositoryModule {
         shortcutsRepository: ShortcutsRepository,
         customAgentTypesRepository: CustomAgentTypesRepository,
         agentPairedConversion: AgentPairedConversion,
+        cloudVoiceRepository: CloudVoiceRepository,
     ): UserEventBus {
         return UserEventBus(
             webSocketManager,
@@ -238,6 +253,7 @@ object RepositoryModule {
             shortcutsRepository,
             customAgentTypesRepository,
             agentPairedConversion,
+            cloudVoiceRepository,
         )
     }
 

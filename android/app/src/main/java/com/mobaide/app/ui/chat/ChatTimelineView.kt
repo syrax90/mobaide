@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.Badge
@@ -81,12 +84,14 @@ import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
 import com.mobaide.app.ui.common.pixel.PixelFab
+import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.pixelFrame
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.theme.pixel
 
 const val CHAT_TIMELINE_TAG = "chat_timeline"
 const val CHAT_STEPS_ROW_TAG = "chat_steps_row"
+const val CHAT_FORK_BUTTON_TAG = "chat_fork_button"
 
 /**
  * The conversation, newest at the bottom. Laid out reversed so the list stays
@@ -100,14 +105,33 @@ fun ChatTimeline(
     onRestart: () -> Unit,
     modifier: Modifier = Modifier,
     focusView: Boolean = false,
+    onStopSubagent: (String) -> Unit = {},
+    /** Offers **Fork from here** on the answers marked `fork_point`; null offers none. */
+    onFork: ((itemId: String) -> Unit)? = null,
 ) {
     val items = ui.items
+    val forkEnabled = ui.canFork
+    val forkingItemId = ui.forkingItemId
     val streamingId = ui.streamingItemId
     val waitingTools = ui.waitingToolIds
     val running = ui.running
     var openSteps by rememberSaveable(stateSaver = OpenStepsSaver) { mutableStateOf(emptySet<String>()) }
-    val rows = remember(items, focusView, running, waitingTools, openSteps) {
-        chatTimelineRows(items, focusView, running, waitingTools, openSteps)
+    val subagents = remember(items) { chatSubagentTree(items) }
+    val stoppingSubagents = ui.stoppingSubagents.keys
+    val canAct = ui.canAct
+    val rows = remember(items, subagents, focusView, running, waitingTools, openSteps) {
+        chatTimelineRows(items, focusView, running, waitingTools, openSteps, subagents)
+    }
+    val subagentContext = remember(subagents, waitingTools, stoppingSubagents, canAct, openSteps, onStopSubagent) {
+        SubagentCardContext(
+            tree = subagents,
+            waitingToolIds = waitingTools,
+            stopping = stoppingSubagents,
+            canAct = canAct,
+            open = openSteps,
+            onToggle = { key -> openSteps = if (key in openSteps) openSteps - key else openSteps + key },
+            onStop = onStopSubagent,
+        )
     }
     val reversed = remember(rows) { rows.asReversed() }
     val canRestart = ui.state.status == ChatStatus.ERROR && ui.live && !ui.sessionClosed
@@ -122,7 +146,7 @@ fun ChatTimeline(
         items(
             items = reversed,
             key = { it.key },
-            contentType = { row -> if (row is ChatTimelineRow.Item) row.item::class else ChatTimelineRow.Steps::class },
+            contentType = { row -> if (row is ChatTimelineRow.Item) row.item::class else row::class },
         ) { row ->
             when (row) {
                 is ChatTimelineRow.Steps -> StepsRow(
@@ -131,14 +155,27 @@ fun ChatTimeline(
                         openSteps = if (row.key in openSteps) openSteps - row.key else openSteps + row.key
                     },
                 )
+                is ChatTimelineRow.Subagents -> ChatSubagentGroup(
+                    key = row.key,
+                    cards = row.cards,
+                    open = row.open,
+                    context = subagentContext,
+                )
                 is ChatTimelineRow.Item -> Box(
                     modifier = if (row.nested) Modifier.nestedStep(MaterialTheme.colorScheme.outlineVariant) else Modifier,
                 ) {
                     when (val item = row.item) {
                         is ChatItem.User -> UserBubble(item)
-                        is ChatItem.Agent -> AgentMessage(item, streaming = item.id == streamingId)
+                        is ChatItem.Agent -> AgentMessage(
+                            item,
+                            streaming = item.id == streamingId,
+                            onFork = onFork?.takeIf { item.forkPoint },
+                            forkEnabled = forkEnabled,
+                            forking = item.id == forkingItemId,
+                        )
                         is ChatItem.Thought -> ThoughtRow(item, streaming = item.id == streamingId)
                         is ChatItem.Tool -> ChatToolCard(item, waitingForApproval = item.id in waitingTools)
+                        is ChatItem.Subagent -> ChatSubagentCard(item, subagentContext)
                         is ChatItem.Notice -> NoticeBanner(item)
                         is ChatItem.Compaction -> CompactionDivider(item)
                         is ChatItem.TurnEnd -> TurnEndLabel(item)
@@ -228,6 +265,7 @@ private fun StepsRow(row: ChatTimelineRow.Steps, onToggle: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UserBubble(item: ChatItem.User) {
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -245,7 +283,11 @@ private fun UserBubble(item: ChatItem.User) {
                 }
             }
             if (item.attachments.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Wraps: a message can carry up to ten file chips named by their paths.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     item.attachments.forEach { AttachmentChip(it) }
                 }
             }
@@ -268,17 +310,23 @@ private fun AttachmentChip(attachment: ChatAttachment) {
             modifier = Modifier.size(14.dp),
         )
         Spacer(modifier = Modifier.width(4.dp))
-        Text(
+        MiddleEllipsisText(
             text = attachment.label,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+            modifier = Modifier.weight(1f, fill = false),
         )
     }
 }
 
 @Composable
-private fun AgentMessage(item: ChatItem.Agent, streaming: Boolean) {
+private fun AgentMessage(
+    item: ChatItem.Agent,
+    streaming: Boolean,
+    onFork: ((itemId: String) -> Unit)? = null,
+    forkEnabled: Boolean = true,
+    forking: Boolean = false,
+) {
     Column(modifier = Modifier.fillMaxWidth()) {
         if (item.text.isNotEmpty()) {
             SelectionContainer {
@@ -287,6 +335,27 @@ private fun AgentMessage(item: ChatItem.Agent, streaming: Boolean) {
         }
         if (streaming) {
             PixelBlinkCursor(height = 14.dp, modifier = Modifier.padding(top = 4.dp))
+        }
+        if (onFork != null) {
+            // A button, not a long-press menu: a long press selects the text.
+            PixelTextButton(
+                onClick = { onFork(item.id) },
+                enabled = forkEnabled,
+                modifier = Modifier.testTag(CHAT_FORK_BUTTON_TAG),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.CallSplit,
+                    contentDescription = null,
+                    tint = if (forkEnabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.pixel.gray,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (forking) "Forking…" else "Fork from here",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (forkEnabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.pixel.gray,
+                )
+            }
         }
     }
 }

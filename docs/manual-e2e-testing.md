@@ -14,6 +14,7 @@ One command, cross-platform (Windows / macOS / Linux), repeatable, and safe: **n
 - [What the script does](#what-the-script-does)
 - [What the script writes into your checkout](#what-the-script-writes-into-your-checkout)
 - [Connectivity modes](#connectivity-modes)
+- [Second agent in WSL (Windows)](#second-agent-in-wsl-windows)
 - [Day-2 commands](#day-2-commands)
 - [Troubleshooting](#troubleshooting)
 - [Production safety](#production-safety)
@@ -112,7 +113,7 @@ An explicit `--port` is remembered; bare re-runs reuse it.
 
 `MOBAIDE_ENV=test` on the **agent** selects the fake echo PTY backend — no real shells, no real CLIs — which suits the automated harness but not manual testing. The script therefore runs the agent in production mode by default. If you *want* the dependency-free echo mode (e.g. to verify the infrastructure on a machine with no CLIs), use `--fake-pty`, and `--fake-pty --smoke` to also drive one echo session end-to-end.
 
-Chat sessions follow the same switch. In production mode they run the real ACP adapters (Node.js on the PC and a signed-in `claude` or `codex`; for Antigravity, a signed-in `agy` that supports `agy acp`; for GitHub Copilot, a signed-in `copilot`; for Cursor, a signed-in `cursor-agent`; for Junie, a signed-in `junie`; for Pi, a signed-in `pi`, driven through the agent's own RPC bridge). `MOBAIDE_ACP_CODEX_COMMAND`, `MOBAIDE_ACP_ANTIGRAVITY_COMMAND`, `MOBAIDE_ACP_COPILOT_COMMAND`, `MOBAIDE_ACP_CURSOR_COMMAND` and `MOBAIDE_ACP_JUNIE_COMMAND` override the Codex adapter, the `agy acp` command, the `copilot --acp` command, the `cursor-agent acp` command and the `junie --acp=true` command. `MOBAIDE_ACP_PI_COMMAND` overrides the Pi chat command (it must speak ACP). With `--fake-pty` they run the scripted fake ACP agent (`mobaide_agent/mobaide/acp/fake_agent.py`), so every chat state is reachable without an account: the message text picks the scenario — `tools`, `permission`, `question`, `plan`, `markdown`, `slow` (also use it to try Send now), `external` (a message from another app), `fail`, `crash`, anything else echoes. To try the sign-in card, create the marker file named by `MOBAIDE_FAKE_ACP_SIGNED_OUT`: the fake agent then answers authRequired. `fake_agent.py login` is the scripted login command, and it clears the marker. Codex sessions use `--flavor codex` of the fake agent, Antigravity sessions use `--flavor antigravity`, Cursor sessions use `--flavor cursor`, Junie sessions use `--flavor junie`, and Pi sessions use `--flavor pi`. Continue a session lists two fake stored sessions.
+Chat sessions follow the same switch. In production mode they run the real ACP adapters (Node.js on the PC and a signed-in `claude` or `codex`; for Antigravity, a signed-in `agy` that supports `agy acp`; for GitHub Copilot, a signed-in `copilot`; for Cursor, a signed-in `cursor-agent`; for Junie, a signed-in `junie`; for Pi, a signed-in `pi`, driven through the agent's own RPC bridge). `MOBAIDE_ACP_CODEX_COMMAND`, `MOBAIDE_ACP_ANTIGRAVITY_COMMAND`, `MOBAIDE_ACP_COPILOT_COMMAND`, `MOBAIDE_ACP_CURSOR_COMMAND` and `MOBAIDE_ACP_JUNIE_COMMAND` override the Codex adapter, the `agy acp` command, the `copilot --acp` command, the `cursor-agent acp` command and the `junie --acp=true` command. `MOBAIDE_ACP_PI_COMMAND` overrides the Pi chat command (it must speak ACP). With `--fake-pty` they run the scripted fake ACP agent (`mobaide_agent/mobaide/acp/fake_agent.py`), so every chat state is reachable without an account: the message text picks the scenario — `tools`, `permission`, `question`, `plan`, `markdown`, `slow` (also use it to try Send now), `external` (a message from another app), `fail`, `crash`, anything else echoes. To try the sign-in card, create the marker file named by `MOBAIDE_FAKE_ACP_SIGNED_OUT`: the fake agent then answers authRequired. `fake_agent.py login` is the scripted login command, and it clears the marker. Codex sessions use `--flavor codex` of the fake agent, Antigravity sessions use `--flavor antigravity`, Cursor sessions use `--flavor cursor`, Junie sessions use `--flavor junie`, and Pi sessions use `--flavor pi`. Continue a session lists two fake stored sessions. The Claude and Codex flavors also support forking a chat (`session/fork`): a fork is saved under the directory named by `MOBAIDE_FAKE_ACP_STORE` (default: a temp directory), so the new chat can reload it in another process.
 
 This is safe on a machine with a production agent install: the auto-updater is fail-closed (no trust key in the throwaway prefix), and the explicit child environment + throwaway `MOBAIDE_AGENT_PREFIX` keep the test agent away from any real install's `.env`, stores, and state.
 
@@ -181,6 +182,48 @@ The failure is asymmetric and confusing, which is why the script warns loudly ab
 
 **Testing against a real iPhone over Wi-Fi therefore needs an ATS exception added to that tracked plist by hand**; the script deliberately does not add one, because it would ship in release builds. Use the simulator over loopback instead.
 
+## Second agent in WSL (Windows)
+
+On Windows, `up --wsl` also runs a second agent, `manual-e2e-wsl-agent`, inside a WSL distro. The app then lists two agents: the Windows one and the Linux one. Both run this checkout's code.
+
+**One-time setup.** Copy `tests/e2e/wsl_agent.example.toml` to `tests/e2e/wsl_agent.toml` and fill it in. The copy is gitignored, because it holds paths from your machine:
+
+| Key | Meaning |
+|---|---|
+| `distro` | WSL distro name (`wsl --list`). Required. |
+| `install_dir`, `snapshot` | Only for `--wsl-reset`: where `wsl --import` puts the distro, and the `.tar` it imports. |
+| `user` | Optional. Linux user for the agent. Default: the distro's default user. |
+| `relay_host` | Optional. Address the WSL agent uses to reach the server. Default: found by itself. |
+
+`--wsl-config PATH` reads another file.
+
+**Commands.**
+
+- `up --wsl`: start the stack with the WSL agent. The distro must already be registered.
+- `up --wsl-reset`: first re-create the distro from the snapshot, then the same as `--wsl`. It runs `wsl --unregister <distro>` and `wsl --import <distro> <install_dir> <snapshot>`, so **everything in the distro is deleted**. The snapshot is checked before anything is unregistered.
+- Both work with the other `up` flags, for example `up --all --wsl-reset`. On macOS and Linux they stop with an error.
+
+**What it does in the distro.**
+
+1. Checks for Python 3.12+. When `python3-venv` is missing (a fresh Ubuntu image), installs it with `apt-get` as root.
+2. Copies `mobaide_agent/` to `~/.mobaide-manual-e2e/src` on every `up`, without `.env`, `users.json`, `projects.json`, `state/` and `tests/`, so the WSL agent never takes the Windows dev agent's identity.
+3. Creates `~/.mobaide-manual-e2e/venv` and pip-installs the agent into it. Later runs reinstall only when `pyproject.toml` changed, or with `--reinstall`.
+4. Starts the agent through `wsl.exe` with its prefix in `~/.mobaide-manual-e2e/agent`. The agent id and token travel through `WSLENV`, never on a command line.
+   - The agent runs in a login shell, so CLIs installed in the distro (`~/.local/bin` and so on) are on `PATH` for managed sessions.
+5. Waits until `agents_online >= 2`. Logs show as `[wsl-agent]` and go to `<state>/logs/wsl-agent.log`.
+
+**Networking.** The agent first tries the server directly: `relay_host` when set, else `127.0.0.1` (mirrored networking) and, for a wildcard `--host`, the PC's LAN IP. It uses the first one that serves `/api/health`.
+
+- If none answers (NAT networking, e.g. with `--host 127.0.0.1`), the script listens on the Windows side of the WSL network (the distro's default gateway, e.g. `172.31.112.1`) on the server port + 1 (`9001`) and forwards to the server. Only the WSL network can use that address, so the LAN cannot connect, and the port is the forwarder's alone.
+- If the forwarder does not answer either, Windows Defender Firewall most likely blocks this env's `python.exe` on the WSL adapter (a Public network). The script then checks this Python's firewall rules and prints what it found:
+  - a block rule for that port (left by a cancelled Defender prompt; block rules beat every allow rule). It suggests removing the rule only when the rule blocks every address; a rule scoped to some addresses is only reported;
+  - a `Mobaide manual E2E (WSL)` rule pinned to an old WSL adapter. Windows recreates that adapter with a new id after a reboot or a WSL restart, so a rule pinned to it stops working.
+
+  It then prints a rule to add once in an admin PowerShell. The rule opens only the forwarder's port, from the WSL address range (such as `172.16.0.0/12`), instead of naming the adapter, so it survives reboots and never opens the server to a physical network. Do not allow Python on all **Public** networks instead: that opens it on every public Wi-Fi. Or set `relay_host`.
+- The script waits 90 s for a Defender prompt only when this Python has no firewall rule yet; Windows shows the prompt only then. Otherwise it stops at once.
+
+**Stopping.** `Ctrl+C`, `stop` and the reaping after a hard kill also stop the agent inside the distro. `--fresh` also empties `~/.mobaide-manual-e2e/agent`. `clean` leaves `~/.mobaide-manual-e2e` in place, so the next run reuses the venv.
+
 ## Day-2 commands
 
 | Command | Effect |
@@ -190,6 +233,8 @@ The failure is asymmetric and confusing, which is why the script warns loudly ab
 | `up --fresh` | wipe state first: new secret, account, agent, empty DB |
 | `up --fake-pty [--smoke]` | echo-backend infra check (no shells/CLIs needed) |
 | `up --fake-voice` | voice input against a tiny generated model with deterministic `fake transcript <n> ms` results (`MOBAIDE_VOICE_FAKE=1`), so the enable → dictate flows need no 670 MB download |
+| `up --fake-cloud-voice` | cloud voice input against a built-in fake speech service with deterministic `fake cloud transcript <n> ms` results. Create the file `fake-cloud-voice.down` in the state folder to make it answer 503 (the "unavailable" flows); delete it to bring it back |
+| `up --cloud-voice` | cloud voice input against a real speech service. It reads `CLOUD_VOICE_URL`, `CLOUD_VOICE_API_KEY`, `CLOUD_VOICE_MODEL` and the optional `CLOUD_VOICE_PROMPT` from `voice/cloud-voice.env` in the release dir (`~/.config/mobaide-release/`, or `MOBAIDE_RELEASE_DIR`; file mode 600, `KEY=value` or `export KEY='value'` lines). A variable exported in your shell overrides the file. Without one of these two flags the stack has no cloud voice input, whatever your environment holds |
 | `up --install-app` | build + install the app for every client that was synced |
 | `android --install-app` | also run `gradlew :app:installDebug` |
 | `ios --install-app [--simulator NAME_OR_UDID]` | also run `xcodebuild` + `xcrun simctl install`, then launch the app signed in; boots and shows a simulator when needed (uninstalling first when the URL changed) |
@@ -197,6 +242,7 @@ The failure is asymmetric and confusing, which is why the script warns loudly ab
 | `up --emulator [AVD]` | boot (or reuse) an Android emulator, default AVD `Mobaide-E2E`, created once if missing; shut down on stop when this run booted it (`--keep-emulator` leaves it running) |
 | `android --emulator --install-app` | boot/reuse the emulator, install the debug app on it and launch it (the emulator stays up; this command has no teardown) |
 | `stop` | gracefully stop the running `up` from another shell (any OS; the only graceful stop on Windows); reaps a hard-killed run's leftovers |
+| `up --wsl` / `up --wsl-reset` | Windows: also run a second agent inside the WSL distro from `tests/e2e/wsl_agent.toml`; `--wsl-reset` re-imports the distro from its snapshot first (see [Second agent in WSL](#second-agent-in-wsl-windows)) |
 | `up --projects <paths>` | seed the agent's workspace list with real directories |
 | `up --keep-android` / `--keep-ios` | on stop, leave the test URL in place (default: restore it) |
 | `up --no-android` / `--no-ios` | skip that client's file sync entirely |
@@ -233,6 +279,10 @@ The failure is asymmetric and confusing, which is why the script warns loudly ab
 | `the emulator exited during boot` | See `<state>/logs/emulator.log`. On Windows enable the **Windows Hypervisor Platform** feature (hardware acceleration); also check the AVD is not already open in Android Studio. |
 | `AVD ... cannot be created` | Install the SDK *Command-line Tools* and a phone system image (`sdkmanager "system-images;android-36;google_apis;x86_64"`), or create the AVD in Android Studio's Device Manager. |
 | Background `up` on Windows will not stop | Use `python tests/e2e/manual_stack.py stop`; `taskkill` without `/F` cannot end a console process. |
+| `--wsl needs the config file ...` | Copy `tests/e2e/wsl_agent.example.toml` to `tests/e2e/wsl_agent.toml` and fill it in. |
+| `WSL: distro '...' did not start (exit -1, no message)` | Usually a slow first start after an import; the script retries for up to 4 minutes and terminates the half-started distro once. If it keeps failing, run `wsl -d <distro>` by hand to see the error. |
+| `WSL distro '...' is not registered` | Run with `--wsl-reset` to import it from the snapshot, or fix `distro` in the config. |
+| `the agent in '...' cannot reach the server` | Windows Defender Firewall blocks this env's `python.exe` on the WSL adapter (a Public network). The error lists the rules in the way. Run the `Remove-NetFirewallRule` / `New-NetFirewallRule` commands it prints, once, in an admin PowerShell; or set `relay_host`. |
 | State vanished after reboot (Linux/macOS) | `/tmp` may be cleared on reboot; use `--state-dir ~/mobaide-manual-e2e`. |
 
 ## Production safety

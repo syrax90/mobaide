@@ -3,6 +3,9 @@ emitted by ``/ws/session/<id>``."""
 from __future__ import annotations
 
 import sys
+from types import SimpleNamespace
+
+import pytest
 
 from mobaide import __version__
 from mobaide.relay.envelope import (
@@ -31,7 +34,7 @@ async def test_get_version(client) -> None:
     assert body["capabilities"] == {
         "cli": {
             "claude": {"available": True},
-            "codex": {"available": True},
+            "codex": {"available": True, "auto_review": True},
             "antigravity": {"available": True},
             "opencode": {"available": True},
             "copilot": {"available": True},
@@ -72,6 +75,7 @@ async def test_get_version(client) -> None:
             "cleanup_kinds": ["claude", "codex", "antigravity", "opencode", "copilot", "cursor", "junie", "pi"],
         },
         "fs": {"dirs": True, "windows_paths": sys.platform == "win32"},
+        "agent_settings": {"keep_awake": True},
         "chat": {
             "claude": {"resume": True, "live": False},
             "codex": {"resume": True, "live": sys.platform != "win32"},
@@ -115,7 +119,7 @@ async def test_get_version_claude_missing_reports_unavailable(
     assert response.status_code == 200
     cli = response.json()["capabilities"]["cli"]
     assert cli["claude"] == {"available": False}
-    assert cli["codex"] == {"available": True}
+    assert cli["codex"] == {"available": True, "auto_review": True}
     assert cli["antigravity"] == {"available": True}
     assert cli["opencode"] == {"available": True}
 
@@ -171,7 +175,7 @@ async def test_get_version_all_clis_missing_still_returns_200(
     assert response.status_code == 200
     assert response.json()["capabilities"]["cli"] == {
         "claude": {"available": False},
-        "codex": {"available": False},
+        "codex": {"available": False, "auto_review": True},
         "antigravity": {"available": False},
         "opencode": {"available": True},
         "copilot": {"available": False},
@@ -224,6 +228,7 @@ async def test_get_version_reports_model_details_for_warm_codex_cache(
     cli = response.json()["capabilities"]["cli"]
     assert cli["codex"] == {
         "available": True,
+        "auto_review": True,
         "models": ["gpt-5.6-sol", "gpt-5.4-mini"],
         "model_details": [
             {
@@ -272,7 +277,9 @@ async def test_get_version_marks_models_pending_while_warmup_outlasts_the_wait(
         app.state.codex_launcher._cached_models = ("gpt-5.6-sol",)
         response = await client.get("/api/version")
         cli = response.json()["capabilities"]["cli"]
-        assert cli["codex"] == {"available": True, "models": ["gpt-5.6-sol"]}
+        assert cli["codex"] == {
+            "available": True, "auto_review": True, "models": ["gpt-5.6-sol"],
+        }
         assert cli["antigravity"]["models_pending"] is True
     finally:
         app.state.cli_models_warmup.cancel()
@@ -345,3 +352,24 @@ async def test_get_version_lists_cursor_even_when_it_is_not_installed(
     cli = response.json()["capabilities"]["cli"]
     assert cli["cursor"] == {"available": False}
     assert cli["claude"] == {"available": True}
+
+
+@pytest.mark.parametrize(
+    "published, reported",
+    [("99.0.0", "99.0.0"), (__version__, None), ("0.0.1", None), ("not-a-version", None)],
+    ids=["higher", "same", "lower", "unparseable"],
+)
+async def test_get_version_offers_only_a_higher_published_version(
+    app, client, published, reported
+) -> None:
+    """The apps show "agent outdated" with an "Install now" button whenever
+    ``latest_agent_version`` differs from the running version. The updater
+    installs only a higher version, so after an older manifest is published
+    again the button would do nothing and the banner would never go away."""
+    app.state.relay_client = SimpleNamespace(latest_manifest={"version": published})
+
+    response = await client.get("/api/version")
+
+    assert response.status_code == 200
+    assert response.json()["latest_agent_version"] == reported
+

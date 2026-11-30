@@ -19,8 +19,8 @@ struct AgentAPI: Sendable {
 
     private static let sessionExpiredBody = #"{"detail":"Session expired"}"#
 
-    /// Effective base URL, re-evaluated per call: DIRECT → agent URL,
-    /// RELAY → `{relay}/proxy/{agentId}` (Android `TokenStore.getEffectiveBaseUrl`).
+    /// Effective base URL, re-evaluated per call: `{relay}/proxy/{agentId}`
+    /// (Android `TokenStore.getEffectiveBaseUrl`).
     let baseURL: @Sendable () async -> String?
     let tokens: any AgentTokenProviding
     let client: HTTPClient
@@ -36,17 +36,6 @@ struct AgentAPI: Sendable {
     }
 
     // MARK: - Routes
-
-    /// The only route that targets a caller-supplied agent URL instead of the
-    /// effective base (used before a connection is configured).
-    func login(agentUrl: String, username: String, password: String) async throws -> TokenResponse {
-        let base = trimTrailingSlashes(agentUrl)
-        return try await execute(
-            method: "POST",
-            url: "\(base)/api/auth/token",
-            body: TokenRequest(username: username, password: password)
-        )
-    }
 
     func forceAgentUpdate() async throws -> ForceUpdateResponse {
         try await execute(method: "POST", url: "\(try await base())/api/agent/update/force_now", rawBody: Data())
@@ -75,6 +64,25 @@ struct AgentAPI: Sendable {
         return try await execute(
             method: "GET",
             url: "\(try await base())/api/chat/\(Self.encodePathSegment(kind))/sessions\(suffix)"
+        )
+    }
+
+    /// `DELETE /api/chat/{kind}/sessions/{sessionId}` — the agent deletes (or,
+    /// for Codex, archives) the stored conversation.
+    func deleteChatSession(kind: String, sessionId: String) async throws {
+        try await executeRaw(
+            method: "DELETE",
+            url: "\(try await base())/api/chat/\(Self.encodePathSegment(kind))/sessions/\(Self.encodePathSegment(sessionId))"
+        )
+    }
+
+    /// `POST /api/sessions/{id}/chat/respond` — answers the chat request a
+    /// notification names with its Allow or Deny option.
+    func respondToChatRequest(sessionId: String, request: ChatRespondRequest) async throws -> ChatRespondResponse {
+        try await execute(
+            method: "POST",
+            url: "\(try await base())/api/sessions/\(Self.encodePathSegment(sessionId))/chat/respond",
+            body: request
         )
     }
 
@@ -270,6 +278,14 @@ struct AgentAPI: Sendable {
         )
     }
 
+    /// `GET /api/sessions/{id}/files?q=&limit=` — the agent's best matches for
+    /// an `@` mention in a chat session's folder.
+    func listSessionFiles(sessionId: String, q: String, limit: Int) async throws -> SessionFilesResponse {
+        let query = "?q=\(Self.encodeQueryValue(q))&limit=\(limit)"
+        let id = Self.encodePathSegment(sessionId)
+        return try await execute(method: "GET", url: "\(try await base())/api/sessions/\(id)/files\(query)")
+    }
+
     /// `GET /api/fs/dirs?path=[&q=]` — subdirectory names for the path fields' suggestions.
     func listDirs(path: String, q: String?) async throws -> FsDirsResponse {
         var query = "?path=\(Self.encodeQueryValue(path))"
@@ -405,6 +421,20 @@ struct AgentAPI: Sendable {
             method: "PUT",
             url: "\(try await base())/api/voice/cleanup/settings",
             body: VoiceCleanupSettingsRequest(enabled: enabled)
+        )
+    }
+
+    func getAgentSettings() async throws -> AgentSettingsResponse {
+        try await execute(method: "GET", url: "\(try await base())/api/agent/settings")
+    }
+
+    /// The agent applies it before it answers; a failure to apply is
+    /// `keep_awake.state`, not an error.
+    func setKeepAwake(enabled: Bool) async throws -> AgentSettingsResponse {
+        try await execute(
+            method: "PUT",
+            url: "\(try await base())/api/agent/settings/keep_awake",
+            body: KeepAwakeSettingsRequest(enabled: enabled)
         )
     }
 

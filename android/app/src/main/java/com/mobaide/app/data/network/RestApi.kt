@@ -1,8 +1,11 @@
 package com.mobaide.app.data.network
 
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.network.dto.AgentSettingsResponse
 import com.mobaide.app.data.network.dto.AutoScanListResponse
 import com.mobaide.app.data.network.dto.AutoScanTemplatesResponse
+import com.mobaide.app.data.network.dto.ChatRespondRequest
+import com.mobaide.app.data.network.dto.ChatRespondResponse
 import com.mobaide.app.data.network.dto.ChatStoredSessionsResponse
 import com.mobaide.app.data.network.dto.ClaudeOptionsModel
 import com.mobaide.app.data.network.dto.CodexLoginRequest
@@ -10,6 +13,7 @@ import com.mobaide.app.data.network.dto.CodexLoginResponse
 import com.mobaide.app.data.network.dto.CreateSessionRequest
 import com.mobaide.app.data.network.dto.ForceUpdateResponse
 import com.mobaide.app.data.network.dto.FsDirsResponse
+import com.mobaide.app.data.network.dto.SessionFilesResponse
 import com.mobaide.app.data.network.dto.GitCommitContextResponse
 import com.mobaide.app.data.network.dto.GitCommitRequest
 import com.mobaide.app.data.network.dto.GitCommitResponse
@@ -37,6 +41,7 @@ import com.mobaide.app.data.network.dto.GitPushRequest
 import com.mobaide.app.data.network.dto.GitRebaseRequest
 import com.mobaide.app.data.network.dto.GitRebaseResponse
 import com.mobaide.app.data.network.dto.GitStatusResponse
+import com.mobaide.app.data.network.dto.KeepAwakeSettingsRequest
 import com.mobaide.app.data.network.dto.LinearLabelDto
 import com.mobaide.app.data.network.dto.LinearStateDto
 import com.mobaide.app.data.network.dto.SaveAutoScanTemplateRequest
@@ -50,8 +55,6 @@ import com.mobaide.app.data.network.dto.ScrollbackResponse
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.StartScanRequest
 import com.mobaide.app.data.network.dto.StopScanRequest
-import com.mobaide.app.data.network.dto.TokenRequest
-import com.mobaide.app.data.network.dto.TokenResponse
 import com.mobaide.app.data.network.dto.VersionInfoResponse
 import com.mobaide.app.data.network.dto.VoiceCleanupRequest
 import com.mobaide.app.data.network.dto.VoiceCleanupResponse
@@ -66,12 +69,9 @@ import com.mobaide.app.data.network.dto.VoiceInstallRequest
 import com.mobaide.app.data.network.dto.VoiceStatusResponse
 import com.mobaide.app.data.network.dto.WorktreeBasesResponse
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -79,10 +79,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import java.io.IOException
 import java.net.URLEncoder
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 class RestApi(
     private val client: OkHttpClient,
@@ -109,16 +106,6 @@ class RestApi(
 
     private fun baseUrl(): String = tokenStore.getEffectiveBaseUrl()
         ?: throw IllegalStateException("Agent URL not configured")
-
-    suspend fun login(agentUrl: String, username: String, password: String): TokenResponse {
-        val body = json.encodeToString(TokenRequest(username, password))
-            .toRequestBody(jsonMediaType)
-        val request = Request.Builder()
-            .url("${agentUrl.trimEnd('/')}/api/auth/token")
-            .post(body)
-            .build()
-        return execute(request)
-    }
 
     suspend fun forceAgentUpdate(): ForceUpdateResponse {
         val body = "".toRequestBody(jsonMediaType)
@@ -175,6 +162,35 @@ class RestApi(
             }
             .build()
         return executeCancellable(Request.Builder().url(url).get().build())
+    }
+
+    /** `DELETE /api/chat/{kind}/sessions/{sessionId}`: the agent deletes (or, for Codex, archives) it. */
+    suspend fun deleteChatSession(kind: String, sessionId: String) {
+        val url = baseUrl().toHttpUrl().newBuilder()
+            .addPathSegment("api")
+            .addPathSegment("chat")
+            .addPathSegment(kind)
+            .addPathSegment("sessions")
+            .addPathSegment(sessionId)
+            .build()
+        executeRaw(Request.Builder().url(url).delete().build())
+    }
+
+    /** `POST /api/sessions/{id}/chat/respond`: answers the chat request a notification names. */
+    suspend fun respondToChatRequest(sessionId: String, body: ChatRespondRequest) {
+        val url = baseUrl().toHttpUrl().newBuilder()
+            .addPathSegment("api")
+            .addPathSegment("sessions")
+            .addPathSegment(sessionId)
+            .addPathSegment("chat")
+            .addPathSegment("respond")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .post(json.encodeToString(body).toRequestBody(jsonMediaType))
+            .build()
+        // Cancellable: the notification action gives up after a few seconds.
+        executeCancellable<ChatRespondResponse>(request)
     }
 
     /** Authenticate the host's Codex CLI with an OpenAI API key (stdin-piped,
@@ -353,6 +369,19 @@ class RestApi(
 
     suspend fun getGitDeleteJob(workspaceName: String, jobId: String): GitDeleteJobResponse {
         val url = workspaceGitUrl(workspaceName, "delete-jobs").addPathSegment(jobId).build()
+        return executeCancellable(Request.Builder().url(url).get().build())
+    }
+
+    /** Cancellable: each keystroke after `@` supersedes the listing before it. */
+    suspend fun listSessionFiles(sessionId: String, q: String, limit: Int): SessionFilesResponse {
+        val url = baseUrl().toHttpUrl().newBuilder()
+            .addPathSegment("api")
+            .addPathSegment("sessions")
+            .addPathSegment(sessionId)
+            .addPathSegment("files")
+            .addQueryParameter("q", q)
+            .addQueryParameter("limit", limit.toString())
+            .build()
         return executeCancellable(Request.Builder().url(url).get().build())
     }
 
@@ -547,6 +576,25 @@ class RestApi(
             .addPathSegment("voice")
             .apply { segments.forEach { addPathSegment(it) } }
 
+    suspend fun getAgentSettings(): AgentSettingsResponse =
+        executeCancellable(Request.Builder().url(agentSettingsUrl().build()).get().build())
+
+    /** The agent applies it before it answers; a failure to apply is `keep_awake.state`, not an error. */
+    suspend fun setKeepAwake(enabled: Boolean): AgentSettingsResponse =
+        execute(
+            Request.Builder()
+                .url(agentSettingsUrl("keep_awake").build())
+                .put(json.encodeToString(KeepAwakeSettingsRequest(enabled)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    private fun agentSettingsUrl(vararg segments: String): HttpUrl.Builder =
+        baseUrl().toHttpUrl().newBuilder()
+            .addPathSegment("api")
+            .addPathSegment("agent")
+            .addPathSegment("settings")
+            .apply { segments.forEach { addPathSegment(it) } }
+
     suspend fun getAutoScanList(): AutoScanListResponse {
         val request = Request.Builder()
             .url("${baseUrl()}/api/autoscan/list")
@@ -659,23 +707,6 @@ class RestApi(
             ?: throw ApiException(response.code, "Empty response body")
         return json.decodeFromString<T>(body)
     }
-
-    private suspend fun <T> Call.await(transform: (Response) -> T): T =
-        suspendCancellableCoroutine { cont ->
-            cont.invokeOnCancellation { cancel() }
-            enqueue(object : Callback {
-                override fun onResponse(call: Call, response: Response) {
-                    runCatching { response.use(transform) }.fold(
-                        onSuccess = { cont.resume(it) },
-                        onFailure = { if (!cont.isCancelled) cont.resumeWithException(it) },
-                    )
-                }
-
-                override fun onFailure(call: Call, e: IOException) {
-                    if (!cont.isCancelled) cont.resumeWithException(e)
-                }
-            })
-        }
 
     private suspend fun executeRaw(request: Request) = withContext(Dispatchers.IO) {
         client.newCall(request).execute().use { response ->

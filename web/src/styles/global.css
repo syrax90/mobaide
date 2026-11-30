@@ -292,6 +292,11 @@ a {
 
 .toast-message {
   flex: 1;
+  /* A long path in an attention toast must wrap, not push the dismiss
+     button out of the toast; its second line holds the request title. */
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 .toast-dismiss {
@@ -2610,6 +2615,29 @@ body.sortable-dragging * {
   gap: 0.5rem;
 }
 
+/* The row's width, not the viewport's, picks the columns. */
+.preset-group {
+  container-type: inline-size;
+}
+
+/* Four presets: flex wrap would leave the last card alone and stretched (3+1). */
+.preset-row-quad {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 24.5rem) {
+  .preset-row-quad {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 49.5rem) {
+  .preset-row-quad {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 .preset-card {
   display: flex;
   flex-direction: column;
@@ -2673,9 +2701,16 @@ body.sortable-dragging * {
 /* endregion */
 
 /* region agents & pairing (WEB-08) */
+/* Name, status and the buttons do not always fit one line, and the name is the
+   column that loses: it collapses to a letter and an ellipsis. Its floor makes
+   the head wrap instead, and the buttons then wrap among themselves. */
+.agent-card-head {
+  flex-wrap: wrap;
+}
+
 .agent-card-head .device-name {
   flex: 1;
-  min-width: 0;
+  min-width: 8rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2703,7 +2738,9 @@ body.sortable-dragging * {
 }
 
 .agent-card-head .button-row {
-  flex: none;
+  flex: 0 1 auto;
+  margin-left: auto;
+  justify-content: flex-end;
   align-items: center;
 }
 
@@ -4474,6 +4511,25 @@ body:has(dialog[open]) {
   justify-content: flex-end;
 }
 
+/* Agent settings dialog: one column of settings, laid out like the voice panel. */
+.agent-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.agent-settings p {
+  margin: 0;
+}
+
+.agent-settings-error {
+  color: var(--danger);
+}
+
+.agent-settings-footer {
+  justify-content: flex-end;
+}
+
 /* The review's mic sits at the start of the footer, apart from Discard/Insert. */
 .voice-dialog-footer .voice-dictate-more {
   display: inline-flex;
@@ -4509,6 +4565,35 @@ body:has(dialog[open]) {
 
 .voice-panel p {
   margin: 0;
+}
+
+/* Two notes, or two button labels, that take turns in one place: both are
+   laid out in the same cell and only one shows, so the slot has the size of
+   the larger one at any width and what follows never moves. */
+.voice-note-slot {
+  display: grid;
+}
+
+.voice-label-slot {
+  display: inline-grid;
+  justify-items: center;
+}
+
+.voice-note-slot > *,
+.voice-label-slot > * {
+  grid-area: 1 / 1;
+}
+
+.voice-note-slot > [aria-hidden='true'],
+.voice-label-slot > [aria-hidden='true'] {
+  visibility: hidden;
+}
+
+/* A text link keeps its own width: stretched across the column, the empty
+   space beside "Hide the mic for this agent" would be clickable too. */
+.voice-panel > .link-button {
+  align-self: flex-start;
+  text-align: left;
 }
 
 .voice-progress {
@@ -4580,6 +4665,115 @@ body:has(dialog[open]) {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+}
+
+/* The engine chooser: two radio cards, the chosen one framed in the accent. */
+.voice-engine-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.voice-engine-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  padding: 0.7rem 0.8rem;
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 2px var(--rule);
+  cursor: pointer;
+}
+
+.voice-engine-card:has(input:checked) {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--brand-2);
+}
+
+.voice-engine-card[aria-disabled='true'] {
+  cursor: default;
+  color: var(--text-muted);
+}
+
+.voice-engine-card input {
+  flex: none;
+  margin-top: 0.2rem;
+}
+
+.voice-engine-card input:disabled,
+.voice-engine-options input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.voice-engine-options label:has(input:disabled) {
+  color: var(--text-muted);
+}
+
+.voice-engine-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.voice-engine-card-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+
+/* Continue stays in view while a short window scrolls the cards. The row
+   sticks to the dialog's edge, not to its padding: the bottom padding moves
+   from the dialog to the panel, so no scrolled text shows under the buttons. */
+.voice-engine-actions {
+  position: sticky;
+  bottom: 2px;
+  padding: 0.5rem 0;
+  background: var(--bg-2);
+}
+
+.voice-dialog:has(.voice-engine-actions) {
+  padding-bottom: 0;
+}
+
+.voice-panel:has(> .voice-engine-actions) {
+  padding-bottom: 22px;
+}
+
+.voice-engine-card-note {
+  color: var(--text-muted);
+  font-size: 0.9em;
+}
+
+/* The filled badge recipe of `.device-current`. */
+.voice-engine-badge {
+  padding: 2px 8px;
+  background: var(--brand);
+  color: #fff;
+  box-shadow: inset 0 0 0 2px var(--brand-2);
+  font-family: var(--font-chrome);
+  font-size: var(--pix-sm);
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.voice-engine-setting,
+.voice-engine-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.voice-engine-setting-label {
+  color: var(--text-muted);
+}
+
+/* The global radio sits 4px low for top-aligned rows; these rows centre it. */
+.voice-engine-options input[type='radio'] {
+  margin-top: 0;
 }
 
 .voice-timer {
@@ -4726,6 +4920,12 @@ body:has(dialog[open]) {
   white-space: nowrap;
 }
 
+/* A path chip: a path wider than the bubble loses its middle, as on Android and iOS. */
+.chat-badge-file {
+  max-width: 100%;
+  min-width: 0;
+}
+
 /* Inside the conversation every text is in the reading face, never the pixel one. */
 .chat-timeline .chat-badge {
   font-family: var(--font-body);
@@ -4752,6 +4952,21 @@ body:has(dialog[open]) {
 .chat-link-button:disabled {
   color: var(--gray);
   cursor: not-allowed;
+}
+
+/* Under an answer the chat can fork at: quiet until pointed at. */
+.chat-fork-button {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin-top: 0.35rem;
+  padding: 0.35rem 0.25rem;
+  color: var(--text-muted);
+}
+
+.chat-fork-button:hover:not(:disabled),
+.chat-fork-button:focus-visible {
+  color: var(--accent);
 }
 
 .chat-icon-button {
@@ -5107,6 +5322,217 @@ body:has(dialog[open]) {
 
 .chat-tool-failed {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--danger) 45%, var(--surface-2));
+}
+
+/* A subagent card: the tool card's frame, with its sections stacked inside. */
+.chat-subagent {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-bottom: 0.6rem;
+  background: var(--bg-2);
+  box-shadow: inset 0 0 0 2px var(--surface-2);
+}
+
+.chat-subagent-requires_action {
+  box-shadow: inset 0 0 0 2px var(--brand-2);
+}
+
+.chat-subagent-nested {
+  margin: 0 0.75rem 0 calc(0.75rem + 8px);
+  background: var(--surface);
+}
+
+.chat-subagent-head {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 46px;
+  padding: 0.4rem 0.75rem 0;
+}
+
+.chat-subagent-head-button {
+  width: 100%;
+  padding-bottom: 0.4rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-subagent-head-button:hover {
+  background: var(--surface);
+}
+
+.chat-subagent-head-button:focus-visible {
+  outline-offset: -3px;
+}
+
+/* A collapsed card: its head alone, with one line of progress or result. */
+.chat-subagent-collapsed {
+  padding-bottom: 0;
+}
+
+.chat-subagent-summary {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-subagent-group {
+  padding-bottom: 0;
+}
+
+.chat-subagent-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.25rem 0 0.75rem;
+}
+
+.chat-subagent-group-body > .chat-subagent:not(.chat-subagent-nested) {
+  margin: 0 0.75rem;
+  background: var(--surface);
+}
+
+.chat-subagent-role {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-subagent-chip {
+  flex: none;
+  gap: 0.35rem;
+}
+
+.chat-subagent-chip .chat-spinner {
+  width: 10px;
+  height: 10px;
+}
+
+.chat-subagent-chip-running {
+  color: var(--accent);
+}
+
+.chat-subagent-chip-attention {
+  color: var(--warning);
+  box-shadow: inset 0 0 0 2px var(--warning);
+}
+
+.chat-subagent-chip-failed {
+  color: var(--danger);
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+
+.chat-subagent-chip-done {
+  color: var(--ok);
+}
+
+.chat-subagent-task {
+  margin: 0 0.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.9rem;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.chat-subagent-task-static {
+  cursor: auto;
+}
+
+.chat-subagent-task-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.chat-subagent-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.2rem 0.75rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.9rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-subagent-toggle:hover {
+  color: var(--text);
+}
+
+.chat-subagent-toggle:focus-visible {
+  outline-offset: -3px;
+}
+
+.chat-subagent-toggle-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-plan-list.chat-subagent-plan {
+  max-height: none;
+  padding: 0 0.75rem;
+}
+
+.chat-subagent-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0 0.75rem;
+}
+
+.chat-subagent-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  padding: 0.25rem 0.75rem 0;
+}
+
+.chat-subagent-result-body {
+  align-self: stretch;
+}
+
+/* About six lines of body text. */
+.chat-subagent-clamped {
+  max-height: 9.6em;
+  overflow: hidden;
+}
+
+.chat-subagent-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 0.75rem;
+}
+
+.button.chat-subagent-stop {
+  padding: 4px 14px;
+  font-size: 0.85rem;
 }
 
 .chat-diff-stat {
@@ -5605,7 +6031,8 @@ body:has(dialog[open]) {
   gap: 0.5rem;
 }
 
-.chat-request-actions .button {
+.chat-request-actions .button,
+.chat-signin-choice .button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5633,19 +6060,22 @@ body:has(dialog[open]) {
   overflow-wrap: anywhere;
 }
 
-.chat-signin-methods {
+.chat-signin-choices {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  margin: 0;
-  padding-left: 1.1rem;
-  color: var(--text-muted);
-  font-size: 0.9rem;
+  gap: 0.6rem;
 }
 
-.chat-signin-methods strong {
-  color: var(--text);
-  font-weight: 600;
+.chat-signin-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+
+.chat-signin-choice-note {
+  color: var(--text-muted);
+  font-size: 0.9rem;
 }
 
 .button.chat-signin-open {
@@ -5806,6 +6236,11 @@ body:has(dialog[open]) {
   font-size: 0.9rem;
 }
 
+/* The automatic continue's line holds a time: it wraps rather than cut it off. */
+.chat-queue-text-wrap {
+  white-space: normal;
+}
+
 .chat-queue-row .chat-icon-button {
   width: 32px;
   height: 32px;
@@ -5931,6 +6366,22 @@ body:has(dialog[open]) {
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
+}
+
+.chat-prompt-suggestion-row {
+  display: flex;
+  min-width: 0;
+}
+
+.chat-chip.chat-prompt-suggestion {
+  max-width: 100%;
+  min-height: 32px;
+  color: var(--text);
+}
+
+.chat-prompt-suggestion .chat-icon {
+  flex: none;
+  color: var(--accent);
 }
 
 .chat-composer-row {
@@ -6094,6 +6545,25 @@ body:has(dialog[open]) {
   flex: none;
   font-family: var(--font-code);
   font-size: 0.9rem;
+}
+
+/* A long file name shrinks with an ellipsis instead of pushing out of the list;
+   the folder after it takes what is left and loses its middle. */
+.chat-suggestion-file .chat-suggestion-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-suggestion-file .chat-suggestion-name:not(:last-child) {
+  max-width: 75%;
+}
+
+.chat-suggestion-file .chat-suggestion-description {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .chat-suggestion-description {
@@ -6703,6 +7173,27 @@ body:has(dialog[open]) {
   font-size: 0.85rem;
 }
 
+.resume-item {
+  display: flex;
+  align-items: stretch;
+  gap: 0.4rem;
+}
+
+.resume-item .resume-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.resume-row-delete {
+  flex: none;
+  min-height: 48px;
+}
+
+.resume-confirm-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 /* endregion */
 
 /* region responsive — the system's only two breakpoints; do not add a third */
@@ -6756,6 +7247,10 @@ body:has(dialog[open]) {
     padding: 16px;
   }
 
+  .voice-panel:has(> .voice-engine-actions) {
+    padding-bottom: 16px;
+  }
+
   /* Swap the toggle's long label for a compact one — never an unlabelled
      square: a hover title is unreachable on a touchscreen. */
   .terminal-toggle-label-full {
@@ -6766,23 +7261,9 @@ body:has(dialog[open]) {
     display: inline;
   }
 
-  /* Name, status and both buttons do not fit one line on a phone, and the name
-     is the column that loses — it collapses to a letter and an ellipsis. The
-     floor is what makes the head wrap instead. */
-  .agent-card-head {
-    flex-wrap: wrap;
-  }
-
-  .agent-card-head .device-name {
-    min-width: 8rem;
-  }
-
-  .agent-card-head .button-row {
-    margin-left: auto;
-  }
-
   /* A phone stacks the answers full width, one per row. */
-  .chat-request-actions {
+  .chat-request-actions,
+  .chat-signin-choice {
     flex-direction: column;
     align-items: stretch;
   }

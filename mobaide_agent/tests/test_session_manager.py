@@ -11,7 +11,8 @@ from mobaide.core.claude_launcher import AdHocLaunch, ClaudeOptions, LaunchSpec
 from mobaide.core.codex_launcher import CodexOptions
 from mobaide.core.copilot_launcher import CopilotOptions
 from mobaide.core.cursor_launcher import CursorOptions
-from mobaide.core.junie_launcher import JunieOptions
+from mobaide.core import hook_settings
+from mobaide.core.junie_launcher import JunieLauncher, JunieOptions
 from mobaide.core.models import SessionConfig, SessionKind, SessionState
 from mobaide.core.opencode_launcher import OpenCodeOptions
 from mobaide.core.pi_launcher import PiOptions
@@ -1175,12 +1176,14 @@ class _FakeChatSession:
 
     def __init__(
         self, config, plan, *, agent_title, load_session_id=None, attention_dedupe=None,
+        fork_opener=None,
     ) -> None:
         type(self).created += 1
         self.session_id = config.session_id
         self._kind = config.kind
         self.acp_session_id = load_session_id
         self.attention_dedupe = attention_dedupe
+        self.fork_opener = fork_opener
 
     def to_info(self):
         return MagicMock(kind=self._kind)
@@ -1374,6 +1377,97 @@ class TestAgentSideChatLaunch:
             await mgr.shutdown()
 
 
+class _ForkRecordingChatSession(_FakeChatSession):
+    made: list = []
+
+    def __init__(self, config, plan, **kwargs) -> None:
+        super().__init__(config, plan, **kwargs)
+        self.config, self.plan = config, plan
+        type(self).made.append(self)
+
+    def to_info(self):
+        return MagicMock(session_id=self.session_id, kind=self._kind)
+
+
+class _WorktreeChatSpec:
+    """A chat agent that makes a new worktree when its options ask for one."""
+
+    display_name = "Claude Code"
+
+    def __init__(self, worktree: str) -> None:
+        self.worktree = worktree
+        self.launches: list = []
+
+    async def prepare(self, target, options):
+        from mobaide.acp.agents import ChatLaunchPlan, ConfigIntent
+
+        self.launches.append((target, options))
+        cwd = self.worktree if getattr(options, "worktree", False) else target.path
+        return ChatLaunchPlan(
+            argv=["fake-acp"], env={}, cwd=cwd, trust=object(),  # type: ignore[arg-type]
+            initial_config=[ConfigIntent("smart", option_id="model")],
+        )
+
+
+@pytest.mark.timeout(20)
+class TestChatFork:
+    async def test_a_fork_opens_in_the_worktree_of_its_chat_with_the_settings_in_use(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The fork goes on where its chat works (that worktree, never a new
+        one), on the forked conversation and with the chat's current config
+        in place of the launch choices; the folder needs no trust prompt."""
+        import mobaide.acp.session as acp_session
+        from mobaide.acp.agents import ConfigIntent
+        from mobaide.core.workspaces_config import WorkspaceConfig
+
+        _ForkRecordingChatSession.made = []
+        monkeypatch.setattr(acp_session, "ChatSession", _ForkRecordingChatSession)
+        worktree = str(tmp_path / "wt" / "feature-x")
+        spec = _WorktreeChatSpec(worktree)
+        mgr = SessionManager(
+            chat_agents={"claude": spec},
+            session_dto_factory=lambda info: {"session_id": info.session_id},
+        )
+        in_use = [ConfigIntent("fast", option_id="model", category="model")]
+        try:
+            await mgr.create_session(
+                SessionConfig(
+                    session_id="source",
+                    command=[],
+                    cwd=str(tmp_path),
+                    kind=SessionKind.CLAUDE,
+                    ui="chat",
+                    claude_options=ClaudeOptions(worktree=True, branch_name="feature/x"),
+                    chat_launch_target=WorkspaceConfig(name="app", path=str(tmp_path)),
+                    worktree_branch="feature/x",
+                )
+            )
+            [source] = _ForkRecordingChatSession.made
+
+            row = await source.fork_opener("fork-1", "sha256:abc", in_use)
+
+            [_, fork] = _ForkRecordingChatSession.made
+            assert row == {"session_id": fork.session_id}
+            assert fork.session_id != "source"
+            assert {s.session_id for s in mgr.list_sessions()} == {"source", fork.session_id}
+            target, options = spec.launches[1]
+            assert target.path == worktree
+            assert options.worktree is False
+            assert fork.config.cwd == worktree
+            assert fork.acp_session_id == "fork-1"
+            assert fork.config.chat_fork_answer == "sha256:abc"
+            assert fork.config.chat_title_prefix == "Fork: "
+            assert fork.config.kind == SessionKind.CLAUDE
+            assert fork.config.worktree_branch == "feature/x"
+            assert fork.plan.initial_config == in_use
+            assert fork.plan.trust is None
+            assert source.plan.trust is not None
+        finally:
+            await mgr.shutdown()
+
+
+
 class TestLivenessFinishedCommand:
     """A session whose command is meant to end (a sign-in) leaves the list
     like one the user stopped: no crash, the removed hook runs, and the
@@ -1501,5 +1595,60 @@ class TestPiLaunchBranching:
 
             claude_launcher.build.assert_not_awaited()
             assert mgr.list_sessions() == []
+        finally:
+            await mgr.shutdown()
+
+
+class TestJunieHookConfigCleanup:
+    """Junie fires ``SessionEnd`` on ``/restart`` too, and the shim then
+    relaunches it with the same ``--config-location``, so the manager, not
+    that hook, deletes the file when the session goes. A Claude session's file
+    at the same path is the hook router's to delete."""
+
+    @pytest.fixture(autouse=True)
+    def _hooks_tmp(self, monkeypatch, tmp_path) -> None:
+        monkeypatch.setattr(hook_settings.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    @staticmethod
+    def _manager() -> SessionManager:
+        return SessionManager(
+            junie_launcher=JunieLauncher(hook_port=9100, hook_token="tok"),
+            backend_factory=FakePtyBackend,
+        )
+
+    @pytest.mark.parametrize(
+        ("kind", "removed"),
+        [(SessionKind.JUNIE, True), (SessionKind.CLAUDE, False)],
+        ids=["junie", "claude"],
+    )
+    async def test_stopping_a_session(self, kind, removed) -> None:
+        path = hook_settings.write_junie_session_hooks("s1", 9100)
+        mgr = self._manager()
+        try:
+            config = _make_config("s1")
+            config.kind = kind
+            await mgr.create_session(config)
+
+            await mgr.stop_session("s1")
+
+            assert path.exists() is not removed
+        finally:
+            await mgr.shutdown()
+
+    async def test_a_crashed_junie_session_is_cleaned_up(self) -> None:
+        from mobaide.core.session import TerminalSession
+
+        path = hook_settings.write_junie_session_hooks("s1", 9100)
+        mgr = self._manager()
+        config = _make_config("s1")
+        config.kind = SessionKind.JUNIE
+        session = TerminalSession(config, backend=_DeadBackend())
+        session._state = SessionState.RUNNING
+        mgr._sessions["s1"] = session
+        try:
+            await mgr._check_liveness()
+
+            assert mgr.list_sessions() == []
+            assert not path.exists()
         finally:
             await mgr.shutdown()

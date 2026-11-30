@@ -13,13 +13,21 @@ import asyncio
 import base64
 import binascii
 import collections
+import functools
 import logging
+import math
+import mimetypes
 import os
+import re
+import secrets
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 import orjson
 
@@ -27,6 +35,7 @@ from mobaide import __version__
 from mobaide.core.attention_dedupe import SharedTurnDedupe, real_cwd
 from mobaide.core.attention_gate import AttentionGate, HookKind, is_subagent_call
 from mobaide.core.hook_settings import chat_hook_settings
+from mobaide.core.interrupt_watch import INTERRUPT_MARKER
 from mobaide.core.models import (
     SessionConfig,
     SessionEvent,
@@ -36,7 +45,9 @@ from mobaide.core.models import (
 )
 
 from . import cursor_ext as cx
+from . import fork as fk
 from . import normalize as nz
+from . import subagents as sa
 from . import wake as wk
 from .agents import ChatLaunchPlan, ConfigIntent
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstallError
@@ -44,6 +55,7 @@ from .presence import PresenceHold
 from .rpc import (
     CANCEL_REQUEST_METHOD,
     ERR_AUTH_REQUIRED,
+    ERR_INVALID_PARAMS,
     ERR_METHOD_NOT_FOUND,
     AcpConnection,
     AcpProcessError,
@@ -53,6 +65,11 @@ from .signin import SignInError, SignInFlow
 from .timeline import ChatTimeline
 
 logger = logging.getLogger(__name__)
+
+# Opens a forked conversation as a new chat session: (ACP session id of the
+# fork, fingerprint of the answer it should end with, config to apply) → the
+# new session's row, as ``sessions.changed`` sends it.
+ForkOpener = Callable[[str, str | None, list[ConfigIntent]], Awaitable[dict[str, Any]]]
 
 EVENT_QUEUE_MAXSIZE = 256
 INITIALIZE_TIMEOUT = 120.0
@@ -66,6 +83,12 @@ IMAGE_B64_MAX = 1_500_000
 # One 'c' frame must stay under the relay's 4 MiB frame limit.
 IMAGES_B64_TOTAL_MAX = 3_500_000
 IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+# Files a prompt mentions with ``@``: each one goes to the agent as a
+# ``resource_link`` next to the text, which keeps the ``@path`` too.
+MENTIONS_MAX = 10
+MENTION_PATH_MAX = 4096
+_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
+_LINK_MIMES = frozenset({"application/pdf", "application/json"})
 QUEUE_MAX = 10
 CANCEL_GRACE = 15.0
 # How long closing a session on a shared host waits for its own turn to stop.
@@ -84,6 +107,19 @@ CONSOLE_TOOLS_MAX = 64
 # Copilot follows a file tool with a message that only names the file again.
 TOOL_PATH_NOTE = "Info: "
 ACP_PROTOCOL_VERSION = 1
+# A Claude usage limit (claude-agent-acp ≥ 0.107 sends its reset time): a
+# continue waits first in the queue and goes out this long after the reset.
+LIMIT_WAIT_MARGIN = 60.0
+# Only a reset at most this far away is waited for (the five-hour window);
+# a weekly limit only shows its reset time.
+LIMIT_WAIT_MAX = 6 * 3600.0
+# The wall clock is read this often: the monotonic clock behind
+# asyncio.sleep stops while the PC sleeps on macOS.
+LIMIT_WAIT_TICK = 30.0
+# Automatic continues in a row without a prompt from the user (Claude Code's
+# own terminal rule).
+AUTO_CONTINUE_MAX = 3
+AUTO_CONTINUE_PROMPT = "Continue from where you stopped. The usage limit has reset."
 # Timeline status → the session row's ``activity``; the other statuses
 # (``starting``, ``loading``, ``error``, ``stopped``) are no turn at all.
 _ACTIVITY_BY_STATUS = {"running": "working", "ready": "idle"}
@@ -112,9 +148,12 @@ CLIENT_CAPABILITIES: dict[str, Any] = {
         "notices": {},
         "compaction": {},
         "configOptions": {"boolean": {}},
+        "promptSuggestions": {},
     },
     "elicitation": {"form": {}},
 }
+
+FORK_BUSY = "Wait for the turn to end, or stop it, then fork the chat."
 
 STOP_REASON_TEXT = {
     "cancelled": "Stopped",
@@ -132,6 +171,21 @@ class _PendingRequest:
     public: dict[str, Any]
     tool_call_id: str | None = None
     fields: list[dict[str, Any]] = field(default_factory=list)
+    # The child session that asked (see :mod:`.subagents`).
+    subagent_id: str | None = None
+    # A plain tool permission a notification can answer: the option id for
+    # each of ``nz.QUICK_CHOICES`` (see ``nz.quick_choices``). None otherwise.
+    quick: dict[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class _Mention:
+    # Relative to the session folder, ``/`` separators, no trailing one.
+    path: str
+    # Under the session folder as the agent was given it (not resolved), so
+    # an agent that checks the project root sees its own prefix.
+    abs_path: str
+    is_dir: bool
 
 
 @dataclass
@@ -143,6 +197,12 @@ class _QueuedPrompt:
     steering: bool = False
     # The agent mode to switch to before the message is sent.
     mode: str | None = None
+    # Wall-clock time before which the queue must not send it: an automatic
+    # continue that waits for a usage limit to reset. It holds the whole queue.
+    not_before: float | None = None
+    # Mobaide sent it, not the user: it does not reset the automatic-continue count.
+    auto: bool = False
+    mentions: Sequence[_Mention] = ()
 
 
 @dataclass
@@ -161,6 +221,10 @@ class ChatCommandError(Exception):
     """A client command that cannot be applied; the text goes to the client."""
 
 
+class RequestGoneError(ChatCommandError):
+    """The request is not pending: answered, cancelled, or never sent."""
+
+
 class ChatSession:
     is_chat = True
 
@@ -172,6 +236,7 @@ class ChatSession:
         agent_title: str,
         load_session_id: str | None = None,
         attention_dedupe: SharedTurnDedupe | None = None,
+        fork_opener: ForkOpener | None = None,
     ) -> None:
         self._config = config
         self._plan = plan
@@ -223,6 +288,11 @@ class ChatSession:
         self._children: dict[str, str | None] = {}
         # A finished turn's "turn finished" alert waits for those subagents.
         self._alert_held = False
+        # ACP subagent sessions of this conversation (``ChatLaunchPlan.subagents``).
+        self._subagents = sa.Subagents()
+        # A ``session/load`` replays the conversation: subagent updates until
+        # its reply are history, the ones after it are current.
+        self._replaying = False
         # Copilot sends its session events: they start and end self turns.
         self._copilot_events = False
         # Copilot: the foreground settled, but attached background work (an
@@ -238,8 +308,13 @@ class ChatSession:
         self._turn_reopened = False
         self._timeline = ChatTimeline(self._emit_frame, on_status=self._on_timeline_status)
         self._timeline.state["cwd"] = plan.cwd
-        self._title: str | None = plan.title
+        # A fork reads apart from its source; a new conversation in it drops this.
+        self._title_prefix = config.chat_title_prefix or ""
+        self._title: str | None = self._with_prefix(plan.title)
         self._attention: str | None = None
+        # The request a notification could answer when the attention was last
+        # raised: a different one raises it again (_follow_attention_request).
+        self._alerted_request: str | None = None
         self._exit_reason: str | None = None
         self._conn: AcpConnection | None = None
         self._acp_session_id: str | None = None
@@ -280,6 +355,13 @@ class ChatSession:
         }
         self._initial_prompt: str | None = plan.initial_prompt
         self._steering = False
+        # Send now goes out as a second ``session/prompt`` (ChatLaunchPlan.steer_by_prompt).
+        self._steer_by_prompt = False
+        # Turns whose prompt a steering prompt took over: their prompt's
+        # answer ends nothing, as the turn goes on under the new prompt.
+        self._superseded_turns: set[asyncio.Task[None]] = set()
+        # A steering prompt waits for the agent to take it.
+        self._handover = False
         # A turn this session did not start: another client of a shared host
         # sent it (see thread_busy), or the agent started it by itself.
         self._external_turn = False
@@ -324,9 +406,27 @@ class ChatSession:
         self._auth_retry: list[_QueuedPrompt] = []
         # A turn has finished, so the agent has stored the conversation.
         self._has_turns = False
+        # Automatic continues sent since the user's last prompt.
+        self._auto_continues = 0
+        # Releases the queued continue once the usage limit has reset.
+        self._limit_task: asyncio.Task[None] | None = None
         # The slash commands the agent itself lists.
         self._agent_commands: set[str] = set()
         self._timeline.state["commands"] = self._with_own_commands([])
+        self._fork_opener = fork_opener
+        # ACP ``messageId`` of each agent item of this epoch: names a fork point.
+        self._acp_message_ids: dict[str, str] = {}
+        # A ``fork`` command runs: messages sent meanwhile wait in the queue.
+        self._forking = False
+        # A ``session/fork`` that outlived its command: its copy is closed when it comes.
+        self._late_fork: asyncio.Future[Any] | None = None
+        # The process of a fork made aside (``ChatLaunchPlan.fork_aside``).
+        self._fork_conn: AcpConnection | None = None
+        # The answer that ended the chat before a turn it did not send: that
+        # turn has no user message, so it must not mark this one as its own.
+        self._external_floor_id: str | None = None
+        # This chat opens a fork: the fingerprint of the answer its replay must end with.
+        self._fork_answer: str | None = config.chat_fork_answer
 
     @property
     def state(self) -> SessionState:
@@ -390,6 +490,7 @@ class ChatSession:
             kind=self._config.kind,
             kind_label=self._config.kind_label,
             attention=self._attention,
+            attention_request=self._attention_request(),
             exit_reason=self._exit_reason,
             ui="chat",
             activity=self._activity if self._state == SessionState.RUNNING else None,
@@ -467,11 +568,19 @@ class ChatSession:
         self._cancel_wake_timer()
         if self._plan.shared_host:
             await self._stop_own_turn()
-        for task in (self._bootstrap_task, self._turn_task, *self._command_tasks):
+        for task in (
+            self._bootstrap_task,
+            self._turn_task,
+            *self._command_tasks,
+            *self._superseded_turns,
+        ):
             if task is not None and not task.done():
                 task.cancel()
         self._sign_in.close()
+        if self._limit_task is not None:
+            self._limit_task.cancel()
         self._resolve_all_requests_cancelled()
+        await self._close_fork_process()
         conn = self._conn
         if conn is not None:
             # On a shared host, session/close would also stop a turn that
@@ -545,7 +654,7 @@ class ChatSession:
             except ChatCommandError as exc:
                 self._send_result(cmd_id, ok=False, error=str(exc))
                 return
-        if op in ("set_config", "restart", "new_conversation", "steer", "sign_in"):
+        if op in ("set_config", "restart", "new_conversation", "steer", "sign_in", "fork"):
             # These wait on the agent; running them aside keeps a later
             # cancel or prompt from queueing behind them.
             task = asyncio.create_task(self._run_command(op, cmd, cmd_id))
@@ -585,6 +694,10 @@ class ChatSession:
             return await self._cmd_steer(cmd)
         if op == "sign_in":
             return await self._cmd_sign_in(cmd)
+        if op == "cancel_subagent":
+            return self._cmd_cancel_subagent(cmd)
+        if op == "fork":
+            return await self._cmd_fork(cmd)
         raise ChatCommandError(f"Unknown command: {op}")
 
     async def _spawn(self) -> None:
@@ -626,7 +739,7 @@ class ChatSession:
         assert conn is not None
         tl = self._timeline
         self._drop_start_error()
-        tl.patch_state(status="starting", error=None, urgent=True)
+        tl.patch_state(status="starting", error=None, prompt_suggestions=[], urgent=True)
         self._todos.clear()
         self._stored_plans.clear()
         self._scripts.clear()
@@ -656,14 +769,26 @@ class ChatSession:
             prompt_caps: dict[str, Any] = raw_prompt_caps if isinstance(raw_prompt_caps, dict) else {}
             raw_meta = init.get("_meta")
             steering = raw_meta.get("steering") if isinstance(raw_meta, dict) else None
-            self._steering = isinstance(steering, dict) and steering.get("supported") is True
+            advertised = isinstance(steering, dict) and steering.get("supported") is True
+            # An agent that starts to advertise steering gets ``_session/steering``.
+            self._steer_by_prompt = self._plan.steer_by_prompt and not advertised
+            self._steering = advertised or self._steer_by_prompt
+            # The fork opens in a new process with ``session/load``, and the
+            # copy in this process is closed at once.
+            can_fork = (
+                self._fork_opener is not None
+                and bool(self._agent_caps.get("loadSession"))
+                and self._session_cap("fork")
+                and self._session_cap("close")
+            )
             tl.patch_state(
+                fork={"chat": can_fork, "at_answer": can_fork and self._plan.fork_at_answer},
                 agent={
                     "name": str(info.get("name") or ""),
                     "title": str(info.get("title") or self._agent_title),
                     "version": str(info.get("version") or ""),
                 },
-                prompt_caps={"image": bool(prompt_caps.get("image"))},
+                prompt_caps={"image": bool(prompt_caps.get("image")), "mentions": True},
                 steering=self._steering,
             )
             if not await self._ensure_trusted():
@@ -688,9 +813,16 @@ class ChatSession:
                     raise AcpProcessError("This agent cannot open earlier sessions")
                 tl.patch_state(status="loading")
                 self._acp_session_id = load_id
-                result = await conn.request(
-                    "session/load", {**setup_params, "sessionId": load_id}, SETUP_TIMEOUT
-                )
+                self._replaying = True
+                try:
+                    result = await conn.request(
+                        "session/load",
+                        {**setup_params, "sessionId": load_id},
+                        SETUP_TIMEOUT,
+                        on_reply=self._end_replay,
+                    )
+                finally:
+                    self._end_replay()
             else:
                 result = await conn.request("session/new", setup_params, SETUP_TIMEOUT)
                 sid = result.get("sessionId") if isinstance(result, dict) else None
@@ -699,6 +831,8 @@ class ChatSession:
                 self._acp_session_id = sid
             self._close_streaming_items()
             tl.patch_state(acp_session_id=self._acp_session_id)
+            if load_id:
+                self._check_fork_replay()
             setup_result = result if isinstance(result, dict) else {}
             self._apply_setup_result(setup_result)
             await self._hold_presence()
@@ -757,9 +891,12 @@ class ChatSession:
             self._fail_start(str(exc) or "The agent did not respond")
 
     def _client_capabilities(self) -> dict[str, Any]:
-        if not self._plan.client_meta:
-            return CLIENT_CAPABILITIES
-        return {**CLIENT_CAPABILITIES, "_meta": dict(self._plan.client_meta)}
+        caps = dict(CLIENT_CAPABILITIES)
+        if self._plan.subagents:
+            caps["subagents"] = {}
+        if self._plan.client_meta:
+            caps["_meta"] = dict(self._plan.client_meta)
+        return caps
 
     async def _ensure_trusted(self) -> bool:
         """Ask the user to trust the folder unless the agent already does."""
@@ -1005,6 +1142,7 @@ class ChatSession:
         text = cmd.get("text")
         text = text.strip() if isinstance(text, str) else ""
         images = self._validated_images(cmd.get("images"))
+        mentions = self._validated_mentions(cmd.get("mentions"))
         if not text and not images:
             raise ChatCommandError("The message is empty")
         if len(text) > PROMPT_TEXT_MAX:
@@ -1016,7 +1154,9 @@ class ChatSession:
         status = self._timeline.state.get("status")
         if status in ("error", "stopped"):
             raise ChatCommandError("The agent is not running. Use Restart to start it again.")
-        key = self._enqueue_or_send(text, images)
+        # The user is back: their message goes out now, not a continue later.
+        self._cancel_limit_wait()
+        key = self._enqueue_or_send(text, images, mentions)
         return {"queued": key is not None, "queue_id": key}
 
     def _validated_images(self, raw: Any) -> list[dict[str, str]]:
@@ -1047,28 +1187,57 @@ class ChatSession:
             raise ChatCommandError("The images are too large together")
         return images
 
-    def _enqueue_or_send(self, text: str, images: list[dict[str, str]]) -> str | None:
+    def _validated_mentions(self, raw: Any) -> list[_Mention]:
+        """The mentioned paths that exist inside the session folder; any
+        other one is dropped, as the text still names it."""
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise ChatCommandError("Invalid mentions")
+        if self._real_cwd is None:
+            self._real_cwd = real_cwd(self._plan.cwd)
+        root = self._real_cwd
+        if root is None:
+            return []
+        mentions: list[_Mention] = []
+        # Sliced first: each entry costs filesystem calls on the event loop,
+        # so a long list must not get checked in full.
+        for entry in raw[:MENTIONS_MAX]:
+            mention = _resolve_mention(self._plan.cwd, root, entry)
+            if mention is not None and all(m.path != mention.path for m in mentions):
+                mentions.append(mention)
+        return mentions
+
+    def _enqueue_or_send(
+        self, text: str, images: list[dict[str, str]], mentions: Sequence[_Mention] = ()
+    ) -> str | None:
         busy = (
             not self._ready.is_set()
             or self._own_turn_running()
             or self._external_turn
+            or self._forking
             or bool(self._queue)
         )
         if not busy:
-            self._start_prompt(text, images)
+            self._start_prompt(text, images, mentions=mentions)
             return None
         if len(self._queue) >= QUEUE_MAX:
             raise ChatCommandError("Too many queued messages")
         key = self._next_id("q")
-        self._queue.append(_QueuedPrompt(key, text, images))
+        self._queue.append(_QueuedPrompt(key, text, images, mentions=mentions))
         self._publish_queue()
-        if self._ready.is_set() and not self._own_turn_running() and not self._external_turn:
-            self._start_next_prompt()
+        if (
+            self._ready.is_set()
+            and not self._own_turn_running()
+            and not self._external_turn
+            and not self._forking
+            and self._start_next_prompt()
+        ):
             return None
         return key
 
     def _own_turn_running(self) -> bool:
-        return self._turn_task is not None and not self._turn_task.done()
+        return self._handover or (self._turn_task is not None and not self._turn_task.done())
 
     def _start_queue_if_idle(self) -> None:
         alive = self._conn is not None and self._conn.alive
@@ -1078,6 +1247,7 @@ class ChatSession:
             and self._ready.is_set()
             and not self._own_turn_running()
             and not self._external_turn
+            and not self._forking
         ):
             self._start_next_prompt()
 
@@ -1087,27 +1257,28 @@ class ChatSession:
             urgent=True,
         )
 
-    def _start_next_prompt(self) -> None:
+    def _start_next_prompt(self) -> bool:
         nxt = next((q for q in self._queue if not q.steering), None)
-        if nxt is None:
-            return
+        if nxt is None or nxt.not_before is not None:
+            return False
         self._queue.remove(nxt)
         self._publish_queue()
-        self._start_prompt(nxt.text, nxt.images, mode=nxt.mode)
+        self._start_prompt(nxt.text, nxt.images, mentions=nxt.mentions, mode=nxt.mode, auto=nxt.auto)
+        return True
 
     def _start_prompt(
-        self, text: str, images: list[dict[str, str]], *, mode: str | None = None
+        self,
+        text: str,
+        images: list[dict[str, str]],
+        *,
+        mentions: Sequence[_Mention] = (),
+        mode: str | None = None,
+        auto: bool = False,
     ) -> None:
+        self._note_prompt_source(auto)
         self._close_streaming_items()
-        user_item = {
-            "id": self._next_id("u"),
-            "type": "user",
-            "text": text,
-            "attachments": [{"kind": "image", "mime": img["mime"]} for img in images],
-            "at": _now_iso(),
-        }
-        self._timeline.upsert(user_item)
-        blocks = _prompt_blocks(text, images)
+        self._show_user_message(text, images, mentions)
+        blocks = self._prompt_blocks(text, images, mentions)
         self._clear_attention()
         if self._gate is not None:
             # The quiet window of the turn before must not alert during this
@@ -1119,15 +1290,48 @@ class ChatSession:
         self._alert_held = False
         self._foreground_idle = False
         self._timeline.patch_state(
-            status="running", turn_started_at=_now_iso(), cancelling=False, urgent=True
+            status="running",
+            turn_started_at=_now_iso(),
+            cancelling=False,
+            prompt_suggestions=[],
+            urgent=True,
         )
         self._prompt_dispatched = False
         self._cancel_before_dispatch = False
         self._turn_stop = None
         self._turn_reopened = False
         self._turn_task = asyncio.create_task(
-            self._run_turn(blocks, text, images, mode), name=f"chat-turn-{self.session_id}"
+            self._run_turn(blocks, text, images, mode, mentions=mentions),
+            name=f"chat-turn-{self.session_id}",
         )
+
+    def _note_prompt_source(self, auto: bool) -> None:
+        if not auto:
+            # A message from the user, by any path: no continue may follow it.
+            self._cancel_limit_wait()
+        self._auto_continues = self._auto_continues + 1 if auto else 0
+
+    def _show_user_message(
+        self, text: str, images: list[dict[str, str]], mentions: Sequence[_Mention] = ()
+    ) -> None:
+        attachments: list[dict[str, Any]] = [{"kind": "image", "mime": img["mime"]} for img in images]
+        attachments += [
+            {"kind": "file", "name": m.path + "/" if m.is_dir else m.path} for m in mentions
+        ]
+        self._timeline.upsert(
+            {
+                "id": self._next_id("u"),
+                "type": "user",
+                "text": text,
+                "attachments": attachments,
+                "at": _now_iso(),
+            }
+        )
+
+    def _prompt_blocks(
+        self, text: str, images: list[dict[str, str]], mentions: Sequence[_Mention]
+    ) -> list[dict[str, Any]]:
+        return _prompt_blocks(text, images, mentions if self._plan.prompt_links else ())
 
     async def _switch_mode(self, mode: str) -> None:
         """Put the agent in ``mode`` for the message about to be sent."""
@@ -1148,7 +1352,11 @@ class ChatSession:
         text: str,
         images: list[dict[str, str]],
         mode: str | None = None,
+        *,
+        request: asyncio.Future[Any] | None = None,
+        mentions: Sequence[_Mention] = (),
     ) -> None:
+        """``request``: the steering prompt's answer, already on its way."""
         tl = self._timeline
         stop_reason: str | None = None
         reload = False
@@ -1156,9 +1364,11 @@ class ChatSession:
         # overload): the user has to act, the same as after a finished turn.
         failed = False
         auth_failed = False
+        # The reset time of the usage limit that refused the prompt.
+        limit: tuple[float, str | None] | None = None
         try:
             conn = self._require_conn()
-            if self._presence_hold is None and self._plan.presence is not None:
+            if request is None and self._presence_hold is None and self._plan.presence is not None:
                 conflict = self._presence_conflict
                 await self._hold_presence()
                 if conflict and self._presence_hold is not None:
@@ -1167,7 +1377,12 @@ class ChatSession:
             # lock was taken: the message must neither go out nor be queued.
             replaced = not self._ready.is_set()
             # Sending from the stale copy would overwrite the other app's turns.
-            reload = self._presence_stale and not self._cancel_before_dispatch and not replaced
+            reload = (
+                request is None
+                and self._presence_stale
+                and not self._cancel_before_dispatch
+                and not replaced
+            )
             if reload:
                 pass
             elif self._cancel_before_dispatch or replaced:
@@ -1181,9 +1396,20 @@ class ChatSession:
                     stop_reason = "cancelled"
                 else:
                     self._prompt_dispatched = True
-                    result = await conn.request(
-                        "session/prompt", {"sessionId": self._acp_session_id, "prompt": blocks}
-                    )
+                    try:
+                        result = await (
+                            request
+                            if request is not None
+                            else conn.request(
+                                "session/prompt",
+                                {"sessionId": self._acp_session_id, "prompt": blocks},
+                            )
+                        )
+                    except (AcpRpcError, AcpProcessError):
+                        if not self._superseded():
+                            raise
+                        # The steering prompt reports how the turn ends.
+                        result = None
                     if isinstance(result, dict) and isinstance(result.get("stopReason"), str):
                         stop_reason = result["stopReason"]
                     else:
@@ -1194,6 +1420,7 @@ class ChatSession:
             tl.upsert({"id": self._next_id("err"), "type": "error", "text": str(exc)})
         except AcpRpcError as exc:
             failed = True
+            limit = _usage_limit_reset(exc)
             tl.upsert(
                 {"id": self._next_id("err"), "type": "error", "text": self._describe_rpc_error(exc)}
             )
@@ -1202,7 +1429,7 @@ class ChatSession:
                 if self._ready.is_set():
                     # Not while a new conversation replaces this one.
                     self._auth_retry.append(
-                        _QueuedPrompt(self._next_id("q"), text, images, mode=mode)
+                        _QueuedPrompt(self._next_id("q"), text, images, mode=mode, mentions=mentions)
                     )
                     del self._auth_retry[:-QUEUE_MAX]
                 self._sign_in.offer()
@@ -1210,18 +1437,27 @@ class ChatSession:
             if tl.state.get("status") != "error":
                 tl.upsert({"id": self._next_id("err"), "type": "error", "text": str(exc)})
         finally:
-            self._disarm_cancel_watchdog()
-            self._close_streaming_items()
-            self._resolve_all_requests_cancelled()
-            self._foreground_idle = False
-            self._wake_grace_until = time.monotonic() + WAKE_GRACE_SECONDS
+            superseded = self._superseded()
+            if not superseded:
+                self._disarm_cancel_watchdog()
+                self._close_streaming_items()
+                self._resolve_all_requests_cancelled(keep_running_subagents=True)
+                self._foreground_idle = False
+                self._wake_grace_until = time.monotonic() + WAKE_GRACE_SECONDS
+        if superseded:
+            # The same turn goes on under the steering prompt: its reply keeps
+            # streaming, its requests stay open, and its end alerts once.
+            self._has_turns = True
+            return
         if reload:
             # Not ready until the reload: a prompt meanwhile must only queue,
             # never start on the process that is closing.
             self._ready.clear()
             tl.patch_state(status="starting", turn_started_at=None, cancelling=False, urgent=True)
             # Sent once the reloaded conversation is open (bootstrap drains the queue).
-            self._queue.insert(0, _QueuedPrompt(self._next_id("q"), text, images, mode=mode))
+            self._queue.insert(
+                0, _QueuedPrompt(self._next_id("q"), text, images, mode=mode, mentions=mentions)
+            )
             self._publish_queue()
             self._reload_notice = True
             # A task of its own: the reload cancels a running turn, this one.
@@ -1237,7 +1473,7 @@ class ChatSession:
             # The agent took a message again: the refused ones are stale.
             self._auth_retry.clear()
         if stop_reason == "cancelled":
-            self._mark_running_tools("cancelled")
+            self._mark_running_tools("cancelled", subagents=False)
         if stop_reason and stop_reason != "end_turn":
             tl.upsert(
                 {
@@ -1251,14 +1487,30 @@ class ChatSession:
             # A new conversation or a restart took over: its bootstrap sends
             # the queue, never this process.
             return
+        if stop_reason == "end_turn":
+            self._mark_fork_point()
         alive = self._conn is not None and self._conn.alive
+        # An error answering the user's own Stop is not news to them.
+        cancelling = bool(tl.state.get("cancelling"))
         if alive and not self._stopping and self._resume_pending:
             # The turn's own alert goes out before the restart clears it.
-            if failed and not tl.state.get("cancelling"):
+            if failed and not cancelling:
                 self._set_attention("turn_failed")
             elif stop_reason not in (None, "cancelled"):
                 self._set_attention("turn_finished")
             self._resume_if_pending()
+            return
+        if (
+            limit is not None
+            and alive
+            and not self._stopping
+            and not cancelling
+            and self._arm_limit_wait(*limit)
+        ):
+            # No alert: the user does not have to act. The continue reports
+            # its own end.
+            tl.patch_state(status="ready", turn_started_at=None, cancelling=False, urgent=True)
+            self._settle_gate()
             return
         finished = not failed and stop_reason not in (None, "cancelled")
         if any(not q.steering for q in self._queue) and alive and not self._stopping:
@@ -1276,8 +1528,6 @@ class ChatSession:
             self._self_turn = True
             tl.patch_state(turn_started_at=_now_iso(), cancelling=False, urgent=True)
             return
-        # An error answering the user's own Stop is not news to them.
-        cancelling = bool(tl.state.get("cancelling"))
         tl.patch_state(status="ready" if alive else "error", turn_started_at=None, cancelling=False)
         # One frame: the turn's end and the work it left in flight (which the
         # gate reads from its Stop below), so the header never shows "Ready"
@@ -1304,6 +1554,9 @@ class ChatSession:
         finally:
             tl.flush()
 
+    def _superseded(self) -> bool:
+        return asyncio.current_task() in self._superseded_turns
+
     async def _reload_conversation(self) -> None:
         """Open the conversation again in a new agent process (``session/load``)."""
         if self._stopping or self._restarting:
@@ -1324,11 +1577,12 @@ class ChatSession:
             if conn is None or not conn.alive or not self._acp_session_id:
                 return {"cancelled": False}
             conn.notify("session/cancel", {"sessionId": self._acp_session_id})
-            self._resolve_all_requests_cancelled()
+            # ACP: a subagent that goes on keeps its requests.
+            self._resolve_all_requests_cancelled(keep_running_subagents=True)
             if self._self_turn:
                 # Nothing reports the end of an interrupted turn of the agent's
                 # own (no Stop hook, no prompt answer), so it ends here.
-                self._mark_running_tools("cancelled")
+                self._mark_running_tools("cancelled", subagents=False)
                 self._settle_gate()
                 self._drop_wake_turn()
                 self._on_agent_busy(False)
@@ -1344,7 +1598,7 @@ class ChatSession:
         elif conn is not None and conn.alive and self._acp_session_id:
             conn.notify("session/cancel", {"sessionId": self._acp_session_id})
             self._arm_cancel_watchdog(conn)
-        self._resolve_all_requests_cancelled()
+        self._resolve_all_requests_cancelled(keep_running_subagents=True)
         self._timeline.patch_state(cancelling=True, urgent=True)
         return {"cancelled": True}
 
@@ -1429,33 +1683,114 @@ class ChatSession:
             options = pending.public.get("options") or []
             if not isinstance(option_id, str) or option_id not in {o["id"] for o in options}:
                 raise ChatCommandError("Unknown option")
-            pending.future.set_result(
-                {"outcome": {"outcome": "selected", "optionId": option_id}}
-            )
+            self._select_option(pending, option_id)
+            return {}
+        action = cmd.get("action")
+        if action == "accept":
+            content, error = nz.coerce_form_values(pending.fields, cmd.get("values"))
+            if error is not None:
+                raise ChatCommandError(error)
+            pending.future.set_result({"action": "accept", "content": content})
+        elif action in ("decline", "cancel"):
+            pending.future.set_result({"action": action})
         else:
-            action = cmd.get("action")
-            if action == "accept":
-                content, error = nz.coerce_form_values(pending.fields, cmd.get("values"))
-                if error is not None:
-                    raise ChatCommandError(error)
-                pending.future.set_result({"action": "accept", "content": content})
-            elif action in ("decline", "cancel"):
-                pending.future.set_result({"action": action})
-            else:
-                raise ChatCommandError("Unknown action")
+            raise ChatCommandError("Unknown action")
         self._drop_request(pending.key)
         return {}
+
+    def answer_request(self, request_id: str, choice: str) -> None:
+        """Answer a plain tool permission with its option of kind ``choice``.
+
+        Raises :class:`RequestGoneError` when the request is not pending, and
+        :class:`ChatCommandError` when a notification cannot answer it.
+        """
+        pending = self._requests.get(request_id)
+        if pending is None or pending.future.done():
+            raise RequestGoneError("This request was already answered")
+        option_id = pending.quick.get(choice) if pending.quick is not None else None
+        if option_id is None:
+            raise ChatCommandError("This request cannot be answered from a notification")
+        self._select_option(pending, option_id)
+
+    def _select_option(self, pending: _PendingRequest, option_id: str) -> None:
+        pending.future.set_result({"outcome": {"outcome": "selected", "optionId": option_id}})
+        self._drop_request(pending.key)
 
     def _cmd_dequeue(self, cmd: dict[str, Any]) -> dict[str, Any]:
         key = cmd.get("queue_id")
         if any(q.key == key and q.steering for q in self._queue):
             raise ChatCommandError("This message is being sent now")
+        held = any(q.key == key and q.not_before is not None for q in self._queue)
         before = len(self._queue)
         self._queue = [q for q in self._queue if q.key != key]
         if len(self._queue) == before:
             raise ChatCommandError("This message was already sent")
         self._publish_queue()
+        if held:
+            self._cancel_limit_wait()
+            # The continue held the messages queued behind it.
+            self._start_queue_if_idle()
         return {}
+
+    def _arm_limit_wait(self, resets_at: float, limit_type: str | None) -> bool:
+        """Queue a continue for when the usage limit resets. False when the
+        reset is too far away or the automatic continues ran out: the user
+        has to act."""
+        now = time.time()
+        if resets_at - now > LIMIT_WAIT_MAX or self._auto_continues >= AUTO_CONTINUE_MAX:
+            return False
+        self._cancel_limit_wait()
+        continues_at = max(resets_at, now) + LIMIT_WAIT_MARGIN
+        entry = _QueuedPrompt(
+            self._next_id("q"), AUTO_CONTINUE_PROMPT, [], not_before=continues_at, auto=True
+        )
+        self._queue.insert(0, entry)
+        self._publish_queue()
+        self._timeline.patch_state(
+            limit_wait={
+                "queue_id": entry.key,
+                "resets_at": _iso(resets_at),
+                "continues_at": _iso(continues_at),
+                "limit_type": limit_type,
+            },
+            urgent=True,
+        )
+        self._limit_task = asyncio.create_task(
+            self._release_after_reset(entry), name=f"chat-limit-{self.session_id}"
+        )
+        logger.info(
+            "chat.limit_wait_armed session=%s type=%s in=%.0fs count=%d",
+            self.session_id,
+            limit_type,
+            continues_at - now,
+            self._auto_continues,
+        )
+        return True
+
+    async def _release_after_reset(self, entry: _QueuedPrompt) -> None:
+        while entry.not_before is not None:
+            remaining = entry.not_before - time.time()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(LIMIT_WAIT_TICK, remaining))
+        if not any(q is entry for q in self._queue):
+            return
+        self._limit_task = None
+        entry.not_before = None
+        self._timeline.patch_state(limit_wait=None, urgent=True)
+        self._start_queue_if_idle()
+
+    def _cancel_limit_wait(self) -> None:
+        """Drop the continue that waits for a usage limit to reset."""
+        task, self._limit_task = self._limit_task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+        # A released continue that has not started yet goes too.
+        if any(q.not_before is not None or q.auto for q in self._queue):
+            self._queue = [q for q in self._queue if q.not_before is None and not q.auto]
+            self._publish_queue()
+        if self._timeline.state.get("limit_wait") is not None:
+            self._timeline.patch_state(limit_wait=None, urgent=True)
 
     async def _cmd_steer(self, cmd: dict[str, Any]) -> dict[str, Any]:
         """Send a queued message into the running turn now (``_session/steering``)."""
@@ -1463,6 +1798,8 @@ class ChatSession:
         queued = next((q for q in self._queue if q.key == key), None)
         if queued is None or queued.steering:
             raise ChatCommandError("This message was already sent")
+        if queued.not_before is not None:
+            raise ChatCommandError("This message waits for the usage limit to reset")
         if not self._ready.is_set():
             # The agent is starting: the message goes out once it is ready.
             return {"steered": False}
@@ -1477,9 +1814,13 @@ class ChatSession:
             self._external_turn = False
             self._queue.remove(queued)
             self._publish_queue()
-            self._start_prompt(queued.text, queued.images, mode=queued.mode)
+            self._start_prompt(
+                queued.text, queued.images, mentions=queued.mentions, mode=queued.mode, auto=queued.auto
+            )
             return {"steered": True}
-        if not self._steering:
+        if self._steer_by_prompt and self._own_turn_running():
+            return await self._steer_with_prompt(queued)
+        if not self._steering or self._steer_by_prompt:
             raise ChatCommandError("This agent cannot take a message during a turn")
         conn = self._require_conn()
         queued.steering = True
@@ -1490,7 +1831,7 @@ class ChatSession:
                 STEER_METHOD,
                 {
                     "sessionId": self._acp_session_id,
-                    "prompt": _prompt_blocks(queued.text, queued.images),
+                    "prompt": self._prompt_blocks(queued.text, queued.images, queued.mentions),
                     "_meta": {"steering": {"idleBehavior": "promptRequired"}},
                 },
                 STEER_TIMEOUT,
@@ -1510,22 +1851,103 @@ class ChatSession:
             if queued in self._queue:
                 self._queue.remove(queued)
                 self._publish_queue()
+            self._timeline.patch_state(prompt_suggestions=[])
             self._close_streaming_items()
-            self._timeline.upsert(
-                {
-                    "id": self._next_id("u"),
-                    "type": "user",
-                    "text": queued.text,
-                    "attachments": [{"kind": "image", "mime": img["mime"]} for img in queued.images],
-                    "at": _now_iso(),
-                }
-            )
+            self._show_user_message(queued.text, queued.images, queued.mentions)
             return {"steered": True}
         # The turn ended meanwhile: the message stays first in the queue.
         self._start_queue_if_idle()
         if outcome == "promptRequired":
             return {"steered": False}
         raise ChatCommandError("The agent could not take the message now")
+
+    async def _steer_with_prompt(self, queued: _QueuedPrompt) -> dict[str, Any]:
+        """Send now as a second ``session/prompt`` (``agy acp``).
+
+        agy refuses it while the turn waits for a permission or a question.
+        Otherwise the running turn ends quietly and the same turn (reply, open
+        requests, timer, end alert) goes on as the new prompt's."""
+        turn = self._turn_task
+        if (
+            turn is None
+            or self._handover
+            or not self._prompt_dispatched
+            or self._timeline.state.get("cancelling")
+        ):
+            # The prompt is not out yet, another message is being handed
+            # over, or the user stopped the turn: this one runs next from the queue.
+            return {"steered": False}
+        if self._requests:
+            raise ChatCommandError("Answer the open request first, then send the message")
+        conn = self._require_conn()
+        queued.steering = True
+        self._superseded_turns.add(turn)
+        request = asyncio.ensure_future(
+            conn.request(
+                "session/prompt",
+                {
+                    "sessionId": self._acp_session_id,
+                    "prompt": self._prompt_blocks(queued.text, queued.images, queued.mentions),
+                },
+            )
+        )
+        # Until the new prompt owns the turn, the session still reads as busy:
+        # the old turn may already be over, and nothing else may start one.
+        self._handover = True
+        try:
+            await asyncio.wait({request, turn}, timeout=STEER_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            self._superseded_turns.discard(turn)
+            request.cancel()
+            raise
+        finally:
+            queued.steering = False
+            self._handover = False
+        if not self._ready.is_set() or self._stopping or self._restarting:
+            # A restart or a new conversation took over meanwhile.
+            request.cancel()
+            return {"steered": False}
+        # Neither prompt answered in time: the new prompt is out, and the agent
+        # takes prompts in order, so the turn goes on as the new prompt's.
+        # Stop still ends it (the cancel watchdog closes an agent that hangs).
+        refused = request.done() and not request.cancelled() and request.exception() is not None
+        if refused and not turn.done():
+            # The running turn goes on and the message stays in the queue.
+            self._superseded_turns.discard(turn)
+            exc = request.exception()
+            if isinstance(exc, AcpRpcError):
+                raise ChatCommandError(self._describe_rpc_error(exc))
+            raise ChatCommandError("The agent could not take the message now")
+        if refused:
+            if self._conn is not conn or not conn.alive:
+                # The agent exited: the message waits in the queue for Restart.
+                return {"steered": False}
+            # The turn ended as the agent refused the message: its end went
+            # unreported, and the queue sends the message as the next prompt.
+            if not self._start_next_prompt():
+                self._timeline.patch_state(
+                    status="ready", turn_started_at=None, cancelling=False, urgent=True
+                )
+            return {"steered": False}
+        turn.add_done_callback(self._superseded_turns.discard)
+        if queued in self._queue:
+            self._queue.remove(queued)
+            self._publish_queue()
+        self._note_prompt_source(queued.auto)
+        self._close_streaming_items()
+        self._show_user_message(queued.text, queued.images, queued.mentions)
+        self._turn_task = asyncio.create_task(
+            self._run_turn(
+                [], queued.text, queued.images, request=request, mentions=queued.mentions
+            ),
+            name=f"chat-turn-{self.session_id}",
+        )
+        if self._cancel_watchdog is not None:
+            # Stop came during the handover: the watchdog follows the new turn.
+            self._disarm_cancel_watchdog()
+            self._arm_cancel_watchdog(conn)
+        return {"steered": True}
+
 
     async def _cmd_restart(self) -> dict[str, Any]:
         if self._stopping:
@@ -1539,6 +1961,7 @@ class ChatSession:
         # Set before the first await: a second Restart (double tap, another
         # client) must not spawn a second adapter that nothing would close.
         self._restarting = True
+        self._cancel_limit_wait()
         try:
             await self._restart()
         finally:
@@ -1551,6 +1974,10 @@ class ChatSession:
         the launch choices keeps those instead."""
         if self._pending_config:
             return
+        self._pending_config = self._current_config()
+
+    def _current_config(self) -> list[ConfigIntent]:
+        """The values in use, as the launch choices of a new agent process."""
         restored = [
             ConfigIntent(
                 opt["value"],
@@ -1576,7 +2003,7 @@ class ChatSession:
             and not (i.category and i.category in covered_categories)
             and not (i.option_id and i.option_id in covered_ids)
         ]
-        self._pending_config = restored
+        return restored
 
     async def _restart(self) -> None:
         self._cancel_forced = False
@@ -1596,11 +2023,15 @@ class ChatSession:
         if can_load:
             # The reload replays the conversation, plan included.
             self._timeline.reset()
+            self._acp_message_ids.clear()
             # The reset dropped the "open in another app" notice: re-check.
             self._presence_conflict = False
             self._close_streaming_items()
             self._drop_consoles()
             self._timeline.patch_state(plan=[])
+        else:
+            # A new session: the answers shown are not in it.
+            self._forget_fork_points()
         self._drop_start_error()
         self._timeline.patch_state(
             status="starting", error=None, requests=self._public_requests(), urgent=True
@@ -1626,12 +2057,16 @@ class ChatSession:
             self._bootstrap_task is not None and not self._bootstrap_task.done()
         ):
             raise ChatCommandError("The agent is already starting")
+        if self._forking:
+            raise ChatCommandError("Wait for the fork to open, then try again.")
         # Set before the first await: a second request (double tap, another
         # client) must not spawn a second adapter that nothing would close.
         self._restarting = True
         # Nothing may start on the process that is closing: a message sent
         # from here on waits in the queue for the new conversation.
         self._ready.clear()
+        self._cancel_limit_wait()
+        self._auto_continues = 0
         self._queue.clear()
         self._publish_queue()
         self._auth_retry.clear()
@@ -1721,9 +2156,12 @@ class ChatSession:
         self._last_thought_message_id = None
         self._last_user_message_id = None
         self._timeline.reset()
+        self._acp_message_ids.clear()
         self._start_error_item = None
         self._close_streaming_items()
         self._drop_consoles()
+        # The new conversation is no copy of anything.
+        self._title_prefix = ""
         self._set_title(self._plan.title)
         self._timeline.patch_state(
             status="starting",
@@ -1735,6 +2173,7 @@ class ChatSession:
             turn_started_at=None,
             cancelling=False,
             background=None,
+            prompt_suggestions=[],
             urgent=True,
         )
         # A message sent while the old process closed waits for the new conversation.
@@ -1761,6 +2200,247 @@ class ChatSession:
         self._bootstrap_task = asyncio.create_task(
             self._bootstrap(load_id=None),
             name=f"chat-bootstrap-{self.session_id}",
+        )
+
+    async def _cmd_fork(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        """Copy the conversation into a new chat session: all of it, or up to
+        the answer ``item_id`` names. This chat stays as it is.
+
+        The copy ``session/fork`` opens on this chat's connection is closed at
+        once: two processes must never write one conversation."""
+        fork_state = self._timeline.state.get("fork") or {}
+        if not fork_state.get("chat"):
+            raise ChatCommandError(f"{self._agent_title} cannot fork a chat")
+        item_id = cmd.get("item_id")
+        if item_id is not None and not isinstance(item_id, str):
+            raise ChatCommandError("Invalid item id")
+        if self._stopping:
+            raise ChatCommandError("The session is closing")
+        status = self._timeline.state.get("status")
+        if status in ("error", "stopped"):
+            raise ChatCommandError("The agent is not running. Use Restart to start it again.")
+        if self._forking:
+            raise ChatCommandError("The fork is already being made")
+        if self._late_fork is not None and not self._late_fork.done():
+            raise ChatCommandError("The last fork is still being made. Try again in a moment.")
+        if self._own_turn_running() or self._external_turn or status == "running":
+            raise ChatCommandError(FORK_BUSY)
+        if self._restarting or not self._ready.is_set():
+            raise ChatCommandError("Wait for the chat to start, then try again.")
+        conn = self._require_conn()
+        source = self._acp_session_id
+        meta: dict[str, Any] | None = None
+        answer: str | None = None
+        if item_id is not None:
+            if not fork_state.get("at_answer"):
+                raise ChatCommandError(f"{self._agent_title} can only fork the whole chat")
+            item = self._timeline.get(item_id)
+            message_id = self._acp_message_ids.get(item_id)
+            if item is None or message_id is None or not item.get("fork_point"):
+                raise ChatCommandError(fk.STALE_POINT)
+            answer = fk.answer_fingerprint(item.get("text") or "")
+            meta = fk.fork_point_meta(message_id, answer, self._answer_occurrence(item_id, answer))
+        elif not self._has_turns and self._load_session_id is None:
+            raise ChatCommandError("Send a message first: there is nothing to fork yet.")
+        params: dict[str, Any] = {"sessionId": source, "cwd": self._plan.cwd, "mcpServers": []}
+        if self._plan.additional_dirs and self._session_cap("additionalDirectories"):
+            params["additionalDirectories"] = list(self._plan.additional_dirs)
+        if meta is not None:
+            params["_meta"] = meta
+        self._forking = True
+        started = time.monotonic()
+        # The client waits for the result: past FORK_TIMEOUT it gets an
+        # error, and the copy the agent still makes is closed when it comes.
+        request = asyncio.ensure_future(
+            self._fork_aside(params)
+            if self._plan.fork_aside
+            else conn.request("session/fork", params, fk.FORK_LATE_TIMEOUT)
+        )
+        try:
+            try:
+                result = await asyncio.wait_for(asyncio.shield(request), fk.FORK_TIMEOUT)
+            except AcpRpcError as exc:
+                if meta is not None and exc.code == ERR_INVALID_PARAMS:
+                    raise ChatCommandError(fk.STALE_POINT) from None
+                raise ChatCommandError(self._describe_rpc_error(exc)) from None
+            except AcpProcessError as exc:
+                raise ChatCommandError(str(exc) or "The agent stopped") from None
+            except (TimeoutError, asyncio.CancelledError) as exc:
+                self._late_fork = request
+                request.add_done_callback(functools.partial(self._close_late_fork, conn))
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                raise ChatCommandError(
+                    "The agent did not make the fork in time. A copy may still appear in Continue a session in New session."
+                ) from None
+            fork_id = result.get("sessionId") if isinstance(result, dict) else None
+            if not isinstance(fork_id, str) or not nz.is_valid_chat_resume_id(fork_id) or fork_id == source:
+                raise ChatCommandError("The agent did not return the forked session")
+            forked = time.monotonic()
+            if self._plan.fork_aside:
+                await self._close_fork_process()
+            else:
+                await self._close_fork_copy(conn, fork_id)
+            logger.info(
+                "chat.forked session=%s at_answer=%s fork_ms=%d close_ms=%d",
+                self.session_id,
+                meta is not None,
+                (forked - started) * 1000,
+                (time.monotonic() - forked) * 1000,
+            )
+            assert self._fork_opener is not None
+            # Shielded: a Stop of this chat must not cancel the new one halfway
+            # (a spawned adapter the session manager never registered).
+            opening = asyncio.ensure_future(self._fork_opener(fork_id, answer, self._current_config()))
+            opening.add_done_callback(_retrieve_exception)
+            try:
+                row = await asyncio.shield(opening)
+            except Exception as exc:
+                logger.warning("chat.fork_open_failed session=%s: %s", self.session_id, exc)
+                detail = str(exc).strip().rstrip(".") or "The new chat did not open"
+                raise ChatCommandError(
+                    f"{detail}. {self._agent_title} saved the copy on your PC: "
+                    "open it with Continue a session in New session."
+                ) from None
+            # The row too: the client opens the chat before its session list
+            # may have the new session.
+            return {"session_id": row.get("session_id"), "session": row}
+        finally:
+            self._forking = False
+            if self._late_fork is not request:
+                await self._close_fork_process()
+            self._start_queue_if_idle()
+
+    async def _fork_aside(self, params: dict[str, Any]) -> Any:
+        """``session/fork`` in a new process of this chat's agent. Its thread
+        lock goes when the process exits, so the new chat can open the fork."""
+        async def refuse(method: str, params: Any) -> Any:
+            raise AcpRpcError(ERR_METHOD_NOT_FOUND, f"{method} is not handled while forking")
+
+        conn = AcpConnection(
+            self._plan.argv,
+            cwd=self._plan.process_cwd or os.path.expanduser("~"),
+            env=self._plan.env,
+            on_notification=lambda method, params: None,
+            on_request=refuse,
+            on_exit=lambda returncode: None,
+            name=f"acp-fork-{self.session_id}",
+        )
+        self._fork_conn = conn
+        await conn.start()
+        await conn.request(
+            "initialize",
+            {
+                "protocolVersion": ACP_PROTOCOL_VERSION,
+                "clientCapabilities": self._client_capabilities(),
+                "clientInfo": {"name": "mobaide", "title": "Mobaide", "version": __version__},
+            },
+            INITIALIZE_TIMEOUT,
+        )
+        return await conn.request("session/fork", params, fk.FORK_LATE_TIMEOUT)
+
+    async def _close_fork_process(self) -> None:
+        conn, self._fork_conn = self._fork_conn, None
+        if conn is not None:
+            await conn.close(grace=0.5)
+
+    async def _close_fork_copy(self, conn: AcpConnection, fork_id: str) -> None:
+        try:
+            await conn.request("session/close", {"sessionId": fork_id}, CLOSE_TIMEOUT)
+        except (AcpRpcError, AcpProcessError, TimeoutError) as exc:
+            logger.warning("chat.fork_close_failed session=%s: %s", self.session_id, exc)
+
+    def _close_late_fork(self, conn: AcpConnection, request: asyncio.Future[Any]) -> None:
+        """Close the copy of a ``session/fork`` that answered after its command gave up."""
+        if self._late_fork is request:
+            self._late_fork = None
+        if self._plan.fork_aside:
+            # Whatever came of it: a fork it made stays saved on the PC.
+            self._run_aside(self._close_fork_process())
+            return
+        if request.cancelled() or request.exception() is not None:
+            return
+        result = request.result()
+        fork_id = result.get("sessionId") if isinstance(result, dict) else None
+        if not isinstance(fork_id, str) or not fork_id or not conn.alive or self._stopping:
+            return
+        logger.info("chat.fork_late_close session=%s", self.session_id)
+        self._run_aside(self._close_fork_copy(conn, fork_id))
+
+    def _answer_occurrence(self, item_id: str, fingerprint: str) -> int:
+        """How many agent messages up to ``item_id`` have its text, itself included."""
+        count = 0
+        for item in self._timeline.items():
+            if item.get("type") == "agent" and fk.answer_fingerprint(item.get("text") or "") == fingerprint:
+                count += 1
+            if item["id"] == item_id:
+                break
+        return max(count, 1)
+
+    def _turn_answer(self) -> dict[str, Any] | None:
+        """The agent message that ends the turn so far: the last item of the
+        main flow since the user's message, when it is an agent message. A
+        message that more work follows is not an answer (Focus view folds it)."""
+        for item in self._timeline.items_reversed():
+            kind = item.get("type")
+            if kind == "agent":
+                return item
+            if kind == "user":
+                return None
+            if kind == "tool":
+                owner = item.get("subagent_id")
+                if isinstance(owner, str) and item["id"].startswith(f"{owner}:"):
+                    # A subagent's own tool call, shown in its card.
+                    continue
+                return None
+            if kind == "thought" or (kind == "subagent" and item.get("parent_subagent_id") is None):
+                return None
+        return None
+
+    def _mark_fork_point(self, *, unless: str | None = None) -> None:
+        """Offer the answer that ended a turn as a fork point; ``unless`` is
+        an answer that ended an earlier turn."""
+        if not (self._timeline.state.get("fork") or {}).get("at_answer"):
+            return
+        item = self._turn_answer()
+        if (
+            item is None
+            or item["id"] == unless
+            or item["id"] not in self._acp_message_ids
+            or item.get("fork_point")
+        ):
+            return
+        item["fork_point"] = True
+        self._timeline.touch(item["id"])
+
+    def _forget_fork_points(self) -> None:
+        """The agent session changed under the items shown: none of them is
+        in the new one."""
+        self._acp_message_ids.clear()
+        for item in self._timeline.items():
+            if item.pop("fork_point", None) is not None:
+                self._timeline.touch(item["id"])
+
+    def _check_fork_replay(self) -> None:
+        """A fork that does not end with the chosen answer says so: an agent
+        that ignored the fork point copied more of the conversation."""
+        expected, self._fork_answer = self._fork_answer, None
+        if expected is None:
+            return
+        last = next(
+            (item for item in self._timeline.items_reversed() if item.get("type") == "agent"), None
+        )
+        if last is not None and fk.answer_fingerprint(last.get("text") or "") == expected:
+            return
+        logger.warning("chat.fork_mismatch session=%s", self.session_id)
+        self._timeline.upsert(
+            {
+                "id": self._next_id("n"),
+                "type": "notice",
+                "severity": "warning",
+                "title": "The fork may hold more of the conversation than you chose",
+                "text": "It does not end with the answer you picked. Read its last messages before you go on.",
+            }
         )
 
     async def _cmd_sign_in(self, cmd: dict[str, Any]) -> dict[str, Any]:
@@ -1826,6 +2506,7 @@ class ChatSession:
         # Shown once the agent is back: a reload replays the conversation first.
         self._signed_in_notice = True
         self._restarting = True
+        self._cancel_limit_wait()
         # A message sent meanwhile must only queue, never start on the
         # process that is closing (bootstrap sends the queue).
         self._ready.clear()
@@ -1901,9 +2582,12 @@ class ChatSession:
         if method != "session/update" or not isinstance(params, dict):
             return
         sid = params.get("sessionId")
-        if self._acp_session_id is not None and sid != self._acp_session_id:
-            return
         update = params.get("update")
+        if self._acp_session_id is not None and sid != self._acp_session_id:
+            child = self._subagents.get(sid)
+            if child is not None and isinstance(update, dict):
+                self._apply_subagent_update(child, update)
+            return
         if isinstance(update, dict):
             self._note_wake_update(update)
             self._apply_update(update)
@@ -1914,7 +2598,7 @@ class ChatSession:
         if kind == "session_info_update":
             busy = nz.thread_busy(update)
             if busy is not None:
-                self._on_agent_busy(busy)
+                self._on_agent_busy(busy, finished=nz.thread_idle(update))
         if kind == "agent_message_chunk":
             self._append_message("agent", update)
         elif kind == "agent_thought_chunk":
@@ -1970,6 +2654,18 @@ class ChatSession:
                         else "",
                     }
                 )
+        elif kind in sa.LIFECYCLE_UPDATES:
+            self._apply_subagent_lifecycle(self._acp_session_id, update)
+        elif kind == sa.SESSION_MESSAGE:
+            self._apply_session_message(update)
+        elif kind == "prompt_suggestions_update":
+            suggestions = nz.prompt_suggestions(update.get("suggestions"))
+            if suggestions is None:
+                return
+            if suggestions and tl.state.get("status") in ("starting", "loading", "error", "stopped"):
+                # Not a prediction for the conversation the user sees now.
+                return
+            tl.patch_state(prompt_suggestions=suggestions)
         elif kind == "compaction_update":
             self._apply_compaction(update)
         elif kind == "compaction_summary_chunk":
@@ -1980,10 +2676,12 @@ class ChatSession:
                 if item is not None:
                     tl.append_text(item["id"], part["text"])
 
-    def _on_agent_busy(self, busy: bool, *, self_started: bool = False) -> None:
+    def _on_agent_busy(self, busy: bool, *, self_started: bool = False, finished: bool = False) -> None:
         """A turn this session did not start (another client of a shared
         host, or with ``self_started`` the agent itself): show it as running,
-        and hold queued messages until it ends."""
+        and hold queued messages until it ends. ``finished``: the turn ended
+        by itself (not a Stop, an error or a watchdog), so its answer is a
+        fork point."""
         if not self._ready.is_set():
             # Joining a session while another app's turn runs.
             self._busy_before_ready = busy
@@ -1992,6 +2690,11 @@ class ChatSession:
             return
         tl = self._timeline
         if busy and not self._external_turn:
+            if not self_started:
+                # The user went on from another app: no continue may follow.
+                self._cancel_limit_wait()
+            before = self._turn_answer()
+            self._external_floor_id = before["id"] if before is not None else None
             self._external_turn = True
             self._self_turn = self_started
             self._close_streaming_items()
@@ -2005,8 +2708,17 @@ class ChatSession:
                         "text": "",
                     }
                 )
-            tl.patch_state(status="running", turn_started_at=_now_iso(), cancelling=False, urgent=True)
+            tl.patch_state(
+                status="running",
+                turn_started_at=_now_iso(),
+                cancelling=False,
+                prompt_suggestions=[],
+                urgent=True,
+            )
         elif not busy and self._external_turn:
+            if finished and not tl.state.get("cancelling"):
+                self._mark_fork_point(unless=self._external_floor_id)
+            self._external_floor_id = None
             self._external_turn = False
             self._disarm_cancel_watchdog()
             self._close_streaming_items()
@@ -2061,7 +2773,7 @@ class ChatSession:
         self._foreground_idle = False
         # The next queued message starts now and reports its own end.
         queued = any(not q.steering for q in self._queue)
-        self._on_agent_busy(False)
+        self._on_agent_busy(False, finished=True)
         if not queued and self._timeline.state.get("status") == "ready":
             self._alert_turn_done()
 
@@ -2164,6 +2876,137 @@ class ChatSession:
             # end, or this window does when no turn comes.
             self._arm_wake_timer()
 
+    def _apply_subagent_update(self, child: sa.Subagent, update: dict[str, Any]) -> None:
+        """An update of an announced subagent session. Only what its card
+        needs is kept: its tool calls (tool items of their own), its
+        checklist, its own subagents and its messages. Its text stays out of
+        the timeline: the card shows its answer when it ends."""
+        kind = update.get("sessionUpdate")
+        if kind in sa.TOOL_UPDATES:
+            if self._is_decision_tool(update.get("toolCallId")):
+                return
+            projected = sa.child_tool_update(child, update)
+            if projected is not None:
+                if kind == "tool_call":
+                    self._subagents.note_tool(child)
+                self._apply_tool_update(projected, create=kind == "tool_call", subagent=child)
+        elif kind == "plan":
+            # The child's checklist, never the chat's plan.
+            child.plan = nz.plan_entries(update.get("entries"))
+            self._show_subagent(child, urgent=False)
+        elif kind == "agent_message_chunk":
+            self._subagents.note_text(child, update)
+        elif kind in sa.LIFECYCLE_UPDATES:
+            self._apply_subagent_lifecycle(child.child_id, update)
+        elif kind == sa.SESSION_MESSAGE:
+            self._apply_session_message(update)
+
+    def _apply_subagent_lifecycle(self, session_id: str | None, update: dict[str, Any]) -> None:
+        change = self._subagents.lifecycle(
+            session_id, self._acp_session_id, update, replay=self._replaying
+        )
+        if change is None:
+            return
+        child = change.child
+        if change.new and child.parent_id is None:
+            # The parent's text after the card goes below it.
+            self._current_agent_item = self._current_thought_item = self._current_user_item = None
+        if change.launch_tool_id is not None:
+            item = self._timeline.get(change.launch_tool_id)
+            # A nested launch stays in the card of the child that made it.
+            if item is not None and item.get("subagent_id") is None:
+                item["subagent_id"] = child.child_id
+                self._timeline.touch(change.launch_tool_id)
+        if change.ended:
+            self._end_subagent_work(child)
+            if child.launch_tool_id is not None:
+                self._subagents.adopt_launch_result(child, self._timeline.get(child.launch_tool_id))
+        # Last: an urgent upsert sends the changes above in the same frame.
+        self._show_subagent(child)
+        self._publish_activity()
+
+    def _apply_session_message(self, update: dict[str, Any]) -> None:
+        child = self._subagents.message(update)
+        if child is not None:
+            self._show_subagent(child)
+
+    def _show_subagent(self, child: sa.Subagent, *, urgent: bool = True) -> None:
+        tl = self._timeline
+        tl.upsert(self._subagents.item(child), urgent=urgent and tl.state.get("status") != "loading")
+
+    def _end_subagent_work(self, child: sa.Subagent) -> None:
+        """A subagent's work ended: its open requests are void, and a stopped
+        or failed one ends the tool calls it left running."""
+        status = sa.ENDED_TOOL_STATUS.get(child.stop_reason or "")
+        if status is not None:
+            tl = self._timeline
+            prefix = f"{child.child_id}:"
+            for item in tl.items():
+                if (
+                    item.get("type") == "tool"
+                    and item["id"].startswith(prefix)
+                    and item.get("status") in ("pending", "in_progress")
+                ):
+                    item["status"] = status
+                    tl.touch(item["id"])
+        self._resolve_all_requests_cancelled(subagent_id=child.child_id)
+
+    def _end_replay(self) -> None:
+        """The ``session/load`` reply: a subagent the replay left running is
+        unknown until the agent reports its current state, which follows."""
+        if not self._replaying:
+            return
+        self._replaying = False
+        if not self._busy_before_ready:
+            # The replay's last turn has ended (not one another app runs now).
+            self._mark_fork_point()
+        for child in self._subagents.children():
+            if child.running:
+                child.state = "unknown"
+                child.stop_reason = None
+                child.can_cancel = False
+                self._show_subagent(child, urgent=False)
+
+    def _end_subagents(self) -> None:
+        """No agent process runs the conversation now: no subagent card may
+        read as running or offer Stop."""
+        tl = self._timeline
+        for child in self._subagents.children():
+            if not (child.running or child.can_cancel):
+                continue
+            if child.running:
+                child.state = "unknown"
+                child.stop_reason = None
+            child.can_cancel = False
+            if tl.get(child.item_id) is not None:
+                tl.upsert(self._subagents.item(child))
+        self._subagents.clear()
+
+    def _cmd_cancel_subagent(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        """Stop one subagent (``session/cancel`` with its session id); the
+        parent's turn goes on. The child's idle update confirms it."""
+        child = self._subagents.get(cmd.get("subagent_id"))
+        if child is None:
+            raise ChatCommandError("Unknown subagent")
+        if not (child.can_cancel and child.running):
+            raise ChatCommandError("This subagent cannot be stopped")
+        conn = self._conn
+        if conn is None or not conn.alive:
+            raise ChatCommandError("The agent is not running")
+        conn.notify("session/cancel", {"sessionId": child.child_id})
+        return {"cancelled": True}
+
+    def _request_subagent(self, params: dict[str, Any]) -> sa.Subagent | None:
+        """The announced subagent whose session sends a request, or None for
+        the conversation's own session."""
+        sid = params.get("sessionId")
+        if not self._plan.subagents or self._acp_session_id is None or sid in (None, self._acp_session_id):
+            return None
+        child = self._subagents.get(sid)
+        if child is None:
+            raise AcpRpcError(-32602, "Unknown session")
+        return child
+
     def _on_copilot_event(self, params: Any) -> None:
         """A Copilot session event (``github.com/copilot/sessionEvent``)."""
         if not self._wakes:
@@ -2232,6 +3075,8 @@ class ChatSession:
         tl.upsert({"id": item_id, "type": role, "text": text})
         if role == "agent":
             self._current_agent_item, self._last_agent_message_id = item_id, message_id
+            if message_id is not None:
+                self._acp_message_ids[item_id] = message_id
         else:
             self._current_thought_item, self._last_thought_message_id = item_id, message_id
 
@@ -2260,20 +3105,55 @@ class ChatSession:
             item = None
         self._last_user_message_id = message_id
         if item is None:
+            interrupted = part["type"] == "text" and part["text"].startswith(INTERRUPT_MARKER)
+            if self._replaying and not interrupted:
+                # A replayed turn ends where the next message starts.
+                self._mark_fork_point()
             self._current_agent_item = self._current_thought_item = None
             item = {"id": self._next_id("u"), "type": "user", "text": "", "attachments": []}
             self._current_user_item = item["id"]
             tl.upsert(item)
         if part["type"] == "text":
-            tl.append_text(item["id"], part["text"])
+            # Claude Code, Codex, Copilot and the Pi bridge keep a linked
+            # file as text (see split_file_links): it shows as a file chip again.
+            text, links = nz.split_file_links(part["text"])
+            if text:
+                tl.append_text(item["id"], text)
+            if links:
+                item["attachments"] = [
+                    *item["attachments"],
+                    *({"kind": "file", "name": self._file_link_label(uri, name)} for name, uri in links),
+                ]
+                tl.touch(item["id"])
         elif part["type"] == "image":
             item["attachments"] = [*item["attachments"], {"kind": "image", "mime": part["mime"]}]
             tl.touch(item["id"])
         elif part["type"] in ("link", "resource"):
-            item["attachments"] = [*item["attachments"], {"kind": "file", "name": part.get("name")}]
+            name = part.get("name")
+            if part.get("uri", "").startswith("file://"):
+                name = self._file_link_label(part["uri"], name)
+            item["attachments"] = [*item["attachments"], {"kind": "file", "name": name}]
             tl.touch(item["id"])
 
-    def _apply_tool_update(self, update: dict[str, Any], *, create: bool) -> None:
+    def _file_link_label(self, uri: str, name: str | None) -> str | None:
+        """The path of a linked file relative to the session folder, as the
+        live message showed it (a folder's URI and label end with ``/``); its
+        name when it lies elsewhere."""
+        try:
+            path = url2pathname(urlsplit(uri).path)
+            rel = os.path.relpath(path, self._plan.cwd)
+        # Windows url2pathname raises OSError for a malformed URI (3.12, 3.13).
+        except (OSError, ValueError):
+            return name
+        if rel == os.curdir or rel == os.pardir or rel.startswith(os.pardir + os.sep):
+            return name
+        return rel.replace(os.sep, "/") + ("/" if uri.endswith("/") else "")
+
+    def _apply_tool_update(
+        self, update: dict[str, Any], *, create: bool, subagent: sa.Subagent | None = None
+    ) -> None:
+        """``subagent``: the update is that child's, its id already
+        namespaced (``subagents.child_tool_update``)."""
         tool_id = update.get("toolCallId")
         if not isinstance(tool_id, str) or not tool_id:
             return
@@ -2292,9 +3172,17 @@ class ChatSession:
                 self._scripts.pop(tool_id, None)
             else:
                 self._scripts[tool_id] = script
-        self._last_tool_id = tool_id
+        launched = self._subagents.launch_owner(tool_id)
+        if subagent is not None:
+            sa.label_tool(item, subagent)
+        else:
+            if launched is not None:
+                item["subagent_id"] = launched.child_id
+            self._last_tool_id = tool_id
         deferred = self._apply_console(tool_id, item, update)
-        self._current_agent_item = self._current_thought_item = self._current_user_item = None
+        if subagent is None:
+            # A child's tool call does not split the parent's open message.
+            self._current_agent_item = self._current_thought_item = self._current_user_item = None
         # A finished tool is sent at once, except in a session/load replay,
         # where one frame per tool would flood the event queue.
         terminal = item["status"] in nz.TERMINAL_TOOL_STATUSES
@@ -2327,6 +3215,8 @@ class ChatSession:
                 if pending.tool_call_id == tool_id and not pending.future.done():
                     pending.future.set_result(self._cancel_outcome(pending))
                     self._drop_request(pending.key)
+            if launched is not None and self._subagents.adopt_launch_result(launched, item):
+                self._show_subagent(launched)
 
     def _show_stored_plan(self, update: dict[str, Any]) -> None:
         """In a replayed session, show a Cursor plan as it stood in the live
@@ -2492,20 +3382,28 @@ class ChatSession:
         self._last_agent_message_id = None
         self._last_thought_message_id = None
 
-    def _mark_running_tools(self, status: str) -> None:
+    def _mark_running_tools(self, status: str, *, subagents: bool = True) -> None:
+        """``subagents=False`` spares the subagents' tool calls: a subagent
+        reports its own end (``_end_subagent_work``)."""
         tl = self._timeline
         for item in tl.items():
-            if item.get("type") == "tool" and item.get("status") in ("pending", "in_progress"):
-                item["status"] = status
-                tl.touch(item["id"])
+            if item.get("type") != "tool" or item.get("status") not in ("pending", "in_progress"):
+                continue
+            owner = item.get("subagent_id")
+            if not subagents and isinstance(owner, str) and item["id"].startswith(f"{owner}:"):
+                continue
+            item["status"] = status
+            tl.touch(item["id"])
 
     async def _on_request(self, method: str, params: Any) -> Any:
         if not isinstance(params, dict):
             raise AcpRpcError(-32602, "Invalid params")
         if method == "session/request_permission":
-            return await self._permission_request(params, decision=self._is_decision(params))
+            return await self._permission_request(
+                params, decision=self._is_decision(params), subagent=self._request_subagent(params)
+            )
         if method == "elicitation/create":
-            return await self._elicitation_request(params)
+            return await self._elicitation_request(params, subagent=self._request_subagent(params))
         if method.startswith(cx.PREFIX):
             return await self._cursor_request(method, params)
         raise AcpRpcError(ERR_METHOD_NOT_FOUND, f"Method not found: {method}")
@@ -2568,16 +3466,28 @@ class ChatSession:
         call = params.get("toolCall")
         return self._is_decision_tool(call.get("toolCallId") if isinstance(call, dict) else None)
 
-    async def _permission_request(self, params: dict[str, Any], *, decision: bool = False) -> Any:
+    async def _permission_request(
+        self,
+        params: dict[str, Any],
+        *,
+        decision: bool = False,
+        subagent: sa.Subagent | None = None,
+    ) -> Any:
         """``decision`` marks a choice that is the user's own (a plan to
-        accept), which "accept every request" must not make for them."""
+        accept), which "accept every request" must not make for them.
+        ``subagent``: the child session that asks; its card goes with the
+        child's tool call."""
         options = nz.permission_options(params.get("options"))
         raw_call = params.get("toolCall")
         tool_call: dict[str, Any] = raw_call if isinstance(raw_call, dict) else {}
         raw_tool_id = tool_call.get("toolCallId")
         tool_id = raw_tool_id if isinstance(raw_tool_id, str) else None
-        if tool_id and not self._is_decision_tool(tool_id):
-            self._apply_tool_update(dict(tool_call), create=False)
+        decision_tool = self._is_decision_tool(tool_id)
+        if tool_id and subagent is not None:
+            tool_id = sa.child_tool_id(subagent, tool_id)
+            tool_call = {**tool_call, "toolCallId": tool_id}
+        if tool_id and not decision_tool:
+            self._apply_tool_update(dict(tool_call), create=False, subagent=subagent)
         if not options:
             return {"outcome": {"outcome": "cancelled"}}
         if self._plan.auto_approve and not decision:
@@ -2591,6 +3501,8 @@ class ChatSession:
             script = nz.code_mode_script(tool_call)
             if script is not None:
                 nz.show_script(item, script)
+            if subagent is not None:
+                sa.label_tool(item, subagent)
         public = {
             "kind": "permission",
             "tool_call_id": tool_id,
@@ -2602,9 +3514,18 @@ class ChatSession:
             "content": [] if decision else item["content"][:3],
             "options": options,
         }
-        return await self._await_request("permission", public, tool_id)
+        # Only a plain tool permission: not the user's own decision (a plan,
+        # or a mode switch such as Claude's plan approval), and not a request
+        # with no tool call (the folder trust).
+        plain = not (decision or decision_tool or not tool_id or item["kind"] == "switch_mode")
+        quick = nz.quick_choices(params.get("options")) if plain else None
+        return await self._await_request(
+            "permission", public, tool_id, subagent=subagent, quick=quick
+        )
 
-    async def _elicitation_request(self, params: dict[str, Any]) -> Any:
+    async def _elicitation_request(
+        self, params: dict[str, Any], *, subagent: sa.Subagent | None = None
+    ) -> Any:
         if params.get("mode") not in (None, "form"):
             raise AcpRpcError(-32602, "Only form elicitation is supported")
         fields = nz.form_fields(params.get("requestedSchema"))
@@ -2612,13 +3533,15 @@ class ChatSession:
             return {"action": "decline"}
         message = params.get("message") if isinstance(params.get("message"), str) else ""
         tool_id = params.get("toolCallId") if isinstance(params.get("toolCallId"), str) else None
+        if tool_id and subagent is not None:
+            tool_id = sa.child_tool_id(subagent, tool_id)
         public = {
             "kind": "form",
             "tool_call_id": tool_id,
             "title": message[:2000] or "The agent has a question",
             "fields": fields,
         }
-        return await self._await_request("form", public, tool_id, fields=fields)
+        return await self._await_request("form", public, tool_id, fields=fields, subagent=subagent)
 
     async def _await_request(
         self,
@@ -2627,11 +3550,25 @@ class ChatSession:
         tool_id: str | None,
         *,
         fields: list[dict[str, Any]] | None = None,
+        subagent: sa.Subagent | None = None,
+        quick: dict[str, str] | None = None,
     ) -> Any:
-        key = self._next_id("r")
+        # The random part keeps an id from ever naming a later request: a
+        # notification action can arrive long after its request ended, and
+        # a restarted agent counts from 1 again.
+        key = f"{self._next_id('r')}:{secrets.token_hex(3)}"
         public = {"id": key, **public}
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-        pending = _PendingRequest(key, kind, future, public, tool_id, fields or [])
+        pending = _PendingRequest(
+            key,
+            kind,
+            future,
+            public,
+            tool_id,
+            fields or [],
+            subagent.child_id if subagent is not None else None,
+            quick,
+        )
         self._requests[key] = pending
         self._publish_requests()
         self._set_attention("awaiting_permission")
@@ -2662,6 +3599,52 @@ class ChatSession:
 
     def _publish_requests(self) -> None:
         self._timeline.patch_state(requests=self._public_requests(), urgent=True)
+        self._follow_attention_request()
+
+    def _attention_request(self) -> dict[str, Any] | None:
+        """The only open request, when a notification can answer it with Allow or Deny.
+
+        None for a form, the folder trust, a plan decision, a sign-in, or two
+        or more requests.
+        """
+        if (
+            self._attention != "awaiting_permission"
+            or len(self._requests) != 1
+            or self._sign_in.public is not None
+        ):
+            return None
+        pending = next(iter(self._requests.values()))
+        if pending.quick is None or pending.future.done():
+            return None
+        return {
+            "id": pending.key,
+            "title": nz.alert_title(str(pending.public.get("title") or "")),
+            "tool_kind": pending.public.get("tool_kind") or "other",
+            "choices": list(nz.QUICK_CHOICES),
+        }
+
+    def _attention_request_id(self) -> str | None:
+        request = self._attention_request()
+        return request["id"] if request is not None else None
+
+    def _follow_attention_request(self) -> None:
+        """Raise the attention again when the request a notification can
+        answer changes while the session keeps waiting, so the request left
+        after an answer gets an alert of its own. A change to none only
+        refreshes the session row: a shown alert keeps its actions, which
+        answer their own request by id."""
+        if self._attention != "awaiting_permission" or not self._requests:
+            return
+        key = self._attention_request_id()
+        if key == self._alerted_request:
+            return
+        self._alerted_request = key
+        if key is None:
+            self._put_event(SessionEvent("requests", self.session_id))
+        else:
+            self._put_event(
+                SessionEvent("attention", self.session_id, attention="awaiting_permission")
+            )
 
     def _drop_request(self, key: str) -> None:
         if self._requests.pop(key, None) is None:
@@ -2676,14 +3659,27 @@ class ChatSession:
             return {"outcome": {"outcome": "cancelled"}}
         return {"action": "cancel"}
 
-    def _resolve_all_requests_cancelled(self) -> None:
-        for pending in list(self._requests.values()):
+    def _resolve_all_requests_cancelled(
+        self, *, keep_running_subagents: bool = False, subagent_id: str | None = None
+    ) -> None:
+        """``keep_running_subagents``: the requests of a subagent that has not
+        reported idle stay open (Claude's background subagents outlive the
+        prompt and the parent's cancel); its idle ends them. ``subagent_id``:
+        only the requests of that subagent."""
+        dropped = False
+        for key, pending in list(self._requests.items()):
+            if subagent_id is not None and pending.subagent_id != subagent_id:
+                continue
+            child = self._subagents.get(pending.subagent_id)
+            if keep_running_subagents and child is not None and child.state != "idle":
+                continue
             if not pending.future.done():
                 pending.future.set_result(self._cancel_outcome(pending))
-        if self._requests:
-            self._requests.clear()
+            del self._requests[key]
+            dropped = True
+        if dropped:
             self._publish_requests()
-            if self._attention == "awaiting_permission":
+            if not self._requests and self._attention == "awaiting_permission":
                 self._clear_attention()
 
     def _on_exit(self, returncode: int | None) -> None:
@@ -2706,6 +3702,8 @@ class ChatSession:
             if tail:
                 message = f"{message}: {tail[-1][:300]}"
         logger.warning("chat.agent_exited session=%s: %s", self.session_id, message)
+        # Restart drops it anyway: the wait must not read as armed meanwhile.
+        self._cancel_limit_wait()
         self._release_presence()
         self._resolve_all_requests_cancelled()
         self._mark_running_tools("failed")
@@ -2716,13 +3714,19 @@ class ChatSession:
                 # The agent died while it started: a failed start like any
                 # other. A crash in a running chat stays as its history.
                 self._start_error_item = item_id
-        self._timeline.patch_state(status="error", error=message, urgent=True)
+        self._timeline.patch_state(status="error", error=message, prompt_suggestions=[], urgent=True)
         if not self._cancel_forced:
             self._set_attention("ended", exit_reason="process_exited")
 
+    def _with_prefix(self, title: str | None) -> str | None:
+        prefix = self._title_prefix
+        if title is None or not prefix or title.startswith(prefix):
+            return title
+        return prefix + title[: max(0, 200 - len(prefix))]
+
     def _set_title(self, title: str | None) -> None:
         if title is not None:
-            title = " ".join(title.split())[:200]
+            title = self._with_prefix(" ".join(title.split())[:200])
         self._timeline.patch_state(title=title)
         if title != self._title:
             self._title = title
@@ -2739,6 +3743,7 @@ class ChatSession:
             if self._gate is not None:
                 self._gate.reset_turn()
             self._reset_wake()
+            self._end_subagents()
         self._publish_activity()
 
     def _publish_activity(self) -> None:
@@ -2752,8 +3757,12 @@ class ChatSession:
                 # Work the turn left in flight. Not the quiet window after a
                 # turn that left nothing: the chat header shows "Ready" then.
                 background = activity
-        elif activity == "idle" and self._children:
-            # OpenCode subagents still run, and the parent wakes when they end.
+        elif activity == "idle" and (
+            self._children or (self._gate is None and self._subagents.running())
+        ):
+            # Subagents still run after the turn: OpenCode's, whose end wakes
+            # the parent, or ACP subagent sessions of an agent with no hooks
+            # (Codex). Claude's hooks report its own.
             activity = background = "working"
         elif activity == "working" and self._foreground_idle:
             # Copilot: the turn waits only on attached background work.
@@ -2821,7 +3830,7 @@ class ChatSession:
             return
         gate.handle(kind, payload)
         if kind is HookKind.STOP and self_turn:
-            self._on_agent_busy(False)
+            self._on_agent_busy(False, finished=True)
 
     def _fail_self_turn(self) -> None:
         """A turn the agent started by itself ended on an error (a rate
@@ -2855,6 +3864,7 @@ class ChatSession:
         if exit_reason is not None:
             self._exit_reason = exit_reason
         if changed:
+            self._alerted_request = self._attention_request_id()
             self._put_event(SessionEvent("attention", self.session_id, attention=attention))
 
     def _admit_attention(self, attention: str) -> bool:
@@ -2885,6 +3895,7 @@ class ChatSession:
         if self._attention is None:
             return
         self._attention = None
+        self._alerted_request = None
         self._put_event(SessionEvent("attention", self.session_id, attention=None))
 
     def _emit_frame(self, payload: bytes) -> None:
@@ -2926,6 +3937,11 @@ _OUTPUT_ONLY_KEYS = frozenset({"sessionUpdate", "toolCallId", "_meta"})
 _CONTENT_ONLY_KEYS = frozenset({"sessionUpdate", "toolCallId", "content"})
 
 
+def _retrieve_exception(future: asyncio.Future[Any]) -> None:
+    if not future.cancelled():
+        future.exception()
+
+
 def _release_acquired(future: asyncio.Future[PresenceHold | None]) -> None:
     if future.cancelled() or future.exception() is not None:
         return
@@ -2938,10 +3954,80 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _prompt_blocks(text: str, images: list[dict[str, str]]) -> list[dict[str, Any]]:
+def _iso(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, UTC).isoformat(timespec="seconds")
+
+
+def _usage_limit_reset(exc: AcpRpcError) -> tuple[float, str | None] | None:
+    """The reset time (epoch seconds) and type of the usage limit that
+    refused a prompt, from claude-agent-acp's error data
+    (``{errorKind: "rate_limit", rateLimit: {rateLimitType, resetsAt}}``)."""
+    data = exc.data
+    if not isinstance(data, dict) or data.get("errorKind") != "rate_limit":
+        return None
+    info = data.get("rateLimit")
+    if not isinstance(info, dict):
+        return None
+    resets_at = info.get("resetsAt")
+    if isinstance(resets_at, bool) or not isinstance(resets_at, int | float):
+        return None
+    resets_at = float(resets_at)
+    if not math.isfinite(resets_at) or resets_at <= 0:
+        return None
+    if resets_at > 1e12:
+        # Milliseconds.
+        resets_at /= 1000
+    limit_type = info.get("rateLimitType")
+    return resets_at, limit_type if isinstance(limit_type, str) and limit_type else None
+
+
+def _prompt_blocks(
+    text: str, images: list[dict[str, str]], mentions: Sequence[_Mention] = ()
+) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     if text:
         blocks.append({"type": "text", "text": text})
     for img in images:
         blocks.append({"type": "image", "mimeType": img["mime"], "data": img["data"]})
+    for mention in mentions:
+        uri = Path(mention.abs_path).as_uri()
+        link: dict[str, Any] = {
+            "type": "resource_link",
+            # A folder's URI ends with "/", so a replay can tell it apart.
+            "uri": uri + "/" if mention.is_dir else uri,
+            "name": mention.path.rsplit("/", 1)[-1],
+            "title": mention.path,
+        }
+        if not mention.is_dir:
+            # Only a type the host's table gets right: it maps ``.ts`` to
+            # video/mp2t on many hosts. Without one an agent reads text.
+            mime, _ = mimetypes.guess_type(mention.path)
+            if mime and (mime.startswith(("text/", "image/")) or mime in _LINK_MIMES):
+                link["mimeType"] = mime
+        blocks.append(link)
     return blocks
+
+
+def _resolve_mention(cwd: str, real_root: str, raw: Any) -> _Mention | None:
+    """``raw`` as a mention of a path that exists inside the session folder
+    ``cwd`` (real path ``real_root``), or None: absolute paths, ``..``, and
+    symlinks that lead out of the folder are refused."""
+    if not isinstance(raw, str) or not raw or len(raw) > MENTION_PATH_MAX or "\0" in raw:
+        return None
+    if raw.startswith(("/", "\\")) or _DRIVE_PREFIX.match(raw) or os.path.isabs(raw):
+        return None
+    # On POSIX a "\" is part of a file name, which the listing offers as is.
+    rel = (raw.replace("\\", "/") if os.sep == "\\" else raw).rstrip("/")
+    parts = rel.split("/")
+    if not rel or any(part in ("", ".", "..") for part in parts):
+        return None
+    joined = os.path.normpath(os.path.join(cwd, *parts))
+    try:
+        real = os.path.realpath(joined)
+        root = os.path.normcase(real_root)
+        if not os.path.exists(real) or os.path.commonpath([root, os.path.normcase(real)]) != root:
+            return None
+        is_dir = os.path.isdir(real)
+    except (OSError, ValueError):
+        return None
+    return _Mention(path=rel, abs_path=joined, is_dir=is_dir)

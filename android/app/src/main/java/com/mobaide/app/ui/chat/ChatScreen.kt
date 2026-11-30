@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.AddComment
@@ -54,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -75,6 +77,7 @@ import com.mobaide.app.data.chat.ChatConfigOption
 import com.mobaide.app.data.chat.ChatRequest
 import com.mobaide.app.data.chat.ChatUsage
 import com.mobaide.app.data.chat.ChatStatus
+import com.mobaide.app.data.network.dto.SessionFileEntry
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.ui.common.dismissKeyboardOnTap
 import com.mobaide.app.ui.common.pixel.PixelButton
@@ -112,6 +115,9 @@ import kotlinx.coroutines.launch
 /** The bottom item counts as "at the latest" within this many pixels of its edge. */
 private const val AT_BOTTOM_SLOP_PX = 48
 
+/** The fork the dialog asks about: up to the answer [itemId], or (null) the whole chat. */
+private data class ForkRequest(val itemId: String?)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -132,6 +138,7 @@ fun ChatScreen(
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val composer by viewModel.composer.collectAsStateWithLifecycle()
+    val mentionFiles by viewModel.mentionFiles.collectAsStateWithLifecycle()
     val header by viewModel.header.collectAsStateWithLifecycle()
     val git by viewModel.git.collectAsStateWithLifecycle()
     val templates by viewModel.templates.collectAsStateWithLifecycle()
@@ -154,8 +161,10 @@ fun ChatScreen(
     var stopTarget by remember { mutableStateOf<SessionResponse?>(null) }
     var closeSelf by remember { mutableStateOf(false) }
     var confirmNewConversation by remember { mutableStateOf(false) }
+    var forkRequest by remember { mutableStateOf<ForkRequest?>(null) }
 
     LaunchedEffect(viewModel) { viewModel.sessionEnded.collect { onSessionEnded() } }
+    LaunchedEffect(viewModel) { viewModel.openSession.collect { onSwitchSession(it) } }
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbarHostState.showSnackbar(it) } }
     LaunchedEffect(panelViewModel) {
         panelViewModel.events.collect { event ->
@@ -238,9 +247,11 @@ fun ChatScreen(
             value = System.currentTimeMillis()
         }
     }
-    val statusLine = remember(ui.live, ui.state, ui.sessionClosed, now) {
+    val statusLine = remember(ui.live, ui.state, ui.sessionClosed, ui.forking, now) {
         if (ui.sessionClosed) {
             ChatStatusLine("Session closed", ChatStatusTone.Muted)
+        } else if (ui.forking && ui.live) {
+            ChatStatusLine("Forking the chat…", ChatStatusTone.Muted)
         } else {
             chatStatusLine(ui.live, ui.state, now)
         }
@@ -331,6 +342,19 @@ fun ChatScreen(
                                         },
                                     )
                                 }
+                                if (ui.offersForkChat) {
+                                    DropdownMenuItem(
+                                        text = { Text("Fork chat") },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Outlined.CallSplit, contentDescription = null)
+                                        },
+                                        enabled = ui.canForkChat,
+                                        onClick = {
+                                            closeMenu()
+                                            forkRequest = ForkRequest(itemId = null)
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Focus view") },
                                     leadingIcon = { Icon(Icons.Outlined.CenterFocusStrong, contentDescription = null) },
@@ -400,6 +424,12 @@ fun ChatScreen(
                                 listState = listState,
                                 onRestart = viewModel::restart,
                                 focusView = focusView,
+                                onStopSubagent = viewModel::stopSubagent,
+                                onFork = if (ui.offersForkAtAnswer) {
+                                    { itemId -> forkRequest = ForkRequest(itemId) }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
@@ -416,10 +446,12 @@ fun ChatScreen(
                 ChatDockArea(
                     ui = ui,
                     composer = composer,
+                    mentionFiles = mentionFiles,
                     kindLabel = header.kindLabel,
                     micButton = voice.micButton,
                     dictationBar = voice.dictationBar,
                     onComposerChange = viewModel::updateComposer,
+                    onPickMention = viewModel::pickMention,
                     onPickConfig = { pickerOptionId = it.id },
                     onOpenSettings = { showSettings = true },
                     onAttach = {
@@ -559,6 +591,17 @@ fun ChatScreen(
         )
     }
 
+    forkRequest?.let { request ->
+        ForkDialog(
+            atAnswer = request.itemId != null,
+            onConfirm = {
+                forkRequest = null
+                viewModel.fork(request.itemId)
+            },
+            onDismiss = { forkRequest = null },
+        )
+    }
+
     stopTarget?.let { target ->
         StopSessionDialog(
             label = sessionTitle(target, sessionKindLabel(target, panelState.customTypeNames)),
@@ -577,10 +620,12 @@ fun ChatScreen(
 private fun ChatDockArea(
     ui: ChatUiState,
     composer: TextFieldValue,
+    mentionFiles: List<SessionFileEntry>,
     kindLabel: String,
     micButton: (@Composable () -> Unit)?,
     dictationBar: (@Composable () -> Unit)?,
     onComposerChange: (TextFieldValue) -> Unit,
+    onPickMention: (SessionFileEntry) -> Unit,
     onPickConfig: (ChatConfigOption) -> Unit,
     onOpenSettings: () -> Unit,
     onAttach: () -> Unit,
@@ -610,6 +655,7 @@ private fun ChatDockArea(
         }
     }
     val requests = ui.state.requests
+    val composerFocus = remember { FocusRequester() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -653,9 +699,12 @@ private fun ChatDockArea(
                         ui.state.steering && ui.state.status == ChatStatus.RUNNING
                     },
                     busy = ui.queueBusy,
+                    limitWait = ui.state.limitWait,
                 )
             }
-            if (suggestions != null) {
+            if (mentionFiles.isNotEmpty()) {
+                MentionSuggestions(entries = mentionFiles, onPick = onPickMention)
+            } else if (suggestions != null) {
                 SlashSuggestions(
                     suggestions = suggestions,
                     onPick = { command ->
@@ -669,6 +718,32 @@ private fun ChatDockArea(
                     enabled = ui.canAct,
                     onPick = onPickConfig,
                     onOpenSettings = onOpenSettings,
+                )
+            }
+            val promptSuggestion = ui.promptSuggestion
+            // Spent once the user used it or typed over it: it does not come back
+            // when the composer is empty again.
+            var spentSuggestion by rememberSaveable { mutableStateOf<String?>(null) }
+            val composerEmpty = composer.text.isEmpty()
+            val drafting = !composerEmpty || ui.images.isNotEmpty() || ui.imagesLoading
+            val latestSuggestion = ui.state.promptSuggestions.firstOrNull()
+            // A withdrawn list (a new turn) resets it: the next turn may offer the same text.
+            LaunchedEffect(drafting, latestSuggestion) {
+                if (latestSuggestion == null) {
+                    spentSuggestion = null
+                } else if (drafting) {
+                    spentSuggestion = latestSuggestion
+                }
+            }
+            if (promptSuggestion != null && promptSuggestion != spentSuggestion && composerEmpty && suggestions == null) {
+                PromptSuggestionChip(
+                    text = promptSuggestion,
+                    onClick = {
+                        // Fills only: the user reads or edits it, then taps Send.
+                        spentSuggestion = promptSuggestion
+                        onComposerChange(TextFieldValue(promptSuggestion, TextRange(promptSuggestion.length)))
+                        runCatching { composerFocus.requestFocus() }
+                    },
                 )
             }
             ChatComposer(
@@ -691,6 +766,7 @@ private fun ChatDockArea(
                 micButton = micButton,
                 dictationBar = dictationBar,
                 onExpand = onExpand,
+                focusRequester = composerFocus,
             )
         }
     }

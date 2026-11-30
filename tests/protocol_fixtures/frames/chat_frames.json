@@ -8,6 +8,10 @@
       "name": "prompt_with_image",
       "command": { "id": "c-4", "op": "prompt", "text": "What is on this screen?", "images": [{ "mime": "image/png", "data": "iVBORw0KGgo=" }] }
     },
+    {
+      "name": "prompt_with_mentions",
+      "command": { "id": "c-19", "op": "prompt", "text": "Explain @src/app.py and @docs/", "mentions": ["src/app.py", "docs/"] }
+    },
     { "name": "cancel", "command": { "id": "c-5", "op": "cancel" } },
     { "name": "set_config_select", "command": { "id": "c-6", "op": "set_config", "config_id": "model", "value": "sonnet" } },
     { "name": "set_config_boolean", "command": { "id": "c-7", "op": "set_config", "config_id": "fast", "value": true } },
@@ -23,7 +27,10 @@
     { "name": "sign_in_start", "command": { "id": "c-14", "op": "sign_in", "action": "start", "method": "claude_ai" } },
     { "name": "sign_in_submit", "command": { "id": "c-15", "op": "sign_in", "action": "submit", "value": "ab12-cd34" } },
     { "name": "sign_in_cancel", "command": { "id": "c-16", "op": "sign_in", "action": "cancel" } },
-    { "name": "new_conversation", "command": { "id": "c-17", "op": "new_conversation" } }
+    { "name": "new_conversation", "command": { "id": "c-17", "op": "new_conversation" } },
+    { "name": "cancel_subagent", "command": { "id": "c-18", "op": "cancel_subagent", "subagent_id": "sess-7f2a-agent-1" } },
+    { "name": "fork_chat", "command": { "id": "c-20", "op": "fork" } },
+    { "name": "fork_at_answer", "command": { "id": "c-21", "op": "fork", "item_id": "m:4" } }
   ],
   "server": [
     {
@@ -36,7 +43,7 @@
         "state": {
           "status": "running",
           "error": null,
-          "agent": { "name": "@agentclientprotocol/claude-agent-acp", "title": "Claude Agent", "version": "0.108.1" },
+          "agent": { "name": "@agentclientprotocol/claude-agent-acp", "title": "Claude Agent", "version": "0.110.1" },
           "title": "Fix the login bug",
           "cwd": "/home/user/proj",
           "acp_session_id": "7d5de896-463a-4ea9-98b4-c24e3e20398d",
@@ -129,7 +136,7 @@
             }
           ],
           "queue": [{ "id": "q:14", "text": "Also update the README", "images": 0 }],
-          "prompt_caps": { "image": true },
+          "prompt_caps": { "image": true, "mentions": true },
           "turn_started_at": "2026-11-07T12:00:05+00:00",
           "cancelling": false,
           "steering": true,
@@ -276,6 +283,187 @@
         "events": [
           { "type": "state", "seq": 51, "patch": { "status": "running", "turn_started_at": "2026-11-07T12:05:00+00:00", "cancelling": false, "background": null } }
         ]
+      }
+    },
+    {
+      "name": "events_limit_wait",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 53,
+        "events": [
+          { "type": "state", "seq": 52, "patch": { "queue": [{ "id": "q:20", "text": "Continue from where you stopped. The usage limit has reset.", "images": 0 }] } },
+          {
+            "type": "state",
+            "seq": 53,
+            "patch": {
+              "limit_wait": {
+                "queue_id": "q:20",
+                "resets_at": "2026-11-07T17:00:00+00:00",
+                "continues_at": "2026-11-07T17:01:00+00:00",
+                "limit_type": "five_hour"
+              },
+              "status": "ready",
+              "turn_started_at": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "events_limit_wait_cleared",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 54,
+        "events": [
+          { "type": "state", "seq": 54, "patch": { "queue": [], "limit_wait": null } }
+        ]
+      }
+    },
+    {
+      "name": "events_subagent_running",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 57,
+        "events": [
+          {
+            "type": "item",
+            "seq": 55,
+            "item": {
+              "id": "sa:sess-7f2a-agent-1",
+              "type": "subagent",
+              "subagent_id": "sess-7f2a-agent-1",
+              "parent_subagent_id": null,
+              "title": "Find the login code",
+              "description": "Explore",
+              "task": "Find where the login handler checks the user.",
+              "state": "running",
+              "stop_reason": null,
+              "result": null,
+              "can_cancel": true,
+              "plan": [
+                { "content": "Find the handler", "status": "completed", "priority": "medium" },
+                { "content": "Check the user test", "status": "in_progress", "priority": "medium" }
+              ]
+            }
+          },
+          {
+            "type": "item",
+            "seq": 56,
+            "item": {
+              "id": "sess-7f2a-agent-1:toolu_07",
+              "type": "tool",
+              "title": "Find the login code: Read login.py",
+              "kind": "read",
+              "status": "in_progress",
+              "subtitle": "/project/login.py",
+              "locations": [{ "path": "/project/login.py" }],
+              "content": [],
+              "input": null,
+              "subagent_id": "sess-7f2a-agent-1"
+            }
+          },
+          {
+            "type": "item",
+            "seq": 57,
+            "item": {
+              "id": "sa:sess-7f2a-agent-2",
+              "type": "subagent",
+              "subagent_id": "sess-7f2a-agent-2",
+              "parent_subagent_id": "sess-7f2a-agent-1",
+              "title": "Read the tests",
+              "description": null,
+              "task": null,
+              "state": "requires_action",
+              "stop_reason": null,
+              "result": null,
+              "can_cancel": false,
+              "plan": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "events_subagent_done",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 58,
+        "events": [
+          {
+            "type": "item",
+            "seq": 58,
+            "item": {
+              "id": "sa:sess-7f2a-agent-1",
+              "type": "subagent",
+              "subagent_id": "sess-7f2a-agent-1",
+              "parent_subagent_id": null,
+              "title": "Find the login code",
+              "description": "Explore",
+              "task": "Find where the login handler checks the user.",
+              "state": "idle",
+              "stop_reason": "end_turn",
+              "result": "The login handler checks the user in login.py, line 12.",
+              "can_cancel": false,
+              "plan": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "events_prompt_suggestions",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 60,
+        "events": [
+          { "type": "state", "seq": 59, "patch": { "prompt_suggestions": [{ "text": "Run the tests and fix what breaks" }] } },
+          { "type": "state", "seq": 60, "patch": { "status": "running", "turn_started_at": "2026-11-07T12:06:00+00:00", "prompt_suggestions": [] } }
+        ]
+      }
+    },
+    {
+      "name": "events_fork",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 62,
+        "events": [
+          { "type": "state", "seq": 61, "patch": { "fork": { "chat": true, "at_answer": true } } },
+          { "type": "item", "seq": 62, "item": { "id": "m:4", "type": "agent", "text": "Fixed: the token is now checked before the redirect.", "fork_point": true } }
+        ]
+      }
+    },
+    {
+      "name": "result_fork",
+      "frame": {
+        "t": "result",
+        "id": "c-21",
+        "ok": true,
+        "data": {
+          "session_id": "5e0c7a9b21f4",
+          "session": {
+            "session_id": "5e0c7a9b21f4",
+            "state": "running",
+            "created_at": "2026-11-27T12:00:00+00:00",
+            "pid": 4242,
+            "command": ["node", "/home/user/.local/state/mobaide/acp-adapters/claude-agent-acp/dist/index.js"],
+            "cwd": "/home/user/proj",
+            "title": null,
+            "project_name": "proj",
+            "kind": "claude",
+            "kind_label": null,
+            "attention": null,
+            "exit_reason": null,
+            "ui": "chat",
+            "activity": null,
+            "worktree_branch": null
+          }
+        }
       }
     },
     { "name": "result_ok", "frame": { "t": "result", "id": "c-3", "ok": true, "data": { "queued": true, "queue_id": "q:14" } } },

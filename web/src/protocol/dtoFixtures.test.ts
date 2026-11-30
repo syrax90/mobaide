@@ -3,12 +3,14 @@ import { describe, expect, it } from 'vitest';
 import type { z } from 'zod';
 import { COVERED_FIXTURES } from './__fixtures__/coverage';
 import { canonicalize, readFixture, type DtoFixtureFile } from './__fixtures__/load';
+import { agentSettingsSchema } from './dto/agentSettings';
 import { agentVersionSchema } from './dto/agentVersion';
 import {
   autoScanInstanceSchema,
   autoScanListResponseSchema,
 } from './dto/autoscan';
 import { chatStoredSessionsResponseSchema } from './dto/chatSessions';
+import { cloudVoiceChangedSchema, cloudVoiceSchema } from './dto/cloudVoice';
 import { createCustomAgentTypeRequestSchema } from './dto/customAgentTypes';
 import { busyByResponseSchema, busyHolderSchema } from './dto/gitConflict';
 import { gitJobSchema } from './dto/gitJob';
@@ -68,7 +70,10 @@ const REGISTRY: Readonly<Record<string, z.ZodType>> = {
   FirstAgentPairedPayload: firstAgentPairedSchema,
   SessionModeOrderDto: sessionModeOrderSchema,
   VoiceStatusResponse: voiceStatusSchema,
+  AgentSettingsResponse: agentSettingsSchema,
   ChatStoredSessionsResponse: chatStoredSessionsResponseSchema,
+  CloudVoiceStatus: cloudVoiceSchema,
+  CloudVoiceChangedPayload: cloudVoiceChangedSchema,
 };
 
 const dtoFiles = COVERED_FIXTURES.filter((path) => path.startsWith('dto/'));

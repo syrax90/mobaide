@@ -5,9 +5,10 @@ aggregators and social cards scrape the apex and its Open Graph tags — before
 this page, `https://mobaide.com/` answered `{"detail":"Not Found"}`.
 
 It is served by `central_server`, not by a separate static host, so it ships and
-deploys with the relay and needs no extra infrastructure. A second marketing
-page, the voice input feature page at `/voice-input`, is served the same way —
-see *The voice input page* below.
+deploys with the relay and needs no extra infrastructure. The other marketing
+pages are served the same way: the voice input page at `/voice-input`, the Auto
+Scan page at `/auto-scan` and one page per built-in agent at `/agents/<slug>` —
+see *The voice input page*, *The agent pages* and *The Auto Scan page* below.
 
 **On this page**
 
@@ -20,6 +21,8 @@ see *The voice input page* below.
 - [Accessibility invariants](#accessibility-invariants)
 - [Static-page styling](#static-page-styling)
 - [The voice input page](#the-voice-input-page)
+- [The agent pages](#the-agent-pages)
+- [The Auto Scan page](#the-auto-scan-page)
 - [Screenshots and the platform switch](#screenshots-and-the-platform-switch)
 - [Copyable command blocks](#copyable-command-blocks)
 - [Store badge rules](#store-badge-rules)
@@ -62,17 +65,23 @@ white.
 
 | Path | What |
 |---|---|
-| `central_server/central_server/marketing/router.py` | Routes: `GET /`, `/voice-input`, `/robots.txt`, `/sitemap.xml`, `/favicon.ico`. Owns the response headers. |
-| `central_server/central_server/marketing/loader.py` | Renders both pages + crawler files once at startup. |
+| `central_server/central_server/marketing/router.py` | Routes: `GET /`, `/voice-input`, `/auto-scan`, `/agents/{slug}`, `/robots.txt`, `/sitemap.xml`, `/favicon.ico`. Owns the response headers. |
+| `central_server/central_server/marketing/loader.py` | Renders every page + crawler files once at startup. |
+| `central_server/central_server/marketing/agent_pages.py` | The agent page registry: slug, name, maker, and each demo clip's size and length. Also the Auto Scan page's clips. |
 | `central_server/templates/marketing_landing.html` | **All landing-page copy.** Edit here. |
 | `central_server/templates/marketing_voice_input.html` | **All `/voice-input` copy.** |
-| `central_server/templates/_site_foot.html` | Footer shared by both marketing pages (nav, trademark disclaimer). |
+| `central_server/templates/marketing_auto_scan.html` | **All `/auto-scan` copy.** |
+| `central_server/templates/_demo_switch.html` | The demo clip switch (a Jinja macro) shared by the agent pages and `/auto-scan`. |
+| `central_server/templates/marketing_agent.html` | Shared layout of the agent pages (hero, demo switch, sections, FAQ, JSON-LD). |
+| `central_server/templates/agents/<slug>.html` | **Each agent page's own copy.** Extends `marketing_agent.html`. |
+| `central_server/templates/_site_foot.html` | Footer shared by every marketing page (nav, agent page links, trademark disclaimer). |
 | `central_server/static/site/site.css` | The "modern pixel" design system — **shared by the landing page and the `portal_base.html` pages.** Owns every token, the `@font-face`, the pixel kit, `.btn`, `.card` and the `.site-head`/`.site-foot` chrome. |
 | `central_server/static/site/portal.css` | Additions `site.css` lacks (the landing page has no forms): inputs, labels, radios, alerts, tables, choice fieldsets, legal-doc layout. Loaded **after** `site.css`. Declares no tokens and no `@font-face`. |
 | `central_server/templates/portal_base.html` | Shell for the static pages — loads both sheets, carries the shared chrome markup, and loads **no script at all**. |
 | `central_server/static/style.css` | **Admin dashboard only.** Light sheet (`--primary: #0d6efd`, `--radius: 6px`), not part of this design system. |
-| `central_server/static/site/site.js` | Reveal-on-scroll, the `/voice-input` hero typewriter, copy buttons, the Android/iOS screenshot switch, and the cookie-consent banner with its post-consent Google Ads gtag.js loader. The two marketing pages only — `portal_base.html` does not load it. |
+| `central_server/static/site/site.js` | Reveal-on-scroll, the `/voice-input` hero typewriter, copy buttons, the Android/iOS screenshot switch, the demo clip switch of the agent pages and `/auto-scan`, and the cookie-consent banner with its post-consent Google Ads gtag.js loader. The two marketing pages only — `portal_base.html` does not load it. |
 | `central_server/static/site/img/`, `fonts/` | Assets — see *Regenerating assets*. |
+| `central_server/static/site/video/` | The demo clips of the agent pages and `/auto-scan` (`<slug>-<web\|android\|ios>.mp4`) and their poster frames (`.webp`). |
 | `README.md` (repo root) | Embeds `og.png`, both store badges, five `shot-android-*.webp` and `shot-web-voice.webp` by relative path. Rename or remove one of those images and the README breaks. Its voice input numbers and section links mirror `/voice-input`, so change them together. |
 
 The page is **pre-rendered once in `create_app()`**, so **a template or copy change
@@ -102,23 +111,21 @@ CLA-170), but the website must not repeat them:
 | "32 sessions **per agent type**", or 32 as a hard limit | `max_sessions` (`mobaide_agent/mobaide/core/session_manager.py`) is one global cap over a flat session dict, and it is configurable (`mobaide/agent/config.py`); 32 is the default. | "Up to 32 concurrent sessions on one agent" |
 | "**each** session in its own dedicated Git worktree" | Worktrees are opt-in per launch and Git-only. A `worktree=true` request against a non-Git workspace logs a warning and falls back to the workspace root. | The worktree claim **with both qualifiers**: opt-in per launch, Git workspaces only |
 | any implication that nothing is stored server-side | The relay persists accounts, paired devices, prompt templates, saved shortcuts and custom agent types. | "the relay never persists session traffic" + name what it does persist |
-| "no inbound ports", "nothing listens on your machine" | The agent always starts a listener, however the app reaches it — on `0.0.0.0:8000` by default, or wherever `HOST`/`PORT` point (`mobaide_agent/mobaide/agent/config.py:51`, passed to uvicorn in `mobaide/__main__.py`). | "No public IP or port forwarding", "nothing has to be reachable from the internet" |
+| "no inbound ports", "nothing listens on your machine" | The agent always starts a listener, however the app reaches it — on `127.0.0.1:8000` by default; a non-loopback `HOST` is replaced with `127.0.0.1` outside `MOBAIDE_ENV=test`, and `PORT` can change (`mobaide_agent/mobaide/agent/config.py`, passed to uvicorn in `mobaide/__main__.py`). | "No public IP or port forwarding", "nothing has to be reachable from the internet" |
 | "10,000-line scrollback" replays on reconnect | Two different buffers. The realtime WS path replays byte-exactly from a ring capped at `RING_MAX_BYTES` (4 MiB, `core/session.py`); the 10,000 figure is `scrollback_size`, a deque of read **chunks** that backs the REST `/scrollback` endpoint (see `get_scrollback`'s docstring). | "a rolling buffer of recent output" — state the guarantee, not a line count |
 | "JWT auth on every hop" | Only the app→relay hop is a JWT. Each agent presents an opaque per-agent token verified by SHA-256 `compare_digest` (`auth/service.py` → `db.verify_agent_token`). | name the two mechanisms separately |
 | "every hop is TLS-encrypted" **unqualified** | True for the relay path, which is the only one a client can take. See the note below the table. | scope it ("going through the relay, every hop is…") — without describing a direct mode, see the "direct"/"LAN" row |
 | "no analytics SDKs in the app" (any absolute no-analytics / no-tracking claim about the mobile apps) | Since Phase 2 of the Google Ads rollout both mobile apps carry Google Analytics for Firebase for install-conversion measurement (docs/app-conversion-measurement.md); the privacy policy's Section 3.8 describes it. The *agent* still has none. | "The agent carries no analytics SDK; the mobile apps carry Google's Firebase Analytics for one purpose — telling Google Ads which installs went on to pair an agent" — keep the agent claim, name the single purpose, and say it never sees sessions |
-| a "direct"/"LAN" mode, or "point the app straight at the agent" | No client exposes one. The mode is code, not a feature. See the note below the table. | say nothing about it; describe only the relay path |
+| a "direct"/"LAN" mode, or "point the app straight at the agent" | No client has one: the code was removed. See the note below the table. | say nothing about it; describe only the relay path |
 
 **Notes on two of the rows above:**
 
-- **"every hop is TLS-encrypted" unqualified.** The DIRECT-mode plumbing the clients
-  still carry would build `ws://` unless the agent sits behind HTTPS —
-  `WebSocketManager.kt`: `if (agentUrl.startsWith("https")) "wss" else "ws"` — and
-  the agent's own listener is plain HTTP by default.
-- **A "direct"/"LAN" mode.** `AuthRepository.connectAgent()` (Android and iOS) has
-  no UI caller — the Connections screen's "+" routes to the relay login. The agent's
-  `UserStore.add_user()` has no CLI verb or endpoint, so the user store
-  `POST /api/auth/token` checks is always empty.
+- **"every hop is TLS-encrypted" unqualified.** The agent's own listener is plain
+  HTTP and binds `127.0.0.1`. The relay hop to the agent is the agent's outbound
+  `wss://` connection.
+- **A "direct"/"LAN" mode.** The Android and iOS apps no longer contain a direct
+  connection mode. Stored credentials that do not belong to a relay connection are
+  cleared, and stored non-relay connection profiles are dropped.
 
 The worktree capability itself is broad and true, and the page says so: every
 session kind supports it — Claude Code, Codex CLI, Antigravity CLI, OpenCode,
@@ -130,7 +137,7 @@ Spell the products **Claude Code**, **Codex CLI**, **Antigravity CLI**, **OpenCo
 
 `marketing/router.py` sets only `Cache-Control: public, max-age=300` on `/` and the
 two crawler/favicon TTLs. Everything else is set site-wide by
-`central_server/central_server/security_headers.py`. `/voice-input`, `/robots.txt`, `/sitemap.xml`, `/favicon.ico` and
+`central_server/central_server/security_headers.py`. `/voice-input`, `/auto-scan`, the `/agents/<slug>` pages, `/robots.txt`, `/sitemap.xml`, `/favicon.ico` and
 `/privacy.html` get the strict site policy:
 
 ```
@@ -498,7 +505,10 @@ them and any future `hx-indicator` is silently dead.
 ## The voice input page
 
 `/voice-input` explains voice input (dictation, GH #736/#737 — see
-[`docs/voice-input.md`](voice-input.md)) to visitors. The landing page points at it
+[`docs/voice-input.md`](voice-input.md)) to visitors. It presents the two ways to
+transcribe in `#choose` (Mobaide Cloud, recommended, and on your own computer); the
+rest of the page describes on-computer voice, and each claim that holds for only one
+of them says which. The landing page points at it
 from the header nav, a highlighted first feature card, the "What leaves my machine?"
 answer and the shared footer; the sitemap lists it.
 
@@ -510,10 +520,12 @@ answer and the shared footer; the sitemap lists it.
   control only when the including page sets `with_consent_settings` (the landing
   page does).
 - **Same copy rules as the landing page.** No inline style or script, no
-  cross-origin subresource, none of the accuracy-table claims (no direct mode
-  — the clients' direct-connection dictation path is not described), and the
+  cross-origin subresource, none of the accuracy-table claims (no direct mode), and the
   TLS claim scoped with "going through the relay". `TestVoiceInputPage` in
   `test_marketing.py` pins all of it, plus the voice facts the page states.
+  The page never says what runs the Mobaide Cloud speech service; it names only
+  what the user can check (no install, the audio is not kept, the text is kept up
+  to 14 days).
 - **Where the numbers come from.** Change the page when any of these changes:
 
   | Source | Supplies |
@@ -522,6 +534,8 @@ answer and the shared footer; the sitemap lists it.
   | `host.py` | The 12 GB / 4 cores / 2 GB recommendation and the unsupported cases |
   | `dictation.py` | The two-minute cap |
   | `helper.py` | The three-minute idle exit |
+  | `central_server/central_server/cloud_voice/` and its `CLOUD_VOICE_*` settings | Mobaide Cloud: the 2-minute recording cap, the daily limits, the text kept up to 14 days by the speech service and never the audio |
+  | *Mobaide Cloud* section of [`docs/voice-input.md`](voice-input.md) | The 28 Mobaide Cloud languages (the speech service's list; this repo has no other source) |
   | `cleanup.py` | The opt-in transcript cleanup through the session's AI agent, stated in *Where your voice goes* and the FAQ |
   | *Voice input* section of [`docs/deployment.md`](deployment.md) | Disk, download hosts, the CLI |
 
@@ -535,6 +549,151 @@ answer and the shared footer; the sitemap lists it.
   `shot-ios-voice.webp` in the `.device` phone frame, then `shot-web-voice.webp` in
   `.browser` (a drawn title bar with `app.mobaide.com`, capped at 880px to stay in
   proportion with the phones). All three are bare captures.
+
+## The agent pages
+
+One page per built-in agent, at `/agents/<slug>`: `claude-code`, `codex`,
+`antigravity`, `opencode`, `github-copilot`, `cursor`, `junie`, `pi`. Each page
+exists to rank for "<agent> on a phone" searches (iPhone, Android, web), so
+each one names its agent in the title, the H1, the URL and its own copy.
+
+**Layout.** `marketing_agent.html` holds every shared section; the agent's
+template fills the blocks.
+
+| Section | Shared or per agent |
+|---|---|
+| Hero: kicker, H1, lede, store badges and the web app button | Lede per agent |
+| Demo: one clip per client behind a tab switch, plus the three clip steps | Shared |
+| *Three ways to work with …*: chat, voice input, terminal | Per-agent paragraph in each card |
+| *Made for …*: three cards, then the *at a glance* list | Per agent |
+| *Set it up*: install commands, QR, start the agent | Shared, plus a per-agent note on what the computer needs |
+| *Also in every session*, FAQ, other agents, closing CTA | Shared, plus two or three per-agent FAQ answers |
+
+**The demo switch.** One clip at a time, behind Web app / Android / iPhone
+tabs; the page always opens on **Web app** (owner decision), whatever the
+device.
+
+- **Why a switch, not three clips side by side.** A visitor came for one
+  client. Three looping clips at once compete for attention, triple the
+  download, and a landscape browser clip cannot share a row with two tall
+  phone clips.
+- **Layout.** The web clip takes the full width in a `.browser` frame, with
+  the steps below. A phone clip sits in a `.device` frame with the steps
+  beside it (from 820px). `site.js` sets `data-layout` on the switch for this.
+- **Playback.** The selected clip plays muted and looped while at least a
+  quarter of it is on screen, and pauses off screen. A Pause by the
+  visitor holds until they press Play again. Under
+  `prefers-reduced-motion` nothing starts by itself; the poster (the
+  finished answer) stays.
+- **Controls.** A pixel bar under the frame: Play/Pause (the accessible
+  control), a decorative progress bar that seeks on click, and Full screen.
+  The native controls come back only in full screen.
+- **No-JS fallback.** Same `is-live` contract as the screenshot switch: the
+  markup ships every panel visible with native `controls`, and nothing plays
+  by itself. `wireTabs()` in `site.js` is shared by both switches.
+
+**Indexing.**
+
+- Each page has its own canonical URL, title, description, Open Graph and
+  Twitter tags, and a social card `img/og-<slug>.png`.
+- The sitemap lists every page; its `lastmod` comes from `stamp_lastmod`, like
+  the other pages.
+- JSON-LD `@graph`: `WebPage`, `BreadcrumbList` (Mobaide → agent),
+  `SoftwareApplication` and one `VideoObject` per clip. Clip and poster URLs
+  there carry no `?v=`, so a crawler keys each video on one stable URL.
+- The title, the description and the clip names are reused inside the JSON-LD,
+  so they must not contain a double quote or a backslash.
+  `TestAgentPages.test_structured_data_parses` catches one.
+- Internal links: the landing page's *Start any of these* chips, the shared
+  footer's agent row, the other-agents chips on every agent page, and the
+  README.
+
+**Copy rules.** The landing page's accuracy gate applies. Every per-agent
+fact comes from `docs/features.md` (*Chat Sessions*, *On-screen control-key
+bar*, *Session Notifications*) and the clients' options panels
+(`web/src/routes/sessions/create/panels/*OptionsPanel.tsx`). Change the page
+when that agent's launch options, chips, sign-in or Continue behaviour
+change. The voice cleanup model of each agent must match `/voice-input`.
+
+**Adding an agent.** Add an `AgentPage` to `AGENT_PAGES`, write
+`templates/agents/<slug>.html`, ship its three clips and posters plus
+`img/og-<slug>.png`, and add it to the landing chips, the footer row and the
+README links. The router, sitemap, security-header bucket and tests read the
+registry.
+
+**Regenerating the clips.** The sources are
+`~/Documents/ML/Projects/mobaide-related/videos/<agent>-plan-{web,android,ios}.mp4`
+(made with the `demo-video` skill). The site copies are re-encoded to keep the
+repository small, about 0.4–1 MB each:
+
+```
+# web: 1920 wide, CRF 33; phones: 720 wide, CRF 32
+ffmpeg -i <src>.mp4 -map 0:v:0 -an -map_metadata -1 \
+  -vf "scale=720:-2:flags=lanczos,fps=60,format=yuv420p" \
+  -c:v libx264 -preset veryslow -crf 32 -profile:v high -tune animation \
+  -g 300 -movflags +faststart <slug>-<platform>.mp4
+```
+
+- **Poster.** The frame 0.25 s before the end (the finished answer), as WebP
+  quality 72: 1600 wide for web, 540 for phones. Homebrew's ffmpeg has no
+  WebP encoder, so convert the frame with Pillow.
+- **Registry.** Update the clip's size and rounded length in
+  `agent_pages.py` (`ffprobe` gives both).
+- **Social card.** 1200×630 PNG: the wordmark, the agent name in Departure
+  Mono (`ios/Mobaide/UI/Theme/Fonts/DepartureMono-Regular.otf`), and the web
+  and iPhone posters in pixel frames. Draw it with Pillow, quantized to 256
+  colours.
+
+## The Auto Scan page
+
+`/auto-scan` explains Auto Scan (see *Auto Scan Mode* in
+[`docs/features.md`](features.md)) to visitors. **GitHub issues are the
+subject** (owner decision): Linear has one short section near the end, after
+the FAQ, and no screenshot shows it.
+
+- **Same frame as the agent pages.** Strict CSP, no consent banner, the
+  shared footer, and the demo switch from `_demo_switch.html` with three
+  clips: `video/auto-scan-<web|android|ios>.mp4`. It has no steps column
+  (owner decision): the macro is called without a `{% call %}` block, and
+  `.demo-switch-solo` keeps a phone clip alone in the middle. The registry entries are
+  `AUTO_SCAN_SLUG`, `AUTO_SCAN_CLIPS` and `AUTO_SCAN_UPLOAD_DATE` in
+  `agent_pages.py`; `TestDemoPages` in `test_marketing.py` runs the agent
+  page checks on it too. The JSON-LD has the same graph, with Mobaide → Auto
+  Scan as the breadcrumb.
+- **Sections.** Hero, demo, strip, *How Auto Scan works* (a four-step
+  `.flow`), *Set up a scan in four steps*, *Follow every issue from your
+  phone*, *Good to know*, the eight agent chips, *What it needs*, FAQ, the
+  Linear note, links, closing CTA.
+- **The wizard crops.** *Set up a scan* shows one crop per wizard step
+  (`img/shot-web-autoscan-<source|issues|agent|schedule>.webp`) in a
+  `.scan-shot-frame`: the pixel ring and brand shadow without a browser bar,
+  because a crop is a part of a page. The rows alternate sides from 900px,
+  and the crop always gets the wider column.
+  - They are 2x captures of the web app in a 600px-wide window, cut inside
+    the step's own border, so the frame draws the only ring. The page caps
+    them at 562px, their real size, so the text stays legible.
+  - The source crop is cut to the GitHub card and stitched over the
+    repository status line of step 2; the schedule crop gets the Start
+    buttons below it. The canvas is the step's background, `#171717`.
+- **The phone shots.** `shot-android-autoscan-sessions.webp`,
+  `shot-ios-autoscan-detail.webp` and `shot-android-autoscan-chat.webp`, 540px
+  wide, in `.device` frames: bare captures with the demo status bar (9:41).
+- **Where the facts come from.** The wizard copy
+  (`web/src/routes/sessions/create/panels/AutoScanPanel.tsx`,
+  `GitHubSourcePanel.tsx`, `autoScanSetup.ts`) and *Auto Scan Mode* in
+  `docs/features.md`: the label removal, the tips, the 1-minute to 24-hour
+  interval, the worktree rules, the eight agents, the 50 templates. Change the
+  page when one of these changes.
+- **Regenerating.** The clips come from
+  `~/Documents/ML/Projects/mobaide-related/videos/auto-scan-github-{web,android,ios}.mp4`;
+  the folder `auto-scan-github-src/` beside them holds the scenario (a `gh`
+  stand-in, the demo repository, a replayed Claude Code). The screenshots
+  come from the same scenario on the manual stack
+  ([`manual-e2e-testing.md`](manual-e2e-testing.md)); the scripts for them
+  and for the social card are in its `site-assets/`. Encode the clips and
+  posters as described under *Regenerating the clips*. A scan there writes
+  folder-trust entries for its worktrees into your real `~/.claude.json`:
+  remove them afterwards.
 
 ## Screenshots and the platform switch
 

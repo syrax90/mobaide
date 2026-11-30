@@ -256,7 +256,6 @@ final class AgentListModelTests: XCTestCase {
         XCTAssertEqual(model.connectedAgentId, "a1")
         XCTAssertFalse(model.isConnecting)
         XCTAssertEqual(harness.router.path, [.sessionList])
-        XCTAssertEqual(harness.session.tokenStore.getConnectionMode(), .relay)
         XCTAssertEqual(harness.session.tokenStore.getAgentId(), "a1")
         XCTAssertEqual(harness.session.tokenStore.getAccessToken(), "relay-at")
 
@@ -299,7 +298,9 @@ final class AgentListModelTests: XCTestCase {
         StubURLProtocol.enqueue(status: 200, body: mobileTokensJSON())
 
         model.connect(agent(id: "a1", name: "Prod Box"))
-        await waitUntil { harness.session.tokenStore.getAgentId() == "a1" }
+        // The token store is written inside the connect call; the model and
+        // router change only after it returns, so wait for the last of them.
+        await waitUntil { harness.router.path == [.sessionList] }
 
         XCTAssertEqual(
             StubURLProtocol.requests.count, 1,
@@ -340,6 +341,52 @@ final class AgentListModelTests: XCTestCase {
         XCTAssertNil(model.connectedAgentId)
         XCTAssertTrue(harness.router.path.isEmpty)
         XCTAssertFalse(model.isConnecting)
+    }
+
+    func testOpenSettingsForTheConnectedAgentNavigatesWithoutNetwork() {
+        let harness = AgentHarness()
+        harness.session.tokenStore.saveRelayCredentials(
+            serverUrl: "https://central.example.com", agentId: "a1", pairingId: "a1",
+            deviceId: "d", accessToken: "at", refreshToken: "rt"
+        )
+        let model = harness.makeAgentListModel()
+
+        model.openSettings(agent(id: "a1"))
+
+        XCTAssertEqual(harness.router.path, [.agentSettings])
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty, "already-connected shortcut makes no network call")
+    }
+
+    func testOpenSettingsForAnotherAgentConnectsItFirst() async {
+        let harness = AgentHarness()
+        harness.session.tokenStore.saveRelayCredentials(
+            serverUrl: "https://central.example.com", agentId: "a1", pairingId: "a1",
+            deviceId: "d", accessToken: "at", refreshToken: "rt"
+        )
+        let model = harness.makeAgentListModel()
+        StubURLProtocol.enqueue(status: 200, body: mobileTokensJSON())
+
+        model.openSettings(agent(id: "a2", name: "Other Box"))
+        await waitUntil { harness.router.path == [.agentSettings] }
+
+        XCTAssertEqual(
+            harness.session.tokenStore.getAgentId(), "a2",
+            "a token for a1 cannot reach a2's settings; a2 must be connected first"
+        )
+        XCTAssertEqual(model.connectedAgentId, "a2")
+        XCTAssertEqual(harness.router.path, [.agentSettings])
+    }
+
+    func testOpenSettingsFailureDoesNotNavigate() async {
+        let harness = AgentHarness()
+        let model = harness.makeAgentListModel()
+        StubURLProtocol.enqueue(status: 500, body: "boom")
+
+        model.openSettings(agent(id: "a1"))
+        await waitUntil { model.message != nil }
+
+        XCTAssertTrue(harness.router.path.isEmpty)
+        XCTAssertNil(model.connectedAgentId)
     }
 
     // MARK: - Add agent

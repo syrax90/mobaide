@@ -786,6 +786,18 @@ class TestClaudeHookAttention:
         assert session.to_info().attention is None
         assert _drain_attention_events(session) == []
 
+    async def test_a_failed_turn_goes_idle_and_raises_turn_failed(self) -> None:
+        # Junie sends ``StopFailure`` instead of ``Stop`` for a turn that
+        # ended on an API error; the row must stop spinning and the user hear.
+        session = _running_hook_session(0.0)
+        session.on_claude_hook(HookKind.PROMPT_SUBMIT, {"prompt_id": "p1"})
+        session.on_claude_hook(HookKind.STOP_FAILURE, {"error": "rate_limit"})
+
+        info = session.to_info()
+        assert info.activity == "idle"
+        assert info.attention == "turn_failed"
+        assert [e.attention for e in _drain_attention_events(session)] == ["turn_failed"]
+
     async def test_session_end_hook_records_the_exit_reason(self) -> None:
         session = _running_hook_session(0.0)
         session.on_claude_hook(HookKind.END, {"reason": "clear"})
@@ -1085,7 +1097,9 @@ class TestProgramStatusAttention:
         assert await _read_script(session, backend) == [reason]
 
     @pytest.mark.parametrize(
-        "kind", [SessionKind.CLAUDE, SessionKind.AUTO_SCAN], ids=["claude", "auto_scan"],
+        "kind",
+        [SessionKind.CLAUDE, SessionKind.AUTO_SCAN, SessionKind.JUNIE],
+        ids=["claude", "auto_scan", "junie"],
     )
     async def test_hook_driven_sessions_ignore_reports(self, kind) -> None:
         # Claude Code reports through OSC 7501 too once a terminal answers its
@@ -1168,6 +1182,54 @@ class TestProgramStatusAttention:
 
         assert await _read_script(session, backend) == ["awaiting_permission", None]
         assert session._status_gate._timer is None
+
+    @pytest.mark.parametrize(
+        "kind",
+        [SessionKind.SHELL, SessionKind.CODEX, SessionKind.ANTIGRAVITY, _CUSTOM_KIND],
+        ids=["shell", "codex", "antigravity", "custom"],
+    )
+    @pytest.mark.parametrize(
+        ("reports", "activity", "changes"),
+        [
+            ([_WORKING_REPORT], "working", 1),
+            ([_WORKING_REPORT] * 3, "working", 1),
+            ([_WORKING_REPORT, _BLOCKED_REPORT], "working", 1),
+            ([_WORKING_REPORT, _DONE_REPORT], "idle", 2),
+            ([_WORKING_REPORT, _ERROR_REPORT], "idle", 2),
+            ([_WORKING_REPORT, _BLOCKED_REPORT, _CLEAR_REPORT], "idle", 2),
+            ([_OPENCODE_WORKING_REPORT, _OPENCODE_IDLE_REPORT], "idle", 2),
+        ],
+        ids=["working", "repeated", "blocked-keeps", "done", "error", "clear", "idle"],
+    )
+    async def test_hookless_sessions_take_their_activity_from_reports(
+        self, kind, reports, activity, changes,
+    ) -> None:
+        backend = _ScriptedPtyBackend(reports)
+        session = TerminalSession(_status_config(kind), backend=cast(PtyBackend, backend))
+        backend.close()
+        session._state = SessionState.RUNNING
+        await session._reader_loop()
+        session._state = SessionState.RUNNING
+
+        assert session.to_info().activity == activity
+        assert _drain_event_types(session).count("activity") == changes
+
+    @pytest.mark.parametrize(
+        "kind",
+        [SessionKind.CLAUDE, SessionKind.AUTO_SCAN, SessionKind.JUNIE],
+        ids=["claude", "auto_scan", "junie"],
+    )
+    async def test_hook_driven_sessions_take_no_activity_from_reports(self, kind) -> None:
+        # Their hooks own the activity; a report would fight them.
+        backend = _ScriptedPtyBackend([_WORKING_REPORT])
+        session = TerminalSession(_status_config(kind), backend=cast(PtyBackend, backend))
+        backend.close()
+        session._state = SessionState.RUNNING
+        await session._reader_loop()
+        session._state = SessionState.RUNNING
+
+        assert session.to_info().activity is None
+        assert "activity" not in _drain_event_types(session)
 
     async def test_client_input_cancels_a_pending_done_window(self) -> None:
         backend = _ScriptedPtyBackend([_DONE_REPORT])

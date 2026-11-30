@@ -41,6 +41,9 @@ final class ChatFrameFixtureTests: XCTestCase {
                     images: [ChatImagePayload(mime: "image/png", data: "iVBORw0KGgo=")]
                 )
             },
+            "prompt_with_mentions": {
+                .prompt(id: $0, text: "Explain @src/app.py and @docs/", images: [], mentions: ["src/app.py", "docs/"])
+            },
             "cancel": { .cancel(id: $0) },
             "set_config_select": { .setConfig(id: $0, configId: "model", value: ChatConfigValue.string("sonnet").jsonValue) },
             "set_config_boolean": { .setConfig(id: $0, configId: "fast", value: ChatConfigValue.bool(true).jsonValue) },
@@ -61,6 +64,9 @@ final class ChatFrameFixtureTests: XCTestCase {
             "sign_in_submit": { .signInSubmit(id: $0, value: "ab12-cd34") },
             "sign_in_cancel": { .signInCancel(id: $0) },
             "new_conversation": { .newConversation(id: $0) },
+            "cancel_subagent": { .cancelSubagent(id: $0, subagentId: "sess-7f2a-agent-1") },
+            "fork_chat": { .fork(id: $0, itemId: nil) },
+            "fork_at_answer": { .fork(id: $0, itemId: "m:4") },
         ]
     }
 
@@ -100,6 +106,7 @@ final class ChatFrameFixtureTests: XCTestCase {
         case .compaction: return "compaction"
         case .turnEnd: return "turn_end"
         case .error: return "error"
+        case .subagent: return "subagent"
         }
     }
 
@@ -189,6 +196,7 @@ final class ChatFrameFixtureTests: XCTestCase {
         XCTAssertEqual(state.queue.map(\.id), ["q:14"])
         XCTAssertEqual(state.queue.map(\.text), ["Also update the README"])
         XCTAssertTrue(state.promptImages)
+        XCTAssertTrue(state.promptMentions)
         XCTAssertTrue(state.steering)
         XCTAssertTrue(state.newConversation)
     }
@@ -312,6 +320,142 @@ final class ChatFrameFixtureTests: XCTestCase {
         XCTAssertEqual(timeline.seq, 51)
         XCTAssertEqual(timeline.state.status, "running")
         XCTAssertNil(timeline.state.background)
+    }
+
+    func testLimitWaitStaysUntilAPatchClearsIt() throws {
+        var timeline = try loaded()
+        for name in ["events_batch", "events_remove", "events_sign_in", "events_background_cleared"] {
+            _ = timeline.apply(try server(name))
+        }
+
+        let result = timeline.apply(try server("events_limit_wait"))
+
+        XCTAssertNil(result.sync)
+        XCTAssertEqual(timeline.seq, 53)
+        XCTAssertEqual(timeline.state.queue.map(\.id), ["q:20"])
+        let wait = try XCTUnwrap(timeline.state.limitWait)
+        XCTAssertEqual(wait.queueId, "q:20")
+        XCTAssertEqual(wait.resetsAt, "2026-11-07T17:00:00+00:00")
+        XCTAssertEqual(wait.continuesAt, "2026-11-07T17:01:00+00:00")
+        XCTAssertEqual(wait.limitType, "five_hour")
+
+        _ = timeline.apply(try server("events_limit_wait_cleared"))
+
+        XCTAssertEqual(timeline.seq, 54)
+        XCTAssertTrue(timeline.state.queue.isEmpty)
+        XCTAssertNil(timeline.state.limitWait)
+    }
+
+    func testSubagentEventsAddACardItsToolCallAndANestedCardThenEndTheCard() throws {
+        var timeline = try loaded()
+        for name in [
+            "events_batch", "events_remove", "events_sign_in", "events_background_cleared",
+            "events_limit_wait", "events_limit_wait_cleared",
+        ] {
+            _ = timeline.apply(try server(name))
+        }
+
+        let running = timeline.apply(try server("events_subagent_running"))
+
+        XCTAssertNil(running.sync)
+        XCTAssertEqual(timeline.seq, 57)
+        let cardItem = try XCTUnwrap(timeline.items.first { $0.id == "sa:sess-7f2a-agent-1" })
+        guard case .subagent(let card) = cardItem.body else { return XCTFail("not a subagent item") }
+        XCTAssertEqual(card.subagentId, "sess-7f2a-agent-1")
+        XCTAssertNil(card.parentSubagentId)
+        XCTAssertEqual(card.title, "Find the login code")
+        XCTAssertEqual(card.description, "Explore")
+        XCTAssertEqual(card.task, "Find where the login handler checks the user.")
+        XCTAssertEqual(card.state, "running")
+        XCTAssertNil(card.stopReason)
+        XCTAssertNil(card.result)
+        XCTAssertTrue(card.canCancel)
+        XCTAssertEqual(card.plan.map(\.content), ["Find the handler", "Check the user test"])
+        XCTAssertEqual(card.plan.map(\.status), ["completed", "in_progress"])
+        let toolItem = try XCTUnwrap(timeline.items.first { $0.id == "sess-7f2a-agent-1:toolu_07" })
+        guard case .tool(let tool) = toolItem.body else { return XCTFail("not a tool item") }
+        XCTAssertEqual(tool.subagentId, "sess-7f2a-agent-1")
+        let nestedItem = try XCTUnwrap(timeline.items.first { $0.id == "sa:sess-7f2a-agent-2" })
+        guard case .subagent(let nested) = nestedItem.body else { return XCTFail("not a subagent item") }
+        XCTAssertEqual(nested.parentSubagentId, "sess-7f2a-agent-1")
+        XCTAssertEqual(nested.state, "requires_action")
+        XCTAssertFalse(nested.canCancel)
+        let itemCount = timeline.items.count
+
+        _ = timeline.apply(try server("events_subagent_done"))
+
+        XCTAssertEqual(timeline.seq, 58)
+        XCTAssertEqual(timeline.items.count, itemCount)
+        let doneItem = try XCTUnwrap(timeline.items.first { $0.id == "sa:sess-7f2a-agent-1" })
+        guard case .subagent(let done) = doneItem.body else { return XCTFail("not a subagent item") }
+        XCTAssertEqual(done.state, "idle")
+        XCTAssertEqual(done.stopReason, "end_turn")
+        XCTAssertEqual(done.result, "The login handler checks the user in login.py, line 12.")
+        XCTAssertFalse(done.canCancel)
+        XCTAssertTrue(done.plan.isEmpty)
+    }
+
+    func testPromptSuggestionsDecodeAndTheTurnStartWithdrawsThem() throws {
+        var timeline = try loaded()
+        for name in [
+            "events_batch", "events_remove", "events_sign_in", "events_background_cleared",
+            "events_limit_wait", "events_limit_wait_cleared", "events_subagent_running", "events_subagent_done",
+        ] {
+            _ = timeline.apply(try server(name))
+        }
+        let frame = try server("events_prompt_suggestions")
+        guard case .events(let events) = frame, case .state(_, let offered) = events.events.first else {
+            return XCTFail("events_prompt_suggestions does not start with a state patch")
+        }
+        XCTAssertEqual(offered.promptSuggestions, ["Run the tests and fix what breaks"])
+
+        let result = timeline.apply(frame)
+
+        XCTAssertNil(result.sync)
+        XCTAssertEqual(timeline.seq, 60)
+        XCTAssertEqual(timeline.state.status, "running")
+        XCTAssertEqual(timeline.state.promptSuggestions, [])
+    }
+
+    func testForkEventsOfferTheForksAndMarkTheAnswerAndTheResultNamesTheNewSession() throws {
+        var timeline = try loaded()
+        // The snapshot is from an agent without fork: it offers none.
+        XCTAssertEqual(timeline.state.fork, ChatForkSupport())
+        XCTAssertEqual(timeline.items.first { $0.id == "m:3" }?.forkPoint, false)
+        for name in [
+            "events_batch", "events_remove", "events_sign_in", "events_background_cleared",
+            "events_limit_wait", "events_limit_wait_cleared", "events_subagent_running", "events_subagent_done",
+            "events_prompt_suggestions",
+        ] {
+            _ = timeline.apply(try server(name))
+        }
+
+        let result = timeline.apply(try server("events_fork"))
+
+        XCTAssertNil(result.sync)
+        XCTAssertEqual(timeline.seq, 62)
+        XCTAssertTrue(timeline.state.fork.chat)
+        XCTAssertTrue(timeline.state.fork.atAnswer)
+        let answer = try XCTUnwrap(timeline.items.first { $0.id == "m:4" })
+        XCTAssertEqual(answer.body, .agent(text: "Fixed: the token is now checked before the redirect."))
+        XCTAssertTrue(answer.forkPoint)
+
+        guard case .result(let frame) = try server("result_fork") else { return XCTFail("result_fork is not a result") }
+        let forked = try XCTUnwrap(ChatForkResult(data: frame.data))
+        XCTAssertEqual(forked.sessionId, "5e0c7a9b21f4")
+        XCTAssertEqual(forked.session?.session_id, "5e0c7a9b21f4")
+        XCTAssertEqual(forked.session?.isChat, true)
+        // A row of another session is not the new one's: the client opens the id alone.
+        guard case .object(var fields)? = frame.data, case .object(var row)? = fields["session"] else {
+            return XCTFail("result_fork has no session row")
+        }
+        row["session_id"] = .string("other")
+        fields["session"] = .object(row)
+        let other = try XCTUnwrap(ChatForkResult(data: .object(fields)))
+        XCTAssertEqual(other.sessionId, "5e0c7a9b21f4")
+        XCTAssertNil(other.session)
+        fields["session_id"] = nil
+        XCTAssertNil(ChatForkResult(data: .object(fields)))
     }
 
     func testResultsDecode() throws {

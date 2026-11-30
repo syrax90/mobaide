@@ -13,7 +13,7 @@ import base64
 import io
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -32,8 +32,11 @@ from mobaide.agent.pairing_qr import (
     PendingPairing,
     compute_trust_key_fp,
     format_pairing_link,
+    load_pending_pairing,
     save_pending_pairing,
 )
+from mobaide.agent.pairing_ws import PairingWsError
+from mobaide.agent.trust_store import record_manifest_trust
 from mobaide.agent.updater import InstallLayout
 
 _REAL_LOCAL_AGENT_HEALTH = _main._local_agent_health
@@ -102,6 +105,25 @@ def _seed_pending(prefix: Path, trust_key_fp: str = "ee" * 32) -> str:
     return payload
 
 
+def _seed_pairing_key(prefix: Path, monkeypatch) -> None:
+    """Store a relay pairing key as a verified manifest would, and keep the
+    refresh offline: ``pair-qr`` shows no QR while no pairing key is known."""
+    pairing_key = base64.b64encode(
+        Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    ).decode()
+    record_manifest_trust(
+        InstallLayout(prefix=prefix),
+        {
+            "released_at": "2026-06-01T00:00:00+00:00",
+            "trust": {"relay_pairing_public_keys": [pairing_key]},
+        },
+    )
+    monkeypatch.setattr(
+        "mobaide.agent.update_check.refresh_manifest_trust",
+        AsyncMock(return_value=False),
+    )
+
+
 class TestRunPairQrEarlyExits:
     def test_missing_env_returns_2(self, tmp_path, capsys):
         # No .env file at all → exit 2 with an init-env hint.
@@ -130,7 +152,11 @@ class TestRunPairQrEarlyExits:
         rc = _run_pair_qr(_ns(prefix=str(tmp_path), print=True))
 
         assert rc == 4
-        assert "fetch-trust-key" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        # The key is no longer fetched from the relay: only the installer,
+        # which carries it, can restore it.
+        assert "installer" in err
+        assert "fetch-trust-key" not in err
 
     def test_initiate_network_failure_returns_3(
         self, tmp_path, capsys, monkeypatch
@@ -139,6 +165,7 @@ class TestRunPairQrEarlyExits:
 
         _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
         _seed_trust_key(tmp_path)
+        _seed_pairing_key(tmp_path, monkeypatch)
         monkeypatch.delenv("MOBAIDE_AGENT_TRUST_KEY", raising=False)
 
         # initiate_pairing's underlying urlopen raises URLError → exit 3.
@@ -158,6 +185,7 @@ class TestRunPairQrEarlyExits:
 
         _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
         _seed_trust_key(tmp_path)
+        _seed_pairing_key(tmp_path, monkeypatch)
         monkeypatch.delenv("MOBAIDE_AGENT_TRUST_KEY", raising=False)
 
         with patch(
@@ -184,6 +212,7 @@ class TestRunPairQrEarlyExits:
         # with no network at all.
         _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
         pub_b64 = _seed_trust_key(tmp_path)
+        _seed_pairing_key(tmp_path, monkeypatch)
         monkeypatch.delenv("MOBAIDE_AGENT_TRUST_KEY", raising=False)
         monkeypatch.delenv(PAIRING_WEB_ORIGIN_ENV, raising=False)
         payload = _seed_pending(
@@ -202,6 +231,94 @@ class TestRunPairQrEarlyExits:
         lines = capsys.readouterr().out.split("\n")
         assert payload in lines
         assert format_pairing_link(payload) in lines
+
+
+class TestRunPairQrManifestFetch:
+    """Both modes read the relay pairing keys from the signed manifest of the
+    relay before the QR is shown. The phone can scan the QR as soon as it is on
+    screen: ``--wait`` checks the credential push itself, and with ``--print``
+    the service does, so a QR that no key could verify is never offered."""
+
+    @pytest.fixture
+    def pinned(self, tmp_path, monkeypatch) -> str:
+        """A prefix that can pair, with a QR already on disk: no initiate request."""
+        _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
+        pub_b64 = _seed_trust_key(tmp_path)
+        monkeypatch.delenv("MOBAIDE_AGENT_TRUST_KEY", raising=False)
+        monkeypatch.delenv(PAIRING_WEB_ORIGIN_ENV, raising=False)
+        _seed_pending(tmp_path, trust_key_fp=compute_trust_key_fp(pub_b64))
+        return pub_b64
+
+    def test_wait_fetches_the_pairing_keys_before_the_qr_is_shown(
+        self, tmp_path, monkeypatch, pinned
+    ):
+        order: list[str] = []
+        pairing_key = base64.b64encode(
+            Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+        ).decode()
+
+        async def _fetch(layout, _relay_server_url):
+            order.append("fetch")
+            return record_manifest_trust(
+                layout,
+                {
+                    "released_at": "2026-06-01T00:00:00+00:00",
+                    "trust": {"relay_pairing_public_keys": [pairing_key]},
+                },
+            )
+
+        monkeypatch.setattr(
+            "mobaide.agent.update_check.refresh_manifest_trust", _fetch
+        )
+        monkeypatch.setattr(
+            "mobaide.agent.pairing_qr.render_qr_to_terminal",
+            lambda _payload: order.append("qr"),
+        )
+
+        with patch("mobaide.agent.pairing_ws.PairingWsClient") as mock_ws_cls:
+            mock_ws_cls.return_value.wait_for_claim = AsyncMock(
+                side_effect=PairingWsError("boom")
+            )
+            rc = _run_pair_qr(_ns(prefix=str(tmp_path), wait=True))
+
+        assert rc == 6
+        assert order == ["fetch", "qr"]
+        # The wait trusts what the fetch stored, and not the release key.
+        wait = mock_ws_cls.return_value.wait_for_claim
+        assert tuple(wait.await_args.kwargs["trust_pub_keys_b64"]) == (pairing_key,)
+
+    @pytest.mark.parametrize(
+        "mode", [{"wait": True}, {"print": True}], ids=["wait", "print"]
+    )
+    def test_without_a_relay_pairing_key_no_nonce_or_qr_is_made_and_returns_7(
+        self, tmp_path, monkeypatch, capsys, mode
+    ):
+        # A phone that scanned this QR would pair the account on the relay,
+        # and neither this command nor the service could accept the
+        # credentials it is sent. No pending file: a QR would need a new nonce.
+        _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
+        _seed_trust_key(tmp_path)
+        monkeypatch.delenv("MOBAIDE_AGENT_TRUST_KEY", raising=False)
+        monkeypatch.setattr(
+            "mobaide.agent.update_check.refresh_manifest_trust",
+            AsyncMock(return_value=None),
+        )
+        shown: list[str] = []
+        monkeypatch.setattr(
+            "mobaide.agent.pairing_qr.render_qr_to_terminal", shown.append
+        )
+
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=AssertionError("no nonce may be made without a pairing key"),
+        ), patch("mobaide.agent.pairing_ws.PairingWsClient") as mock_ws_cls:
+            rc = _run_pair_qr(_ns(prefix=str(tmp_path), **mode))
+
+        assert rc == 7
+        assert shown == []
+        assert capsys.readouterr().out == ""
+        assert load_pending_pairing(InstallLayout(prefix=tmp_path)) is None
+        mock_ws_cls.assert_not_called()
 
 
 class TestRunShowQr:
