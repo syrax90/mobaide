@@ -5,7 +5,9 @@ screen. A terminal session raises its "your turn", approval and activity alerts
 through Junie's command hooks: the launcher passes a per-session hook config
 with ``--config-location`` (see :func:`.hook_settings.write_junie_session_hooks`).
 That flag adds to the user's own ``~/.junie/config.json`` rather than replacing
-it. A Junie without the flag, and Windows, launch with no hooks.
+it. A Junie without the flag, and Windows, launch with no hooks: such a
+session sets ``JUNIE_PROGRAM_STATUS=on`` and takes its alerts from Junie's
+OSC 7501 reports instead (Junie 26.11.2+, see :mod:`.program_status`).
 """
 from __future__ import annotations
 
@@ -43,6 +45,9 @@ _JUNIE_BIN_NAME = "junie"
 # An older Junie exits with "no such option" on this flag, so the launcher
 # reads ``--help`` before it adds the flag.
 _CONFIG_LOCATION_FLAG = "--config-location"
+# Junie 26.11.2+ reads it (on/off): whether to write OSC 7501 program-status
+# reports without first asking the terminal.
+_PROGRAM_STATUS_ENV = "JUNIE_PROGRAM_STATUS"
 # The JVM starts in about a second; the shim may apply a pending update first.
 _HELP_PROBE_TIMEOUT_SECONDS = 20.0
 # How long a "no flag" or failed probe stands. The shim path does not change
@@ -176,12 +181,24 @@ class JunieLauncher:
                 self.discard_session_hooks(session_id)
             raise
         created: list[str] = []
+        hook_driven = False
         if hooks_path is not None and session_id is not None:
+            hook_driven = True
             argv.insert(1, f"{_CONFIG_LOCATION_FLAG}={hooks_path}")
             env["MOBAIDE_SESSION_ID"] = session_id
             env[HOOK_TOKEN_ENV] = self._hook_token or ""
             created.append(str(hooks_path))
-        return LaunchSpec(argv=argv, cwd=cwd, env=env, created_files=created)
+            # The hooks own the attention: Junie 26.11.2+ must not also
+            # report OSC 7501, nor send its support query into the replay.
+            env[_PROGRAM_STATUS_ENV] = "off"
+        else:
+            # No hooks: Junie 26.11.2+ reports OSC 7501 with no support
+            # query, also inside tmux or a JetBrains terminal. An older Junie
+            # ignores the variable. A user's own setting wins.
+            env.setdefault(_PROGRAM_STATUS_ENV, "on")
+        return LaunchSpec(
+            argv=argv, cwd=cwd, env=env, created_files=created, hook_driven=hook_driven,
+        )
 
     async def _maybe_write_hooks(
         self, session_id: str | None, env: Mapping[str, str],

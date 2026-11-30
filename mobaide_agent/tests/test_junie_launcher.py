@@ -197,6 +197,7 @@ class _HookHost:
         monkeypatch.setattr(hook_settings.tempfile, "gettempdir", lambda: str(self.temp))
         # The agent's own env may carry a token when it runs inside a session.
         monkeypatch.delenv(hook_settings.HOOK_TOKEN_ENV, raising=False)
+        monkeypatch.delenv("JUNIE_PROGRAM_STATUS", raising=False)
 
     def hook_files(self) -> list[Path]:
         return sorted(self.temp.rglob("*.json"))
@@ -213,9 +214,12 @@ def _hooked_launcher() -> JunieLauncher:
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows sessions run without hooks")
-async def test_a_terminal_session_gets_its_hook_config(hook_host, tmp_path):
+async def test_a_terminal_session_gets_its_hook_config(hook_host, tmp_path, monkeypatch):
     workspace = tmp_path / "ws"
     workspace.mkdir()
+    # The hooks own the attention even over the user's own setting: Junie's
+    # reports on top would alert every turn twice.
+    monkeypatch.setenv("JUNIE_PROGRAM_STATUS", "on")
 
     spec = await _hooked_launcher().build(
         _make_workspace(str(workspace)), JunieOptions(brave=True), session_id="sid-1",
@@ -232,6 +236,8 @@ async def test_a_terminal_session_gets_its_hook_config(hook_host, tmp_path):
     assert spec.env["MOBAIDE_SESSION_ID"] == "sid-1"
     assert "tok-secret" not in text
     assert not any("tok-secret" in arg for arg in spec.argv)
+    assert spec.hook_driven is True
+    assert spec.env["JUNIE_PROGRAM_STATUS"] == "off"
 
 
 @pytest.mark.asyncio
@@ -262,6 +268,28 @@ async def test_without_hook_support_the_session_launches_hookless(
     assert spec.created_files == []
     assert hook_settings.HOOK_TOKEN_ENV not in spec.env
     assert hook_host.hook_files() == []
+    # Junie 26.11.2+ then raises the alerts through OSC 7501.
+    assert spec.hook_driven is False
+    assert spec.env["JUNIE_PROGRAM_STATUS"] == "on"
+
+
+@pytest.mark.asyncio
+async def test_a_hookless_session_keeps_the_users_program_status_setting(
+    hook_host, tmp_path, monkeypatch,
+):
+    monkeypatch.setenv("JUNIE_PROGRAM_STATUS", "off")
+
+    spec = await JunieLauncher().build(_make_workspace(str(tmp_path)), JunieOptions())
+
+    assert spec.hook_driven is False
+    assert spec.env["JUNIE_PROGRAM_STATUS"] == "off"
+
+
+def test_build_env_leaves_program_status_unset(hook_host, tmp_path):
+    # A chat session talks ACP: Junie's reports there would only be noise.
+    env = _hooked_launcher().build_env(AdHocLaunch(cwd=str(tmp_path)))
+
+    assert "JUNIE_PROGRAM_STATUS" not in env
 
 
 @pytest.mark.asyncio
@@ -279,6 +307,8 @@ async def test_a_failed_config_write_launches_hookless(hook_host, tmp_path, monk
     assert spec.argv == [hook_host.binary]
     assert spec.created_files == []
     assert hook_settings.HOOK_TOKEN_ENV not in spec.env
+    assert spec.hook_driven is False
+    assert spec.env["JUNIE_PROGRAM_STATUS"] == "on"
 
 
 @pytest.mark.asyncio

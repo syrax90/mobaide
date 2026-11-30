@@ -99,6 +99,9 @@ class LaunchSpec:
     cwd: str
     env: dict[str, str]
     created_files: list[str] = field(default_factory=list)
+    # Whether the session's attention comes from CLI hooks (True) or from
+    # OSC 7501 reports (False). ``None`` leaves the choice to the session kind.
+    hook_driven: bool | None = None
 
 
 @dataclass(frozen=True)
