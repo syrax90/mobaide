@@ -1,5 +1,12 @@
 # central_server Changelog
 
+## [0.2.38](https://github.com/syrax90/mobaide/compare/server-v0.2.37...server-v0.2.38) (2026-11-30)
+
+
+### Features
+
+* **agent,server:** sign pairings with the relay key only and pin the installer's signature check ([#1014](https://github.com/syrax90/mobaide/issues/1014)) ([31dfdad](https://github.com/syrax90/mobaide/commit/31dfdad23b8ab5c7a7c41d1b4148ea51dd5bd78f))
+
 ## [0.2.37](https://github.com/syrax90/mobaide/compare/server-v0.2.36...server-v0.2.37) (2026-11-29)
 
 
