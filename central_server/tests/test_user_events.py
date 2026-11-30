@@ -7,11 +7,14 @@ Covers:
   user scoping — user B's client receives nothing for user A's agent)
 - the optional ``device_id`` connect hint that marks which registered device
   WebSocket delivery already reaches
+- release of a client (and its device) as soon as the client closes, driven
+  at the ASGI level
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -446,3 +449,125 @@ class TestDeviceIdHint:
             )
             envelope = json.loads(ws.receive_text())
             assert envelope["payload"]["agent_id"] == "agent-xyz"
+
+
+class _AsgiUserSocket:
+    """One ``/ws/user-events`` connection driven straight through the ASGI app.
+
+    Starlette's TestClient cancels the app task on exit, masking an endpoint
+    that never notices the close. uvicorn only delivers ``websocket.disconnect``
+    via ``receive()``; our own queues reproduce that.
+    """
+
+    def __init__(self, app, query: str) -> None:
+        self._inbound: asyncio.Queue[dict] = asyncio.Queue()
+        self._outbound: asyncio.Queue[dict] = asyncio.Queue()
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "scheme": "ws",
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 50000),
+            "root_path": "",
+            "path": "/ws/user-events",
+            "raw_path": b"/ws/user-events",
+            "query_string": query.encode(),
+            "headers": [(b"host", b"testserver")],
+            "subprotocols": [],
+        }
+        self._inbound.put_nowait({"type": "websocket.connect"})
+        self.task = asyncio.create_task(
+            app(scope, self._inbound.get, self._outbound.put)
+        )
+
+    async def sent(self) -> dict:
+        return await asyncio.wait_for(self._outbound.get(), timeout=2)
+
+    def client_sends(self, text: str) -> None:
+        self._inbound.put_nowait({"type": "websocket.receive", "text": text})
+
+    def client_closes(self) -> None:
+        self._inbound.put_nowait({"type": "websocket.disconnect", "code": 1000})
+
+    async def endpoint_ended(self) -> None:
+        # Without a reader the endpoint would wait on its send queue forever.
+        await asyncio.wait_for(self.task, timeout=2)
+
+
+async def _open_bound_socket(app, token: str, device_id: str) -> _AsgiUserSocket:
+    sock = _AsgiUserSocket(app, f"token={token}&device_id={device_id}")
+    assert (await sock.sent())["type"] == "websocket.accept"
+    return sock
+
+
+async def _await_client_count(app, user_id: str, count: int) -> None:
+    for _ in range(100):
+        if len(app.state.routing.get_user_clients(user_id)) == count:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"expected {count} user clients for {user_id}")
+
+
+class TestReleaseOnClientClose:
+    async def test_close_releases_client_and_device(self, app, caplog):
+        caplog.set_level(logging.INFO, logger="central_server.relay.user_ws")
+        token = await _user_token(app, TEST_ADMIN_EMAIL, TEST_ADMIN_PASSWORD)
+        admin = await app.state.db.get_user_by_email(TEST_ADMIN_EMAIL)
+        await app.state.db.upsert_mobile_device(
+            device_id="dev-mine", user_id=admin["id"], name="iPhone",
+            platform="ios",
+        )
+        routing = app.state.routing
+
+        sock = await _open_bound_socket(app, token, "dev-mine")
+        await _await_registered_client(app, admin["id"])
+        assert routing.get_user_device_ids(admin["id"]) == {"dev-mine"}
+
+        # An inbound frame is dropped; it must not end the stream.
+        sock.client_sends("hello")
+        _broadcast_status(routing, admin["id"], "agent-xyz", online=True)
+        frame = await sock.sent()
+        assert frame["type"] == "websocket.send"
+        assert json.loads(frame["text"])["payload"]["agent_id"] == "agent-xyz"
+        assert routing.get_user_device_ids(admin["id"]) == {"dev-mine"}
+
+        # Close with no event in flight: the next attention push must reach
+        # this device, so nothing may still stand in for it.
+        sock.client_closes()
+        await sock.endpoint_ended()
+
+        assert routing.get_user_clients(admin["id"]) == set()
+        assert routing.get_user_device_ids(admin["id"]) == set()
+        messages = [r.getMessage() for r in caplog.records]
+        assert not any("user_events.writer_error" in m for m in messages)
+        assert not any("user_events.reader_error" in m for m in messages)
+
+    async def test_older_of_two_sockets_closing_keeps_device_excluded(
+        self, app
+    ):
+        token = await _user_token(app, TEST_ADMIN_EMAIL, TEST_ADMIN_PASSWORD)
+        admin = await app.state.db.get_user_by_email(TEST_ADMIN_EMAIL)
+        await app.state.db.upsert_mobile_device(
+            device_id="dev-mine", user_id=admin["id"], name="iPhone",
+            platform="ios",
+        )
+        routing = app.state.routing
+
+        older = await _open_bound_socket(app, token, "dev-mine")
+        await _await_client_count(app, admin["id"], 1)
+        (older_client,) = routing.get_user_clients(admin["id"])
+        newer = await _open_bound_socket(app, token, "dev-mine")
+        await _await_client_count(app, admin["id"], 2)
+
+        older.client_closes()
+        await older.endpoint_ended()
+
+        remaining = routing.get_user_clients(admin["id"])
+        assert len(remaining) == 1
+        assert older_client not in remaining
+        assert routing.get_user_device_ids(admin["id"]) == {"dev-mine"}
+
+        newer.client_closes()
+        await newer.endpoint_ended()
+        assert routing.get_user_device_ids(admin["id"]) == set()

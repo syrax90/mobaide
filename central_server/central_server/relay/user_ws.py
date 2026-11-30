@@ -40,6 +40,7 @@ of the shape ``{"type": "...", "payload": {...}}``. Current event types:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 
@@ -67,7 +68,10 @@ router = APIRouter()
 async def user_events(websocket: WebSocket) -> None:
     """Long-lived user-scoped event stream (server → mobile).
 
-    Inbound frames from the client are ignored; the channel is one-way.
+    Inbound frames from the client are ignored; the channel is one-way. A
+    reader still runs beside the writer: uvicorn reports a client close only
+    through ``receive()``, so without it the client (and its device) stays
+    registered until the next send fails.
     """
     try:
         payload = await ws_authenticate_user(websocket)
@@ -102,9 +106,23 @@ async def user_events(websocket: WebSocket) -> None:
         user_id, device_id, bound_device_id,
     )
 
+    reader_task = asyncio.create_task(
+        _user_reader(websocket, client),
+        name=f"user-events-reader-{user_id}-{device_id}",
+    )
+    writer_task = asyncio.create_task(
+        _user_writer(websocket, client),
+        name=f"user-events-writer-{user_id}-{device_id}",
+    )
     try:
-        await _user_writer(websocket, client)
+        await asyncio.wait(
+            {reader_task, writer_task}, return_when=asyncio.FIRST_COMPLETED
+        )
     finally:
+        # Cancel both, not only the pending one, so neither outlives the
+        # endpoint when the endpoint itself is cancelled.
+        reader_task.cancel()
+        writer_task.cancel()
         routing.unregister_user_client(user_id, client)
         logger.info(
             "user_events.disconnected user_id=%s device=%s", user_id, device_id
@@ -135,6 +153,24 @@ async def _bind_device(websocket: WebSocket, user_id: str) -> str | None:
         "user_events.device_unrecognised user_id=%s claimed=%s", user_id, claimed
     )
     return None
+
+
+async def _user_reader(websocket: WebSocket, client: UserClient) -> None:
+    """Drop inbound frames and return once the client disconnects."""
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                return
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.exception(
+            "user_events.reader_error user_id=%s device=%s: %s",
+            client.user_id,
+            client.device_id,
+            exc,
+        )
 
 
 async def _user_writer(websocket: WebSocket, client: UserClient) -> None:
