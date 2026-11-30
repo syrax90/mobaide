@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -44,6 +45,8 @@ internal const val INSTALL_COMMAND_LINUX_MACOS =
     "curl -fsSL https://get.mobaide.com/install.sh | bash"
 internal const val INSTALL_COMMAND_WINDOWS =
     "irm https://get.mobaide.com/install.ps1 | iex"
+internal const val INSTALL_COMMANDS_SITE = "mobaide.com"
+internal const val INSTALL_COMMANDS_SITE_URL = "https://mobaide.com/#how"
 
 /**
  * Bottom sheet that surfaces the host install one-liners for `mobaide-agent`.
@@ -74,8 +77,9 @@ internal fun InstallCommandsSheet(onDismiss: () -> Unit) {
                 text = "Install mobaide-agent on a host",
                 style = MaterialTheme.typography.titleLarge,
             )
+            InstallSiteCard()
             Text(
-                text = "Run one of these commands on the machine you want to use as a " +
+                text = "Or run one of these commands on the machine you want to use as a " +
                     "host. After install completes, the agent will display a pairing QR " +
                     "— scan it from this screen.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -90,6 +94,74 @@ internal fun InstallCommandsSheet(onDismiss: () -> Unit) {
                 command = INSTALL_COMMAND_WINDOWS,
             )
             Spacer(modifier = Modifier.size(8.dp))
+        }
+    }
+}
+
+/**
+ * Points the user to the website first: typing a long one-liner read off a
+ * phone is error-prone, while the site lets them copy it on the computer.
+ */
+@Composable
+private fun InstallSiteCard() {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .pixelFrame(MaterialTheme.colorScheme.primary)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Default.Language,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Easiest: copy the commands on your computer",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Text(
+            text = "On the computer, open $INSTALL_COMMANDS_SITE in a browser. " +
+                "Every install command is there, ready to copy and paste into a terminal.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = INSTALL_COMMANDS_SITE,
+                style = MaterialTheme.typography.titleLarge,
+                fontFamily = ChromeFontFamily,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = {
+                context.copyToClipboard(
+                    label = "Mobaide install page",
+                    text = INSTALL_COMMANDS_SITE_URL,
+                    isSensitive = false,
+                )
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                }
+            }) {
+                Icon(
+                    Icons.Default.ContentCopy,
+                    contentDescription = "Copy the $INSTALL_COMMANDS_SITE link",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
