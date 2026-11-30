@@ -959,3 +959,40 @@ class TestGateBlockedSettle:
         gate.handle(_status(ProgramState.IDLE, app="opencode"))
         scheduler.elapse()
         assert session.alerts == ["awaiting_permission", "turn_finished"]
+
+
+class TestGateDoneAfterInterrupt:
+    """Junie reports ``done`` about 1 s after Esc stops a turn, the same as for a
+    finished turn. A ``done`` that soon after an interrupt key was stopped by a
+    user who is at the terminal and needs no "your move". Plain client input
+    does not suppress it, and programs that report ``done`` only for a
+    finished turn still alert at once."""
+
+    @pytest.mark.parametrize(
+        ("app", "between", "alerts"),
+        [
+            ("junie", ["interrupt"], []),
+            ("junie", ["input"], ["turn_finished"]),
+            ("junie", ["interrupt", "working"], ["turn_finished"]),
+            ("codex", ["interrupt"], ["turn_finished"]),
+        ],
+        ids=["junie-interrupt", "junie-plain-input", "junie-resumed-working", "codex-keeps-alerting"],
+    )
+    async def test_done_after_interrupt_key(
+        self, session, scheduler, clock, app, between, alerts,
+    ) -> None:
+        gate = _gate(session, clock=clock)
+        clock.now = 100.0
+        gate.handle(_status(ProgramState.WORKING, app=app))
+        for step in between:
+            if step == "interrupt":
+                gate.on_interrupt_key()
+            elif step == "input":
+                gate.on_input()
+            else:
+                gate.handle(_status(ProgramState.WORKING, app=app))
+        clock.now = 101.1
+        gate.handle(_status(ProgramState.DONE, app=app))
+
+        scheduler.elapse()
+        assert session.alerts == alerts

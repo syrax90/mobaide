@@ -1,7 +1,7 @@
 """Attention from the program-status reports a CLI writes to its terminal.
 
 Codex (0.163+), Antigravity ``agy`` (1.4+), OpenCode (2.0+), GitHub Copilot
-(1.0.106+), Pi and Claude Code report what they are doing with OSC 7501 (the
+(1.0.106+), Junie (26.11.2+), Pi and Claude Code report what they are doing with OSC 7501 (the
 Program Status Protocol)::
 
     ESC ] 7501 ; state=blocked:kind=permission:app=codex ST
@@ -10,10 +10,12 @@ Program Status Protocol)::
 (``permission | question | auth``) qualifies ``blocked``. The reports already
 flow through the PTY reader, so a session gets "your move" notifications with no
 hooks, no config file and no trust prompt — which is how every terminal session
-without Claude Code hooks raises attention. Claude sessions keep their hooks as
-the only source: a session never listens to both.
+without CLI hooks raises attention. Claude sessions keep their hooks as the
+only source: a session never listens to both. Junie listens only when it
+launched with no hooks; with hooks it runs with ``JUNIE_PROGRAM_STATUS=off``.
 
-Codex and Copilot write reports unconditionally. ``agy``, OpenCode, Pi and
+Codex and Copilot write reports unconditionally, and so does Junie with
+``JUNIE_PROGRAM_STATUS=on``. ``agy``, OpenCode, Pi and
 Claude Code first send the support query ``ESC ] 7501 ; ? ST`` and report only
 when the terminal answers, so :class:`ProgramStatusResponder` answers it for
 the sessions that listen.
@@ -77,11 +79,19 @@ class AppTraits:
     # How long ``blocked`` must stand before it alerts. A program that
     # answers a request itself reports ``blocked`` only for a moment.
     blocked_settle_seconds: float = 0.0
+    # A ``done`` this soon after an interrupt key (:meth:`ProgramStatusGate.on_interrupt_key`)
+    # ends a stopped turn, not a finished one: the program reports ``done``
+    # for both.
+    done_after_interrupt_grace_seconds: float = 0.0
 
 
 _DEFAULT_TRAITS = AppTraits()
-# By the ``app`` name of the reports.
-APP_TRAITS = {"opencode": AppTraits(idle_ends_turn=True, blocked_settle_seconds=0.5)}
+# By the ``app`` name of the reports. Junie reports ``done`` about 1 s after
+# an Esc stops a turn; the grace leaves room for a slow model to stop.
+APP_TRAITS = {
+    "opencode": AppTraits(idle_ends_turn=True, blocked_settle_seconds=0.5),
+    "junie": AppTraits(done_after_interrupt_grace_seconds=5.0),
+}
 
 
 class ProgramState(enum.Enum):
@@ -250,7 +260,9 @@ class ProgramStatusGate:
     * For a program that never reports ``done`` (:data:`APP_TRAITS`), ``idle``
       straight after ``working`` alerts ``turn_finished`` the way ``done``
       does, unless client input came just before it (:meth:`on_input`): that
-      turn was stopped by a user who is present.
+      turn was stopped by a user who is present. A program that reports
+      ``done`` for a stopped turn too (Junie) skips that alert when a client
+      interrupt key came just before it (:meth:`on_interrupt_key`).
     * Alerts are at least ``min_alert_spacing_seconds`` apart (see
       :data:`PROGRAM_STATUS_MIN_ALERT_SPACING_SECONDS`).
     * Every report also sets the session's activity at once (see
@@ -298,6 +310,7 @@ class ProgramStatusGate:
         self._last: tuple[ProgramState, str | None] | None = None
         self._last_alert_at: float | None = None
         self._last_input_at: float | None = None
+        self._interrupt_at: float | None = None
         self.last_app: str | None = None
 
     def handle(self, status: ProgramStatus) -> None:
@@ -322,11 +335,20 @@ class ProgramStatusGate:
             # A ``done`` straight after ``error`` closes the same failed turn:
             # the failure is its outcome, whether it alerted yet or not.
             failed = previous is not None and previous[0] is ProgramState.ERROR
-            if not failed and self._armed_reason != "turn_failed":
+            interrupted = (
+                self._interrupt_at is not None
+                and self._clock() - self._interrupt_at
+                < traits.done_after_interrupt_grace_seconds
+            )
+            self._interrupt_at = None
+            if not failed and not interrupted and self._armed_reason != "turn_failed":
                 self._schedule("turn_finished", self._quiet_seconds)
         elif state is ProgramState.ERROR:
             self._schedule("turn_failed", self._quiet_seconds)
         else:
+            if state is ProgramState.WORKING:
+                # The key closed a menu or answered a prompt: the turn goes on.
+                self._interrupt_at = None
             self.cancel()
             if self._current_attention() == "awaiting_permission":
                 self._on_clear_permission()
@@ -335,7 +357,7 @@ class ProgramStatusGate:
                 and state is ProgramState.IDLE
                 and previous is not None
                 and previous[0] is ProgramState.WORKING
-                and not self._input_just_now()
+                and not self._input_within(IDLE_AFTER_INPUT_GRACE_SECONDS)
             ):
                 self._schedule("turn_finished", self._quiet_seconds)
 
@@ -345,10 +367,14 @@ class ProgramStatusGate:
         self._last_input_at = self._clock()
         self.cancel()
 
-    def _input_just_now(self) -> bool:
+    def on_interrupt_key(self) -> None:
+        """Esc or Ctrl+C from a client while a turn runs (after :meth:`on_input`)."""
+        self._interrupt_at = self._clock()
+
+    def _input_within(self, seconds: float) -> bool:
         return (
             self._last_input_at is not None
-            and self._clock() - self._last_input_at < IDLE_AFTER_INPUT_GRACE_SECONDS
+            and self._clock() - self._last_input_at < seconds
         )
 
     def cancel(self) -> None:

@@ -454,6 +454,8 @@ class SessionManager:
         config.command = spec.argv
         config.cwd = spec.cwd
         config.env = spec.env
+        if spec.hook_driven is not None:
+            config.hook_driven = spec.hook_driven
         if options.worktree:
             self._remember_worktree_base(workspace.name, options.base_branch)
             config.worktree_branch = await self._worktree_branch(workspace.path, spec.cwd)
@@ -494,6 +496,8 @@ class SessionManager:
         config.command = spec.argv
         config.cwd = spec.cwd
         config.env = spec.env
+        if spec.hook_driven is not None:
+            config.hook_driven = spec.hook_driven
 
     async def _resolve_workspace_cwd(self, config: SessionConfig) -> None:
         """Resolve the workspace ``cwd`` (optionally a worktree) without invoking ``ClaudeLauncher``.

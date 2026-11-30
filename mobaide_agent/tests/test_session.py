@@ -971,6 +971,12 @@ _OPENCODE_WORKING_REPORT = b"\x1b]7501;state=working:app=opencode\x07"
 _OPENCODE_IDLE_REPORT = b"\x1b]7501;state=idle:app=opencode\x07"
 _OPENCODE_BLOCKED_REPORT = b"\x1b]7501;state=blocked:kind=permission:app=opencode\x07"
 _STATUS_QUERY = b"\x1b]7501;?\x1b\\"
+# Junie's own bytes: ``msg`` is base64 of "Waiting for approval".
+_JUNIE_PERMISSION_REPORT = (
+    b"\x1b]7501;state=blocked:kind=permission:app=junie:msg=V2FpdGluZyBmb3IgYXBwcm92YWw=\x1b\\"
+)
+_JUNIE_WORKING_REPORT = b"\x1b]7501;state=working:app=junie\x1b\\"
+_JUNIE_IDLE_REPORT = b"\x1b]7501;state=idle:app=junie\x1b\\"
 _STATUS_REPLY = (
     b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
 )
@@ -997,6 +1003,7 @@ def _status_config(
     attention_quiet_seconds: float = 0.0,
     cwd: str | None = None,
     command: list[str] | None = None,
+    hook_driven: bool | None = None,
 ) -> SessionConfig:
     return SessionConfig(
         session_id="status-session",
@@ -1008,6 +1015,7 @@ def _status_config(
         kind=kind,
         startup_stall_seconds=0.0,
         attention_quiet_seconds=attention_quiet_seconds,
+        hook_driven=hook_driven,
     )
 
 
@@ -1097,18 +1105,67 @@ class TestProgramStatusAttention:
         assert await _read_script(session, backend) == [reason]
 
     @pytest.mark.parametrize(
-        "kind",
-        [SessionKind.CLAUDE, SessionKind.AUTO_SCAN, SessionKind.JUNIE],
-        ids=["claude", "auto_scan", "junie"],
+        ("kind", "hook_driven"),
+        [(SessionKind.CLAUDE, None), (SessionKind.AUTO_SCAN, None), (SessionKind.JUNIE, True)],
+        ids=["claude", "auto_scan", "hooked-junie"],
     )
-    async def test_hook_driven_sessions_ignore_reports(self, kind) -> None:
+    async def test_hook_driven_sessions_ignore_reports(self, kind, hook_driven) -> None:
         # Claude Code reports through OSC 7501 too once a terminal answers its
         # query; listening here as well would alert every turn twice.
         backend = _ScriptedPtyBackend([_BLOCKED_REPORT + _DONE_REPORT + _ERROR_REPORT])
-        session = TerminalSession(_status_config(kind), backend=cast(PtyBackend, backend))
+        session = TerminalSession(
+            _status_config(kind, hook_driven=hook_driven), backend=cast(PtyBackend, backend),
+        )
 
         assert await _read_script(session, backend) == []
         assert session.to_info().attention is None
+
+    @pytest.mark.parametrize(
+        ("report", "attention"),
+        [
+            (_JUNIE_PERMISSION_REPORT, ["awaiting_permission"]),
+            (b"\x1b]7501;state=done:app=junie\x1b\\", ["turn_finished"]),
+            (b"\x1b]7501;state=error:app=junie\x1b\\", ["turn_failed"]),
+            (_JUNIE_IDLE_REPORT, []),
+            (b"\x1b]7501;state=blocked:app=junie\x1b\\", ["awaiting_permission"]),
+        ],
+        ids=["permission", "done", "error", "idle", "kind-less-blocked"],
+    )
+    async def test_a_hookless_junie_session_alerts_from_its_reports(
+        self, report, attention,
+    ) -> None:
+        # Launched without hooks (Windows, an older Junie, a failed config
+        # write), Junie 26.11.2+ is the only source of the session's alerts.
+        backend = _ScriptedPtyBackend([report])
+        session = TerminalSession(
+            _status_config(SessionKind.JUNIE, hook_driven=False),
+            backend=cast(PtyBackend, backend),
+        )
+
+        assert await _read_script(session, backend) == attention
+
+    @pytest.mark.parametrize(
+        ("reports", "activity"),
+        [
+            ([_JUNIE_WORKING_REPORT], "working"),
+            ([_JUNIE_WORKING_REPORT, _JUNIE_IDLE_REPORT], "idle"),
+        ],
+        ids=["working", "idle"],
+    )
+    async def test_a_hookless_junie_session_takes_its_activity_from_reports(
+        self, reports, activity,
+    ) -> None:
+        backend = _ScriptedPtyBackend(reports)
+        session = TerminalSession(
+            _status_config(SessionKind.JUNIE, hook_driven=False),
+            backend=cast(PtyBackend, backend),
+        )
+        backend.close()
+        session._state = SessionState.RUNNING
+        await session._reader_loop()
+        session._state = SessionState.RUNNING
+
+        assert session.to_info().activity == activity
 
     async def test_the_support_query_is_answered_before_the_da_reply(self) -> None:
         # agy sends the query right before DA1 and reads a DA1 reply that
@@ -1215,14 +1272,18 @@ class TestProgramStatusAttention:
         assert _drain_event_types(session).count("activity") == changes
 
     @pytest.mark.parametrize(
-        "kind",
-        [SessionKind.CLAUDE, SessionKind.AUTO_SCAN, SessionKind.JUNIE],
-        ids=["claude", "auto_scan", "junie"],
+        ("kind", "hook_driven"),
+        [(SessionKind.CLAUDE, None), (SessionKind.AUTO_SCAN, None), (SessionKind.JUNIE, True)],
+        ids=["claude", "auto_scan", "hooked-junie"],
     )
-    async def test_hook_driven_sessions_take_no_activity_from_reports(self, kind) -> None:
+    async def test_hook_driven_sessions_take_no_activity_from_reports(
+        self, kind, hook_driven,
+    ) -> None:
         # Their hooks own the activity; a report would fight them.
         backend = _ScriptedPtyBackend([_WORKING_REPORT])
-        session = TerminalSession(_status_config(kind), backend=cast(PtyBackend, backend))
+        session = TerminalSession(
+            _status_config(kind, hook_driven=hook_driven), backend=cast(PtyBackend, backend),
+        )
         backend.close()
         session._state = SessionState.RUNNING
         await session._reader_loop()
