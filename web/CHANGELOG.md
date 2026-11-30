@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.37](https://github.com/syrax90/mobaide/compare/web-v0.1.36...web-v0.1.37) (2026-11-30)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Copilot sandbox switch for shell commands ([#942](https://github.com/syrax90/mobaide/issues/942)) ([384b0c4](https://github.com/syrax90/mobaide/commit/384b0c4d88a23534e076c727bf09bb8e66d2ed9b))
+
+
+### Bug Fixes
+
+* **server,web:** close a session socket whose send stalls ([#1022](https://github.com/syrax90/mobaide/issues/1022)) ([7733c7b](https://github.com/syrax90/mobaide/commit/7733c7b51b573357df21cddaeb922d1a347ee80b))
+
 ## [0.1.36](https://github.com/syrax90/mobaide/compare/web-v0.1.35...web-v0.1.36) (2026-11-28)
 
 
