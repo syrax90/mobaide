@@ -1,5 +1,19 @@
 # mobaide_agent Changelog
 
+## [0.3.41](https://github.com/syrax90/mobaide/compare/agent-v0.3.40...agent-v0.3.41) (2026-11-30)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Copilot sandbox switch for shell commands ([#942](https://github.com/syrax90/mobaide/issues/942)) ([384b0c4](https://github.com/syrax90/mobaide/commit/384b0c4d88a23534e076c727bf09bb8e66d2ed9b))
+* **agent:** raise Junie terminal alerts from OSC 7501 reports ([#1023](https://github.com/syrax90/mobaide/issues/1023)) ([2dd565b](https://github.com/syrax90/mobaide/commit/2dd565ba4fa195e818fe67240e6d4e1805f45727))
+
+
+### Bug Fixes
+
+* **agent:** cover Junie's late stop report on Windows ([#1027](https://github.com/syrax90/mobaide/issues/1027)) ([178d978](https://github.com/syrax90/mobaide/commit/178d978aa1e66a84a64815562074677b8ee869d3))
+* **agent:** install a deferred update once the agent is idle ([#1015](https://github.com/syrax90/mobaide/issues/1015)) ([cdbc353](https://github.com/syrax90/mobaide/commit/cdbc353a3c972200aafdab206559e4cd20856978))
+
 ## [0.3.40](https://github.com/syrax90/mobaide/compare/agent-v0.3.39...agent-v0.3.40) (2026-11-30)
 
 

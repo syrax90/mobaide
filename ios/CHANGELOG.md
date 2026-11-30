@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.16](https://github.com/syrax90/mobaide/compare/ios-v1.1.15...ios-v1.1.16) (2026-11-30)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Copilot sandbox switch for shell commands ([#942](https://github.com/syrax90/mobaide/issues/942)) ([384b0c4](https://github.com/syrax90/mobaide/commit/384b0c4d88a23534e076c727bf09bb8e66d2ed9b))
+* **android,ios:** open agent settings from each agent's menu in My Agents ([#1019](https://github.com/syrax90/mobaide/issues/1019)) ([77fa383](https://github.com/syrax90/mobaide/commit/77fa38384b69c05723b41a6f3e49f18a212b983e))
+* **android,ios:** point to mobaide.com at the top of the install commands sheet ([#1018](https://github.com/syrax90/mobaide/issues/1018)) ([5f7f770](https://github.com/syrax90/mobaide/commit/5f7f7708b09014520d8a3eb21fc1355ff8f6fad8))
+* **android,ios:** show @ file suggestions in the chat full-screen editor ([#1026](https://github.com/syrax90/mobaide/issues/1026)) ([7153431](https://github.com/syrax90/mobaide/commit/71534314c479b19467016dc0aa6c0dfb370072d1))
+
 ## [1.1.15](https://github.com/syrax90/mobaide/compare/ios-v1.1.14...ios-v1.1.15) (2026-11-28)
 
 
