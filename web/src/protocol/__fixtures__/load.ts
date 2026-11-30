@@ -5,8 +5,7 @@
  * iOS reaches the tree through a blue folder reference copied into its test
  * bundle; TypeScript has no bundle, so this reads straight off disk relative to
  * its own module URL. That keeps the fixtures a single shared source of truth
- * rather than a third hand-mirrored copy — the drift debt Android already
- * carries.
+ * rather than a hand-mirrored copy.
  *
  * Test-only. It imports `node:fs`, so every file that uses it must declare
  * `// @vitest-environment node`, and nothing under `src/` outside a `*.test.ts`

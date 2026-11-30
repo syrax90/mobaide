@@ -1139,9 +1139,11 @@ to satisfy every arm that reads it.
 - **The web client is a second consumer since WEB-04.** `web/src/protocol/` reads
   the same JSON off disk under Vitest, and `protocol-integrity` runs that suite
   on every PR.
-- **Android is a third since WEB-06.** It reads `keys/` via
-  `KeyChordFixtureTest` and the `dto/` tree via `GitChangesDtoFixtureTest` (a
-  bidirectional registry gate like iOS's is still CLA-235). Both load through
+- **Android is a third since WEB-06.** It reads every fixture file: the `dto/` tree
+  through `DtoFixtureRegistry` and `DtoFixtureRoundTripTest`, plus fixture tests for
+  `keys/`, `frames/`, `relay/`, `pairing/`, `ansi/` and `secure_channel/`.
+  `ProtocolFixtureCoverageTest` fails when a fixture file is neither covered nor
+  deferred with a reason. All load through
   `android/app/src/test/kotlin/…/testing/ProtocolFixtures.kt`, which walks up from
   the Gradle working directory to find the repo root.
 
@@ -1174,11 +1176,15 @@ to satisfy every arm that reads it.
   the Kotlin.
 - `relay/relay_mapping.json` — relay path rewrites, WS URL construction, and REST
   base derivation tables.
+- `secure_channel/{noise_ik_public,handshake,records}.json` — vectors for the
+  proto-v8 secure channel (not in use yet). `handshake.json` and `records.json` are
+  built by `mobaide_agent/tests/secure_channel_vectors.py`. All keys are test-only.
 
 ### Adding a DTO type
 
 Create its fixture JSON and register the type in
-`ios/MobaideTests/Fixtures/FixtureRegistry.swift`. The DTO fixture test fails if
+`ios/MobaideTests/Fixtures/FixtureRegistry.swift` and in Android's
+`DtoFixtureRegistry.kt`. Each DTO fixture test fails if
 either side is missing (bidirectional coverage check). Then classify the new file
 in `web/src/protocol/__fixtures__/coverage.ts`. Its own gate fails until the file
 is either asserted by a web test or given an owning milestone.

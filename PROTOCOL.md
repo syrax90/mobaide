@@ -6,6 +6,7 @@ The Mobaide system uses a single **integer** ``protocol_version`` as the authori
 
 On this page:
 
+* [proto-v8 (secure channel, not in use yet)](#proto-v8-secure-channel-not-in-use-yet)
 * [proto-v7 (current)](#proto-v7-current)
 * [proto-v6 (superseded by proto-v7)](#proto-v6-superseded-by-proto-v7)
 * [proto-v5 (superseded by proto-v6)](#proto-v5-superseded-by-proto-v6)
@@ -15,6 +16,313 @@ On this page:
 * [Application-level WebSocket close codes](#application-level-websocket-close-codes)
 * [proto-v1 (superseded by proto-v2)](#proto-v1-superseded-by-proto-v2)
 * [How to bump](#how-to-bump)
+
+## proto-v8 (secure channel, not in use yet)
+
+* Specified: 2026-11-30. No component speaks proto-v8 yet.
+* ``PROTOCOL_VERSION`` stays ``7`` and no client constant changes. The release that turns the secure channel on changes the constants and follows [How to bump](#how-to-bump).
+* This chapter is the contract for the end-to-end **secure channel** between one device and one agent. The relay moves the bytes of a secure channel. It cannot read them and cannot change them.
+
+The agent (Python), Android, iOS and web each have their own implementation of this chapter. All four must pass the shared test vectors (see [Secure channel test vectors](#secure-channel-test-vectors)).
+
+### Secure channel terms
+
+| Term | Meaning |
+|------|---------|
+| Device | One install of a client: an Android app, an iOS app, or one browser profile. |
+| Agent key | The long-term X25519 key pair of one agent. The private part never leaves the computer. |
+| Device key | The long-term X25519 key pair of one device, one per signed-in account. The private part never leaves the device. |
+| Pinned agent key | The agent public key that a device stored at pairing. The device talks only to this key. |
+| Enrolled device | A device whose public key is on the agent's device list. |
+| Connection | One WebSocket between a device and the relay, for one purpose. Each connection has its own secure channel and its own keys. |
+| Message | One application frame, as the connection carries it today (a binary session frame or a JSON text frame). |
+| Record | One encrypted unit on the wire. A message travels in one or more records. |
+
+Keys and secrets are raw 32-byte values. Inside JSON they are lowercase hex strings of 64 characters.
+
+### Secure channel connection order
+
+Every connection runs the same five steps. The device starts.
+
+```text
+device                                   agent
+  | -- handshake message 1 (device hello) --> |
+  | <-- handshake message 2 ----------------- |
+  | -- record: open request ----------------> |
+  | <-- record: open result ----------------- |
+  | <== records: messages, both ways ======> |
+```
+
+* One WebSocket **binary** message carries exactly one handshake message or exactly one record. Do not use base64.
+* A WebSocket **text** message on a secure connection is never agent data. Only the relay can send one (for example a close reason). A device shows it to nobody and takes no parameter from it.
+* A reconnect is a new connection. It runs a new handshake and gets new keys. There is no key change inside a connection.
+* Each handshake message must arrive within 10 seconds of the step before. If it does not, the waiting side closes with ``4020``.
+* The open request must arrive within 10 seconds of handshake message 2, and the open result within 10 seconds of the open request. If one does not, the waiting side closes with ``4027``.
+* The agent lets at most 64 connections wait for an open request at one time. It closes a new connection over that limit with ``4024``.
+
+### Secure channel handshake
+
+The handshake is ``Noise_IK_25519_AESGCM_SHA256`` from the Noise Protocol Framework specification, revision 34 (https://noiseprotocol.org/noise.html). The device is the initiator. The agent is the responder.
+
+```text
+<- s
+...
+-> e, es, s, ss
+<- e, ee, se
+```
+
+| Part | Choice |
+|------|--------|
+| Key agreement | X25519 (RFC 7748). An all-zero result fails the handshake. |
+| Cipher | AES-256-GCM. The nonce is 4 zero bytes, then the 64-bit Noise counter in big-endian order. The tag has 16 bytes. |
+| Hash | SHA-256. Key derivation is the Noise HKDF with HMAC-SHA-256. |
+| Pre-message | The device knows the agent public key before the handshake. It takes that key from its pinned store, never from the relay. |
+
+| Message | Direction | Bytes |
+|---------|-----------|-------|
+| 1 | device → agent | ``e`` (32) + encrypted device public key (32 + 16) + encrypted [device hello](#secure-channel-device-hello) (length + 16). At least 96 bytes. |
+| 2 | agent → device | ``e`` (32) + encrypted empty payload (16). Exactly 48 bytes. |
+
+Rules:
+
+* Message 2 carries no payload in channel version 1. A device closes when it finds one.
+* After message 2, both sides split the Noise state into two cipher keys: one for device → agent records and one for agent → device records.
+* Message 1 alone proves nothing, because the relay can send an old message 1 again. The agent answers it, but it runs nothing, sends nothing more, and changes no state until the [open request](#secure-channel-first-records) of the same connection is valid.
+* The agent learns the device public key from message 1. The relay never sees it.
+* Write only the handshake logic. X25519, AES-GCM, SHA-256 and HMAC come from the platform library or an audited library.
+
+### Secure channel prologue
+
+Both sides build the prologue from values that they know themselves. The handshake fails when the two prologues differ. So the relay cannot move a connection to a different agent, purpose or session, and cannot force an older channel version.
+
+| Field | Bytes | Value |
+|-------|-------|-------|
+| Label | 20 | ASCII ``MobaideSecureChannel`` |
+| Channel version | 1 | ``0x01`` |
+| Purpose | 1 | See the table below |
+| Agent ID length | 1 | 1 to 255 |
+| Agent ID | 1–255 | UTF-8 |
+| Session ID length | 1 | 0 to 255 |
+| Session ID | 0–255 | UTF-8. Present only for the purpose ``session_io``. |
+
+| Purpose | Value | Carries | Message type |
+|---------|-------|---------|--------------|
+| ``session_io`` | ``0x01`` | The I/O of one session (terminal and chat frames) | Binary |
+| ``sessions_list`` | ``0x02`` | The session list stream | JSON text |
+| ``events`` | ``0x03`` | The agent events stream | JSON text |
+| ``autoscan`` | ``0x04`` | One Auto Scan stream | JSON text |
+| ``requests`` | ``0x05`` | The [request channel](#secure-channel-request-channel) | JSON text |
+
+The first four values equal the tunnel channel types of ``relay/envelope.py``. JSON text is UTF-8.
+
+The agent takes the purpose and the session ID of a connection from the relay only as a hint for the prologue. A false hint makes the handshake fail.
+
+### Secure channel device hello
+
+The payload of handshake message 1 is one JSON object. It carries no command and no secret.
+
+| Field | Type | Rule |
+|-------|------|------|
+| ``name`` | string | The device name for the device list. 1 to 100 Unicode code points. No code point of the general categories Cc (control), Cf (format), Cs (surrogate), Zl (line separator) or Zp (paragraph separator). |
+| ``platform`` | string | ``android``, ``ios`` or ``web``. |
+
+The encoded object has at most 1024 bytes. The agent ignores other keys. A hello that breaks a rule fails the handshake.
+
+The agent shows the name in a terminal and in prompts at the computer, so the name rule keeps escape sequences and hidden characters out. A client makes the name from any text with these steps, in this order:
+
+1. Remove each code point of the five categories.
+2. Remove U+0020 spaces at both ends.
+3. Keep the first 100 code points, then remove U+0020 spaces at the end again.
+4. If nothing is left, use ``Unknown device``.
+
+### Secure channel records
+
+After the handshake, each side sends only records.
+
+* A record is one Noise transport message: AES-256-GCM with the cipher key of its direction, the Noise counter as the nonce, and empty associated data.
+* A record has at most 65,535 bytes, which is the Noise limit. The 16-byte tag is part of that size.
+* The counter starts at 0 in each direction and grows by 1 for each record. It is not on the wire. So the receiver accepts records only in strict order: a changed, replayed, dropped or reordered record fails the tag check.
+* A record that fails any check closes the connection with ``4021``. The side that found the fault stops using the channel. The device then reconnects with a new handshake.
+* The relay must never drop a record of a secure connection. When a queue for such a connection is full, the relay closes the connection with ``4025``.
+* A sender puts the records of one message on the wire together and in order. Two senders on one connection must not mix their records.
+
+The plaintext of a record is one kind byte and a body.
+
+| Kind | Value | Body |
+|------|-------|------|
+| Final | ``0x00`` | The last or only fragment of a message. 0 to 65,518 bytes. |
+| More | ``0x01`` | A fragment that is not the last one. Exactly 65,518 bytes. |
+| Ping | ``0x02`` | 8 bytes: a count (see [Secure channel liveness](#secure-channel-liveness)). The record carries no message. |
+
+The first record in each direction is a final record: the [open request](#secure-channel-first-records) or the open result. So a side holds at most 65,518 bytes for a connection that is not open yet.
+
+### Secure channel liveness
+
+The relay can hold a record back and deliver it later. Without a limit, it could deliver an old input or an old request at a moment of its choice. So each side confirms, inside the channel, what it received.
+
+* The body of a ping is the number of records that the sender of the ping has received on this connection, as a 64-bit big-endian integer. The number counts every kind of record.
+* A count confirms the records that the other side sent before it: a count of ``n`` confirms the first ``n`` records.
+* After its first record, each side sends a ping every 30 seconds.
+* A side closes the connection with ``4027`` when a record that it sent 90 seconds ago is still not confirmed. It then stops using the channel, so a record that arrives later has no effect.
+* A count is never lower than the count before it, and never higher than the number of records that the receiver of the ping has sent. A different count closes the connection with ``4021``.
+* A ping can arrive between the fragments of a message.
+* So the relay can delay a record by about 90 seconds at most. It can also cut a connection after any record. A device cannot tell such a cut from a network fault.
+
+### Secure channel fragments
+
+* A message of at most 65,518 bytes travels in one final record.
+* A longer message is cut into fragments of 65,518 bytes. Each fragment but the last travels in a "more" record. The last fragment travels in a final record. So each message has exactly one encoding.
+* The receiver joins the bodies in order. A final record gives the complete message.
+* A message has at most 16,777,216 bytes (16 MiB).
+* The receiver closes with ``4021`` for: an empty plaintext, an unknown kind, a "more" record whose body is not full, an empty final record after a "more" record, a message over the limit, a first record that is not a final record, and a ping whose body does not have 8 bytes.
+
+### Secure channel first records
+
+The first message in each direction opens the connection. Both are JSON objects in one final record, for every purpose.
+
+**Open request** (device → agent, the first device message):
+
+| Field | Type | Rule |
+|-------|------|------|
+| ``device_id`` | string | The relay device ID of this device: 36 characters in the form ``xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`` with hex digits. The agent stores it in the device list. A different form gives ``open_refused``. |
+| ``pairing_secret`` | string, optional | The one-time pairing secret, 64 hex characters. Allowed only on a ``requests`` connection, and only when the device enrols at pairing. |
+
+**Open result** (agent → device, the first agent message):
+
+| Field | Type | Rule |
+|-------|------|------|
+| ``ok`` | boolean | ``true`` when the agent accepts the connection. |
+| ``error`` | string | Present when ``ok`` is ``false``. One of the codes below. |
+
+| ``error`` | The agent then closes with | Meaning |
+|---------|----------------------------|---------|
+| ``device_not_enrolled`` | ``4022`` | The device key is not on the device list, and the request has no pairing secret. |
+| ``pairing_refused`` | ``4023`` | The pairing secret is wrong, used or expired, or it came on a connection that is not a ``requests`` connection. |
+| ``open_refused`` | ``4024`` | The open request is not valid, or the agent cannot serve this connection (for example the session does not exist). |
+
+Rules:
+
+* The agent enrols a device and uses up the pairing secret only after the open request with that secret opened correctly. The agent keeps only a hash of the secret.
+* The agent sends the open result before any other message. After a refusal it sends nothing more and closes.
+* A device can send messages directly after the open request. The agent drops them when it refuses the connection.
+* The open result arrives inside the channel, so the device can trust it. A close code comes from the relay and is only a hint (see [Secure channel close codes](#secure-channel-close-codes)).
+* Both sides ignore keys that they do not know.
+* The agent does not show or log the ``device_id`` of an open request that it refused.
+* A side that cannot read an open request, an open result, or a later JSON message as JSON closes the connection with ``4021``.
+
+### Secure channel request channel
+
+A ``requests`` connection replaces the HTTP proxy route ``/proxy/{agent_id}/…`` for one agent. It carries the same requests and the same responses, with one exception (see the last rule below). After the first records, each message is one JSON object.
+
+**Request** (device → agent):
+
+| Field | Type | Rule |
+|-------|------|------|
+| ``request_id`` | string | 1 to 64 characters from ``[A-Za-z0-9._:-]``. The device makes it from at least 128 random bits. |
+| ``method`` | string | ``GET``, ``POST``, ``PUT``, ``PATCH`` or ``DELETE``. |
+| ``path`` | string | The agent API path, for example ``/api/sessions``. |
+| ``query`` | object, optional | The query parameters as strings. |
+| ``body`` | any JSON, optional | The request body. |
+
+**Response** (agent → device):
+
+| Field | Type | Rule |
+|-------|------|------|
+| ``request_id`` | string | The ID of the request. |
+| ``status`` | integer | The HTTP status that the proxy route returns today. |
+| ``body`` | any JSON, optional | The response body. Absent for ``204``. |
+
+Rules:
+
+* Status codes and error bodies stay as they are on the proxy route.
+* Several requests can be open at one time. Responses can arrive in any order.
+* **The agent runs a request ID one time only.** It keeps the request IDs of each device key for at least 10 minutes, across connections. For an ID that it has seen, it runs nothing and answers ``409`` with the body ``{"detail": "duplicate_request"}``.
+* A device waits 30 seconds for a response, the same limit as the proxy route. After that it reports ``504`` to its caller.
+* When the connection closes, the device reports ``503`` for each open request. It can send such a request again with the **same** ``request_id`` on the next connection. A ``409`` ``duplicate_request`` then tells it that the agent ran the request and the response was lost. The device reads the current state again.
+* A large body travels as [fragments](#secure-channel-fragments).
+* **Exception: custom agent types.** On the proxy route the relay adds ``resolved_command`` and ``resolved_name`` to a session create for a ``custom_<id>`` type, and the agent trusts these fields because only the relay can write them. The relay cannot change a request on the request channel. So the agent removes both fields from every request-channel body, and such a session create fails with ``400`` until the launch command comes from the agent itself.
+
+### Secure channel device list
+
+The agent keeps one record for each enrolled device. The agent's list is the authority: the relay cannot add or remove a record.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| ``device_key`` | string | The device public key, 64 hex characters. It identifies the record. |
+| ``name`` | string | The name from the device hello. |
+| ``platform`` | string | ``android``, ``ios`` or ``web``. |
+| ``device_id`` | string | The relay device ID from the open request. |
+| ``added_at`` | string | When the agent enrolled the device. ISO 8601, UTC. |
+| ``added_by`` | string | ``pairing`` (a QR scan or a pairing link at the computer) or ``approval`` (an order from an enrolled device). |
+| ``approved_by`` | string or null | For ``approval``, the ``device_key`` of the device that gave the order. Else ``null``. |
+| ``last_seen_at`` | string or null | The time of the last valid open request from this device. ISO 8601, UTC. |
+
+When a device is removed from the list, the agent closes every connection of that device key at once. The agent also checks the list again before it runs each request, so a removed device cannot finish work on a connection that the relay keeps open.
+
+### Secure channel close codes
+
+These codes are in the application-private range, next to the codes in [Application-level WebSocket close codes](#application-level-websocket-close-codes).
+
+| Code | Name | Who closes | Meaning |
+|------|------|------------|---------|
+| 4020 | ``SECURE_CHANNEL_HANDSHAKE_FAILED`` | Device or agent | A handshake message has a wrong length, cannot be decrypted, has a hello that is not valid, or did not arrive in time. Causes include a different agent key, a different prologue and a different channel version. |
+| 4021 | ``SECURE_CHANNEL_RECORD_INVALID`` | Device or agent | A record failed its tag check, is too long, broke a rule for fragments, pings or the first record, or holds a message that is not valid JSON where JSON is required. |
+| 4022 | ``SECURE_CHANNEL_DEVICE_NOT_ENROLLED`` | Agent | Open result ``device_not_enrolled``. |
+| 4023 | ``SECURE_CHANNEL_PAIRING_REFUSED`` | Agent | Open result ``pairing_refused``. |
+| 4024 | ``SECURE_CHANNEL_OPEN_REFUSED`` | Agent | Open result ``open_refused``. Also: the agent closed a new connection because too many connections wait for an open request. That case has no open result, and the device tries again later. |
+| 4025 | ``SECURE_CHANNEL_QUEUE_FULL`` | Relay | A queue of this secure connection is full. The relay does not drop a record. |
+| 4026 | ``SECURE_CHANNEL_REQUIRED`` | Agent | An agent in strict mode refused a connection that is not a secure channel. |
+| 4027 | ``SECURE_CHANNEL_TIMEOUT`` | Device or agent | An open request or an open result did not arrive in time, or a record was not confirmed in time (see [Secure channel liveness](#secure-channel-liveness)). |
+
+The agent cannot close the device's WebSocket itself. It asks the relay to close it with the code.
+
+A close code is not authenticated: the relay can send any code. So a device follows these rules for every code:
+
+* It never sends plaintext to an agent because of a close code.
+* It never deletes or replaces its device key or a pinned agent key because of a close code.
+* It shows "this device is not enrolled" as a fact only after an open result said so.
+
+### Secure channel downgrade and pin rules
+
+These rules keep the relay from moving a device back to plaintext or to a different key.
+
+* A device that has a pinned agent key for an agent opens only secure connections to that agent. Nothing that the relay sends changes this: not a close code, not a missing capability, and not an error.
+* A device that cannot read its key store opens no connection that is not secure. A key store reports "cannot read" as an error. It does not report it as "no key".
+* A device never takes an agent key from the relay.
+* A device replaces a pinned agent key only when the user pairs that computer again. A pairing that brings a different key for an agent that is already pinned needs the user's confirmation first.
+* A device never makes a new device key in place of one that it cannot read.
+* Until an agent is in strict mode, it still accepts proto-v7 connections that are not secure. Only strict mode gives the full protection against a relay that sends its own requests.
+
+### Secure channel limits
+
+The relay still sees the length and the time of each record, and the account, agent, device and session IDs of each connection. It can delay a record within the liveness limit, and it can close a connection at any time.
+
+### Secure channel test vectors
+
+The vectors are in ``tests/protocol_fixtures/secure_channel/``. Every key in them exists only for tests.
+
+| File | Content |
+|------|---------|
+| ``noise_ik_public.json`` | Published vectors for ``Noise_IK_25519_AESGCM_SHA256`` from two open-source Noise implementations. They prove the pattern. |
+| ``handshake.json`` | Mobaide vectors: prologues, complete handshakes with the first records, handshake messages that each side must refuse, and device names before and after the cleaning steps. |
+| ``records.json`` | Mobaide vectors: one stream of messages and a ping with their records and fragments, and record sequences that the receiver must refuse. |
+
+The handshake vectors also hold pings with their counts.
+
+``mobaide_agent/tests/secure_channel_vectors.py`` builds the two Mobaide files from the Python implementation. An independent Noise implementation checked that output during development. A change to this chapter changes the vectors in the same pull request.
+
+The agent implements both sides of the handshake. A client implements only the device side, so it skips the list ``rejected_message_1``.
+
+### Secure channel: not yet specified
+
+The step that turns the secure channel on adds these parts to this chapter:
+
+* The relay routes for secure connections and for the request channel.
+* The connection ID that the relay gives each device connection, and the notices that tell the agent when a connection opens and closes.
+* The agent capability that tells a client that the secure channel exists, and the new version constants.
+* Version 2 of the pairing QR and of the pairing link, which carry the agent key and the pairing secret.
+* The orders that add and remove a device, and the commands at the computer.
+* How a custom agent type gets its launch command without the relay.
 
 ## proto-v7 (current)
 
@@ -123,7 +431,7 @@ Older clients ignore the kind (``else -> Unit`` / ``default: .none`` / ``{kind: 
 
 **Since CLA-191 (WEB-04) the web client is a second consumer**: ``web/src/protocol/`` reads the same JSON off disk under Vitest, and ``protocol-integrity`` runs that suite on every PR.
 
-A fixture edit must therefore satisfy both arms — and note that Swift's ``Codable`` drops unknown keys on re-encode while the web client's ``z.looseObject`` preserves them, so an unknown-extra-key case added to a shared fixture would fail iOS. Web coverage is deliberately partial and declared in ``web/src/protocol/__fixtures__/coverage.ts``, which fails if a new fixture file is neither asserted nor assigned an owner.
+Android reads every fixture file too (``DtoFixtureRegistry`` and a coverage gate in its tests), so a fixture edit must satisfy all arms — and note that Swift's ``Codable`` drops unknown keys on re-encode while the web client's ``z.looseObject`` preserves them, so an unknown-extra-key case added to a shared fixture would fail iOS. Web coverage is deliberately partial and declared in ``web/src/protocol/__fixtures__/coverage.ts``, which fails if a new fixture file is neither asserted nor assigned an owner.
 
 ### Delta 2026-11-27: fork a chat
 
@@ -2131,6 +2439,8 @@ The following codes are used in the application-private range (4000–4999). The
 | 4010 | ``WS_CLOSE_ADMIN_REVOKED`` | server → client/agent | Admin permanently deleted the user or unregistered the agent, **or** the user self-scheduled deletion via ``POST /api/auth/me/delete`` (CLA-61) and the server is tearing the live session down before committing the schedule. Details below. |
 | 4011 | ``WS_CLOSE_ADMIN_FORCE_DISCONNECT`` | server → client/agent | Admin issued a non-destructive force-disconnect. Credentials remain valid; the client/agent **may** reconnect. Deliberately distinct from 4001 so Android does not treat this as an auth failure. |
 | 4012 | ``WS_CLOSE_AGENT_TRANSIENT_OFFLINE`` | server → mobile client | The mobile client tried to attach to a per-agent relay endpoint while the agent's tunnel was not currently connected (transient: agent restart, crash, network blip, deploy). Details below. |
+
+The codes ``4020`` to ``4027`` belong to the proto-v8 secure channel, which is not in use yet. See [Secure channel close codes](#secure-channel-close-codes).
 
 ### Close code 4001 details
 

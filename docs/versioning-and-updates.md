@@ -1167,7 +1167,7 @@ The Android client has four distinct update paths that work together:
 
 ## Protocol-integrity CI gate
 
-`protocol-integrity.yml` runs on every push and PR to `main`:
+`protocol-integrity.yml` runs on every push and PR to `main`, and on PRs that target `e2e-encryption-implementation-*` branches (`unit-tests.yml`, `web-ci.yml` and `ios-build.yml` run for those PRs too):
 
 1. Runs `tests/test_protocol_integrity.py` under pytest: (a) asserts that the
    two `envelope.py` copies agree on `PROTOCOL_VERSION`,
@@ -1185,13 +1185,15 @@ The Android client has four distinct update paths that work together:
 4. **Web protocol fixtures** (separate `web-protocol-fixtures` job, Node 22):
    `npm ci` + `npm run test:protocol` in `web/` runs the TypeScript arm of the
    `tests/protocol_fixtures/` goldens (the same files the iOS tests read) and
+   the `web/src/securechannel` tests and
    fails when a new fixture file is neither asserted by a web test nor assigned
    an owning milestone.
 
    The other two arms are CI-gated too: `ios-build.yml` runs the Swift suite
    on PRs that touch `ios/` or `tests/protocol_fixtures/`, and the `android`
-   job of `unit-tests.yml` runs the Kotlin suite (including `keys/key_chords.json`)
-   on every PR. This job is still the only arm that runs on every PR with no
+   job of `unit-tests.yml` runs the Kotlin suite on every PR. It reads every
+   fixture file, and `ProtocolFixtureCoverageTest` fails when one is neither
+   covered nor deferred with a reason. This job is still the only arm that runs on every PR with no
    paths filter, so keep the load-bearing assertion in the TypeScript arm.
 
 This is the safety net that lets the two component packages duplicate

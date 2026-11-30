@@ -2,7 +2,8 @@ name: Web CI
 
 on:
   pull_request:
-    branches: [main]
+    # The stage branches of the end-to-end encryption work take pull requests too.
+    branches: [main, "e2e-encryption-implementation-*"]
   push:
     branches: [main]
 

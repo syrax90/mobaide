@@ -1,0 +1,146 @@
+import Foundation
+import os
+
+/// The secure channel keys of this install: one device key for each signed-in
+/// account, and the agent public keys pinned for that account.
+///
+/// The keychain must use `afterFirstUnlockThisDeviceOnly` so no backup holds the
+/// keys; `init` refuses any other class.
+///
+/// A lost key costs the user a new pairing at each computer, so this store never
+/// deletes or replaces a key by itself. A read that fails (for example before
+/// the first unlock) throws `unreadable`: "cannot read" is never "no key".
+struct SecureChannelKeyStore: Sendable {
+    static let service = "mobaide_secure_channel"
+
+    enum StoreError: Error, Equatable {
+        /// The keychain is not "this device only".
+        case wrongAccessibility
+        /// The keychain cannot answer now, or it holds a value that is not valid.
+        case unreadable
+        /// The keychain did not keep the new value.
+        case notSaved
+        /// A different key is already pinned for this agent.
+        case differentKeyPinned
+    }
+
+    private let keychain: any KeychainStoring
+
+    // Serializes each read-then-write sequence. One lock for the process: two
+    // stores share the same keychain items.
+    private static let lock = OSAllocatedUnfairLock()
+
+    static func makeKeychain() -> SecItemKeychainStore {
+        SecItemKeychainStore(service: service, accessibility: .afterFirstUnlockThisDeviceOnly)
+    }
+
+    init(keychain: any KeychainStoring) throws {
+        guard keychain.accessibility == .afterFirstUnlockThisDeviceOnly else {
+            throw StoreError.wrongAccessibility
+        }
+        self.keychain = keychain
+    }
+
+    func deviceKey(userId: String) throws -> X25519KeyPair? {
+        guard let stored = try read(Self.deviceKeyName(userId)) else { return nil }
+        guard let key = try? X25519KeyPair(privateKey: stored) else { throw StoreError.unreadable }
+        return key
+    }
+
+    /// The new key is added with a call that cannot touch an existing item,
+    /// and then read back: the keychain reports no reason for a failed write.
+    func getOrCreateDeviceKey(userId: String) throws -> X25519KeyPair {
+        try Self.lock.withLock {
+            if let existing = try deviceKey(userId: userId) {
+                return existing
+            }
+            let fresh = X25519KeyPair()
+            let name = Self.deviceKeyName(userId)
+            guard keychain.add(fresh.privateKeyBytes, forKey: name),
+                  keychain.read(forKey: name) == .found(fresh.privateKeyBytes)
+            else { throw StoreError.notSaved }
+            return fresh
+        }
+    }
+
+    func pinnedAgentKey(userId: String, agentId: String) throws -> Data? {
+        try pinnedAgentKeys(userId: userId)[agentId]
+    }
+
+    /// Pins the key of a newly paired agent. Throws `differentKeyPinned` when
+    /// a different key is already pinned for it: only
+    /// `replacePinnedAgentKey` changes a pin.
+    func pinAgentKey(_ publicKey: Data, userId: String, agentId: String) throws {
+        try checkPublicKey(publicKey)
+        try Self.lock.withLock {
+            var keys = try pinnedAgentKeys(userId: userId)
+            if let pinned = keys[agentId] {
+                guard pinned == publicKey else { throw StoreError.differentKeyPinned }
+                return
+            }
+            keys[agentId] = Data(publicKey)
+            try save(keys, userId: userId)
+        }
+    }
+
+    /// Call only after the user confirmed that they pair this computer again.
+    func replacePinnedAgentKey(_ publicKey: Data, userId: String, agentId: String) throws {
+        try checkPublicKey(publicKey)
+        try Self.lock.withLock {
+            var keys = try pinnedAgentKeys(userId: userId)
+            keys[agentId] = Data(publicKey)
+            try save(keys, userId: userId)
+        }
+    }
+
+    func unpinAgentKey(userId: String, agentId: String) throws {
+        try Self.lock.withLock {
+            var keys = try pinnedAgentKeys(userId: userId)
+            guard keys.removeValue(forKey: agentId) != nil else { return }
+            try save(keys, userId: userId)
+        }
+    }
+
+    /// Deletes the device key and every pinned agent key of one account.
+    func deleteAccount(userId: String) {
+        Self.lock.withLock {
+            keychain.removeValue(forKey: Self.deviceKeyName(userId))
+            keychain.removeValue(forKey: Self.agentKeysName(userId))
+        }
+    }
+
+    private func checkPublicKey(_ publicKey: Data) throws {
+        guard publicKey.count == Noise.dhLength else {
+            throw SecureChannelArgumentError("an X25519 public key has 32 bytes")
+        }
+    }
+
+    private func read(_ name: String) throws -> Data? {
+        switch keychain.read(forKey: name) {
+        case .found(let data): return data
+        case .notFound: return nil
+        case .unavailable: throw StoreError.unreadable
+        }
+    }
+
+    // One item holds all pinned keys of an account, because the keychain
+    // facade cannot list its items.
+    private func pinnedAgentKeys(userId: String) throws -> [String: Data] {
+        guard let stored = try read(Self.agentKeysName(userId)) else { return [:] }
+        guard let keys = try? JSONDecoder().decode([String: Data].self, from: stored),
+              keys.values.allSatisfy({ $0.count == Noise.dhLength })
+        else { throw StoreError.unreadable }
+        return keys
+    }
+
+    private func save(_ keys: [String: Data], userId: String) throws {
+        let encoded = try JSONEncoder().encode(keys)
+        let name = Self.agentKeysName(userId)
+        guard keychain.update(encoded, forKey: name), keychain.read(forKey: name) == .found(encoded) else {
+            throw StoreError.notSaved
+        }
+    }
+
+    private static func deviceKeyName(_ userId: String) -> String { "device_key:\(userId)" }
+    private static func agentKeysName(_ userId: String) -> String { "agent_keys:\(userId)" }
+}

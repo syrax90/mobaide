@@ -249,6 +249,8 @@ dependencies {
 
     // Security
     implementation(libs.androidx.security.crypto)
+    // X25519 for the secure channel: the platform has it only from Android 13.
+    implementation(libs.tink.android)
 
     // DataStore (last-used workspace / session persistence)
     implementation(libs.androidx.datastore.preferences)
