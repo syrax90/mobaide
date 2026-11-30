@@ -295,7 +295,7 @@ async def _reader(
                     channel_key = f"session_io:{session_id}"
                     clients = routing.get_mobile_clients(agent_id, channel_key)
                     for client in clients:
-                        _try_enqueue(client, payload, binary=True)
+                        _try_enqueue(client, payload, binary=True, ordered=True)
 
                 elif channel == CH_SESSIONS_LIST:
                     clients = routing.get_mobile_clients(agent_id, "sessions_list")
@@ -524,21 +524,40 @@ def _read_manifest(app):
     return store.read()
 
 
-def _try_enqueue(client: MobileClient, payload: bytes, *, binary: bool) -> None:
+def _try_enqueue(
+    client: MobileClient, payload: bytes, *, binary: bool, ordered: bool = False
+) -> None:
     """Non-blocking enqueue to a mobile client's send queue.
 
-    Drops the frame silently if the queue is full (slow consumer protection).
+    Drops the frame if the queue is full. On an ``ordered`` channel that drop
+    cannot be repaired, so the client is also flagged desynced and its
+    endpoint closes the socket; the reconnect replays the ring. Unordered
+    channels carry JSON state the client reseeds on connect, so they only drop.
     """
+    if ordered and client.desynced.is_set():
+        # Already holed. `desynced.set()` only wakes the endpoint on a later
+        # loop turn; if the writer frees a slot meanwhile, a frame from after
+        # the hole would reach the socket.
+        record_send_queue_drop("agent_to_mobile")
+        return
     try:
         if binary:
             client.send_queue.put_nowait(payload)
         else:
             client.send_queue.put_nowait(payload.decode("utf-8"))
     except asyncio.QueueFull:
-        # No log: this is the agent→mobile fan-out hot path, and a slow
-        # mobile would turn every dropped frame into a log line. The
+        # No per-frame log: this is the agent→mobile fan-out hot path, and a
+        # slow mobile would turn every dropped frame into a log line. The
         # counter surfaces the rate in monitoring.sample instead.
         record_send_queue_drop("agent_to_mobile")
+        if ordered:
+            record_send_queue_drop("stream_desync_close")
+            client.desynced.set()
+            logger.warning(
+                "relay.stream_desync device=%s — session send queue full, "
+                "closing so the client resyncs on reconnect",
+                client.device_id,
+            )
 
 
 def _enqueue_attach(conn, session_id: str) -> None:

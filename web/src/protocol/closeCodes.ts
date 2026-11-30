@@ -9,7 +9,7 @@
  * *before* `websocket.accept()` (`central_server/central_server/auth/dependencies.py`),
  * and ASGI turns a pre-accept close into an HTTP 403 handshake rejection. The
  * browser WebSocket API exposes no upgrade status, so those two arrive as
- * `1006` instead. `4003` and `4012` are sent after accept and do arrive
+ * `1006` instead. `4003`, `4012` and `4013` are sent after accept and do arrive
  * verbatim, as do `4010`/`4011` on an already-open socket. The table below is
  * therefore correct but only partly reachable in a browser — see
  * `src/realtime/closePolicy.ts`.
@@ -29,6 +29,8 @@ export const WS_CLOSE = {
   adminForceDisconnect: 4011,
   /** Agent tunnel not currently connected. Transient — keep backing off. */
   agentTransientOffline: 4012,
+  /** A session socket's relay queue overflowed and frames were lost. Reconnect to get a clean replay. */
+  streamDesync: 4013,
   /** Relay-side "agent busy" on the autoscan channel. Transient. */
   agentBusy: 1013,
 } as const;

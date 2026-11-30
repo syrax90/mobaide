@@ -78,8 +78,8 @@ export function closePolicyFor(
 
     // 4011 admin force-disconnect, 4012 agent transient offline (the ordinary
     // attach-to-an-offline-agent case, which must stay quiet), 1013 relay
-    // "agent busy", 1000 server-initiated normal close, 1006 abnormal — all
-    // recoverable.
+    // "agent busy", 4013 stream desync (the reconnect replays the screen), 1000
+    // server-initiated normal close, 1006 abnormal — all recoverable.
     default:
       return RECONNECT;
   }

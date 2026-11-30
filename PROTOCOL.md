@@ -2131,6 +2131,7 @@ The following codes are used in the application-private range (4000–4999). The
 | 4010 | ``WS_CLOSE_ADMIN_REVOKED`` | server → client/agent | Admin permanently deleted the user or unregistered the agent, **or** the user self-scheduled deletion via ``POST /api/auth/me/delete`` (CLA-61) and the server is tearing the live session down before committing the schedule. Details below. |
 | 4011 | ``WS_CLOSE_ADMIN_FORCE_DISCONNECT`` | server → client/agent | Admin issued a non-destructive force-disconnect. Credentials remain valid; the client/agent **may** reconnect. Deliberately distinct from 4001 so Android does not treat this as an auth failure. |
 | 4012 | ``WS_CLOSE_AGENT_TRANSIENT_OFFLINE`` | server → mobile client | The mobile client tried to attach to a per-agent relay endpoint while the agent's tunnel was not currently connected (transient: agent restart, crash, network blip, deploy). Details below. |
+| 4013 | ``WS_CLOSE_STREAM_DESYNC`` | server → mobile client | The relay could not queue a ``session_io`` frame for this client (its send queue was full), so the ordered byte stream has a hole. Reconnect to get a clean replay. Details below. |
 
 ### Close code 4001 details
 
@@ -2155,6 +2156,14 @@ The following codes are used in the application-private range (4000–4999). The
 * Also emitted to paired mobile clients when an agent's tunnel disconnects mid-session.
 * Credentials remain valid; the client **must** continue its exponential-backoff reconnect loop.
 * Deliberately distinct from 4010 so Android does not treat a transient agent restart as a destructive admin-revoke.
+
+### Close code 4013 details
+
+* Sent only on ``/relay/ws/session/{agent_id}/{session_id}``. A ``session_io`` stream has no sequence numbers and no resync frame, so one lost ``o`` frame leaves the terminal drawn at the wrong place until the socket reconnects.
+* When the relay's per-client send queue (5,000 frames) is full, it unregisters the client at once, empties its queue, and closes with this code. No frame from after the first drop reaches the socket. The close waits at most 5 s; a peer that still does not read usually sees 1006 instead.
+* The client **must** reconnect as for any recoverable close. The attach replays the ring (``s → b → o… → e``), and ``b`` clears the screen. Android, iOS and web already reconnect on unknown codes.
+* The JSON channels (``sessions_list``, ``events``, ``autoscan``) keep the drop policy: they reseed from a snapshot or a resume cursor on connect.
+* Each close counts once as ``stream_desync_close`` in ``monitoring.sample`` ``queue_drops`` and logs one ``relay.stream_desync`` WARN line.
 
 ## proto-v1 (superseded by proto-v2)
 

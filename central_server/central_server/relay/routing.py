@@ -41,6 +41,10 @@ WS_CLOSE_ADMIN_REVOKED = 4010  # admin unregistered the user/agent
 # 4010 as "admin destructively unregistered", a transient agent restart
 # would have permanently killed every per-agent socket on the device.
 WS_CLOSE_AGENT_TRANSIENT_OFFLINE = 4012
+# A session_io frame could not be queued for this mobile client. The byte
+# stream has no sequence numbers, so the hole cannot be repaired in place: the
+# relay closes the socket and the client's reconnect replays the ring.
+WS_CLOSE_STREAM_DESYNC = 4013
 
 # Control-frame type telling an agent to remove itself from its host. Sent
 # on the live tunnel and as the auth reply to a removed agent's credentials.
@@ -156,6 +160,9 @@ class MobileClient:
     send_queue: asyncio.Queue[bytes | str] = field(
         default_factory=lambda: asyncio.Queue(maxsize=_MOBILE_QUEUE_SIZE)
     )
+    # Set once a frame on an ordered channel could not be queued; the
+    # channel's endpoint waits on it and closes with WS_CLOSE_STREAM_DESYNC.
+    desynced: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @dataclass(eq=False)

@@ -22,6 +22,7 @@ describe('close codes against tests/protocol_golden.json', () => {
       admin_revoked: WS_CLOSE.adminRevoked,
       admin_force_disconnect: WS_CLOSE.adminForceDisconnect,
       agent_transient_offline: WS_CLOSE.agentTransientOffline,
+      stream_desync: WS_CLOSE.streamDesync,
     });
   });
 
