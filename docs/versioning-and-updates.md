@@ -753,7 +753,7 @@ supervisor settings give the rolled-back release time to prove stable:
                            valid sig + sha + new version
                                        v
                                +-----------------+
-                               |  Defer if busy  |  -- retry every 30 min
+                               |  Defer if busy  |  -- retry once idle
                                +-----------------+
                                        |
                                     idle
@@ -849,8 +849,11 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
     deliberately bypasses this guard.
 * **Activity awareness** — defers the swap while any session is running, or
   while voice dictation is open or still being transcribed, or a transcript
-  cleanup is running. Deferral retries
-  after 30 minutes; a single pending update deferred for >24h logs a `WARN`.
+  cleanup is running. The agent keeps the deferred release and checks every
+  60 s (`IDLE_RECHECK_SECONDS`). After 2 idle checks in a row
+  (`IDLE_CHECKS_BEFORE_RETRY`), about 2 minutes after the last session
+  closes, it installs the release. It does not wait for the next manifest
+  delivery. A single pending update deferred for >24h logs a `WARN`.
 * **Supervisor restart** — the running agent calls
   `mobaide.agent.restart.request_restart`. It stops the uvicorn server
   gracefully, and the process then exits with code `75`. A 60 s watchdog

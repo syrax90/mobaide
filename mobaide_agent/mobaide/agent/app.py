@@ -170,7 +170,11 @@ def _build_updater(app: FastAPI):
       installed release when its version differs from the published manifest.
     """
     from mobaide.agent.restart import request_restart
-    from mobaide.agent.updater import InstallLayout, StagedBinaryUpdater
+    from mobaide.agent.updater import (
+        IDLE_RECHECK_SECONDS,
+        InstallLayout,
+        StagedBinaryUpdater,
+    )
 
     layout = InstallLayout(prefix=default_prefix())
     public_key_b64 = read_trust_public_key(layout)
@@ -195,6 +199,7 @@ def _build_updater(app: FastAPI):
         current_version=__version__,
         busy_probe=voice.busy if voice is not None else None,
         exit_func=request_restart,
+        idle_recheck_seconds=IDLE_RECHECK_SECONDS,
     )
 
 
@@ -661,6 +666,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         relay_client = getattr(app.state, "relay_client", None)
         if relay_client is not None:
             await relay_client.stop()
+        updater = getattr(app.state, "updater", None)
+        if updater is not None:
+            await updater.aclose()
         await app.state.voice.shutdown()
         autoscan_mgr = getattr(app.state, "autoscan_manager", None)
         if autoscan_mgr is not None:
