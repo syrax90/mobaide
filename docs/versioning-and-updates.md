@@ -1167,7 +1167,7 @@ The Android client has four distinct update paths that work together:
 
 ## Protocol-integrity CI gate
 
-`protocol-integrity.yml` runs on every push and PR to `main`, and on PRs that target `e2e-encryption-implementation-*` branches (`unit-tests.yml`, `web-ci.yml` and `ios-build.yml` run for those PRs too):
+`protocol-integrity.yml` runs on every push and PR to `main`:
 
 1. Runs `tests/test_protocol_integrity.py` under pytest: (a) asserts that the
    two `envelope.py` copies agree on `PROTOCOL_VERSION`,

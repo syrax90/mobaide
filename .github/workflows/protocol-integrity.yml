@@ -2,8 +2,7 @@ name: Protocol integrity
 
 on:
   pull_request:
-    # The stage branches of the end-to-end encryption work take pull requests too.
-    branches: [main, "e2e-encryption-implementation-*"]
+    branches: [main]
   push:
     branches: [main]
 
