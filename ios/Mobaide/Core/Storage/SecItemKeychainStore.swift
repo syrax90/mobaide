@@ -33,6 +33,31 @@ struct SecItemKeychainStore: KeychainStoring {
         SecItemDelete(baseQuery(forKey: key) as CFDictionary)
     }
 
+    func read(forKey key: String) -> KeychainReadResult {
+        var query = baseQuery(forKey: key)
+        query[kSecReturnData as String] = kCFBooleanTrue
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        switch SecItemCopyMatching(query as CFDictionary, &result) {
+        case errSecSuccess:
+            return (result as? Data).map(KeychainReadResult.found) ?? .unavailable
+        case errSecItemNotFound:
+            return .notFound
+        default:
+            return .unavailable
+        }
+    }
+
+    func add(_ data: Data, forKey key: String) -> Bool {
+        SecItemAdd(addAttributes(forKey: key, data: data) as CFDictionary, nil) == errSecSuccess
+    }
+
+    func update(_ data: Data, forKey key: String) -> Bool {
+        let change = [kSecValueData as String: data] as CFDictionary
+        let status = SecItemUpdate(baseQuery(forKey: key) as CFDictionary, change)
+        return status == errSecItemNotFound ? add(data, forKey: key) : status == errSecSuccess
+    }
+
     func removeAll() {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

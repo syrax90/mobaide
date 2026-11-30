@@ -519,7 +519,7 @@ The scrub is `navigate({… hash: ''},
 **The payload contract.** `src/protocol/pairingPayload.ts` implements
 `MOBA1|{relay_url}|{nonce}|{trust_key_fp}|{exp_unix}`.
 `tests/protocol_fixtures/pairing/qr_payload.json` drives the Python, TypeScript
-and Swift arms (Android reads no fixtures at all; CLA-235). The agent's
+and Swift arms (Android reads it too, in `QrPayloadFixtureTest`). The agent's
 `parse_qr_payload` was tightened to match the stricter mobile parsers. The web
 arm adds one documented divergence: an `exp_unix` outside IEEE-754 safe-integer
 range is rejected rather than silently rounded.
@@ -1314,7 +1314,7 @@ all three clients: `web/src/protocol/keyChord.ts` (gated by
 `protocol-integrity.yml`; iOS runs in `ios-build.yml` and Android in
 `unit-tests.yml`),
 `KeyChordFixtureTests.swift`, and `KeyChordFixtureTest.kt` (Android's first
-fixture consumer; extending its loader to `dto/` is CLA-235). Kotlin stays the
+fixture consumer; Android now reads `dto/` and every other fixture file too). Kotlin stays the
 reference implementation: a disagreement means the fixture is wrong.
 `keyboard/recordChord.ts` and `keyboard/reservedKeys.ts` also survive, serving
 only the dev-only key-sweep screen below.
