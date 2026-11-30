@@ -962,24 +962,29 @@ class TestGateBlockedSettle:
 
 
 class TestGateDoneAfterInterrupt:
-    """Junie reports ``done`` about 1 s after Esc stops a turn, the same as for a
-    finished turn. A ``done`` that soon after an interrupt key was stopped by a
+    """Junie reports ``done`` about 1 s after Esc stops a turn (8-15 s on
+    Windows), the same as for a finished turn. A ``done`` that soon after an interrupt key was stopped by a
     user who is at the terminal and needs no "your move". Plain client input
     does not suppress it, and programs that report ``done`` only for a
     finished turn still alert at once."""
 
     @pytest.mark.parametrize(
-        ("app", "between", "alerts"),
+        ("app", "between", "done_after", "alerts"),
         [
-            ("junie", ["interrupt"], []),
-            ("junie", ["input"], ["turn_finished"]),
-            ("junie", ["interrupt", "working"], ["turn_finished"]),
-            ("codex", ["interrupt"], ["turn_finished"]),
+            ("junie", ["interrupt"], 1.1, []),
+            ("junie", ["interrupt"], 14.0, []),
+            ("junie", ["interrupt"], 40.0, ["turn_finished"]),
+            ("junie", ["input"], 1.1, ["turn_finished"]),
+            ("junie", ["interrupt", "working"], 1.1, ["turn_finished"]),
+            ("codex", ["interrupt"], 1.1, ["turn_finished"]),
         ],
-        ids=["junie-interrupt", "junie-plain-input", "junie-resumed-working", "codex-keeps-alerting"],
+        ids=[
+            "junie-interrupt", "junie-interrupt-windows-lag", "junie-interrupt-long-ago",
+            "junie-plain-input", "junie-resumed-working", "codex-keeps-alerting",
+        ],
     )
     async def test_done_after_interrupt_key(
-        self, session, scheduler, clock, app, between, alerts,
+        self, session, scheduler, clock, app, between, done_after, alerts,
     ) -> None:
         gate = _gate(session, clock=clock)
         clock.now = 100.0
@@ -991,7 +996,7 @@ class TestGateDoneAfterInterrupt:
                 gate.on_input()
             else:
                 gate.handle(_status(ProgramState.WORKING, app=app))
-        clock.now = 101.1
+        clock.now = 100.0 + done_after
         gate.handle(_status(ProgramState.DONE, app=app))
 
         scheduler.elapse()
