@@ -3984,6 +3984,7 @@ class CreateSessionViewModelTest {
         val (request, saved) = copilotSubmit(fx) { vm ->
             assertEquals(CreateSessionStep.CopilotConfig, vm.uiState.value.step)
             vm.setCopilotAllowAll(true)
+            vm.setCopilotSandbox(true)
             vm.toggleWorktree(true)
             vm.setBranchName("feature/x")
         }
@@ -4004,7 +4005,7 @@ class CreateSessionViewModelTest {
             request.worktree,
         )
         // The same choices are kept for the next Copilot launch, and no other agent's.
-        assertEquals(CopilotLaunchPrefs(allowAll = true, terminalUi = false), saved)
+        assertEquals(CopilotLaunchPrefs(allowAll = true, sandbox = true, terminalUi = false), saved)
         coVerify(exactly = 0) { fx.prefs.setLastUsedClaudeOptions(any()) }
         coVerify(exactly = 0) { fx.prefs.setLastUsedCodexOptions(any()) }
         coVerify(exactly = 0) { fx.prefs.setLastUsedAntigravityOptions(any()) }
@@ -4015,6 +4016,7 @@ class CreateSessionViewModelTest {
         val (request, saved) = copilotSubmit(newFixture())
 
         assertFalse(request.copilot_options!!.allow_all)
+        assertFalse(request.copilot_options!!.sandbox)
         assertFalse(request.copilot_options!!.worktree)
         assertNull(request.copilot_options!!.branch_name)
         assertFalse(saved.allowAll)
@@ -4139,12 +4141,13 @@ class CreateSessionViewModelTest {
     fun init_restoresTheCopilotChoices() = runTest {
         val fx = newFixture()
         coEvery { fx.prefs.getLastUsedCopilotOptions() } returns
-            CopilotLaunchPrefs(allowAll = true, terminalUi = true)
+            CopilotLaunchPrefs(allowAll = true, sandbox = true, terminalUi = true)
 
         val vm = fx.buildVm()
         advanceUntilIdle()
 
         assertTrue(vm.uiState.value.copilotAllowAll)
+        assertTrue(vm.uiState.value.copilotSandbox)
         assertTrue(vm.uiState.value.copilotTerminalUi)
         assertFalse(vm.uiState.value.antigravityTerminalUi)
         assertFalse(vm.uiState.value.skipPermissions)
@@ -4182,6 +4185,35 @@ class CreateSessionViewModelTest {
         assertTrue(options!!.allow_all)
         assertFalse(options.worktree)
         assertNull(options.branch_name)
+    }
+
+    @Test
+    fun copilotSandbox_isSentOnlyWhereTheAgentAdvertisesIt() = runTest {
+        for (supported in listOf(true, false)) {
+            val fx = newFixture()
+            val copilotCaps =
+                if (supported) """{"available":true,"sandbox":true}""" else """{"available":true}"""
+            coEvery { fx.sessionRepo.getAgentVersion() } returns
+                chatVersion("{}", cli = """{"copilot":$copilotCaps}""")
+            coEvery { fx.prefs.getLastUsedCopilotOptions() } returns CopilotLaunchPrefs(sandbox = true)
+            val vm = fx.buildVm()
+            advanceUntilIdle()
+            vm.refreshCliAvailability()
+            advanceUntilIdle()
+            val requestSlot = slot<CreateSessionRequest>()
+            coEvery { fx.sessionRepo.createSession(capture(requestSlot)) } returns
+                SessionResponse("sess-copilot-sandbox", "starting", "2026-11-30T00:00:00Z")
+
+            vm.selectWorkspace("alpha")
+            vm.confirmWorkspace()
+            vm.selectCopilotMode()
+            vm.resumeChatSession("copilot", ChatStoredSession(session_id = "external-4444", cwd = "/p/alpha"))
+            advanceUntilIdle()
+
+            // An older agent would drop the field and run unsandboxed.
+            assertEquals("supported=$supported", supported, requestSlot.captured.copilot_options?.sandbox)
+            assertTrue(vm.uiState.value.copilotSandbox)
+        }
     }
 
     // Cursor

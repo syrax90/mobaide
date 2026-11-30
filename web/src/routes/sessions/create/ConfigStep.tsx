@@ -314,7 +314,11 @@ export function ConfigStep({
         <OpenCodeOptionsPanel bucket={state.opencode} dispatch={dispatch} />
       )}
       {mode === 'copilot' && (
-        <CopilotOptionsPanel bucket={state.copilot} dispatch={dispatch} />
+        <CopilotOptionsPanel
+          bucket={state.copilot}
+          sandboxSupported={cliFeature(capabilities, 'copilot', 'sandbox')}
+          dispatch={dispatch}
+        />
       )}
       {mode === 'cursor' && (
         <CursorOptionsPanel bucket={state.cursor} dispatch={dispatch} />

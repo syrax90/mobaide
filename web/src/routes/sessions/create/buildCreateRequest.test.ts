@@ -87,7 +87,7 @@ const POPULATED: WizardState = {
     terminalUi: false,
   },
   opencode: { autoApprove: true, terminalUi: false, codeMode: true },
-  copilot: { allowAll: true, terminalUi: false },
+  copilot: { allowAll: true, sandbox: true, terminalUi: false },
   cursor: { force: true, terminalUi: false },
   junie: { planMode: true, brave: true, terminalUi: false },
   pi: { terminalUi: false, codeMode: false },
@@ -228,7 +228,7 @@ const OPENCODE_BOOLEANS: Record<
 const COPILOT_BOOLEANS: Record<
   RequiredBooleans<components['schemas']['CopilotOptionsModel']>,
   true
-> = { allow_all: true, worktree: true };
+> = { allow_all: true, sandbox: true, worktree: true };
 
 const CURSOR_BOOLEANS: Record<
   RequiredBooleans<components['schemas']['CursorOptionsModel']>,
@@ -292,6 +292,8 @@ describe('buildCreateRequest — every boolean explicit', () => {
     });
 
     expect(request.copilot_options?.allow_all).toBe(false);
+    // Off is sent as false, never omitted: the agent then adds no flag.
+    expect(request.copilot_options?.sandbox).toBe(false);
   });
 
   it('declares every Cursor boolean', () => {
@@ -737,6 +739,7 @@ describe('Copilot — chat view', () => {
       mode: 'copilot',
       workspace: gitWorkspace,
       chat,
+      copilotSandbox: true,
     });
 
     expect(request?.cli).toBe('copilot');
@@ -744,11 +747,42 @@ describe('Copilot — chat view', () => {
     expect(request?.worktree).toBe(false);
     expect(request?.copilot_options).toEqual({
       allow_all: true,
+      sandbox: true,
       worktree: true,
       branch_name: 'feature/x',
       base_branch: null,
     });
     expect(() => createSessionRequestSchema.parse(request)).not.toThrow();
+  });
+});
+
+describe('Copilot — sandbox capability', () => {
+  it.each<[string, boolean | undefined, boolean]>([
+    ['the agent advertises it', true, true],
+    ['an agent without the capability', false, false],
+    ['the probe still out', undefined, false],
+  ])('sends sandbox only where %s', (_name, copilotSandbox, sent) => {
+    const request = buildCreateRequest({
+      state: POPULATED,
+      mode: 'copilot',
+      workspace: gitWorkspace,
+      copilotSandbox,
+    });
+    const resumed = buildResumeRequest(
+      { state: POPULATED, mode: 'copilot', workspace: gitWorkspace, copilotSandbox },
+      'copilot',
+      {
+        session_id: 'external-1',
+        cwd: gitWorkspace.path,
+        title: 'Sandboxed run',
+        updated_at: '2026-11-20T10:00:00Z',
+        open_session_id: undefined,
+        open_elsewhere: undefined,
+      },
+    );
+
+    expect(request?.copilot_options?.sandbox).toBe(sent);
+    expect(resumed.copilot_options?.sandbox).toBe(sent);
   });
 });
 
@@ -785,7 +819,7 @@ describe('Cursor — chat view', () => {
     const request = build('cursor', {
       ...POPULATED,
       cursor: { force: false, terminalUi: false },
-      copilot: { allowAll: true, terminalUi: true },
+      copilot: { allowAll: true, sandbox: true, terminalUi: true },
     });
 
     expect(request.cursor_options?.force).toBe(false);
@@ -994,7 +1028,7 @@ describe('buildResumeRequest', () => {
 
   it('continues a Copilot session with the Copilot options and never a worktree', () => {
     const request = buildResumeRequest(
-      { state: POPULATED, mode: 'copilot', workspace: gitWorkspace },
+      { state: POPULATED, mode: 'copilot', workspace: gitWorkspace, copilotSandbox: true },
       'copilot',
       stored,
     );
@@ -1008,6 +1042,7 @@ describe('buildResumeRequest', () => {
     });
     expect(request.copilot_options).toEqual({
       allow_all: true,
+      sandbox: true,
       worktree: false,
       branch_name: undefined,
       base_branch: null,
