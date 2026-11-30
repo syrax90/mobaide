@@ -87,10 +87,12 @@ class AppTraits:
 
 _DEFAULT_TRAITS = AppTraits()
 # By the ``app`` name of the reports. Junie reports ``done`` about 1 s after
-# an Esc stops a turn; the grace leaves room for a slow model to stop.
+# an Esc stops a turn on macOS and Linux, but 8-15 s after it on Windows (Junie
+# writes the report late; ConPTY passes it at once). The grace covers both: the
+# user pressed a key in the app just before, so a missed alert costs little.
 APP_TRAITS = {
     "opencode": AppTraits(idle_ends_turn=True, blocked_settle_seconds=0.5),
-    "junie": AppTraits(done_after_interrupt_grace_seconds=5.0),
+    "junie": AppTraits(done_after_interrupt_grace_seconds=30.0),
 }
 
 
