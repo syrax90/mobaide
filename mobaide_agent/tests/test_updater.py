@@ -36,6 +36,7 @@ from mobaide.agent.trust_store import ManifestTrust, load_manifest_trust
 from mobaide.agent.updater import (
     _STALE_SCRATCH_SECONDS,
     DEPENDENCY_LOCK_NAME,
+    IDLE_CHECKS_BEFORE_RETRY,
     InstallLayout,
     StagedBinaryUpdater,
     _assert_safe_version,
@@ -868,6 +869,212 @@ async def test_failed_pointer_swap_also_starts_the_wait(
     assert (first, again) == ("signature_failed", "signature_failed")
     assert install.attempts == 1
     assert not layout.current_version_file.exists()
+
+
+class _IdleTicks:
+    """Stands in for ``asyncio.sleep`` inside the updater. Each sleep of the
+    idle retry waits until the test calls ``tick``, so no test sleeps."""
+
+    def __init__(self) -> None:
+        self._wake: asyncio.Future[None] | None = None
+        self._parked = asyncio.Event()
+
+    async def sleep(self, seconds: float) -> None:
+        self._wake = asyncio.get_running_loop().create_future()
+        self._parked.set()
+        await self._wake
+
+    async def tick(self, updater: StagedBinaryUpdater, count: int = 1) -> None:
+        """End ``count`` idle-check waits. Each returns once the retry waits
+        again or has ended."""
+        for _ in range(count):
+            task = updater._idle_retry_task
+            assert task is not None and not task.done(), "no idle retry is waiting"
+            await asyncio.wait_for(self._parked.wait(), timeout=5)
+            self._parked.clear()
+            assert self._wake is not None
+            self._wake.set_result(None)
+            parked = asyncio.ensure_future(self._parked.wait())
+            await asyncio.wait(
+                {parked, task}, timeout=5, return_when=asyncio.FIRST_COMPLETED,
+            )
+            parked.cancel()
+
+
+class _AsyncioWithIdleTicks:
+    def __init__(self, ticks: _IdleTicks) -> None:
+        self.sleep = ticks.sleep
+
+    def __getattr__(self, name: str):
+        return getattr(asyncio, name)
+
+
+@pytest.fixture
+def idle_ticks(monkeypatch) -> _IdleTicks:
+    import mobaide.agent.updater as _updater_mod
+
+    ticks = _IdleTicks()
+    monkeypatch.setattr(_updater_mod, "asyncio", _AsyncioWithIdleTicks(ticks))
+    return ticks
+
+
+class _Sessions:
+    """A session manager whose sessions the test opens and closes."""
+
+    def __init__(self) -> None:
+        self.open = True
+
+    def list_sessions(self) -> list:
+        return [MagicMock(state="running")] if self.open else []
+
+
+def _idle_retry_updater(
+    layout,
+    public_key_b64: str,
+    sessions: _Sessions,
+    venv_builder=_fake_venv_builder,
+    exits: list[int] | None = None,
+) -> StagedBinaryUpdater:
+    return StagedBinaryUpdater(
+        layout=layout,
+        public_key_b64=public_key_b64,
+        session_manager=sessions,
+        current_version="0.1.0",
+        venv_builder=venv_builder,
+        finalizer=_fake_finalizer,
+        exit_func=(exits if exits is not None else []).append,
+        idle_recheck_seconds=60,
+    )
+
+
+async def test_deferred_release_installs_once_the_agent_stays_idle(
+    layout, idle_ticks
+) -> None:
+    """Regression: a release deferred while a session was open waited for the
+    next manifest delivery, which mostly came while a session was open again.
+    Closing the last session must install it with no new delivery, but only
+    after the agent stayed idle for IDLE_CHECKS_BEFORE_RETRY checks in a row,
+    so a person who opens the next session at once is not restarted."""
+    public_key_b64, body, signature_b64 = _signed_manifest(layout.prefix / "tmp")
+    sessions = _Sessions()
+    exits: list[int] = []
+    updater = _idle_retry_updater(layout, public_key_b64, sessions, exits=exits)
+
+    outcome = await updater.consider_manifest(body, signature_b64, body["version"])
+    assert outcome == "deferred"
+
+    await idle_ticks.tick(updater, 3)
+    sessions.open = False
+    await idle_ticks.tick(updater, IDLE_CHECKS_BEFORE_RETRY - 1)
+    sessions.open = True
+    await idle_ticks.tick(updater)
+    sessions.open = False
+    await idle_ticks.tick(updater, IDLE_CHECKS_BEFORE_RETRY - 1)
+    assert not layout.current_version_file.exists()
+    assert exits == []
+
+    await idle_ticks.tick(updater)
+    assert layout.current_version_file.read_text().strip() == "0.2.0"
+    assert is_release_complete(layout.releases_dir / "0.2.0")
+    assert exits == [75]
+    assert updater._idle_retry_task is not None
+    assert updater._idle_retry_task.done()
+
+
+async def test_idle_retry_installs_the_newest_deferred_release(
+    layout, idle_ticks
+) -> None:
+    """An older manifest deferred later (a relay replay, a stale poll) must
+    not replace the newer release that waits for the agent to be idle."""
+    private_key = Ed25519PrivateKey.generate()
+    public_key_b64, newer, newer_signature = _signed_manifest(
+        layout.prefix / "tmp-newer", version="0.3.0", private_key=private_key,
+    )
+    _, older, older_signature = _signed_manifest(
+        layout.prefix / "tmp-older", version="0.2.0", private_key=private_key,
+    )
+    sessions = _Sessions()
+    updater = _idle_retry_updater(layout, public_key_b64, sessions)
+
+    assert await updater.consider_manifest(newer, newer_signature, "0.3.0") == "deferred"
+    assert await updater.consider_manifest(older, older_signature, "0.3.0") == "deferred"
+
+    sessions.open = False
+    await idle_ticks.tick(updater, IDLE_CHECKS_BEFORE_RETRY)
+
+    assert layout.current_version_file.read_text().strip() == "0.3.0"
+    assert not (layout.releases_dir / "0.2.0").exists()
+
+
+async def test_idle_retry_stops_after_a_failed_install(
+    layout, clock, idle_ticks
+) -> None:
+    """A release that cannot install is not downloaded and built again at
+    every idle check: the retry ends, and the failed-install wait applies to
+    the next delivery of the manifest."""
+    public_key_b64, body, signature_b64 = _signed_manifest(layout.prefix / "tmp")
+    sessions = _Sessions()
+    install = _FailingInstall()
+    updater = _idle_retry_updater(
+        layout, public_key_b64, sessions, venv_builder=install,
+    )
+    assert await updater.consider_manifest(body, signature_b64, "0.2.0") == "deferred"
+
+    sessions.open = False
+    await idle_ticks.tick(updater, IDLE_CHECKS_BEFORE_RETRY)
+
+    assert install.attempts == 1
+    assert updater._idle_retry_task is not None
+    assert updater._idle_retry_task.done()
+    assert not layout.current_version_file.exists()
+
+
+async def test_idle_retry_ends_when_another_path_staged_the_release(
+    layout, idle_ticks
+) -> None:
+    """Regression: when a relay push, the hourly poll or "Install now" staged
+    the deferred release while the retry waited, the retry unpacked the
+    cleared pending manifest and died with a TypeError ("Task exception was
+    never retrieved"). It must end quietly and not install the release twice."""
+    public_key_b64, body, signature_b64 = _signed_manifest(layout.prefix / "tmp")
+    sessions = _Sessions()
+    exits: list[int] = []
+    updater = _idle_retry_updater(layout, public_key_b64, sessions, exits=exits)
+    assert await updater.consider_manifest(body, signature_b64, "0.2.0") == "deferred"
+    task = updater._idle_retry_task
+    assert task is not None
+
+    sessions.open = False
+    await idle_ticks.tick(updater, IDLE_CHECKS_BEFORE_RETRY - 1)
+    assert await updater.consider_manifest(body, signature_b64, "0.2.0") == "staged"
+    await idle_ticks.tick(updater)
+
+    assert task.done()
+    assert not task.cancelled()
+    assert task.exception() is None
+    assert layout.current_version_file.read_text().strip() == "0.2.0"
+    assert exits == [75]
+
+
+async def test_aclose_stops_the_idle_retry(layout, idle_ticks) -> None:
+    """At shutdown (or when the relay replaces the updater) the waiting retry
+    must not install a release from an agent that is going away."""
+    public_key_b64, body, signature_b64 = _signed_manifest(layout.prefix / "tmp")
+    sessions = _Sessions()
+    exits: list[int] = []
+    updater = _idle_retry_updater(layout, public_key_b64, sessions, exits=exits)
+    assert await updater.consider_manifest(body, signature_b64, "0.2.0") == "deferred"
+    task = updater._idle_retry_task
+    assert task is not None
+
+    await updater.aclose()
+    sessions.open = False
+    await asyncio.sleep(0)
+
+    assert task.cancelled()
+    assert updater._idle_retry_task is None
+    assert not layout.current_version_file.exists()
+    assert exits == []
 
 
 def test_swap_into_place_returns_backup_for_existing_release(layout) -> None:

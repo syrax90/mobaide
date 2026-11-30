@@ -10,7 +10,7 @@ State machine
                               valid sig + sha + new version
                                           v
                                   +-----------------+
-                                  |  Defer if busy  |  -- retry every 30 min
+                                  |  Defer if busy  |  -- retry once idle
                                   +-----------------+
                                           |
                                        idle
@@ -34,7 +34,10 @@ State machine
   GCs releases older than the retained set (current + rollback target) on
   its next boot (``mobaide.launcher._prune_old_releases``).
 * Activity-awareness: the updater queries ``SessionManager.list_sessions()``
-  and defers when any session is non-stopped.
+  and defers when any session is non-stopped. A deferred release is kept and
+  tried again once the agent has stayed idle for
+  ``IDLE_RECHECK_SECONDS * IDLE_CHECKS_BEFORE_RETRY``, so closing the last
+  session installs it without waiting for the next manifest delivery.
 * Signature verification is fail-closed: a malformed or invalid signature
   rejects the manifest and the agent stays on the current version.
 * Forward-only: the version inside the signed body must be higher than the
@@ -85,8 +88,11 @@ logger = logging.getLogger(__name__)
 # start. The running agent requests it through ``mobaide.agent.restart``.
 EXIT_RESTART_REQUESTED = 75
 
-# Minimum interval between "deferred because busy" retry attempts.
-DEFERRED_RETRY_SECONDS = 30 * 60
+# A deferred release is tried again after this many idle checks in a row,
+# one check every IDLE_RECHECK_SECONDS. Two checks give a person who closes
+# a session and opens the next one a minute before the agent restarts.
+IDLE_RECHECK_SECONDS = 60
+IDLE_CHECKS_BEFORE_RETRY = 2
 
 # A release that failed to install is tried again after this wait, doubled
 # after each further failure up to the maximum. "Install now" and the command
@@ -299,6 +305,7 @@ class StagedBinaryUpdater:
         finalizer: Any | None = None,
         exit_func: Any | None = None,
         busy_probe: Callable[[], bool] | None = None,
+        idle_recheck_seconds: float | None = None,
     ) -> None:
         self._layout = layout
         self._public_key_b64 = public_key_b64
@@ -328,6 +335,12 @@ class StagedBinaryUpdater:
         self._stage_failures = 0
         self._stage_retry_at = 0.0
         self._lock = asyncio.Lock()
+        # The last deferred manifest and the task that installs it once the
+        # agent is idle. None disables the task (the CLI and tests).
+        self._idle_recheck_seconds = idle_recheck_seconds
+        self._closed = False
+        self._pending: tuple[dict[str, Any], str, str] | None = None
+        self._idle_retry_task: asyncio.Task[None] | None = None
 
     @property
     def current_version(self) -> str:
@@ -432,6 +445,7 @@ class StagedBinaryUpdater:
                 return "signature_failed"
             if not force and not self._is_idle():
                 self._note_deferred()
+                self._keep_pending(manifest_body, signature_b64, latest_version)
                 return "deferred"
             self._first_deferred_at = None
 
@@ -460,6 +474,7 @@ class StagedBinaryUpdater:
                 self._current_version, target_version, release_dir,
             )
             self._staged_version = target_version
+            self._pending = None
             if exit_after_stage:
                 self._exit_func(EXIT_RESTART_REQUESTED)
             return "staged"
@@ -482,6 +497,66 @@ class StagedBinaryUpdater:
             exit_after_stage=exit_after_stage,
             ignore_retry_wait=True,
         )
+
+    def _keep_pending(
+        self, manifest_body: dict[str, Any], signature_b64: str, latest_version: str,
+    ) -> None:
+        if self._idle_recheck_seconds is None or self._closed:
+            return
+        version = str(manifest_body.get("version", ""))
+        if self._pending is not None and not version_at_least(
+            version, str(self._pending[0].get("version", ""))
+        ):
+            return
+        self._pending = (manifest_body, signature_b64, latest_version)
+        if self._idle_retry_task is None or self._idle_retry_task.done():
+            logger.info("updater.deferred_until_idle version=%s", version)
+            self._idle_retry_task = asyncio.create_task(
+                self._retry_when_idle(), name="updater-idle-retry",
+            )
+
+    async def _retry_when_idle(self) -> None:
+        """Install the deferred release once the agent has stayed idle."""
+        assert self._idle_recheck_seconds is not None
+        idle_checks = 0
+        while self._pending is not None:
+            await asyncio.sleep(self._idle_recheck_seconds)
+            idle_checks = idle_checks + 1 if self._is_idle() else 0
+            if idle_checks < IDLE_CHECKS_BEFORE_RETRY:
+                continue
+            pending = self._pending
+            if pending is None:
+                break
+            idle_checks = 0
+            body, signature_b64, latest_version = pending
+            try:
+                outcome = await self.consider_manifest(
+                    body, signature_b64, latest_version,
+                )
+            except Exception as exc:
+                logger.warning("updater.idle_retry_failed: %s", exc)
+                outcome = "failed"
+            logger.info(
+                "updater.idle_retry version=%s outcome=%s",
+                body.get("version"), outcome,
+            )
+            if outcome == "deferred":
+                continue
+            if self._pending is not None and self._pending[1] == signature_b64:
+                self._pending = None
+
+    async def aclose(self) -> None:
+        """Stop the idle retry; the agent is shutting down."""
+        self._closed = True
+        self._pending = None
+        task, self._idle_retry_task = self._idle_retry_task, None
+        if task is None or task.done() or task is asyncio.current_task():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
     def _is_idle(self) -> bool:
         if self._busy_probe is not None:
