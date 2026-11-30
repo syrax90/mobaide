@@ -78,6 +78,8 @@ export interface BuildContext {
   autoScanChat?: ChatSupport;
   /** `capabilities.cli.codex.auto_review`; absent reads as not supported. */
   codexAutoReview?: boolean;
+  /** `capabilities.cli.copilot.sandbox`; absent reads as not supported. */
+  copilotSandbox?: boolean;
 }
 
 /**
@@ -259,10 +261,12 @@ function opencodeOptions(
 function copilotOptions(
   bucket: CopilotBucket,
   extras: { worktree: boolean; branchName: string | undefined; baseBranch: string | null },
+  sandboxSupported: boolean | undefined,
 ): CopilotOptions {
   return {
     allow_all: bucket.allowAll,
-    sandbox: bucket.sandbox,
+    // An older agent drops the field, so it is sent only where advertised.
+    sandbox: bucket.sandbox && sandboxSupported === true,
     worktree: extras.worktree,
     branch_name: extras.branchName,
     base_branch: extras.baseBranch,
@@ -391,11 +395,15 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
     return {
       ...base,
       cli: 'copilot',
-      copilot_options: copilotOptions(state.copilot, {
-        worktree: place.worktree,
-        branchName: place.branchName,
-        baseBranch: place.baseBranch,
-      }),
+      copilot_options: copilotOptions(
+        state.copilot,
+        {
+          worktree: place.worktree,
+          branchName: place.branchName,
+          baseBranch: place.baseBranch,
+        },
+        context.copilotSandbox,
+      ),
       worktree: false,
       ui: usesChatView(state.copilot.terminalUi, context.chat) ? 'chat' : 'terminal',
     };
@@ -485,7 +493,10 @@ export function buildResumeRequest(
         : kind === 'opencode'
           ? { cli: 'opencode', opencode_options: opencodeOptions(state.opencode, noWorktree) }
           : kind === 'copilot'
-            ? { cli: 'copilot', copilot_options: copilotOptions(state.copilot, noWorktree) }
+            ? {
+                cli: 'copilot',
+                copilot_options: copilotOptions(state.copilot, noWorktree, context.copilotSandbox),
+              }
             : kind === 'cursor'
               ? { cli: 'cursor', cursor_options: cursorOptions(state.cursor, noWorktree) }
               : kind === 'junie'

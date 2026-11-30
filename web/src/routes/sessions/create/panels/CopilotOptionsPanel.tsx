@@ -12,13 +12,20 @@ interface CopilotOptionsPanelProps {
   dispatch: (action: WizardAction) => void;
   /** Auto Scan edits its own copy of the options. */
   target?: AgentBucketTarget;
+  /** `capabilities.cli.copilot.sandbox`: offer the sandbox switch. */
+  sandboxSupported?: boolean;
 }
 
 /**
  * Copilot has no model option at launch: the models depend on the account's
  * plan, and the model is picked inside the session.
  */
-export function CopilotOptionsPanel({ bucket, dispatch, target }: CopilotOptionsPanelProps) {
+export function CopilotOptionsPanel({
+  bucket,
+  dispatch,
+  target,
+  sandboxSupported = false,
+}: CopilotOptionsPanelProps) {
   return (
     <div className="option-group">
       <CheckboxField
@@ -30,7 +37,7 @@ export function CopilotOptionsPanel({ bucket, dispatch, target }: CopilotOptions
         }}
       />
       <ScanAskHint show={target === 'autoScan' && !bucket.allowAll} />
-      {target !== 'autoScan' && (
+      {target !== 'autoScan' && sandboxSupported && (
         <CheckboxField
           label="Sandbox shell commands"
           checked={bucket.sandbox}

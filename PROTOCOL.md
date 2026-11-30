@@ -385,12 +385,13 @@ Additive delta within proto-v7 (2026-11-21): **one optional field. No version bu
 | Where | Change |
 |-------|--------|
 | `copilot_options.sandbox` | New bool on `POST /api/sessions` and relay `create_session`, default `false`. Not kept by Auto Scan. |
+| `capabilities.cli.copilot.sandbox` | `true` on `GET /api/version` (both transports). Clients show the switch, and send `sandbox: true`, only when the key is `true`. |
 
 * `true` adds `--sandbox` to the Copilot process: `copilot [--allow-all] --sandbox` in a terminal session, `copilot --acp --sandbox` in a chat (also on Restart, and on Continue when the client sends it). The session list command (`copilot --acp` for `session/list`) never gets it, and neither does a `MOBAIDE_ACP_COPILOT_COMMAND` override or the test-mode fake agent.
 * `false` adds no flag, not `--no-sandbox`: a sandbox the user saved in Copilot (`sandbox.enabled`) stays on.
 * Shell commands then run in Copilot's OS sandbox (macOS Seatbelt; Linux needs `bwrap` 0.5.0+, `slirp4netns` and the other tools `copilot help sandbox` names; Windows needs BaseContainer). The policy is the user's own Copilot sandbox policy. Copilot grants the `session/new` folder, not the chat process's home-folder cwd (measured on 1.0.114: a sandboxed chat could not write to `~`). On a host that cannot run the sandbox, every sandboxed shell command fails.
 * `sandbox` and `allow_all` combine: even with allow-all on, a command that asks to leave the sandbox prompts (a permission card in the chat). Copilot honours the flag over ACP since 1.0.103.
-* Old agents ignore the field, so the session runs without the sandbox.
+* Old agents ignore the field and send no `capabilities.cli.copilot.sandbox` key: clients then hide the switch and send `sandbox: false`, so the wizard never shows a sandbox that does not run. The saved choice stays on the device.
 
 ### Delta 2026-11-20: Code Mode in Auto Scan
 

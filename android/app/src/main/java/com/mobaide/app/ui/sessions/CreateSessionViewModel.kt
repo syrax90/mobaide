@@ -334,6 +334,8 @@ data class CreateSessionUiState(
     val opencodeChat: ChatSupport? = null,
     val copilotAllowAll: Boolean = false,
     val copilotSandbox: Boolean = false,
+    // capabilities.cli.copilot.sandbox: an older agent drops sandbox.
+    val copilotSandboxSupported: Boolean = false,
     // Copilot: start the classic terminal instead of the chat view.
     val copilotTerminalUi: Boolean = false,
     // capabilities.chat for Copilot from the ModePick probe; null = not probed yet.
@@ -1426,6 +1428,7 @@ class CreateSessionViewModel @Inject constructor(
                         opencodeKnown = version.cliKnown("opencode"),
                         copilotAvailable = version.cliAvailable("copilot"),
                         copilotKnown = version.cliKnown("copilot"),
+                        copilotSandboxSupported = version.cliFeature("copilot", "sandbox"),
                         cursorAvailable = version.cliAvailable("cursor"),
                         cursorKnown = version.cliKnown("cursor"),
                         junieAvailable = version.cliAvailable("junie"),
@@ -2573,7 +2576,7 @@ class CreateSessionViewModel @Inject constructor(
         baseBranch: String? = null,
     ) = CopilotOptionsModel(
         allow_all = copilotAllowAll,
-        sandbox = copilotSandbox,
+        sandbox = copilotSandbox && copilotSandboxSupported,
         worktree = worktree,
         branch_name = branchName,
         base_branch = baseBranch,

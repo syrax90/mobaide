@@ -2022,7 +2022,9 @@ private fun CopilotConfigSection(
     }
 
     CopilotPermissionControls(state.copilotAllowAll, viewModel::setCopilotAllowAll)
-    CopilotSandboxControls(state.copilotSandbox, viewModel::setCopilotSandbox)
+    if (state.copilotSandboxSupported) {
+        CopilotSandboxControls(state.copilotSandbox, viewModel::setCopilotSandbox)
+    }
 
     if (showWorktreeToggle) {
         ToggleRow("Create worktree", state.worktree, viewModel::toggleWorktree)

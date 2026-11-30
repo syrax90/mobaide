@@ -119,6 +119,12 @@ class CopilotLauncher:
             )
         return self._resolved_binary
 
+    @property
+    def capability_flags(self) -> dict[str, object]:
+        """Launch options of this agent that clients show only behind a
+        ``capabilities.cli.copilot`` key (see ``build_cli_capabilities``)."""
+        return {"sandbox": True}
+
     async def build(
         self,
         target: LaunchTarget,

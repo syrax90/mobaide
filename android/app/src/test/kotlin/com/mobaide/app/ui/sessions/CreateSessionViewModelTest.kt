@@ -3998,7 +3998,6 @@ class CreateSessionViewModelTest {
         val options = request.copilot_options
         assertNotNull(options)
         assertTrue(options!!.allow_all)
-        assertTrue("sandbox must travel inside copilot_options", options.sandbox)
         assertTrue("worktree must travel inside copilot_options", options.worktree)
         assertEquals("feature/x", options.branch_name)
         assertFalse(
@@ -4186,6 +4185,35 @@ class CreateSessionViewModelTest {
         assertTrue(options!!.allow_all)
         assertFalse(options.worktree)
         assertNull(options.branch_name)
+    }
+
+    @Test
+    fun copilotSandbox_isSentOnlyWhereTheAgentAdvertisesIt() = runTest {
+        for (supported in listOf(true, false)) {
+            val fx = newFixture()
+            val copilotCaps =
+                if (supported) """{"available":true,"sandbox":true}""" else """{"available":true}"""
+            coEvery { fx.sessionRepo.getAgentVersion() } returns
+                chatVersion("{}", cli = """{"copilot":$copilotCaps}""")
+            coEvery { fx.prefs.getLastUsedCopilotOptions() } returns CopilotLaunchPrefs(sandbox = true)
+            val vm = fx.buildVm()
+            advanceUntilIdle()
+            vm.refreshCliAvailability()
+            advanceUntilIdle()
+            val requestSlot = slot<CreateSessionRequest>()
+            coEvery { fx.sessionRepo.createSession(capture(requestSlot)) } returns
+                SessionResponse("sess-copilot-sandbox", "starting", "2026-11-30T00:00:00Z")
+
+            vm.selectWorkspace("alpha")
+            vm.confirmWorkspace()
+            vm.selectCopilotMode()
+            vm.resumeChatSession("copilot", ChatStoredSession(session_id = "external-4444", cwd = "/p/alpha"))
+            advanceUntilIdle()
+
+            // An older agent would drop the field and run unsandboxed.
+            assertEquals("supported=$supported", supported, requestSlot.captured.copilot_options?.sandbox)
+            assertTrue(vm.uiState.value.copilotSandbox)
+        }
     }
 
     // Cursor

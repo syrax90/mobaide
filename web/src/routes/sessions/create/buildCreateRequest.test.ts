@@ -739,6 +739,7 @@ describe('Copilot — chat view', () => {
       mode: 'copilot',
       workspace: gitWorkspace,
       chat,
+      copilotSandbox: true,
     });
 
     expect(request?.cli).toBe('copilot');
@@ -752,6 +753,36 @@ describe('Copilot — chat view', () => {
       base_branch: null,
     });
     expect(() => createSessionRequestSchema.parse(request)).not.toThrow();
+  });
+});
+
+describe('Copilot — sandbox capability', () => {
+  it.each<[string, boolean | undefined, boolean]>([
+    ['the agent advertises it', true, true],
+    ['an agent without the capability', false, false],
+    ['the probe still out', undefined, false],
+  ])('sends sandbox only where %s', (_name, copilotSandbox, sent) => {
+    const request = buildCreateRequest({
+      state: POPULATED,
+      mode: 'copilot',
+      workspace: gitWorkspace,
+      copilotSandbox,
+    });
+    const resumed = buildResumeRequest(
+      { state: POPULATED, mode: 'copilot', workspace: gitWorkspace, copilotSandbox },
+      'copilot',
+      {
+        session_id: 'external-1',
+        cwd: gitWorkspace.path,
+        title: 'Sandboxed run',
+        updated_at: '2026-11-20T10:00:00Z',
+        open_session_id: undefined,
+        open_elsewhere: undefined,
+      },
+    );
+
+    expect(request?.copilot_options?.sandbox).toBe(sent);
+    expect(resumed.copilot_options?.sandbox).toBe(sent);
   });
 });
 
@@ -997,7 +1028,7 @@ describe('buildResumeRequest', () => {
 
   it('continues a Copilot session with the Copilot options and never a worktree', () => {
     const request = buildResumeRequest(
-      { state: POPULATED, mode: 'copilot', workspace: gitWorkspace },
+      { state: POPULATED, mode: 'copilot', workspace: gitWorkspace, copilotSandbox: true },
       'copilot',
       stored,
     );

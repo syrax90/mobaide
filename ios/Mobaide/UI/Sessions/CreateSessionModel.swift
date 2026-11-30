@@ -306,6 +306,8 @@ final class CreateSessionModel {
     /// Unlike Antigravity, Allow all and the sandbox combine: Copilot still
     /// asks before a command leaves the sandbox.
     var copilotSandbox = false
+    /// `capabilities.cli.copilot.sandbox`: an older agent drops the field.
+    private(set) var copilotSandboxSupported = false
     /// Off by default: a Copilot session opens in the chat view whenever the
     /// agent can run it.
     var copilotTerminalUI = false
@@ -893,6 +895,7 @@ final class CreateSessionModel {
         opencodeNeedsAgentUpdate = !version.cliKnown("opencode")
         copilotAvailable = version.cliAvailable("copilot")
         copilotNeedsAgentUpdate = !version.cliKnown("copilot")
+        copilotSandboxSupported = version.cliFeature("copilot", "sandbox")
         cursorAvailable = version.cliAvailable("cursor")
         cursorNeedsAgentUpdate = !version.cliKnown("cursor")
         junieAvailable = version.cliAvailable("junie")
@@ -1924,7 +1927,7 @@ final class CreateSessionModel {
     private func copilotOptions(worktree: Bool, branchName: String?, baseBranch: String? = nil) -> CopilotOptionsModel {
         CopilotOptionsModel(
             allow_all: copilotAllowAll,
-            sandbox: copilotSandbox,
+            sandbox: copilotSandbox && copilotSandboxSupported,
             worktree: worktree,
             branch_name: branchName,
             base_branch: baseBranch

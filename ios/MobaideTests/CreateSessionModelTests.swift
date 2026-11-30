@@ -259,6 +259,15 @@ final class CreateSessionModelTests: XCTestCase {
         }
     }
 
+    func testCopilotSandboxIsSentWhereTheAgentAdvertisesIt() async throws {
+        let model = await modelWithCapabilities(#"{"cli":{"copilot":{"available":true,"sandbox":true}}}"#)
+        model.selection = .stored("a")
+        model.copilotSandbox = true
+
+        let request = try XCTUnwrap(model.buildRequest(mode: .copilot))
+        XCTAssertEqual(request.copilot_options?.sandbox, true)
+    }
+
     func testCodexCreateWithoutChatOnThePCPointsToTerminalUI() async {
         StubURLProtocol.reset()
         let model = stubbedModel()
@@ -561,7 +570,7 @@ final class CreateSessionModelTests: XCTestCase {
         XCTAssertEqual(body["ui"] as? String, "terminal")
         let options = try XCTUnwrap(body["copilot_options"] as? [String: Any])
         XCTAssertEqual(options["allow_all"] as? Bool, true)
-        XCTAssertEqual(options["sandbox"] as? Bool, true)
+        XCTAssertEqual(options["sandbox"] as? Bool, false, "not sent to an agent that does not advertise it")
         XCTAssertEqual(options["worktree"] as? Bool, false)
         XCTAssertNil(body["claude_options"])
         XCTAssertNil(body["antigravity_options"])

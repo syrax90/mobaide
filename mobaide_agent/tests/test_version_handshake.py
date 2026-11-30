@@ -37,7 +37,7 @@ async def test_get_version(client) -> None:
             "codex": {"available": True, "auto_review": True},
             "antigravity": {"available": True},
             "opencode": {"available": True},
-            "copilot": {"available": True},
+            "copilot": {"available": True, "sandbox": True},
             "cursor": {"available": True},
             "junie": {"available": True},
             "pi": {"available": True},
@@ -178,7 +178,7 @@ async def test_get_version_all_clis_missing_still_returns_200(
         "codex": {"available": False, "auto_review": True},
         "antigravity": {"available": False},
         "opencode": {"available": True},
-        "copilot": {"available": False},
+        "copilot": {"available": False, "sandbox": True},
         "cursor": {"available": False},
         "junie": {"available": False},
         "pi": {"available": False},
@@ -328,7 +328,7 @@ async def test_get_version_lists_copilot_even_when_it_is_not_installed(
 
     assert response.status_code == 200
     cli = response.json()["capabilities"]["cli"]
-    assert cli["copilot"] == {"available": False}
+    assert cli["copilot"] == {"available": False, "sandbox": True}
     assert cli["claude"] == {"available": True}
 
 
