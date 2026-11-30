@@ -328,7 +328,7 @@ The relay emits a `monitoring.sample` structured log line every 60 s (`MONITORIN
 - `rss_bytes` / `mem_limit_bytes` / `rss_pct_of_cap` (from cgroup v2 `memory.current` / `memory.max` — the numbers the OOM killer actually compares)
 - `open_fds`
 - routing gauges (`agents_online`, `mobile_sockets`, `user_sockets`, `users_connected`, `attached_sessions`, `agent_queue_depth_max`/`_total`)
-- cumulative per-site send-queue drop counters (`queue_drops`, `queue_drops_total`)
+- cumulative per-site send-queue drop counters (`queue_drops`, `queue_drops_total`). `agent_to_mobile` counts every frame the relay could not queue for a mobile socket. `stream_desync_close` counts the `session_io` sockets the relay closed with 4013 because of such a drop; each one also logs one `relay.stream_desync` WARN line. A steady rise in `stream_desync_close` means reconnect replays are looping (see PROTOCOL.md, close code 4013).
 
 #### Revisit triggers
 

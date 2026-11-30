@@ -7,7 +7,8 @@
     "protocol_incompatible": 4002,
     "admin_revoked": 4010,
     "admin_force_disconnect": 4011,
-    "agent_transient_offline": 4012
+    "agent_transient_offline": 4012,
+    "stream_desync": 4013
   },
   "messages": {
     "agent_to_relay_auth": {

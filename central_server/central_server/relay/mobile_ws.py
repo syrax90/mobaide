@@ -29,6 +29,7 @@ from .envelope import CH_AUTOSCAN, CH_CONTROL, CH_SESSION_IO, encode
 from .routing import (
     WS_CLOSE_AGENT_TRANSIENT_OFFLINE,
     WS_CLOSE_AUTH_FAILED,
+    WS_CLOSE_STREAM_DESYNC,
     MobileClient,
     RoutingTable,
     safe_send_reason_and_close,
@@ -38,6 +39,10 @@ from .routing import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/relay")
+
+# Bound on the desync close: the queue filled because this peer stopped
+# reading, so the close frame can stall like the frames before it.
+_DESYNC_CLOSE_TIMEOUT_S = 5.0
 
 
 def _send_session_lifecycle(
@@ -176,14 +181,25 @@ async def relay_session_io(
         _mobile_writer(websocket, client, binary=True),
         name=f"mobile-writer-{device_id}-{session_id}",
     )
+    # Fires when the fan-out could not queue a PTY frame for this client. The
+    # stream now has a hole, and only a reconnect (which replays the ring)
+    # repairs it.
+    desync_task = asyncio.create_task(
+        client.desynced.wait(),
+        name=f"mobile-desync-{device_id}-{session_id}",
+    )
 
     try:
         done, pending = await asyncio.wait(
-            {reader_task, writer_task},
+            {reader_task, writer_task, desync_task},
             return_when=asyncio.FIRST_COMPLETED,
         )
         for task in pending:
             task.cancel()
+        if desync_task in done:
+            await _close_desynced(
+                websocket, agent_id, channel_key, session_id, client, routing
+            )
     finally:
         routing.unregister_mobile(agent_id, channel_key, client)
         _send_session_lifecycle(
@@ -383,6 +399,43 @@ async def _session_reader(
             "relay.session_reader_error agent=%s session=%s: %s",
             agent_id, session_id, exc,
         )
+
+
+async def _close_desynced(
+    websocket: WebSocket,
+    agent_id: str,
+    channel_key: str,
+    session_id: str,
+    client: MobileClient,
+    routing: RoutingTable,
+) -> None:
+    """Drop a holed session_io client and close it with WS_CLOSE_STREAM_DESYNC.
+
+    Unregisters and empties the queue before the close, so no frame from after
+    the hole can reach the socket during the close window.
+    """
+    routing.unregister_mobile(agent_id, channel_key, client)
+    while True:
+        try:
+            client.send_queue.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+    try:
+        await asyncio.wait_for(
+            websocket.close(
+                code=WS_CLOSE_STREAM_DESYNC, reason="Stream desynchronized"
+            ),
+            timeout=_DESYNC_CLOSE_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "relay.stream_desync.close_timeout device=%s session=%s",
+            client.device_id,
+            session_id,
+        )
+    except Exception:
+        # Already closed by the peer; same as safe_send_reason_and_close.
+        pass
 
 
 async def _mobile_writer(

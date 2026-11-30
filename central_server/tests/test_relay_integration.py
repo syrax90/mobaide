@@ -12,7 +12,14 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from starlette.testclient import TestClient
 
-from central_server.relay.envelope import CH_CONTROL, PROTOCOL_VERSION, decode
+from central_server.relay.envelope import (
+    CH_CONTROL,
+    CH_SESSION_IO,
+    CH_SESSIONS_LIST,
+    PROTOCOL_VERSION,
+    decode,
+    encode,
+)
 from central_server.relay.routing import AgentConnection
 
 
@@ -409,3 +416,300 @@ class TestHealthEndpoint:
         data = resp.json()
         assert data["status"] == "ok"
         assert "agents_online" not in data
+
+
+class TestOrderedStreamDesync:
+    """The slow-consumer policy on the PTY channel drops the *connection*.
+
+    A ``session_io`` stream is ordered bytes with no sequence number, and the
+    protocol has no resync frame, so one silently dropped frame is
+    unrecoverable. The JSON channels keep their silent-drop contract.
+    """
+
+    @staticmethod
+    def _saturated_client(device_id: str = "dev-slow"):
+        """A mobile client whose send queue has stopped being drained."""
+        from central_server.relay.routing import MobileClient
+
+        client = MobileClient(device_id=device_id, websocket=_mock_agent_ws())
+        client.send_queue = asyncio.Queue(maxsize=1)
+        client.send_queue.put_nowait(b"already-full")
+        return client
+
+    @staticmethod
+    def _auth_tunnel(tunnel, agent_id: str, raw_token: str) -> None:
+        tunnel.send_text(json.dumps({
+            "type": "auth",
+            "agent_id": agent_id,
+            "token": raw_token,
+            "protocol_version": PROTOCOL_VERSION,
+        }))
+        tunnel.receive_text()  # auth_ok
+
+    def test_no_ordered_frame_after_the_first_drop_reaches_the_queue(self):
+        """``desynced.set()`` only wakes the endpoint on a later loop turn.
+        If the writer frees a slot in between, a frame from after the hole
+        must still not be queued for the socket.
+        """
+        from central_server.monitoring import SEND_QUEUE_DROPS
+        from central_server.relay.agent_ws import _try_enqueue
+
+        client = self._saturated_client()
+        _try_enqueue(client, b"lost", binary=True, ordered=True)
+        assert client.desynced.is_set()
+
+        # The writer drains the frame from before the hole: a slot is free.
+        assert client.send_queue.get_nowait() == b"already-full"
+        before = SEND_QUEUE_DROPS["agent_to_mobile"]
+
+        _try_enqueue(client, b"after-hole-1", binary=True, ordered=True)
+        _try_enqueue(client, b"after-hole-2", binary=True, ordered=True)
+
+        assert client.send_queue.empty()
+        assert SEND_QUEUE_DROPS["agent_to_mobile"] == before + 2
+
+    def test_unordered_drop_counts_without_marking_desynced(self, caplog):
+        """The JSON channels reseed from the snapshot they get on connect, so
+        closing the socket would buy a reconnect storm for nothing.
+        """
+        import logging
+
+        from central_server.monitoring import SEND_QUEUE_DROPS
+        from central_server.relay.agent_ws import _try_enqueue
+
+        client = self._saturated_client()
+        frames_before = SEND_QUEUE_DROPS["agent_to_mobile"]
+        closes_before = SEND_QUEUE_DROPS["stream_desync_close"]
+
+        with caplog.at_level(
+            logging.WARNING, logger="central_server.relay.agent_ws"
+        ):
+            for _ in range(3):
+                _try_enqueue(client, b'[{"session_id": "s1"}]', binary=False)
+
+        assert not client.desynced.is_set()
+        assert SEND_QUEUE_DROPS["agent_to_mobile"] == frames_before + 3
+        assert SEND_QUEUE_DROPS["stream_desync_close"] == closes_before
+        assert not any(
+            "relay.stream_desync" in r.getMessage() for r in caplog.records
+        )
+        assert client.send_queue.get_nowait() == b"already-full"
+
+    def test_burst_of_ordered_drops_warns_and_counts_close_once(self, caplog):
+        """``agent_to_mobile`` counts frames; ``stream_desync_close``
+        counts connections, with one WARN per connection.
+        """
+        import logging
+
+        from central_server.monitoring import SEND_QUEUE_DROPS
+        from central_server.relay.agent_ws import _try_enqueue
+
+        client = self._saturated_client()
+        frames_before = SEND_QUEUE_DROPS["agent_to_mobile"]
+        closes_before = SEND_QUEUE_DROPS["stream_desync_close"]
+
+        with caplog.at_level(
+            logging.WARNING, logger="central_server.relay.agent_ws"
+        ):
+            for _ in range(5):
+                _try_enqueue(client, b"pty-bytes", binary=True, ordered=True)
+
+        assert client.desynced.is_set()
+        assert SEND_QUEUE_DROPS["agent_to_mobile"] == frames_before + 5
+        assert SEND_QUEUE_DROPS["stream_desync_close"] == closes_before + 1
+        desync_warnings = [
+            r for r in caplog.records
+            if r.levelno >= logging.WARNING
+            and "relay.stream_desync" in r.getMessage()
+        ]
+        assert len(desync_warnings) == 1
+
+    async def test_session_io_overflow_leaves_other_clients_on_session_intact(
+        self, app, registered_agent
+    ):
+        """One frozen phone must not cost a healthy phone on the same session
+        any frame, nor flag it desynced.
+        """
+        from central_server.relay.routing import MobileClient
+
+        agent_id, raw_token = registered_agent
+        slow = self._saturated_client("dev-slow")
+        healthy = MobileClient(device_id="dev-ok", websocket=_mock_agent_ws())
+        app.state.routing.register_mobile(agent_id, "session_io:s-shared", slow)
+        app.state.routing.register_mobile(
+            agent_id, "session_io:s-shared", healthy
+        )
+
+        tc = TestClient(app)
+        with tc.websocket_connect("/ws/agent-tunnel") as tunnel:
+            self._auth_tunnel(tunnel, agent_id, raw_token)
+            for frame in (b"one", b"two", b"three"):
+                tunnel.send_bytes(encode(CH_SESSION_IO, "s-shared", frame))
+            await asyncio.sleep(0.05)
+
+        assert slow.desynced.is_set()
+        assert slow.send_queue.get_nowait() == b"already-full"
+        assert slow.send_queue.empty()
+        assert not healthy.desynced.is_set()
+        assert [healthy.send_queue.get_nowait() for _ in range(3)] == [
+            b"one", b"two", b"three",
+        ]
+
+    async def test_sessions_list_frame_to_full_queue_keeps_client(
+        self, app, registered_agent
+    ):
+        agent_id, raw_token = registered_agent
+        client = self._saturated_client()
+        app.state.routing.register_mobile(agent_id, "sessions_list", client)
+
+        tc = TestClient(app)
+        with tc.websocket_connect("/ws/agent-tunnel") as tunnel:
+            self._auth_tunnel(tunnel, agent_id, raw_token)
+            tunnel.send_bytes(
+                encode(CH_SESSIONS_LIST, "", b'[{"session_id": "s1"}]')
+            )
+            await asyncio.sleep(0.05)
+
+        assert not client.desynced.is_set()
+        assert client.send_queue.get_nowait() == b"already-full"
+
+    async def test_session_io_frame_to_full_queue_closes_mobile_with_4013(
+        self, app, registered_agent
+    ):
+        """Both real sockets: the agent pushes a PTY frame for a mobile that
+        stopped reading. The endpoint closes with ``WS_CLOSE_STREAM_DESYNC``,
+        releases the stranded backlog, and unregisters the client.
+        """
+        from starlette.websockets import WebSocketDisconnect
+
+        from central_server.relay.routing import WS_CLOSE_STREAM_DESYNC
+
+        agent_id, raw_token = registered_agent
+        access = await _mobile_access_token(app, agent_id)
+
+        tc = TestClient(app)
+        with tc.websocket_connect("/ws/agent-tunnel") as tunnel:
+            self._auth_tunnel(tunnel, agent_id, raw_token)
+
+            with pytest.raises(WebSocketDisconnect) as excinfo:
+                with tc.websocket_connect(
+                    f"/relay/ws/session/{agent_id}/s-desync?token={access}",
+                ) as mobile:
+                    await asyncio.sleep(0.05)
+                    clients = app.state.routing.get_mobile_clients(
+                        agent_id, "session_io:s-desync"
+                    )
+                    assert len(clients) == 1
+                    client = next(iter(clients))
+                    # The writer is parked on the queue it was handed at
+                    # connect, so a full replacement models a peer that has
+                    # stopped draining.
+                    client.send_queue = asyncio.Queue(maxsize=2)
+                    client.send_queue.put_nowait(b"stranded-1")
+                    client.send_queue.put_nowait(b"stranded-2")
+
+                    tunnel.send_bytes(
+                        encode(CH_SESSION_IO, "s-desync", b"pty-bytes")
+                    )
+                    mobile.receive_bytes()
+
+            assert excinfo.value.code == WS_CLOSE_STREAM_DESYNC
+            assert client.send_queue.empty()
+            assert client not in app.state.routing.get_mobile_clients(
+                agent_id, "session_io:s-desync"
+            )
+
+
+class TestCloseDesyncedHelper:
+    """Unit tests for ``mobile_ws._close_desynced`` against a fake socket."""
+
+    @staticmethod
+    def _registered_client(routing, agent_id: str, channel_key: str):
+        from central_server.relay.routing import MobileClient
+
+        client = MobileClient(device_id="dev-slow", websocket=_mock_agent_ws())
+        client.send_queue.put_nowait(b"stranded-1")
+        client.send_queue.put_nowait(b"stranded-2")
+        client.desynced.set()
+        routing.register_mobile(agent_id, channel_key, client)
+        return client
+
+    async def test_unregisters_drains_then_closes_with_4013(self):
+        from central_server.relay.mobile_ws import _close_desynced
+        from central_server.relay.routing import (
+            WS_CLOSE_STREAM_DESYNC,
+            RoutingTable,
+        )
+
+        routing = RoutingTable()
+        client = self._registered_client(routing, "agent-1", "session_io:s1")
+        seen_at_close: dict = {}
+
+        class _FakeSocket:
+            async def close(self, code: int, reason: str = "") -> None:
+                seen_at_close["code"] = code
+                seen_at_close["queue_empty"] = client.send_queue.empty()
+                seen_at_close["registered"] = client in routing.get_mobile_clients(
+                    "agent-1", "session_io:s1"
+                )
+
+        await _close_desynced(
+            _FakeSocket(), "agent-1", "session_io:s1", "s1", client, routing
+        )
+
+        assert seen_at_close == {
+            "code": WS_CLOSE_STREAM_DESYNC,
+            "queue_empty": True,
+            "registered": False,
+        }
+
+    async def test_close_that_never_completes_times_out_with_warning(
+        self, monkeypatch, caplog
+    ):
+        """The queue filled because the peer stopped reading, so the close
+        frame can stall too; the bound keeps the endpoint from hanging.
+        """
+        import logging
+
+        from central_server.relay import mobile_ws
+        from central_server.relay.routing import RoutingTable
+
+        monkeypatch.setattr(mobile_ws, "_DESYNC_CLOSE_TIMEOUT_S", 0.01)
+        routing = RoutingTable()
+        client = self._registered_client(routing, "agent-1", "session_io:s1")
+
+        class _StalledSocket:
+            async def close(self, code: int, reason: str = "") -> None:
+                await asyncio.Event().wait()
+
+        with caplog.at_level(logging.WARNING, logger=mobile_ws.logger.name):
+            await mobile_ws._close_desynced(
+                _StalledSocket(), "agent-1", "session_io:s1", "s1", client,
+                routing,
+            )
+
+        assert client.send_queue.empty()
+        assert [
+            r for r in caplog.records
+            if "relay.stream_desync.close_timeout" in r.getMessage()
+        ]
+
+    async def test_close_on_already_closed_socket_is_swallowed(self):
+        from central_server.relay.mobile_ws import _close_desynced
+        from central_server.relay.routing import RoutingTable
+
+        routing = RoutingTable()
+        client = self._registered_client(routing, "agent-1", "session_io:s1")
+
+        class _ClosedSocket:
+            async def close(self, code: int, reason: str = "") -> None:
+                raise RuntimeError("already closed")
+
+        await _close_desynced(
+            _ClosedSocket(), "agent-1", "session_io:s1", "s1", client, routing
+        )
+
+        assert client.send_queue.empty()
+        assert client not in routing.get_mobile_clients(
+            "agent-1", "session_io:s1"
+        )
