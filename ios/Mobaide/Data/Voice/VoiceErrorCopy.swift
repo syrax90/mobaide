@@ -11,7 +11,7 @@ enum VoiceErrorCopy {
         case VoiceCodes.unsupported: return "\(agent) can't run voice input."
         case VoiceCodes.busy: return "Voice input is busy on \(agent). Try again in a moment."
         case VoiceCodes.transcriptionFailed:
-            return "Voice can't run on \(agent). Retry, or reinstall voice in Settings."
+            return "Voice can't run on \(agent). Retry, or reinstall voice in its settings."
         case VoiceCodes.transcriptionTimeout: return "\(agent) is taking too long to transcribe."
         case VoiceCodes.dictationNotFound: return "The dictation expired. Your recording is kept."
         case VoiceCodes.cloudUnavailable:

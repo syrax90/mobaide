@@ -174,7 +174,7 @@ class SessionsPanelViewModel @Inject constructor(
     }
 
     fun switchAgent(agent: AgentSummaryResponse) {
-        agentSwitchCoordinator.switchAndOpenSessions(agent)
+        agentSwitchCoordinator.switchAndOpen(agent)
     }
 }
 

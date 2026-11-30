@@ -23,6 +23,14 @@ import javax.inject.Singleton
 /** The user signed out while the agent tokens were being minted. */
 class SignedOutException : IllegalStateException("Signed out while connecting")
 
+/** The screen a successful switch opens. */
+enum class SwitchDestination {
+    Sessions,
+
+    /** The agent's own settings, from the agent list's Settings action. */
+    AgentSettings,
+}
+
 /**
  * Connects the app to a different agent. One install talks to one agent at
  * a time, so a switch tears the current connection down before the new
@@ -49,38 +57,38 @@ class AgentSwitchCoordinator @Inject constructor(
     /** The agent a switch is in flight for, or null when idle. */
     val switchingAgentId: StateFlow<String?> = _switchingAgentId.asStateFlow()
 
-    private val _pendingSessionsList = MutableStateFlow(false)
+    private val _pendingDestination = MutableStateFlow<SwitchDestination?>(null)
 
-    /** True after a [switchAndOpenSessions] succeeded, until `AppNavigation`
-     *  consumes it by opening the new agent's sessions list. */
-    val pendingSessionsList: StateFlow<Boolean> = _pendingSessionsList.asStateFlow()
+    /** Set after a [switchAndOpen] succeeded, until `AppNavigation` consumes
+     *  it by opening that screen of the new agent. */
+    val pendingDestination: StateFlow<SwitchDestination?> = _pendingDestination.asStateFlow()
 
     private val _errors = Channel<String>(Channel.BUFFERED)
 
-    /** Failures of [switchAndOpenSessions], surfaced by the agent list the
+    /** Failures of [switchAndOpen], surfaced by the agent list the
      *  user lands on (the switch disconnects before it can fail). */
     val errors: Flow<String> = _errors.receiveAsFlow()
 
-    fun consumePendingSessionsList() {
-        _pendingSessionsList.value = false
+    fun consumePendingDestination() {
+        _pendingDestination.value = null
     }
 
     /**
-     * Switches to [agent] and, on success, asks `AppNavigation` to open its
-     * sessions list. No-op while another switch is in flight.
+     * Switches to [agent] and, on success, asks `AppNavigation` to open
+     * [destination] for it. No-op while another switch is in flight.
      */
-    fun switchAndOpenSessions(agent: AgentSummaryResponse) {
+    fun switchAndOpen(agent: AgentSummaryResponse, destination: SwitchDestination = SwitchDestination.Sessions) {
         if (_switchingAgentId.value != null) return
         scope.launch {
             try {
-                _pendingSessionsList.value = true
+                _pendingDestination.value = destination
                 switchTo(agent)
             } catch (e: SignedOutException) {
                 // The user is on the login screen; a message buffered for the
                 // next sign-in would read as an error on a session that had none.
-                _pendingSessionsList.value = false
+                _pendingDestination.value = null
             } catch (e: Exception) {
-                _pendingSessionsList.value = false
+                _pendingDestination.value = null
                 // Same rule when the mint itself failed because the central
                 // session expired (401 → forced sign-out): no message for the
                 // next sign-in to find.

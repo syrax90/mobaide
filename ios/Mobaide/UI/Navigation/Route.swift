@@ -16,6 +16,8 @@ enum Route: Hashable, Sendable {
     /// no equivalent entry point.
     case createAutoScan(workspaceName: String)
     case settings
+    /// The connected agent's own settings: voice input and keep awake.
+    case agentSettings
     case support
     case autoScanDetail(workspaceName: String)
     case connections

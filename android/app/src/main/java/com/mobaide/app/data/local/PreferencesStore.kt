@@ -98,7 +98,7 @@ class PreferencesStore(private val context: Context) {
                 } ?: ThemeMode.Auto
             }
 
-    /** Whether the user hid the session mic for this agent (undone in Settings → Voice input). */
+    /** Whether the user hid the session mic for this agent (undone in agent settings → Voice input). */
     fun voiceMicHidden(agentKey: String): Flow<Boolean> =
         context.dataStore.data.map { it[keyVoiceMicHidden(agentKey)] ?: false }
 

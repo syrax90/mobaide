@@ -10,6 +10,7 @@ import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.MobileTokenResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
+import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.security.TrustKeyPinning
 import com.mobaide.app.testing.MainDispatcherRule
 import io.mockk.Runs
@@ -106,7 +107,7 @@ class AgentListViewModelSwitchTest {
         val fx = newFixture()
         coEvery { fx.agentRepository.getMobileTokensForAgent("a-1", TEST_DEVICE_ID, TEST_DEVICE_NAME) } throws
             RuntimeException("token minting failed")
-        fx.coordinator.switchAndOpenSessions(agent("a-1"))
+        fx.coordinator.switchAndOpen(agent("a-1"))
         advanceUntilIdle()
 
         val vm = fx.buildVm()
@@ -118,7 +119,7 @@ class AgentListViewModelSwitchTest {
             vm.uiState.value.error,
         )
         assertFalse(vm.uiState.value.isConnecting)
-        assertFalse(fx.coordinator.pendingSessionsList.value)
+        assertNull(fx.coordinator.pendingDestination.value)
     }
 
     @Test
@@ -135,9 +136,10 @@ class AgentListViewModelSwitchTest {
             vm.connectToAgent(agent("a-2"))
             runCurrent()
 
-            assertTrue(
+            assertEquals(
                 "the success navigation belongs to AppNavigation, raised through the coordinator",
-                fx.coordinator.pendingSessionsList.value,
+                SwitchDestination.Sessions,
+                fx.coordinator.pendingDestination.value,
             )
             assertEquals("a-2", fx.coordinator.switchingAgentId.value)
             assertTrue(vm.uiState.value.isConnecting)
@@ -152,7 +154,7 @@ class AgentListViewModelSwitchTest {
                 vm.uiState.value.connectedAgentId,
             )
             assertNull(vm.uiState.value.error)
-            assertTrue(fx.coordinator.pendingSessionsList.value)
+            assertEquals(SwitchDestination.Sessions, fx.coordinator.pendingDestination.value)
             expectNoEvents()
             cancelAndIgnoreRemainingEvents()
         }
@@ -183,7 +185,7 @@ class AgentListViewModelSwitchTest {
 
         assertEquals("second attempt failed", vm.uiState.value.error)
         assertFalse(vm.uiState.value.isConnecting)
-        assertFalse(fx.coordinator.pendingSessionsList.value)
+        assertNull(fx.coordinator.pendingDestination.value)
     }
 
     @Test
@@ -200,9 +202,50 @@ class AgentListViewModelSwitchTest {
             cancelAndIgnoreRemainingEvents()
         }
 
-        assertFalse(fx.coordinator.pendingSessionsList.value)
+        assertNull(fx.coordinator.pendingDestination.value)
         assertNull(fx.coordinator.switchingAgentId.value)
         assertFalse(vm.uiState.value.isConnecting)
+        coVerify(exactly = 0) { fx.agentRepository.getMobileTokensForAgent(any(), any(), any()) }
+    }
+
+    @Test
+    fun openAgentSettings_differentAgent_switchesFirst_thenAsksForItsSettings() = runTest {
+        val fx = newFixture(connectedAgentId = "a-1")
+        coEvery { fx.agentRepository.getMobileTokensForAgent("a-2", TEST_DEVICE_ID, TEST_DEVICE_NAME) } returns TOKENS
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        vm.navigateToAgentSettings.test {
+            vm.openAgentSettings(agent("a-2"))
+            advanceUntilIdle()
+
+            assertEquals(
+                "a token minted for a-1 cannot reach a-2's settings; the switch must land there",
+                SwitchDestination.AgentSettings,
+                fx.coordinator.pendingDestination.value,
+            )
+            coVerify(exactly = 1) { fx.agentRepository.getMobileTokensForAgent("a-2", TEST_DEVICE_ID, TEST_DEVICE_NAME) }
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun openAgentSettings_alreadyConnectedAgent_navigatesWithoutTouchingTheCoordinator() = runTest {
+        val fx = newFixture(connectedAgentId = "a-1")
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        vm.navigateToAgentSettings.test {
+            vm.openAgentSettings(agent("a-1"))
+            advanceUntilIdle()
+
+            assertEquals(Unit, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        assertNull(fx.coordinator.pendingDestination.value)
+        assertNull(fx.coordinator.switchingAgentId.value)
         coVerify(exactly = 0) { fx.agentRepository.getMobileTokensForAgent(any(), any(), any()) }
     }
 }

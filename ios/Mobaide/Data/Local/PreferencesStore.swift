@@ -196,7 +196,7 @@ struct PreferencesStore: @unchecked Sendable {
     }
 
     /// Whether the user hid the session mic for this agent (undone in
-    /// Settings → Voice input).
+    /// the agent settings → Voice input).
     func isVoiceMicHidden(agentKey: String) -> Bool {
         defaults.bool(forKey: Self.voiceMicHiddenKey(agentKey: agentKey))
     }

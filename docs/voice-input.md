@@ -110,7 +110,7 @@ While `queued`, clients also poll the status every 4 s, because agents older tha
 
 Voice settings live in two places:
 
-- **Mobile:** **Settings → Voice input** (the connected agent).
+- **Mobile:** **My Agents → ⋯ → Settings** on the agent (the Android menu icon is ⋮). Another agent is connected first, because the app holds credentials for one agent at a time.
 - **Web:** each online agent's card (**Voice input**).
 
 Both offer enable, cancel or stop, retry, remove, reinstall, the mic toggle, the model and its license (`model.notice`, CC BY 4.0).
@@ -141,7 +141,7 @@ An opt-in, per-agent setting, off by default: **Clean up dictated text with the 
 
 - **Where it is offered.**
   - Only when the agent advertises `capabilities.voice.cleanup`.
-  - Settings: mobile **Settings → Voice input** and the web agent card's **Voice input**, for any agent that supports it.
+  - Settings: mobile **My Agents → ⋯ → Settings** and the web agent card's **Voice input**, for any agent that supports it.
   - In a session (terminal or chat), only where it works: a session whose `kind` is in `capabilities.voice.cleanup_kinds` (`claude`, `codex`, `antigravity`, `opencode`, `copilot`, `cursor`, `junie`, `pi`; an agent that advertises `cleanup` without the list means `claude` only). There the session's CLI is known to be installed. The setup sheet (mobile) or dialog (web) offers the toggle once voice is downloading or ready, so the first dictation can already be cleaned up, and the web review offers it too.
   - Storage: on the agent, one choice per agent shared by every client (web, Android, iOS). The clients read `cleanup_enabled` from the voice status and change it with `PUT /api/voice/cleanup/settings`; the agent keeps it in `<voice root>/cleanup.json` and announces each change with `voice.changed`. A change shows at once and goes back, with a "Couldn't save this setting" message, when the agent does not store it.
 - **The notice.** The first time the toggle is turned on in a browser or app install, a notice says where the text goes: the session's AI agent on the computer, its cheapest model (Claude Haiku for Claude Code, GPT Luna for Codex, Gemini Flash for Antigravity, Junie Lite for Junie; OpenCode, GitHub Copilot, Cursor and Pi use their default model), the user's own account and usage, nothing stored by Mobaide. The setting changes only after **Got it**; **Cancel** leaves it off. The acknowledgement is stored once per device (`cleanupNoticeSeen` in `mobaide-voice-prefs`; `voice_cleanup_notice_seen` on Android and iOS). Shared copy: web `voice/CleanupToggle.tsx`, Android `VoiceCleanupCopy` (`ui/voice/VoiceComponents.kt`), iOS `VoiceCleanupCopy` (`UI/Voice/VoiceViews.swift`).

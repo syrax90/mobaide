@@ -135,10 +135,20 @@ final class AgentListModel {
     }
 
     func connect(_ agent: AgentSummaryResponse) {
+        connect(agent, then: .sessionList)
+    }
+
+    /// The agent's own settings. The app holds credentials for one agent at a
+    /// time, so another agent is connected first, as a tap on its card does.
+    func openSettings(_ agent: AgentSummaryResponse) {
+        connect(agent, then: .agentSettings)
+    }
+
+    private func connect(_ agent: AgentSummaryResponse, then destination: Route) {
         guard !isConnecting else { return }
         syncConnectedAgent()
         if agent.agent_id == connectedAgentId {
-            router.navigate(to: .sessionList)
+            router.navigate(to: destination)
             return
         }
         isConnecting = true
@@ -153,7 +163,7 @@ final class AgentListModel {
                     deviceName: self.deviceIdentityStore.getDeviceName()
                 )
                 self.connectedAgentId = agent.agent_id
-                self.router.navigate(to: .sessionList)
+                self.router.navigate(to: destination)
             } catch {
                 self.message = "Failed to connect: \(ErrorText.message(for: error))"
             }

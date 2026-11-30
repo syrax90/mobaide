@@ -338,7 +338,7 @@ No client exposes a direct connection to the agent: the relay is the only path a
 
 An opt-in setting per agent stops the agent's computer from going to sleep while it is idle, so its sessions stay reachable from a phone. It is mostly useful on a laptop. The default is off.
 
-- **Where.** Android and iOS: **Settings → Keep awake**, for the connected agent. With no agent selected, the section stays visible and tells you to connect to one. Web: **Agents → Settings** on an online agent.
+- **Where.** Android and iOS: **My Agents → ⋯ → Settings** on the agent (the Android menu icon is ⋮). If that agent is not the connected one, the app connects to it first. Web: **Agents → Settings** on an online agent.
 - **Storage.** The agent stores the choice in `agent_settings.json` in its state folder, so every client of the agent sees one setting. A change on one device shows on the others at once (`agent_settings.changed`).
 - **No restart.** The agent applies a change before it answers. After an agent restart (for example, an update), it applies the stored choice again as its first step. During an update restart, the old process keeps the computer awake until the new process holds its own lock: for 2 minutes on macOS and Linux, and for one full sleep timeout on Windows. On Linux this needs a signed-in user.
 - **Limits.** The screen can still turn off, except on a Windows laptop with Modern Standby on battery (see below). Closing a laptop lid still puts it to sleep on every OS.
