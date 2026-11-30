@@ -12,7 +12,7 @@ object VoiceErrorCopy {
         VoiceCodes.UNSUPPORTED -> "$agent can't run voice input."
         VoiceCodes.BUSY -> "Voice input is busy on $agent. Try again in a moment."
         VoiceCodes.TRANSCRIPTION_FAILED ->
-            "Voice can't run on $agent. Retry, or reinstall voice in Settings."
+            "Voice can't run on $agent. Retry, or reinstall voice in its settings."
         VoiceCodes.TRANSCRIPTION_TIMEOUT -> "$agent is taking too long to transcribe."
         VoiceCodes.DICTATION_NOT_FOUND -> "The dictation expired. Your recording is kept."
         VoiceCodes.CLOUD_UNAVAILABLE -> "Cloud voice input is unavailable right now. Try again in a moment."

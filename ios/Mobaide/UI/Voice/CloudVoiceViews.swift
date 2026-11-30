@@ -43,7 +43,7 @@ struct VoiceEngineChooser: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(CloudVoiceCopy.engineLabel)
-            Text("\(CloudVoiceCopy.reviewNote) You can change this later in Settings → Voice input.")
+            Text("\(CloudVoiceCopy.reviewNote) You can change this later in My Agents → ⋯ → Settings.")
                 .font(.caption)
                 .foregroundStyle(colors.textMuted)
             if voice.engineSaveFailed {
@@ -182,7 +182,7 @@ private struct PrivacyPolicyLink: View {
 
 /// Cloud voice input for the connected agent: ready, unavailable or out of
 /// today's allowance. Without `settings` it is what the mic opens while cloud
-/// voice input cannot record; with it, Settings → Voice input, which adds
+/// voice input cannot record; with it, agent settings → Voice input, which adds
 /// today's use, the limits, where the recordings go and the mic toggle.
 struct CloudVoicePanel: View {
     let voice: VoiceInputModel
@@ -306,7 +306,7 @@ struct CloudVoicePanel: View {
     }
 }
 
-/// "Speech recognition" in Settings → Voice input: Mobaide Cloud or the
+/// "Speech recognition" in agent settings → Voice input: Mobaide Cloud or the
 /// computer. Stored on the central server, so every device follows.
 struct VoiceEngineSetting: View {
     let voice: VoiceInputModel

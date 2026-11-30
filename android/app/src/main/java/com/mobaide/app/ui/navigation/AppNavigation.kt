@@ -26,6 +26,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
+import com.mobaide.app.data.repository.SwitchDestination
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import com.mobaide.app.ui.agents.AgentListScreen
@@ -45,6 +46,7 @@ import com.mobaide.app.ui.register.RegisterScreen
 import com.mobaide.app.ui.register.VerifyEmailScreen
 import com.mobaide.app.ui.sessions.CreateSessionScreen
 import com.mobaide.app.ui.sessions.SessionListScreen
+import com.mobaide.app.ui.settings.AgentSettingsScreen
 import com.mobaide.app.ui.settings.SettingsScreen
 import com.mobaide.app.ui.support.SupportScreen
 import com.mobaide.app.ui.templates.TemplatesScreen
@@ -124,14 +126,19 @@ fun AppNavigation(
     // An agent switch (agent list or the terminal's sessions drawer): the
     // disconnect above already reset the stack onto the agent list, so the new
     // agent's sessions list goes on top of it once the connection is back.
-    val pendingSessionsList by agentSwitchCoordinator.pendingSessionsList.collectAsStateWithLifecycle()
-    LaunchedEffect(pendingSessionsList, authState) {
-        if (!pendingSessionsList || authState != SessionManager.AuthState.FullyConnected) return@LaunchedEffect
-        navController.navigate(Routes.SESSION_LIST) {
+    val pendingDestination by agentSwitchCoordinator.pendingDestination.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingDestination, authState) {
+        val destination = pendingDestination ?: return@LaunchedEffect
+        if (authState != SessionManager.AuthState.FullyConnected) return@LaunchedEffect
+        val route = when (destination) {
+            SwitchDestination.Sessions -> Routes.SESSION_LIST
+            SwitchDestination.AgentSettings -> Routes.AGENT_SETTINGS
+        }
+        navController.navigate(route) {
             popUpTo(Routes.AGENT_LIST)
             launchSingleTop = true
         }
-        agentSwitchCoordinator.consumePendingSessionsList()
+        agentSwitchCoordinator.consumePendingDestination()
     }
 
     NavHost(navController = navController, startDestination = startDestination) {
@@ -233,6 +240,19 @@ fun AppNavigation(
                 onSettingsClick = {
                     navController.navigate(Routes.SETTINGS)
                 },
+                onAgentSettings = {
+                    navController.navigate(Routes.AGENT_SETTINGS) {
+                        launchSingleTop = true
+                    }
+                },
+            )
+        }
+
+        composable(Routes.AGENT_SETTINGS) {
+            AgentSettingsScreen(
+                voiceViewModel = hiltViewModel(),
+                keepAwakeViewModel = hiltViewModel(),
+                onBack = { navController.popBackStack() },
             )
         }
 
@@ -481,8 +501,6 @@ fun AppNavigation(
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 viewModel = hiltViewModel(),
-                voiceViewModel = hiltViewModel(),
-                keepAwakeViewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
                 onLogout = {
                     navController.navigate(Routes.LOGIN) {

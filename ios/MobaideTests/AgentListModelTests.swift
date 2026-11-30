@@ -343,6 +343,52 @@ final class AgentListModelTests: XCTestCase {
         XCTAssertFalse(model.isConnecting)
     }
 
+    func testOpenSettingsForTheConnectedAgentNavigatesWithoutNetwork() {
+        let harness = AgentHarness()
+        harness.session.tokenStore.saveRelayCredentials(
+            serverUrl: "https://central.example.com", agentId: "a1", pairingId: "a1",
+            deviceId: "d", accessToken: "at", refreshToken: "rt"
+        )
+        let model = harness.makeAgentListModel()
+
+        model.openSettings(agent(id: "a1"))
+
+        XCTAssertEqual(harness.router.path, [.agentSettings])
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty, "already-connected shortcut makes no network call")
+    }
+
+    func testOpenSettingsForAnotherAgentConnectsItFirst() async {
+        let harness = AgentHarness()
+        harness.session.tokenStore.saveRelayCredentials(
+            serverUrl: "https://central.example.com", agentId: "a1", pairingId: "a1",
+            deviceId: "d", accessToken: "at", refreshToken: "rt"
+        )
+        let model = harness.makeAgentListModel()
+        StubURLProtocol.enqueue(status: 200, body: mobileTokensJSON())
+
+        model.openSettings(agent(id: "a2", name: "Other Box"))
+        await waitUntil { harness.router.path == [.agentSettings] }
+
+        XCTAssertEqual(
+            harness.session.tokenStore.getAgentId(), "a2",
+            "a token for a1 cannot reach a2's settings; a2 must be connected first"
+        )
+        XCTAssertEqual(model.connectedAgentId, "a2")
+        XCTAssertEqual(harness.router.path, [.agentSettings])
+    }
+
+    func testOpenSettingsFailureDoesNotNavigate() async {
+        let harness = AgentHarness()
+        let model = harness.makeAgentListModel()
+        StubURLProtocol.enqueue(status: 500, body: "boom")
+
+        model.openSettings(agent(id: "a1"))
+        await waitUntil { model.message != nil }
+
+        XCTAssertTrue(harness.router.path.isEmpty)
+        XCTAssertNil(model.connectedAgentId)
+    }
+
     // MARK: - Add agent
 
     func testSubmitAddShowsOneTimeCredentials() async {

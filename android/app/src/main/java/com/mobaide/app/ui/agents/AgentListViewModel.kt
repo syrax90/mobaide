@@ -10,6 +10,7 @@ import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
+import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.security.TrustKeyPinning
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -176,6 +177,9 @@ class AgentListViewModel @Inject constructor(
 
     private val _navigateToSessions = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val navigateToSessions: SharedFlow<Unit> = _navigateToSessions.asSharedFlow()
+
+    private val _navigateToAgentSettings = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val navigateToAgentSettings: SharedFlow<Unit> = _navigateToAgentSettings.asSharedFlow()
 
     private val _messages = Channel<String>(Channel.BUFFERED)
 
@@ -881,6 +885,20 @@ class AgentListViewModel @Inject constructor(
             return
         }
         _uiState.update { it.copy(error = null) }
-        agentSwitchCoordinator.switchAndOpenSessions(agent)
+        agentSwitchCoordinator.switchAndOpen(agent)
+    }
+
+    /**
+     * The agent's own settings. The app holds credentials for one agent at a
+     * time, so another agent is connected first, as a tap on its card does.
+     */
+    fun openAgentSettings(agent: AgentSummaryResponse) {
+        if (_uiState.value.isConnecting) return
+        if (agent.agent_id == _uiState.value.connectedAgentId) {
+            _navigateToAgentSettings.tryEmit(Unit)
+            return
+        }
+        _uiState.update { it.copy(error = null) }
+        agentSwitchCoordinator.switchAndOpen(agent, SwitchDestination.AgentSettings)
     }
 }

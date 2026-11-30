@@ -400,10 +400,10 @@ fun VoiceSetupSheet(
 /**
  * Voice input for the connected agent in every state, with the real costs
  * the agent reports. [settings] adds remove, reinstall, the mic toggle and
- * the model's license (Settings → Voice input); without it, this is the
+ * the model's license (agent settings → Voice input); without it, this is the
  * enable sheet.
  *
- * [cleanupAvailable] offers the transcript cleanup toggle: in Settings for
+ * [cleanupAvailable] offers the transcript cleanup toggle: in the agent settings for
  * an agent that supports it, in the enable sheet once voice is enabled in a
  * session that can use it, so the first dictation is already cleaned up.
  *
@@ -789,7 +789,7 @@ private fun ModelFacts(model: VoiceModelInfo) {
 }
 
 /**
- * Settings → Voice input, for the connected agent: where speech is
+ * The agent settings' Voice input, for the connected agent: where speech is
  * transcribed (Mobaide Cloud or the computer, while cloud voice input is
  * offered), and for the computer's own voice the status and install progress,
  * enable, remove and reinstall, the model and its license.

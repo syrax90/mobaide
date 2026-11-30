@@ -10,6 +10,7 @@ import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.MobileTokenResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
+import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.security.TrustKeyPinning
 import com.mobaide.app.testing.MainDispatcherRule
 import io.mockk.Runs
@@ -474,7 +475,7 @@ class AgentListViewModelTest {
             assertFalse(vm.uiState.value.isConnecting)
 
             // Navigation now goes through the coordinator's pending flag, not this screen's event.
-            assertTrue(fx.coordinator.pendingSessionsList.value)
+            assertEquals(SwitchDestination.Sessions, fx.coordinator.pendingDestination.value)
             assertNull(fx.coordinator.switchingAgentId.value)
             expectNoEvents()
             cancelAndIgnoreRemainingEvents()

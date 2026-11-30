@@ -520,7 +520,7 @@ class VoiceViewModel @Inject constructor(
         if (saved) setupVisible.value = false
     }
 
-    /** Settings → Voice input → Speech recognition. */
+    /** Agent settings → Voice input → Speech recognition. */
     fun setEngine(engine: String) = saveEngine(engine, CloudVoiceCopy.SETTING_SAVE_FAILED)
 
     /**
@@ -556,7 +556,7 @@ class VoiceViewModel @Inject constructor(
         if (hidden) setupVisible.value = false
     }
 
-    /** The terminal's session; null on Settings, where no transcript is cleaned up. */
+    /** The terminal's session; null on the agent settings, where no transcript is cleaned up. */
     fun setSessionKind(kind: SessionKind?) {
         sessionKind.value = kind
     }

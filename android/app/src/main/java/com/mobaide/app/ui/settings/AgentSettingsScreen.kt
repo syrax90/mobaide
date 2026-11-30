@@ -1,0 +1,103 @@
+package com.mobaide.app.ui.settings
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mobaide.app.ui.common.pixel.PixelScaffold
+import com.mobaide.app.ui.common.pixel.PixelTopBar
+import com.mobaide.app.ui.voice.DEFAULT_AGENT_NAME
+import com.mobaide.app.ui.voice.VoiceSettingsSection
+import com.mobaide.app.ui.voice.VoiceViewModel
+
+/**
+ * The settings of the connected agent (web `AgentSettingsDialog` and
+ * `VoiceSettingsDialog`), opened from the agent's Settings action in My
+ * Agents: voice input and keep awake.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AgentSettingsScreen(
+    voiceViewModel: VoiceViewModel,
+    keepAwakeViewModel: KeepAwakeViewModel,
+    onBack: () -> Unit,
+) {
+    val voiceState by voiceViewModel.uiState.collectAsStateWithLifecycle()
+    val keepAwakeState by keepAwakeViewModel.uiState.collectAsStateWithLifecycle()
+    // Voice input is drawn from the cached cloud status: read it again each
+    // time this screen comes on screen (opened, returned to, app foregrounded).
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        voiceViewModel.refreshCloudIfStale()
+        keepAwakeViewModel.refresh()
+    }
+    val agentName = keepAwakeState.agentName
+
+    PixelScaffold(
+        topBar = {
+            PixelTopBar(
+                title = {
+                    Text(
+                        text = if (agentName == DEFAULT_AGENT_NAME) "Agent settings" else "Settings · $agentName",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                        )
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            VoiceSettingsSection(
+                state = voiceState,
+                onEnable = voiceViewModel::install,
+                onCancelInstall = voiceViewModel::cancelInstall,
+                onRetry = voiceViewModel::install,
+                onRemove = voiceViewModel::remove,
+                onReinstall = voiceViewModel::reinstall,
+                onShowMicChange = { show -> voiceViewModel.setMicHidden(!show) },
+                onCleanUpChange = voiceViewModel::setCleanUp,
+                onEngineChange = voiceViewModel::setEngine,
+                onRecheckCloud = voiceViewModel::recheckCloud,
+            )
+
+            HorizontalDivider(thickness = 2.dp)
+
+            KeepAwakeSection(
+                state = keepAwakeState,
+                onKeepAwakeChange = keepAwakeViewModel::setKeepAwake,
+            )
+
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}

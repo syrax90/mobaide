@@ -240,7 +240,7 @@ struct VoiceSetupSheet: View {
 
 /// Voice input for the connected agent in every state, with the real costs the
 /// agent reports. `settings` adds remove, reinstall, the mic toggle and the
-/// model's license (Settings → Voice input); without it this is the enable
+/// model's license (agent settings → Voice input); without it this is the enable
 /// sheet, which also offers Mobaide Cloud where on-computer voice is not
 /// ready. `embedded` is the settings variant under cloud voice input, which
 /// shows the mic toggle itself: only what belongs to the computer's own voice
@@ -387,7 +387,7 @@ struct VoicePanel: View {
         }
     }
 
-    /// In Settings for an agent that supports cleanup; in the enable sheet once
+    /// In the agent settings for an agent that supports cleanup; in the enable sheet once
     /// voice is enabled in a session that can use it, so the first dictation is
     /// already cleaned up.
     private func cleanupToggleShown(_ status: VoiceStatusResponse) -> Bool {
@@ -572,7 +572,7 @@ extension View {
     }
 }
 
-/// Settings → Voice input, for the connected agent: where speech is
+/// The agent settings' Voice input, for the connected agent: where speech is
 /// transcribed (Mobaide Cloud or the computer, when cloud voice input is
 /// offered), and for the computer's own voice the status and install
 /// progress, enable, remove and reinstall, the model and its license.

@@ -92,6 +92,8 @@ struct RootView: View {
             CreateSessionScreen(autoScanWorkspace: workspaceName)
         case .settings:
             SettingsScreen()
+        case .agentSettings:
+            AgentSettingsScreen()
         case .support:
             SupportScreen()
         case .autoScanDetail(let workspaceName):

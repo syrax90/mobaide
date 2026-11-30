@@ -38,7 +38,7 @@ final class VoiceInputModel {
     /// The server did not store the last engine choice.
     private(set) var engineSaveFailed = false
     var setupVisible = false
-    /// The terminal's session; nil on Settings, where nothing is cleaned up.
+    /// The terminal's session; nil on the agent settings, where nothing is cleaned up.
     var sessionKind: SessionKind?
 
     /// Puts a transcript into the composer; never sends it.
@@ -168,7 +168,7 @@ final class VoiceInputModel {
 
     /// Probe the agent once per screen visit, and read the cloud voice status
     /// again when the cached one is a minute old. Run from the `.task` of
-    /// every voice surface: the session screens and Settings → Voice input.
+    /// every voice surface: the session screens and agent settings → Voice input.
     func load() async {
         if agentId != nil {
             Task { await cloudRepository.refreshIfStale() }
@@ -355,7 +355,7 @@ final class VoiceInputModel {
         }
     }
 
-    /// Settings → Speech recognition.
+    /// Agent settings → Speech recognition.
     func pickEngine(_ engine: VoiceEngine) {
         let current: VoiceEngine? = route == .cloud ? .cloud : (route == .local ? .local : nil)
         if current != engine { saveEngine(engine) }

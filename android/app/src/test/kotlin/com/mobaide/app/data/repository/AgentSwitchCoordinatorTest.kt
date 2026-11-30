@@ -34,7 +34,7 @@ import org.junit.Test
 /**
  * The coordinator's own scope is bound to `Dispatchers.Main.immediate`, which
  * [MainDispatcherRule] points at the test scheduler, so a constructor call
- * inside `runTest` is enough for `switchAndOpenSessions` to be deterministic.
+ * inside `runTest` is enough for `switchAndOpen` to be deterministic.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class AgentSwitchCoordinatorTest {
@@ -106,7 +106,7 @@ class AgentSwitchCoordinatorTest {
             fx.agentEventBus.start()
         }
         assertNull(fx.coordinator.switchingAgentId.value)
-        assertFalse(fx.coordinator.pendingSessionsList.value)
+        assertNull(fx.coordinator.pendingDestination.value)
     }
 
     @Test
@@ -196,60 +196,62 @@ class AgentSwitchCoordinatorTest {
     }
 
     @Test
-    fun switchAndOpenSessions_onSuccess_raisesThePendingListUntilConsumed() = runTest {
-        val fx = newFixture()
+    fun switchAndOpen_onSuccess_holdsTheRequestedDestinationUntilConsumed() = runTest {
+        for (destination in SwitchDestination.entries) {
+            val fx = newFixture()
 
-        fx.coordinator.pendingSessionsList.test {
-            assertFalse(awaitItem())
+            fx.coordinator.pendingDestination.test {
+                assertNull(awaitItem())
 
-            fx.coordinator.switchAndOpenSessions(agent("a-1"))
-            advanceUntilIdle()
+                fx.coordinator.switchAndOpen(agent("a-1"), destination)
+                advanceUntilIdle()
 
-            assertTrue(awaitItem())
-            assertNull(fx.coordinator.switchingAgentId.value)
-            verify(exactly = 1) { fx.agentEventBus.start() }
+                assertEquals(destination, awaitItem())
+                assertNull(fx.coordinator.switchingAgentId.value)
+                verify(exactly = 1) { fx.agentEventBus.start() }
 
-            fx.coordinator.consumePendingSessionsList()
-            assertFalse(awaitItem())
-            cancelAndIgnoreRemainingEvents()
+                fx.coordinator.consumePendingDestination()
+                assertNull(awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
         }
     }
 
     @Test
-    fun switchAndOpenSessions_onFailure_dropsThePendingList_andReportsTheMessage() = runTest {
+    fun switchAndOpen_onFailure_dropsThePendingList_andReportsTheMessage() = runTest {
         val fx = newFixture()
         every { fx.sessionManager.isUserAuthenticated() } returns true
         coEvery { fx.agentRepository.getMobileTokensForAgent("a-1", any(), any()) } throws
             RuntimeException("token minting failed")
 
         fx.coordinator.errors.test {
-            fx.coordinator.switchAndOpenSessions(agent("a-1"))
+            fx.coordinator.switchAndOpen(agent("a-1"))
             advanceUntilIdle()
 
             assertEquals("token minting failed", awaitItem())
-            assertFalse("a failed switch must not open the next agent list", fx.coordinator.pendingSessionsList.value)
+            assertNull("a failed switch must not open the next agent list", fx.coordinator.pendingDestination.value)
             assertNull(fx.coordinator.switchingAgentId.value)
             cancelAndIgnoreRemainingEvents()
         }
     }
 
     @Test
-    fun switchAndOpenSessions_whenSignedOutDuringTheMint_dropsThePendingList_andStaysSilent() = runTest {
+    fun switchAndOpen_whenSignedOutDuringTheMint_dropsThePendingList_andStaysSilent() = runTest {
         val fx = newFixture()
         val gate = CompletableDeferred<MobileTokenResponse>()
         coEvery { fx.agentRepository.getMobileTokensForAgent("a-1", any(), any()) } coAnswers { gate.await() }
 
         fx.coordinator.errors.test {
-            fx.coordinator.switchAndOpenSessions(agent("a-1"))
+            fx.coordinator.switchAndOpen(agent("a-1"))
             runCurrent()
-            assertTrue(fx.coordinator.pendingSessionsList.value)
+            assertEquals(SwitchDestination.Sessions, fx.coordinator.pendingDestination.value)
 
             every { fx.sessionManager.tryMarkAgentConnected(any()) } returns false
             gate.complete(TOKENS)
             advanceUntilIdle()
 
             expectNoEvents()
-            assertFalse("a sign-out mid-switch must not open the next agent list", fx.coordinator.pendingSessionsList.value)
+            assertNull("a sign-out mid-switch must not open the next agent list", fx.coordinator.pendingDestination.value)
             assertNull(fx.coordinator.switchingAgentId.value)
             verify(exactly = 0) {
                 fx.tokenStore.saveRelayCredentials(any(), any(), any(), any(), any(), any())
@@ -260,18 +262,18 @@ class AgentSwitchCoordinatorTest {
     }
 
     @Test
-    fun switchAndOpenSessions_whenTheMintFailsAfterAForcedSignOut_dropsThePendingList_andStaysSilent() = runTest {
+    fun switchAndOpen_whenTheMintFailsAfterAForcedSignOut_dropsThePendingList_andStaysSilent() = runTest {
         val fx = newFixture()
         every { fx.sessionManager.isUserAuthenticated() } returns false
         coEvery { fx.agentRepository.getMobileTokensForAgent("a-1", any(), any()) } throws
             RuntimeException("401 Unauthorized")
 
         fx.coordinator.errors.test {
-            fx.coordinator.switchAndOpenSessions(agent("a-1"))
+            fx.coordinator.switchAndOpen(agent("a-1"))
             advanceUntilIdle()
 
             expectNoEvents()
-            assertFalse("a failed switch must not open the next agent list", fx.coordinator.pendingSessionsList.value)
+            assertNull("a failed switch must not open the next agent list", fx.coordinator.pendingDestination.value)
             assertNull(fx.coordinator.switchingAgentId.value)
             cancelAndIgnoreRemainingEvents()
         }

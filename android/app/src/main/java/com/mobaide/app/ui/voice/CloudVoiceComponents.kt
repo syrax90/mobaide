@@ -147,7 +147,7 @@ fun VoiceEngineChooser(
             }
         }
         Text(
-            text = "${CloudVoiceCopy.REVIEW_NOTE} You can change this later in Settings → Voice input.",
+            text = "${CloudVoiceCopy.REVIEW_NOTE} You can change this later in My Agents → ⋮ → Settings.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -274,7 +274,7 @@ private fun PrivacyPolicyLink(modifier: Modifier = Modifier) {
 /**
  * Cloud voice input for the connected agent: ready, unavailable or out of today's
  * allowance. Without [settings] it is what the mic opens while cloud voice input
- * cannot record; with it, Settings → Voice input, which adds today's use, the
+ * cannot record; with it, agent settings → Voice input, which adds today's use, the
  * limits, the privacy note and the mic toggle.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -402,7 +402,7 @@ private fun PanelNote(text: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * "Speech recognition" in Settings → Voice input: Mobaide Cloud or the
+ * "Speech recognition" in agent settings → Voice input: Mobaide Cloud or the
  * computer. Stored on the server, so every device follows. [onEngineChange]
  * gets a `CloudVoiceStatus` engine, and only one that is not chosen already.
  */

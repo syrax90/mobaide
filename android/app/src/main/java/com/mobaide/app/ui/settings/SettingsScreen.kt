@@ -48,8 +48,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.BuildConfig
 import com.mobaide.app.data.local.TERMINAL_STATIC_COLUMNS_MAX
@@ -57,15 +55,11 @@ import com.mobaide.app.data.local.TERMINAL_STATIC_COLUMNS_MIN
 import com.mobaide.app.data.local.TERMINAL_STATIC_COLUMNS_STEP
 import com.mobaide.app.data.local.TerminalDisplayMode
 import com.mobaide.app.ui.util.openUrlInCustomTab
-import com.mobaide.app.ui.voice.VoiceSettingsSection
-import com.mobaide.app.ui.voice.VoiceViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
-    voiceViewModel: VoiceViewModel,
-    keepAwakeViewModel: KeepAwakeViewModel,
     onBack: () -> Unit,
     onLogout: () -> Unit,
     onManageConnections: () -> Unit = {},
@@ -74,14 +68,6 @@ fun SettingsScreen(
     onOpenSupport: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val voiceState by voiceViewModel.uiState.collectAsStateWithLifecycle()
-    val keepAwakeState by keepAwakeViewModel.uiState.collectAsStateWithLifecycle()
-    // Voice input is drawn from the cached cloud status: read it again each
-    // time this screen comes on screen (opened, returned to, app foregrounded).
-    LifecycleEventEffect(Lifecycle.Event.ON_START) {
-        voiceViewModel.refreshCloudIfStale()
-        keepAwakeViewModel.refresh()
-    }
     val context = LocalContext.current
 
     PixelScaffold(
@@ -180,28 +166,6 @@ fun SettingsScreen(
                 staticColumns = uiState.terminalStaticColumns,
                 onModeChange = viewModel::setTerminalDisplayMode,
                 onColumnsChange = viewModel::setTerminalStaticColumns,
-            )
-
-            HorizontalDivider(thickness = 2.dp)
-
-            VoiceSettingsSection(
-                state = voiceState,
-                onEnable = voiceViewModel::install,
-                onCancelInstall = voiceViewModel::cancelInstall,
-                onRetry = voiceViewModel::install,
-                onRemove = voiceViewModel::remove,
-                onReinstall = voiceViewModel::reinstall,
-                onShowMicChange = { show -> voiceViewModel.setMicHidden(!show) },
-                onCleanUpChange = voiceViewModel::setCleanUp,
-                onEngineChange = voiceViewModel::setEngine,
-                onRecheckCloud = voiceViewModel::recheckCloud,
-            )
-
-            HorizontalDivider(thickness = 2.dp)
-
-            KeepAwakeSection(
-                state = keepAwakeState,
-                onKeepAwakeChange = keepAwakeViewModel::setKeepAwake,
             )
 
             HorizontalDivider(thickness = 2.dp)
