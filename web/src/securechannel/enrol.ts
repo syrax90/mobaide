@@ -13,7 +13,7 @@ import { isValidAgentId } from '../protocol/ids';
 import { buildSecureWebSocketUrl } from '../protocol/relayUrls';
 import type { WebSocketLike } from '../realtime/webSocketChannel';
 import { keyFingerprint, keyFromHex } from './keyFingerprint';
-import type { Bytes } from './noiseIk';
+import type { Bytes, X25519KeyPair } from './noiseIk';
 import { accountDeviceKey, holdAgentConnections, pinEnrolledAgent } from './runtime';
 import { Purpose } from './secureChannel';
 import { wrapSecureSocket } from './secureConnect';
@@ -69,12 +69,7 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 
 export async function enrolDevice(request: EnrolRequest): Promise<EnrolResult> {
   if (!isValidAgentId(request.agentId)) return { kind: 'failed', reason: 'invalidAgent' };
-  const release = holdAgentConnections(request.agentId);
-  try {
-    return await enrol(request);
-  } finally {
-    release();
-  }
+  return enrol(request);
 }
 
 async function enrol(request: EnrolRequest): Promise<EnrolResult> {
@@ -108,6 +103,28 @@ async function enrol(request: EnrolRequest): Promise<EnrolResult> {
     if (!confirmed) return { kind: 'cancelled' };
   }
 
+  // Held from here, after the user's answer: no other connection to this
+  // agent opens while the enrolment connects and pins.
+  const release = holdAgentConnections(agentId);
+  try {
+    return await connectAndPin(request, { userId, deviceKey, agentKey, replace, fingerprint });
+  } finally {
+    release();
+  }
+}
+
+async function connectAndPin(
+  request: EnrolRequest,
+  known: {
+    userId: string;
+    deviceKey: X25519KeyPair;
+    agentKey: Bytes;
+    replace: boolean;
+    fingerprint: string;
+  },
+): Promise<EnrolResult> {
+  const { agentId } = request;
+  const { userId, deviceKey, agentKey, replace, fingerprint } = known;
   const token = await ensureAgentToken(agentId);
   if (token === null) return { kind: 'failed', reason: 'noToken' };
 

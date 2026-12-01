@@ -143,6 +143,17 @@ export function Pair() {
 
   const [replacePrompt, setReplacePrompt] = useState<ReplaceKeyPrompt | null>(null);
   const keepKeyRef = useRef<HTMLButtonElement>(null);
+  // A page that goes away answers the question with "keep the saved key", so
+  // the enrolment settles and nothing waits for an answer that cannot come.
+  const replaceAnswerRef = useRef<((replace: boolean) => void) | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      replaceAnswerRef.current?.(false);
+    };
+  }, []);
 
   const enrol = useMutation({
     mutationFn: (input: EnrolInput): Promise<EnrolResult> =>
@@ -152,14 +163,22 @@ export function Pair() {
         pairingSecret: input.pairingSecret,
         confirmReplace: (pinnedFingerprint, newFingerprint) =>
           new Promise<boolean>((resolve) => {
+            if (!mountedRef.current) {
+              resolve(false);
+              return;
+            }
+            const answer = (replace: boolean) => {
+              if (replaceAnswerRef.current !== answer) return;
+              replaceAnswerRef.current = null;
+              setReplacePrompt(null);
+              resolve(replace);
+            };
+            replaceAnswerRef.current = answer;
             setReplacePrompt({
               friendlyName: input.friendlyName,
               pinnedFingerprint,
               newFingerprint,
-              answer: (replace) => {
-                setReplacePrompt(null);
-                resolve(replace);
-              },
+              answer,
             });
           }),
       }),

@@ -149,6 +149,21 @@ class SecureRequestChannelsTest {
     }
 
     @Test
+    fun aCloseWhileTheConnectionOpens_endsTheCallWith503_andTheNextCallOpensANewConnection() = runTest {
+        val h = Harness(this)
+        h.relay.onNewSocket = { h.channels.close() }
+
+        val first = h.get()
+
+        assertEquals(503, first.status)
+        assertTrue(h.relay.sockets.single().cancelled)
+
+        h.relay.onNewSocket = null
+        assertEquals(200, h.get().status)
+        assertEquals(2, h.relay.sockets.size)
+    }
+
+    @Test
     fun aCloseCodeOfTheRelayBeforeTheHandshake_becomesTheStatusOfTheProxyRoute() = runTest {
         for ((code, status) in listOf(4001 to 401, 4010 to 401, 4003 to 403, 4012 to 503, 4028 to 503)) {
             val h = Harness(this)

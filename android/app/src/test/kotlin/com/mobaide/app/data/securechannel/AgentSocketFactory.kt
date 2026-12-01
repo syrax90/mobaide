@@ -36,11 +36,15 @@ internal class AgentSocketFactory(
     /** The HTTP status with which the relay refuses the upgrade, before any WebSocket exists. */
     var failUpgradeWith: Int? = null
 
+    /** Runs when the client asks for a socket, before the socket exists. */
+    var onNewSocket: (() -> Unit)? = null
+
     /** The agent's answer to one request, or null for no answer. */
     var respond: (JsonObject) -> String? = { """{"request_id":${it["request_id"]},"status":200,"body":[]}""" }
 
     inner class Socket(private val request: Request, private val listener: WebSocketListener) : WebSocket {
         val closes = ArrayList<Int>()
+        var cancelled = false
 
         /** The open request and then each request, as the agent read them. */
         val received = ArrayList<JsonObject>()
@@ -63,7 +67,9 @@ internal class AgentSocketFactory(
             return true
         }
 
-        override fun cancel() = Unit
+        override fun cancel() {
+            cancelled = true
+        }
 
         fun closeFromRelay(code: Int) = listener.onClosed(this, code, "")
 
@@ -91,6 +97,7 @@ internal class AgentSocketFactory(
     }
 
     override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+        onNewSocket?.invoke()
         val socket = Socket(request, listener)
         sockets += socket
         scope.launch {

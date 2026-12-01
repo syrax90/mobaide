@@ -86,8 +86,12 @@ class SecureRequestChannels(
         class Failed(val response: SecureResponse, val outcome: EnrolOutcome) : Opening
     }
 
-    private inner class Link(val agentId: String, val url: String, private val report: Boolean) :
-        WebSocketListener(), SecureTransport, SecureConnectionEvents {
+    private inner class Link(
+        val agentId: String,
+        val url: String,
+        private val report: Boolean,
+        params: SecureConnectionParams,
+    ) : WebSocketListener(), SecureTransport, SecureConnectionEvents {
 
         val opening = CompletableDeferred<Opening>()
         val pending = ConcurrentHashMap<String, CompletableDeferred<SecureResponse>>()
@@ -98,6 +102,11 @@ class SecureRequestChannels(
         @Volatile
         var gone = false
 
+        // Closed by this device (close(), a pin change), not by the network:
+        // the next call opens a new connection at once.
+        @Volatile
+        var closedLocally = false
+
         @Volatile
         private var raw: WebSocket? = null
 
@@ -106,12 +115,16 @@ class SecureRequestChannels(
 
         @Volatile
         private var sentMessage1 = false
-        lateinit var connection: SecureConnection
+        // Built with the link, so a close() from another thread finds it as soon
+        // as the link is in [links].
+        val connection = SecureConnection(params, this, this, scope, nowMs, timings, wake)
 
-        fun connect(params: SecureConnectionParams) {
-            connection = SecureConnection(params, this, this, scope, nowMs, timings, wake)
+        fun connect() {
+            if (done.get()) return
             val socket = sockets.newWebSocket(Request.Builder().url(url).build(), this)
             if (raw == null) raw = socket
+            // A shutDown() during the open saw no socket to close.
+            if (done.get()) socket.cancel()
         }
 
         override fun send(frame: ByteString): Boolean = raw?.send(frame) ?: false
@@ -213,6 +226,7 @@ class SecureRequestChannels(
 
         fun shutDown() {
             if (!done.compareAndSet(false, true)) return
+            closedLocally = true
             connection.close()
             finish(unavailable(OFFLINE_DETAIL), EnrolOutcome.Unreachable())
         }
@@ -254,7 +268,9 @@ class SecureRequestChannels(
             when (val opening = link.opening.await()) {
                 is Opening.Failed -> {
                     // Not a 401: the caller refreshes the token and calls again at once.
-                    if (opening.response.status == 503) recentFailures[agentId] = nowMs() to opening.response
+                    if (opening.response.status == 503 && !link.closedLocally) {
+                        recentFailures[agentId] = nowMs() to opening.response
+                    }
                     return@withTimeoutOrNull opening.response
                 }
                 Opening.Open -> Unit
@@ -283,10 +299,13 @@ class SecureRequestChannels(
      */
     suspend fun enrol(url: String, params: SecureConnectionParams): EnrolOutcome {
         require(params.pairingSecret != null) { "an enrolment needs a pairing secret" }
-        val link = Link(params.agentId, url, report = false)
-        link.connect(params)
-        val opening = withTimeoutOrNull(requestTimeoutMs) { link.opening.await() }
-        link.shutDown()
+        val link = Link(params.agentId, url, report = false, params)
+        val opening = try {
+            link.connect()
+            withTimeoutOrNull(requestTimeoutMs) { link.opening.await() }
+        } finally {
+            link.shutDown()
+        }
         return when (opening) {
             null -> EnrolOutcome.Unreachable()
             Opening.Open -> EnrolOutcome.Enrolled
@@ -304,12 +323,14 @@ class SecureRequestChannels(
     private fun linkFor(agentId: String, url: String, params: SecureConnectionParams): Link {
         while (true) {
             links[agentId]?.takeIf { !it.gone }?.let { return it }
-            val fresh = Link(agentId, url, report = true)
+            val fresh = Link(agentId, url, report = true, params)
             val raced = links.putIfAbsent(agentId, fresh)
             if (raced == null) {
-                fresh.connect(params)
+                fresh.connect()
                 return fresh
             }
+            // Never published: stop its connection, or its job stays in the scope.
+            fresh.connection.transportGone()
             if (raced.gone) links.remove(agentId, raced)
         }
     }
