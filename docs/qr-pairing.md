@@ -117,6 +117,20 @@ The link's origin is **not** derivable from `relay_url` (the relay's `PUBLIC_BAS
 
 The agent fleet auto-updates on a 60-minute poll, so until the release ships the web paste box and manual `POST /api/agents` are the day-one paths.
 
+### Version 2 code (`MOBA2`)
+
+proto-v8 adds a second code version for the secure channel. It appends the agent key, a one-time pairing secret and the agent ID. The agent adds them on the computer, so the relay never sees them. The wire rules are in [PROTOCOL.md, "Secure channel pairing code version 2"](../PROTOCOL.md#secure-channel-pairing-code-version-2); `tests/protocol_fixtures/pairing/qr_payload_v2.json` pins the parse.
+
+| Code | Carries | Shown by | What the device does |
+|---|---|---|---|
+| Pairing code | `nonce`, empty `agent_id` | `pair-qr`, `show-qr`, `re-pair`, only with the setting below | Claims the nonce as for `MOBA1`, then enrols |
+| Enrolment code | `agent_id`, empty `nonce` | `mobaide-agent devices add`, always | Enrols with an agent that its account already owns; no relay claim |
+
+- `MOBAIDE_AGENT_PAIRING_QR_VERSION=2` (environment or env file) turns on `MOBA2` pairing codes. It is off by default, because an app from before proto-v8 cannot read `MOBA2`.
+- `devices add` prints the QR, the text line and the `/pair#` link, as above. An enrolment code lives 10 minutes.
+- A `MOBA2` code holds a secret. The agent service never writes it to its log: the log says that a code is ready, and `mobaide-agent show-qr` shows it.
+- Android and iOS read a code by scanning. The web client reads it from the paste box or the link.
+
 ### Pairing WS URL is agent-derived
 
 The `/api/pairing/initiate` response intentionally omits a `ws_url` field. The agent computes the URL it dials from its own `RELAY_SERVER_URL` plus the response `nonce` (see `mobaide_agent/mobaide/agent/pairing_monitor._pairing_ws_url`):

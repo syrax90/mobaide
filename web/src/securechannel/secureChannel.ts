@@ -4,7 +4,7 @@
  * PROTOCOL.md "proto-v8" is the contract. A check on data from the wire that
  * fails throws `NoiseError`, and the caller must close the connection. A value
  * from the caller that cannot be used throws `RangeError` or `TypeError`;
- * nothing went on the wire. Nothing in the app uses this yet.
+ * nothing went on the wire. `secureSocket.ts` adds the timers and the writer.
  */
 import {
   CipherState,
@@ -171,6 +171,22 @@ export class Reassembler {
 }
 
 /**
+ * One message that is sealed one record at a time (PROTOCOL.md "Secure
+ * channel flow control"). The counter of a record is taken when `next` runs,
+ * so a ping can take the counter between two fragments of a long message.
+ */
+export interface MessageSealer {
+  /** How many records the message still needs. */
+  readonly remaining: number;
+  /**
+   * Encrypt the next fragment. Put the record on the wire before the next
+   * call of `next`, `seal` or `ping`: the receiver takes records in the order
+   * of their counters. Only a ping may come between two fragments.
+   */
+  next(): Promise<Bytes>;
+}
+
+/**
  * The two record ciphers of one connection, after the handshake.
  *
  * WebCrypto is asynchronous, so each direction runs its calls one after the
@@ -184,7 +200,8 @@ export class Reassembler {
  *
  * The channel holds no timer. The caller sends a ping on time and compares
  * `recordsAcked` with the time it sent each record (PROTOCOL.md "Secure channel
- * liveness").
+ * liveness"). For a long message, `sealByFragment` gives one record per step,
+ * so the caller can hold a fragment back and still send a ping.
  */
 export class SecureChannel {
   readonly handshakeHash: Bytes;
@@ -234,6 +251,49 @@ export class SecureChannel {
     });
     this.sendQueue = result.catch(() => undefined);
     return result;
+  }
+
+  /**
+   * Start one message that goes out fragment by fragment. Nothing is
+   * encrypted until `next` is called. The records are the same as those of
+   * `seal` when no ping comes between them. A message over the limit throws
+   * `RangeError` here; nothing went on the wire.
+   */
+  sealByFragment(message: Bytes): MessageSealer {
+    if (message.length > MAX_MESSAGE_LEN) {
+      throw new RangeError('message is too long');
+    }
+    // The last fragment is never empty after a "more" record, so a message of
+    // exactly n full fragments has n records, and an empty message has one.
+    const total = Math.max(1, Math.ceil(message.length / MAX_FRAGMENT_BODY_LEN));
+    let index = 0;
+    const next = (): Promise<Bytes> => {
+      const result = this.sendQueue.then(async () => {
+        if (index >= total) {
+          throw new RangeError('the message is complete');
+        }
+        if (!this.sentFirst && total !== 1) {
+          throw new RangeError('the first message must fit in one record');
+        }
+        this.sentFirst = true;
+        const last = index === total - 1;
+        const offset = index * MAX_FRAGMENT_BODY_LEN;
+        const body = message.subarray(offset, last ? message.length : offset + MAX_FRAGMENT_BODY_LEN);
+        index += 1;
+        const records = await this.encrypt([
+          concatBytes(Uint8Array.of(last ? KIND_FINAL : KIND_MORE), body),
+        ]);
+        return records[0] ?? NO_ASSOCIATED_DATA;
+      });
+      this.sendQueue = result.catch(() => undefined);
+      return result;
+    };
+    return {
+      get remaining() {
+        return total - index;
+      },
+      next,
+    };
   }
 
   /** A record with no message. It confirms the records received so far. */

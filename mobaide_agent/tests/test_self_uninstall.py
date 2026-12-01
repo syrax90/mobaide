@@ -80,6 +80,8 @@ def _make_install(prefix: Path) -> Path:
     )
     (prefix / "autoscan_templates.json").write_text("[]", encoding="utf-8")
     (prefix / "autoscan_templates.json.bak").write_text("{not json", encoding="utf-8")
+    (prefix / "secure_channel").mkdir()
+    (prefix / "secure_channel" / "agent_key.json").write_text("{}", encoding="utf-8")
     _make_voice_root(prefix / "voice")
     (prefix / "notes.txt").write_text("mine", encoding="utf-8")
     (prefix / "backups").mkdir()

@@ -16,10 +16,15 @@ enum SessionSocketURL {
             }
             guard let token = tokenStore.getAccessToken() else { return nil }
             guard let base = tokenStore.getRelayServerUrl() else { return nil }
+            // The session ID is one encoded part of the path. One that could
+            // change the shape of the path opens nothing.
+            guard let agentId = tokenStore.getAgentId(),
+                  let session = try? WireID.sessionPathSegment(sessionId)
+            else { return nil }
             return RelayRouting.agentWebSocketURLString(
                 relayServerURL: base,
-                path: "ws/session/\(sessionId)",
-                agentId: tokenStore.getAgentId(),
+                path: "ws/session/\(session)",
+                agentId: agentId,
                 token: token
             )
         }

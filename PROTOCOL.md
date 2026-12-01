@@ -6,8 +6,8 @@ The Mobaide system uses a single **integer** ``protocol_version`` as the authori
 
 On this page:
 
-* [proto-v8 (secure channel, not in use yet)](#proto-v8-secure-channel-not-in-use-yet)
-* [proto-v7 (current)](#proto-v7-current)
+* [proto-v8 (current)](#proto-v8-current)
+* [proto-v7 (superseded by proto-v8)](#proto-v7-superseded-by-proto-v8)
 * [proto-v6 (superseded by proto-v7)](#proto-v6-superseded-by-proto-v7)
 * [proto-v5 (superseded by proto-v6)](#proto-v5-superseded-by-proto-v6)
 * [proto-v4 (superseded by proto-v5)](#proto-v4-superseded-by-proto-v5)
@@ -17,10 +17,11 @@ On this page:
 * [proto-v1 (superseded by proto-v2)](#proto-v1-superseded-by-proto-v2)
 * [How to bump](#how-to-bump)
 
-## proto-v8 (secure channel, not in use yet)
+## proto-v8 (current)
 
-* Specified: 2026-11-30. No component speaks proto-v8 yet.
-* ``PROTOCOL_VERSION`` stays ``7`` and no client constant changes. The release that turns the secure channel on changes the constants and follows [How to bump](#how-to-bump).
+* Specified: 2026-11-30. In use from 2026-12-01, in compatible mode: a device that is enrolled with an agent uses the secure channel for all traffic to that agent, and every other pair of device and agent works as in proto-v7.
+* The constants are in [Secure channel version constants](#secure-channel-version-constants).
+* Everything in proto-v7 stays valid. proto-v8 adds the secure channel and changes no plaintext message.
 * This chapter is the contract for the end-to-end **secure channel** between one device and one agent. The relay moves the bytes of a secure channel. It cannot read them and cannot change them.
 
 The agent (Python), Android, iOS and web each have their own implementation of this chapter. All four must pass the shared test vectors (see [Secure channel test vectors](#secure-channel-test-vectors)).
@@ -165,8 +166,26 @@ The relay can hold a record back and deliver it later. Without a limit, it could
 * After its first record, each side sends a ping every 30 seconds.
 * A side closes the connection with ``4027`` when a record that it sent 90 seconds ago is still not confirmed. It then stops using the channel, so a record that arrives later has no effect.
 * A count is never lower than the count before it, and never higher than the number of records that the receiver of the ping has sent. A different count closes the connection with ``4021``.
-* A ping can arrive between the fragments of a message.
+* A ping can arrive between the fragments of a message. A side also sends a ping when the [flow control](#secure-channel-flow-control) rule asks for one.
+* Both sides measure these times with a clock that keeps counting while the computer or the device sleeps, and each side checks the limit at once when it wakes. So a record that the relay held over a sleep has no effect. The agent closes every connection with ``4027`` when it finds that the computer slept.
 * So the relay can delay a record by about 90 seconds at most. It can also cut a connection after any record. A device cannot tell such a cut from a network fault.
+
+### Secure channel flow control
+
+A confirmation travels only in a ping. Without a rule, a long message on a slow link stays unconfirmed past the 90-second limit, and the connection closes again after each reconnect. So each side limits what it has on the wire, and each side confirms early while a lot arrives.
+
+| Name | Value |
+|------|-------|
+| Window | 524,288 bytes |
+| Confirm step | 131,072 bytes |
+
+All sizes are whole records as they are on the wire.
+
+* **Receiver.** When the records that a side received since its last ping total the confirm step or more, it sends a ping at once. It does not wait for the 30-second timer.
+* **Sender.** A side does not put a final or a "more" record on the wire while the records that it sent and that are not confirmed total the window or more. It waits for a ping. A ping is never held back, and a side still sends its own pings while it waits.
+* A side encrypts each fragment just before the fragment goes out. So a ping can take the next counter between two fragments of a long message.
+* The 90-second limit of a record starts when the record goes on the wire, not when its message entered a queue.
+* A link that moves less than about 8 KiB each second cannot carry a long message inside the limit. The connection then closes with ``4027``.
 
 ### Secure channel fragments
 
@@ -198,7 +217,7 @@ The first message in each direction opens the connection. Both are JSON objects 
 |---------|----------------------------|---------|
 | ``device_not_enrolled`` | ``4022`` | The device key is not on the device list, and the request has no pairing secret. |
 | ``pairing_refused`` | ``4023`` | The pairing secret is wrong, used or expired, or it came on a connection that is not a ``requests`` connection. |
-| ``open_refused`` | ``4024`` | The open request is not valid, or the agent cannot serve this connection (for example the session does not exist). |
+| ``open_refused`` | ``4024`` | The open request is not valid, or the agent cannot serve this connection (for example Auto Scan is not configured). |
 
 Rules:
 
@@ -270,9 +289,12 @@ These codes are in the application-private range, next to the codes in [Applicat
 | 4022 | ``SECURE_CHANNEL_DEVICE_NOT_ENROLLED`` | Agent | Open result ``device_not_enrolled``. |
 | 4023 | ``SECURE_CHANNEL_PAIRING_REFUSED`` | Agent | Open result ``pairing_refused``. |
 | 4024 | ``SECURE_CHANNEL_OPEN_REFUSED`` | Agent | Open result ``open_refused``. Also: the agent closed a new connection because too many connections wait for an open request. That case has no open result, and the device tries again later. |
-| 4025 | ``SECURE_CHANNEL_QUEUE_FULL`` | Relay | A queue of this secure connection is full. The relay does not drop a record. |
+| 4025 | ``SECURE_CHANNEL_QUEUE_FULL`` | Relay or agent | A queue of this secure connection is full. No record is dropped. |
 | 4026 | ``SECURE_CHANNEL_REQUIRED`` | Agent | An agent in strict mode refused a connection that is not a secure channel. |
 | 4027 | ``SECURE_CHANNEL_TIMEOUT`` | Device or agent | An open request or an open result did not arrive in time, or a record was not confirmed in time (see [Secure channel liveness](#secure-channel-liveness)). |
+| 4028 | ``SECURE_CHANNEL_UNAVAILABLE`` | Relay | The agent's tunnel does not serve secure connections (an older agent, or an agent that cannot read its key store). |
+
+The relay also uses ``4012`` (agent offline for a moment) on a secure connection: the agent's tunnel closed or was replaced. The device connects again with a new handshake.
 
 The agent cannot close the device's WebSocket itself. It asks the relay to close it with the code.
 
@@ -313,18 +335,164 @@ The handshake vectors also hold pings with their counts.
 
 The agent implements both sides of the handshake. A client implements only the device side, so it skips the list ``rejected_message_1``.
 
+### Secure channel version constants
+
+Introduced: 2026-12-01.
+
+| Component | Setting |
+|-----------|---------|
+| Python support: both ``mobaide_agent`` and ``central_server`` | ``PROTOCOL_VERSION = 8``, ``SUPPORTED_PROTOCOL_VERSIONS = (6, 7, 8)``, ``MIN_CLIENT_PROTOCOL_VERSION = 6``, ``SECURE_CHANNEL_MIN_PROTOCOL_VERSION = 8`` |
+| Android, iOS, web | ``APP_PROTOCOL_VERSION = 8`` |
+
+* The relay still accepts proto-v6 and proto-v7 agents, and apps from before the secure channel. They use the plaintext paths of proto-v7, which do not change.
+* Deploy the relay first, then the agent, then the clients. A proto-v8 agent that meets a relay without proto-v8 is closed with ``4002`` and waits.
+* An agent tells the relay that it serves secure connections with ``"secure_channel": true`` in the ``capabilities`` of its tunnel ``auth`` message. The relay opens a secure connection only to a tunnel that negotiated version 8 or higher and sent this capability.
+* A client reads ``agent_protocol_version`` from ``GET /api/agents`` as a hint: 8 or higher means "this computer can use the secure channel". The hint only selects the text that the client shows. It never selects plaintext for a paired device (see [Secure channel client rules](#secure-channel-client-rules)).
+
+### Secure channel relay route
+
+A device opens each secure connection on one relay route:
+
+```text
+wss://<relay>/relay/ws/secure/{agent_id}/{purpose}?token=<mobile access token>[&session_id=<id>]
+```
+
+* ``purpose`` is the name from the purpose table: ``session_io``, ``sessions_list``, ``events``, ``autoscan`` or ``requests``.
+* ``session_id`` is present for ``session_io`` only. It has at most 255 bytes.
+* The token and the account checks are the same as on the proto-v7 routes ``/relay/ws/…``, with the same close codes (``4001``, ``4003``, ``4010``, ``4012``).
+* The relay closes with ``1003`` for an unknown purpose or a wrong ``session_id``, with ``1009`` for a binary message over 65,535 bytes, and with ``4028`` when the agent's tunnel does not serve secure connections.
+* The relay ignores a text message from the device.
+
+The relay gives the connection a **connection ID** (32 hex characters). The device never sees it. Between the relay and the agent, every message of the connection travels in a tunnel envelope of the channel type ``0x20`` (``CH_SECURE``). The envelope's session ID field holds the connection ID, and its payload is the WebSocket binary message, unchanged.
+
+Control messages on the tunnel (``CH_CONTROL``, JSON):
+
+| Message | Direction | Fields | Meaning |
+|---------|-----------|--------|---------|
+| ``secure_open`` | relay → agent | ``connection_id``, ``purpose``, ``session_id`` (for ``session_io``) | A device connection opened. The agent now waits for handshake message 1. The purpose and the session ID are hints for the prologue only. |
+| ``secure_close`` | relay → agent | ``connection_id`` | The device connection is gone. |
+| ``secure_close`` | agent → relay | ``connection_id``, ``code`` | Close the device connection with this code, after the frames that the agent sent before. The relay accepts ``4020`` to ``4027`` and ``4012``; it uses ``1000`` for any other value. |
+| ``plaintext_streams`` | relay → agent | ``events``, ``sessions_list`` (counts), ``sessions`` (session ID → count) | How many plaintext clients listen to each stream of this agent. See [Secure channel in compatible mode](#secure-channel-in-compatible-mode). |
+
+Rules:
+
+* The relay sends ``secure_open`` before the first envelope of a connection, and keeps the order of the envelopes of each connection.
+* The relay never drops an envelope of a secure connection. The queue from the agent to one device holds at most 4,096 frames and 24 MiB. The frames from all devices that wait for one agent hold at most 32 MiB. Over a limit, the relay closes that device connection with ``4025``.
+* The agent closes with ``4025`` too: when a device sends frames faster than the agent can read them (1,024 frames wait), when a device leaves 64 "too many requests" answers of the request channel unread, and when a chat session is too far ahead of the device.
+* When the agent's tunnel closes or a new tunnel replaces it, the relay closes every secure connection of that agent with ``4012``. The device connects again.
+* The agent answers an envelope for a connection ID that it does not know with ``secure_close`` and the code ``4012``.
+* An agent that cannot read its key store answers each ``secure_open`` with ``secure_close`` and the code ``4024``. It makes no new key in place of the one it cannot read.
+
+### Secure channel in compatible mode
+
+Until strict mode exists, an agent serves the secure channel and the proto-v7 plaintext paths together.
+
+* **Session I/O.** After the open result, the agent sends the same frames as a proto-v7 attach: the state frame, ``FRAME_REPLAY``, the output chunks, ``FRAME_REPLAY_END``, and then the live frames. They go only to the device that opened the connection. When a device is more than 4 MiB of output behind, the agent does not send output with holes: it sends the same attach frames again on the same connection, with the current state of the session. For a chat session it closes the connection with ``4025`` instead, because the replay does not hold a chat timeline. The client connects again and sends ``sync``. For a session that the agent does not have, the open result is still ``ok``, and the agent sends the state frame ``stopped``, as on the plaintext path.
+* **Session list.** The agent sends the current list, then each update.
+* **Events.** The agent first sends the snapshot events (``sessions.changed``, ``projects.changed``, ``voice.changed``, ``agent_settings.changed``) to this device only, then each event.
+* **Auto Scan.** One stream for each connection, with the same messages as the proto-v7 stream. The agent refuses the connection with ``open_refused`` when Auto Scan is not configured or too many streams are open.
+* **Requests.** See [Secure channel request channel](#secure-channel-request-channel). Two more answers exist: ``429`` with ``{"detail": "too_many_requests"}`` when the agent holds 20,000 request IDs of the last 15 minutes for this device key, and ``503`` when 64 requests of one connection wait.
+* **Plaintext only on demand.** A relay that sends ``"plaintext_streams": true`` in the ``capabilities`` of ``auth_ok`` reports its plaintext listeners: it sends ``plaintext_streams`` after ``auth_ok`` and each time a plaintext client of this agent connects or leaves. Each message holds all counts. While a count is zero, the agent sends that stream (the output of one session, the session list, or the events) only inside secure connections. So the traffic of a session that only enrolled devices use does not pass the relay in plaintext. A ``mobile_session_attach`` or ``request_events_snapshot`` notice also counts as one listener, in case a count message was lost. A relay without this capability gets every stream, as in proto-v7.
+* **A removed device.** ``mobaide-agent devices remove`` ends the secure channel of a device. Until strict mode, a device with a valid relay token still reaches the plaintext paths. To block a lost device fully, the user also removes it from the account.
+* **Limits of compatible mode.** The agent still trusts the relay on the plaintext paths. So a relay that an attacker controls can ask for a plaintext stream, send its own requests, and show a paired computer under a new agent ID, for which no device has a pin. Only strict mode removes these limits. A device shows each computer that it reaches in plaintext as "Not encrypted".
+* **Notifications and custom agent types** do not change in this step. The agent still sends each attention alert to the relay in plaintext, and a custom agent type starts only on the plaintext proxy route.
+* A request that started runs to its end when its connection closes. Its response is lost, and a repeat with the same ID gets ``409``.
+* The agent keeps the request IDs in memory. They do not survive an agent restart, so a device does not send a request that is not a ``GET`` again by itself.
+* The agent writes each request-channel call that is not a ``GET`` to its audit log with the device key prefix, the device name and the platform. It also records each enrolment.
+
+### Secure channel pairing code version 2
+
+Version 2 of the pairing QR and of the pairing link carries the agent key and a one-time pairing secret. The agent adds both on the computer. The relay never receives them.
+
+```text
+MOBA2|{relay_url}|{nonce}|{trust_key_fp}|{exp_unix}|{agent_key}|{pairing_secret}|{agent_id}
+```
+
+| Field | Rule |
+|-------|------|
+| ``relay_url``, ``trust_key_fp``, ``exp_unix`` | As in ``MOBA1`` (docs/qr-pairing.md). |
+| ``nonce`` | The relay's pairing nonce, or empty. |
+| ``agent_key`` | The agent public key, 64 lowercase hex characters. |
+| ``pairing_secret`` | 32 random bytes, 64 lowercase hex characters. One use. |
+| ``agent_id`` | The agent ID (1 to 64 characters from ``[A-Za-z0-9_-]``), or empty. |
+
+Exactly one of ``nonce`` and ``agent_id`` is present. So there are two kinds of code:
+
+* **Pairing code** (``nonce`` present). The computer is not paired yet. The device claims the nonce at the relay as for ``MOBA1``, takes the ``agent_id`` from the claim response, and then enrols.
+* **Enrolment code** (``agent_id`` present). The computer is already paired. ``mobaide-agent devices add`` shows it. The device must be signed in to the account that owns the agent: the agent ID must be in the agent list of that account. It makes no relay claim. The ``relay_url`` of an enrolment code refuses nothing, because a client often knows the same relay under a different URL. It only selects the error text when the agent is not in the list.
+
+To enrol, the device opens a ``requests`` connection to the agent with the ``agent_key`` of the code as the agent key, and sends the ``pairing_secret`` in the open request. When the open result is ``ok``, the device pins the agent key.
+
+Rules:
+
+* The text has exactly eight fields. ``tests/protocol_fixtures/pairing/qr_payload_v2.json`` pins the parse rules for all four implementations.
+* A client reads ``MOBA1`` and ``MOBA2``. Where it accepts a code, it also accepts the link form.
+* The link form is ``{web origin}/pair#{base64url(code), no padding}``, as for ``MOBA1``. The fragment never reaches a server. The web page removes the fragment from the address bar and from its own storage before it uses the code, and never logs it.
+* Each code that the agent shows has its own pairing secret. The agent stores only the SHA-256 hash of the secret and the expiry. The secret expires 120 seconds after ``exp_unix``, because the device connects to the agent after its relay claim.
+* An enrolment code lives 10 minutes.
+* The agent shows ``MOBA1`` for a new pairing until the setting ``MOBAIDE_AGENT_PAIRING_QR_VERSION=2`` is in its environment or its env file. An app from before the secure channel cannot read ``MOBA2``. An enrolment code is always ``MOBA2``.
+* A code holds a secret. No component writes a ``MOBA2`` text or a pairing link to a log. The agent service prints a ``MOBA2`` pairing code only to a terminal; to its log it writes that a code is ready, and ``mobaide-agent show-qr`` shows the code.
+* The relay supplies ``exp_unix`` of a pairing code. The agent lets a pairing secret live at most 15 minutes, plus the 120 seconds.
+* An agent ID has 1 to 64 characters from ``[A-Za-z0-9_-]``. The agent refuses a credential push with a different agent ID, and a client refuses such an ID wherever it meets one.
+
+### Secure channel client rules
+
+A device keeps, for each agent ID, at most one pinned agent key. These rules give every client the same behaviour.
+
+| The device has | The agent says (hint) | The device does | The device shows |
+|----------------|-----------------------|-----------------|------------------|
+| A pinned key | Anything | Opens only secure connections. Sends every agent API call on the request channel. | "Encrypted" |
+| No pinned key | Version 8 or higher | Uses the proto-v7 plaintext paths. | "Not encrypted. Secure this computer." with the steps to scan an enrolment code |
+| No pinned key | Version 7 or lower | Uses the proto-v7 plaintext paths. | "Not encrypted. Update Mobaide on your computer." |
+| A key store that it cannot read | Anything | Opens no connection to an agent. | That the keys cannot be read, and how to try again |
+
+* **Device key.** The device makes its key at the first sign-in after the update, one key for each account. An explicit sign-out and an account deletion that the user asks for on this device delete the key and the pinned agent keys of that account. An expired session keeps them. A close code or a server message alone never deletes them. Enrolment reads the device key and never makes one.
+* **One decision for the whole device.** The relay supplies the user ID at sign-in. So a pin for an agent ID under any account on this device forbids plaintext to that agent. When the signed-in account has no pin for it, the device opens no connection to that agent and shows "This computer is secured by another account on this device." with the steps to scan a code. A user ID that is missing or not valid, or keys that are not loaded yet, also mean that the device opens no agent connection.
+* **IDs.** A client treats an agent ID and a session ID as values. It refuses an agent ID that does not match ``[A-Za-z0-9_-]{1,64}``. It percent-encodes a session ID in a path and refuses one that is empty, is ``.`` or ``..``, has more than 255 bytes, or holds ``/``, ``?``, ``#`` or a control character. A user ID is valid when it matches ``[A-Za-z0-9_-]{1,64}``. A client that decides between the secure route and the plaintext route from a URL refuses a URL that it cannot read. It never sends such a request in plaintext.
+* **Pairing order.** After a pairing code or an enrolment code, the device completes the ``requests`` connection with the pairing secret before it opens any other connection to that agent.
+* **Pin.** The device pins the agent key only after the open result ``ok`` of that connection. When a different key is already pinned for the agent ID, under any account on this device, the device asks the user before it pins the new key. The question names the computer and shows the fingerprint of the saved key and of the new key.
+* **Refused.** The open result ``device_not_enrolled`` means that the agent no longer lists this device. The device keeps its pin, opens no plaintext connection, and shows "This device was removed from this computer" with the steps to scan a new code.
+* **Key changed.** A handshake that fails three times in a row while the agent is online means that the device cannot prove the agent. The device shows "This computer's key changed" with the steps to pair again at the computer. It keeps trying with its normal backoff. Before the third failure it shows only its normal reconnect text.
+* **Custom agent types.** A session create for a custom agent type fails with ``400`` on the request channel (see the exception in [Secure channel request channel](#secure-channel-request-channel)). The client shows "Custom agent types cannot start on an encrypted computer yet." It does not send that request in plaintext.
+* **Requests.** The device keeps one ``requests`` connection for each agent that it talks to. It opens the connection again when it is needed. It applies the 30-second limit and the ``503`` and ``409`` rules of the request channel.
+* **Liveness.** After the open request, the device sends a ping every 30 seconds and closes with ``4027`` when a record that it sent 90 seconds ago is not confirmed. Its clock counts the time that the device or the page was asleep. It puts records and pings on the wire through one writer.
+* **Fingerprint.** A client shows the fingerprint of a pinned agent key as the SHA-256 hash of the 32 key bytes: 64 lowercase hex characters in 16 groups of four, with one space between groups. ``mobaide-agent key`` prints the same text at the computer.
+* **Browser.** The secure channel needs X25519 in Web Crypto: Chrome or Edge 133, Firefox 130, Safari 17. An older browser shows "Update your browser" for a pinned agent.
+
+### Secure channel commands at the computer
+
+A person at the computer is the root of trust. These commands change the files that the running agent reads. No message from the relay or from a device can do the same in this step.
+
+| Command | Effect |
+|---------|--------|
+| ``mobaide-agent devices`` | Lists the enrolled devices: name, platform, the start of the device key, when added, when last seen. |
+| ``mobaide-agent devices add`` | Shows an enrolment code as a QR, a text line and a link, and waits until a device uses it. |
+| ``mobaide-agent devices remove <number or key start>`` | Removes a device. The running agent closes its connections within a few seconds. |
+| ``mobaide-agent key`` | Prints the fingerprint of the agent key. |
+| ``mobaide-agent key replace`` | Makes a new agent key, removes every device, and restarts the agent. Each device must pair again. |
+| ``mobaide-agent pair-qr``, ``show-qr``, ``re-pair`` | Show a pairing code, as before. With the version 2 setting the code is ``MOBA2``. |
+
+The agent keeps its key, the device list and the pairing-secret hashes in ``<prefix>/secure_channel/``, in files that only the owner can read. An update and a reinstall keep this folder. An uninstall deletes it. The agent makes its key at the first start.
+
+The command that changes the mode comes with strict mode.
+
+### Secure channel rollout counts
+
+The relay counts device connections for the release gates. It records no content.
+
+* The ``monitoring.sample`` log line has ``channel_connections``: counts since the relay started, with keys of the form ``{secure|plaintext}|{agent version}|{android|ios|web|unknown}``.
+* The device registry has ``last_secure_at`` and ``last_plaintext_at`` for each device. The relay writes each value at most once in 10 minutes. A plaintext proxy request also sets ``last_plaintext_at``.
+
 ### Secure channel: not yet specified
 
-The step that turns the secure channel on adds these parts to this chapter:
+Later steps add these parts to this chapter:
 
-* The relay routes for secure connections and for the request channel.
-* The connection ID that the relay gives each device connection, and the notices that tell the agent when a connection opens and closes.
-* The agent capability that tells a client that the secure channel exists, and the new version constants.
-* Version 2 of the pairing QR and of the pairing link, which carry the agent key and the pairing secret.
-* The orders that add and remove a device, and the commands at the computer.
+* The orders that add and remove a device from an enrolled device.
+* Strict mode, and the command that changes the mode.
 * How a custom agent type gets its launch command without the relay.
+* Alerts that carry no content outside the secure channel.
 
-## proto-v7 (current)
+## proto-v7 (superseded by proto-v8)
 
 ### Version constants and rollout order
 
@@ -2440,7 +2608,7 @@ The following codes are used in the application-private range (4000–4999). The
 | 4011 | ``WS_CLOSE_ADMIN_FORCE_DISCONNECT`` | server → client/agent | Admin issued a non-destructive force-disconnect. Credentials remain valid; the client/agent **may** reconnect. Deliberately distinct from 4001 so Android does not treat this as an auth failure. |
 | 4012 | ``WS_CLOSE_AGENT_TRANSIENT_OFFLINE`` | server → mobile client | The mobile client tried to attach to a per-agent relay endpoint while the agent's tunnel was not currently connected (transient: agent restart, crash, network blip, deploy). Details below. |
 
-The codes ``4020`` to ``4027`` belong to the proto-v8 secure channel, which is not in use yet. See [Secure channel close codes](#secure-channel-close-codes).
+The codes ``4020`` to ``4028`` belong to the proto-v8 secure channel. See [Secure channel close codes](#secure-channel-close-codes).
 
 ### Close code 4001 details
 

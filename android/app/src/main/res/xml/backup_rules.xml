@@ -17,6 +17,7 @@
     <exclude domain="sharedpref" path="mobaide_connections.xml" />
     <exclude domain="sharedpref" path="mobaide_user_identity.xml" />
     <exclude domain="sharedpref" path="mobaide_secure_channel.xml" />
+    <exclude domain="sharedpref" path="mobaide_secure_channel_deletes.xml" />
     <exclude domain="file" path="datastore/device_identity.preferences_pb" />
     <exclude domain="file" path="datastore/ads_conversion.preferences_pb" />
 </full-backup-content>

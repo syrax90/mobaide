@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { closeAttentionNotification } from '../../notifications/notificationService';
 import { isChatSession } from '../../protocol/dto/session';
+import { isValidAgentId, isValidSessionId } from '../../protocol/ids';
 import { useAgentEvents, useConnectionStore, useSessionsSynced } from '../../realtime';
 import { agentEventsChannelName } from '../../realtime/channels';
 import { useVisibleSessionStore } from '../../stores/visibleSessionStore';
@@ -28,7 +29,13 @@ type SessionUi = 'chat' | 'terminal';
  */
 export function SessionRoute() {
   const { agentId, sessionId } = useParams();
-  if (agentId === undefined || sessionId === undefined) {
+  // A link or a notification gives these IDs. One that is not valid opens nothing.
+  if (
+    agentId === undefined ||
+    sessionId === undefined ||
+    !isValidAgentId(agentId) ||
+    !isValidSessionId(sessionId)
+  ) {
     return (
       <section className="page">
         <h1>Session not specified</h1>

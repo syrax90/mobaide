@@ -15,6 +15,7 @@ import com.mobaide.app.data.network.dto.PairingClaimRequest
 import com.mobaide.app.data.network.dto.PairingClaimResponse
 import com.mobaide.app.data.network.dto.ReRegisterAgentResponse
 import com.mobaide.app.data.network.dto.TrustPinResponse
+import com.mobaide.app.data.securechannel.isValidAgentId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,7 +35,9 @@ class AgentRepository(
 
     suspend fun refreshAgents() {
         val token = userIdentityStore.requireAccessToken()
-        _agents.value = centralApi.listAgents(token)
+        // An agent whose ID is not valid is refused here, where it enters:
+        // no row, no pin, no connection, no call.
+        _agents.value = centralApi.listAgents(token).filter { isValidAgentId(it.agent_id) }
     }
 
     /**
@@ -84,6 +87,7 @@ class AgentRepository(
         mobileDeviceId: String,
         mobileDeviceName: String?,
     ): MobileTokenResponse {
+        requireAgentId(agentId)
         val token = userIdentityStore.requireAccessToken()
         return centralApi.getMobileTokens(
             token,
@@ -127,6 +131,7 @@ class AgentRepository(
                 friendly_name = friendlyName,
             ),
         )
+        requireAgentId(response.agent_id)
         runCatching { refreshAgents() }
         return response
     }
@@ -171,6 +176,7 @@ class AgentRepository(
                 friendly_name = friendlyName,
             ),
         )
+        requireAgentId(response.agent_id)
         runCatching { refreshAgents() }
         return response
     }
@@ -180,6 +186,10 @@ class AgentRepository(
             userIdentityStore.requireAccessToken(),
             requestId,
         )
+    }
+
+    private fun requireAgentId(agentId: String) {
+        if (!isValidAgentId(agentId)) throw IllegalStateException("The server sent a computer ID that is not valid.")
     }
 
     suspend fun getTrustPin(): TrustPinResponse =

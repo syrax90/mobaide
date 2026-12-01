@@ -9,6 +9,7 @@ import com.mobaide.app.data.network.dto.DtoFixtureRoundTripTest
 import com.mobaide.app.data.securechannel.SecureChannelVectorTest
 import com.mobaide.app.data.voice.Pcm16GoldenTest
 import com.mobaide.app.ui.agents.QrPayloadFixtureTest
+import com.mobaide.app.ui.agents.QrPayloadV2FixtureTest
 import com.mobaide.app.ui.autoscan.AnsiSgrFixtureTest
 import com.mobaide.app.ui.terminal.KeyChordFixtureTest
 
@@ -31,6 +32,7 @@ internal object ProtocolFixtureCoverage {
         "frames/terminal_frames.json" to TerminalFramesFixtureTest::class.java.name,
         "keys/key_chords.json" to KeyChordFixtureTest::class.java.name,
         "pairing/qr_payload.json" to QrPayloadFixtureTest::class.java.name,
+        "pairing/qr_payload_v2.json" to QrPayloadV2FixtureTest::class.java.name,
         "relay/relay_mapping.json" to RelayMappingFixtureTest::class.java.name,
         "voice/pcm16_chunks.json" to Pcm16GoldenTest::class.java.name,
         "secure_channel/" to SecureChannelVectorTest::class.java.name,

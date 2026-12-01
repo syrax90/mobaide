@@ -191,6 +191,29 @@ class SecureChannel internal constructor(
         }
     }
 
+    /**
+     * [seal], one record for each call of next(). A ping can then go between
+     * the fragments of a long message. Put the records on the wire in the
+     * order of the calls, through the one writer.
+     */
+    fun sealEach(message: ByteArray): Iterator<ByteArray> {
+        val fragments = fragmentMessage(message)
+        synchronized(sendLock) {
+            require(sentFirst || fragments.size == 1) { "the first message must fit in one record" }
+        }
+        val pending = fragments.iterator()
+        return object : Iterator<ByteArray> {
+            override fun hasNext(): Boolean = pending.hasNext()
+
+            override fun next(): ByteArray {
+                val fragment = pending.next()
+                return synchronized(sendLock) {
+                    encrypt(listOf(fragment)).single().also { sentFirst = true }
+                }
+            }
+        }
+    }
+
     /** A record with no message. It confirms the records received so far. */
     fun ping(): ByteArray = synchronized(sendLock) {
         require(sentFirst) { "a ping cannot be the first record" }

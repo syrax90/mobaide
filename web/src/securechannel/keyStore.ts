@@ -9,10 +9,8 @@
  * The store never replaces a key by itself. A read that fails rejects, and a
  * stored value that is not valid rejects with `KeyStoreError`: "cannot read" is
  * never "no key".
- *
- * Nothing in the app uses this yet: no key is made before the secure channel
- * is turned on.
  */
+import { isValidAgentId } from '../protocol/ids';
 import { DH_LEN, generateKeyPair, type Bytes, type X25519KeyPair } from './noiseIk';
 
 const DB_NAME = 'mobaide-secure-channel';
@@ -69,12 +67,35 @@ function checkPublicKey(publicKey: Bytes): void {
   }
 }
 
+function checkAgentId(agentId: string): void {
+  if (!isValidAgentId(agentId)) {
+    throw new RangeError('the agent ID is not valid');
+  }
+}
+
+/** One pinned agent key of this device, with the account that pinned it. */
+export interface DevicePin {
+  userId: string;
+  agentId: string;
+  key: Bytes;
+}
+
 function sameBytes(a: Bytes, b: Bytes): boolean {
   return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
 
 export class SecureChannelKeyStore {
   private readonly factory: IDBFactory;
+  // The browser makes an empty database when the old one is gone. A database
+  // that this page already used and that is made again was lost meanwhile:
+  // from then on every call rejects, so "lost" is never read as "no key".
+  private usedBefore = false;
+  private lost = false;
+  // One open database for the page. Every agent connection and every agent
+  // API call reads the pins, and opening the database each time costs more
+  // than the read.
+  private db: IDBDatabase | null = null;
+  private opening: Promise<IDBDatabase> | null = null;
 
   constructor(factory: IDBFactory = indexedDB) {
     this.factory = factory;
@@ -107,12 +128,97 @@ export class SecureChannelKeyStore {
     );
   }
 
+  /** Every agent key pinned for one account, by agent ID. */
+  async pinnedAgentKeys(userId: string): Promise<Map<string, Bytes>> {
+    // An agent entry is `[userId, 'agent', agentId]`. A shorter array sorts
+    // before it and an array sorts after every string, so this range holds
+    // exactly the agent entries of this account.
+    const range = IDBKeyRange.bound([userId, 'agent'], [userId, 'agent', []]);
+    return this.run('readonly', async (store) => {
+      const [ids, values] = await Promise.all([
+        settled(store.getAllKeys(range)),
+        settled(store.getAll(range) as IDBRequest<unknown[]>),
+      ]);
+      const pinned = new Map<string, Bytes>();
+      ids.forEach((id, index) => {
+        const agentId = Array.isArray(id) ? id[2] : undefined;
+        const key = asPublicKey(values[index]);
+        if (typeof agentId !== 'string' || key === null) {
+          throw new KeyStoreError('the stored agent key is not valid');
+        }
+        pinned.set(agentId, key);
+      });
+      return pinned;
+    });
+  }
+
+  /**
+   * Every pin for one agent ID, under any account of this device. The relay
+   * names the account at sign-in, so "may this device use plaintext for this
+   * agent" must not depend on the account alone.
+   */
+  async pinsForAgent(agentId: string): Promise<DevicePin[]> {
+    return (await this.devicePins()).filter((pin) => pin.agentId === agentId);
+  }
+
+  /** Every pinned agent key of this device, under every account. */
+  async devicePins(): Promise<DevicePin[]> {
+    return this.run('readonly', async (store) => {
+      // Two requests for the whole store: both come back in key order.
+      const [ids, values] = await Promise.all([
+        settled(store.getAllKeys()),
+        settled(store.getAll() as IDBRequest<unknown[]>),
+      ]);
+      const pins: DevicePin[] = [];
+      ids.forEach((id, index) => {
+        if (!Array.isArray(id) || id.length !== 3 || id[1] !== 'agent') return;
+        const [userId, , agentId] = id;
+        const key = asPublicKey(values[index]);
+        if (typeof userId !== 'string' || typeof agentId !== 'string' || key === null) {
+          throw new KeyStoreError('the stored agent key is not valid');
+        }
+        pins.push({ userId, agentId, key });
+      });
+      return pins;
+    });
+  }
+
+  /**
+   * Pins an agent key for the device key that proved itself to that agent, in
+   * one transaction. Rejects with `KeyStoreError` when the account no longer
+   * holds that device key (a sign-out deleted it meanwhile), so a pin never
+   * outlives the key that it belongs to and no key comes back. Without
+   * `replace` it also rejects when a different key is pinned.
+   */
+  async pinAgentKeyForDevice(
+    userId: string,
+    agentId: string,
+    publicKey: Bytes,
+    devicePublicKey: Bytes,
+    replace: boolean,
+  ): Promise<void> {
+    checkAgentId(agentId);
+    checkPublicKey(publicKey);
+    await this.run('readwrite', async (store) => {
+      const device = asKeyPair(await settled(store.get(deviceKeyId(userId))));
+      if (device === null || !sameBytes(device.publicKey, devicePublicKey)) {
+        throw new KeyStoreError('the device key of this account is gone');
+      }
+      const pinned = asPublicKey(await settled(store.get(agentKeyId(userId, agentId))));
+      if (pinned !== null && !sameBytes(pinned, publicKey) && !replace) {
+        throw new KeyStoreError('a different key is pinned for this agent');
+      }
+      await settled(store.put(new Uint8Array(publicKey), agentKeyId(userId, agentId)));
+    });
+  }
+
   /**
    * Pins the key of a newly paired agent. Rejects with `KeyStoreError` when a
    * different key is already pinned for it: only `replacePinnedAgentKey`
    * changes a pin.
    */
   async pinAgentKey(userId: string, agentId: string, publicKey: Bytes): Promise<void> {
+    checkAgentId(agentId);
     checkPublicKey(publicKey);
     await this.run('readwrite', async (store) => {
       const pinned = asPublicKey(await settled(store.get(agentKeyId(userId, agentId))));
@@ -127,6 +233,7 @@ export class SecureChannelKeyStore {
 
   /** Call only after the user confirmed that they pair this computer again. */
   async replacePinnedAgentKey(userId: string, agentId: string, publicKey: Bytes): Promise<void> {
+    checkAgentId(agentId);
     checkPublicKey(publicKey);
     await this.run('readwrite', (store) =>
       settled(store.put(new Uint8Array(publicKey), agentKeyId(userId, agentId))),
@@ -145,43 +252,91 @@ export class SecureChannelKeyStore {
     await this.run('readwrite', (store) => settled(store.delete(range)));
   }
 
-  private async open(): Promise<IDBDatabase> {
+  /** Whether the store holds a device key or a pin of this account. */
+  async hasAccountKeys(userId: string): Promise<boolean> {
+    const range = IDBKeyRange.bound([userId], [userId, []]);
+    return (await this.run('readonly', (store) => settled(store.count(range)))) > 0;
+  }
+
+  /** The open database of this page. It opens the database only when there is none. */
+  private open(): Promise<IDBDatabase> {
+    if (this.lost) {
+      return Promise.reject(new KeyStoreError('the key store was lost while the page was open'));
+    }
+    if (this.db !== null) return Promise.resolve(this.db);
+    this.opening ??= this.openDatabase().finally(() => {
+      this.opening = null;
+    });
+    return this.opening;
+  }
+
+  private async openDatabase(): Promise<IDBDatabase> {
     const request = this.factory.open(DB_NAME, DB_VERSION);
+    let created = false;
     request.onupgradeneeded = () => {
+      created = true;
       request.result.createObjectStore(STORE);
     };
-    return settled(request);
+    const db = await settled(request);
+    if (created && this.usedBefore) {
+      this.lost = true;
+      db.close();
+      throw new KeyStoreError('the key store was lost while the page was open');
+    }
+    this.usedBefore = true;
+    // Another page deletes or changes the database, or the browser closes it
+    // (the user cleared the site data). The handle goes; the next call opens
+    // the database again, and that open finds a store that was made anew.
+    db.onversionchange = () => {
+      this.dropDatabase(db);
+    };
+    db.onclose = () => {
+      this.dropDatabase(db);
+    };
+    this.db = db;
+    return db;
+  }
+
+  private dropDatabase(db: IDBDatabase): void {
+    if (this.db === db) this.db = null;
+    db.close();
+  }
+
+  private async transaction(mode: IDBTransactionMode): Promise<IDBTransaction> {
+    const db = await this.open();
+    try {
+      return db.transaction(STORE, mode);
+    } catch {
+      // The handle closed between two calls. One new open, with its check.
+      this.dropDatabase(db);
+      return (await this.open()).transaction(STORE, mode);
+    }
   }
 
   private async run<T>(
     mode: IDBTransactionMode,
     work: (store: IDBObjectStore) => Promise<T>,
   ): Promise<T> {
-    const db = await this.open();
+    const transaction = await this.transaction(mode);
+    const done = new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
+    });
+    // The work can fail first; the abort that follows must not be an unhandled rejection.
+    done.catch(() => undefined);
+    let result: T;
     try {
-      const transaction = db.transaction(STORE, mode);
-      const done = new Promise<void>((resolve, reject) => {
-        transaction.oncomplete = () => resolve();
-        transaction.onabort = () =>
-          reject(transaction.error ?? new Error('IndexedDB transaction aborted'));
-      });
-      // The work can fail first; the abort that follows must not be an unhandled rejection.
-      done.catch(() => undefined);
-      let result: T;
+      result = await work(transaction.objectStore(STORE));
+    } catch (error) {
       try {
-        result = await work(transaction.objectStore(STORE));
-      } catch (error) {
-        try {
-          transaction.abort();
-        } catch {
-          // The transaction ended already.
-        }
-        throw error;
+        transaction.abort();
+      } catch {
+        // The transaction ended already.
       }
-      await done;
-      return result;
-    } finally {
-      db.close();
+      throw error;
     }
+    await done;
+    return result;
   }
 }

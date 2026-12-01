@@ -46,6 +46,7 @@ import com.mobaide.app.ui.register.RegisterScreen
 import com.mobaide.app.ui.register.VerifyEmailScreen
 import com.mobaide.app.ui.sessions.CreateSessionScreen
 import com.mobaide.app.ui.sessions.SessionListScreen
+import com.mobaide.app.ui.securechannel.SecureChannelNoticeSection
 import com.mobaide.app.ui.settings.AgentSettingsScreen
 import com.mobaide.app.ui.settings.SettingsScreen
 import com.mobaide.app.ui.support.SupportScreen
@@ -252,6 +253,7 @@ fun AppNavigation(
             AgentSettingsScreen(
                 voiceViewModel = hiltViewModel(),
                 keepAwakeViewModel = hiltViewModel(),
+                securityViewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
             )
         }
@@ -277,6 +279,7 @@ fun AppNavigation(
                     navController.navigate(Routes.autoScanDetail(workspaceName))
                 },
                 onBack = { navController.popBackStack() },
+                connectionNotice = { SecureChannelNoticeSection() },
             )
         }
 

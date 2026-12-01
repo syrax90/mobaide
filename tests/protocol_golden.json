@@ -1,13 +1,22 @@
 {
-  "protocol_version": 7,
+  "protocol_version": 8,
   "min_client_protocol_version": 6,
-  "supported_protocol_versions": [6, 7],
+  "supported_protocol_versions": [6, 7, 8],
   "close_codes": {
     "auth_failed": 4001,
     "protocol_incompatible": 4002,
     "admin_revoked": 4010,
     "admin_force_disconnect": 4011,
-    "agent_transient_offline": 4012
+    "agent_transient_offline": 4012,
+    "secure_channel_handshake_failed": 4020,
+    "secure_channel_record_invalid": 4021,
+    "secure_channel_device_not_enrolled": 4022,
+    "secure_channel_pairing_refused": 4023,
+    "secure_channel_open_refused": 4024,
+    "secure_channel_queue_full": 4025,
+    "secure_channel_required": 4026,
+    "secure_channel_timeout": 4027,
+    "secure_channel_unavailable": 4028
   },
   "messages": {
     "agent_to_relay_auth": {
@@ -26,6 +35,22 @@
         "manifest_body",
         "manifest_signature"
       ]
+    },
+    "relay_to_agent_plaintext_streams": {
+      "type": "plaintext_streams",
+      "fields": ["events", "sessions_list", "sessions"]
+    },
+    "relay_to_agent_secure_open": {
+      "type": "secure_open",
+      "fields": ["connection_id", "purpose", "session_id"]
+    },
+    "relay_to_agent_secure_close": {
+      "type": "secure_close",
+      "fields": ["connection_id"]
+    },
+    "agent_to_relay_secure_close": {
+      "type": "secure_close",
+      "fields": ["connection_id", "code"]
     },
     "relay_to_agent_incompatible": {
       "type": "incompatible",

@@ -2,6 +2,7 @@ package com.mobaide.app.ui.sessions
 
 import app.cash.turbine.test
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.securechannel.SecureRequestInterceptor
 import com.mobaide.app.data.local.AntigravityLaunchPrefs
 import com.mobaide.app.data.local.ClaudeLaunchPrefs
 import com.mobaide.app.data.local.CodexLaunchPrefs
@@ -3106,6 +3107,28 @@ class CreateSessionViewModelTest {
         assertEquals("This agent type was deleted", vm.uiState.value.error)
         // Once from init's cold-start seed + once from the 404 reconcile.
         coVerify(exactly = 2) { fx.customTypesRepo.refreshTypes() }
+    }
+
+    @Test
+    fun submitCustomAgent_onAnEncryptedComputer_showsTheClearReason_andKeepsTheType() = runTest {
+        // On the secure channel the relay cannot hand over the launch command
+        // yet, so the create fails with 400 and this one detail.
+        val fx = newFixture()
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        val typesBefore = vm.uiState.value.customTypes
+        coEvery { fx.sessionRepo.createSession(any()) } throws
+            ApiException(400, """{"detail":"${SecureRequestInterceptor.CUSTOM_TYPE_DETAIL}"}""")
+
+        vm.selectWorkspace("beta")
+        vm.confirmWorkspace()
+        vm.pickMode(CreateSessionMode.Custom("t1"))
+        vm.selectCustomAgentMode("t1")
+        advanceUntilIdle()
+
+        assertEquals("Custom agent types cannot start on an encrypted computer yet.", vm.uiState.value.error)
+        assertFalse(vm.uiState.value.submitting)
+        assertEquals(typesBefore, vm.uiState.value.customTypes)
     }
 
     @Test

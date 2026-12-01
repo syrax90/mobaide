@@ -22,6 +22,15 @@ describe('close codes against tests/protocol_golden.json', () => {
       admin_revoked: WS_CLOSE.adminRevoked,
       admin_force_disconnect: WS_CLOSE.adminForceDisconnect,
       agent_transient_offline: WS_CLOSE.agentTransientOffline,
+      secure_channel_handshake_failed: WS_CLOSE.secureChannelHandshakeFailed,
+      secure_channel_record_invalid: WS_CLOSE.secureChannelRecordInvalid,
+      secure_channel_device_not_enrolled: WS_CLOSE.secureChannelDeviceNotEnrolled,
+      secure_channel_pairing_refused: WS_CLOSE.secureChannelPairingRefused,
+      secure_channel_open_refused: WS_CLOSE.secureChannelOpenRefused,
+      secure_channel_queue_full: WS_CLOSE.secureChannelQueueFull,
+      secure_channel_required: WS_CLOSE.secureChannelRequired,
+      secure_channel_timeout: WS_CLOSE.secureChannelTimeout,
+      secure_channel_unavailable: WS_CLOSE.secureChannelUnavailable,
     });
   });
 

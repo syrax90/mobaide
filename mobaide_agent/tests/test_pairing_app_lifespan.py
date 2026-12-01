@@ -96,6 +96,7 @@ def captured_on_paired(monkeypatch):
         relay_server_url: str,
         current_agent_id: str | None,
         on_paired: Any,
+        secure_channel_dir: Path | None = None,
     ) -> None:
         captured["on_paired"] = on_paired
         captured["layout"] = layout

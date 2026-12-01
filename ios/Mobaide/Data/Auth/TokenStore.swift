@@ -56,7 +56,11 @@ struct TokenStore: Sendable {
 
     func getRelayServerUrl() -> String? { keychain.string(forKey: Self.keyRelayServerUrl) }
 
-    func getAgentId() -> String? { keychain.string(forKey: Self.keyAgentId) }
+    /// nil also for a stored value that is not a valid agent ID: no route is
+    /// ever built from one.
+    func getAgentId() -> String? {
+        keychain.string(forKey: Self.keyAgentId).flatMap { WireID.isValidAgentId($0) ? $0 : nil }
+    }
 
     func getPairingId() -> String? { keychain.string(forKey: Self.keyPairingId) }
 

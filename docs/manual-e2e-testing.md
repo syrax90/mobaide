@@ -244,6 +244,8 @@ On Windows, `up --wsl` also runs a second agent, `manual-e2e-wsl-agent`, inside 
 | `stop` | gracefully stop the running `up` from another shell (any OS; the only graceful stop on Windows); reaps a hard-killed run's leftovers |
 | `up --wsl` / `up --wsl-reset` | Windows: also run a second agent inside the WSL distro from `tests/e2e/wsl_agent.toml`; `--wsl-reset` re-imports the distro from its snapshot first (see [Second agent in WSL](#second-agent-in-wsl-windows)) |
 | `up --projects <paths>` | seed the agent's workspace list with real directories |
+| `devices add` / `devices` / `devices remove <n> --yes` | run `mobaide-agent devices …` for the stack agent, from another shell while `up` runs: `add` shows a secure channel enrolment code (`MOBA2`) for an app signed in to the stack account, `devices` lists the enrolled devices, `remove` removes one |
+| `up --pairing-qr-v2` | only sets `MOBAIDE_AGENT_PAIRING_QR_VERSION=2` for the stack agent. The script registers that agent over REST, so it never shows a pairing QR |
 | `up --keep-android` / `--keep-ios` | on stop, leave the test URL in place (default: restore it) |
 | `up --no-android` / `--no-ios` | skip that client's file sync entirely |
 | `up --ios` | sync the iOS override off macOS too (default: macOS only) |

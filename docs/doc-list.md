@@ -17,14 +17,14 @@ Every documentation file in this repository, grouped by topic. Read this first, 
 
 | File | What it covers |
 |---|---|
-| [PROTOCOL.md](../PROTOCOL.md) | The wire contract: `protocol_version`, WebSocket close codes, the HTTPS-bootstrap update path, agent self-uninstall, voice input API (incl. the opt-in `POST /api/voice/cleanup` transcript cleanup and the central server's Mobaide Cloud voice API with the `cloud_voice.changed` event), the agent settings API (keep the computer awake, `agent_settings.changed`), and the session and workspace git APIs (status, mutations, jobs, branches, rebase, conflict resolver), and the proto-v8 secure channel contract (not in use yet: handshake, records, close codes, test vectors). Also how to bump the version. |
+| [PROTOCOL.md](../PROTOCOL.md) | The wire contract: `protocol_version`, WebSocket close codes, the HTTPS-bootstrap update path, agent self-uninstall, voice input API (incl. the opt-in `POST /api/voice/cleanup` transcript cleanup and the central server's Mobaide Cloud voice API with the `cloud_voice.changed` event), the agent settings API (keep the computer awake, `agent_settings.changed`), and the session and workspace git APIs (status, mutations, jobs, branches, rebase, conflict resolver), and the proto-v8 secure channel contract (in compatible mode: handshake, records, close codes, test vectors, `MOBA2` codes, `devices` / `key` commands). Also how to bump the version. |
 
 ## Clients
 
 | File | What it covers |
 |---|---|
-| [ios-client.md](ios-client.md) | iOS app: project layout, theme layer, device support, privacy manifest, build and test commands, simulator and APNs testing, sign-in configuration, notifications, Android→Swift protocol parity, golden fixtures. |
-| [web-client.md](web-client.md) | Web SPA: WEB-01…WEB-13 roadmap, typed API pipeline, CI drift gates, app shell, auth, realtime layer, terminal, sessions, pairing, workspaces and git, keyboard, auto-scan and notifications, Sign in with Apple, ad attribution. |
+| [ios-client.md](ios-client.md) | iOS app: project layout, theme layer, device support, privacy manifest, build and test commands, simulator and APNs testing, sign-in configuration, notifications, secure channel modules, Android→Swift protocol parity, golden fixtures. |
+| [web-client.md](web-client.md) | Web SPA: WEB-01…WEB-13 roadmap, typed API pipeline, CI drift gates, app shell, auth, realtime layer, terminal, sessions, pairing, secure channel, workspaces and git, keyboard, auto-scan and notifications, Sign in with Apple, ad attribution. |
 | [web/README.md](../web/README.md) | Web client developer quick start: prerequisites and `npm` commands. |
 | [web-keyboard-reserved-keys.md](web-keyboard-reserved-keys.md) | Which chords the browser or window manager takes before the web terminal sees them: the two-fact model behind `reservedKeys.ts`, sources, `/dev/key-sweep` runbook, Keyboard Lock immersive mode. |
 | [terminal-view-fork-changes.md](terminal-view-fork-changes.md) | Changelog of edits to the vendored Termux `terminal-view` and `terminal-emulator` Java sources. The source of truth for fork drift on upstream rebase. |
@@ -36,7 +36,7 @@ Every documentation file in this repository, grouped by topic. Read this first, 
 | File | What it covers |
 |---|---|
 | [voice-input.md](voice-input.md) | Voice input on Android, iOS and web: the two engines (on this computer, or Mobaide Cloud through the central server) and the first-tap chooser, opt-in flow, per-platform module map, status → mic-button table, dictation rules, opt-in transcript cleanup through the session's CLI (Claude Haiku, Codex Luna, Gemini Flash, OpenCode's default model, GitHub Copilot's default model, Cursor's Auto model, Junie Lite, Pi's default model), permissions and privacy, release checklist. |
-| [qr-pairing.md](qr-pairing.md) | Agent pairing: QR flow and `MOBA1\|...` payload, printed pairing link, device-code direction, relay URL persistence, trust-key pinning, re-pair rules, operator runbook, troubleshooting. |
+| [qr-pairing.md](qr-pairing.md) | Agent pairing: QR flow, the `MOBA1\|...` and `MOBA2\|...` payloads, printed pairing link, device-code direction, relay URL persistence, trust-key pinning, re-pair rules, operator runbook, troubleshooting. |
 
 ## Account workflows
 
@@ -76,5 +76,5 @@ Every documentation file in this repository, grouped by topic. Read this first, 
 
 | File | What it covers |
 |---|---|
-| [e2e-harness.md](e2e-harness.md) | Python E2E harness in `tests/e2e/`: real server + agent subprocesses and a mock mobile client over the real protocol. |
-| [manual-e2e-testing.md](manual-e2e-testing.md) | `tests/e2e/manual_stack.py`: a LAN-reachable stack for real devices, emulators and the web client, with connectivity modes, an optional second agent inside WSL on Windows (`up --wsl`), fake or real cloud voice (`up --fake-cloud-voice`, `up --cloud-voice`), iOS ATS traps and troubleshooting. |
+| [e2e-harness.md](e2e-harness.md) | Python E2E harness in `tests/e2e/`: real server + agent subprocesses and a mock mobile client over the real protocol, QR pairing with a `MOBA2` code, secure channel and hostile-relay tests. |
+| [manual-e2e-testing.md](manual-e2e-testing.md) | `tests/e2e/manual_stack.py`: a LAN-reachable stack for real devices, emulators and the web client, with connectivity modes, an optional second agent inside WSL on Windows (`up --wsl`), fake or real cloud voice (`up --fake-cloud-voice`, `up --cloud-voice`), secure channel enrolment codes (`devices add`), iOS ATS traps and troubleshooting. |

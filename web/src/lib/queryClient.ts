@@ -1,5 +1,6 @@
 import { QueryCache, QueryClient } from '@tanstack/react-query';
 import { isApiError, isAuthError } from '../api/errors';
+import { isEncryptionRefusal } from '../securechannel/refusals';
 import { useToastStore } from '../stores/toastStore';
 
 /**
@@ -41,6 +42,10 @@ export const queryClient = new QueryClient({
       // Auth failures already produce a teardown and a redirect to login; a
       // toast on top of that is just noise on the way out.
       if (isAuthError(error)) return;
+      // The secure channel of this client refused the call. The computer's
+      // encryption state is on screen with its action; a toast would repeat
+      // it, or call an online computer "offline".
+      if (isEncryptionRefusal(error)) return;
       const message = isApiError(error)
         ? error.message
         : 'Something went wrong. Check your connection and try again.';

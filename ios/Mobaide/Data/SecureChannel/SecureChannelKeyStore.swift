@@ -125,7 +125,7 @@ struct SecureChannelKeyStore: Sendable {
 
     // One item holds all pinned keys of an account, because the keychain
     // facade cannot list its items.
-    private func pinnedAgentKeys(userId: String) throws -> [String: Data] {
+    func pinnedAgentKeys(userId: String) throws -> [String: Data] {
         guard let stored = try read(Self.agentKeysName(userId)) else { return [:] }
         guard let keys = try? JSONDecoder().decode([String: Data].self, from: stored),
               keys.values.allSatisfy({ $0.count == Noise.dhLength })

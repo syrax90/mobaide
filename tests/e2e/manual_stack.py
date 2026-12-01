@@ -81,6 +81,8 @@ DEFAULT_STOP_TIMEOUT = 90.0
 # Dropped into the state dir by `stop`; `up` polls for it. Windows has no
 # SIGTERM a second shell could send, so this is the cross-platform stop path.
 STOP_REQUEST_NAME = "stop.request"
+# The stack's stand-in for the release signing key.
+TRUST_KEY_NAME = "trust-key"
 
 # Internal wiring only: seeded via ADMIN_SEED_EMAIL/ADMIN_SEED_PASSWORD so the
 # script can authenticate the admin-gated /api/health counts for its own
@@ -191,6 +193,8 @@ SANITIZED_ENV_VARS = (
     "MOBAIDE_VOICE_FAKE",
     "MOBAIDE_VOICE_DIR",
     "MOBAIDE_WORKTREES_DIR",
+    "MOBAIDE_AGENT_PAIRING_QR_VERSION",
+    "MOBAIDE_AGENT_TRUST_KEY",
     *CLOUD_VOICE_ENV_VARS,
     *CLOUD_VOICE_OPTIONAL_ENV_VARS,
     "CLOUD_VOICE_ENABLED",
@@ -1022,7 +1026,85 @@ def build_agent_env(
     # A dev .env names the real ~/.mobaide/worktrees; keep the stack's
     # worktrees in its throwaway prefix.
     env["MOBAIDE_WORKTREES_DIR"] = str(agent_dir / "worktrees")
+    if getattr(args, "pairing_qr_v2", False):
+        env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] = "2"
     return env
+
+
+def stack_trust_key(state_dir: Path) -> str:
+    """The public key (base64) that this stack's enrolment codes name as the
+    pinned release key; the private half stays in the state dir.
+
+    Made once per state dir: an app pins the fingerprint for a relay URL at
+    its first scan and refuses a different one later.
+    """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    path = state_dir / TRUST_KEY_NAME
+    try:
+        private = Ed25519PrivateKey.from_private_bytes(
+            base64.b64decode(path.read_text(encoding="ascii").strip(), validate=True)
+        )
+    except (OSError, ValueError):
+        private = Ed25519PrivateKey.generate()
+        state_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            base64.b64encode(private.private_bytes_raw()).decode("ascii") + "\n",
+            encoding="ascii",
+        )
+        if os.name != "nt":
+            os.chmod(path, 0o600)
+    return base64.b64encode(private.public_key().public_bytes_raw()).decode("ascii")
+
+
+@contextlib.contextmanager
+def agent_identity_file(state: dict, agent_dir: Path):
+    """The env file that `mobaide-agent devices add` reads the agent's identity
+    from, as in an installed prefix.
+
+    It exists only while the command runs. The stack agent takes its identity
+    from its process environment; a file left here would replace the
+    checkout's .env at the agent's next start.
+    """
+    env_file = agent_dir / "mobaide_agent" / ".env"
+    relay = f"ws://{local_probe_host(state['server_host'])}:{state['server_port']}"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text(
+        f"RELAY_SERVER_URL={relay}\n"
+        f"RELAY_AGENT_ID={state['agent_id']}\n"
+        f"RELAY_AGENT_TOKEN={state['agent_token']}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    if os.name != "nt":
+        os.chmod(env_file, 0o600)
+    try:
+        yield env_file
+    finally:
+        env_file.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            env_file.parent.rmdir()
+
+
+def cmd_devices(args: argparse.Namespace) -> int:
+    """Run `mobaide-agent devices ...` for the stack's agent.
+
+    `devices add` shows an enrolment code: an app that is signed in to the
+    stack's account scans it and then talks to the agent on the secure channel.
+    """
+    state_dir = args.state_dir
+    state = _read_state(state_dir)
+    if not state or not state.get("agent_id") or not state.get("agent_token"):
+        die(f"no agent recorded in {state_dir}; run `up` first")
+    load_deps(auto_install=False)
+    agent_dir = state_dir / "agent"
+    env = base_child_env()
+    env["MOBAIDE_AGENT_PREFIX"] = str(agent_dir)
+    env["MOBAIDE_AGENT_TRUST_KEY"] = stack_trust_key(state_dir)
+    command = [sys.executable, "-m", "mobaide", "devices", *args.devices_args,
+               "--prefix", str(agent_dir)]
+    with agent_identity_file(state, agent_dir):
+        return subprocess.call(command, env=env, cwd=state_dir)
 
 
 def build_web_env(args: argparse.Namespace, state: dict) -> dict:
@@ -3736,6 +3818,9 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--smoke", action="store_true",
                     help="after boot, drive one echo session end-to-end "
                          "(requires --fake-pty)")
+    up.add_argument("--pairing-qr-v2", action="store_true",
+                    help="the agent shows version 2 pairing codes (MOBA2): sets "
+                         "MOBAIDE_AGENT_PAIRING_QR_VERSION=2 for it")
     up.add_argument("--fake-voice", action="store_true",
                     help="run voice input with MOBAIDE_VOICE_FAKE=1: a tiny "
                          "generated model and a deterministic transcript, so "
@@ -3828,6 +3913,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_args(clean)
     clean.set_defaults(func=cmd_clean)
 
+    devices = sub.add_parser(
+        "devices",
+        help="run `mobaide-agent devices ...` for the stack's agent: `devices "
+             "add` shows a secure channel enrolment code, `devices` lists the "
+             "enrolled devices, `devices remove <n> --yes` removes one",
+    )
+    _add_common_args(devices)
+    devices.add_argument("devices_args", nargs=argparse.REMAINDER,
+                         help="passed on to `mobaide-agent devices`")
+    devices.set_defaults(func=cmd_devices)
+
     return parser
 
 
@@ -3851,7 +3947,7 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     argv = list(sys.argv[1:] if argv is None else argv)
-    known = {"up", "android", "ios", "status", "stop", "clean"}
+    known = {"up", "android", "ios", "status", "stop", "clean", "devices"}
     if not argv:
         argv = ["up"]
     elif argv[0] not in known and argv[0] not in ("-h", "--help"):

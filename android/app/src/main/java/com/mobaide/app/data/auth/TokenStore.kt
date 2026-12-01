@@ -3,6 +3,7 @@ package com.mobaide.app.data.auth
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
+import com.mobaide.app.data.securechannel.isValidAgentId
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -52,7 +53,12 @@ class TokenStore(context: Context) {
 
     fun getRelayServerUrl(): String? = prefs.getString(KEY_RELAY_SERVER_URL, null)
 
-    fun getAgentId(): String? = prefs.getString(KEY_AGENT_ID, null)
+    /**
+     * The connected agent's ID. It goes into relay routes as it is, so a
+     * stored value in any other form than the agent ID rule allows counts as
+     * no agent at all: no route is built from it.
+     */
+    fun getAgentId(): String? = prefs.getString(KEY_AGENT_ID, null)?.takeIf(::isValidAgentId)
 
     fun getPairingId(): String? = prefs.getString(KEY_PAIRING_ID, null)
 

@@ -1,0 +1,350 @@
+package com.mobaide.app.data.securechannel
+
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+
+/** One agent API call as the request channel carries it. [path] starts with `/api/`. */
+class SecureRequest(
+    val method: String,
+    val path: String,
+    val query: Map<String, String> = emptyMap(),
+    val body: JsonElement? = null,
+)
+
+/** The answer to a [SecureRequest]: the HTTP status and body that the proxy route gives for the same call. */
+class SecureResponse(val status: Int, val body: JsonElement?) {
+    companion object {
+        fun detail(status: Int, detail: String) =
+            SecureResponse(status, buildJsonObject { put("detail", detail) })
+    }
+}
+
+sealed interface EnrolOutcome {
+    /** The open result was `ok`: the agent enrolled this device, and the agent key can be pinned. */
+    data object Enrolled : EnrolOutcome
+
+    /** The agent refused, inside the channel. [error] is an open result code. */
+    data class Refused(val error: String) : EnrolOutcome
+
+    data object HandshakeFailed : EnrolOutcome
+
+    /** No answer in time, or the socket closed. [closeCode] is a hint. */
+    data class Unreachable(val closeCode: Int? = null) : EnrolOutcome
+}
+
+/**
+ * The request channel: one `requests` secure connection for each agent, opened
+ * when a call needs it and closed after [idleCloseMs] without a call.
+ *
+ * Each call gets a new request ID from 128 random bits, so the agent's "one
+ * time only" rule never meets a repeated ID from this class. A call that ends
+ * with 503 because the connection closed is not sent again here: the caller
+ * decides, as on the proxy route.
+ */
+class SecureRequestChannels(
+    private val sockets: WebSocket.Factory,
+    private val monitor: SecureChannelMonitor,
+    private val scope: CoroutineScope,
+    private val randomBytes: (Int) -> ByteArray = { ByteArray(it).also(SecureRandom()::nextBytes) },
+    private val nowMs: () -> Long = ::sleepCountingClockMs,
+    private val timings: SecureTimings = SecureTimings(),
+    private val requestTimeoutMs: Long = 30_000,
+    private val idleCloseMs: Long = 60_000,
+    private val reopenDelayMs: Long = 1_000,
+    private val wake: Flow<Unit> = emptyFlow(),
+    /**
+     * True when the rule "three failed handshakes in a row while the agent is
+     * online" is met for the agent. One failed handshake is not "key changed":
+     * until then a call gets the same answer as for an agent that is offline.
+     */
+    private val keyChanged: (agentId: String) -> Boolean = { false },
+) {
+    private sealed interface Opening {
+        data object Open : Opening
+        class Failed(val response: SecureResponse, val outcome: EnrolOutcome) : Opening
+    }
+
+    private inner class Link(val agentId: String, val url: String, private val report: Boolean) :
+        WebSocketListener(), SecureTransport, SecureConnectionEvents {
+
+        val opening = CompletableDeferred<Opening>()
+        val pending = ConcurrentHashMap<String, CompletableDeferred<SecureResponse>>()
+
+        // The first end event counts: the socket's close, a local failure, or shutDown().
+        private val done = AtomicBoolean()
+
+        @Volatile
+        var gone = false
+
+        @Volatile
+        private var raw: WebSocket? = null
+
+        @Volatile
+        private var idle: Job? = null
+
+        @Volatile
+        private var sentMessage1 = false
+        lateinit var connection: SecureConnection
+
+        fun connect(params: SecureConnectionParams) {
+            connection = SecureConnection(params, this, this, scope, nowMs, timings, wake)
+            val socket = sockets.newWebSocket(Request.Builder().url(url).build(), this)
+            if (raw == null) raw = socket
+        }
+
+        override fun send(frame: ByteString): Boolean = raw?.send(frame) ?: false
+
+        override fun queueSize(): Long = raw?.queueSize() ?: 0L
+
+        override fun close(code: Int, reason: String) {
+            raw?.close(code, reason)
+        }
+
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            raw = webSocket
+            sentMessage1 = true
+            connection.start()
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) = connection.onFrame(bytes)
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, reason)
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (!done.compareAndSet(false, true)) return
+            if (sentMessage1 && !connection.handshakeDone && code == SecureCloseCodes.HANDSHAKE_FAILED) {
+                if (report) monitor.handshakeFailed(agentId)
+                finish(handshakeFailureAnswer(), EnrolOutcome.HandshakeFailed)
+            } else {
+                finish(responseForClose(code), EnrolOutcome.Unreachable(code))
+            }
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (!done.compareAndSet(false, true)) return
+            // The relay refuses a bad token before it accepts the WebSocket: the
+            // upgrade fails with HTTP 401 or 403. That is "unauthorized", so the
+            // caller refreshes the token one time and calls again.
+            val refused = !sentMessage1 && (response?.code == 401 || response?.code == 403)
+            val answer = if (refused) unauthorized() else unavailable(OFFLINE_DETAIL)
+            finish(answer, EnrolOutcome.Unreachable())
+        }
+
+        override fun onHandshake() {
+            if (report) monitor.handshakeSucceeded(agentId)
+        }
+
+        override fun onOpen() {
+            if (report) monitor.opened(agentId)
+            opening.complete(Opening.Open)
+            restartIdleTimer()
+        }
+
+        override fun onMessage(message: ByteArray) {
+            val response = try {
+                Json.parseToJsonElement(message.toString(Charsets.UTF_8)) as? JsonObject
+            } catch (e: Exception) {
+                null
+            }
+            val requestId = (response?.get("request_id") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val status = (response?.get("status") as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            if (requestId == null || status == null) {
+                connection.rejectMessage()
+                return
+            }
+            pending.remove(requestId)?.complete(SecureResponse(status, response["body"]))
+        }
+
+        override fun onEnd(end: SecureEnd) {
+            if (!done.compareAndSet(false, true)) return
+            when (end) {
+                SecureEnd.HandshakeFailed -> {
+                    if (report) monitor.handshakeFailed(agentId)
+                    finish(handshakeFailureAnswer(), EnrolOutcome.HandshakeFailed)
+                }
+                is SecureEnd.Refused -> {
+                    if (report) monitor.refused(agentId, end.error)
+                    val detail =
+                        if (end.error == OpenRefusal.DEVICE_NOT_ENROLLED) DEVICE_REMOVED_DETAIL else OFFLINE_DETAIL
+                    finish(unavailable(detail), EnrolOutcome.Refused(end.error))
+                }
+                else -> finish(unavailable(OFFLINE_DETAIL), EnrolOutcome.Unreachable())
+            }
+        }
+
+        private fun handshakeFailureAnswer(): SecureResponse =
+            unavailable(if (report && keyChanged(agentId)) KEY_CHANGED_DETAIL else OFFLINE_DETAIL)
+
+        /** The connection is gone: each open request gets 503. */
+        private fun finish(answer: SecureResponse, outcome: EnrolOutcome) {
+            gone = true
+            idle?.cancel()
+            connection.transportGone()
+            links.remove(agentId, this)
+            opening.complete(Opening.Failed(answer, outcome))
+            for (requestId in pending.keys.toList()) {
+                pending.remove(requestId)?.complete(unavailable(OFFLINE_DETAIL))
+            }
+        }
+
+        fun shutDown() {
+            if (!done.compareAndSet(false, true)) return
+            connection.close()
+            finish(unavailable(OFFLINE_DETAIL), EnrolOutcome.Unreachable())
+        }
+
+        fun restartIdleTimer() {
+            idle?.cancel()
+            if (gone) return
+            idle = scope.launch {
+                delay(idleCloseMs)
+                if (pending.isEmpty()) shutDown() else restartIdleTimer()
+            }
+        }
+    }
+
+    private val links = ConcurrentHashMap<String, Link>()
+
+    // A connection that did not open is not tried again for [reopenDelayMs]: a burst
+    // of calls to a computer that is offline then costs one socket, not one for each call.
+    private val recentFailures = ConcurrentHashMap<String, Pair<Long, SecureResponse>>()
+
+    /**
+     * Runs one agent API call on the request channel of [agentId]. [url] and
+     * [params] are used only when a new connection must open. The answer is
+     * always a response: 504 after the 30-second limit, 503 when the
+     * connection closed or cannot open, 401 when the relay refused the token.
+     */
+    suspend fun execute(
+        agentId: String,
+        url: String,
+        params: SecureConnectionParams,
+        request: SecureRequest,
+    ): SecureResponse {
+        recentFailures[agentId]?.let { (at, response) ->
+            if (nowMs() - at < reopenDelayMs) return response
+            recentFailures.remove(agentId)
+        }
+        val answer = withTimeoutOrNull(requestTimeoutMs) {
+            val link = linkFor(agentId, url, params)
+            when (val opening = link.opening.await()) {
+                is Opening.Failed -> {
+                    // Not a 401: the caller refreshes the token and calls again at once.
+                    if (opening.response.status == 503) recentFailures[agentId] = nowMs() to opening.response
+                    return@withTimeoutOrNull opening.response
+                }
+                Opening.Open -> Unit
+            }
+            val requestId = randomBytes(REQUEST_ID_BYTES).toByteString().hex()
+            val reply = CompletableDeferred<SecureResponse>()
+            link.pending[requestId] = reply
+            try {
+                if (link.gone || !link.connection.send(encode(requestId, request))) {
+                    return@withTimeoutOrNull unavailable(OFFLINE_DETAIL)
+                }
+                reply.await()
+            } finally {
+                link.pending.remove(requestId)
+                link.restartIdleTimer()
+            }
+        }
+        return answer ?: SecureResponse.detail(504, TIMEOUT_DETAIL)
+    }
+
+    /**
+     * Opens one `requests` connection whose open request holds a pairing
+     * secret, waits for the open result, and closes the connection. It is not
+     * the request channel of the agent: the next call opens that one with the
+     * pinned key.
+     */
+    suspend fun enrol(url: String, params: SecureConnectionParams): EnrolOutcome {
+        require(params.pairingSecret != null) { "an enrolment needs a pairing secret" }
+        val link = Link(params.agentId, url, report = false)
+        link.connect(params)
+        val opening = withTimeoutOrNull(requestTimeoutMs) { link.opening.await() }
+        link.shutDown()
+        return when (opening) {
+            null -> EnrolOutcome.Unreachable()
+            Opening.Open -> EnrolOutcome.Enrolled
+            is Opening.Failed -> opening.outcome
+        }
+    }
+
+    /** Closes the request channel of one agent, or of every agent. The next call opens a new one. */
+    fun close(agentId: String? = null) {
+        if (agentId == null) recentFailures.clear() else recentFailures.remove(agentId)
+        val closing = if (agentId == null) links.values.toList() else listOfNotNull(links[agentId])
+        closing.forEach { it.shutDown() }
+    }
+
+    private fun linkFor(agentId: String, url: String, params: SecureConnectionParams): Link {
+        while (true) {
+            links[agentId]?.takeIf { !it.gone }?.let { return it }
+            val fresh = Link(agentId, url, report = true)
+            val raced = links.putIfAbsent(agentId, fresh)
+            if (raced == null) {
+                fresh.connect(params)
+                return fresh
+            }
+            if (raced.gone) links.remove(agentId, raced)
+        }
+    }
+
+    private fun encode(requestId: String, request: SecureRequest): ByteArray = buildJsonObject {
+        put("request_id", requestId)
+        put("method", request.method)
+        put("path", request.path)
+        if (request.query.isNotEmpty()) {
+            put("query", JsonObject(request.query.mapValues { JsonPrimitive(it.value) }))
+        }
+        request.body?.let { put("body", it) }
+    }.toString().toByteArray(Charsets.UTF_8)
+
+    private fun responseForClose(code: Int): SecureResponse = when (code) {
+        AUTH_FAILED_CLOSE_CODE, ACCOUNT_REMOVED_CLOSE_CODE -> unauthorized()
+        FORBIDDEN_CLOSE_CODE -> SecureResponse.detail(403, "Token not valid for this agent")
+        else -> unavailable(OFFLINE_DETAIL)
+    }
+
+    private fun unavailable(detail: String) = SecureResponse.detail(503, detail)
+
+    private fun unauthorized() = SecureResponse.detail(401, "Session expired")
+
+    companion object {
+        const val DEVICE_REMOVED_DETAIL = "This device was removed from this computer."
+        const val KEY_CHANGED_DETAIL = "This computer's key changed."
+
+        // The relay's proxy route answers with the same two texts.
+        private const val OFFLINE_DETAIL = "Agent is offline"
+        private const val TIMEOUT_DETAIL = "Agent did not respond in time"
+
+        private const val REQUEST_ID_BYTES = 16
+        private const val AUTH_FAILED_CLOSE_CODE = 4001
+        private const val FORBIDDEN_CLOSE_CODE = 4003
+        private const val ACCOUNT_REMOVED_CLOSE_CODE = 4010
+    }
+}

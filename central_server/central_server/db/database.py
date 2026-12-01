@@ -90,7 +90,11 @@ CREATE TABLE IF NOT EXISTS mobile_devices (
     revoked_at       TEXT,
     platform         TEXT,
     push_token       TEXT,
-    push_environment TEXT
+    push_environment TEXT,
+    -- When the device last opened a secure channel connection, and when it
+    -- last used a plaintext relay path. The rollout gates read both.
+    last_secure_at    TEXT,
+    last_plaintext_at TEXT
 );
 
 -- Device revocation watermarks. No foreign key on purpose: the record must
@@ -862,6 +866,20 @@ class Database:
             # (cloud voice input). Pure _SCHEMA re-run.
             await self._conn.executescript(_SCHEMA)
             await self._conn.execute("PRAGMA user_version = 24")
+
+        if version < 25:
+            # Additive: when each device last used the secure channel and a
+            # plaintext relay path (rollout gates of the secure channel).
+            col_cursor = await self._conn.execute(
+                "PRAGMA table_info(mobile_devices)"
+            )
+            device_cols = {r[1] for r in await col_cursor.fetchall()}
+            for column in ("last_secure_at", "last_plaintext_at"):
+                if device_cols and column not in device_cols:
+                    await self._conn.execute(
+                        f"ALTER TABLE mobile_devices ADD COLUMN {column} TEXT"
+                    )
+            await self._conn.execute("PRAGMA user_version = 25")
 
         await self._conn.commit()
 
@@ -3438,6 +3456,25 @@ class Database:
             (user_id,),
         )
         return [dict(row) async for row in cursor]
+
+    async def get_mobile_device_platform(self, device_id: str) -> str | None:
+        cursor = await self.conn.execute(
+            "SELECT platform FROM mobile_devices WHERE device_id = ?",
+            (device_id,),
+        )
+        row = await cursor.fetchone()
+        return row["platform"] if row is not None else None
+
+    async def touch_mobile_device_channel(
+        self, device_id: str, *, secure: bool
+    ) -> None:
+        """Record that a device used the secure channel or a plaintext path."""
+        column = "last_secure_at" if secure else "last_plaintext_at"
+        await self.conn.execute(
+            f"UPDATE mobile_devices SET {column} = ? WHERE device_id = ?",
+            (_now_iso(), device_id),
+        )
+        await self.conn.commit()
 
     async def touch_mobile_device_last_seen(self, device_id: str) -> None:
         """Bump ``last_seen_at`` on every token mint (best-effort)."""

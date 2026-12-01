@@ -87,6 +87,7 @@ web/
 │   ├── auth/                 # session store + transport, user/agent token axes, single-flight refresh, GIS + Apple loaders
 │   ├── components/           # toast primitives; react-hook-form fields
 │   ├── protocol/             # framework-free wire layer (WEB-04): codec, relay URL builder, Zod schemas, __fixtures__/ loader
+│   ├── securechannel/        # proto-v8 secure channel: key store, handshake, secure sockets, request channel, enrolment
 │   ├── autoscan/             # framework-free auto-scan core (WEB-10)
 │   ├── notifications/        # attention content/suppression/service + event bridge (WEB-10)
 │   ├── realtime/             # WS channel manager, close policy, connection store, event→Query bridge (WEB-04)
@@ -516,15 +517,22 @@ The scrub is `navigate({… hash: ''},
 {replace: true})`, never `location.hash = ''`: assigning to `location.hash`
 *pushes* a history entry, so Back would re-expose the nonce.
 
+Since proto-v8, `main.tsx` scrubs first: `scrubPairingFragment`
+(`routes/pair/pairingHandoff.ts`) takes the code out of the address bar and the
+history before the session loads, because a `MOBA2` link carries a one-time
+secret. The steps above still run when a hash reaches the route.
+
 **The payload contract.** `src/protocol/pairingPayload.ts` implements
-`MOBA1|{relay_url}|{nonce}|{trust_key_fp}|{exp_unix}`.
+`MOBA1|{relay_url}|{nonce}|{trust_key_fp}|{exp_unix}`, and since proto-v8 also
+`MOBA2` (`parseMoba2`, pinned by `qr_payload_v2.json`; see
+[qr-pairing.md](qr-pairing.md#version-2-code-moba2)).
 `tests/protocol_fixtures/pairing/qr_payload.json` drives the Python, TypeScript
 and Swift arms (Android reads it too, in `QrPayloadFixtureTest`). The agent's
 `parse_qr_payload` was tightened to match the stricter mobile parsers. The web
 arm adds one documented divergence: an `exp_unix` outside IEEE-754 safe-integer
 range is rejected rather than silently rounded.
 
-The paste box strips **all** whitespace before the anchored `^MOBA1|` test,
+The paste box strips **all** whitespace before the anchored `^MOBA1|` / `^MOBA2|` test,
 because a copied soft-wrapped terminal line carries the breaks. It also accepts
 the pairing link and a bare fragment.
 
@@ -661,6 +669,21 @@ bounce through sign-in to drop. It mints a code from
 agent's redeem, and confirms through `POST .../confirm` — the same completion
 path `/pair`'s claim uses. See [qr-pairing.md](qr-pairing.md) for the protocol
 and the account-level `trust_key_fp` pin.
+
+### Secure channel (proto-v8)
+
+Every agent connection and agent API call for a computer with a pinned key goes through the secure channel. PROTOCOL.md "proto-v8" is the contract.
+
+| Module | Role |
+|---|---|
+| `src/securechannel/install.ts` | Called from `main.tsx` before the session loads; binds the key store and the agent API transport. |
+| `keyStore.ts`, `runtime.ts` | One device key per account (non-extractable, in IndexedDB), the pinned agent keys, and the route rules for each agent. |
+| `noiseIk.ts`, `secureChannel.ts`, `secureSocket.ts` | The Noise handshake, the records, and a secure socket shaped like a WebSocket. |
+| `secureConnect.ts` | The one place that picks the plaintext route, the secure route, or no connection. |
+| `requestChannel.ts`, `requestTransport.ts` | Agent API calls on the request channel, with the same status codes as the proxy route. |
+| `enrol.ts`, `routes/pair/enrolmentCheck.ts` | Enrolment from a `MOBA2` code; an enrolment code must name an agent of the signed-in account. |
+| `encryptionState.ts`, `encryptionCopy.ts`, `routes/agents/AgentEncryption.tsx` | The state of each computer ("Encrypted" with its fingerprint, "Not encrypted", removed, key changed). |
+| `src/protocol/ids.ts` | Checks agent, session and user IDs where they enter. |
 
 ## Workspaces, git & templates (WEB-09)
 

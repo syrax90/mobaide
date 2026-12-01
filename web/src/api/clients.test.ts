@@ -8,6 +8,7 @@ import {
 import {
   createAgentClient,
   relayClient,
+  setAgentTransport,
   setServerReachableHandler,
   setSessionRefresher,
   setUserUnauthorizedHandler,
@@ -112,6 +113,41 @@ describe('api client auth axes', () => {
     });
 
     expect(requests[0]?.headers.get('Authorization')).toBeNull();
+  });
+});
+
+describe('agent client route check', () => {
+  afterEach(() => {
+    setAgentTransport(null);
+  });
+
+  it('hands a call to the transport of its own agent and refuses every other route before it', async () => {
+    const carried: [string, string][] = [];
+    setAgentTransport((agentId, request) => {
+      carried.push([agentId, new URL(request.url).pathname]);
+      return Promise.resolve(
+        new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      );
+    });
+    const plainFetch = vi.fn();
+    vi.stubGlobal('fetch', plainFetch);
+    const client = createAgentClient('agent-a');
+    const ownRoute = `${testBaseUrl}/proxy/agent-a`;
+
+    const own = await client.GET('/api/sessions', { baseUrl: ownRoute });
+    const otherAgent = await client.GET('/api/sessions', {
+      baseUrl: `${testBaseUrl}/proxy/agent-b`,
+    });
+    const reshaped = await client.GET('/api/sessions/{session_id}/scrollback', {
+      baseUrl: ownRoute,
+      params: { path: { session_id: 'a/../../agent-b/api/sessions' } },
+    });
+
+    expect(own.response.status).toBe(200);
+    expect(otherAgent.response.status).toBe(503);
+    expect(reshaped.response.status).toBe(503);
+    expect(carried).toEqual([['agent-a', '/proxy/agent-a/api/sessions']]);
+    expect(plainFetch).not.toHaveBeenCalled();
   });
 });
 

@@ -162,4 +162,56 @@ describe('SecureChannelKeyStore', () => {
       oldDeviceKey.publicKey,
     );
   });
+
+  it('lists the pins of every account of the device, and not the device keys', async () => {
+    const store = openStore();
+    await store.getOrCreateDeviceKey(USER);
+    const mine = await agentKey();
+    const theirs = await agentKey();
+    await store.pinAgentKey(USER, 'agent-1', mine);
+    await store.pinAgentKey(OTHER_USER, 'agent-1', theirs);
+    await store.pinAgentKey(OTHER_USER, 'agent-2', theirs);
+
+    const byId = (a: { userId: string; agentId: string }, b: typeof a) =>
+      `${a.userId}/${a.agentId}`.localeCompare(`${b.userId}/${b.agentId}`);
+    expect((await openStore().devicePins()).sort(byId)).toEqual(
+      [
+        { userId: USER, agentId: 'agent-1', key: mine },
+        { userId: OTHER_USER, agentId: 'agent-1', key: theirs },
+        { userId: OTHER_USER, agentId: 'agent-2', key: theirs },
+      ].sort(byId),
+    );
+    expect((await store.pinsForAgent('agent-2')).map((pin) => pin.userId)).toEqual([OTHER_USER]);
+  });
+
+  it('opens the database one time for many calls', async () => {
+    const opens = vi.spyOn(profile, 'open');
+    const store = openStore();
+
+    await store.getOrCreateDeviceKey(USER);
+    await store.pinAgentKey(USER, 'agent-1', await agentKey());
+    await Promise.all([store.devicePins(), store.pinsForAgent('agent-1'), store.deviceKey(USER)]);
+
+    expect(opens).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers "cannot read", never "no key", after the database was deleted under the page', async () => {
+    const store = openStore();
+    await store.getOrCreateDeviceKey(USER);
+    await store.pinAgentKey(USER, 'agent-1', await agentKey());
+
+    // Another page, or the browser, deletes the site data while this page holds
+    // the database open.
+    await new Promise<void>((resolve, reject) => {
+      const request = profile.deleteDatabase('mobaide-secure-channel');
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error ?? new Error('delete failed'));
+    });
+
+    await expect(store.pinnedAgentKey(USER, 'agent-1')).rejects.toBeInstanceOf(KeyStoreError);
+    await expect(store.devicePins()).rejects.toBeInstanceOf(KeyStoreError);
+    await expect(store.getOrCreateDeviceKey(USER)).rejects.toBeInstanceOf(KeyStoreError);
+    // A page that loads after the loss starts from an empty store.
+    expect(await openStore().deviceKey(USER)).toBeNull();
+  });
 });

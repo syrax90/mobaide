@@ -1,0 +1,357 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
+import { fakeScheduler, settle } from '../realtime/__testing__/fakeSocket';
+import {
+  AGENT_OFFLINE_DETAIL,
+  AGENT_TIMEOUT_DETAIL,
+  AgentRequestChannel,
+  DEVICE_REMOVED_DETAIL,
+  REQUEST_TIMEOUT_MS,
+  RequestChannelUnreachableError,
+  type RequestSocket,
+  type RequestSocketHooks,
+  type RequestSocketResult,
+} from './requestChannel';
+import { KEY_NOT_PROVED_DETAIL } from './refusals';
+
+const IDLE_CLOSE_MS = 60_000;
+
+/** The secure socket of a `requests` connection; the test plays the agent. */
+class FakeRequestSocket implements RequestSocket {
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: ((event: { code: number; reason: string }) => void) | null = null;
+  readonly sent: Record<string, unknown>[] = [];
+  closed = false;
+  failedRecords = 0;
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data) as Record<string, unknown>);
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+
+  failRecord(): void {
+    this.failedRecords += 1;
+  }
+
+  respond(response: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(response) });
+  }
+
+  drop(code = 1006): void {
+    this.onclose?.({ code, reason: '' });
+  }
+}
+
+function harness(openSocket?: () => Promise<RequestSocketResult>) {
+  const sockets: FakeRequestSocket[] = [];
+  const hooks: RequestSocketHooks[] = [];
+  const connectFailures: { code: number; transportOpened: boolean }[] = [];
+  const timers = fakeScheduler();
+  const clock = { now: 0 };
+  let ids = 0;
+  const channel = new AgentRequestChannel({
+    openSocket: (socketHooks) => {
+      hooks.push(socketHooks);
+      if (openSocket !== undefined) return openSocket();
+      const socket = new FakeRequestSocket();
+      sockets.push(socket);
+      return Promise.resolve({ kind: 'socket', socket });
+    },
+    onConnectFailed: (code, _reason, transportOpened) => {
+      connectFailures.push({ code, transportOpened });
+    },
+    now: () => clock.now,
+    scheduler: timers.scheduler,
+    newRequestId: () => {
+      ids += 1;
+      return `id-${String(ids)}`;
+    },
+  });
+
+  /** The relay accepted the token and the agent answered the open request with ok. */
+  async function open(): Promise<FakeRequestSocket> {
+    await settle();
+    const socket = sockets.at(-1);
+    const socketHooks = hooks.at(-1);
+    if (socket === undefined || socketHooks === undefined) throw new Error('no connection started');
+    socketHooks.onTransportOpen();
+    socket.onopen?.();
+    await settle();
+    return socket;
+  }
+
+  function fire(delayMs: number): void {
+    const entry = timers.pending.find((candidate) => candidate.delayMs === delayMs);
+    if (entry === undefined) throw new Error(`no timer of ${String(delayMs)} ms`);
+    timers.pending.splice(timers.pending.indexOf(entry), 1);
+    entry.fn();
+  }
+
+  return { channel, sockets, hooks, connectFailures, clock, open, fire };
+}
+
+const GET_SESSIONS = { method: 'GET', path: '/api/sessions' } as const;
+
+describe('AgentRequestChannel', () => {
+  it('sends each call with its own ID on one connection and gives each its response', async () => {
+    const h = harness();
+    const list = h.channel.request(GET_SESSIONS);
+    const create = h.channel.request({
+      method: 'post',
+      path: '/api/sessions',
+      query: { dry: '1' },
+      body: { kind: 'claude' },
+    });
+    const socket = await h.open();
+
+    expect(h.sockets).toHaveLength(1);
+    expect(socket.sent).toEqual([
+      { request_id: 'id-1', method: 'GET', path: '/api/sessions' },
+      {
+        request_id: 'id-2',
+        method: 'POST',
+        path: '/api/sessions',
+        query: { dry: '1' },
+        body: { kind: 'claude' },
+      },
+    ]);
+    socket.respond({ request_id: 'someone-else', status: 500 });
+    socket.respond({ request_id: 'id-2', status: 201, body: { session_id: 's1' } });
+    socket.respond({ request_id: 'id-1', status: 200, body: [] });
+
+    expect(await create).toEqual({ status: 201, body: { session_id: 's1' } });
+    expect(await list).toEqual({ status: 200, body: [] });
+  });
+
+  it('closes the connection with 4021 when a message is not a JSON object', async () => {
+    const h = harness();
+    void h.channel.request(GET_SESSIONS);
+    const socket = await h.open();
+
+    socket.onmessage?.({ data: 'not json' });
+    socket.respond([1, 2]);
+
+    expect(socket.failedRecords).toBe(2);
+  });
+
+  it('answers 504 when the agent sends no response in time', async () => {
+    const h = harness();
+    const pending = h.channel.request({ method: 'POST', path: '/api/sessions' });
+    const socket = await h.open();
+
+    h.fire(REQUEST_TIMEOUT_MS);
+
+    expect(await pending).toEqual({ status: 504, body: { detail: AGENT_TIMEOUT_DETAIL } });
+    socket.respond({ request_id: 'id-1', status: 201 });
+  });
+
+  it('sends a GET again one time, with the same ID, when the connection closed under it', async () => {
+    const h = harness();
+    const pending = h.channel.request(GET_SESSIONS);
+    const first = await h.open();
+
+    first.drop();
+    const second = await h.open();
+    second.respond({ request_id: 'id-1', status: 200, body: ['fresh'] });
+
+    expect(second).not.toBe(first);
+    expect(second.sent).toEqual([{ request_id: 'id-1', method: 'GET', path: '/api/sessions' }]);
+    expect(await pending).toEqual({ status: 200, body: ['fresh'] });
+  });
+
+  it('reads again with a new ID when the repeat of a GET already ran', async () => {
+    const h = harness();
+    const pending = h.channel.request(GET_SESSIONS);
+    (await h.open()).drop();
+    const second = await h.open();
+
+    second.respond({ request_id: 'id-1', status: 409, body: { detail: 'duplicate_request' } });
+    await settle();
+    second.respond({ request_id: 'id-2', status: 200, body: ['fresh'] });
+
+    expect(second.sent.map((message) => message.request_id)).toEqual(['id-1', 'id-2']);
+    expect(await pending).toEqual({ status: 200, body: ['fresh'] });
+  });
+
+  it('gives up with 503 when the connection closes a second time under a GET', async () => {
+    const h = harness();
+    const pending = h.channel.request(GET_SESSIONS);
+    (await h.open()).drop();
+    (await h.open()).drop();
+
+    expect(await pending).toEqual({ status: 503, body: { detail: AGENT_OFFLINE_DETAIL } });
+    expect(h.sockets).toHaveLength(2);
+  });
+
+  it.each([
+    { name: 'a call that changes something', request: { method: 'POST', path: '/api/sessions' } },
+    { name: 'a GET whose caller chose the ID', request: { ...GET_SESSIONS, requestId: 'mine-1' } },
+  ])('never sends $name again by itself', async ({ request }) => {
+    const h = harness();
+    const pending = h.channel.request(request);
+    (await h.open()).drop();
+    await settle();
+
+    expect(await pending).toEqual({ status: 503, body: { detail: AGENT_OFFLINE_DETAIL } });
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it('answers 409 for an ID that is still in flight and sends it one time', async () => {
+    const h = harness();
+    const first = h.channel.request({ ...GET_SESSIONS, requestId: 'mine-1' });
+    const second = h.channel.request({ ...GET_SESSIONS, requestId: 'mine-1' });
+    const socket = await h.open();
+
+    expect(await second).toEqual({ status: 409, body: { detail: 'duplicate_request' } });
+    expect(socket.sent).toHaveLength(1);
+    socket.respond({ request_id: 'mine-1', status: 200, body: [] });
+    expect((await first).status).toBe(200);
+  });
+
+  it('holds a device that the agent removed back from new connections for a time', async () => {
+    const h = harness();
+    const refused = h.channel.request(GET_SESSIONS);
+    await settle();
+    h.hooks[0]?.onTransportOpen();
+    h.hooks[0]?.onOutcome({ kind: 'refused', error: 'device_not_enrolled' });
+    h.sockets[0]?.drop(4022);
+
+    expect(await refused).toEqual({ status: 503, body: { detail: DEVICE_REMOVED_DETAIL } });
+    expect(await h.channel.request(GET_SESSIONS)).toEqual({
+      status: 503,
+      body: { detail: DEVICE_REMOVED_DETAIL },
+    });
+    expect(h.sockets).toHaveLength(1);
+
+    h.clock.now = 30_000;
+    void h.channel.request(GET_SESSIONS);
+    await settle();
+    expect(h.sockets).toHaveLength(2);
+  });
+
+  // The agent answered, so "offline" would be false. The state of the
+  // computer says "key changed" when this lasts; the call only fails.
+  it('answers 503 and does not call the agent offline when the handshake failed', async () => {
+    const h = harness();
+    const pending = h.channel.request(GET_SESSIONS);
+    await settle();
+    h.hooks[0]?.onTransportOpen();
+    h.hooks[0]?.onOutcome({ kind: 'handshakeFailed' });
+    h.sockets[0]?.drop(4020);
+
+    expect(await pending).toEqual({ status: 503, body: { detail: KEY_NOT_PROVED_DETAIL } });
+    expect(h.sockets[0]?.sent).toEqual([]);
+  });
+
+  it('rejects as unreachable when the relay never accepted the connection', async () => {
+    const h = harness();
+    const pending = h.channel.request(GET_SESSIONS);
+    await settle();
+
+    h.sockets[0]?.drop(1006);
+
+    await expect(pending).rejects.toBeInstanceOf(RequestChannelUnreachableError);
+    expect(h.connectFailures).toEqual([{ code: 1006, transportOpened: false }]);
+  });
+
+  it('rejects as unreachable when no socket could be made', async () => {
+    const h = harness(() => Promise.reject(new Error('no network')));
+
+    await expect(h.channel.request(GET_SESSIONS)).rejects.toBeInstanceOf(
+      RequestChannelUnreachableError,
+    );
+  });
+
+  it('answers 503 and sends nothing when the agent closed before the open result', async () => {
+    const h = harness();
+    const pending = h.channel.request(GET_SESSIONS);
+    await settle();
+    h.hooks[0]?.onTransportOpen();
+
+    h.sockets[0]?.drop(4012);
+
+    expect(await pending).toEqual({ status: 503, body: { detail: AGENT_OFFLINE_DETAIL } });
+    expect(h.sockets[0]?.sent).toEqual([]);
+    expect(h.connectFailures).toEqual([{ code: 4012, transportOpened: true }]);
+  });
+
+  it('answers 503 with the reason when the keys of this device cannot be used', async () => {
+    const h = harness(() => Promise.resolve({ kind: 'unavailable', detail: 'Cannot read the keys' }));
+
+    expect(await h.channel.request({ method: 'POST', path: '/api/sessions' })).toEqual({
+      status: 503,
+      body: { detail: 'Cannot read the keys' },
+    });
+  });
+
+  it('rejects with AbortError when the caller aborts', async () => {
+    const h = harness();
+    const controller = new AbortController();
+    const pending = h.channel.request({ ...GET_SESSIONS, signal: controller.signal });
+    const socket = await h.open();
+
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    socket.respond({ request_id: 'id-1', status: 200, body: [] });
+  });
+
+  it('refuses a method and a request ID that the contract does not allow', async () => {
+    const h = harness();
+
+    expect(await h.channel.request({ method: 'TRACE', path: '/api/sessions' })).toEqual({
+      status: 405,
+      body: { detail: 'Method Not Allowed' },
+    });
+    await expect(
+      h.channel.request({ ...GET_SESSIONS, requestId: 'has space' }),
+    ).rejects.toBeInstanceOf(RangeError);
+    expect(h.sockets).toHaveLength(0);
+  });
+
+  it('closes a quiet connection and opens a new one for the next call', async () => {
+    const h = harness();
+    const first = h.channel.request(GET_SESSIONS);
+    const socket = await h.open();
+    socket.respond({ request_id: 'id-1', status: 200, body: [] });
+    await first;
+
+    h.fire(IDLE_CLOSE_MS);
+    expect(socket.closed).toBe(true);
+
+    const second = h.channel.request(GET_SESSIONS);
+    const next = await h.open();
+    next.respond({ request_id: 'id-2', status: 200, body: [] });
+    expect((await second).status).toBe(200);
+    expect(next).not.toBe(socket);
+  });
+
+  it('does not use a connection that was still opening when the channel was reset', async () => {
+    const h = harness();
+    const pending = h.channel.request({ method: 'POST', path: '/api/sessions' });
+    await settle();
+
+    h.channel.reset();
+    h.hooks[0]?.onTransportOpen();
+    h.sockets[0]?.onopen?.();
+
+    expect(await pending).toEqual({ status: 503, body: { detail: AGENT_OFFLINE_DETAIL } });
+    expect(h.sockets[0]?.closed).toBe(true);
+    expect(h.sockets[0]?.sent).toEqual([]);
+  });
+
+  it('answers 503 for every call after it was disposed', async () => {
+    const h = harness();
+    h.channel.dispose();
+
+    expect(await h.channel.request({ method: 'POST', path: '/api/sessions' })).toEqual({
+      status: 503,
+      body: { detail: AGENT_OFFLINE_DETAIL },
+    });
+    expect(h.sockets).toHaveLength(0);
+  });
+});

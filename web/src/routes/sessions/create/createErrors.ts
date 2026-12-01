@@ -7,11 +7,13 @@
  * mirrored here.
  */
 import { isApiError } from '../../../api/errors';
+import { ENCRYPTION_COPY } from '../../../securechannel/encryptionCopy';
 
 export type CreateFailureKind =
   | 'codexAuthRequired'
   | 'agentUpdateRequired'
   | 'customTypeDeleted'
+  | 'customTypeOnEncrypted'
   | 'chatUnavailable'
   | 'generic';
 
@@ -74,8 +76,22 @@ function describe(error: unknown): string {
 export function classifyCreateError(
   error: unknown,
   request: { cli?: string | null },
+  /** `encrypted`: this device has a pinned key for the computer. */
+  computer: { encrypted?: boolean } = {},
 ): CreateFailure {
   const body = isApiError(error) ? error.body : undefined;
+
+  if (
+    computer.encrypted === true &&
+    isApiError(error) &&
+    error.status === 400 &&
+    request.cli?.startsWith('custom_') === true
+  ) {
+    // By contract, not a fault: the launch command of a custom type comes from
+    // the relay, and the relay cannot write into the secure channel. The agent
+    // answers 400 until the command can come from the computer itself.
+    return { kind: 'customTypeOnEncrypted', message: ENCRYPTION_COPY.customTypeOnEncrypted };
+  }
 
   if (hasErrorMarker(body, 'codex_auth_required')) {
     // Driven by the marker, not the status: the server answers 409, not 401, so

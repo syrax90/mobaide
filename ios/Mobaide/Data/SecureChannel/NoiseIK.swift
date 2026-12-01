@@ -75,7 +75,9 @@ struct X25519KeyPair: Sendable, CustomStringConvertible {
         privateKey = key
     }
 
-    fileprivate func agree(with peerPublicKey: Data) throws -> Data {
+    /// Internal, not fileprivate, only so that the test target can play the
+    /// agent side of a handshake.
+    func agree(with peerPublicKey: Data) throws -> Data {
         guard peerPublicKey.count == Noise.dhLength else {
             throw NoiseError("public key has a wrong length")
         }
@@ -136,7 +138,9 @@ struct CipherState: Sendable {
     }
 }
 
-private struct SymmetricState: Sendable {
+/// Internal, not private, only so that the test target can play the agent
+/// side of a handshake. Production code uses it through `InitiatorHandshake`.
+struct SymmetricState: Sendable {
     private(set) var hash: Data
     private var chainingKey: Data
     private var cipher = CipherState()

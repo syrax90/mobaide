@@ -381,6 +381,63 @@ describe('secure channel record vectors', () => {
     expect(digests).toEqual(expected);
   });
 
+  // PROTOCOL.md "Secure channel flow control": a sender seals each fragment
+  // just before it goes out. The records must not differ from those of `seal`.
+  it('gives the records of the vectors when it seals one fragment per step', async () => {
+    const sender = await recordChannel();
+
+    for (const testCase of recordsFile.stream) {
+      const records: Bytes[] = [];
+      if (testCase.ping === true) {
+        records.push(await sender.ping());
+      } else {
+        const sealer = sender.sealByFragment(messageOf(testCase));
+        expect(sealer.remaining, testCase.name).toBe(testCase.records.length);
+        while (sealer.remaining > 0) records.push(await sealer.next());
+        await expect(sealer.next()).rejects.toBeInstanceOf(RangeError);
+      }
+      const described = await Promise.all(
+        records.map(async (record, position) =>
+          testCase.records[position]?.record_hex !== undefined
+            ? { record_hex: bytesToHex(record) }
+            : { record_sha256_hex: await sha256Hex(record) },
+        ),
+      );
+      expect(described, testCase.name).toEqual(
+        testCase.records.map(({ record_hex, record_sha256_hex }) =>
+          record_hex !== undefined ? { record_hex } : { record_sha256_hex },
+        ),
+      );
+    }
+    expect(() => sender.sealByFragment(new Uint8Array(MAX_MESSAGE_LEN + 1))).toThrow(RangeError);
+  });
+
+  it('lets a ping take the counter between two fragments of one message', async () => {
+    const sender = await recordChannel();
+    const receiver = await recordChannel();
+    const long = Uint8Array.from({ length: 2 * MAX_FRAGMENT_BODY_LEN + 5 }, (_, index) => index % 251);
+    const [first] = await sender.seal(new Uint8Array([1]));
+    if (first === undefined) throw new Error('no record');
+    const sealer = sender.sealByFragment(long);
+
+    const wire = [first, await sealer.next(), await sender.ping(), await sealer.next()];
+    wire.push(await sender.ping(), await sealer.next());
+
+    const opened: (Bytes | null)[] = [];
+    for (const record of wire) opened.push(await receiver.open(record));
+    expect(opened.slice(0, 5)).toEqual([new Uint8Array([1]), null, null, null, null]);
+    expect(opened[5]).toEqual(long);
+    expect(sender.recordsSent).toBe(6);
+  });
+
+  it('refuses a first message that needs more than one record, also fragment by fragment', async () => {
+    const sender = await recordChannel();
+    const sealer = sender.sealByFragment(new Uint8Array(MAX_FRAGMENT_BODY_LEN + 1));
+
+    await expect(sealer.next()).rejects.toBeInstanceOf(RangeError);
+    expect(sender.recordsSent).toBe(0);
+  });
+
   // The record a new channel takes first: a channel that failed must refuse it too.
   const validFirstRecord = recordsFile.rejected_records.find(
     (testCase) => testCase.name === 'replayed',

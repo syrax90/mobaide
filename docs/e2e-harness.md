@@ -21,34 +21,46 @@ reuses this harness's recipe outside pytest.
 
 1. picks two free loopback ports and a per-run temp dir,
 2. boots `python -m central_server` (test mode, tmp DB/manifest, email off),
-3. provisions an owner user + agent over the **real REST flow**
-   (`POST /api/auth/register` → `POST /api/agents`),
-4. boots `python -m mobaide` pointed at the local `ws://` relay with the agent's
-   credentials and `MOBAIDE_ENV=test` (fake PTY, insecure-ws opt-in, tmp state),
+3. registers an owner user over the **real REST flow** (`POST /api/auth/register`)
+   and publishes a signed manifest made with run-time test keys,
+4. boots `python -m mobaide` **unpaired**, as after an install, pointed at the local
+   `ws://` relay with `MOBAIDE_AGENT_PAIRING_QR_VERSION=2` and `MOBAIDE_ENV=test`
+   (fake PTY, insecure-ws opt-in, tmp state),
    plus `MOBAIDE_VOICE_FAKE=1` and an empty `MOBAIDE_VOICE_DIR` (voice input runs
    against a tiny generated model under the temp prefix and answers
    `fake transcript <n> ms`; `test_e2e_voice.py` drives enable → dictate →
    finish → delete → remove through the relay),
-5. gates readiness on `GET /api/health` → `agents_online >= 1` (not bare HTTP 200,
+5. pairs it through the **real QR flow**: reads the `MOBA2` code with
+   `mobaide-agent show-qr --require-pending` (the service log never holds it),
+   claims it at the relay, and enrols `e2e_stack.device` on the secure channel,
+6. gates readiness on `GET /api/health` → `agents_online >= 1` (not bare HTTP 200,
    which races into WS close 4012), then yields a `MockMobileClient`.
 
 `agents_online`/`agents_registered` are admin-gated (anonymous callers only get
 `{"status": "ok"}`), so the server is booted with `ADMIN_SEED_EMAIL`/
-`ADMIN_SEED_PASSWORD` set to `E2E_ADMIN_EMAIL`/`E2E_ADMIN_PASSWORD`, and step 5
+`ADMIN_SEED_PASSWORD` set to `E2E_ADMIN_EMAIL`/`E2E_ADMIN_PASSWORD`, and step 6
 polls with that admin's token (`client.login(...)`), not the mobile-owner's —
 if this wiring is ever dropped, the readiness wait fails silently as a 45s
 timeout rather than an auth error.
 
-Tests that remove or break their agent use the function-scoped `spawn_agent`
+Tests that remove, restart or break their agent use the function-scoped `spawn_agent`
 fixture instead (`tests/e2e/conftest.py`): it provisions a dedicated agent for
 the `e2e_stack` owner on the shared relay, boots it with its own
 `MOBAIDE_AGENT_PREFIX`, and terminates it at test end, so the shared stack
-agent stays online (see `test_e2e_agent_uninstall.py`).
+agent stays online (see `test_e2e_agent_uninstall.py`). It registers the agent
+over REST by default; with `claimed_by=<device>` the agent boots unpaired and
+that device pairs it by QR (`qr_version=` picks `MOBA1` or `MOBA2`).
 
 `tests/e2e/test_e2e_session_echo.py` then mints a mobile token, creates a **SHELL** session
 via `POST /proxy/{agent_id}/api/sessions` (the agent's `FakePtyBackend` — no real
 shell, no `claude`/`codex` CLI), attaches the relay session WebSocket, and asserts
 a sent marker is echoed back through the binary `o` (output) frame.
+
+`tests/e2e/test_e2e_secure_channel.py` drives the proto-v8 secure channel
+through the real relay and agent: enrolled and unenrolled devices, the request
+channel, `devices remove`, and an agent restart. Its tamper, replay and reroute
+cases put `tests/e2e/hostile_relay.py`, a WebSocket proxy that changes, repeats,
+drops or reroutes frames, between the device and the relay.
 
 ## Prerequisites
 

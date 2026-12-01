@@ -7,12 +7,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from starlette.testclient import TestClient
 
-from central_server.relay.envelope import CH_CONTROL, PROTOCOL_VERSION, decode
+from central_server.relay.envelope import (
+    CH_CONTROL,
+    PROTOCOL_VERSION,
+    SECURE_CHANNEL_MIN_PROTOCOL_VERSION,
+    decode,
+)
 from central_server.relay.routing import AgentConnection
 
 
@@ -50,6 +56,35 @@ def _drain_control_msgs(agent_conn: AgentConnection) -> list[dict]:
         except json.JSONDecodeError:
             continue
     return out
+
+
+async def _wait_control_msgs(agent_conn: AgentConnection, count: int) -> list[dict]:
+    """The next ``count`` CH_CONTROL messages of the agent's tunnel queue, in order."""
+    msgs: list[dict] = []
+    deadline = time.monotonic() + 5.0
+    while len(msgs) < count and time.monotonic() < deadline:
+        msgs.extend(_drain_control_msgs(agent_conn))
+        if len(msgs) < count:
+            await asyncio.sleep(0.01)
+    return msgs
+
+
+def _register_proto_v8_agent(app, agent_id: str) -> AgentConnection:
+    """A tunnel in routing, as after an ``auth`` with the current version."""
+    conn = app.state.routing.register_agent(agent_id, _mock_agent_ws())
+    conn.protocol_version = PROTOCOL_VERSION
+    return conn
+
+
+def _plaintext_streams(
+    *, events: int = 0, sessions_list: int = 0, sessions: dict[str, int] | None = None
+) -> dict:
+    return {
+        "type": "plaintext_streams",
+        "events": events,
+        "sessions_list": sessions_list,
+        "sessions": sessions or {},
+    }
 
 
 class TestAgentTunnel:
@@ -194,17 +229,162 @@ class TestSessionLifecycleSignals:
 
             # Two attach replays are queued on the agent's writer; the
             # writer task drains them as frames. Read them back.
+            # Other notices for a new tunnel can come before them.
             attach_sids = set()
-            for _ in range(2):
+            for _ in range(6):
+                if len(attach_sids) == 2:
+                    break
                 raw = ws.receive_bytes()
                 channel, _sid, payload = decode(raw)
                 if channel != CH_CONTROL:
                     continue
                 msg = json.loads(payload)
-                assert msg["type"] == "mobile_session_attach"
+                if msg["type"] != "mobile_session_attach":
+                    continue
                 attach_sids.add(msg["session_id"])
 
             assert attach_sids == {"s1", "s2"}
+
+
+class TestPlaintextStreamsNotice:
+    """The relay tells the agent how many plaintext clients listen to each
+    stream, and the agent sends a stream in plaintext only while that count
+    is above zero.
+
+    The count must reach the agent before the attach or snapshot notice of
+    the same client: the agent answers those at once, and a late count would
+    lose the answer. It must also come after each leave, or the agent keeps
+    sending session output in plaintext to a relay with nobody to read it.
+    """
+
+    async def test_session_counts_come_before_the_attach_and_after_each_leave(
+        self, app, registered_agent
+    ):
+        agent_id, _ = registered_agent
+        agent_conn = _register_proto_v8_agent(app, agent_id)
+        access = await _mobile_access_token(app, agent_id)
+        url = f"/relay/ws/session/{agent_id}/s1?token={access}"
+
+        tc = TestClient(app)
+        with tc.websocket_connect(url):
+            first_joined = await _wait_control_msgs(agent_conn, 2)
+            with tc.websocket_connect(url):
+                second_joined = await _wait_control_msgs(agent_conn, 2)
+            one_left = await _wait_control_msgs(agent_conn, 2)
+        none_left = await _wait_control_msgs(agent_conn, 2)
+
+        attach = {"type": "mobile_session_attach", "session_id": "s1"}
+        detach = {"type": "mobile_session_detach", "session_id": "s1"}
+        assert first_joined == [_plaintext_streams(sessions={"s1": 1}), attach]
+        assert second_joined == [_plaintext_streams(sessions={"s1": 2}), attach]
+        assert one_left == [_plaintext_streams(sessions={"s1": 1}), detach]
+        assert none_left == [_plaintext_streams(), detach]
+
+    @pytest.mark.parametrize(
+        ("route", "stream"),
+        [("events", "events"), ("sessions", "sessions_list")],
+    )
+    async def test_a_stream_count_comes_before_the_snapshot_request_and_after_the_leave(
+        self, app, registered_agent, route, stream
+    ):
+        agent_id, _ = registered_agent
+        agent_conn = _register_proto_v8_agent(app, agent_id)
+        access = await _mobile_access_token(app, agent_id)
+
+        tc = TestClient(app)
+        with tc.websocket_connect(f"/relay/ws/{route}/{agent_id}?token={access}"):
+            joined = await _wait_control_msgs(agent_conn, 2)
+        left = await _wait_control_msgs(agent_conn, 1)
+
+        assert joined == [
+            _plaintext_streams(**{stream: 1}),
+            {"type": "request_events_snapshot"},
+        ]
+        assert left == [_plaintext_streams()]
+
+    async def test_a_new_tunnel_gets_the_counts_before_the_attach_replay(
+        self, app, registered_agent
+    ):
+        """An agent starts each tunnel with every count at zero. Clients that
+        stayed connected while the agent was away must be counted for it
+        again, before the attach that makes it send them the handshake."""
+        from central_server.relay.routing import MobileClient
+
+        agent_id, raw_token = registered_agent
+        routing = app.state.routing
+        for channel_key in ("session_io:s1", "events"):
+            routing.register_mobile(
+                agent_id, channel_key,
+                MobileClient(device_id="dev-1", websocket=_mock_agent_ws()),
+            )
+
+        tc = TestClient(app)
+        with tc.websocket_connect("/ws/agent-tunnel") as ws:
+            ws.send_text(json.dumps({
+                "type": "auth",
+                "agent_id": agent_id,
+                "token": raw_token,
+                "protocol_version": PROTOCOL_VERSION,
+            }))
+            assert json.loads(ws.receive_text())["type"] == "auth_ok"
+
+            notices: list[dict] = []
+            for _ in range(6):
+                if len(notices) == 2:
+                    break
+                channel, _sid, payload = decode(ws.receive_bytes())
+                if channel != CH_CONTROL:
+                    continue
+                msg = json.loads(payload)
+                if msg["type"] in ("plaintext_streams", "mobile_session_attach"):
+                    notices.append(msg)
+
+        assert notices == [
+            _plaintext_streams(events=1, sessions={"s1": 1}),
+            {"type": "mobile_session_attach", "session_id": "s1"},
+        ]
+
+    async def test_an_agent_from_before_proto_v8_gets_no_counts(
+        self, app, registered_agent
+    ):
+        """It has no handler for the notice, and it sends every stream anyway.
+        The attach must still reach it."""
+        from central_server.relay.routing import MobileClient
+
+        agent_id, raw_token = registered_agent
+        routing = app.state.routing
+        for channel_key in ("session_io:s1", "events"):
+            routing.register_mobile(
+                agent_id, channel_key,
+                MobileClient(device_id="dev-1", websocket=_mock_agent_ws()),
+            )
+
+        tc = TestClient(app)
+        with tc.websocket_connect("/ws/agent-tunnel") as ws:
+            ws.send_text(json.dumps({
+                "type": "auth",
+                "agent_id": agent_id,
+                "token": raw_token,
+                "protocol_version": SECURE_CHANNEL_MIN_PROTOCOL_VERSION - 1,
+            }))
+            assert json.loads(ws.receive_text())["type"] == "auth_ok"
+
+            def next_notice() -> dict:
+                while True:
+                    channel, _sid, payload = decode(ws.receive_bytes())
+                    if channel != CH_CONTROL:
+                        continue
+                    msg = json.loads(payload)
+                    if msg["type"] != "ping":
+                        return msg
+
+            on_the_new_tunnel = next_notice()
+            access = await _mobile_access_token(app, agent_id)
+            with tc.websocket_connect(f"/relay/ws/events/{agent_id}?token={access}"):
+                on_a_join = next_notice()
+
+        assert on_the_new_tunnel == {"type": "mobile_session_attach", "session_id": "s1"}
+        assert on_a_join == {"type": "request_events_snapshot"}
 
 
 class TestSendSessionLifecycleHelper:

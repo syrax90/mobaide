@@ -36,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberDrawerState
+import com.mobaide.app.ui.securechannel.reconnectingText
 import com.mobaide.app.ui.theme.pixel
 import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
@@ -622,7 +623,7 @@ private fun JumpToBottomFab(
 private fun ConnectionOverlay(state: ConnectionState) {
     if (state == ConnectionState.Live) return
     val label = when (state) {
-        ConnectionState.Reconnecting -> "Reconnecting\u2026"
+        ConnectionState.Reconnecting -> reconnectingText()
         ConnectionState.ReplayingBuffer -> "Replaying buffer\u2026"
         // Rarely on screen: returning to the terminal resumes the stream in the
         // same pass that recomposes this. It exists so the state is honest for

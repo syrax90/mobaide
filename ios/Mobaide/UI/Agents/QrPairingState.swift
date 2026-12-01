@@ -4,13 +4,24 @@ import Foundation
 /// from scan → TOFU confirm → claim → ≤60 s wait for the agent tunnel to come
 /// online. `error` is a refused or unsent claim; `waitTimedOut` is a claim
 /// that succeeded whose agent has not connected back yet.
+///
+/// A version 2 code adds the secure channel steps: `securing` while the device
+/// enrols with the computer, `confirmingKeyReplacement` when a different key is
+/// already pinned for it, `secured` after an enrolment code, and `notSecured`
+/// when the pairing worked and the enrolment did not.
 enum QrPairingState: Equatable, Sendable {
     case idle
     case confirming(ParsedQrPairingPayload)
     case claiming(ParsedQrPairingPayload)
     case waitingForOnline(agentId: String, friendlyName: String, elapsedSeconds: Int, wsDeliveredAtClaim: Bool?)
     case waitTimedOut(agentId: String, friendlyName: String, wsDeliveredAtClaim: Bool?)
+    case securing(friendlyName: String?)
+    case confirmingKeyReplacement(
+        agentId: String, friendlyName: String, savedFingerprint: String, newFingerprint: String
+    )
     case success(agentId: String, friendlyName: String)
+    case secured(friendlyName: String)
+    case notSecured(friendlyName: String, message: String)
     case error(String)
 
     /// A non-idle state has an in-flight pairing flow to present.
@@ -19,9 +30,12 @@ enum QrPairingState: Equatable, Sendable {
         return true
     }
 
-    /// The claim POST is in flight — the dialog must not be dismissable.
+    /// A request is in flight whose result must reach the screen: the dialog
+    /// must not be dismissable.
     var isClaiming: Bool {
-        if case .claiming = self { return true }
-        return false
+        switch self {
+        case .claiming, .securing: true
+        default: false
+        }
     }
 }
