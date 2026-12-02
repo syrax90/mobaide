@@ -1,5 +1,12 @@
 # mobaide_agent Changelog
 
+## [0.3.42](https://github.com/syrax90/mobaide/compare/agent-v0.3.41...agent-v0.3.42) (2026-12-02)
+
+
+### Features
+
+* **agent:** get Python automatically in the macOS and Linux installer ([#1029](https://github.com/syrax90/mobaide/issues/1029)) ([586740a](https://github.com/syrax90/mobaide/commit/586740a3cd9270560a52e133e576a07626aedcc1))
+
 ## [0.3.41](https://github.com/syrax90/mobaide/compare/agent-v0.3.40...agent-v0.3.41) (2026-11-30)
 
 
