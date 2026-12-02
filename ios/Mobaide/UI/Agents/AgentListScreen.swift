@@ -97,7 +97,12 @@ private struct AgentListContent: View {
             .overlay { busyOverlay }
             .refreshable { await model.refresh() }
             .task { await model.observeAgents() }
-            .task { await model.refresh() }
+            .task {
+                await model.refresh()
+                #if DEBUG
+                model.scanDevPairingCodeIfRequested()
+                #endif
+            }
             .task { container.secureChannelStatus.refresh() }
             // Another screen asked for the scanner of this list (the agent's
             // settings, a blocked session list).

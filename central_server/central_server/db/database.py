@@ -254,6 +254,18 @@ CREATE TABLE IF NOT EXISTS cloud_voice_usage (
     PRIMARY KEY (user_id, day)
 );
 
+-- Secure channel rollout gate: per device and UTC day, the connections that
+-- opened ('opened') and the ends per close code ('close_4020' ...). No foreign
+-- key, so a write for an unknown device cannot fail the batch. Rows go with
+-- the account, after 35 days, or when the device leaves mobile_devices.
+CREATE TABLE IF NOT EXISTS secure_channel_daily (
+    day       TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    event     TEXT NOT NULL,
+    count     INTEGER NOT NULL,
+    PRIMARY KEY (day, device_id, event)
+);
+
 -- Reversed-direction pairing: the browser mints a short typeable code,
 -- the operator retypes it on the agent host. ``code_hash`` is a peppered
 -- HMAC (the code is only ~34.6 bits). ``pairing_nonce_hash`` links to the
@@ -881,6 +893,12 @@ class Database:
                     )
             await self._conn.execute("PRAGMA user_version = 25")
 
+        if version < 26:
+            # Additive: secure_channel_daily table (rollout gate counts of
+            # the secure channel). Pure _SCHEMA re-run.
+            await self._conn.executescript(_SCHEMA)
+            await self._conn.execute("PRAGMA user_version = 26")
+
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -1149,7 +1167,9 @@ class Database:
              ``mobile_devices``, ``prompt_templates``, ``user_shortcuts``,
              ``custom_agent_types``, ``user_session_mode_orders``,
              ``voice_engine_choices``, ``cloud_voice_usage`` and
-             ``pairing_device_codes`` owned by the user.
+             ``pairing_device_codes`` owned by the user, and the
+             ``secure_channel_daily`` rows of the user's devices (before
+             the devices themselves).
           5. Drop the ``users`` row.
 
         ``deletion_audit`` rows are intentionally NOT cascaded — they have no
@@ -1194,6 +1214,11 @@ class Database:
         )
         await self.conn.execute(
             "DELETE FROM user_refresh_tokens WHERE user_id = ?", (user_id,)
+        )
+        await self.conn.execute(
+            "DELETE FROM secure_channel_daily WHERE device_id IN "
+            "(SELECT device_id FROM mobile_devices WHERE user_id = ?)",
+            (user_id,),
         )
         await self.conn.execute(
             "DELETE FROM mobile_devices WHERE user_id = ?", (user_id,)
@@ -3473,6 +3498,29 @@ class Database:
         await self.conn.execute(
             f"UPDATE mobile_devices SET {column} = ? WHERE device_id = ?",
             (_now_iso(), device_id),
+        )
+        await self.conn.commit()
+
+    async def add_secure_channel_daily_counts(
+        self, rows: list[tuple[str, str, str, int]]
+    ) -> None:
+        """Add ``(day, device_id, event, count)`` rows to the daily counts."""
+        await self.conn.executemany(
+            "INSERT INTO secure_channel_daily (day, device_id, event, count) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(day, device_id, event) DO UPDATE SET "
+            "    count = count + excluded.count",
+            rows,
+        )
+        await self.conn.commit()
+
+    async def purge_secure_channel_daily(self, before_day: str) -> None:
+        """Drop the daily counts of days before ``before_day``, and those of
+        devices that are no longer in the registry."""
+        await self.conn.execute(
+            "DELETE FROM secure_channel_daily WHERE day < ? "
+            "OR device_id NOT IN (SELECT device_id FROM mobile_devices)",
+            (before_day,),
         )
         await self.conn.commit()
 

@@ -818,3 +818,23 @@ final class AgentListModel {
         return parts.joined(separator: " ")
     }
 }
+
+#if DEBUG
+extension AgentListModel {
+    static let devPairingCodeKey = "MobaideDevPairingCode"
+    /// Once per process, as the dev sign-in: a relaunch with the same code
+    /// is a new process.
+    static var devPairingCodeTaken = false
+
+    /// Debug builds only: the simulator has no camera, so a launch argument
+    /// `-MobaideDevPairingCode <code>` takes the same path as a scan.
+    func scanDevPairingCodeIfRequested(defaults: UserDefaults = .standard) {
+        guard !Self.devPairingCodeTaken,
+              let code = defaults.string(forKey: Self.devPairingCodeKey), !code.isEmpty
+        else { return }
+        Self.devPairingCodeTaken = true
+        startScan()
+        onScanResult(code)
+    }
+}
+#endif

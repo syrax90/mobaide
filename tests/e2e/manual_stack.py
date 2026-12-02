@@ -148,6 +148,9 @@ CHECKOUT_PYTHON_DIRS = (REPO_ROOT / "central_server", REPO_ROOT / "mobaide_agent
 # DevLoginHandoff). Release builds compile both readers out.
 IOS_DEV_LOGIN_EMAIL_ARG = "-MobaideDevLoginEmail"
 IOS_DEV_LOGIN_PASSWORD_ARG = "-MobaideDevLoginPassword"
+# A pairing code that the DEBUG iOS app takes as a scan (the simulator has no
+# camera).
+IOS_DEV_PAIRING_CODE_ARG = "-MobaideDevPairingCode"
 ANDROID_DEV_LOGIN_EMAIL_EXTRA = "com.mobaide.app.extra.DEV_LOGIN_EMAIL"
 ANDROID_DEV_LOGIN_PASSWORD_EXTRA = "com.mobaide.app.extra.DEV_LOGIN_PASSWORD"
 ANDROID_MAIN_ACTIVITY = f"{ANDROID_APP_ID}/.MainActivity"
@@ -2809,14 +2812,20 @@ def prepare_simulator(requested: str | None) -> str | None:
     return udid
 
 
-def launch_ios_app(udid: str, state: dict) -> bool:
+def launch_ios_app(udid: str, state: dict, *, pairing_code: str | None = None) -> bool:
     """Start the app with the stack's credentials, so a signed-out DEBUG build
-    signs itself in (see LoginModel.signInWithDevLoginIfRequested)."""
+    signs itself in (see LoginModel.signInWithDevLoginIfRequested).
+
+    ``pairing_code``: a code that the app takes as if the camera scanned it.
+    It is a secret, so it never goes to the log.
+    """
     cmd = [
         "xcrun", "simctl", "launch", "--terminate-running-process", udid, IOS_BUNDLE_ID,
         IOS_DEV_LOGIN_EMAIL_ARG, state["email"],
         IOS_DEV_LOGIN_PASSWORD_ARG, state["password"],
     ]
+    if pairing_code:
+        cmd += [IOS_DEV_PAIRING_CODE_ARG, pairing_code]
     result = _run_tool(cmd, timeout=60)
     if result is None or result.returncode != 0:
         detail = (result.stderr.strip() if result else "") or "could not run simctl"
@@ -2825,6 +2834,8 @@ def launch_ios_app(udid: str, state: dict) -> bool:
     show_simulator(udid)
     log(f"launched {IOS_BUNDLE_ID} on the simulator (signs in as {state['email']} "
         "if signed out)")
+    if pairing_code:
+        log("the app takes the pairing code as a scan when its agent list opens")
     return True
 
 
@@ -3517,14 +3528,17 @@ def cmd_ios(args: argparse.Namespace) -> int:
     if changed:
         log("URL changed: rebuild + reinstall the app so it bakes the new value")
     udid = None
-    if args.install_app or args.simulator:
+    if args.install_app or args.simulator or args.pairing_code:
         udid = prepare_simulator(args.simulator)
-    if args.install_app and run_xcode_install(
-        state, state_dir, url, save,
-        reset_keychain=not args.ios_keep_keychain, udid=udid,
-    ):
-        assert udid is not None
-        launch_ios_app(udid, state)
+    if args.install_app:
+        if run_xcode_install(
+            state, state_dir, url, save,
+            reset_keychain=not args.ios_keep_keychain, udid=udid,
+        ):
+            assert udid is not None
+            launch_ios_app(udid, state, pairing_code=args.pairing_code)
+    elif args.pairing_code and udid is not None:
+        launch_ios_app(udid, state, pairing_code=args.pairing_code)
     return 0
 
 
@@ -3890,6 +3904,10 @@ def build_parser() -> argparse.ArgumentParser:
     ios.add_argument("--host", default=None, help=argparse.SUPPRESS)
     ios.add_argument("--revert", action="store_true",
                      help="restore/remove the CENTRAL_SERVER_URL line")
+    ios.add_argument("--pairing-code", default=None, metavar="CODE",
+                     help="relaunch the DEBUG app on the simulator and hand it "
+                          "CODE (the code line that `devices add` prints) as "
+                          "if the camera scanned it: the simulator has no camera")
     ios.set_defaults(func=cmd_ios)
 
     status = sub.add_parser("status", help="probe /api/health and show the "

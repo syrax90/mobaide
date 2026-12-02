@@ -97,7 +97,7 @@ def _emit_sample(
     routing: RoutingTable, lag_max_ms: float, lag_avg_ms: float
 ) -> None:
     # Imported here: relay.routing imports this module at its top.
-    from .relay.channel_stats import channel_connection_counts
+    from .relay.channel_stats import channel_connection_counts, secure_close_counts
 
     stats = sample_process_stats()
     logger.info(
@@ -111,6 +111,7 @@ def _emit_sample(
         queue_drops_total=sum(SEND_QUEUE_DROPS.values()),
         queue_drops=dict(SEND_QUEUE_DROPS),
         channel_connections=channel_connection_counts(),
+        secure_closes=secure_close_counts(),
         **routing.gauges(),
     )
 

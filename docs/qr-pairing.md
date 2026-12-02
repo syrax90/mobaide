@@ -128,6 +128,7 @@ proto-v8 adds a second code version for the secure channel. It appends the agent
 
 - `MOBAIDE_AGENT_PAIRING_QR_VERSION=2` (environment or env file) turns on `MOBA2` pairing codes. It is off by default, because an app from before proto-v8 cannot read `MOBA2`.
 - `devices add` prints the QR, the text line and the `/pair#` link, as above. An enrolment code lives 10 minutes.
+- Under a `MOBA2` code, the agent also prints: "If the app says this is not a Mobaide pairing code, update the app." An app from before proto-v8 says "Scanned QR is not a Mobaide pairing code".
 - A `MOBA2` code holds a secret. The agent service never writes it to its log: the log says that a code is ready, and `mobaide-agent show-qr` shows it.
 - Android and iOS read a code by scanning. The web client reads it from the paste box or the link.
 

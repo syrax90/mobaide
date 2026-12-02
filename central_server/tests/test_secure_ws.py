@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from central_server.monitoring import SEND_QUEUE_DROPS
-from central_server.relay import secure_ws
+from central_server.relay import channel_stats, secure_ws
 from central_server.relay.envelope import (
     CH_CONTROL,
     CH_SECURE,
@@ -110,6 +110,17 @@ def _registered_client(routing: RoutingTable, connection_id: str) -> SecureClien
     )
     routing.register_mobile(AGENT, secure_channel_key(connection_id), client)
     return client
+
+
+async def _daily_counts(app, device_id: str) -> dict[str, int]:
+    """The device's rollout gate counts, once the relay wrote them."""
+    db = app.state.db
+    await channel_stats.flush_daily_counts(db)
+    cursor = await db.conn.execute(
+        "SELECT event, count FROM secure_channel_daily WHERE device_id = ?",
+        (device_id,),
+    )
+    return {row["event"]: row["count"] for row in await cursor.fetchall()}
 
 
 def _drain(client: SecureClient) -> list[object]:
@@ -368,6 +379,80 @@ class TestSecureRouteWithATunnel:
                         device.receive_bytes()
 
         assert excinfo.value.code == WS_CLOSE_AGENT_TRANSIENT_OFFLINE
+
+
+class TestEndCodeCounts:
+    """Gate G2 reads the share of secure connections that end in a handshake
+    failure (4020), whichever side of the channel saw it."""
+
+    @pytest.fixture(autouse=True)
+    def _reset_channel_counts(self):
+        channel_stats.reset_for_tests()
+        yield
+        channel_stats.reset_for_tests()
+
+    @pytest.mark.parametrize(
+        ("code", "counts"),
+        [
+            (4020, {"opened": 1, "close_4020": 1}),
+            (1000, {"opened": 1}),
+        ],
+        ids=["handshake failure", "normal close"],
+    )
+    async def test_the_device_close_frame_gives_the_end_code(
+        self, app, registered_agent, code, counts
+    ):
+        agent_id, _ = registered_agent
+        agent_conn = _secure_agent(app, agent_id)
+        access = await _mobile_access_token(app, agent_id)
+        # The test token names the viewer's id as its device.
+        viewer = await app.state.db.get_user_by_email("viewer@test.local")
+
+        with TestClient(app).websocket_connect(
+            f"/relay/ws/secure/{agent_id}/requests?token={access}"
+        ) as ws:
+            (opened,) = await _queued_for_agent(agent_conn, 1)
+            ws.close(code=code)
+            # The close notice goes to the agent after the count.
+            (closed,) = await _queued_for_agent(agent_conn, 1)
+
+        assert json.loads(opened[2])["type"] == "secure_open"
+        assert json.loads(closed[2])["type"] == "secure_close"
+        assert await _daily_counts(app, viewer["id"]) == counts
+
+    async def test_the_agent_close_order_gives_the_end_code(
+        self, app, registered_agent
+    ):
+        agent_id, raw_token = registered_agent
+        access = await _mobile_access_token(app, agent_id)
+        viewer = await app.state.db.get_user_by_email("viewer@test.local")
+
+        tc = TestClient(app)
+        with tc.websocket_connect("/ws/agent-tunnel") as tunnel:
+            _auth(tunnel, agent_id, raw_token, capabilities={"secure_channel": True})
+            with pytest.raises(WebSocketDisconnect) as excinfo:
+                with tc.websocket_connect(
+                    f"/relay/ws/secure/{agent_id}/requests?token={access}"
+                ) as ws:
+                    connection_id = _next_control(tunnel, "secure_open")[
+                        "connection_id"
+                    ]
+                    tunnel.send_bytes(_control({
+                        "type": "secure_close",
+                        "connection_id": connection_id,
+                        "code": 4020,
+                    }))
+                    ws.receive_bytes()
+
+            assert excinfo.value.code == 4020
+            assert _next_control(tunnel, "secure_close")["connection_id"] == (
+                connection_id
+            )
+
+        assert await _daily_counts(app, viewer["id"]) == {
+            "opened": 1,
+            "close_4020": 1,
+        }
 
 
 class TestDeviceQueue:

@@ -482,6 +482,9 @@ The relay counts device connections for the release gates. It records no content
 
 * The ``monitoring.sample`` log line has ``channel_connections``: counts since the relay started, with keys of the form ``{secure|plaintext}|{agent version}|{android|ios|web|unknown}``.
 * The device registry has ``last_secure_at`` and ``last_plaintext_at`` for each device. The relay writes each value at most once in 10 minutes. A plaintext proxy request also sets ``last_plaintext_at``.
+* The ``monitoring.sample`` log line also has ``secure_closes``: secure connections that ended with a code from 4020 to 4027, since the relay started, with keys of the form ``{code}|{android|ios|web|unknown}``. The code is the one that ended the connection: a close that the relay ordered (its own, or the agent's ``secure_close``), else the close frame of the device.
+* The table ``secure_channel_daily`` counts, for each device and UTC day, the secure connections that opened (event ``opened``) and the ends with each of these codes (event ``close_{code}``). A handshake failure is an end with 4020. The relay writes the counts once a minute, and a restart loses at most that minute. It deletes rows after 35 days, and the rows of a device that is no longer in the registry.
+* ``deploy/prod/secure_channel_gate.py`` reads these values and prints the numbers of gate G2. It only reads.
 
 ### Secure channel: not yet specified
 

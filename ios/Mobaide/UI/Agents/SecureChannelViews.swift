@@ -149,6 +149,7 @@ struct SecureChannelSection: View {
                                 .font(MobaideTypography.code)
                                 .foregroundStyle(colors.text)
                                 .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("secure_channel_fingerprint")
                         }
                     }

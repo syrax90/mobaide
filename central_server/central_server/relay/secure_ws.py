@@ -20,7 +20,7 @@ from fastapi import APIRouter, WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from ..monitoring import record_send_queue_drop
-from .channel_stats import MODE_SECURE, note_channel_use
+from .channel_stats import MODE_SECURE, note_channel_use, note_secure_close
 from .envelope import (
     CH_SECURE,
     SECURE_CHANNEL_CLOSE_CODE_MAX,
@@ -77,6 +77,10 @@ class SecureClient(MobileClient):
     connection_id: str = ""
     queued_bytes: int = 0
     closing: bool = False
+    # The code that ended the connection: the close that the relay ordered
+    # (its own, or the agent's), else the device's close frame.
+    close_code: int | None = None
+    device_close_code: int | None = None
     # One slot more than the frame limit, so a close order always fits.
     send_queue: asyncio.Queue = field(
         default_factory=lambda: asyncio.Queue(maxsize=DEVICE_QUEUE_MAX_FRAMES + 1)
@@ -103,6 +107,7 @@ def _order_close(client: SecureClient, code: int, reason: str) -> None:
     if client.closing:
         return
     client.closing = True
+    client.close_code = code
     client.send_queue.put_nowait(_CloseOrder(code, reason))
 
 
@@ -115,6 +120,7 @@ def _drop_queue_and_close(client: SecureClient, code: int, reason: str) -> None:
         except asyncio.QueueEmpty:
             break
     client.queued_bytes = 0
+    client.close_code = code
     client.send_queue.put_nowait(_CloseOrder(code, reason))
 
 
@@ -282,6 +288,13 @@ async def relay_secure(websocket: WebSocket, agent_id: str, purpose: str) -> Non
         for task in (reader_task, writer_task):
             task.cancel()
         routing.unregister_mobile(agent_id, channel_key, client)
+        end_code = (
+            client.close_code
+            if client.close_code is not None
+            else client.device_close_code
+        )
+        if end_code is not None:
+            note_secure_close(websocket.app, device_id, end_code)
         current_agent = routing.get_agent(agent_id)
         if current_agent is not None and not try_enqueue_control(
             current_agent, {"type": "secure_close", "connection_id": connection_id}
@@ -308,6 +321,9 @@ async def _device_reader(
         while True:
             msg = await websocket.receive()
             if msg.get("type") == "websocket.disconnect":
+                code = msg.get("code")
+                if isinstance(code, int):
+                    client.device_close_code = code
                 return
             data = msg.get("bytes")
             if data is None:
@@ -335,8 +351,8 @@ async def _device_reader(
                     "secure_channel_queue_full",
                 )
                 return
-    except WebSocketDisconnect:
-        pass
+    except WebSocketDisconnect as exc:
+        client.device_close_code = exc.code
     except Exception as exc:
         logger.exception(
             "relay.secure.reader_error agent=%s connection=%s: %s",

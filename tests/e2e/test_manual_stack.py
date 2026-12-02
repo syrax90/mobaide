@@ -594,6 +594,43 @@ def test_dev_login_keys_match_the_apps():
     assert f'"{ms.IOS_DEV_LOGIN_PASSWORD_ARG.lstrip("-")}"' in swift
 
 
+def test_ios_pairing_code_reaches_the_app_at_launch_and_never_the_log(
+    monkeypatch, tmp_path, capsys
+):
+    """The simulator has no camera, so `ios --pairing-code` relaunches the
+    DEBUG app with the code as a launch argument. The code is a pairing
+    secret: it must not reach the script's output."""
+    code = "MOBA2|http://127.0.0.1:9000|n-1|pairing-secret-0f3a"
+    commands = []
+
+    def fake_tool(cmd, **_kwargs):
+        commands.append(cmd)
+        return ms.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def no_install(*_args, **_kwargs):
+        raise AssertionError("--pairing-code alone must not rebuild the app")
+
+    monkeypatch.setattr(ms, "advertised_lan_ip", lambda _args: "192.168.1.5")
+    monkeypatch.setattr(ms, "sync_ios_files", lambda *_args: False)
+    monkeypatch.setattr(ms, "prepare_simulator", lambda _requested: SIM_A)
+    monkeypatch.setattr(ms, "run_xcode_install", no_install)
+    monkeypatch.setattr(ms, "_run_tool", fake_tool)
+    args = ms.build_parser().parse_args(
+        ["ios", "--state-dir", str(tmp_path), "--pairing-code", code])
+
+    assert ms.cmd_ios(args) == 0
+
+    (launch,) = [c for c in commands if c[:3] == ["xcrun", "simctl", "launch"]]
+    assert SIM_A in launch
+    assert launch[launch.index(ms.IOS_DEV_PAIRING_CODE_ARG) + 1] == code
+    shown = capsys.readouterr()
+    assert "pairing-secret" not in shown.out + shown.err
+    root = Path(ms.__file__).resolve().parents[2]
+    swift = (root / "ios/Mobaide/UI/Agents/AgentListModel.swift").read_text(
+        encoding="utf-8")
+    assert f'"{ms.IOS_DEV_PAIRING_CODE_ARG.lstrip("-")}"' in swift
+
+
 def test_children_import_this_checkouts_code(monkeypatch):
     """The env's editable install usually points at the main checkout; the
     children must still run the checkout the script lives in."""

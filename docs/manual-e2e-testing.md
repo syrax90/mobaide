@@ -238,6 +238,7 @@ On Windows, `up --wsl` also runs a second agent, `manual-e2e-wsl-agent`, inside 
 | `up --install-app` | build + install the app for every client that was synced |
 | `android --install-app` | also run `gradlew :app:installDebug` |
 | `ios --install-app [--simulator NAME_OR_UDID]` | also run `xcodebuild` + `xcrun simctl install`, then launch the app signed in; boots and shows a simulator when needed (uninstalling first when the URL changed) |
+| `ios --pairing-code CODE` | relaunch the DEBUG app on the simulator, signed in, and hand it a `MOBA2` code (the code line that `devices add` prints), because the simulator has no camera. The app takes the code once per launch, as if it had scanned it. The script never logs the code |
 | `up --web` | also serve the web client at `http://localhost:5173`, proxied to this stack, and open it signed in (`--web-port <n>` changes the port, `--no-browser` skips the tab) |
 | `up --emulator [AVD]` | boot (or reuse) an Android emulator, default AVD `Mobaide-E2E`, created once if missing; shut down on stop when this run booted it (`--keep-emulator` leaves it running) |
 | `android --emulator --install-app` | boot/reuse the emulator, install the debug app on it and launch it (the emulator stays up; this command has no teardown) |

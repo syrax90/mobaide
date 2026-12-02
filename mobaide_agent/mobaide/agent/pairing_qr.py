@@ -255,6 +255,11 @@ def _stream_can_encode(out, text: str) -> bool:
     return True
 
 
+_UPDATE_APP_HINT = (
+    "[mobaide-agent] If the app says this is not a Mobaide pairing code, "
+    "update the app.\n"
+)
+
 _UNPRINTABLE_HINT = (
     "[mobaide-agent] The pairing code contains characters this console cannot "
     "render — scan the QR above instead.\n"
@@ -287,12 +292,14 @@ def write_pairing_hints(payload: str, *, stream=None) -> None:
     link = format_pairing_link(payload)
     if not _stream_can_encode(out, payload) or not _stream_can_encode(out, link):
         out.write(_UNPRINTABLE_HINT)
-        out.flush()
-        return
-    out.write("[mobaide-agent] Pairing code (copy this entire line):\n")
-    out.write(f"{payload}\n")
-    out.write("[mobaide-agent] Or open this link in a browser:\n")
-    out.write(f"{link}\n")
+    else:
+        out.write("[mobaide-agent] Pairing code (copy this entire line):\n")
+        out.write(f"{payload}\n")
+        out.write("[mobaide-agent] Or open this link in a browser:\n")
+        out.write(f"{link}\n")
+    if payload.startswith("MOBA2|"):
+        # An app from before proto-v8 reads only MOBA1 and says so in these words.
+        out.write(_UPDATE_APP_HINT)
     out.flush()
 
 
