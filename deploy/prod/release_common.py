@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -283,8 +284,8 @@ def with_retries(what: str, fn, *, attempts: int = 5, delay: float = 10, retry_4
                 detail = e.read().decode("utf-8", "replace")[:500]
                 raise ReleaseError(f"{what}: HTTP {e.code} {detail}") from e
             error = f"HTTP {e.code}"
-        except (urllib.error.URLError, OSError) as e:
-            error = str(e)
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            error = str(e) or type(e).__name__
         if attempt == attempts:
             raise ReleaseError(f"{what}: failed after {attempts} attempts ({error})")
         dim(f"{what}: {error}; retry {attempt}/{attempts - 1} in {delay:.0f}s")
