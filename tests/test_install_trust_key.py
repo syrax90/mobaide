@@ -154,7 +154,7 @@ def _run_main_until_staging(
     no_ops = (
         "cleanup_on_exit detect_platform check_macos_version "
         "require_root_when_writing_system_dir "
-        "check_command check_python ensure_ensurepip_available "
+        "check_command resolve_python "
         "resolve_verifier_python"
     )
     harness = (

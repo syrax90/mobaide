@@ -721,7 +721,7 @@ The mobile and web apps never talk to the agent directly; they always go through
 
 - macOS 11 or newer on a Mac. The agent installs binary packages only, and its dependency lock has none for older macOS versions.
 - 64-bit Python on an x86-64 or ARM64 computer, for the same reason. The install scripts stop on a 32-bit Python or another CPU.
-- Python 3.12+ (the production `install.ps1` flow on Windows auto-installs Python 3.12 via `winget`, with a python.org-installer fallback when `winget` is unavailable; the conda dev path still needs it pre-installed)
+- Python 3.12+ for the conda dev path. The production installers need no pre-installed Python: `install.ps1` on Windows auto-installs Python 3.12 via `winget` (python.org-installer fallback), and `install.sh` on macOS and Linux uses a suitable `python3` on `PATH` or downloads its own (see the Linux and macOS install steps below)
 - `git`, `curl`
 - Claude CLI installed on the same machine (the agent spawns `claude` via PTY — see https://claude.ai/code).
   - **v2.1.108 or newer is recommended.** The agent presets `ENABLE_PROMPT_CACHING_1H=1` on every spawn to enable the 1-hour prompt-cache TTL introduced in that release ([release notes](https://github.com/anthropics/claude-code/releases/tag/v2.1.108)); older CLIs ignore the variable.
@@ -885,10 +885,15 @@ curl -fsSL https://get.mobaide.com/install.sh | bash
 The script does the following:
 
 1. Detects the OS and verifies the Ed25519 manifest signature.
-2. Stages the release under `<prefix>/releases/<version>/venv/` (`/opt/mobaide` on Linux, `/usr/local/mobaide` on macOS).
-3. Writes the `releases/<version>/.installed` completion sentinel as its last install step.
-4. Writes `<prefix>/current_version`.
-5. Registers the supervisor.
+2. Finds Python. It uses a suitable `python3` on `PATH` (64-bit, 3.12+, x86-64/ARM64; on macOS it ignores Apple's `/usr/bin/python3` placeholder when the Command Line Tools are absent). Otherwise it downloads a managed CPython (python-build-standalone 3.13.18, about 30 MB, from GitHub releases), checks its SHA-256 against a value pinned in the script, and unpacks it into `<prefix>/python/cpython-3.13.18+20261124`. A run as root always downloads and checks it again; a non-root run reuses it. After staging, the installer removes managed Pythons that no release venv uses.
+   - Set `MOBAIDE_AGENT_SKIP_PYTHON_INSTALL` to any non-empty value to skip the download and stop when no suitable `python3` exists (as on Windows).
+   - Set `MOBAIDE_AGENT_PYTHON_MIRROR` to an `https://` URL, a `file://` URL or an absolute path that holds copies of the release assets. The SHA-256 check still applies.
+   - The download stops when the transfer stays below 1 KB/s for 60 s.
+   - The agent's auto-updater does not update the managed Python. Re-run the installer to refresh it.
+3. Stages the release under `<prefix>/releases/<version>/venv/` (`/opt/mobaide` on Linux, `/usr/local/mobaide` on macOS).
+4. Writes the `releases/<version>/.installed` completion sentinel as its last install step.
+5. Writes `<prefix>/current_version`.
+6. Registers the supervisor.
 
 The sentinel is the same "complete release" contract the auto-updater uses — see [versioning-and-updates.md](versioning-and-updates.md#install-layout).
 
@@ -1185,7 +1190,7 @@ The option appears only when the agent's build reported that it can uninstall it
 1. The relay sends the agent an `agent_uninstall` order. An online agent gets it at once. An offline agent gets it the next time it connects with its old credentials, within 30 days.
 2. The agent blanks `RELAY_AGENT_ID` / `RELAY_AGENT_TOKEN` in `<prefix>/mobaide_agent/.env`, so it can never reconnect, even if the rest fails.
 3. The agent removes itself.
-   - It deletes only the known install entries (`releases/`, `trust/`, `mobaide_agent/`, `run/`, `state/`, `logs/`, `svc/`, `bin/`, `current_version`, logs, `users.json`, `projects.json`, `autoscan_templates.json`, `voice/`, …) and then the prefix itself if that left it empty.
+   - It deletes only the known install entries (`releases/`, `python/`, `trust/`, `mobaide_agent/`, `run/`, `state/`, `logs/`, `svc/`, `bin/`, `current_version`, logs, `users.json`, `projects.json`, `autoscan_templates.json`, `voice/`, …) and then the prefix itself if that left it empty.
    - It never runs a blanket `rm -rf` of a prefix that `MOBAIDE_AGENT_PREFIX` may have pointed somewhere shared.
    - First it stops voice input and deletes the voice model and runtime itself, on every OS. A voice dir moved by `MOBAIDE_VOICE_DIR` (or reached through a symlinked `voice/`) loses only what `mobaide-agent voice remove` deletes plus `settings.json` and `.lock`, and is then removed if it is left empty.
    - **Linux:** the agent runs unprivileged, so it only drops `<prefix>/run/uninstall-requested`.
@@ -1216,7 +1221,7 @@ sudo systemctl disable --now mobaide-agent mobaide-agent-uninstall.path
 sudo rm -f /etc/systemd/system/mobaide-agent.service \
   /etc/systemd/system/mobaide-agent-uninstall.{path,service} \
   /usr/local/libexec/mobaide-agent-uninstall /usr/local/bin/mobaide-agent
-sudo systemctl daemon-reload && sudo rm -rf /opt/mobaide
+sudo systemctl daemon-reload && sudo rm -rf /opt/mobaide   # includes the managed Python in /opt/mobaide/python
 # macOS
 launchctl bootout gui/$(id -u)/com.mobaide.agent
 rm -f ~/Library/LaunchAgents/com.mobaide.agent.plist
@@ -1256,7 +1261,7 @@ Common causes:
 
 - Missing `JWT_SECRET_KEY` in `.env`
 - Port 8000 already in use (change `PORT`, or stop the other process)
-- Python version < 3.12
+- Python version < 3.12 (only for a source or conda run; `install.sh` downloads its own Python when none is suitable)
 - Claude CLI not on the service's `PATH`.
   - The agent returns HTTP 503 with `claude_cli_missing: true` and a `searched_paths` list (each entry tagged with its source: `override:`, `env:`, `PATH:`, `fallback:`).
   - The Windows installer auto-detects `claude.cmd` in the installing user's `%APPDATA%\npm` and writes it as `MOBAIDE_CLAUDE_BIN` into the agent's `.env`, so a clean install on a host where the user already ran `npm install -g @anthropic-ai/claude-code` needs no manual edits.

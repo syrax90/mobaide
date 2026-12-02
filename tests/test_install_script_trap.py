@@ -124,7 +124,7 @@ def _python3_failing_first_call(directory: Path) -> None:
 def _python3_reporting(
     directory: Path, *, version: str, glibc: str, build: str | None = None
 ) -> None:
-    """``python3`` stub for ``check_python``: it reports the Python
+    """``python3`` stub for ``probe_python``: it reports the Python
     ``version``, the glibc version ``glibc`` (empty: another C library) and,
     when given, the CPU and pointer size ``build`` (``"armv7l 32"``).
     Every other call goes to the real interpreter, so the version comparison
@@ -152,6 +152,8 @@ def _run_function(
     only_stubs_on_path: bool = False,
     epilogue: str = "",
     platform: str = "linux",
+    args: str = "",
+    skip_python_install: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     assert _BASH is not None
     path = (
@@ -164,11 +166,14 @@ def _run_function(
         f"PLATFORM={platform}\n"
         f"MOBAIDE_AGENT_PREFIX={shlex.quote(prefix)}\n"
         f"version={version}\n"
+        "PYTHON=python3\n"
+        f"MOBAIDE_AGENT_SKIP_PYTHON_INSTALL={'1' if skip_python_install else ''}\n"
         + _LOG_FUNCS
         + (f"id() {{ echo {uid}; }}\n" if uid is not None else "")
+        + _sh_function("skip_python_install")
         + _sh_function(name)
         + path
-        + f"{name}\n"
+        + f"{name} {args}\n"
         + epilogue
     )
     return subprocess.run([_BASH, "-c", harness], capture_output=True, text=True)
@@ -263,6 +268,7 @@ class TestEnsureEnsurepipAvailable:
             uid=1000,
             prefix="/home/alice/.mobaide",
             version="3.13",
+            skip_python_install=True,
         )
 
         assert proc.returncode != 0
@@ -317,7 +323,9 @@ class TestEnsureEnsurepipAvailable:
             "exit 100",
         )
 
-        proc = _run_function("ensure_ensurepip_available", stubs, uid=0)
+        proc = _run_function(
+            "ensure_ensurepip_available", stubs, uid=0, skip_python_install=True
+        )
 
         assert proc.returncode != 0
         assert sentinel in proc.stderr
@@ -328,7 +336,11 @@ class TestEnsureEnsurepipAvailable:
         _stub(stubs, "python3", "exit 1")
 
         proc = _run_function(
-            "ensure_ensurepip_available", stubs, uid=0, only_stubs_on_path=True
+            "ensure_ensurepip_available",
+            stubs,
+            uid=0,
+            only_stubs_on_path=True,
+            skip_python_install=True,
         )
 
         assert proc.returncode != 0
@@ -341,18 +353,51 @@ class TestEnsureEnsurepipAvailable:
         _stub(stubs, "python3", "exit 1")
         _stub(stubs, "apt-get", "exit 0")
 
-        proc = _run_function("ensure_ensurepip_available", stubs, uid=0)
+        proc = _run_function(
+            "ensure_ensurepip_available", stubs, uid=0, skip_python_install=True
+        )
 
         assert proc.returncode != 0
         assert "still fails" in proc.stderr
 
+    @pytest.mark.parametrize(
+        "uid, apt_get",
+        [(1000, None), (0, None), (0, "exit 100"), (0, "exit 0")],
+        ids=["not-root", "no-package-manager", "package-install-fails", "still-missing"],
+    )
+    def test_reports_failure_without_stopping_so_the_installer_gets_python(
+        self, tmp_path: Path, uid: int, apt_get: str | None
+    ) -> None:
+        """Without MOBAIDE_AGENT_SKIP_PYTHON_INSTALL the installer can fall
+        back to its own Python, so a python3 that cannot get ensurepip must
+        not stop the install here."""
+        stubs = tmp_path / "bin"
+        _stub(stubs, "python3", "exit 1")
+        if apt_get is not None:
+            _stub(stubs, "apt-get", apt_get)
+
+        proc = _run_function(
+            "ensure_ensurepip_available",
+            stubs,
+            uid=uid,
+            only_stubs_on_path=apt_get is None,
+            args="|| echo RETURNED_1",
+        )
+
+        assert proc.returncode == 0, proc.stderr
+        assert "RETURNED_1" in proc.stdout
+        assert "[ERROR]" not in proc.stderr
+
+
+_PRINT_PROBLEM = "printf 'PYTHON_PROBLEM=<%s>\\n' \"$PYTHON_PROBLEM\"\n"
+
 
 @_POSIX_STUBS
-class TestCheckPython:
+class TestProbePython:
     """One dependency has binary packages for Python 3.15 on glibc Linux
     only from glibc 2.39, and the agent installs from binary packages only.
-    The installer must stop at the Python check with the cause, not later
-    inside pip."""
+    The Python check must refuse such a python3 with the cause (so the
+    installer gets its own Python or stops), not fail later inside pip."""
 
     @pytest.mark.parametrize(
         "version, glibc",
@@ -365,11 +410,13 @@ class TestCheckPython:
         stubs = tmp_path / "bin"
         _python3_reporting(stubs, version=version, glibc=glibc)
 
-        proc = _run_function("check_python", stubs)
+        proc = _run_function(
+            "probe_python", stubs, args="python3", epilogue=_PRINT_PROBLEM
+        )
 
-        assert proc.returncode != 0
-        assert f"glibc {glibc}" in proc.stderr
-        assert "glibc 2.39" in proc.stderr
+        assert proc.returncode == 0, proc.stderr
+        assert f"glibc {glibc})>" in proc.stdout
+        assert "glibc 2.39" in proc.stdout
 
     @pytest.mark.parametrize(
         "version, glibc",
@@ -382,11 +429,12 @@ class TestCheckPython:
         stubs = tmp_path / "bin"
         _python3_reporting(stubs, version=version, glibc=glibc)
 
-        proc = _run_function("check_python", stubs)
+        proc = _run_function(
+            "probe_python", stubs, args="python3", epilogue=_PRINT_PROBLEM
+        )
 
         assert proc.returncode == 0, proc.stderr
-        assert proc.stderr == ""
-
+        assert "PYTHON_PROBLEM=<>" in proc.stdout
 
     @pytest.mark.parametrize(
         "build, refused",
@@ -409,13 +457,15 @@ class TestCheckPython:
         stubs = tmp_path / "bin"
         _python3_reporting(stubs, version="3.12", glibc="2.39", build=build)
 
-        proc = _run_function("check_python", stubs)
+        proc = _run_function(
+            "probe_python", stubs, args="python3", epilogue=_PRINT_PROBLEM
+        )
 
+        assert proc.returncode == 0, proc.stderr
         if refused:
-            assert proc.returncode != 0
-            assert "64-bit Python on an x86-64 or ARM64" in proc.stderr
+            assert "64-bit Python on an x86-64 or ARM64" in proc.stdout
         else:
-            assert proc.returncode == 0, proc.stderr
+            assert "PYTHON_PROBLEM=<>" in proc.stdout
 
 
 @_POSIX_STUBS
@@ -518,6 +568,7 @@ class TestResolveVerifierPython:
         harness = (
             "set -euo pipefail\n"
             "version=3.12\n"
+            "PYTHON=python3\n"
             + _LOG_FUNCS
             + _sh_function("write_verifier_requirements")
             + _sh_function("resolve_verifier_python")
