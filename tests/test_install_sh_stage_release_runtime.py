@@ -159,6 +159,7 @@ def _stage_release(
         "set -euo pipefail\n"
         f"PATH={shlex.quote(os.path.dirname(sys.executable))}:\"$PATH\"\n"
         f"MOBAIDE_AGENT_PREFIX={shlex.quote(str(prefix))}\n"
+        f"PYTHON={shlex.quote(sys.executable)}\n"
         "info() { :; }\n"
         "warn() { printf '[WARN] %s\\n' \"$*\" >&2; }\n"
         "fail() { printf '[ERROR] %s\\n' \"$*\" >&2; exit 1; }\n"

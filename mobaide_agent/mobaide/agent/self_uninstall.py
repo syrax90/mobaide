@@ -95,6 +95,9 @@ PREFIX_ENTRIES: tuple[str, ...] = (
     # The transcript-cleanup work dir: only its prompt file.
     "voice-cleanup",
     CURSOR_CLEANUP_ENTRY,
+    # The Python install.sh gets when the computer has no suitable one. Last,
+    # so the running interpreter's files go after everything else.
+    "python",
 )
 
 # The `mobaide-agent` command a root install.sh puts on PATH, and the marker

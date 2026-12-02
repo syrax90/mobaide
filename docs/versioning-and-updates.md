@@ -984,7 +984,25 @@ Both scripts are auto-published from `deploy/` to the root of the
    it. Only then pin the key at `<prefix>/trust/central_server.pub`. The install
    fails-closed if the signature does not verify — never silently ships an
    install whose auto-updater can't verify rollouts.
-4. **(Linux only, before venv creation)** Verify that `python3 -c 'import ensurepip'`
+4. **(macOS and Linux, before venv creation)** Pick the Python. Use a suitable
+   `python3` on PATH (64-bit, 3.12+, x86-64/ARM64; on macOS not Apple's
+   `/usr/bin/python3` placeholder without the Command Line Tools). Otherwise
+   download python-build-standalone CPython 3.13.18 (build 20261124,
+   `install_only_stripped`, the builds uv installs) for the host CPU and libc,
+   check its SHA-256 pinned in the script, and unpack it into
+   `<prefix>/python/cpython-3.13.18+20261124`. The release venvs, and the
+   auto-updater's later venvs, run on it. A root run always downloads and checks
+   it again; a non-root run reuses it. After staging, the script removes
+   managed Pythons that no release venv uses. The auto-updater does not update
+   the managed Python; re-run the installer to refresh it. Set
+   `MOBAIDE_AGENT_SKIP_PYTHON_INSTALL` (any non-empty value) to stop instead
+   when no suitable `python3` exists. `MOBAIDE_AGENT_PYTHON_MIRROR` points the
+   download at a copy of the release assets (`https://`, `file://` or an
+   absolute path); the SHA-256 check still applies. The pin must stay inside
+   `LOCK_PYTHON_VERSIONS` and `LOCK_TARGET_PLATFORMS` of
+   `deploy/prod/release_agent.py`.
+
+   **(Linux only)** Verify that `python3 -c 'import ensurepip'`
    succeeds. If it does not (common on stock Debian/Ubuntu), auto-install
    `python${version}-venv` via the detected package manager (`apt-get`,
    `dnf`/`yum`, `pacman`, `zypper`, or `apk`). Non-root user-prefix installs
@@ -996,18 +1014,21 @@ registration and `%ProgramFiles%\MobaideAgent` writes. If no Python 3.12+ is on
 PATH, auto-install it at machine scope: `winget install Python.Python.3.12`,
 else the official python.org installer (Authenticode-verified against the
 Python Software Foundation signer before execution); a manual-download message
-only when both fail. Set `MOBAIDE_AGENT_SKIP_PYTHON_INSTALL=1` to opt out and
+only when both fail. Set `MOBAIDE_AGENT_SKIP_PYTHON_INSTALL=1` to opt out (`install.sh` honours the same variable) and
 require a pre-installed interpreter (CI / locked-down hosts). Under `irm | iex`
 the elevation re-launch re-fetches the installer from
 `MOBAIDE_AGENT_INSTALL_URL`.
 
-   On Linux, Python 3.15 or later needs glibc 2.39 or newer. The installer
-   stops with a message otherwise (musl is not affected).
+   On Linux, a `python3` of 3.15 or later needs glibc 2.39 or newer. The
+   installer ignores such a Python on an older glibc and uses its managed
+   Python instead (musl is not affected).
 
    The agent needs 64-bit Python on an x86-64 or ARM64 computer: the
    dependency lock has binary packages for those only. `install.sh` and
    `install.ps1` ask the Python they found and stop with a message
    otherwise (a 32-bit Python, also on a 64-bit kernel, or another CPU).
+   `install.sh` skips an unsuitable `python3` and downloads its managed Python
+   instead.
 
    On macOS, the agent needs macOS 11 or newer: the dependency lock has no
    binary packages for older versions. `install.sh` checks this first and
