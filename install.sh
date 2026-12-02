@@ -41,6 +41,34 @@ MOBAIDE_MINIMUM_AGENT_VERSION="0.3.38"
 : "${MOBAIDE_RUN_AS_USER:=}"
 : "${MOBAIDE_AGENT_INSTALL_URL:=https://get.mobaide.com/install.sh}"
 
+# Without a suitable python3 on PATH the installer downloads a pinned CPython
+# into <prefix>/python. MOBAIDE_AGENT_SKIP_PYTHON_INSTALL=1 (also read by
+# install.ps1) forbids that. MOBAIDE_AGENT_PYTHON_MIRROR (https://, file:// or
+# absolute path) replaces the download source; the SHA-256 check still applies.
+: "${MOBAIDE_AGENT_SKIP_PYTHON_INSTALL:=}"
+: "${MOBAIDE_AGENT_PYTHON_MIRROR:=https://github.com/astral-sh/python-build-standalone/releases/download}"
+MANAGED_PYTHON_VERSION="3.13.18"
+MANAGED_PYTHON_BUILD="20261124"
+# Set by resolve_python / install_managed_python; never taken from the
+# environment (cleanup_on_exit deletes $PYTHON_STAGING).
+PYTHON=""
+PYTHON_STAGING=""
+# SHA-256 of cpython-<version>+<build>-<triple>-install_only_stripped.tar.gz,
+# from the SHA256SUMS file of that release. Update all six with the pins.
+# Keep the version in LOCK_PYTHON_VERSIONS and the triples in
+# LOCK_TARGET_PLATFORMS (deploy/prod/release_agent.py); a test checks both.
+managed_python_sha256() {
+    case "$1" in
+        aarch64-apple-darwin)       echo 296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967 ;;
+        x86_64-apple-darwin)        echo bb16e167ec9e38368118ce3e43ba2c7852fea2cdba16e1852555a8997747f78a ;;
+        aarch64-unknown-linux-gnu)  echo 300d388cef58ff23f101e1a41512dc51db9adae136b138c61af9ae1b1d9703a7 ;;
+        x86_64-unknown-linux-gnu)   echo b56ceb4fc1d8f0c49b7bd4dc91cd176bad7b86a88b9fc509bae6b10b3ee36692 ;;
+        aarch64-unknown-linux-musl) echo e057c4cc569f259d3435de376e5d88b7ed01055de17f6e5274aca2ad44258ffd ;;
+        x86_64-unknown-linux-musl)  echo a303b0eb46eed7e2f23ff38f4a0237f02f2954cf2e909b27dc4dc582b099ad50 ;;
+        *) return 1 ;;
+    esac
+}
+
 # The `mobaide-agent` command the banners advertise. The marker line lets a
 # re-run, the root uninstall helper and mobaide.agent.self_uninstall tell our
 # shim apart from a file someone else put there; keep the three in sync.
@@ -82,7 +110,7 @@ require_root_when_writing_system_dir() {
         info "Installing to $MOBAIDE_AGENT_PREFIX requires root — re-executing under sudo."
         info "(With 'curl|bash', sudo applies only to curl; auto-elevating now.)"
         exec sudo \
-            --preserve-env=MOBAIDE_AGENT_PREFIX,MOBAIDE_AGENT_MANIFEST_URL,MOBAIDE_AGENT_TRUST_KEY_B64,MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH,MOBAIDE_RUN_AS_USER,MOBAIDE_AGENT_INSTALL_URL \
+            --preserve-env=MOBAIDE_AGENT_PREFIX,MOBAIDE_AGENT_MANIFEST_URL,MOBAIDE_AGENT_TRUST_KEY_B64,MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH,MOBAIDE_RUN_AS_USER,MOBAIDE_AGENT_INSTALL_URL,MOBAIDE_AGENT_SKIP_PYTHON_INSTALL,MOBAIDE_AGENT_PYTHON_MIRROR \
             bash -c 'curl -fsSL "$1" | bash' _ "$MOBAIDE_AGENT_INSTALL_URL"
     fi
 
@@ -114,55 +142,238 @@ check_macos_version() {
     fi
 }
 
-check_python() {
-    if ! command -v python3 >/dev/null 2>&1; then
-        fail "python3 is required (>= 3.12)."
-    fi
-    # Intentionally NOT `local`: $version is consumed downstream by
-    # ensure_ensurepip_available to pick the right `python3.X-venv` apt
-    # package on Debian/Ubuntu. Same script-scope idiom this file already
-    # uses for $tmpdir in stage_release().
-    version="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-    local major minor
+# Any non-empty value skips, as in install.ps1.
+skip_python_install() {
+    [ -n "$MOBAIDE_AGENT_SKIP_PYTHON_INSTALL" ]
+}
+
+# Check whether the interpreter $1 can run the agent. Sets the script-scoped
+# $PYTHON_PROBLEM to the reason it cannot (empty when it can) and $version to
+# its major.minor.
+probe_python() {
+    local py="$1" major minor build glibc
+    PYTHON_PROBLEM=""
+    version="$("$py" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)"
+    case "$version" in
+        [0-9]*.[0-9]*) ;;
+        *) PYTHON_PROBLEM="python3 ($py) does not run"; return 0 ;;
+    esac
     major="${version%%.*}"
     minor="${version##*.}"
     if [ "$major" -lt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -lt 12 ]; }; then
-        fail "Python 3.12+ is required (found $version)."
+        PYTHON_PROBLEM="python3 is Python $version; the agent needs 3.12 or newer"
+        return 0
     fi
-    info "Python $version detected."
     # The agent installs binary packages only, and its dependency lock has them
     # for 64-bit Python on x86-64 and ARM64. Keep in sync with
     # LOCK_TARGET_PLATFORMS in deploy/prod/release_agent.py. A probe that does
     # not answer lets the install go on.
-    local build
-    build="$(python3 -c 'import platform, struct; print(platform.machine(), struct.calcsize("P") * 8)' 2>/dev/null || true)"
+    build="$("$py" -c 'import platform, struct; print(platform.machine(), struct.calcsize("P") * 8)' 2>/dev/null || true)"
     case "$build" in
         ''|'x86_64 64'|'amd64 64'|'aarch64 64'|'arm64 64') ;;
         *)
-            fail "Python $version on this computer is a ${build##* }-bit build for ${build% *}. The Mobaide agent needs 64-bit Python on an x86-64 or ARM64 computer: it installs prebuilt packages, and they exist only for those."
+            PYTHON_PROBLEM="python3 is a ${build##* }-bit Python $version for ${build% *}; the agent needs 64-bit Python on an x86-64 or ARM64 computer"
+            return 0
             ;;
     esac
     # Python 3.15 and later on glibc Linux: one dependency has binary packages
     # only for glibc 2.39 or newer. Keep both numbers in sync with
     # LOCK_PLATFORM_FOR_PYTHON in deploy/prod/release_agent.py.
     if [ "$PLATFORM" = "linux" ] && [ "$minor" -ge 15 ]; then
-        local glibc
-        glibc="$(python3 -c 'import platform; lib, ver = platform.libc_ver(); print(ver if lib == "glibc" else "")' 2>/dev/null || true)"
-        if [ -n "$glibc" ] && ! python3 -c 'import sys; sys.exit(0 if tuple(int(p) for p in sys.argv[1].split(".")[:2]) >= (2, 39) else 1)' "$glibc" 2>/dev/null; then
-            fail "Python $version on this system (glibc $glibc) cannot install the agent: the agent needs glibc 2.39 or newer with Python 3.15 and later.
-Put Python 3.12, 3.13 or 3.14 first on PATH as 'python3' and run the installer again."
+        glibc="$("$py" -c 'import platform; lib, ver = platform.libc_ver(); print(ver if lib == "glibc" else "")' 2>/dev/null || true)"
+        if [ -n "$glibc" ] && ! "$py" -c 'import sys; sys.exit(0 if tuple(int(p) for p in sys.argv[1].split(".")[:2]) >= (2, 39) else 1)' "$glibc" 2>/dev/null; then
+            PYTHON_PROBLEM="python3 is Python $version, which needs glibc 2.39 or newer for the agent (this system has glibc $glibc)"
+            return 0
         fi
     fi
 }
 
+# Set the script-scoped $PYTHON (absolute path) and $version for the rest of
+# the install. Mirrors Resolve-Python in install.ps1: a suitable python3 on
+# PATH wins; otherwise the installer gets its own Python, unless
+# MOBAIDE_AGENT_SKIP_PYTHON_INSTALL is set.
+resolve_python() {
+    local candidate reason=""
+    candidate="$(command -v python3 2>/dev/null || true)"
+    # Without the Command Line Tools, Apple's /usr/bin/python3 is a stub that
+    # opens an "install developer tools" dialog instead of running.
+    if [ "$PLATFORM" = "darwin" ] && [ "$candidate" = "/usr/bin/python3" ] \
+       && ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
+        candidate=""
+        reason="the only python3 is Apple's placeholder for the Command Line Tools"
+    fi
+    if [ -n "$candidate" ]; then
+        probe_python "$candidate"
+        reason="$PYTHON_PROBLEM"
+    else
+        reason="${reason:-python3 is not installed}"
+    fi
+
+    if [ -z "$reason" ]; then
+        PYTHON="$candidate"
+        if ensure_ensurepip_available; then
+            info "Python $version detected ($PYTHON)."
+            return 0
+        fi
+        reason="python3 cannot create virtual environments (no ensurepip)"
+    fi
+
+    if skip_python_install; then
+        fail "Python 3.12+ is required: $reason.
+MOBAIDE_AGENT_SKIP_PYTHON_INSTALL is set, so the installer does not get Python itself.
+Install 64-bit Python 3.12, 3.13 or 3.14 as 'python3' on PATH, or unset the variable, and run the installer again."
+    fi
+    info "$reason."
+    install_managed_python
+}
+
+# Print the python-build-standalone target triple for this computer.
+managed_python_triple() {
+    local arch libc
+    case "$(uname -m)" in
+        x86_64|amd64)  arch="x86_64" ;;
+        arm64|aarch64) arch="aarch64" ;;
+        *) return 1 ;;
+    esac
+    if [ "$PLATFORM" = "darwin" ]; then
+        # A shell under Rosetta reports x86_64 on Apple silicon.
+        if [ "$arch" = "x86_64" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = "1" ]; then
+            arch="aarch64"
+        fi
+        printf '%s-apple-darwin' "$arch"
+        return 0
+    fi
+    if getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
+        libc="gnu"
+    elif ls /lib/ld-musl-* >/dev/null 2>&1; then
+        libc="musl"
+    else
+        return 1
+    fi
+    printf '%s-unknown-linux-%s' "$arch" "$libc"
+}
+
+file_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -- "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 -- "$1" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 -r "$1" | awk '{print $1}'
+    else
+        return 1
+    fi
+}
+
+# Install (or reuse) the agent's own CPython under <prefix>/python and point
+# $PYTHON at it. The agent's venvs link to this interpreter, and the updater
+# builds new releases from it, so it stays for the life of the install.
+install_managed_python() {
+    local triple expected name dir url actual hint
+    hint="Install 64-bit Python 3.12, 3.13 or 3.14 as 'python3' on PATH, or set
+MOBAIDE_AGENT_PYTHON_MIRROR to a copy of the python-build-standalone release
+assets, and run the installer again."
+    if ! triple="$(managed_python_triple)"; then
+        fail "The installer has no Python build for this computer ($(uname -s) $(uname -m)).
+Install 64-bit Python 3.12, 3.13 or 3.14 as 'python3' on PATH and run the installer again."
+    fi
+    expected="$(managed_python_sha256 "$triple")"
+    name="cpython-${MANAGED_PYTHON_VERSION}+${MANAGED_PYTHON_BUILD}"
+    dir="$MOBAIDE_AGENT_PREFIX/python/$name"
+    # The prefix belongs to the agent's user after an install, so root must
+    # not follow a link it put there.
+    if [ -L "$MOBAIDE_AGENT_PREFIX/python" ]; then
+        rm -f -- "$MOBAIDE_AGENT_PREFIX/python"
+    fi
+
+    # Root does not run a copy the agent's user could have changed: it
+    # downloads and checks the pinned build again.
+    if [ "$(id -u)" -ne 0 ] && [ -f "$dir/.installed" ] && [ ! -L "$dir" ] \
+       && "$dir/bin/python3" -c 'import sys' >/dev/null 2>&1; then
+        info "Using the agent's own Python $MANAGED_PYTHON_VERSION ($dir)."
+    else
+        info "Getting Python $MANAGED_PYTHON_VERSION for the agent (about 30 MB) into $dir"
+        mkdir -p "$MOBAIDE_AGENT_PREFIX/python"
+        # Script-scoped, not `local`: cleanup_on_exit removes it on any abort.
+        PYTHON_STAGING="$MOBAIDE_AGENT_PREFIX/python/.staging-$$"
+        rm -rf -- "$PYTHON_STAGING"
+        mkdir -p "$PYTHON_STAGING"
+        url="${MOBAIDE_AGENT_PYTHON_MIRROR%/}/${MANAGED_PYTHON_BUILD}/${name}-${triple}-install_only_stripped.tar.gz"
+        # The subshell keeps download_asset's own error and lets this one add
+        # the way out.
+        if ! (download_asset "$url" "$PYTHON_STAGING/python.tar.gz" "mobaide-agent-installer" 900); then
+            fail "Could not download Python for the agent.
+$hint"
+        fi
+        actual="$(file_sha256 "$PYTHON_STAGING/python.tar.gz")" \
+            || fail "No SHA-256 tool found (sha256sum, shasum or openssl) to check the Python download."
+        if [ "$actual" != "$expected" ]; then
+            fail "The Python download from $url has the wrong SHA-256 (expected $expected, got $actual).
+$hint"
+        fi
+        # -o: owner from the user who extracts, not from the archive (GNU tar,
+        # bsdtar and busybox tar all read it that way when extracting).
+        tar -xzof "$PYTHON_STAGING/python.tar.gz" -C "$PYTHON_STAGING" \
+            || fail "Could not unpack the Python download."
+        if ! "$PYTHON_STAGING/python/bin/python3" -c 'import ensurepip, ssl, venv' >/dev/null 2>&1; then
+            fail "The downloaded Python does not run on this computer.
+Install 64-bit Python 3.12, 3.13 or 3.14 as 'python3' on PATH and run the installer again."
+        fi
+        : > "$PYTHON_STAGING/python/.installed"
+        # Swap by rename: an agent still running from $dir never sees a
+        # half-deleted tree.
+        if [ -e "$dir" ]; then
+            mv -- "$dir" "$PYTHON_STAGING/old"
+        fi
+        mv "$PYTHON_STAGING/python" "$dir"
+        rm -rf -- "$PYTHON_STAGING"
+        PYTHON_STAGING=""
+        info "Installed Python $MANAGED_PYTHON_VERSION for the agent."
+    fi
+    PYTHON="$dir/bin/python3"
+    version="${MANAGED_PYTHON_VERSION%.*}"
+}
+
+# Remove agent Pythons under <prefix>/python that no release venv uses any
+# more, for example after a newer installer pinned a newer build. A venv names
+# its interpreter in pyvenv.cfg ("home = <prefix>/python/<name>/bin"); updater
+# staging dirs (releases/.staging-*) count too.
+prune_managed_pythons() {
+    local root="$MOBAIDE_AGENT_PREFIX/python" d name cfg used
+    [ -d "$root" ] && [ ! -L "$root" ] || return 0
+    for d in "$root"/cpython-*/; do
+        [ -d "$d" ] || continue
+        name="$(basename "$d")"
+        case "$PYTHON" in "$root/$name/"*) continue ;; esac
+        used=0
+        for cfg in "$MOBAIDE_AGENT_PREFIX"/releases/*/venv/pyvenv.cfg \
+                   "$MOBAIDE_AGENT_PREFIX"/releases/.[!.]*/venv/pyvenv.cfg; do
+            [ -f "$cfg" ] || continue
+            if grep -qF "/python/$name/" "$cfg"; then
+                used=1
+                break
+            fi
+        done
+        if [ "$used" -eq 0 ]; then
+            info "Removing the unused agent Python $name"
+            rm -rf -- "${d%/}"
+        fi
+    done
+}
+
+# Return 0 when $PYTHON can create venvs (has ensurepip), adding the distro's
+# venv package first when needed and possible. Return 1 when it cannot, so
+# resolve_python falls back to the agent's own Python; with
+# MOBAIDE_AGENT_SKIP_PYTHON_INSTALL set there is no fallback, so fail instead.
 ensure_ensurepip_available() {
     if [ "$PLATFORM" != "linux" ]; then return 0; fi
-    if python3 -c 'import ensurepip' >/dev/null 2>&1; then return 0; fi
+    if "$PYTHON" -c 'import ensurepip' >/dev/null 2>&1; then return 0; fi
 
     info "python3 'ensurepip' module missing — required by 'python3 -m venv'."
     info "Common on Debian/Ubuntu when the python3-venv package is not installed."
 
     if [ "$(id -u)" -ne 0 ]; then
+        skip_python_install || return 1
         fail "Cannot auto-install the venv prerequisite without root.
 You are installing into MOBAIDE_AGENT_PREFIX=$MOBAIDE_AGENT_PREFIX (user-writable),
 so the script did not auto-elevate. Install the package manually and re-run:
@@ -217,11 +428,16 @@ ${apt_out}"
         info "Installing py3-virtualenv via apk."
         pm_out="$(apk add --no-cache py3-virtualenv </dev/null 2>&1)" && installed=1
     else
+        skip_python_install || return 1
         fail "No supported package manager found (tried apt-get, dnf, yum, pacman, zypper, apk).
 Install the Python venv/ensurepip prerequisite for your distro and re-run."
     fi
 
     if [ "$installed" -ne 1 ]; then
+        if ! skip_python_install; then
+            info "The package manager could not add the venv package."
+            return 1
+        fi
         if [ -n "$pm_out" ]; then
             warn "Package manager output (the underlying failure follows):"
             printf '%s\n' "$pm_out" >&2
@@ -230,7 +446,8 @@ Install the Python venv/ensurepip prerequisite for your distro and re-run."
 Try manually: install python${version}-venv (Debian/Ubuntu) or your distro's equivalent."
     fi
 
-    if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
+    if ! "$PYTHON" -c 'import ensurepip' >/dev/null 2>&1; then
+        skip_python_install || return 1
         fail "Installed the venv package but 'import ensurepip' still fails.
 Open an issue with the output of: python3 -c 'import ensurepip'; uname -a; cat /etc/os-release"
     fi
@@ -241,7 +458,7 @@ Open an issue with the output of: python3 -c 'import ensurepip'; uname -a; cat /
 # the SHA-256 of every file, binary packages only. cryptography 46.0.3 is the
 # newest version with binary packages for Intel macOS and for Windows on ARM64;
 # its public advisories are in parts that one Ed25519 check does not use. A
-# cryptography that python3 already has is used as it is (the fast path in
+# cryptography that $PYTHON already has is used as it is (the fast path in
 # resolve_verifier_python): the pin covers what this script downloads.
 # install.ps1 carries the same list. release_agent.py checks that both match
 # and install on every supported platform; --update-verifier-pin rewrites them.
@@ -422,21 +639,21 @@ VERIFIER_REQUIREMENTS
 # centralized ``cleanup_on_exit`` trap installed by ``main()`` resolves
 # ``$BOOTSTRAP_DIR`` from this scope, and ``local`` would hide it):
 #   * ``VERIFIER_PYTHON`` — interpreter that can ``import cryptography``.
-#     Either ``python3`` (fast path: host already has it) or the bootstrap
+#     Either ``$PYTHON`` (fast path: host already has it) or the bootstrap
 #     venv's python (slow path: ephemeral install).
 #   * ``BOOTSTRAP_DIR`` — bootstrap venv root if created, empty string
 #     otherwise. The cleanup trap deletes it on EXIT (success or failure).
 resolve_verifier_python() {
-    if python3 -c 'import cryptography' >/dev/null 2>&1; then
-        info "cryptography already importable on python3; skipping bootstrap venv."
-        VERIFIER_PYTHON="python3"
+    if "$PYTHON" -c 'import cryptography' >/dev/null 2>&1; then
+        info "cryptography already importable on $PYTHON; skipping bootstrap venv."
+        VERIFIER_PYTHON="$PYTHON"
         BOOTSTRAP_DIR=""
         return 0
     fi
     BOOTSTRAP_DIR="$(mktemp -d)"
     info "Bootstrapping verification venv (hash-pinned cryptography)..."
-    if ! python3 -m venv "$BOOTSTRAP_DIR"; then
-        fail "Could not create a verification venv (python3 -m venv failed).
+    if ! "$PYTHON" -m venv "$BOOTSTRAP_DIR"; then
+        fail "Could not create a verification venv ($PYTHON -m venv failed).
 The base interpreter is missing or has a broken venv/ensurepip. Ensure
 python${version}-venv (or the equivalent for your distro) is installed and
 re-run."
@@ -497,6 +714,7 @@ and re-run."
 #                        at line ~320). NOT local in stage_release so this
 #                        trap can see it from a deferred-expansion context.
 #   * $BOOTSTRAP_DIR   — resolve_verifier_python's bootstrap venv root.
+#   * $PYTHON_STAGING  — install_managed_python's download and unpack dir.
 #   * $release_backup  — when stage_release reinstalls over an existing
 #                        same-version release it moves the live dir aside to
 #                        $release_backup first; if `set -e` aborts before the
@@ -506,11 +724,12 @@ and re-run."
 #                        making the restore a no-op on the happy path.
 # ``${var:-}`` defaults are essential: ``set -u`` would otherwise trip when
 # the trap fires before either variable is set (fail-fast paths in
-# detect_platform / check_python). Future contributors adding a third
+# detect_platform / resolve_python). Future contributors adding a third
 # temp dir must extend this function, not install a second trap that
 # would override this one.
 cleanup_on_exit() {
     [ -n "${tmpdir:-}" ] && rm -rf -- "$tmpdir"
+    [ -n "${PYTHON_STAGING:-}" ] && rm -rf -- "$PYTHON_STAGING"
     [ -n "${BOOTSTRAP_DIR:-}" ] && rm -rf -- "$BOOTSTRAP_DIR"
     if [ -n "${release_backup:-}" ] && [ -n "${release_dir:-}" ] \
        && [ -d "$release_backup" ]; then
@@ -545,11 +764,12 @@ fetch_manifest() {
 # an unreachable host while ``--max-time`` still caps a legitimately slow large
 # transfer; ``--`` ends option parsing so a URL can never be read as a flag.
 download_asset() {
-    local url="$1" dest="$2" user_agent="$3"
+    local url="$1" dest="$2" user_agent="$3" max_time="${4:-300}"
     case "$url" in
         file://*) cp -f -- "${url#file://}" "$dest" ;;
         /*)       cp -f -- "$url" "$dest" ;;
-        *)        curl -fsSL --connect-timeout 30 --max-time 300 --retry 3 --retry-connrefused \
+        *)        curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
+                      --max-time "$max_time" --retry 3 --retry-max-time "$max_time" --retry-connrefused \
                       -A "$user_agent" -o "$dest" -- "$url" \
                       || fail "Failed to download $url" ;;
     esac
@@ -631,26 +851,26 @@ PY
 }
 
 resolve_base_python() {
-    # When ``python3`` is itself a venv, ``sys._base_executable`` is the real
+    # When ``$PYTHON`` is itself a venv, ``sys._base_executable`` is the real
     # (non-venv) interpreter it was created from. Basing the release venv off
     # that stable interpreter — and clearing any active VIRTUAL_ENV/PYTHONHOME
     # for the ``-m venv`` call — keeps the release venv's interpreter from
     # symlinking into a transient/relocatable venv that, once moved or removed,
     # would leave a 'bad interpreter' shebang on pip / mobaide-agent. A no-op in
-    # the normal case (system python3: ``_base_executable == executable``).
+    # the normal case (system Python: ``_base_executable == executable``).
     local base
-    base="$(python3 -c 'import sys; print(sys._base_executable or sys.executable)' 2>/dev/null || true)"
+    base="$("$PYTHON" -c 'import sys; print(sys._base_executable or sys.executable)' 2>/dev/null || true)"
     if [ -n "$base" ] && [ -x "$base" ]; then
         printf '%s' "$base"
     else
-        command -v python3
+        printf '%s' "$PYTHON"
     fi
 }
 
 stage_release() {
     local manifest_path="$1"
     local target_version
-    target_version="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['body']['version'])" "$manifest_path")"
+    target_version="$("$PYTHON" -c "import json,sys; print(json.load(open(sys.argv[1]))['body']['version'])" "$manifest_path")"
     if [ -z "$target_version" ]; then
         fail "manifest is missing 'version'"
     fi
@@ -712,12 +932,12 @@ stage_release() {
     # host succeeds — see download_asset. Mirrors deploy/install.ps1.
     #
     # The two asset URLs come out of the signature-verified manifest via plain
-    # ``python3 -c`` (local JSON, no network). Deliberately NOT a heredoc inside
+    # ``$PYTHON -c`` (local JSON, no network). Deliberately NOT a heredoc inside
     # ``$(...)``: macOS bash 3.2.57 re-scans such a body and aborts the install
     # at parse time — see test_install_sh_heredoc_no_subst.py.
     local tarball_url wheel_url
-    tarball_url="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['body']['tarball_url'])" "$manifest_path")"
-    wheel_url="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['body']['wheel_url'])" "$manifest_path")"
+    tarball_url="$("$PYTHON" -c "import json,sys; print(json.load(open(sys.argv[1]))['body']['tarball_url'])" "$manifest_path")"
+    wheel_url="$("$PYTHON" -c "import json,sys; print(json.load(open(sys.argv[1]))['body']['wheel_url'])" "$manifest_path")"
     [ -n "$tarball_url" ] || fail "manifest is missing 'tarball_url'"
     [ -n "$wheel_url" ] || fail "manifest is missing 'wheel_url'"
 
@@ -736,7 +956,7 @@ stage_release() {
     # hash-pinned requirements file for pip. Runs as a plain command (NOT
     # captured in ``$(...)``) so macOS bash 3.2 never re-scans the Python
     # body — see test_install_sh_heredoc_no_subst.py.
-    python3 - "$manifest_path" "$tmpdir" "$release_dir" <<'PY'
+    "$PYTHON" - "$manifest_path" "$tmpdir" "$release_dir" <<'PY'
 import hashlib, json, posixpath, sys, tarfile, urllib.parse
 from pathlib import Path
 
@@ -938,7 +1158,7 @@ show_pairing_qr_from_service() {
     # Use Python for the JSON read to stay portable across distros
     # (jq is not guaranteed; bash's no-JSON is a fact of life).
     local pairing_pending
-    pairing_pending="$(printf '%s' "$health_json" | python3 -c '
+    pairing_pending="$(printf '%s' "$health_json" | "$PYTHON" -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -1217,7 +1437,7 @@ if cd -P -- "\$PREFIX" 2>/dev/null && [ "\$(pwd -P)" = "\$PREFIX" ]; then
         current_version current_version.tmp .boot_journal agent.env \\
         agent.out.log agent.err.log users.json projects.json acp-adapters \\
         junie-trusted-folders.json autoscan_templates.json autoscan_templates.json.bak \\
-        voice voice-fake voice-cleanup voice-cleanup-cursor
+        voice voice-fake voice-cleanup voice-cleanup-cursor python
     cd /
     rmdir -- "\$PREFIX" 2>/dev/null || true
 fi
@@ -1556,8 +1776,7 @@ main() {
     info "Installing mobaide_agent into $MOBAIDE_AGENT_PREFIX"
     check_command curl
     check_command tar
-    check_python
-    ensure_ensurepip_available
+    resolve_python
     resolve_verifier_python
 
     mkdir -p "$MOBAIDE_AGENT_PREFIX"
@@ -1574,6 +1793,7 @@ main() {
     write_trust_key
     stage_release "$manifest"
     rm -f "$manifest"
+    prune_managed_pythons
 
     write_agent_env
 
