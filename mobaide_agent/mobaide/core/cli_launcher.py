@@ -19,6 +19,7 @@ import platform
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -129,9 +130,12 @@ class CliLauncher(Protocol):
     ``CursorLauncher``, ``JunieLauncher`` and ``PiLauncher`` all conform;
     ``SessionManager`` keeps a registry keyed by CLI name and dispatches by
     ``SessionKind``. Launchers MAY additionally expose model enumeration
-    (``list_models()`` + a non-spawning ``cached_models``) — discovered by
-    duck-typing in :func:`warm_cli_model_caches` / :func:`build_cli_capabilities`
-    rather than widening this Protocol, so launchers without it stay untouched.
+    (``list_models()``, a non-spawning ``cached_models``, optionally
+    ``cached_model_details``, and a ``models_stale`` property — see
+    :func:`model_cache_stale` — without which a cached list is never
+    refreshed) — discovered by duck-typing in :func:`warm_cli_model_caches` /
+    :func:`refresh_stale_model_caches` / :func:`build_cli_capabilities` rather
+    than widening this Protocol, so launchers without it stay untouched.
     """
 
     async def build(
@@ -373,7 +377,7 @@ def build_cli_capabilities(
     only in-memory caches: never spawns a subprocess, so ``GET /api/version``
     latency is unaffected.
 
-    ``models_pending=True`` (the caller saw the startup warm task still
+    ``models_pending=True`` (the caller saw the model warm task still
     running after its bounded wait) additionally marks each enumeration-
     capable launcher whose own cache is still cold with
     ``{"models_pending": true}`` — omitted, never false, otherwise. The marker
@@ -422,7 +426,7 @@ def build_cli_capabilities(
     return capabilities
 
 
-# Upper bound on how long a version handler waits for the startup warm task.
+# Upper bound on how long a version handler waits for the model warm task.
 # Generous vs the observed ~100ms enumeration, deliberately SHORTER than one
 # legitimate probe attempt (each subprocess gets 10s, and the old-CLI path may
 # take two): waiting out the full legitimate worst case (~30s across CLIs)
@@ -435,7 +439,7 @@ _MODEL_WARMUP_WAIT = 3.0
 async def await_model_cache_warmup(
     warm_task: asyncio.Task | None, timeout: float = _MODEL_WARMUP_WAIT
 ) -> None:
-    """Briefly await the startup model-cache warm task before answering
+    """Briefly await the model-cache warm task (startup or TTL refresh) before answering
     ``GET /api/version``.
 
     A version probe that lands while the warm task is still running would see
@@ -465,14 +469,54 @@ async def await_model_cache_warmup(
         logger.warning("model warmup wait failed", exc_info=True)
 
 
-async def warm_cli_model_caches(launchers: Mapping[str, CliLauncher]) -> None:
-    """Populate each launcher's model-list cache once, off the request path.
+# How long a model list is served before the next ``GET /api/version``
+# re-enumerates it; a CLI's catalog changes under a running agent (remote
+# catalog refresh, CLI upgrade).
+MODEL_CACHE_TTL = 300.0
 
-    Kicked as a background task at agent startup so
-    :func:`build_cli_capabilities` (and therefore ``GET /api/version``) only
-    ever reads a warm in-memory cache. Duck-typed: launchers advertise support
-    by exposing ``list_models()``; each probe is isolated so one broken CLI
-    cannot stop the others from warming.
+
+def model_cache_stale(checked_at: float | None, ttl: float = MODEL_CACHE_TTL) -> bool:
+    """Whether a model list last enumerated at ``checked_at`` (a
+    ``time.monotonic()`` reading, ``None`` = never) is due for re-enumeration."""
+    return checked_at is None or time.monotonic() - checked_at >= ttl
+
+
+def refresh_stale_model_caches(state: Any) -> asyncio.Task | None:
+    """Return the model-warm task a ``GET /api/version`` should wait on.
+
+    Single-flight: a running warm task is returned as-is; once finished, a
+    launcher with ``models_stale`` triggers one new :func:`warm_cli_model_caches`
+    run, stored on ``state.cli_models_warmup`` so direct and relay probes share
+    it. A refresh running longer than ``_MODEL_WARMUP_WAIT`` returns ``None`` so
+    a wedged CLI costs no later request a wait.
+    """
+    task = getattr(state, "cli_models_warmup", None)
+    if task is None:
+        return None
+    if not task.done():
+        started = getattr(state, "cli_models_refresh_started", None)
+        if started is not None and time.monotonic() - started >= _MODEL_WARMUP_WAIT:
+            return None
+        return task
+    launchers = getattr(state, "cli_launchers", None) or {}
+    if not any(getattr(launcher, "models_stale", False) for launcher in launchers.values()):
+        return task
+    task = asyncio.create_task(warm_cli_model_caches(launchers), name="cli-models-warmup")
+    state.cli_models_warmup = task
+    state.cli_models_refresh_started = time.monotonic()
+    return task
+
+
+async def warm_cli_model_caches(launchers: Mapping[str, CliLauncher]) -> None:
+    """Populate each launcher's model-list cache, off the request path.
+
+    Kicked as a background task at agent startup, and again by
+    :func:`refresh_stale_model_caches` once a cached list outlives
+    :data:`MODEL_CACHE_TTL`, so :func:`build_cli_capabilities` (and therefore
+    ``GET /api/version``) only ever reads an in-memory cache. Duck-typed:
+    launchers advertise support by exposing ``list_models()``, which itself
+    returns a still-fresh cache without spawning; each probe is isolated so
+    one broken CLI cannot stop the others from warming.
     """
     for cli_id, launcher in (launchers or {}).items():
         list_models = getattr(launcher, "list_models", None)

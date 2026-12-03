@@ -515,10 +515,12 @@ additive delta) owns the full shape.
   the agent registers — additive, no `protocol_version` bump. The Android
   mode-select screen disables a per-CLI button when its binary is absent, and an
   absent / old-agent / malformed value counts as available.
-- Entries whose startup model enumeration succeeded also carry `models` and,
+- Entries whose model enumeration succeeded also carry `models` and,
   when per-model reasoning levels exist, `model_details`; the New-session
   pickers prefer them over hardcoded fallbacks. Both keys are omitted, never
-  emitted empty, on failure. While enumeration is still running,
+  emitted empty, on failure. The agent re-enumerates a list older than 300 s
+  on the next `GET /api/version` and keeps the last good list if the refresh
+  fails. While enumeration is still running,
   `"models_pending": true` marks each entry whose list is not yet produced (its
   absence is provisional).
 

@@ -4,6 +4,7 @@ import os
 import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -711,6 +712,131 @@ async def test_list_models_failed_run_memoizes_fallback(monkeypatch):
     assert launcher.cached_models == codex_launcher._CODEX_FALLBACK_MODELS
     assert launcher.cached_model_details is None
     assert calls["n"] == 2
+
+
+@pytest.fixture
+def model_clock(monkeypatch):
+    """A hand-advanced ``time.monotonic`` for the model-cache TTL, so staleness
+    is driven without sleeping."""
+    now = [1000.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(cli_launcher, "time", fake_time)
+    monkeypatch.setattr(codex_launcher, "time", fake_time)
+    return now
+
+
+@pytest.mark.asyncio
+async def test_list_models_re_enumerates_a_stale_catalog_and_keeps_it_on_failure(
+    monkeypatch, model_clock
+):
+    """The new-session wizard showed a startup snapshot (``gpt-5.6-luna``
+    only) after Codex refreshed its catalog: once the TTL lapses the next
+    ``list_models`` must pick up the new catalog. A refresh that then fails
+    keeps the last parsed catalog and its details rather than degrading to the
+    curated fallback."""
+    outputs = [
+        '[{"slug": "gpt-5.6-luna", "supported_reasoning_levels": ["low"]}]',
+        '[{"slug": "gpt-5.6-luna", "supported_reasoning_levels": ["low"]},'
+        ' {"slug": "gpt-5.6-sol", "supported_reasoning_levels": ["high"]}]',
+    ]
+    calls = {"n": 0}
+
+    def _runner(_binary, _json_flag):
+        calls["n"] += 1
+        return outputs.pop(0) if outputs else None
+
+    monkeypatch.setattr(codex_launcher, "_run_codex_models", _runner)
+    launcher = CodexLauncher()
+
+    assert await launcher.list_models() == ["gpt-5.6-luna"]
+    model_clock[0] += cli_launcher.MODEL_CACHE_TTL - 1
+    assert launcher.models_stale is False
+    assert await launcher.list_models() == ["gpt-5.6-luna"]
+    assert calls["n"] == 1
+
+    model_clock[0] += 1
+    assert launcher.models_stale is True
+    assert await launcher.list_models() == ["gpt-5.6-luna", "gpt-5.6-sol"]
+    assert launcher.models_stale is False
+
+    model_clock[0] += cli_launcher.MODEL_CACHE_TTL
+    assert await launcher.list_models() == ["gpt-5.6-luna", "gpt-5.6-sol"]
+    assert launcher.cached_models == ("gpt-5.6-luna", "gpt-5.6-sol")
+    assert launcher.cached_model_details == (
+        {"id": "gpt-5.6-luna", "efforts": ["low"]},
+        {"id": "gpt-5.6-sol", "efforts": ["high"]},
+    )
+    assert launcher.models_stale is False
+
+
+@pytest.mark.asyncio
+async def test_list_models_replaces_the_fallback_once_enumeration_succeeds(
+    monkeypatch, model_clock
+):
+    """A startup enumeration failure memoizes the curated fallback, but that
+    must not stick for the agent's lifetime: the first successful refresh
+    after the TTL replaces it with the real catalog."""
+    outputs = [None, None, '["gpt-5.6-sol"]']
+    monkeypatch.setattr(
+        codex_launcher, "_run_codex_models", lambda _binary, _flag: outputs.pop(0)
+    )
+    launcher = CodexLauncher()
+
+    assert await launcher.list_models() == list(codex_launcher._CODEX_FALLBACK_MODELS)
+
+    model_clock[0] += cli_launcher.MODEL_CACHE_TTL
+    assert await launcher.list_models() == ["gpt-5.6-sol"]
+    assert launcher.cached_models == ("gpt-5.6-sol",)
+
+
+@pytest.mark.asyncio
+async def test_list_models_unexpected_error_still_marks_the_attempt(
+    monkeypatch, model_clock
+):
+    """An enumeration that raises something unexpected must still count as an
+    attempt: otherwise the launcher reads as stale on the very next version
+    probe and every probe restarts the refresh. The last catalog is kept."""
+    outputs = ['["gpt-5.6-luna"]']
+
+    def _runner(_binary, _json_flag):
+        if outputs:
+            return outputs.pop(0)
+        raise RuntimeError("codex crashed")
+
+    monkeypatch.setattr(codex_launcher, "_run_codex_models", _runner)
+    launcher = CodexLauncher()
+    await launcher.list_models()
+    model_clock[0] += cli_launcher.MODEL_CACHE_TTL
+
+    with pytest.raises(RuntimeError):
+        await launcher.list_models()
+
+    assert launcher.models_stale is False
+    assert launcher.cached_models == ("gpt-5.6-luna",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [OSError("spawn failed"), subprocess.TimeoutExpired(["codex"], 10)],
+    ids=["os-error", "timeout"],
+)
+async def test_list_models_plain_run_error_retries_with_json(monkeypatch, error):
+    """A plain run that raises (spawn failure, timeout) falls through to the
+    ``--json`` retry instead of skipping straight to the fallback."""
+    flags = []
+
+    def _runner(_binary, json_flag):
+        flags.append(json_flag)
+        if not json_flag:
+            raise error
+        return '["gpt-x"]'
+
+    monkeypatch.setattr(codex_launcher, "_run_codex_models", _runner)
+    launcher = CodexLauncher()
+
+    assert await launcher.list_models() == ["gpt-x"]
+    assert flags == [False, True]
 
 
 @pytest.mark.asyncio

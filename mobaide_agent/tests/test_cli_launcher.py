@@ -24,6 +24,7 @@ from mobaide.core.cli_launcher import (
     cli_help_text,
     cli_version,
     probe_cli_available,
+    refresh_stale_model_caches,
     shim_safe_argv,
     warm_cli_model_caches,
 )
@@ -248,6 +249,123 @@ class TestWarmCliModelCaches:
 
         broken.list_models.assert_awaited_once()
         healthy.list_models.assert_awaited_once()
+
+
+class _EnumeratingLauncher:
+    """Hand-written fake: counts enumerations and turns fresh after one."""
+
+    def __init__(self, stale: bool):
+        self.models_stale = stale
+        self.enumerations = 0
+
+    async def list_models(self):
+        if self.models_stale:
+            self.enumerations += 1
+            self.models_stale = False
+        return []
+
+
+class TestRefreshStaleModelCaches:
+    """``refresh_stale_model_caches`` is the single-flight gate both
+    ``/api/version`` transports call: it restarts the model-warm task only once
+    the previous run has finished and some launcher's list has outlived the TTL,
+    and stores the new task back on the app state so concurrent probes share it.
+    """
+
+    async def test_absent_or_running_task_is_returned_without_a_new_run(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        stale = _EnumeratingLauncher(stale=True)
+        assert refresh_stale_model_caches(
+            SimpleNamespace(cli_models_warmup=None, cli_launchers={"codex": stale})
+        ) is None
+
+        running = asyncio.create_task(asyncio.sleep(60))
+        state = SimpleNamespace(cli_models_warmup=running, cli_launchers={"codex": stale})
+        try:
+            assert refresh_stale_model_caches(state) is running
+            assert state.cli_models_warmup is running
+        finally:
+            running.cancel()
+        assert stale.enumerations == 0
+
+    async def test_finished_task_with_fresh_caches_is_reused(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        done = asyncio.create_task(asyncio.sleep(0))
+        await done
+        fresh = _EnumeratingLauncher(stale=False)
+        state = SimpleNamespace(cli_models_warmup=done, cli_launchers={"codex": fresh})
+
+        assert refresh_stale_model_caches(state) is done
+        assert state.cli_models_warmup is done
+
+    async def test_stale_launcher_starts_one_shared_refresh(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        done = asyncio.create_task(asyncio.sleep(0))
+        await done
+        stale = _EnumeratingLauncher(stale=True)
+        fresh = _EnumeratingLauncher(stale=False)
+        state = SimpleNamespace(
+            cli_models_warmup=done, cli_launchers={"codex": stale, "antigravity": fresh},
+        )
+
+        refresh = refresh_stale_model_caches(state)
+        concurrent = refresh_stale_model_caches(state)
+        await refresh
+
+        assert refresh is not done
+        assert state.cli_models_warmup is refresh
+        assert concurrent is refresh
+        assert stale.enumerations == 1
+        assert stale.models_stale is False
+        assert refresh_stale_model_caches(state) is refresh
+
+    async def test_a_refresh_wedged_past_the_wait_is_no_longer_waited_on(
+        self, monkeypatch
+    ):
+        """A refresh stuck on a hung CLI must not cost every later probe the
+        bounded wait: past ``_MODEL_WARMUP_WAIT`` it is left running but no
+        longer returned, and no second refresh is started alongside it."""
+        import asyncio
+        from types import SimpleNamespace
+
+        now = [1000.0]
+        monkeypatch.setattr(cli_launcher, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        release = asyncio.Event()
+
+        class _HungLauncher:
+            models_stale = True
+            enumerations = 0
+
+            async def list_models(self):
+                self.enumerations += 1
+                await release.wait()
+                self.models_stale = False
+                return []
+
+        done = asyncio.create_task(asyncio.sleep(0))
+        await done
+        hung = _HungLauncher()
+        state = SimpleNamespace(cli_models_warmup=done, cli_launchers={"codex": hung})
+
+        refresh = refresh_stale_model_caches(state)
+        try:
+            now[0] += cli_launcher._MODEL_WARMUP_WAIT - 0.1
+            assert refresh_stale_model_caches(state) is refresh
+
+            now[0] += 0.1
+            assert refresh_stale_model_caches(state) is None
+            assert state.cli_models_warmup is refresh
+            assert not refresh.done()
+        finally:
+            release.set()
+            await refresh
+        assert hung.enumerations == 1
 
 
 class TestAwaitModelCacheWarmup:

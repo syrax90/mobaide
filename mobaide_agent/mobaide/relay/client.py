@@ -32,6 +32,7 @@ from websockets.protocol import State
 from mobaide.core.cli_launcher import (
     await_model_cache_warmup,
     build_cli_capabilities,
+    refresh_stale_model_caches,
     CliAuthRequiredError,
     CliBinaryNotFoundError,
     prepend_path_dir,
@@ -299,6 +300,10 @@ MAX_WORKTREE_BASES_TASKS = 4
 # take seconds on a large tree, so they run aside too.
 _SESSION_FILES_ROUTE = re.compile(r"^/api/sessions/([^/]+)/files$")
 MAX_FILES_PROXY_TASKS = 8
+# ``GET /api/version`` may wait on a CLI model refresh, so it runs aside from
+# the tunnel reader. Waiters share one refresh, so the cap only bounds memory;
+# a low one would 503 devices reconnecting together after a restart.
+MAX_VERSION_PROXY_TASKS = 32
 # Session creation runs aside as well: a worktree create fetches from the
 # remote and holds the repo lock, and an inline await would freeze input to
 # every session and the pings until it ends.
@@ -560,6 +565,8 @@ class RelayClient:
         self._worktree_bases_tasks: set[asyncio.Task] = set()
         # In-flight ``GET /api/sessions/{id}/files`` listings.
         self._files_proxy_tasks: set[asyncio.Task] = set()
+        # In-flight ``GET /api/version`` probes (may wait on a model refresh).
+        self._version_proxy_tasks: set[asyncio.Task] = set()
         # In-flight session creates (``POST /api/sessions`` and the legacy
         # ``create_session`` control message).
         self._session_create_tasks: set[asyncio.Task] = set()
@@ -610,6 +617,7 @@ class RelayClient:
             *self._git_proxy_tasks,
             *self._worktree_bases_tasks,
             *self._files_proxy_tasks,
+            *self._version_proxy_tasks,
             *self._session_create_tasks,
         ]:
             task.cancel()
@@ -951,6 +959,14 @@ class RelayClient:
                 )
             elif _SESSION_FILES_ROUTE.match(path):
                 self._spawn_files_proxy(ctrl)
+            elif path == "/api/version":
+                self._spawn_aside(
+                    ctrl,
+                    self._version_proxy_tasks,
+                    MAX_VERSION_PROXY_TASKS,
+                    lambda c: self._run_proxy_aside(c, ws),
+                    "relay-version",
+                )
             elif (
                 path == "/api/sessions"
                 and str(ctrl.get("method", "GET")).upper() == "POST"
@@ -1845,7 +1861,7 @@ class RelayClient:
             # capabilities to a probe that lands right after agent start; a
             # warm task still running after the wait is reported via
             # models_pending rather than as an authoritative cold shape.
-            warm_task = getattr(self._app_state, "cli_models_warmup", None)
+            warm_task = refresh_stale_model_caches(self._app_state)
             await await_model_cache_warmup(warm_task)
             return {
                 "status": 200,
@@ -2725,12 +2741,12 @@ class RelayClient:
             ctrl,
             self._session_create_tasks,
             MAX_SESSION_CREATE_TASKS,
-            lambda c: self._run_session_create(c, ws),
+            lambda c: self._run_proxy_aside(c, ws),
             "relay-session-create",
             busy_detail="Too many sessions are starting. Try again in a moment.",
         )
 
-    async def _run_session_create(self, ctrl: dict, ws: ClientConnection) -> None:
+    async def _run_proxy_aside(self, ctrl: dict, ws: ClientConnection) -> None:
         resp = await self._proxy_response(ctrl, ws)
         await self._send_proxy_result(
             ctrl, {"status": resp.get("status", 200), "body": resp.get("body")},

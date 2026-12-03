@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,7 @@ from .cli_launcher import (
     LaunchSpec,
     LaunchTarget,
     conda_env_bin,
+    model_cache_stale,
     posix_npm_fallbacks,
     prepend_path_dir,
     require_feature_version,
@@ -273,6 +275,10 @@ class CodexLauncher:
         self._resolved_binary: str | None = None
         self._cached_models: tuple[str, ...] | None = None
         self._cached_model_details: tuple[CodexModelInfo, ...] | None = None
+        # monotonic() of the last enumeration attempt, successful or not.
+        self._models_checked_at: float | None = None
+        # The cache holds a parsed catalog, not the curated fallback.
+        self._models_enumerated = False
 
     def _resolve_binary(self) -> str:
         if self._resolved_binary is None or not os.path.isfile(self._resolved_binary):
@@ -318,45 +324,58 @@ class CodexLauncher:
             entries.append(entry)
         return tuple(entries)
 
-    async def list_models(self) -> list[str]:
-        """Enumerate Codex models once and memoize the result.
+    @property
+    def models_stale(self) -> bool:
+        """The last enumeration attempt is older than ``MODEL_CACHE_TTL``."""
+        return model_cache_stale(self._models_checked_at)
 
-        Run from the startup warm task (``warm_cli_model_caches``) — never from
-        the ``/api/version`` request path. The plain invocation is retried once
-        with ``--json`` for pre-0.148 CLIs (which printed a human-readable table
-        with exit 0 when the flag was omitted, so a parse failure triggers the
-        retry too). When both attempts fail for any reason (missing binary,
-        non-zero exit, timeout, unparseable output) the curated
-        ``_CODEX_FALLBACK_MODELS`` is memoized instead — with no per-model
-        details, since the fallback models' capabilities are unknown — so
-        capabilities from a new agent always carry a Codex model list.
+    async def list_models(self) -> list[str]:
+        """Enumerate Codex models, memoized for ``MODEL_CACHE_TTL``.
+
+        Run from the model-warm task (``warm_cli_model_caches``, started at
+        boot and restarted by ``refresh_stale_model_caches``) — never directly
+        from the ``/api/version`` request path. A still-fresh cache returns
+        without spawning. The plain invocation is retried once with ``--json``
+        for pre-0.148 CLIs (which printed a human-readable table with exit 0
+        when the flag was omitted, so a parse failure triggers the retry too).
+        When both attempts fail for any reason (missing binary, non-zero exit,
+        timeout, unparseable output) a previously enumerated catalog is kept;
+        with none, the curated ``_CODEX_FALLBACK_MODELS`` is memoized instead —
+        with no per-model details, since the fallback models' capabilities are
+        unknown — so capabilities from a new agent always carry a Codex model
+        list.
         """
-        if self._cached_models is not None:
+        if self._cached_models is not None and not self.models_stale:
             return list(self._cached_models)
-        parsed: tuple[list[str], list[CodexModelInfo]] | None = None
         try:
-            binary = self._resolve_binary()
-        except CliBinaryNotFoundError:
-            binary = None
-        if binary is not None:
-            for json_flag in (False, True):
-                try:
-                    output = await asyncio.to_thread(
-                        _run_codex_models, binary, json_flag
-                    )
-                except (OSError, subprocess.SubprocessError):
-                    output = None
-                if output is not None:
-                    parsed = _parse_codex_models(output)
-                if parsed:
-                    break
+            parsed = await self._enumerate_models()
+        finally:
+            self._models_checked_at = time.monotonic()
         if parsed:
             models, details = parsed
             self._cached_models = tuple(models)
             self._cached_model_details = tuple(details) or None
-        else:
+            self._models_enumerated = True
+        elif not self._models_enumerated:
             self._cached_models = _CODEX_FALLBACK_MODELS
         return list(self._cached_models)
+
+    async def _enumerate_models(
+        self,
+    ) -> tuple[list[str], list[CodexModelInfo]] | None:
+        try:
+            binary = self._resolve_binary()
+        except CliBinaryNotFoundError:
+            return None
+        for json_flag in (False, True):
+            try:
+                output = await asyncio.to_thread(_run_codex_models, binary, json_flag)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            parsed = _parse_codex_models(output) if output is not None else None
+            if parsed:
+                return parsed
+        return None
 
     async def build(
         self,
