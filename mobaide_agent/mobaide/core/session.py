@@ -123,6 +123,11 @@ STARTUP_STALL_SECONDS = 8.0
 # never misflagged.
 STARTUP_STALL_MIN_BYTES = 256
 
+# Kinds the watchdog skips by default. An idle login shell prints only its
+# prompt (about 200 bytes), which looks exactly like a blocked start. Custom
+# agent types run a stored CLI, so they keep the watchdog.
+STALL_EXEMPT_KINDS = frozenset({SessionKind.SHELL.value})
+
 # Grace period after the graceful signal (SIGTERM) before escalating to a
 # forceful kill (SIGKILL) during teardown. Interactive login shells and many
 # TUIs ignore SIGTERM and would otherwise keep the PTY slave open, stranding
@@ -312,7 +317,8 @@ class TerminalSession:
         )
         stall = self._config.startup_stall_seconds
         if stall is None:
-            stall = STARTUP_STALL_SECONDS if sys.platform == "darwin" else 0.0
+            exempt = _kind_value(self._config.kind) in STALL_EXEMPT_KINDS
+            stall = STARTUP_STALL_SECONDS if sys.platform == "darwin" and not exempt else 0.0
         if stall > 0:
             self._stall_task = asyncio.create_task(
                 self._startup_stall_watchdog(stall),

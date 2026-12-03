@@ -144,12 +144,10 @@ class SessionConfig:
     # The workspace that owns the worktree when ``project_name`` is not set
     # (Auto Scan sessions launch without one). Agent-side only, never sent.
     worktree_workspace: str | None = None
-    # Seconds after spawn to wait before flagging a session that produced
-    # essentially no output (< STARTUP_STALL_MIN_BYTES) as stalled — almost
-    # always a macOS file-access (TCC) modal blocking the child invisibly on the
-    # host's desktop, which a remote client cannot see. ``None`` lets
-    # ``TerminalSession.start`` pick the platform default (enabled on macOS,
-    # disabled elsewhere); ``0`` disables it; tests set an explicit value.
+    # Seconds after spawn before flagging a near-silent session (< STARTUP_STALL_MIN_BYTES)
+    # as stalled, almost always an invisible macOS file-access (TCC) modal. ``None``
+    # picks the default (macOS only, except ``session.STALL_EXEMPT_KINDS``); ``0``
+    # disables it.
     startup_stall_seconds: float | None = None
     # Debounce before a finished turn (``Stop`` hook or OSC 7501 ``done``/``error``)
     # becomes an attention. ``None`` takes each gate's default; ``0`` alerts
