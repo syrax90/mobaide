@@ -73,6 +73,8 @@ class SecureRequestChannels(
     private val requestTimeoutMs: Long = 30_000,
     private val idleCloseMs: Long = 60_000,
     private val reopenDelayMs: Long = 1_000,
+    /** The longest time a failed open holds new connections back. */
+    private val refusalHoldMs: Long = 30_000,
     private val wake: Flow<Unit> = emptyFlow(),
     /**
      * True when the rule "three failed handshakes in a row while the agent is
@@ -150,7 +152,10 @@ class SecureRequestChannels(
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             if (!done.compareAndSet(false, true)) return
             if (sentMessage1 && !connection.handshakeDone && code == SecureCloseCodes.HANDSHAKE_FAILED) {
-                if (report) monitor.handshakeFailed(agentId)
+                if (report) {
+                    handshakeFailures.merge(agentId, 1, Int::plus)
+                    monitor.handshakeFailed(agentId)
+                }
                 finish(handshakeFailureAnswer(), EnrolOutcome.HandshakeFailed)
             } else {
                 finish(responseForClose(code), EnrolOutcome.Unreachable(code))
@@ -172,7 +177,10 @@ class SecureRequestChannels(
         }
 
         override fun onOpen() {
-            if (report) monitor.opened(agentId)
+            if (report) {
+                handshakeFailures.remove(agentId)
+                monitor.opened(agentId)
+            }
             opening.complete(Opening.Open)
             restartIdleTimer()
         }
@@ -196,7 +204,10 @@ class SecureRequestChannels(
             if (!done.compareAndSet(false, true)) return
             when (end) {
                 SecureEnd.HandshakeFailed -> {
-                    if (report) monitor.handshakeFailed(agentId)
+                    if (report) {
+                        handshakeFailures.merge(agentId, 1, Int::plus)
+                        monitor.handshakeFailed(agentId)
+                    }
                     finish(handshakeFailureAnswer(), EnrolOutcome.HandshakeFailed)
                 }
                 is SecureEnd.Refused -> {
@@ -243,9 +254,15 @@ class SecureRequestChannels(
 
     private val links = ConcurrentHashMap<String, Link>()
 
-    // A connection that did not open is not tried again for [reopenDelayMs]: a burst
-    // of calls to a computer that is offline then costs one socket, not one for each call.
-    private val recentFailures = ConcurrentHashMap<String, Pair<Long, SecureResponse>>()
+    private class Failure(val atMs: Long, val response: SecureResponse, val holdMs: Long)
+
+    // A connection that did not open is not tried again for a while: a burst of
+    // calls, or a screen that polls a computer it cannot reach, then costs one
+    // socket, not one for each call. See [holdAfter].
+    private val recentFailures = ConcurrentHashMap<String, Failure>()
+
+    // Failed handshakes in a row, for each agent, until a connection opens.
+    private val handshakeFailures = ConcurrentHashMap<String, Int>()
 
     /**
      * Runs one agent API call on the request channel of [agentId]. [url] and
@@ -259,9 +276,9 @@ class SecureRequestChannels(
         params: SecureConnectionParams,
         request: SecureRequest,
     ): SecureResponse {
-        recentFailures[agentId]?.let { (at, response) ->
-            if (nowMs() - at < reopenDelayMs) return response
-            recentFailures.remove(agentId)
+        recentFailures[agentId]?.let { failure ->
+            if (nowMs() - failure.atMs < failure.holdMs) return failure.response
+            recentFailures.remove(agentId, failure)
         }
         val answer = withTimeoutOrNull(requestTimeoutMs) {
             val link = linkFor(agentId, url, params)
@@ -269,7 +286,7 @@ class SecureRequestChannels(
                 is Opening.Failed -> {
                     // Not a 401: the caller refreshes the token and calls again at once.
                     if (opening.response.status == 503 && !link.closedLocally) {
-                        recentFailures[agentId] = nowMs() to opening.response
+                        recentFailures[agentId] = Failure(nowMs(), opening.response, holdAfter(agentId, opening.outcome))
                     }
                     return@withTimeoutOrNull opening.response
                 }
@@ -315,9 +332,30 @@ class SecureRequestChannels(
 
     /** Closes the request channel of one agent, or of every agent. The next call opens a new one. */
     fun close(agentId: String? = null) {
-        if (agentId == null) recentFailures.clear() else recentFailures.remove(agentId)
+        if (agentId == null) {
+            recentFailures.clear()
+            handshakeFailures.clear()
+        } else {
+            recentFailures.remove(agentId)
+            handshakeFailures.remove(agentId)
+        }
         val closing = if (agentId == null) links.values.toList() else listOfNotNull(links[agentId])
         closing.forEach { it.shutDown() }
+    }
+
+    /**
+     * How long a failed open holds new connections back. "Removed" lasts
+     * until the user acts: [refusalHoldMs]. Failed handshakes in a row mean
+     * that the key of the computer changed: [reopenDelayMs], doubled after
+     * each one, up to [refusalHoldMs]. Anything else: [reopenDelayMs].
+     */
+    private fun holdAfter(agentId: String, outcome: EnrolOutcome): Long = when {
+        outcome is EnrolOutcome.Refused && outcome.error == OpenRefusal.DEVICE_NOT_ENROLLED -> refusalHoldMs
+        outcome is EnrolOutcome.HandshakeFailed -> {
+            val doublings = ((handshakeFailures[agentId] ?: 1) - 1).coerceIn(0, MAX_HOLD_DOUBLINGS)
+            minOf(refusalHoldMs, reopenDelayMs shl doublings)
+        }
+        else -> reopenDelayMs
     }
 
     private fun linkFor(agentId: String, url: String, params: SecureConnectionParams): Link {
@@ -364,6 +402,7 @@ class SecureRequestChannels(
         private const val TIMEOUT_DETAIL = "Agent did not respond in time"
 
         private const val REQUEST_ID_BYTES = 16
+        private const val MAX_HOLD_DOUBLINGS = 16
         private const val AUTH_FAILED_CLOSE_CODE = 4001
         private const val FORBIDDEN_CLOSE_CODE = 4003
         private const val ACCOUNT_REMOVED_CLOSE_CODE = 4010

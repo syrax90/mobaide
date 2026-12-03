@@ -53,6 +53,10 @@ _ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=1)
 # mid-send (see Ruff RUF006 / CPython issue python/cpython#91887).
 _background_email_tasks: set[asyncio.Task] = set()
 
+# A clock that steps back a little (an NTP correction, a resumed VM) must not
+# turn a token issued a moment ago into "not yet valid".
+JWT_CLOCK_LEEWAY_SECONDS = 10
+
 
 def _ad_attribution_columns(
     attribution: AdAttribution | None, secret: str, client_ip: str | None
@@ -824,6 +828,7 @@ class AuthService:
                     token_str,
                     google_requests.Request(),
                     self._config.google_client_id,
+                    clock_skew_in_seconds=JWT_CLOCK_LEEWAY_SECONDS,
                 ),
             )
         except Exception as exc:
@@ -968,6 +973,7 @@ class AuthService:
             # is what lets the native and web identifiers share this endpoint.
             audience=self._apple_audiences(),
             issuer=self._APPLE_ISSUER,
+            leeway=JWT_CLOCK_LEEWAY_SECONDS,
         )
 
     async def _verify_apple_id_token(self, token_str: str) -> Mapping[str, Any]:
@@ -1191,6 +1197,7 @@ class AuthService:
             token,
             self._config.jwt_secret_key,
             algorithms=[self._config.jwt_algorithm],
+            leeway=JWT_CLOCK_LEEWAY_SECONDS,
         )
         if payload.get("type") != "mobile_access":
             raise jwt.InvalidTokenError("Expected mobile_access token")
@@ -1219,6 +1226,7 @@ class AuthService:
             token,
             self._config.jwt_secret_key,
             algorithms=[self._config.jwt_algorithm],
+            leeway=JWT_CLOCK_LEEWAY_SECONDS,
         )
         if payload.get("type") != "dashboard":
             raise jwt.InvalidTokenError("Expected dashboard token")

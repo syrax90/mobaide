@@ -341,7 +341,7 @@ def _key_replace(args: argparse.Namespace, restart_service) -> int:
         "'mobaide-agent devices add' and scan the code on each device."
     )
     if args.no_restart or restart_service is None:
-        _out("[mobaide-agent] Restart the agent service to start using the new key.")
+        _out("[mobaide-agent] The running agent uses the new key within a few seconds.")
         return EXIT_OK
     prefix = Path(args.prefix) if getattr(args, "prefix", None) else None
     return restart_service(prefix)

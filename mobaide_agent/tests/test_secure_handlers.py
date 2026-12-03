@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import replace
@@ -35,7 +36,7 @@ from mobaide.secure_channel.channel import (
 from mobaide.secure_channel.connections import PURPOSE_NAMES
 from mobaide.secure_channel.noise import KeyPair
 from mobaide.secure_channel.state import load_secure_channel_state
-from mobaide.secure_channel.store import DeviceList
+from mobaide.secure_channel.store import AGENT_KEY_FILE, DeviceList, replace_agent_key
 
 DEVICE_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 _PURPOSE_NAMES = {purpose: name for name, purpose in PURPOSE_NAMES.items()}
@@ -158,6 +159,18 @@ class _Agent:
         self.enrol(device)
         assert await device.open() == {"ok": True}
         return device
+
+
+def _replace_agent_key(directory) -> None:
+    """``key replace`` at the computer.
+
+    The agent notices a new key by the file's time and size, and a coarse file
+    clock can give the new file the time of the old one, so the time moves on.
+    """
+    replace_agent_key(directory)
+    key_file = directory / AGENT_KEY_FILE
+    later = key_file.stat().st_mtime_ns + 1_000_000_000
+    os.utime(key_file, ns=(later, later))
 
 
 async def _until(condition) -> None:
@@ -355,11 +368,19 @@ class TestRequestChannel:
         assert fresh["status"] == 200
         assert mock_session_manager.list_sessions.call_count == 2
 
+    # ``key replace`` empties the list too; its devices must learn "key
+    # changed" (4020), never "removed" (4022).
+    @pytest.mark.parametrize(
+        ("command", "code"), [("devices remove", 4022), ("key replace", 4020)]
+    )
     async def test_a_device_removed_from_the_list_runs_nothing_more(
-        self, agent, mock_session_manager
+        self, agent, mock_session_manager, command, code
     ):
         device = await agent.enrolled_device("c1")
-        DeviceList(agent.state.directory).remove(device.key.public_key.hex())
+        if command == "key replace":
+            _replace_agent_key(agent.state.directory)
+        else:
+            DeviceList(agent.state.directory).remove(device.key.public_key.hex())
 
         await device.send(json.dumps(
             {"request_id": "r1", "method": "GET", "path": "/api/sessions"}
@@ -368,7 +389,7 @@ class TestRequestChannel:
         assert await agent.tunnel.control() == {
             "type": "secure_close",
             "connection_id": "c1",
-            "code": 4022,
+            "code": code,
         }
         assert agent.tunnel.secure["c1"].empty()
         mock_session_manager.list_sessions.assert_not_called()

@@ -116,8 +116,9 @@ object RepositoryModule {
         restApi: RestApi,
         webSocketManager: WebSocketManager,
         eventBus: AgentEventBus,
+        sessionManager: SessionManager,
     ): SessionRepository {
-        return SessionRepository(restApi, webSocketManager, eventBus)
+        return SessionRepository(restApi, webSocketManager, eventBus, sessionManager)
     }
 
     @Provides
@@ -132,14 +133,19 @@ object RepositoryModule {
         restApi: RestApi,
         eventBus: AgentEventBus,
         autoScanWsClient: AutoScanWsClient,
+        sessionManager: SessionManager,
     ): AutoScanRepository {
-        return AutoScanRepository(restApi, eventBus, autoScanWsClient)
+        return AutoScanRepository(restApi, eventBus, autoScanWsClient, sessionManager)
     }
 
     @Provides
     @Singleton
-    fun provideWorkspacesRepository(restApi: RestApi, eventBus: AgentEventBus): WorkspacesRepository {
-        return WorkspacesRepository(restApi, eventBus)
+    fun provideWorkspacesRepository(
+        restApi: RestApi,
+        eventBus: AgentEventBus,
+        sessionManager: SessionManager,
+    ): WorkspacesRepository {
+        return WorkspacesRepository(restApi, eventBus, sessionManager)
     }
 
     @Provides

@@ -290,6 +290,7 @@ fun AppNavigation(
                 onOpenGit = { name ->
                     navController.navigate(Routes.gitManagement(name))
                 },
+                connectionNotice = { SecureChannelNoticeSection() },
             )
         }
 

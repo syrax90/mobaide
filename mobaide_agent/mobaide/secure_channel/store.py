@@ -134,12 +134,17 @@ def _read_json(path: Path) -> object | None:
         raise SecureStoreError(f"{path.name} is damaged") from exc
 
 
-def _stamp(path: Path) -> tuple[int, int] | None:
+def _stamp(path: Path) -> tuple[int, int, int] | None:
+    """Tells one write of a store file from another.
+
+    Each write puts a new file in place, so the file ID changes even when the
+    time and the size of the file do not.
+    """
     try:
         stat = path.stat()
     except OSError:
         return None
-    return stat.st_mtime_ns, stat.st_size
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
 def _key_from_file(directory: Path) -> KeyPair | None:
@@ -164,6 +169,11 @@ def _store_new_key(directory: Path) -> KeyPair:
 def load_agent_key(directory: Path) -> KeyPair | None:
     """The agent key, or ``None`` when this agent has none yet."""
     return _key_from_file(directory)
+
+
+def agent_key_stamp(directory: Path) -> tuple[int, int, int] | None:
+    """When the agent key file last changed, so a running agent notices ``key replace``."""
+    return _stamp(directory / AGENT_KEY_FILE)
 
 
 def load_or_create_agent_key(directory: Path) -> KeyPair:
@@ -261,7 +271,7 @@ class DeviceList:
 
     def __init__(self, directory: Path) -> None:
         self._directory = directory
-        self._stamp: tuple[int, int] | None = None
+        self._stamp: tuple[int, int, int] | None = None
         self._loaded = False
         self._records: dict[str, DeviceRecord] = {}
         self._last_seen_written: dict[str, float] = {}

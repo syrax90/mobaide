@@ -7,8 +7,10 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -47,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.ui.common.DeleteSwipeBackground
 import com.mobaide.app.ui.common.DragHandleIcon
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
 import kotlinx.coroutines.withTimeoutOrNull
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -57,6 +60,8 @@ fun WorkspacesScreen(
     viewModel: WorkspacesViewModel,
     onBack: () -> Unit,
     onOpenGit: (String) -> Unit = {},
+    /** Shown above the list: the notice of a secure channel state that blocks the connection. */
+    connectionNotice: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val pathSuggestions by viewModel.pathSuggestionState.collectAsStateWithLifecycle()
@@ -113,31 +118,41 @@ fun WorkspacesScreen(
         },
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            if (state.isLoading && state.workspaces.isEmpty()) {
-                PixelBlinkCursor(
-                    modifier = Modifier.align(Alignment.Center),
-                    height = 24.dp,
-                )
-            } else if (state.workspaces.isEmpty()) {
-                Text(
-                    text = "No workspaces yet. Tap + to create one.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            } else {
-                WorkspaceList(
-                    workspaces = state.workspaces,
-                    busy = state.busyWorkspaceNames,
-                    onOpen = viewModel::openEditSheet,
-                    onSwipeDelete = viewModel::onSwipeDelete,
-                    onReorder = viewModel::reorder,
-                )
+            connectionNotice()
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                if (state.isLoading && state.workspaces.isEmpty()) {
+                    PixelBlinkCursor(
+                        modifier = Modifier.align(Alignment.Center),
+                        height = 24.dp,
+                    )
+                } else if (state.workspaces.isEmpty()) {
+                    // A blocked computer sends no list, and the notice above says why.
+                    if (LocalSecureChannelBlock.current == null) {
+                        Text(
+                            text = "No workspaces yet. Tap + to create one.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                } else {
+                    WorkspaceList(
+                        workspaces = state.workspaces,
+                        busy = state.busyWorkspaceNames,
+                        onOpen = viewModel::openEditSheet,
+                        onSwipeDelete = viewModel::onSwipeDelete,
+                        onReorder = viewModel::reorder,
+                    )
+                }
             }
         }
     }

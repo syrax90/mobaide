@@ -217,7 +217,7 @@ The first message in each direction opens the connection. Both are JSON objects 
 |---------|----------------------------|---------|
 | ``device_not_enrolled`` | ``4022`` | The device key is not on the device list, and the request has no pairing secret. |
 | ``pairing_refused`` | ``4023`` | The pairing secret is wrong, used or expired, or it came on a connection that is not a ``requests`` connection. |
-| ``open_refused`` | ``4024`` | The open request is not valid, or the agent cannot serve this connection (for example Auto Scan is not configured). |
+| ``open_refused`` | ``4024``, or ``4020`` when the handshake used an agent key that ``key replace`` replaced since | The open request is not valid, or the agent cannot serve this connection (for example Auto Scan is not configured). |
 
 Rules:
 
@@ -284,7 +284,7 @@ These codes are in the application-private range, next to the codes in [Applicat
 
 | Code | Name | Who closes | Meaning |
 |------|------|------------|---------|
-| 4020 | ``SECURE_CHANNEL_HANDSHAKE_FAILED`` | Device or agent | A handshake message has a wrong length, cannot be decrypted, has a hello that is not valid, or did not arrive in time. Causes include a different agent key, a different prologue and a different channel version. |
+| 4020 | ``SECURE_CHANNEL_HANDSHAKE_FAILED`` | Device or agent | A handshake message has a wrong length, cannot be decrypted, has a hello that is not valid, or did not arrive in time. Causes include a different agent key, a different prologue and a different channel version. Also: the agent closes the connections whose handshake used an agent key that ``key replace`` replaced. |
 | 4021 | ``SECURE_CHANNEL_RECORD_INVALID`` | Device or agent | A record failed its tag check, is too long, broke a rule for fragments, pings or the first record, or holds a message that is not valid JSON where JSON is required. |
 | 4022 | ``SECURE_CHANNEL_DEVICE_NOT_ENROLLED`` | Agent | Open result ``device_not_enrolled``. |
 | 4023 | ``SECURE_CHANNEL_PAIRING_REFUSED`` | Agent | Open result ``pairing_refused``. |
@@ -382,6 +382,7 @@ Rules:
 * When the agent's tunnel closes or a new tunnel replaces it, the relay closes every secure connection of that agent with ``4012``. The device connects again.
 * The agent answers an envelope for a connection ID that it does not know with ``secure_close`` and the code ``4012``.
 * An agent that cannot read its key store answers each ``secure_open`` with ``secure_close`` and the code ``4024``. It makes no new key in place of the one it cannot read.
+* After ``mobaide-agent key replace``, the running agent uses the new key for each new handshake, and within a few seconds closes every connection of the old key with ``4020``, never with ``4022``. So a device of the old key shows "This computer's key changed", not "This device was removed".
 
 ### Secure channel in compatible mode
 
@@ -454,7 +455,7 @@ A device keeps, for each agent ID, at most one pinned agent key. These rules giv
 * **Refused.** The open result ``device_not_enrolled`` means that the agent no longer lists this device. The device keeps its pin, opens no plaintext connection, and shows "This device was removed from this computer" with the steps to scan a new code.
 * **Key changed.** A handshake that fails three times in a row while the agent is online means that the device cannot prove the agent. The device shows "This computer's key changed" with the steps to pair again at the computer. It keeps trying with its normal backoff. Before the third failure it shows only its normal reconnect text.
 * **Custom agent types.** A session create for a custom agent type fails with ``400`` on the request channel (see the exception in [Secure channel request channel](#secure-channel-request-channel)). The client shows "Custom agent types cannot start on an encrypted computer yet." It does not send that request in plaintext.
-* **Requests.** The device keeps one ``requests`` connection for each agent that it talks to. It opens the connection again when it is needed. It applies the 30-second limit and the ``503`` and ``409`` rules of the request channel.
+* **Requests.** The device keeps one ``requests`` connection for each agent that it talks to. It opens the connection again when it is needed. It applies the 30-second limit and the ``503`` and ``409`` rules of the request channel. After a connection that did not open, the device answers new calls with the same ``503`` for a while instead of opening a connection for each call: 30 seconds after ``device_not_enrolled``; after failed handshakes in a row, 1 second, doubled after each one, up to 30 seconds. A connection that opens, or a new pin, ends the wait.
 * **Liveness.** After the open request, the device sends a ping every 30 seconds and closes with ``4027`` when a record that it sent 90 seconds ago is not confirmed. Its clock counts the time that the device or the page was asleep. It puts records and pings on the wire through one writer.
 * **Fingerprint.** A client shows the fingerprint of a pinned agent key as the SHA-256 hash of the 32 key bytes: 64 lowercase hex characters in 16 groups of four, with one space between groups. ``mobaide-agent key`` prints the same text at the computer.
 * **Browser.** The secure channel needs X25519 in Web Crypto: Chrome or Edge 133, Firefox 130, Safari 17. An older browser shows "Update your browser" for a pinned agent.
@@ -469,7 +470,7 @@ A person at the computer is the root of trust. These commands change the files t
 | ``mobaide-agent devices add`` | Shows an enrolment code as a QR, a text line and a link, and waits until a device uses it. |
 | ``mobaide-agent devices remove <number or key start>`` | Removes a device. The running agent closes its connections within a few seconds. |
 | ``mobaide-agent key`` | Prints the fingerprint of the agent key. |
-| ``mobaide-agent key replace`` | Makes a new agent key, removes every device, and restarts the agent. Each device must pair again. |
+| ``mobaide-agent key replace`` | Makes a new agent key, removes every device, and restarts the agent. The running agent uses the new key within a few seconds, also with ``--no-restart``. Each device shows "This computer's key changed" and must pair again. |
 | ``mobaide-agent pair-qr``, ``show-qr``, ``re-pair`` | Show a pairing code, as before. With the version 2 setting the code is ``MOBA2``. |
 
 The agent keeps its key, the device list and the pairing-secret hashes in ``<prefix>/secure_channel/``, in files that only the owner can read. An update and a reinstall keep this folder. An uninstall deletes it. The agent makes its key at the first start.

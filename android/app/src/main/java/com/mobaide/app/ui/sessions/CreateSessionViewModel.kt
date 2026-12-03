@@ -1130,7 +1130,10 @@ class CreateSessionViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(isLoadingWorkspaces = false, error = "Failed to load workspaces: ${e.message}")
+                    it.copy(
+                        isLoadingWorkspaces = false,
+                        error = "Failed to load workspaces: ${errorText(e, e.message ?: "unknown error")}",
+                    )
                 }
             }
         }

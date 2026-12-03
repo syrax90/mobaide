@@ -2,6 +2,7 @@ package com.mobaide.app.data.securechannel
 
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.repository.AgentRepository
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,6 +25,7 @@ class SecureChannelLifecycle(
     private val tokenStore: TokenStore,
     private val manager: SecureChannelManager,
     private val requestChannels: SecureRequestChannels,
+    agentRepository: AgentRepository,
     io: CoroutineDispatcher,
 ) {
     @Inject
@@ -32,7 +34,8 @@ class SecureChannelLifecycle(
         tokenStore: TokenStore,
         manager: SecureChannelManager,
         requestChannels: SecureRequestChannels,
-    ) : this(sessionManager, tokenStore, manager, requestChannels, Dispatchers.IO)
+        agentRepository: AgentRepository,
+    ) : this(sessionManager, tokenStore, manager, requestChannels, agentRepository, Dispatchers.IO)
 
     /**
      * The secure channel state of the connected computer when no connection
@@ -40,8 +43,17 @@ class SecureChannelLifecycle(
      * this state instead.
      */
     val connectedAgentBlock: Flow<AgentSecurityState?> =
-        combine(manager.snapshot, sessionManager.authState) { snapshot, _ ->
-            tokenStore.getAgentId()?.let { snapshot.stateOf(it, agentProtocolVersion = null) }?.takeIf { it.isBlocking }
+        combine(
+            manager.snapshot,
+            sessionManager.authState,
+            agentRepository.observeAgents(),
+        ) { snapshot, _, agents ->
+            tokenStore.getAgentId()?.let { agentId ->
+                // Online as the notice reads it, so the two agree on an offline
+                // computer whose key changed.
+                val online = agents.firstOrNull { it.agent_id == agentId }?.online ?: true
+                snapshot.stateOf(agentId, agentProtocolVersion = null, online = online)
+            }?.takeIf { it.isBlocking }
         }
 
     private val scope = CoroutineScope(SupervisorJob() + io)

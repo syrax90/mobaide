@@ -29,6 +29,7 @@ from mobaide.secure_channel.store import (
     DeviceList,
     consume_pairing_secret,
     new_pairing_secret,
+    replace_agent_key,
 )
 
 AGENT_ID = "agent-0123456789abcdef"
@@ -258,6 +259,49 @@ class TestOpenRequest:
         assert await agent.close_request() == ("c1", 4022)
         assert agent.handlers == {}
         assert agent.devices.all() == []
+
+    async def test_a_device_of_a_replaced_key_is_refused_with_4020_not_4022(
+        self, agent
+    ):
+        # ``key replace`` empties the list too, and the running agent keeps
+        # going. Its devices must learn "key changed", whether their handshake
+        # came before the new key or after it.
+        agent = agent()
+        before, after = _Device(agent, "c1"), _Device(agent, "c2")
+        agent.enrol(before.key)
+        await before.handshake()
+
+        replace_agent_key(agent.directory)
+        agent.connections.handle_open(after.notice())
+        agent.connections.handle_frame("c2", after.message_1()[1])
+
+        assert await before.open() == {"ok": False, "error": "open_refused"}
+        assert {await agent.close_request(), await agent.close_request()} == {
+            ("c1", 4020),
+            ("c2", 4020),
+        }
+        assert agent.frames["c2"].empty()
+        assert agent.handlers == {}
+
+    async def test_a_key_replaced_before_the_agent_reached_the_relay_is_used_at_once(
+        self, agent, tmp_path
+    ):
+        # The agent loads its key at startup and builds its connections only
+        # once it reaches the relay. A ``key replace`` in between must count.
+        new_key = replace_agent_key(tmp_path)
+        agent = agent()
+        old = _Device(agent, "c1")
+
+        agent.connections.handle_open(old.notice())
+        agent.connections.handle_frame("c1", old.message_1()[1])
+
+        assert await agent.close_request() == ("c1", 4020)
+        assert agent.frames["c1"].empty()
+        agent.agent_key = new_key
+        paired_again = _Device(agent, "c2")
+        agent.enrol(paired_again.key)
+        await paired_again.connect()
+        assert agent.opened["c2"].closed is False
 
     async def test_a_pairing_secret_enrols_one_device_once(self, agent):
         agent = agent()
@@ -741,4 +785,24 @@ class TestClose:
         assert removed_handler.stopped.is_set()
         assert agent.opened["c1"].is_enrolled() is False
         assert agent.opened["c2"].is_enrolled() is True
+        assert agent.opened["c2"].closed is False
+
+    async def test_a_key_replaced_at_the_computer_closes_its_connections_with_4020(
+        self, agent
+    ):
+        agent = agent(Timings(device_watch_interval=0.01))
+        old = _Device(agent, "c1")
+        agent.enrol(old.key)
+        old_handler = await old.connect()
+
+        new_key = replace_agent_key(agent.directory)
+
+        assert await agent.close_request() == ("c1", 4020)
+        assert old_handler.stopped.is_set()
+        # Paired again: the device pins the new key, and the agent that kept
+        # running serves it.
+        agent.agent_key = new_key
+        again = _Device(agent, "c2")
+        agent.enrol(again.key)
+        await again.connect()
         assert agent.opened["c2"].closed is False

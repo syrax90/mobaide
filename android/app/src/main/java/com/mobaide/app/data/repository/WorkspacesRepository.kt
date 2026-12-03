@@ -1,5 +1,6 @@
 package com.mobaide.app.data.repository
 
+import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.ApiException
@@ -27,6 +28,7 @@ class WorkspaceConflictException(val detail: String) : Exception(detail)
 class WorkspacesRepository(
     private val restApi: RestApi,
     private val eventBus: AgentEventBus,
+    sessionManager: SessionManager,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _workspaces = MutableStateFlow<List<WorkspaceInfo>>(emptyList())
@@ -39,6 +41,15 @@ class WorkspacesRepository(
         scope.launch {
             eventBus.stream<AgentEvent.WorkspacesChanged>().collect { ev ->
                 _workspaces.value = ev.workspaces
+            }
+        }
+        // Same rule as SessionRepository: the previous computer's workspaces
+        // must not show for a computer that never sends a snapshot.
+        scope.launch {
+            sessionManager.authState.collect { state ->
+                if (state != SessionManager.AuthState.FullyConnected) {
+                    _workspaces.value = emptyList()
+                }
             }
         }
     }

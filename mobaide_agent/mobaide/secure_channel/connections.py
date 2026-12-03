@@ -28,7 +28,9 @@ from .store import (
     DeviceList,
     DeviceRecord,
     SecureStoreError,
+    agent_key_stamp,
     consume_pairing_secret,
+    load_agent_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -121,6 +123,8 @@ class SecureConnection:
         self.device_name = ""
         self.platform = ""
         self.device_id = ""
+        # The agent key that this connection's handshake used.
+        self.agent_public_key = b""
         self.is_open = False
         self.closed = False
         self.inbox: asyncio.Queue[bytes] = asyncio.Queue(maxsize=INBOX_MAX_FRAMES)
@@ -150,6 +154,14 @@ class SecureConnection:
     def is_enrolled(self) -> bool:
         """Whether the device is still on the list. Checked before each request."""
         return self._owner.is_enrolled(self.device_key)
+
+    def close_unenrolled(self) -> None:
+        """Close a device that left the list, from a handler's worker."""
+        owner = self._owner
+        owner.close_soon(
+            self,
+            CLOSE_HANDSHAKE_FAILED if owner.uses_replaced_key(self) else CLOSE_DEVICE_NOT_ENROLLED,
+        )
 
     async def send(self, message: bytes) -> None:
         """Queue one message. Waits while the connection's queue is full."""
@@ -320,6 +332,9 @@ class SecureConnections:
         self._agent_key = agent_key
         self._devices = devices
         self._directory = directory
+        # Unknown at first: the key in hand was loaded at startup, maybe before
+        # a ``key replace``, so the first look reads the file.
+        self._agent_key_stamp: tuple[int, int, int] | None = None
         self.send_frame = send_frame
         self._request_close = request_close
         self._open_handler = open_handler
@@ -405,6 +420,34 @@ class SecureConnections:
             logger.error("secure.device_list_unreadable: %s", exc)
             return False
 
+    def current_agent_key(self) -> KeyPair:
+        """The agent key, read again when ``key replace`` wrote a new one.
+
+        That command also empties the device list. A device of the old key
+        must learn "key changed", not "removed": each new handshake uses the
+        new key, so the device's pinned key fails with 4020, and the
+        connections of the old key close with 4020 too.
+        """
+        stamp = agent_key_stamp(self._directory)
+        if stamp is None or stamp == self._agent_key_stamp:
+            return self._agent_key
+        try:
+            key = load_agent_key(self._directory)
+        except SecureStoreError as exc:
+            logger.error("secure.agent_key_unreadable: %s", exc)
+            return self._agent_key
+        self._agent_key_stamp = stamp
+        if key is not None and key.public_key != self._agent_key.public_key:
+            logger.info("secure.agent_key_replaced")
+            self._agent_key = key
+        return self._agent_key
+
+    def uses_replaced_key(self, conn: SecureConnection) -> bool:
+        """Whether the connection's handshake used a key that was replaced since."""
+        return bool(conn.agent_public_key) and (
+            conn.agent_public_key != self.current_agent_key().public_key
+        )
+
     def close_device(self, device_key: str) -> None:
         for conn in list(self._connections.values()):
             if conn.device_key == device_key:
@@ -423,8 +466,17 @@ class SecureConnections:
             except SecureStoreError as exc:
                 logger.error("secure.device_list_unreadable: %s", exc)
                 enrolled = set()
+            # Read after the list: ``key replace`` writes the key first, so
+            # the list that it empties is never seen with the old key.
+            agent_key = self.current_agent_key().public_key
             for conn in list(self._connections.values()):
-                if conn.is_open and conn.device_key not in enrolled:
+                if conn.agent_public_key and conn.agent_public_key != agent_key:
+                    logger.info(
+                        "secure.agent_key_changed connection=%s device=%s",
+                        conn.connection_id, conn.device_label,
+                    )
+                    self.close_soon(conn, CLOSE_HANDSHAKE_FAILED)
+                elif conn.is_open and conn.device_key not in enrolled:
                     logger.info(
                         "secure.device_removed connection=%s device=%s",
                         conn.connection_id, conn.device_label,
@@ -490,9 +542,11 @@ class SecureConnections:
             )
         except asyncio.TimeoutError:
             return CLOSE_HANDSHAKE_FAILED
+        agent_key = self.current_agent_key()
+        conn.agent_public_key = agent_key.public_key
         try:
             handshake = AgentHandshake(
-                agent_key=self._agent_key,
+                agent_key=agent_key,
                 prologue=build_prologue(conn.purpose, self._agent_id(), conn.session_id),
             )
             device_public_key, hello = handshake.receive(message_1)
@@ -600,6 +654,8 @@ class SecureConnections:
                     self._on_enrolled(record)
                 return None
             if self._devices.get(conn.device_key) is None:
+                if self.uses_replaced_key(conn):
+                    return ("open_refused", CLOSE_HANDSHAKE_FAILED)
                 return ("device_not_enrolled", CLOSE_DEVICE_NOT_ENROLLED)
             self._devices.touch(conn.device_key, device_id=device_id)
         except SecureStoreError as exc:

@@ -17,6 +17,17 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 const IDLE_CLOSE_MS = 60_000;
 /** A refusal is not asked again for this long: each ask costs a connection. */
 const REFUSAL_HOLD_MS = 30_000;
+/**
+ * After failed handshakes in a row, the key of the computer changed: the hold
+ * starts here and doubles after each one, up to `REFUSAL_HOLD_MS`.
+ */
+const HANDSHAKE_HOLD_FIRST_MS = 1_000;
+const MAX_HOLD_DOUBLINGS = 16;
+
+function handshakeHoldMs(failures: number): number {
+  const doublings = Math.min(Math.max(failures - 1, 0), MAX_HOLD_DOUBLINGS);
+  return Math.min(REFUSAL_HOLD_MS, HANDSHAKE_HOLD_FIRST_MS * 2 ** doublings);
+}
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
 const REQUEST_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
@@ -135,6 +146,8 @@ export class AgentRequestChannel {
   private readonly waiting = new Map<string, Waiting>();
   private cancelIdleClose: (() => void) | null = null;
   private refusal: { detail: string; until: number } | null = null;
+  /** Failed handshakes in a row, until a connection opens. */
+  private handshakeFailures = 0;
   private closed = false;
   // Moves at each reset: a connection that was still opening then is not used.
   private epoch = 0;
@@ -198,6 +211,7 @@ export class AgentRequestChannel {
   /** Close the connection. Each open request gets `503`. The channel can be used again. */
   reset(): void {
     this.refusal = null;
+    this.handshakeFailures = 0;
     this.dropSocket(AGENT_OFFLINE_DETAIL);
   }
 
@@ -329,6 +343,7 @@ export class AgentRequestChannel {
           return;
         }
         this.socket = socket;
+        this.handshakeFailures = 0;
         socket.onmessage = (event) => {
           this.readResponse(socket, event.data);
         };
@@ -352,6 +367,11 @@ export class AgentRequestChannel {
         if (handshakeFailed) {
           // The agent answered, so it is not offline. It did not prove the
           // pinned key, and the state of the computer says so when it lasts.
+          this.handshakeFailures += 1;
+          this.refusal = {
+            detail: KEY_NOT_PROVED_DETAIL,
+            until: this.now() + handshakeHoldMs(this.handshakeFailures),
+          };
           resolve({ kind: 'closed', detail: KEY_NOT_PROVED_DETAIL });
           return;
         }

@@ -247,6 +247,39 @@ describe('AgentRequestChannel', () => {
     expect(h.sockets[0]?.sent).toEqual([]);
   });
 
+  it('holds failed handshakes in a row back longer each time, until a connection opens', async () => {
+    const h = harness();
+    // A screen that polls every second; each new connection fails its handshake.
+    async function pollEverySecond(seconds: number): Promise<void> {
+      for (let second = 0; second < seconds; second += 1) {
+        const before = h.sockets.length;
+        const pending = h.channel.request(GET_SESSIONS);
+        await settle();
+        if (h.sockets.length > before) {
+          h.hooks.at(-1)?.onTransportOpen();
+          h.hooks.at(-1)?.onOutcome({ kind: 'handshakeFailed' });
+          h.sockets.at(-1)?.drop(4020);
+        }
+        expect(await pending).toEqual({ status: 503, body: { detail: KEY_NOT_PROVED_DETAIL } });
+        h.clock.now += 1_000;
+      }
+    }
+
+    await pollEverySecond(120);
+    // Opened at 0, 1, 3, 7, 15, 31, 61 and 91 s: 1 s, doubled after each failure, up to 30 s.
+    expect(h.sockets).toHaveLength(8);
+
+    h.clock.now += 1_000;
+    const answered = h.channel.request(GET_SESSIONS);
+    const socket = await h.open();
+    socket.respond({ request_id: socket.sent[0]?.request_id, status: 200, body: [] });
+    expect((await answered).status).toBe(200);
+    socket.drop();
+    await pollEverySecond(2);
+    // The open connection started the count again: 1 s, not 30 s.
+    expect(h.sockets).toHaveLength(11);
+  });
+
   it('rejects as unreachable when the relay never accepted the connection', async () => {
     const h = harness();
     const pending = h.channel.request(GET_SESSIONS);

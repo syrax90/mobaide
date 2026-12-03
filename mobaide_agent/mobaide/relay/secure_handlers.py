@@ -23,7 +23,6 @@ from mobaide.core.models import SessionEvent
 from mobaide.core.session import RING_MAX_BYTES
 from mobaide.secure_channel.channel import Purpose
 from mobaide.secure_channel.connections import (
-    CLOSE_DEVICE_NOT_ENROLLED,
     CLOSE_QUEUE_FULL,
     ConnectionClosed,
     MessageRefused,
@@ -509,7 +508,7 @@ class _RequestsHandler:
         # removed a moment ago runs nothing more on a connection that the
         # relay keeps open.
         if not conn.is_enrolled():
-            conn.close_soon(CLOSE_DEVICE_NOT_ENROLLED)
+            conn.close_unenrolled()
             return
         ws = client._ws
         if ws is None:

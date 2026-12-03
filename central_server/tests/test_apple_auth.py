@@ -600,7 +600,7 @@ class _AudienceEnforcingDecoder:
         self._claims_by_token = claims_by_token
         self.audiences: list[list[str]] = []
 
-    def __call__(self, token_str, key, *, algorithms, audience, issuer):
+    def __call__(self, token_str, key, *, algorithms, audience, issuer, leeway=0):
         # A bare string would make PyJWT match one id only, and would turn the
         # membership test below into a substring check.
         assert isinstance(audience, list), f"audience must be a list: {audience!r}"

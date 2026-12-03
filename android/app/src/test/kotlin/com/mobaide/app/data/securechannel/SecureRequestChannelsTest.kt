@@ -129,7 +129,12 @@ class SecureRequestChannelsTest {
         assertEquals(1, h.relay.sockets.size)
         assertEquals(listOf("handshakeSucceeded", "refused:device_not_enrolled"), h.monitor.calls)
 
+        // "Removed" lasts until the user acts: a screen that polls asks again after 30 s, not 1 s.
         advanceTimeBy(1_000)
+        h.get()
+        assertEquals(1, h.relay.sockets.size)
+
+        advanceTimeBy(29_000)
         h.get()
         assertEquals(2, h.relay.sockets.size)
     }
@@ -207,6 +212,30 @@ class SecureRequestChannelsTest {
         h.keyChanged = true
         advanceTimeBy(1_000)
         assertEquals(SecureRequestChannels.KEY_CHANGED_DETAIL, h.get(agentKey = pinnedKey).detail())
+    }
+
+    @Test
+    fun failedHandshakesInARow_holdNewConnectionsLongerEachTime_untilAConnectionOpens() = runTest {
+        val h = Harness(this)
+        val pinnedKey = X25519KeyPair.generate().publicKey
+
+        // A screen that polls every second for two minutes.
+        repeat(120) {
+            assertEquals(503, h.get(agentKey = pinnedKey).status)
+            advanceTimeBy(1_000)
+        }
+
+        // Opened at 0, 1, 3, 7, 15, 31, 61 and 91 s: 1 s, doubled after each failure, up to 30 s.
+        assertEquals(8, h.relay.sockets.size)
+        assertEquals(8, h.monitor.calls.count { it == "handshakeFailed" })
+
+        advanceTimeBy(1_000)
+        assertEquals(200, h.get().status)
+        advanceTimeBy(60_001)
+        h.get(agentKey = pinnedKey)
+        advanceTimeBy(1_000)
+        h.get(agentKey = pinnedKey)
+        assertEquals("an open connection starts the count again", 11, h.relay.sockets.size)
     }
 
     @Test
