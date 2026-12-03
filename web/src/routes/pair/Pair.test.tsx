@@ -149,13 +149,16 @@ describe('Pair deep link', () => {
   it('holds a deep-linked payload across the sign-in bounce', async () => {
     useSessionStore.setState({ authState: { kind: 'unauthenticated' } });
 
-    const signedOut = renderPair(`/pair#${fragmentFor(payload())}`);
+    // One payload: `futureExp()` reads the clock, so a second build can land
+    // on the next second.
+    const text = payload();
+    const signedOut = renderPair(`/pair#${fragmentFor(text)}`);
     await waitFor(() => {
       expect(currentLocation()).toBe('/login?next=%2Fpair');
     });
     // The fragment never survives a guard redirect, so the route stashes it
     // itself before bouncing.
-    expect(sessionStorage.getItem(HANDOFF_KEY)).toBe(payload());
+    expect(sessionStorage.getItem(HANDOFF_KEY)).toBe(text);
     signedOut.unmount();
 
     useSessionStore.setState({ authState: { kind: 'userOnly' } });
