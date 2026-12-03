@@ -8,6 +8,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mobaide.app.data.chat.ChatConfigOption
+import com.mobaide.app.data.chat.ChatForkWatcher
 import com.mobaide.app.data.chat.ChatFrame
 import com.mobaide.app.data.chat.ChatImageEncoder
 import com.mobaide.app.data.chat.ChatItem
@@ -106,6 +107,7 @@ class ChatViewModel @Inject constructor(
     private val imageEncoder: ChatImageEncoder,
     private val reviewPromptCoordinator: ReviewPromptCoordinator,
     private val preferencesStore: PreferencesStore,
+    private val forkWatcher: ChatForkWatcher,
 ) : ViewModel() {
 
     val sessionId: String = savedStateHandle["sessionId"]
@@ -476,7 +478,7 @@ class ChatViewModel @Inject constructor(
                 when {
                     !result.ok -> {
                         reviewPromptCoordinator.noteError()
-                        _messages.trySend(result.error ?: "Could not fork the chat")
+                        _messages.trySend(result.error ?: ChatForkWatcher.FORK_FAILED)
                     }
                     forked == null -> _messages.trySend("Could not open the forked chat")
                     else -> {
@@ -958,7 +960,10 @@ class ChatViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
-        connection?.disconnect()
+        val connection = connection ?: return
+        // A fork still running reports on this socket: hand it over so the user hears how it ended.
+        val forkId = pending.entries.firstOrNull { it.value == PendingCommand.Fork }?.key
+        if (forkId != null) forkWatcher.adopt(connection, forkId) else connection.disconnect()
     }
 
     companion object {

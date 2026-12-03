@@ -24,6 +24,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.mobaide.app.data.analytics.AgentPairedConversion
 import com.mobaide.app.data.auth.DevLoginHandoff
 import com.mobaide.app.data.auth.SessionManager
+import com.mobaide.app.data.chat.ChatForkWatcher
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.events.UserEventBus
 import com.mobaide.app.data.local.PreferencesStore
@@ -34,6 +35,7 @@ import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.data.repository.VersionGateRepository
 import com.mobaide.app.data.review.ReviewPromptCoordinator
 import com.mobaide.app.notifications.SessionEventService
+import com.mobaide.app.ui.common.AppNotices
 import com.mobaide.app.ui.navigation.AppNavigation
 import com.mobaide.app.ui.review.InAppReviewManager
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -84,6 +86,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var inAppReviewManager: InAppReviewManager
+
+    @Inject
+    lateinit var chatForkWatcher: ChatForkWatcher
 
     /** When the review card was last launched, on the monotonic clock; 0 before the first one. */
     private var reviewLaunchedAtMs = 0L
@@ -205,17 +210,19 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             MobaideTheme(darkTheme = darkTheme) {
-                AppNavigation(
-                    sessionManager = sessionManager,
-                    agentSwitchCoordinator = agentSwitchCoordinator,
-                    deepLinkSessionId = deepLinkSessionId,
-                    onDeepLinkConsumed = { deepLinkSessionId.value = null },
-                    onImmediateUpdate = {
-                        lifecycleScope.launch {
-                            inAppUpdateManager.requestImmediateUpdate(this@MainActivity)
-                        }
-                    },
-                )
+                AppNotices(notices = chatForkWatcher.notices) {
+                    AppNavigation(
+                        sessionManager = sessionManager,
+                        agentSwitchCoordinator = agentSwitchCoordinator,
+                        deepLinkSessionId = deepLinkSessionId,
+                        onDeepLinkConsumed = { deepLinkSessionId.value = null },
+                        onImmediateUpdate = {
+                            lifecycleScope.launch {
+                                inAppUpdateManager.requestImmediateUpdate(this@MainActivity)
+                            }
+                        },
+                    )
+                }
             }
         }
     }
