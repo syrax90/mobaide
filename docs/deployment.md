@@ -960,7 +960,7 @@ The agent runs as a per-user LaunchAgent, so that dialog targets the logged-in M
 
 The agent does **not** try to suppress these prompts: macOS only grants Full Disk Access to `.app` bundles, not to bare interpreters like the agent's venv `python`, and there is no supported way to pre-authorize file access on an unmanaged Mac without an MDM-pushed PPPC profile.
 
-Instead the agent makes the wait **visible**. A per-session startup watchdog that sees essentially no output raises an `awaiting_os_permission` attention. The mobile app surfaces it as **"Action needed on your Mac"** (notification + badge). `/api/health` also reports `macos_full_disk_access` (`true`/`false` on macOS, `null` elsewhere) for support.
+Instead the agent makes the wait **visible**. A per-session startup watchdog that sees essentially no output raises an `awaiting_os_permission` attention. Plain shell (Terminal) sessions are exempt, because an idle prompt prints almost nothing. The mobile app surfaces it as **"Action needed on your Mac"** (notification + badge). `/api/health` also reports `macos_full_disk_access` (`true`/`false` on macOS, `null` elsewhere) for support.
 
 #### Resolving it
 

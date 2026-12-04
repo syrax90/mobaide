@@ -1890,13 +1890,17 @@ class TestWriteSubmitAndExecute:
         ]
 
 
-def _stall_config(startup_stall_seconds: float | None) -> SessionConfig:
+def _stall_config(
+    startup_stall_seconds: float | None,
+    kind: SessionKind | str = SessionKind.CLAUDE,
+) -> SessionConfig:
     return SessionConfig(
         session_id="stall-session",
         command=["does-not-run"],
         rows=24,
         cols=80,
         scrollback_size=100,
+        kind=kind,
         startup_stall_seconds=startup_stall_seconds,
     )
 
@@ -2050,6 +2054,45 @@ class TestStartupStallWatchdogArming:
         with patch("mobaide.core.session.sys.platform", "darwin"), patch(
             "mobaide.core.session.asyncio.sleep", new_callable=AsyncMock
         ):
+            await session.start()
+            try:
+                assert session._stall_task is not None
+            finally:
+                await session.stop()
+
+    @pytest.mark.parametrize(
+        ("kind", "armed"),
+        [
+            (SessionKind.SHELL, False),
+            (SessionKind.CLAUDE, True),
+            ("custom_0123456789ab", True),
+        ],
+    )
+    async def test_darwin_default_by_kind(
+        self, kind: SessionKind | str, armed: bool
+    ) -> None:
+        # An idle shell prints only its prompt (< STARTUP_STALL_MIN_BYTES), so
+        # the default must not arm for it; managed and custom CLIs keep it.
+        backend = _ScriptedPtyBackend([])
+        session = TerminalSession(
+            _stall_config(None, kind=kind), backend=cast(PtyBackend, backend),
+        )
+        with patch("mobaide.core.session.sys.platform", "darwin"), patch(
+            "mobaide.core.session.asyncio.sleep", new_callable=AsyncMock
+        ):
+            await session.start()
+            try:
+                assert (session._stall_task is not None) is armed
+            finally:
+                await session.stop()
+
+    async def test_explicit_value_arms_shell(self) -> None:
+        backend = _ScriptedPtyBackend([])
+        session = TerminalSession(
+            _stall_config(60.0, kind=SessionKind.SHELL),
+            backend=cast(PtyBackend, backend),
+        )
+        with patch("mobaide.core.session.sys.platform", "darwin"):
             await session.start()
             try:
                 assert session._stall_task is not None
