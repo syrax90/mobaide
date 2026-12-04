@@ -1,5 +1,12 @@
 # central_server Changelog
 
+## [0.2.40](https://github.com/syrax90/mobaide/compare/server-v0.2.39...server-v0.2.40) (2026-12-04)
+
+
+### Features
+
+* **agent,server,android,ios,web:** add the secure channel and turn it on in compatible mode (proto-v8) ([#1046](https://github.com/syrax90/mobaide/issues/1046)) ([c18e263](https://github.com/syrax90/mobaide/commit/c18e26331677828b57538a8e43524fdbfad950b2))
+
 ## [0.2.39](https://github.com/syrax90/mobaide/compare/server-v0.2.38...server-v0.2.39) (2026-11-30)
 
 
