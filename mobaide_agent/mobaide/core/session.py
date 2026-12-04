@@ -146,13 +146,11 @@ GRACEFUL_TERM_SECONDS = 2.0
 # child's shutdown latency near-instant.
 CHILD_EXIT_POLL_SECONDS = 0.05
 
-# Sessions whose attention comes from CLI hooks (``AttentionGate``): Claude
-# Code's, and Junie's (which writes no OSC 7501). Every other terminal session
-# listens to OSC 7501 program-status reports instead; never both, so one event
-# can never alert twice.
-HOOK_DRIVEN_KINDS = frozenset({
-    SessionKind.CLAUDE.value, SessionKind.AUTO_SCAN.value, SessionKind.JUNIE.value,
-})
+# Kinds whose attention comes from CLI hooks (``AttentionGate``) unless
+# ``SessionConfig.hook_driven`` says otherwise. Every other session listens to
+# OSC 7501 reports instead, never both, so one event never alerts twice.
+# Junie is absent: its launcher sets ``hook_driven`` per launch.
+HOOK_DRIVEN_KINDS = frozenset({SessionKind.CLAUDE.value, SessionKind.AUTO_SCAN.value})
 
 # DEC 1004 focus-in / focus-out reports a client emulator writes on its own.
 _FOCUS_REPORTS = frozenset({b"\x1b[I", b"\x1b[O"})
@@ -250,7 +248,10 @@ class TerminalSession:
         self._status_tap: ProgramStatusTap | None = None
         self._status_responder: ProgramStatusResponder | None = None
         self._status_gate: ProgramStatusGate | None = None
-        if _kind_value(config.kind) not in HOOK_DRIVEN_KINDS:
+        hook_driven = config.hook_driven
+        if hook_driven is None:
+            hook_driven = _kind_value(config.kind) in HOOK_DRIVEN_KINDS
+        if not hook_driven:
             self._status_tap = ProgramStatusTap()
             self._status_responder = ProgramStatusResponder()
             self._status_gate = ProgramStatusGate(
@@ -724,6 +725,8 @@ class TerminalSession:
         self.clear_attention()
         if data in INTERRUPT_KEYS and self._activity == "working":
             self._interrupt_watch.arm()
+            if self._status_gate is not None:
+                self._status_gate.on_interrupt_key()
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._backend.write, data)
 

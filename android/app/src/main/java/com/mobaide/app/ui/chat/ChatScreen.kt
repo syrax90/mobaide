@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
@@ -549,6 +550,18 @@ fun ChatScreen(
             enabled = !ui.sessionClosed,
             micButton = voice.micButton,
             dictationBar = voice.dictationBar,
+            aboveField = if (mentionFiles.isNotEmpty()) {
+                {
+                    // Four rows, not six: the field must stay above the keyboard.
+                    MentionSuggestions(
+                        entries = mentionFiles,
+                        onPick = viewModel::pickMention,
+                        modifier = Modifier.heightIn(max = (48 * 4).dp),
+                    )
+                }
+            } else {
+                null
+            },
             // The sheet shows no thumbnails, so it also wants text: images alone go from the dock.
             sendEnabled = ui.canSend(composer.text),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),

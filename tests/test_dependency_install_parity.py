@@ -185,11 +185,11 @@ def test_install_sh_refuses_the_macos_versions_the_wheel_check_does_not_cover() 
 
 def test_install_sh_refuses_what_the_release_wheel_check_does_not_cover() -> None:
     """For some Python versions on glibc Linux the wheel check asks only for
-    a newer glibc (``LOCK_PLATFORM_FOR_PYTHON``). ``check_python`` must refuse an
+    a newer glibc (``LOCK_PLATFORM_FOR_PYTHON``). ``probe_python`` must refuse an
     older glibc from the same Python version on, and below the same glibc version."""
-    check_python = _sh_function_body("check_python")
-    (first_python_minor,) = re.findall(r'"\$minor" -ge (\d+)', check_python)
-    (needed_glibc,) = re.findall(r">= \((\d+), (\d+)\)", check_python)
+    probe_python = _sh_function_body("probe_python")
+    (first_python_minor,) = re.findall(r'"\$minor" -ge (\d+)', probe_python)
+    (needed_glibc,) = re.findall(r">= \((\d+), (\d+)\)", probe_python)
 
     covered = ra.LOCK_PLATFORM_FOR_PYTHON
     assert covered, "the wheel check has no glibc exception; remove the one in install.sh"
@@ -208,3 +208,15 @@ def test_install_sh_refuses_what_the_release_wheel_check_does_not_cover() -> Non
         for version in ra.LOCK_PYTHON_VERSIONS
         if int(version.split(".")[1]) >= int(first_python_minor)
     }
+
+
+def test_install_sh_managed_python_is_one_the_lock_covers() -> None:
+    """The Python install.sh downloads must be a version and platform that the
+    dependency lock has wheels for, or the agent install fails in pip."""
+    text = _INSTALL_SH.read_text(encoding="utf-8")
+    (version,) = re.findall(r'^MANAGED_PYTHON_VERSION="(\d+\.\d+)\.\d+"$', text, re.M)
+    triples = set(re.findall(r"^\s+([a-z0-9_-]+)\)", _sh_function_body("managed_python_sha256"), re.M))
+
+    assert version in ra.LOCK_PYTHON_VERSIONS
+    assert triples
+    assert triples <= set(ra.LOCK_TARGET_PLATFORMS)

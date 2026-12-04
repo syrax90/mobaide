@@ -8,6 +8,7 @@
     "admin_revoked": 4010,
     "admin_force_disconnect": 4011,
     "agent_transient_offline": 4012,
+    "stream_desync": 4013,
     "secure_channel_handshake_failed": 4020,
     "secure_channel_record_invalid": 4021,
     "secure_channel_device_not_enrolled": 4022,

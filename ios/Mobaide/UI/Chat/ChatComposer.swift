@@ -31,7 +31,7 @@ struct ChatComposer: View {
     var body: some View {
         VStack(spacing: 8) {
             if !model.mentionFiles.isEmpty {
-                mentionList
+                ChatMentionList(model: model, maxRows: Self.maxSuggestions)
             } else if !suggestions.isEmpty {
                 suggestionList
             }
@@ -176,55 +176,6 @@ struct ChatComposer: View {
         .pixelRing(colors.surface2)
     }
 
-    // MARK: - File mentions
-
-    private var mentionList: some View {
-        let entries = model.mentionFiles
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(entries, id: \.self) { entry in
-                    let cut = entry.path.lastIndex(of: "/")
-                    let name = ChatMentions.value(
-                        path: cut.map { String(entry.path[entry.path.index(after: $0)...]) } ?? entry.path,
-                        dir: entry.dir
-                    )
-                    let folder = cut.map { String(entry.path[..<$0]) }
-                    Button {
-                        model.pickMention(entry)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Text(name)
-                                .font(.callout.monospaced())
-                                .foregroundStyle(colors.accent)
-                                .lineLimit(1)
-                            if let folder {
-                                Text(folder)
-                                    .font(.caption)
-                                    .foregroundStyle(colors.textMuted)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: suggestionRowHeight)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(folder.map { "\(name), in \($0)" } ?? name)
-                    .accessibilityHint("Inserts it in the message")
-                }
-            }
-        }
-        .frame(
-            minHeight: min(rows(entries.count), suggestionRowHeight),
-            idealHeight: rows(entries.count),
-            maxHeight: rows(entries.count)
-        )
-        .background(colors.bg2)
-        .pixelRing(colors.surface2)
-    }
-
     // MARK: - Attachments
 
     private var attachButton: some View {
@@ -334,7 +285,14 @@ struct ChatFullScreenComposer: View {
 
     var body: some View {
         NavigationStack {
-            editor
+            VStack(spacing: 0) {
+                if !model.mentionFiles.isEmpty {
+                    // Fewer rows than inline: the editor must stay above the keyboard.
+                    ChatMentionList(model: model, maxRows: 4)
+                        .padding(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
+                }
+                editor
+            }
                 .navigationTitle("Compose message")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -401,5 +359,68 @@ struct ChatFullScreenComposer: View {
                     .allowsHitTesting(false)
             }
         }
+    }
+}
+
+/// The agent's matches for the `@` token at the cursor: name (folders end in
+/// `/`), then its folder. A tap inserts the mention through `pickMention`.
+struct ChatMentionList: View {
+    let model: ChatSessionModel
+    let maxRows: Int
+
+    @Environment(\.mobaideColors) private var colors
+    @ScaledMetric(relativeTo: .callout) private var rowHeight: CGFloat = 44
+
+    /// At large text sizes the list gives up height (down to one row) so the
+    /// field stays above the keyboard.
+    private func rows(_ count: Int) -> CGFloat {
+        CGFloat(min(count, maxRows)) * rowHeight
+    }
+
+    var body: some View {
+        let entries = model.mentionFiles
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(entries, id: \.self) { entry in
+                    let cut = entry.path.lastIndex(of: "/")
+                    let name = ChatMentions.value(
+                        path: cut.map { String(entry.path[entry.path.index(after: $0)...]) } ?? entry.path,
+                        dir: entry.dir
+                    )
+                    let folder = cut.map { String(entry.path[..<$0]) }
+                    Button {
+                        model.pickMention(entry)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(name)
+                                .font(.callout.monospaced())
+                                .foregroundStyle(colors.accent)
+                                .lineLimit(1)
+                            if let folder {
+                                Text(folder)
+                                    .font(.caption)
+                                    .foregroundStyle(colors.textMuted)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: rowHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(folder.map { "\(name), in \($0)" } ?? name)
+                    .accessibilityHint("Inserts it in the message")
+                }
+            }
+        }
+        .frame(
+            minHeight: min(rows(entries.count), rowHeight),
+            idealHeight: rows(entries.count),
+            maxHeight: rows(entries.count)
+        )
+        .background(colors.bg2)
+        .pixelRing(colors.surface2)
     }
 }

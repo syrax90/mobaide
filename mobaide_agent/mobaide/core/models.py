@@ -158,6 +158,10 @@ class SessionConfig:
     # The command is meant to run to its end (a sign-in, not an agent): its
     # own exit is a normal stop, not a crash.
     exits_when_done: bool = False
+    # Set from the launch, never from a client: whether this session's
+    # attention comes from CLI hooks (True) or OSC 7501 reports (False).
+    # ``None`` decides by kind (``session.HOOK_DRIVEN_KINDS``).
+    hook_driven: bool | None = None
     # ``"chat"`` runs the agent over ACP (``mobaide.acp``) and renders the
     # structured chat UI; ``"terminal"`` is the classic PTY session.
     ui: str = "terminal"

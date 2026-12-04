@@ -262,6 +262,43 @@ async def test_a_junie_session_that_fails_to_spawn_leaves_no_hook_config(
     assert ("#7", "session_spawn", "failed") in _issue_events(inst)
 
 
+@pytest.mark.parametrize(
+    ("hooks", "hook_driven"),
+    [
+        pytest.param(
+            {"hook_port": 9100, "hook_token": "tok"}, True, id="hooked",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="Windows Junie sessions run without hooks",
+            ),
+        ),
+        pytest.param({}, False, id="hookless"),
+    ],
+)
+async def test_a_junie_scan_session_takes_osc_7501_only_without_hooks(
+    tmp_path, monkeypatch, hooks, hook_driven,
+):
+    binary = tmp_path / "bin" / "junie"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    hooks_tmp = tmp_path / "tmp"
+    hooks_tmp.mkdir()
+
+    def lists_the_flag(*_args) -> str:
+        return "  --config-location=<path>\n"
+
+    monkeypatch.setattr(junie_launcher, "_resolve_junie_binary", lambda *_a, **_kw: str(binary))
+    monkeypatch.setattr(junie_launcher, "cli_help_text", lists_the_flag)
+    monkeypatch.setattr(hook_settings.tempfile, "gettempdir", lambda: str(hooks_tmp))
+    inst, _worktrees, sessions = _instance(
+        tmp_path, cli="junie", launcher=JunieLauncher(**hooks), source=_FakeSource([_issue()]),
+    )
+
+    await inst._scan_once()
+
+    [config] = sessions.configs
+    assert config.hook_driven is hook_driven
+
+
 async def test_missing_agent_creates_no_worktree_and_ends_the_cycle(tmp_path, monkeypatch):
     def missing(*_args, **_kwargs):
         raise PiBinaryNotFoundError(searched_paths=["PATH:pi"])

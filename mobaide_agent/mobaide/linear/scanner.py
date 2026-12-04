@@ -780,6 +780,7 @@ class AutoScanInstance:
             session_id=session_id, command=spec.argv, cwd=spec.cwd, env=env, kind=kind,
             worktree_branch=branch,
             worktree_workspace=self._workspace_name if branch else None,
+            hook_driven=getattr(spec, "hook_driven", None),
         )
 
     async def _spawn(

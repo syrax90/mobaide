@@ -775,9 +775,9 @@ An opt-in setting per agent (default off) stops the agent's computer from going 
 
 Additive delta within proto-v7 (2026-11-23): **the session `activity` (Delta 2026-11-11) now also comes from OSC 7501 reports. No version bump; no wire shape changes; the clients are untouched.**
 
-* Every terminal session that listens to OSC 7501 (Delta 2026-11-10: all terminal sessions except Claude Code, Auto Scan and Junie) sets `activity` from each report at once, with no quiet window: `state=working` → `working`; `idle`, `done`, `error` and `clear` → `idle`; `blocked` keeps the current value, because `awaiting_permission` already shows that the turn waits for the user.
+* Every terminal session that listens to OSC 7501 (Delta 2026-11-10: all terminal sessions except Claude Code, Auto Scan and Junie with hooks) sets `activity` from each report at once, with no quiet window: `state=working` → `working`; `idle`, `done`, `error` and `clear` → `idle`; `blocked` keeps the current value, because `awaiting_permission` already shows that the turn waits for the user.
 * So Codex, Antigravity (`AGY_CLI_OSC7501=on`), OpenCode 2, GitHub Copilot and Pi terminal sessions show "Working" while a turn runs. A session whose program writes no report (Cursor, a plain shell) keeps `null`.
-* Attention alerts and their timing do not change. Claude Code, Auto Scan, Junie and chat sessions do not change.
+* Attention alerts and their timing do not change. Claude Code, Auto Scan, Junie with hooks and chat sessions do not change.
 
 ### Delta 2026-11-22: cloud voice input
 
@@ -874,6 +874,21 @@ Additive delta within proto-v7 (2026-11-21): **one chat state key. No version bu
 * `dequeue` of `queue_id` cancels the wait; the messages queued behind it then go out. A `prompt` during the wait cancels it and goes out at once. `new_conversation`, `/clear`, `restart`, the restart after a sign-in and an agent exit drop the wait. `steer` of the held continue fails ("This message waits for the usage limit to reset").
 * Attention: a turn that arms a wait raises no `turn_failed`. The continued turn raises `turn_finished` or `turn_failed` as usual.
 * Clients show the queued continue as an **Auto-continue** row, "Usage limit reached. Continues automatically at <local time>.", with a Cancel button that sends `dequeue`. Older clients ignore the key and show the continue as an ordinary queued message they can remove.
+
+### Delta 2026-11-21: Copilot sandbox switch
+
+Additive delta within proto-v7 (2026-11-21): **one optional field. No version bump; `central_server` is untouched.**
+
+| Where | Change |
+|-------|--------|
+| `copilot_options.sandbox` | New bool on `POST /api/sessions` and relay `create_session`, default `false`. Not kept by Auto Scan. |
+| `capabilities.cli.copilot.sandbox` | `true` on `GET /api/version` (both transports). Clients show the switch, and send `sandbox: true`, only when the key is `true`. |
+
+* `true` adds `--sandbox` to the Copilot process: `copilot [--allow-all] --sandbox` in a terminal session, `copilot --acp --sandbox` in a chat (also on Restart, and on Continue when the client sends it). The session list command (`copilot --acp` for `session/list`) never gets it, and neither does a `MOBAIDE_ACP_COPILOT_COMMAND` override or the test-mode fake agent.
+* `false` adds no flag, not `--no-sandbox`: a sandbox the user saved in Copilot (`sandbox.enabled`) stays on.
+* Shell commands then run in Copilot's OS sandbox (macOS Seatbelt; Linux needs `bwrap` 0.5.0+, `slirp4netns` and the other tools `copilot help sandbox` names; Windows needs BaseContainer). The policy is the user's own Copilot sandbox policy. Copilot grants the `session/new` folder, not the chat process's home-folder cwd (measured on 1.0.114: a sandboxed chat could not write to `~`). On a host that cannot run the sandbox, every sandboxed shell command fails.
+* `sandbox` and `allow_all` combine: even with allow-all on, a command that asks to leave the sandbox prompts (a permission card in the chat). Copilot honours the flag over ACP since 1.0.103.
+* Old agents ignore the field and send no `capabilities.cli.copilot.sandbox` key: clients then hide the switch and send `sandbox: false`, so the wizard never shows a sandbox that does not run. The saved choice stays on the device.
 
 ### Delta 2026-11-20: Code Mode in Auto Scan
 
@@ -1025,7 +1040,8 @@ Junie CLI (`junie`, JetBrains) is a managed agent of kind `junie`, for terminal 
 
 * Binary: `MOBAIDE_JUNIE_BIN`, then PATH, then `~/.local/bin/junie` (on Windows `%USERPROFILE%\.local\bin\junie.bat`), where Junie's install script puts its launcher. `MOBAIDE_ACP_JUNIE_COMMAND` overrides the chat command.
 * `plan_mode` starts in Junie's Plan mode: Junie prepares a plan and asks before it changes files. `brave` is Brave mode for this session only: Junie runs every command without asking. Junie's own saved Brave setting is not changed.
-* Terminal sessions run the Junie TUI, `junie [--plan] [--brave]`. They raise attention alerts and set `activity` (`working` or `idle`) from Junie CLI command hooks, not OSC 7501: the agent passes a per-session hook file with `--config-location`, and a small script posts each hook to `/internal/hook`. A Junie without `--config-location` in its `--help`, and every Junie session on Windows, starts with no hooks and raises no alert.
+* Terminal sessions run the Junie TUI, `junie [--plan] [--brave]`. They raise attention alerts and set `activity` (`working` or `idle`) from Junie CLI command hooks, not OSC 7501: the agent passes a per-session hook file with `--config-location`, and a small script posts each hook to `/internal/hook`. The agent sets `JUNIE_PROGRAM_STATUS=off` for these sessions, so Junie writes no OSC 7501 report and nothing alerts twice.
+* A Junie terminal session that starts with no hooks (a Junie without `--config-location` in its `--help`, every Junie session on Windows, no hook endpoint, or a failed hook file write) raises attention and sets `activity` from OSC 7501 reports (`app=junie`, see Delta 2026-11-10) instead. The agent sets `JUNIE_PROGRAM_STATUS=on` unless the user set it, so Junie reports with no support query. Junie 26.11.2 and later write the reports; an older Junie writes none, and such a session raises no alert. `blocked` with a `kind` (permission, question) or with no `kind` (a form Junie asks the user to fill in) gives `awaiting_permission`. Junie also reports `done` when Esc stops a turn, so a `done` within 30 s of a client's Esc or Ctrl+C during a turn raises no alert (Junie on Windows writes it 8-15 s after the stop) (an Esc typed on the PC itself still alerts).
 * Chat sessions run the ACP server built into the CLI, `junie --acp=true` (`--brave` added for `brave`), with no adapter. The server takes the session folder from `session/new`.
 * Config options: `mode` (Default, Plan, Goal; no category), `model` (grouped by provider), `effort` (`thought_level`) and `brave_mode` (Auto, Brave, Safe; category `mode`). `plan_mode` applies as `mode` = `plan`. A change of `brave_mode` in the chat changes Junie's saved setting, as in its TUI; a Restart does not apply it again (the new process reads the saved value).
 * Plan mode: the plan arrives as an agent message, then a permission request "Implement this plan?". After **Confirm and implement**, Junie switches `mode` back to Default and does the work in the same turn; the delivery steps become the timeline `plan`. This request (tool call id `junie-plan-review:…`) is never auto-approved, also not when the chat accepts every other request, and its tool call updates never become tool items.
@@ -1240,7 +1256,7 @@ The session wire dict (`sessions.changed`, `session.updated`, the `/ws/sessions`
 |---------|--------|
 | Claude Code and Auto Scan terminal | The attention gate's hooks. `UserPromptSubmit` → `working`. A `Stop` that lists a running background agent → `working`. A `Stop` that lists only passive work (a background shell, a monitor, a scheduled wakeup) or `session_crons` → `waiting`. Otherwise `idle` when the gate's quiet window ends, even when the alert is muted or deduped. A `PreToolUse` heartbeat from the main agent → `working` and cancels a pending quiet window. A sub-agent tool call → `working` only while the last `Stop` listed in-flight work. `idle_prompt` re-reports the activity the last `Stop` implied, or `idle`. `SessionEnd` → `idle`. `null` until the first hook. |
 | Chat (`ui: "chat"`), every kind | The timeline `status`: `running` → `working`, `ready` → `idle`, otherwise `null`. A turn another app on a shared host runs counts too. A Claude chat adds the hooks of Delta 2026-11-15 (`waiting`, and `working` while `ready`). |
-| Junie terminal | The same hooks, posted by Junie's CLI command hooks: `UserPromptSubmit` → `working`, `Stop` or `StopFailure` → `idle` when the gate's quiet window ends, an Esc interrupt → `idle`. `null` until the first hook, and always `null` when the session started with no hooks. |
+| Junie terminal | The same hooks, posted by Junie's CLI command hooks: `UserPromptSubmit` → `working`, `Stop` or `StopFailure` → `idle` when the gate's quiet window ends, an Esc interrupt → `idle`. `null` until the first hook. A session that started with no hooks takes it from its OSC 7501 reports, as in the row below. |
 | Codex, Antigravity, OpenCode, GitHub Copilot, Pi, Terminal and custom terminal (PTY) sessions | Their OSC 7501 reports (Delta 2026-11-23): `working` → `working`; `idle`, `done`, `error` and `clear` → `idle`; `blocked` keeps the value. `null` until the first report, and always `null` when the program writes none (Cursor, a plain shell). |
 
 * Only a `running` session reports a value. Clients show a "Working" chip and an animated status square for `working`, and a muted "Background" chip with the static square for `waiting`. A pending `awaiting_permission` or `awaiting_os_permission` outranks it, because the turn waits for the user.
@@ -1255,7 +1271,7 @@ Additive delta within proto-v7 (2026-11-10): **one attention reason, two optiona
 * New attention reason `turn_failed`. It appears on the session dict `attention`, the agent-bus `session.attention` event and the user-event `reason`. Older clients post nothing for an unknown reason.
 * Chat sessions raise `turn_failed` when the agent answers the user's own prompt with an RPC error. They do not raise it when the user pressed Stop, when the process died (that stays `ended`), or when a queued prompt starts next.
 * The slim `session.attention` user-event payload gains optional `kind` and `kind_label`. No `kind` (older agent) reads as a Claude session.
-* Terminal sessions of kind `codex`, `antigravity`, `opencode`, `copilot`, `pi`, `shell` and `custom_*` have no Claude Code hooks. They raise attention from OSC 7501 program-status reports (Program Status Protocol rev 0.4, `ESC]7501;state=...[:kind=...][:app=...]`).
+* Terminal sessions of kind `codex`, `antigravity`, `opencode`, `copilot`, `pi`, `shell` and `custom_*` have no Claude Code hooks. A `junie` terminal session that started with no hooks joins them (Junie 26.11.2+). They raise attention from OSC 7501 program-status reports (Program Status Protocol rev 0.4, `ESC]7501;state=...[:kind=...][:app=...]`).
 * For these sessions the agent answers the support query `ESC]7501;?` and strips it from the replayed stream. For `agy` sessions it sets `AGY_CLI_OSC7501=on` and `AGY_CLI_OSC7501_MESSAGES=brief` unless the user set them.
 * Mapping: `blocked` (permission or question) gives `awaiting_permission` at once. `blocked` (auth) is ignored. `done` gives `turn_finished` and `error` gives `turn_failed`, both after a 1.5 s quiet window.
 * `working`, `idle`, `clear` and any client keystroke (except DEC 1004 focus reports) cancel a pending alert. `working`, `idle` and `clear` also drop a standing `awaiting_permission`.
@@ -2628,6 +2644,7 @@ The following codes are used in the application-private range (4000–4999). The
 | 4010 | ``WS_CLOSE_ADMIN_REVOKED`` | server → client/agent | Admin permanently deleted the user or unregistered the agent, **or** the user self-scheduled deletion via ``POST /api/auth/me/delete`` (CLA-61) and the server is tearing the live session down before committing the schedule. Details below. |
 | 4011 | ``WS_CLOSE_ADMIN_FORCE_DISCONNECT`` | server → client/agent | Admin issued a non-destructive force-disconnect. Credentials remain valid; the client/agent **may** reconnect. Deliberately distinct from 4001 so Android does not treat this as an auth failure. |
 | 4012 | ``WS_CLOSE_AGENT_TRANSIENT_OFFLINE`` | server → mobile client | The mobile client tried to attach to a per-agent relay endpoint while the agent's tunnel was not currently connected (transient: agent restart, crash, network blip, deploy). Details below. |
+| 4013 | ``WS_CLOSE_STREAM_DESYNC`` | server → mobile client | The relay could not queue a ``session_io`` frame for this client (its send queue was full), so the ordered byte stream has a hole. Reconnect to get a clean replay. Details below. |
 
 The codes ``4020`` to ``4028`` belong to the proto-v8 secure channel. See [Secure channel close codes](#secure-channel-close-codes).
 
@@ -2654,6 +2671,14 @@ The codes ``4020`` to ``4028`` belong to the proto-v8 secure channel. See [Secur
 * Also emitted to paired mobile clients when an agent's tunnel disconnects mid-session.
 * Credentials remain valid; the client **must** continue its exponential-backoff reconnect loop.
 * Deliberately distinct from 4010 so Android does not treat a transient agent restart as a destructive admin-revoke.
+
+### Close code 4013 details
+
+* Sent only on ``/relay/ws/session/{agent_id}/{session_id}``. A ``session_io`` stream has no sequence numbers and no resync frame, so one lost ``o`` frame leaves the terminal drawn at the wrong place until the socket reconnects.
+* When the relay's per-client send queue (5,000 frames) is full, it unregisters the client at once, empties its queue, and closes with this code. No frame from after the first drop reaches the socket. The close waits at most 5 s; a peer that still does not read usually sees 1006 instead.
+* The client **must** reconnect as for any recoverable close. The attach replays the ring (``s → b → o… → e``), and ``b`` clears the screen. Android, iOS and web already reconnect on unknown codes.
+* The JSON channels (``sessions_list``, ``events``, ``autoscan``) keep the drop policy: they reseed from a snapshot or a resume cursor on connect.
+* Each close counts once as ``stream_desync_close`` in ``monitoring.sample`` ``queue_drops`` and logs one ``relay.stream_desync`` WARN line.
 
 ## proto-v1 (superseded by proto-v2)
 

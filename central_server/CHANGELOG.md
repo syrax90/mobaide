@@ -1,5 +1,18 @@
 # central_server Changelog
 
+## [0.2.39](https://github.com/syrax90/mobaide/compare/server-v0.2.38...server-v0.2.39) (2026-11-30)
+
+
+### Features
+
+* **android,ios:** open agent settings from each agent's menu in My Agents ([#1019](https://github.com/syrax90/mobaide/issues/1019)) ([77fa383](https://github.com/syrax90/mobaide/commit/77fa38384b69c05723b41a6f3e49f18a212b983e))
+
+
+### Bug Fixes
+
+* **server,web:** close a session socket whose send stalls ([#1022](https://github.com/syrax90/mobaide/issues/1022)) ([7733c7b](https://github.com/syrax90/mobaide/commit/7733c7b51b573357df21cddaeb922d1a347ee80b))
+* **server:** unregister a dead user-events websocket from the relay ([#1024](https://github.com/syrax90/mobaide/issues/1024)) ([fffba44](https://github.com/syrax90/mobaide/commit/fffba44d3995cce64bb72e96253aea362ad3b222))
+
 ## [0.2.38](https://github.com/syrax90/mobaide/compare/server-v0.2.37...server-v0.2.38) (2026-11-30)
 
 

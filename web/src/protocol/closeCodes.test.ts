@@ -22,6 +22,7 @@ describe('close codes against tests/protocol_golden.json', () => {
       admin_revoked: WS_CLOSE.adminRevoked,
       admin_force_disconnect: WS_CLOSE.adminForceDisconnect,
       agent_transient_offline: WS_CLOSE.agentTransientOffline,
+      stream_desync: WS_CLOSE.streamDesync,
       secure_channel_handshake_failed: WS_CLOSE.secureChannelHandshakeFailed,
       secure_channel_record_invalid: WS_CLOSE.secureChannelRecordInvalid,
       secure_channel_device_not_enrolled: WS_CLOSE.secureChannelDeviceNotEnrolled,

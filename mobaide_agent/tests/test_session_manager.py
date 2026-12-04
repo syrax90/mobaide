@@ -726,8 +726,9 @@ class TestJunieLaunchBranching:
     launcher is wired.
     """
 
+    @pytest.mark.parametrize("hook_driven", [True, False], ids=["hooked", "hookless"])
     async def test_workspace_junie_options_invokes_junie_launcher(
-        self, tmp_path,
+        self, tmp_path, hook_driven,
     ) -> None:
         workspace = MagicMock()
         workspace.name = "proj"
@@ -747,6 +748,7 @@ class TestJunieLaunchBranching:
                 argv=default_shell(),
                 cwd=str(tmp_path),
                 env={"X": "Y"},
+                hook_driven=hook_driven,
             ),
         )
         options = JunieOptions(plan_mode=True, brave=True)
@@ -771,6 +773,9 @@ class TestJunieLaunchBranching:
             claude_launcher.build.assert_not_awaited()
             cursor_launcher.build.assert_not_awaited()
             assert config.env == {"X": "Y"}
+            # Only the launch knows whether Junie got hooks; a session that
+            # guessed by kind would miss or double its alerts.
+            assert config.hook_driven is hook_driven
             call = junie_launcher.build.await_args
             assert call.args[0] is workspace
             assert call.args[1] is options
