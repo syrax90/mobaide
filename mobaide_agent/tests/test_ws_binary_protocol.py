@@ -373,6 +373,8 @@ class TestSubmitFrame:
             captured.append(data)
 
         session._backend.write = _capture  # type: ignore[method-assign]
+        # A readline-style reader, whatever state the real shell is in.
+        session._backend.line_clear_keys = lambda: None  # type: ignore[method-assign]
 
         try:
             with test_client.websocket_connect(

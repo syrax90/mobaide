@@ -3,8 +3,8 @@
 Boots the **real** central server and **real** mobaide agent as subprocesses on
 ephemeral loopback ports and drives the full **mobile ↔ server ↔ agent** path
 with a headless Python client speaking the actual REST + WebSocket protocol the
-Android app uses. No Docker, no PowerShell, no real shells — and guaranteed
-teardown with no orphan processes/files.
+Android app uses. No Docker, no PowerShell, real shells in one test only — and
+guaranteed teardown with no orphan processes/files.
 
 This catches integration regressions that the in-process ASGI tests
 (`tests/test_e2e_autoupdate.py`) cannot: the real relay auth handshake, proxy
@@ -55,6 +55,12 @@ that device pairs it by QR (`qr_version=` picks `MOBA1` or `MOBA2`).
 via `POST /proxy/{agent_id}/api/sessions` (the agent's `FakePtyBackend` — no real
 shell, no `claude`/`codex` CLI), attaches the relay session WebSocket, and asserts
 a sent marker is echoed back through the binary `o` (output) frame.
+
+`tests/e2e/test_e2e_real_shell.py` is the one test with a real shell: it boots
+its own agent through `spawn_agent` with `MOBAIDE_ENV=production` (real PTY),
+so the session runs cmd.exe on Windows and the login shell elsewhere. It sends
+what the apps send from the command field (the `0x01 0x0B` line clear, then a
+command) after some typed text, and waits for the command's output.
 
 `tests/e2e/test_e2e_secure_channel.py` drives the proto-v8 secure channel
 through the real relay and agent: enrolled and unenrolled devices, the request

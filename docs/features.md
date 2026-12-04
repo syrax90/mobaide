@@ -219,6 +219,8 @@ Every kind's bar ends with a custom-shortcut trigger (⌘) that opens a chord pi
 - That collapse sticks across TUI episodes and reconnects until revealed.
 - While it is hidden, the terminal is the input field. The "Show keyboard" icon button beside the "Command field" chip raises the IME on the terminal surface itself, so typed characters route directly to the remote PTY.
 
+**Sending from the command field.** Send first clears the input line of the program in the session, so the message replaces text already typed there. Shells and CLIs with readline-style keys get Ctrl+A, Ctrl+K. The PC agent sends Esc to the Windows cmd.exe prompt instead, and the terminal's erase-line key (usually Ctrl+U) to a program that reads plain lines on Linux and macOS (dash, a password prompt). While cmd.exe runs another program (PowerShell, Python, ssh), the message goes without a clear, so text typed there before stays in front of it. An agent older than this change runs every message in a cmd.exe session as the command `^A`.
+
 **Terminal size.** The soft keyboard never resizes the terminal grid or the remote PTY.
 
 - The terminal-and-input column pans up and the terminal counter-pans to follow the cursor, so the TUI's active input row stays visible above the IME.

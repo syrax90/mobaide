@@ -711,24 +711,26 @@ class MockMobileClient:
         session_id: str,
         mobile_token: str,
         *,
-        frame: bytes,
+        frame: bytes | list[bytes],
         expect: bytes,
         attach_timeout: float = 15.0,
         io_timeout: float = 15.0,
     ) -> bytes:
-        """Attach to a relayed PTY session, send one frame, return output until ``expect`` appears.
+        """Attach to a relayed PTY session, send frames, return output until ``expect`` appears.
 
         Consumes the binary attach handshake (``s`` -> ``b`` -> ``o*`` -> ``e``), sends
-        ``frame`` (e.g. ``FRAME_INPUT + b"hi"``), then accumulates ``FRAME_OUTPUT`` payloads
-        until they contain ``expect``. Raises ``TimeoutError`` if the handshake or echo
-        does not arrive in time.
+        ``frame`` (e.g. ``FRAME_INPUT + b"hi"``, or a list of frames in order), then
+        accumulates ``FRAME_OUTPUT`` payloads until they contain ``expect``. Raises
+        ``TimeoutError`` if the handshake or echo does not arrive in time.
         """
+        frames = [frame] if isinstance(frame, bytes) else frame
         url = self._session_ws_url(agent_id, session_id, mobile_token)
         async with websockets.connect(
             url, open_timeout=attach_timeout, max_size=8 * 1024 * 1024
         ) as ws:
             await self._await_replay_end(ws, attach_timeout)
-            await ws.send(frame)
+            for each in frames:
+                await ws.send(each)
             return await self._collect_output(ws, expect, io_timeout)
 
     async def read_sessions_list(
@@ -806,4 +808,10 @@ class MockMobileClient:
                     if expect in buf:
                         return bytes(buf)
 
-        return await asyncio.wait_for(_loop(), timeout=timeout)
+        try:
+            return await asyncio.wait_for(_loop(), timeout=timeout)
+        except TimeoutError:
+            raise TimeoutError(
+                f"{expect!r} not in the output after {timeout}s; it ends with "
+                f"{bytes(buf[-800:])!r}"
+            ) from None
