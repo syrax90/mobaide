@@ -27,6 +27,7 @@ from mobaide.relay.client import (
     FRAME_STATE,
     FRAME_SUBMIT,
     MAX_SESSION_CREATE_TASKS,
+    MAX_VERSION_PROXY_TASKS,
     UNKNOWN_SESSION_NOTIFY_CAP,
     RelayClient,
     _STATE_MAP,
@@ -4000,6 +4001,7 @@ class TestProxyVersionCapabilities:
         launcher.list_models = AsyncMock()
         mock_app_state.cli_launchers = {"codex": launcher}
         mock_app_state.cli_models_warmup = asyncio.create_task(asyncio.sleep(60))
+        mock_app_state.cli_models_refresh_started = None
         ws = AsyncMock()
 
         try:
@@ -4029,6 +4031,7 @@ class TestProxyVersionCapabilities:
             launcher.cached_models = ("gpt-5.6-sol",)
 
         mock_app_state.cli_models_warmup = asyncio.create_task(_warm())
+        mock_app_state.cli_models_refresh_started = None
         ws = AsyncMock()
 
         request = asyncio.create_task(
@@ -4042,6 +4045,37 @@ class TestProxyVersionCapabilities:
         assert result["body"]["capabilities"]["cli"]["codex"]["models"] == [
             "gpt-5.6-sol",
         ]
+
+    async def test_version_re_enumerates_a_stale_model_cache(
+        self, client, mock_app_state,
+    ):
+        """Relay mirror of the direct handler's TTL refresh: with the startup
+        warm task finished and the launcher's list stale, the relay probe must
+        start a refresh and answer with the re-enumerated catalog, not the
+        startup snapshot."""
+        launcher = self._launcher(resolves=True, cached_models=("gpt-5.6-luna",))
+        launcher.models_stale = True
+
+        async def _list_models():
+            launcher.cached_models = ("gpt-5.6-luna", "gpt-5.6-sol")
+            launcher.models_stale = False
+            return list(launcher.cached_models)
+
+        launcher.list_models = _list_models
+        mock_app_state.cli_launchers = {"codex": launcher}
+        startup = asyncio.create_task(asyncio.sleep(0))
+        await startup
+        mock_app_state.cli_models_warmup = startup
+
+        result = await client._dispatch_proxy(
+            "GET", "/api/version", None, None, AsyncMock(),
+        )
+
+        assert result["status"] == 200
+        assert result["body"]["capabilities"]["cli"]["codex"]["models"] == [
+            "gpt-5.6-luna", "gpt-5.6-sol",
+        ]
+        assert mock_app_state.cli_models_warmup is not startup
 
     @pytest.mark.parametrize(
         "published, reported",
@@ -5549,6 +5583,89 @@ class TestSessionCreateRunsAside:
         await client.stop()
 
         await _wait_until(lambda: creates.cancelled == 2)
+
+
+class _SlowWarmup:
+    """``await_model_cache_warmup`` stand-in that holds every version probe
+    until ``opened`` is set, the way a model-list refresh waiting on a slow
+    CLI subprocess does."""
+
+    def __init__(self) -> None:
+        self.opened = asyncio.Event()
+        self.entered = 0
+        self.cancelled = 0
+
+    async def __call__(self, _warm_task) -> None:
+        self.entered += 1
+        try:
+            await self.opened.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+
+
+def _version_probe(request_id: str) -> bytes:
+    return json.dumps({
+        "type": "proxy_request", "request_id": request_id,
+        "method": "GET", "path": "/api/version",
+    }).encode()
+
+
+class TestVersionProbeRunsAside:
+    """``GET /api/version`` can wait on a model-list refresh; awaited on the
+    tunnel reader it would freeze input to every session and the pings."""
+
+    @pytest.fixture
+    async def tunnel(self, client, mock_app_state, monkeypatch):
+        from mobaide.relay import client as client_module
+
+        warmup = _SlowWarmup()
+        monkeypatch.setattr(client_module, "await_model_cache_warmup", warmup)
+        mock_app_state.cli_launchers = {}
+        mock_app_state.cli_models_warmup = None
+        ws = AsyncMock()
+        client._ws = ws
+        yield client, ws, warmup
+        warmup.opened.set()
+        await client.stop()
+
+    async def test_a_slow_version_probe_does_not_hold_up_the_tunnel_reader(self, tunnel):
+        client, ws, warmup = tunnel
+
+        await asyncio.wait_for(client._handle_control(_version_probe("v-1"), ws), 1)
+        await _wait_until(lambda: warmup.entered == 1)
+        assert _control_replies(ws) == []
+
+        warmup.opened.set()
+        await asyncio.gather(*client._version_proxy_tasks)
+        (reply,) = _control_replies(ws)
+        assert (reply["type"], reply["request_id"], reply["status"]) == (
+            "proxy_response", "v-1", 200,
+        )
+        assert reply["body"]["name"] == "mobaide_agent"
+
+    async def test_version_probes_beyond_the_in_flight_cap_are_refused(self, tunnel):
+        client, ws, warmup = tunnel
+        for i in range(MAX_VERSION_PROXY_TASKS):
+            await client._handle_control(_version_probe(f"v-{i}"), ws)
+        await _wait_until(lambda: warmup.entered == MAX_VERSION_PROXY_TASKS)
+
+        await client._handle_control(_version_probe("v-over"), ws)
+        await _wait_until(lambda: len(_control_replies(ws)) == 1)
+
+        (reply,) = _control_replies(ws)
+        assert (reply["request_id"], reply["status"]) == ("v-over", 503)
+        assert warmup.entered == MAX_VERSION_PROXY_TASKS
+
+    async def test_stop_cancels_in_flight_version_probes(self, tunnel):
+        client, ws, warmup = tunnel
+        await client._handle_control(_version_probe("v-1"), ws)
+        await _wait_until(lambda: warmup.entered == 1)
+
+        await client.stop()
+
+        await _wait_until(lambda: warmup.cancelled == 1)
+        assert _control_replies(ws) == []
 
 
 class TestProxyChatRespond:

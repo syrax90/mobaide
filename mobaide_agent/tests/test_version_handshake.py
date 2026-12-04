@@ -310,6 +310,44 @@ async def test_get_version_waits_for_a_pending_model_warmup(app, client) -> None
     assert codex["models"] == ["gpt-5.6-sol"]
 
 
+async def test_get_version_re_enumerates_a_stale_codex_catalog(
+    app, client, monkeypatch
+) -> None:
+    """Regression: the wizard kept a startup snapshot (``gpt-5.6-luna`` only)
+    after Codex refreshed its catalog. Once the warm task has finished and the
+    cached list has outlived the TTL, a version probe must re-enumerate and
+    answer with the new catalog in that same response."""
+    import asyncio
+
+    from mobaide.core import antigravity_launcher, cli_launcher, codex_launcher
+
+    now = [1000.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0])
+    for module in (cli_launcher, codex_launcher, antigravity_launcher):
+        monkeypatch.setattr(module, "time", fake_time)
+    catalogs = ['["gpt-5.6-luna"]', '["gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.4-mini"]']
+    monkeypatch.setattr(
+        codex_launcher, "_run_codex_models", lambda _binary, _flag: catalogs.pop(0)
+    )
+    startup = asyncio.create_task(
+        cli_launcher.warm_cli_model_caches(app.state.cli_launchers)
+    )
+    await startup
+    app.state.cli_models_warmup = startup
+
+    response = await client.get("/api/version")
+    assert response.json()["capabilities"]["cli"]["codex"]["models"] == ["gpt-5.6-luna"]
+
+    now[0] += cli_launcher.MODEL_CACHE_TTL
+    response = await client.get("/api/version")
+
+    assert response.status_code == 200
+    assert response.json()["capabilities"]["cli"]["codex"]["models"] == [
+        "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.4-mini",
+    ]
+    assert app.state.cli_models_warmup is not startup
+
+
 async def test_get_version_lists_copilot_even_when_it_is_not_installed(
     client, monkeypatch
 ) -> None:

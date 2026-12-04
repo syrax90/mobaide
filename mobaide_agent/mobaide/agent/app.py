@@ -38,6 +38,7 @@ from mobaide.core.attention_gate import HookKind
 from mobaide.core.cli_launcher import (
     await_model_cache_warmup,
     build_cli_capabilities,
+    refresh_stale_model_caches,
     warm_cli_model_caches,
 )
 from mobaide.core.hook_settings import sweep_hooks_dir
@@ -646,15 +647,6 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         logger.info("agent.shutting_down")
         if restart_requested():
             await app.state.agent_settings.bridge()
-        models_warmup = getattr(app.state, "cli_models_warmup", None)
-        if models_warmup is not None and not models_warmup.done():
-            models_warmup.cancel()
-            try:
-                await models_warmup
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                logger.warning("agent.cli_models_warmup_failed: %s", exc)
         pairing_task = getattr(app.state, "pairing_task", None)
         if pairing_task is not None and not pairing_task.done():
             pairing_task.cancel()
@@ -677,6 +669,17 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         relay_client = getattr(app.state, "relay_client", None)
         if relay_client is not None:
             await relay_client.stop()
+        # After the relay stops: a relayed /api/version may restart the model
+        # warm task (refresh_stale_model_caches) until then.
+        models_warmup = getattr(app.state, "cli_models_warmup", None)
+        if models_warmup is not None and not models_warmup.done():
+            models_warmup.cancel()
+            try:
+                await models_warmup
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                logger.warning("agent.cli_models_warmup_failed: %s", exc)
         updater = getattr(app.state, "updater", None)
         if updater is not None:
             await updater.aclose()
@@ -1094,7 +1097,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         # the endpoint; if the warm task is STILL running after the wait, the
         # response says so via models_pending instead of letting clients treat
         # the cold shape as authoritative.
-        warm_task = getattr(app.state, "cli_models_warmup", None)
+        warm_task = refresh_stale_model_caches(app.state)
         await await_model_cache_warmup(warm_task)
         return {
             "name": "mobaide_agent",

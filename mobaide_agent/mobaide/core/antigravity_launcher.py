@@ -20,6 +20,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -30,6 +31,7 @@ from .cli_launcher import (
     LaunchSpec,
     LaunchTarget,
     conda_env_bin,
+    model_cache_stale,
     prepend_path_dir,
     resolve_cli_binary,
     resolve_standard_worktree_cwd,
@@ -189,6 +191,10 @@ class AntigravityLauncher:
         self._worktree_mgr = worktree_mgr
         self._resolved_binary: str | None = None
         self._cached_models: tuple[str, ...] | None = None
+        # monotonic() of the last enumeration attempt, successful or not, so
+        # refresh_stale_model_caches retries a failing ``agy models`` once per
+        # TTL rather than on every version probe.
+        self._models_checked_at: float | None = None
 
     def _resolve_binary(self) -> str:
         if self._resolved_binary is None or not os.path.isfile(self._resolved_binary):
@@ -207,17 +213,33 @@ class AntigravityLauncher:
         """Model names enumerated by a prior :meth:`list_models` — never spawns."""
         return self._cached_models
 
-    async def list_models(self) -> list[str] | None:
-        """Enumerate ``agy models`` once and memoize the result.
+    @property
+    def models_stale(self) -> bool:
+        """The last enumeration attempt is older than ``MODEL_CACHE_TTL``."""
+        return model_cache_stale(self._models_checked_at)
 
-        Run from the startup warm task (``warm_cli_model_caches``) — never from
-        the ``/api/version`` request path. Any failure (missing binary,
-        non-zero exit, timeout, empty output) returns ``None`` without
-        memoizing, so capabilities omit the ``models`` key and the client falls
-        back to its hardcoded list.
+    async def list_models(self) -> list[str] | None:
+        """Enumerate ``agy models``, memoized for ``MODEL_CACHE_TTL``.
+
+        Run from the model-warm task (``warm_cli_model_caches``, started at
+        boot and restarted by ``refresh_stale_model_caches``) — never directly
+        from the ``/api/version`` request path. A still-fresh cache returns
+        without spawning. Any failure (missing binary, non-zero exit, timeout,
+        empty output) keeps a previously enumerated list; with none it returns
+        ``None`` without memoizing a list, so capabilities omit the ``models``
+        key and the client falls back to its hardcoded list.
         """
-        if self._cached_models is not None:
+        if self._cached_models is not None and not self.models_stale:
             return list(self._cached_models)
+        try:
+            models = await self._enumerate_models()
+        finally:
+            self._models_checked_at = time.monotonic()
+        if models:
+            self._cached_models = tuple(models)
+        return list(self._cached_models) if self._cached_models is not None else None
+
+    async def _enumerate_models(self) -> list[str] | None:
         try:
             binary = self._resolve_binary()
         except CliBinaryNotFoundError:
@@ -229,11 +251,7 @@ class AntigravityLauncher:
         if output is None:
             return None
         models = [agy_model_name(line) for line in output.splitlines() if line.strip()]
-        models = [name for name in models if name]
-        if not models:
-            return None
-        self._cached_models = tuple(models)
-        return models
+        return [name for name in models if name] or None
 
     async def build(
         self,

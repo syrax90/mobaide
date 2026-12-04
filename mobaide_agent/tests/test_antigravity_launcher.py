@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from mobaide.core import antigravity_launcher
+from mobaide.core import antigravity_launcher, cli_launcher
 from mobaide.core.antigravity_launcher import (
     AntigravityBinaryNotFoundError,
     AntigravityLauncher,
@@ -437,6 +437,63 @@ async def test_list_models_none_output_returns_none_without_memoizing(monkeypatc
     assert launcher.cached_models is None
     assert await launcher.list_models() is None
     assert calls["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_list_models_refreshes_after_the_ttl_and_keeps_the_last_list(monkeypatch):
+    """A failed probe with nothing enumerated yet is retried only once the TTL
+    lapses (``models_stale`` gates the refresh), a later success is served,
+    and a refresh that fails after that keeps the previous list instead of
+    dropping the ``models`` key."""
+    now = [1000.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(cli_launcher, "time", fake_time)
+    monkeypatch.setattr(antigravity_launcher, "time", fake_time)
+    outputs = [None, "Gemini 3.1 Pro (Low)\nGemini 3.8 Flash (High)\n", None]
+    monkeypatch.setattr(antigravity_launcher, "_run_agy_models", lambda _b: outputs.pop(0))
+    launcher = AntigravityLauncher()
+
+    assert await launcher.list_models() is None
+    now[0] += cli_launcher.MODEL_CACHE_TTL - 1
+    assert launcher.models_stale is False
+
+    now[0] += 1
+    assert launcher.models_stale is True
+    assert await launcher.list_models() == ["Gemini 3.1 Pro (Low)", "Gemini 3.8 Flash (High)"]
+
+    now[0] += cli_launcher.MODEL_CACHE_TTL
+    assert await launcher.list_models() == ["Gemini 3.1 Pro (Low)", "Gemini 3.8 Flash (High)"]
+    assert launcher.cached_models == ("Gemini 3.1 Pro (Low)", "Gemini 3.8 Flash (High)")
+    assert launcher.models_stale is False
+    assert outputs == []
+
+
+@pytest.mark.asyncio
+async def test_list_models_unexpected_error_still_marks_the_attempt(monkeypatch):
+    """An ``agy models`` run that raises something unexpected must still count
+    as an attempt, or every version probe would restart the refresh. The last
+    list is kept."""
+    now = [1000.0]
+    fake_time = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(cli_launcher, "time", fake_time)
+    monkeypatch.setattr(antigravity_launcher, "time", fake_time)
+    outputs = ["Gemini 3.1 Pro (Low)\n"]
+
+    def _runner(_binary):
+        if outputs:
+            return outputs.pop(0)
+        raise RuntimeError("agy crashed")
+
+    monkeypatch.setattr(antigravity_launcher, "_run_agy_models", _runner)
+    launcher = AntigravityLauncher()
+    await launcher.list_models()
+    now[0] += cli_launcher.MODEL_CACHE_TTL
+
+    with pytest.raises(RuntimeError):
+        await launcher.list_models()
+
+    assert launcher.models_stale is False
+    assert launcher.cached_models == ("Gemini 3.1 Pro (Low)",)
 
 
 @pytest.mark.asyncio

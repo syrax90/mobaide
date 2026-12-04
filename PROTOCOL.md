@@ -2252,11 +2252,11 @@ Each ``capabilities.cli.<cli>`` entry on ``GET /api/version`` (see the proto-v5 
 
 | Key | Meaning |
 |-----|---------|
-| ``models`` | The agent's startup enumeration of that CLI's launchable models, in CLI-reported order. |
+| ``models`` | The agent's enumeration of that CLI's launchable models, in CLI-reported order. Re-enumerated when older than 300 s, on the next ``GET /api/version``; a failed refresh keeps the last good list. |
 | ``model_details`` | An array of ``{"id": <str>, "efforts": [<str>, …], "default_effort"?: <str>}`` for CLIs whose catalog exposes per-model reasoning levels (today: Codex, via ``codex debug models``). |
 
 * Both keys are omitted — never emitted empty or null — when enumeration is unsupported or produced nothing; clients then fall back to their hardcoded model/effort lists, so old and new agents degrade identically.
-* An entry may also carry ``"models_pending": true`` (omitted, never false): the agent's startup enumeration was still running when this response was built and *this CLI's own* enumeration had not yet produced a result.
+* An entry may also carry ``"models_pending": true`` (omitted, never false): the agent's enumeration (at startup, or a refresh after the 300 s expiry) was still running when this response was built and *this CLI's own* enumeration had not yet produced a result.
 * The absence of ``models``/``model_details`` in a marked entry is provisional, not authoritative: clients keep persisted catalog selections instead of reconciling them away, and re-probe until an unmarked answer arrives.
 * The presence of ``models_pending`` also proves a catalog-era agent (pre-catalog agents never emit it).
 * Emitted by the shared ``build_cli_capabilities`` builder on both the direct and relay transports.

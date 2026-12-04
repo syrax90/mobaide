@@ -140,6 +140,7 @@ def test_stage_release_rejects_a_path_unsafe_manifest_version(
         "set -euo pipefail\n"
         f"PYTHON={shlex.quote(sys.executable)}\n"
         f"MOBAIDE_AGENT_PREFIX={shlex.quote(str(prefix))}\n"
+        f"PYTHON={shlex.quote(sys.executable)}\n"
         "info() { :; }\n"
         "fail() { printf '[ERROR] %s\\n' \"$*\" >&2; exit 1; }\n"
         + _sh_function("stage_release")
