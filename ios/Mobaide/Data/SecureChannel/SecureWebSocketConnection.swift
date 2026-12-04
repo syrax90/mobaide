@@ -367,8 +367,14 @@ final class SecureWebSocketConnection: TerminableTransportConnection, Sendable {
     /// nil: the record failed a check and the connection is closed.
     private func open(_ record: Data) -> Opened? {
         guard let channel = state.withLock({ $0.channel }) else { return nil }
-        // A ping in this record can confirm what was sent, so the limit is
-        // checked after the record, not before it.
+        // Before the record: after a wake, a record that the relay held over
+        // the sleep can come before the wake check, and a late ping must not
+        // confirm what was already too old.
+        guard !hasOverdueRecord() else {
+            fail(code: SecureChannelCloseCode.timeout)
+            return nil
+        }
+        // After it too: the limit can pass while the record is read.
         defer { enforceConfirmLimit() }
         do {
             let opened = try channel.open(record).map(Opened.message) ?? .nothing

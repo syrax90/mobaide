@@ -191,6 +191,25 @@ final class SecureWebSocketConnectionTests: XCTestCase {
         XCTAssertEqual(socket.closeCalls.last?.code, SecureChannelCloseCode.timeout)
     }
 
+    /// The device slept past the 90 s limit and no timer ran: the records
+    /// that the relay held over the sleep have no effect, also when the first
+    /// one is a ping that confirms everything.
+    func testRecordsHeldOverASleepPastTheLimitHaveNoEffect() async throws {
+        let clock = VirtualClock()
+        var timing = SecureConnectionTiming()
+        timing.confirmCheckInterval = .seconds(3600)
+        timing.pingInterval = .seconds(3600)
+        let channel = try await open(timing: timing, now: { clock.now })
+
+        clock.advance(by: .seconds(91))
+        socket.emit(.binary(try channel.ping()))
+        socket.emit(.binary(try channel.seal(Data("held back by the relay".utf8))[0]))
+        await waitUntil("the 4027 close", timeout: .seconds(5)) { log.closeCode != nil }
+
+        XCTAssertEqual(log.closeCode, SecureChannelCloseCode.timeout)
+        XCTAssertTrue(log.binaries.isEmpty)
+    }
+
     /// The receiver rule: a ping at once when the records received since the
     /// last ping of this side reach ACK_STEP bytes, and none before that.
     func testAPingGoesOutAtOnceWhenAckStepBytesArrived() async throws {

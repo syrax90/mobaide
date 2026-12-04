@@ -479,6 +479,28 @@ class TestTimeLimits:
         assert await agent.close_request() == ("c1", 4027)
         assert handler.stopped.is_set()
 
+    @pytest.mark.parametrize(
+        ("mono_step", "wall_step"),
+        [(0.0, 60.0), (91.0, 91.0)],
+        ids=["computer-slept", "late-ping-past-the-limit"],
+    )
+    async def test_records_that_arrive_after_the_limit_have_no_effect(
+        self, agent, mono_step, wall_step
+    ):
+        # The default 5 s tick does not come round here: only the check
+        # before each record can close the connection.
+        agent = agent()
+        device = _Device(agent, "c1")
+        agent.enrol(device.key)
+        handler = await device.connect()
+
+        agent.now, agent.wall = agent.now + mono_step, agent.wall + wall_step
+        device.confirm()
+        device.send(b"held back by the relay")
+
+        assert await agent.close_request() == ("c1", 4027)
+        assert handler.messages.empty()
+
     async def test_a_device_that_confirms_its_records_stays_open(self, agent):
         agent = agent(Timings(tick=0.01))
         device = _Device(agent, "c1")

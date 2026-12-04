@@ -263,6 +263,10 @@ class SecureConnection(
 
     private fun readRecord(record: ByteArray) {
         val secure = channel ?: return
+        // Checked before the record: after a wake, a record that the relay held
+        // over the sleep can come before the wake check, and a late ping must not
+        // confirm what was already too old.
+        if (closeWhenUnconfirmed(secure)) return
         val confirmedBefore = secure.recordsAcked
         val message = try {
             secure.open(record)
@@ -397,13 +401,15 @@ class SecureConnection(
         }
     }
 
-    private fun closeWhenUnconfirmed(secure: SecureChannel) {
+    /** Ends the connection with 4027 when a record waited too long for its confirmation. True when it ended. */
+    private fun closeWhenUnconfirmed(secure: SecureChannel): Boolean {
         val overdue = synchronized(unconfirmed) {
             dropConfirmed(secure)
             val oldest = unconfirmed.firstOrNull()
             oldest != null && nowMs() - oldest.sentAt >= timings.confirmMs
         }
         if (overdue) end(SecureEnd.Timeout)
+        return overdue
     }
 
     private fun openRequest(): ByteArray = buildJsonObject {

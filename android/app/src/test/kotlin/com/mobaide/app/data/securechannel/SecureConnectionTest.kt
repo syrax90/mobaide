@@ -75,6 +75,9 @@ class SecureConnectionTest {
         val transport = FakeTransport()
         val events = Events()
         val sessionId = if (purpose == Purpose.SESSION_IO) "session-1" else ""
+
+        /** Time that the device slept: the clock counts it, and no timer ran in it. */
+        var sleptMs = 0L
         val connection = SecureConnection(
             SecureConnectionParams(
                 purpose = purpose,
@@ -89,7 +92,7 @@ class SecureConnectionTest {
             transport,
             events,
             scope.backgroundScope,
-            nowMs = { scope.testScheduler.currentTime },
+            nowMs = { scope.testScheduler.currentTime + sleptMs },
         )
         private val scheduler = scope.testScheduler
 
@@ -247,6 +250,19 @@ class SecureConnectionTest {
         advanceTimeBy(1_001)
 
         assertEquals(listOf<SecureEnd>(SecureEnd.Timeout), h.events.ends)
+    }
+
+    @Test
+    fun recordsHeldOverASleepPastTheLimit_haveNoEffect_evenAfterALatePing() = runTest {
+        val h = Harness(this)
+        h.open()
+
+        h.sleptMs = 91_000
+        h.connection.onFrame(h.agent.channel.ping().toByteString())
+        h.fromAgent("held back by the relay")
+
+        assertEquals(listOf<SecureEnd>(SecureEnd.Timeout), h.events.ends)
+        assertTrue(h.events.messages.isEmpty())
     }
 
     @Test

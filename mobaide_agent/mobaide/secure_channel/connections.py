@@ -137,6 +137,9 @@ class SecureConnection:
         self._channel: SecureChannel | None = None
         self._ping_due = False
         self._last_ping = 0.0
+        # The clocks at the last liveness check: their gap shows a sleep.
+        self._last_mono = 0.0
+        self._last_wall = 0.0
         self._received_since_ping = 0
         # Flow control: (records sent after this one, when it went out, its size)
         self._unacked: deque[tuple[int, float, int]] = deque()
@@ -280,32 +283,41 @@ class SecureConnection:
         self._unacked_bytes += len(record)
         await self._owner.send_frame(self.connection_id, record)
 
+    def _liveness_lapsed(self) -> bool:
+        """True when the computer slept since the last check, or a record sent
+        ``ack_timeout`` ago is still not confirmed. Each tick checks it, and so
+        does each record before it is opened: after a wake the event loop can
+        read a record that the relay held over the sleep before the next tick,
+        and a late ping must not confirm what was already too old."""
+        owner = self._owner
+        timings = owner.timings
+        now, wall = owner.clock(), owner.wall_clock()
+        slept = (wall - self._last_wall) - (now - self._last_mono)
+        self._last_mono, self._last_wall = now, wall
+        if slept >= timings.suspend_gap:
+            logger.info(
+                "secure.closed_after_suspend connection=%s device=%s",
+                self.connection_id, self.device_label,
+            )
+            return True
+        self._drop_confirmed()
+        if self._unacked and now - self._unacked[0][1] >= timings.ack_timeout:
+            logger.info(
+                "secure.unconfirmed_record connection=%s device=%s",
+                self.connection_id, self.device_label,
+            )
+            return True
+        return False
+
     async def _timer_loop(self) -> None:
         owner = self._owner
         timings = owner.timings
-        last_mono, last_wall = owner.clock(), owner.wall_clock()
         while True:
             await asyncio.sleep(timings.tick)
-            now = owner.clock()
-            wall = owner.wall_clock()
-            slept = (wall - last_wall) - (now - last_mono)
-            last_mono, last_wall = now, wall
-            if slept >= timings.suspend_gap:
-                logger.info(
-                    "secure.closed_after_suspend connection=%s device=%s",
-                    self.connection_id, self.device_label,
-                )
+            if self._liveness_lapsed():
                 owner.close_soon(self, CLOSE_TIMEOUT)
                 return
-            self._drop_confirmed()
-            if self._unacked and now - self._unacked[0][1] >= timings.ack_timeout:
-                logger.info(
-                    "secure.unconfirmed_record connection=%s device=%s",
-                    self.connection_id, self.device_label,
-                )
-                owner.close_soon(self, CLOSE_TIMEOUT)
-                return
-            if now - self._last_ping >= timings.ping_interval:
+            if self._last_mono - self._last_ping >= timings.ping_interval:
                 self._ping_due = True
                 self._kick()
 
@@ -585,7 +597,8 @@ class SecureConnections:
 
         conn._handler = handler
         conn.is_open = True
-        conn._last_ping = self.clock()
+        conn._last_ping = conn._last_mono = self.clock()
+        conn._last_wall = self.wall_clock()
         conn._tasks = [
             asyncio.create_task(
                 conn._write_loop(), name=f"secure-writer-{conn.connection_id}"
@@ -602,6 +615,8 @@ class SecureConnections:
 
         while True:
             frame = await conn.inbox.get()
+            if conn._liveness_lapsed():
+                return CLOSE_TIMEOUT
             try:
                 message = channel.open(frame)
                 conn.note_received(len(frame))

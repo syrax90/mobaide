@@ -168,6 +168,7 @@ The relay can hold a record back and deliver it later. Without a limit, it could
 * A count is never lower than the count before it, and never higher than the number of records that the receiver of the ping has sent. A different count closes the connection with ``4021``.
 * A ping can arrive between the fragments of a message. A side also sends a ping when the [flow control](#secure-channel-flow-control) rule asks for one.
 * Both sides measure these times with a clock that keeps counting while the computer or the device sleeps, and each side checks the limit at once when it wakes. So a record that the relay held over a sleep has no effect. The agent closes every connection with ``4027`` when it finds that the computer slept.
+* Each side also checks the limit before it opens a record. After a wake, a held record can arrive before the wake check runs. A ping that arrives after the limit does not confirm the records that were too old.
 * So the relay can delay a record by about 90 seconds at most. It can also cut a connection after any record. A device cannot tell such a cut from a network fault.
 
 ### Secure channel flow control
