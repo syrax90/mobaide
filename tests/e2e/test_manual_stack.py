@@ -340,6 +340,58 @@ def test_build_agent_env_fake_voice_is_opt_in_and_sanitized(monkeypatch, tmp_pat
     assert env["MOBAIDE_VOICE_DIR"] == ""
 
 
+def test_version_2_pairing_codes_are_opt_in_and_never_inherited(monkeypatch, tmp_path):
+    """An app from before the secure channel cannot read a version 2 code, so
+    a value left in the shell must not turn it on for a plain `up`."""
+    monkeypatch.setenv("MOBAIDE_AGENT_PAIRING_QR_VERSION", "2")
+    state = {"jwt_secret_key": "secret", "agent_id": "agent-1", "agent_token": "tok"}
+
+    plain = ms.build_parser().parse_args(["up"])
+    env = ms.build_agent_env(state, plain, tmp_path / "agent", 9101)
+    assert "MOBAIDE_AGENT_PAIRING_QR_VERSION" not in env
+
+    v2 = ms.build_parser().parse_args(["up", "--pairing-qr-v2"])
+    env = ms.build_agent_env(state, v2, tmp_path / "agent", 9101)
+    assert env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] == "2"
+
+
+def test_devices_command_runs_against_the_stack_agent_and_leaves_no_env_file(
+    monkeypatch, tmp_path
+):
+    """`devices add` needs the agent's identity in the env file of its prefix.
+    A file left there would replace the checkout's .env at the agent's next
+    start, so it must be gone when the command ends."""
+    state = {**ms.default_state(), "agent_id": "agent-1", "agent_token": "tok",
+             "server_host": "0.0.0.0", "server_port": 9123}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    agent_dir = tmp_path / "agent"
+    env_file = agent_dir / "mobaide_agent" / ".env"
+    seen = {}
+
+    def fake_call(command, *, env, cwd):
+        seen["command"] = command
+        seen["env"] = env
+        seen["identity"] = env_file.read_text(encoding="utf-8")
+        return 6
+
+    monkeypatch.setattr(ms, "load_deps", lambda **_: None)
+    monkeypatch.setattr(ms.subprocess, "call", fake_call)
+    args = ms.build_parser().parse_args(
+        ["devices", "--state-dir", str(tmp_path), "add", "--no-wait"])
+
+    assert ms.cmd_devices(args) == 6
+    assert seen["command"][1:] == [
+        "-m", "mobaide", "devices", "add", "--no-wait", "--prefix", str(agent_dir)]
+    assert seen["identity"].splitlines() == [
+        "RELAY_SERVER_URL=ws://127.0.0.1:9123",
+        "RELAY_AGENT_ID=agent-1",
+        "RELAY_AGENT_TOKEN=tok",
+    ]
+    assert seen["env"]["MOBAIDE_AGENT_PREFIX"] == str(agent_dir)
+    assert seen["env"]["MOBAIDE_AGENT_TRUST_KEY"] == ms.stack_trust_key(tmp_path)
+    assert not env_file.exists()
+
+
 def test_parse_adb_devices_skips_daemon_chatter():
     output = (
         "* daemon not running; starting now at tcp:5037\n"
@@ -540,6 +592,43 @@ def test_dev_login_keys_match_the_apps():
     assert f'"{ms.ANDROID_DEV_LOGIN_PASSWORD_EXTRA}"' in kotlin
     assert f'"{ms.IOS_DEV_LOGIN_EMAIL_ARG.lstrip("-")}"' in swift
     assert f'"{ms.IOS_DEV_LOGIN_PASSWORD_ARG.lstrip("-")}"' in swift
+
+
+def test_ios_pairing_code_reaches_the_app_at_launch_and_never_the_log(
+    monkeypatch, tmp_path, capsys
+):
+    """The simulator has no camera, so `ios --pairing-code` relaunches the
+    DEBUG app with the code as a launch argument. The code is a pairing
+    secret: it must not reach the script's output."""
+    code = "MOBA2|http://127.0.0.1:9000|n-1|pairing-secret-0f3a"
+    commands = []
+
+    def fake_tool(cmd, **_kwargs):
+        commands.append(cmd)
+        return ms.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def no_install(*_args, **_kwargs):
+        raise AssertionError("--pairing-code alone must not rebuild the app")
+
+    monkeypatch.setattr(ms, "advertised_lan_ip", lambda _args: "192.168.1.5")
+    monkeypatch.setattr(ms, "sync_ios_files", lambda *_args: False)
+    monkeypatch.setattr(ms, "prepare_simulator", lambda _requested: SIM_A)
+    monkeypatch.setattr(ms, "run_xcode_install", no_install)
+    monkeypatch.setattr(ms, "_run_tool", fake_tool)
+    args = ms.build_parser().parse_args(
+        ["ios", "--state-dir", str(tmp_path), "--pairing-code", code])
+
+    assert ms.cmd_ios(args) == 0
+
+    (launch,) = [c for c in commands if c[:3] == ["xcrun", "simctl", "launch"]]
+    assert SIM_A in launch
+    assert launch[launch.index(ms.IOS_DEV_PAIRING_CODE_ARG) + 1] == code
+    shown = capsys.readouterr()
+    assert "pairing-secret" not in shown.out + shown.err
+    root = Path(ms.__file__).resolve().parents[2]
+    swift = (root / "ios/Mobaide/UI/Agents/AgentListModel.swift").read_text(
+        encoding="utf-8")
+    assert f'"{ms.IOS_DEV_PAIRING_CODE_ARG.lstrip("-")}"' in swift
 
 
 def test_children_import_this_checkouts_code(monkeypatch):

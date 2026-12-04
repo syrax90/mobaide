@@ -37,7 +37,9 @@ final class AgentRepository: AgentStatusApplying {
         let requestUserId = userIdentityStore.getUserId()
         let list = try await centralAPI.listAgents(userToken: try userToken())
         guard userIdentityStore.getUserId() == requestUserId else { return }
-        setAgents(list)
+        // An agent whose ID is not valid is not shown: nothing may pin it,
+        // connect to it or call it.
+        setAgents(list.filter { WireID.isValidAgentId($0.agent_id) })
     }
 
     func clear() async {
@@ -76,7 +78,8 @@ final class AgentRepository: AgentStatusApplying {
             online: online,
             created_at: existing.created_at,
             last_seen_at: existing.last_seen_at,
-            supports_uninstall: existing.supports_uninstall
+            supports_uninstall: existing.supports_uninstall,
+            agent_protocol_version: existing.agent_protocol_version
         )
         setAgents(list)
     }
@@ -113,6 +116,7 @@ final class AgentRepository: AgentStatusApplying {
     @discardableResult
     func claimAgentByPairing(request: PairingClaimRequest) async throws -> PairingClaimResponse {
         let response = try await centralAPI.claimAgentByPairing(userToken: try userToken(), request: request)
+        try Self.checkAgentId(response.agent_id)
         // Best-effort: the claim already succeeded server-side and the pairing
         // watcher refreshes again, so a failed refresh must not fail the claim.
         try? await refreshAgents()
@@ -142,6 +146,7 @@ final class AgentRepository: AgentStatusApplying {
             requestId: requestId,
             request: request
         )
+        try Self.checkAgentId(response.agent_id)
         // Best-effort for the same reason as the QR claim: the pairing already
         // succeeded server-side and the watcher refreshes again.
         try? await refreshAgents()
@@ -154,6 +159,12 @@ final class AgentRepository: AgentStatusApplying {
 
     func trustPin() async throws -> TrustPinResponse {
         try await centralAPI.getTrustPin(userToken: try userToken())
+    }
+
+    private static func checkAgentId(_ agentId: String) throws {
+        guard WireID.isValidAgentId(agentId) else {
+            throw APIError(code: -1, errorBody: "The server sent an agent ID that is not valid")
+        }
     }
 
     private func userToken() throws -> String {

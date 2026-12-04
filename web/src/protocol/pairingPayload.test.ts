@@ -4,8 +4,12 @@ import { readFixture } from './__fixtures__/load';
 import {
   decodePairingFragment,
   encodePairingFragment,
+  isEnrolmentCode,
+  isMoba2,
   normalizeRelayUrl,
   parseMoba1,
+  parseMoba2,
+  parsePairingCode,
   readPairingInput,
 } from './pairingPayload';
 
@@ -67,6 +71,79 @@ describe('MOBA1 payload golden fixtures', () => {
     // The same bytes the agent prints, from the same golden: padding stripped,
     // and a non-ASCII relay URL encoded as UTF-8 rather than per code unit.
     expect(encodePairingFragment(testCase.payload)).toBe(fragmentOf(testCase.expect));
+  });
+});
+
+interface ParseCaseV2 {
+  name: string;
+  raw: string;
+  expect: {
+    relay_url: string;
+    nonce: string;
+    trust_key_fp: string;
+    exp_unix: number;
+    agent_key: string;
+    pairing_secret: string;
+    agent_id: string;
+  } | null;
+}
+
+const fixtureV2 = readFixture<{ parse_cases: ParseCaseV2[]; link_cases: LinkCase[] }>(
+  'pairing/qr_payload_v2.json',
+);
+
+describe('MOBA2 payload golden fixtures', () => {
+  it('has cases to run', () => {
+    expect(fixtureV2.parse_cases.length).toBeGreaterThanOrEqual(20);
+    expect(fixtureV2.link_cases.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it.each(fixtureV2.parse_cases)('parses $name', (testCase) => {
+    const parsed = parseMoba2(testCase.raw);
+    const expected = testCase.expect;
+
+    if (expected === null) {
+      expect(parsed).toBeNull();
+      return;
+    }
+    expect(parsed).toEqual({
+      version: 'MOBA2',
+      relayUrl: expected.relay_url,
+      nonce: expected.nonce,
+      trustKeyFp: expected.trust_key_fp,
+      expUnix: expected.exp_unix,
+      agentKey: expected.agent_key,
+      pairingSecret: expected.pairing_secret,
+      agentId: expected.agent_id,
+    });
+    // The one reader that the pairing screen calls gives the same answer.
+    expect(parsePairingCode(testCase.raw)).toEqual(parsed);
+  });
+
+  it.each(fixtureV2.link_cases)('reads the whole $name link as input', (testCase) => {
+    expect(readPairingInput(testCase.expect)).toBe(testCase.payload);
+    expect(encodePairingFragment(testCase.payload)).toBe(fragmentOf(testCase.expect));
+  });
+
+  it('tells a pairing code from an enrolment code by the agent ID', () => {
+    const codes = fixtureV2.parse_cases
+      .filter((testCase) => testCase.expect !== null)
+      .map((testCase) => parsePairingCode(testCase.raw));
+
+    for (const code of codes) {
+      if (code === null || !isMoba2(code)) throw new Error('a MOBA2 case did not parse');
+      expect(isEnrolmentCode(code)).toBe(code.nonce === '');
+    }
+    expect(codes.some((code) => code !== null && isMoba2(code) && isEnrolmentCode(code))).toBe(
+      true,
+    );
+  });
+
+  it('keeps reading a version 1 code, and never as version 2', () => {
+    const code = parsePairingCode('MOBA1|https://relay.test|nonce-abc|ff|100');
+
+    expect(code).not.toBeNull();
+    expect(code !== null && isMoba2(code)).toBe(false);
   });
 });
 

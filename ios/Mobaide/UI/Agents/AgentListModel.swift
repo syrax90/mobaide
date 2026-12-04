@@ -63,6 +63,22 @@ final class AgentListModel {
 
     var message: String?
 
+    /// The computer whose "Secure this computer" steps the pairing sheet shows
+    /// before its scanner.
+    private(set) var secureIntro: AgentSummaryResponse?
+
+    /// The agent key and the one-time secret of a scanned version 2 code. In
+    /// memory only, and only until the flow that scanned it ends.
+    private struct PendingSecret {
+        let agentKey: Data
+        let pairingSecret: String
+        /// The code paired a new computer; else it enrols with a paired one.
+        let afterPairing: Bool
+    }
+
+    @ObservationIgnored private var pendingSecret: PendingSecret?
+    @ObservationIgnored private var enrolTask: Task<Void, Never>?
+
     /// Set when the watcher unwinds via cancellation — asserted by tests to
     /// prove clean teardown (no leaked task/continuation).
     private(set) var watcherCancellationObserved = false
@@ -74,6 +90,9 @@ final class AgentListModel {
     private let deviceIdentityStore: DeviceIdentityStore
     private let tokenStore: TokenStore
     private let router: Router
+    private let secureEnrolment: SecureEnrolment?
+    private let secureChannelStatus: SecureChannelStatus?
+    private let relayServerURL: String
     private let sleeper: any Sleeper
     private let now: @Sendable () -> Date
 
@@ -84,9 +103,15 @@ final class AgentListModel {
         deviceIdentityStore: DeviceIdentityStore,
         tokenStore: TokenStore,
         router: Router,
+        secureEnrolment: SecureEnrolment? = nil,
+        secureChannelStatus: SecureChannelStatus? = nil,
+        relayServerURL: String = AppConfig.centralServerURL,
         sleeper: any Sleeper = ContinuousSleeper(),
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.secureEnrolment = secureEnrolment
+        self.secureChannelStatus = secureChannelStatus
+        self.relayServerURL = relayServerURL
         self.agentRepository = agentRepository
         self.authRepository = authRepository
         self.trustKeyPinning = trustKeyPinning
@@ -262,16 +287,36 @@ final class AgentListModel {
         pairingSheetPresented = true
     }
 
-    /// Scanner delivered a raw QR string. Parse → expiry → TOFU → confirm.
-    /// The pairing sheet stays open; only its content swaps.
+    /// "Secure this computer": the steps first, then the same scanner.
+    func startSecure(_ agent: AgentSummaryResponse) {
+        resetPairing()
+        secureIntro = agent
+        pairingSheetPresented = true
+    }
+
+    func continueToScanner() {
+        secureIntro = nil
+    }
+
+    /// Scanner delivered a raw QR string: a version 1 or version 2 code, or a
+    /// pairing link. Parse → expiry → TOFU → confirm. The pairing sheet stays
+    /// open; only its content swaps.
     func onScanResult(_ raw: String) {
-        guard let payload = PairingPayload.parseMoba1(raw) else {
+        switch PairingPayload.parse(raw) {
+        case nil:
             qrPairing = .error("Scanned QR is not a Mobaide pairing code.")
-            return
+        case .version1(let payload):
+            _ = confirmPairing(payload)
+        case .version2(let code):
+            onVersion2Code(code)
         }
+    }
+
+    /// Expiry and relay trust pin, then the confirm step. False when refused.
+    private func confirmPairing(_ payload: ParsedQrPairingPayload) -> Bool {
         if payload.expUnix <= Int64(now().timeIntervalSince1970) {
             qrPairing = .error("QR expired. Render a fresh one on the agent.")
-            return
+            return false
         }
         switch trustKeyPinning.verifyOrPin(relayUrl: payload.relayUrl, fingerprint: payload.trustKeyFp) {
         case .mismatch:
@@ -279,9 +324,133 @@ final class AgentListModel {
                 "Trust key changed for \(payload.relayUrl) — possible MITM. Refusing to claim. "
                     + "If you intentionally rotated the relay key, clear app data to re-pin."
             )
+            return false
         case .match, .pinned:
             qrPairing = .confirming(payload)
+            return true
         }
+    }
+
+    /// A pairing code is claimed at the relay as a version 1 code, and the
+    /// device enrols when the computer is online. An enrolment code makes no
+    /// relay claim: it must not be expired, and the computer must be in this
+    /// account's list already.
+    private func onVersion2Code(_ code: ParsedPairingCodeV2) {
+        guard secureEnrolment != nil else {
+            qrPairing = .error("This code needs a newer Mobaide app.")
+            return
+        }
+        guard code.isEnrolmentCode else {
+            let payload = ParsedQrPairingPayload(
+                version: "MOBA2",
+                relayUrl: code.relayUrl,
+                nonce: code.nonce,
+                trustKeyFp: code.trustKeyFp,
+                expUnix: code.expUnix
+            )
+            if confirmPairing(payload) {
+                pendingSecret = PendingSecret(
+                    agentKey: code.agentKeyBytes, pairingSecret: code.pairingSecret, afterPairing: true
+                )
+            }
+            return
+        }
+        if code.expUnix <= Int64(now().timeIntervalSince1970) {
+            qrPairing = .error(SecureEnrolment.codeExpired)
+            return
+        }
+        guard WireID.isValidAgentId(code.agentId) else {
+            qrPairing = .error(SecureEnrolment.invalidComputer)
+            return
+        }
+        pendingSecret = PendingSecret(
+            agentKey: code.agentKeyBytes, pairingSecret: code.pairingSecret, afterPairing: false
+        )
+        qrPairing = .securing(friendlyName: nil)
+        let agentId = code.agentId
+        // The relay URL of an enrolment code refuses nothing: the agent often
+        // knows the relay under another URL than this app. The check is that
+        // the computer is in this account's list; the URL only selects the
+        // text when it is not.
+        let notInListMessage = SecureEnrolment.notInListMessage(
+            codeRelayURL: code.relayUrl, serverURL: relayServerURL
+        )
+        enrolTask = Task { [weak self] in
+            guard let self else { return }
+            let agent: AgentSummaryResponse?
+            do {
+                agent = try await self.agentRepository.resolveAgent(id: agentId)
+            } catch {
+                guard case .securing = self.qrPairing else { return }
+                self.pendingSecret = nil
+                self.qrPairing = .error("Could not load your computers: \(ErrorText.message(for: error))")
+                return
+            }
+            guard case .securing = self.qrPairing else { return }
+            guard let agent else {
+                self.pendingSecret = nil
+                self.qrPairing = .error(notInListMessage)
+                return
+            }
+            self.enrol(agentId: agent.agent_id, friendlyName: agent.name, replacingPin: false)
+        }
+    }
+
+    /// Opens the one connection that enrols this device, with the key and the
+    /// secret of the scanned code. The pin is written only after the computer
+    /// accepted that connection.
+    private func enrol(agentId: String, friendlyName: String, replacingPin: Bool) {
+        guard let pending = pendingSecret, let secureEnrolment else { return }
+        qrPairing = .securing(friendlyName: friendlyName)
+        enrolTask = Task { [weak self, secureChannelStatus] in
+            let outcome = await secureEnrolment.enrol(
+                agentId: agentId,
+                agentKey: pending.agentKey,
+                pairingSecret: pending.pairingSecret,
+                replacingPin: replacingPin
+            )
+            if outcome == .enrolled {
+                secureChannelStatus?.pinChanged(agentId: agentId)
+            }
+            guard let self, case .securing = self.qrPairing else { return }
+            switch outcome {
+            case .enrolled:
+                self.pendingSecret = nil
+                self.qrPairing = pending.afterPairing
+                    ? .success(agentId: agentId, friendlyName: friendlyName)
+                    : .secured(friendlyName: friendlyName)
+            case .confirmReplacement(let savedFingerprint, let newFingerprint):
+                self.qrPairing = .confirmingKeyReplacement(
+                    agentId: agentId,
+                    friendlyName: friendlyName,
+                    savedFingerprint: savedFingerprint,
+                    newFingerprint: newFingerprint
+                )
+            case .failed(let failure):
+                self.pendingSecret = nil
+                self.qrPairing = pending.afterPairing
+                    ? .notSecured(
+                        friendlyName: friendlyName, message: SecureChannelCopy.pairedNotEncrypted(failure.message)
+                    )
+                    : .error(failure.message)
+            }
+        }
+    }
+
+    /// The user confirmed that the new key is the key of their own computer.
+    func confirmKeyReplacement() {
+        guard case .confirmingKeyReplacement(let agentId, let friendlyName, _, _) = qrPairing else { return }
+        enrol(agentId: agentId, friendlyName: friendlyName, replacingPin: true)
+    }
+
+    /// The computer is paired and online. With a version 2 code the device
+    /// enrols now, before it opens any other connection to the computer.
+    private func pairedAndOnline(agentId: String, friendlyName: String) {
+        guard pendingSecret != nil else {
+            qrPairing = .success(agentId: agentId, friendlyName: friendlyName)
+            return
+        }
+        enrol(agentId: agentId, friendlyName: friendlyName, replacingPin: false)
     }
 
     func onScanCancelled() {
@@ -549,6 +718,8 @@ final class AgentListModel {
     func resetPairing() {
         watcherTask?.cancel()
         watcherTask = nil
+        secureIntro = nil
+        pendingSecret = nil
         qrPairing = .idle
     }
 
@@ -567,7 +738,7 @@ final class AgentListModel {
         // The status_changed event can race ahead of the claim's own REST
         // refresh; if the agent already reads online, succeed immediately.
         if isAgentOnline(agentId) {
-            qrPairing = .success(agentId: agentId, friendlyName: friendlyName)
+            pairedAndOnline(agentId: agentId, friendlyName: friendlyName)
             return
         }
 
@@ -592,7 +763,7 @@ final class AgentListModel {
                         try Task.checkCancellation()
                     }
                     if self.isAgentOnline(agentId) {
-                        self.qrPairing = .success(agentId: agentId, friendlyName: friendlyName)
+                        self.pairedAndOnline(agentId: agentId, friendlyName: friendlyName)
                         return
                     }
                     guard case .waitingForOnline(let waitingId, _, _, let ws) = self.qrPairing,
@@ -647,3 +818,23 @@ final class AgentListModel {
         return parts.joined(separator: " ")
     }
 }
+
+#if DEBUG
+extension AgentListModel {
+    static let devPairingCodeKey = "MobaideDevPairingCode"
+    /// Once per process, as the dev sign-in: a relaunch with the same code
+    /// is a new process.
+    static var devPairingCodeTaken = false
+
+    /// Debug builds only: the simulator has no camera, so a launch argument
+    /// `-MobaideDevPairingCode <code>` takes the same path as a scan.
+    func scanDevPairingCodeIfRequested(defaults: UserDefaults = .standard) {
+        guard !Self.devPairingCodeTaken,
+              let code = defaults.string(forKey: Self.devPairingCodeKey), !code.isEmpty
+        else { return }
+        Self.devPairingCodeTaken = true
+        startScan()
+        onScanResult(code)
+    }
+}
+#endif

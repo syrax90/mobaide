@@ -1,5 +1,6 @@
 package com.mobaide.app.data.repository
 
+import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.chat.ChatMentions
 import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
@@ -30,6 +31,7 @@ class SessionRepository(
     private val restApi: RestApi,
     private val webSocketManager: WebSocketManager,
     private val eventBus: AgentEventBus,
+    sessionManager: SessionManager,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -58,6 +60,17 @@ class SessionRepository(
         scope.launch {
             eventBus.connection.collect { state ->
                 if (state != AgentEventBus.ConnState.Connected) {
+                    _sessionsSynced.value = false
+                }
+            }
+        }
+        // The list belongs to the agent it came from. After a switch, a
+        // computer that never sends a snapshot (offline, or blocked by the
+        // secure channel) must not show the previous computer's sessions.
+        scope.launch {
+            sessionManager.authState.collect { state ->
+                if (state != SessionManager.AuthState.FullyConnected) {
+                    _sessions.value = emptyList()
                     _sessionsSynced.value = false
                 }
             }

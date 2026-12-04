@@ -1,8 +1,10 @@
 import { create } from 'zustand';
 import type { AuthState, IncompatibleServerInfo, InvalidationReason } from './authState';
 import { clearAgentTokens } from './agentTokens';
+import { deleteAccountKeys } from '../securechannel/runtime';
 import { clearAllRecentPaths } from '../stores/recentPaths';
 import { discardDevAutoLogin } from '../routes/auth/devLogin';
+import { clearPairingHandoff } from '../routes/pair/pairingHandoff';
 import {
   adoptSession,
   broadcastReasonCorrection,
@@ -69,6 +71,18 @@ function endsIdentity(reason: InvalidationReason): boolean {
   );
 }
 
+/**
+ * Whether a session ending also deletes the device key and the pinned agent
+ * keys. Only what the user did on this device counts. `accountRemoved` comes
+ * from a close code, and a close code is never a reason to delete a key.
+ */
+function endsKeys(reason: InvalidationReason): boolean {
+  return reason === 'manual' || reason === 'deletionScheduled';
+}
+
+/** The account that a 4010 just signed out, until the next sign-in. */
+let lastRemovedUserId: string | null = null;
+
 export const useSessionStore = create<SessionState>()((set, get) => ({
   authState: { kind: 'unauthenticated' },
   session: null,
@@ -80,6 +94,7 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
     // mislabel a later, genuine admin revocation of this one.
     pendingDeletionNotice = false;
     lastConsumedInvalidation = null;
+    lastRemovedUserId = null;
     writeSession(session);
     // Drop any stale reason so a fresh sign-in does not immediately surface
     // "your session expired" from the previous one. Android does the same with
@@ -128,6 +143,14 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       // is skipped on this path, which only leaves the readable signed-in
       // marker behind for one boot — `request_account_deletion` already
       // revoked every refresh token server-side, so no credential outlives it.
+      // The 4010 ended the session and kept the keys. A deletion that the user
+      // asked for here, scheduled or immediate, arrives a moment later with
+      // its own reason: the keys go now. The reason comes from the user's
+      // click in this tab, so a close code alone still deletes nothing.
+      if (endsKeys(reason) && lastRemovedUserId !== null) {
+        deleteAccountKeys(lastRemovedUserId);
+        lastRemovedUserId = null;
+      }
       if (reason === 'deletionScheduled') {
         set({ lastInvalidation: reason });
         // Every other tab took its own 4010 and labelled it `accountRemoved`;
@@ -152,6 +175,16 @@ export const useSessionStore = create<SessionState>()((set, get) => ({
       clearSignedInMarker();
       postLogout();
     }
+    // The device key and the pinned agent keys end only with a sign-out or a
+    // deletion that the user asked for here. An expired session keeps them, or
+    // the device would have to enrol with every computer again.
+    if (state.session !== null) {
+      if (endsKeys(reason)) deleteAccountKeys(state.session.userId);
+      lastRemovedUserId = reason === 'accountRemoved' ? state.session.userId : null;
+    }
+    // A pairing code that waited in this tab for a sign-in belongs to the
+    // person who opened the link. It must not wait for the next one.
+    clearPairingHandoff();
     // An incompatible-server takeover outranks a sign-out: the update screen
     // must not be replaced by a login form the user cannot get past.
     if (state.authState.kind === 'incompatibleServer') {
@@ -322,12 +355,21 @@ export function bootstrapSession(): Promise<void> {
         // not echo it back around the channel.
         adoptSession(null);
         clearAgentTokens();
+        clearPairingHandoff();
         // Gated like the local teardown, and this is the site that decides
         // whether the rule means anything: `clearAllRecentPaths` sweeps
         // `localStorage`, which every tab shares, so an ungated peer handler
         // would delete for the whole browser exactly what the originating tab
         // just took care to keep.
-        if (endsIdentity(message.reason)) clearAllRecentPaths();
+        if (endsIdentity(message.reason)) {
+          clearAllRecentPaths();
+          // The key store is shared too. The tab that signed out deletes the
+          // keys; this repeat covers a tab that closed before it finished.
+          const endedUserId = message.userId ?? store.session?.userId ?? null;
+          if (endedUserId !== null && endsKeys(message.reason)) {
+            deleteAccountKeys(endedUserId);
+          }
+        }
         useSessionStore.setState({
           session: null,
           // Same precedence rule as the local `invalidateUserSession`: an

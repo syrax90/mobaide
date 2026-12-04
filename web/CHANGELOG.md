@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.38](https://github.com/syrax90/mobaide/compare/web-v0.1.37...web-v0.1.38) (2026-12-04)
+
+
+### Features
+
+* **agent,server,android,ios,web:** add the secure channel and turn it on in compatible mode (proto-v8) ([#1046](https://github.com/syrax90/mobaide/issues/1046)) ([c18e263](https://github.com/syrax90/mobaide/commit/c18e26331677828b57538a8e43524fdbfad950b2))
+
 ## [0.1.37](https://github.com/syrax90/mobaide/compare/web-v0.1.36...web-v0.1.37) (2026-11-30)
 
 

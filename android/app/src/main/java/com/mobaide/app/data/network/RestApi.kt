@@ -68,6 +68,7 @@ import com.mobaide.app.data.network.dto.VoiceDictationResultResponse
 import com.mobaide.app.data.network.dto.VoiceInstallRequest
 import com.mobaide.app.data.network.dto.VoiceStatusResponse
 import com.mobaide.app.data.network.dto.WorktreeBasesResponse
+import com.mobaide.app.data.securechannel.isValidSessionId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -106,6 +107,22 @@ class RestApi(
 
     private fun baseUrl(): String = tokenStore.getEffectiveBaseUrl()
         ?: throw IllegalStateException("Agent URL not configured")
+
+    /**
+     * A session ID goes into the path as one segment. One that could change
+     * the shape of the route (also from a notification or a link) is refused
+     * before any request is built.
+     */
+    private fun sessionSegment(sessionId: String): String {
+        if (!isValidSessionId(sessionId)) throw ApiException(400, """{"detail":"Invalid session ID"}""")
+        return sessionId
+    }
+
+    private fun sessionUrl(sessionId: String): HttpUrl.Builder =
+        baseUrl().toHttpUrl().newBuilder()
+            .addPathSegment("api")
+            .addPathSegment("sessions")
+            .addPathSegment(sessionSegment(sessionId))
 
     suspend fun forceAgentUpdate(): ForceUpdateResponse {
         val body = "".toRequestBody(jsonMediaType)
@@ -171,7 +188,7 @@ class RestApi(
             .addPathSegment("chat")
             .addPathSegment(kind)
             .addPathSegment("sessions")
-            .addPathSegment(sessionId)
+            .addPathSegment(sessionSegment(sessionId))
             .build()
         executeRaw(Request.Builder().url(url).delete().build())
     }
@@ -181,7 +198,7 @@ class RestApi(
         val url = baseUrl().toHttpUrl().newBuilder()
             .addPathSegment("api")
             .addPathSegment("sessions")
-            .addPathSegment(sessionId)
+            .addPathSegment(sessionSegment(sessionId))
             .addPathSegment("chat")
             .addPathSegment("respond")
             .build()
@@ -209,12 +226,12 @@ class RestApi(
         force: Boolean = false,
         removeWorktree: Boolean = false,
     ): Unit {
-        val query = buildList {
-            if (force) add("force=true")
-            if (removeWorktree) add("remove_worktree=true")
-        }
-        val url = "${baseUrl()}/api/sessions/$sessionId" +
-            if (query.isEmpty()) "" else query.joinToString("&", prefix = "?")
+        val url = sessionUrl(sessionId)
+            .apply {
+                if (force) addQueryParameter("force", "true")
+                if (removeWorktree) addQueryParameter("remove_worktree", "true")
+            }
+            .build()
         val request = Request.Builder()
             .url(url)
             .delete()
@@ -224,7 +241,12 @@ class RestApi(
 
     suspend fun getScrollback(sessionId: String, lines: Int = 1000): ScrollbackResponse {
         val request = Request.Builder()
-            .url("${baseUrl()}/api/sessions/$sessionId/scrollback?lines=$lines")
+            .url(
+                sessionUrl(sessionId)
+                    .addPathSegment("scrollback")
+                    .addQueryParameter("lines", lines.toString())
+                    .build(),
+            )
             .get()
             .build()
         return execute(request)
@@ -377,7 +399,7 @@ class RestApi(
         val url = baseUrl().toHttpUrl().newBuilder()
             .addPathSegment("api")
             .addPathSegment("sessions")
-            .addPathSegment(sessionId)
+            .addPathSegment(sessionSegment(sessionId))
             .addPathSegment("files")
             .addQueryParameter("q", q)
             .addQueryParameter("limit", limit.toString())
@@ -504,7 +526,7 @@ class RestApi(
         baseUrl().toHttpUrl().newBuilder()
             .addPathSegment("api")
             .addPathSegment("sessions")
-            .addPathSegment(sessionId)
+            .addPathSegment(sessionSegment(sessionId))
             .addPathSegment("git")
             .addPathSegment(leaf)
 

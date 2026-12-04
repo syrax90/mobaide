@@ -1437,7 +1437,7 @@ if cd -P -- "\$PREFIX" 2>/dev/null && [ "\$(pwd -P)" = "\$PREFIX" ]; then
         current_version current_version.tmp .boot_journal agent.env \\
         agent.out.log agent.err.log users.json projects.json acp-adapters \\
         junie-trusted-folders.json autoscan_templates.json autoscan_templates.json.bak \\
-        voice voice-fake voice-cleanup voice-cleanup-cursor python
+        secure_channel voice voice-fake voice-cleanup voice-cleanup-cursor python
     cd /
     rmdir -- "\$PREFIX" 2>/dev/null || true
 fi

@@ -20,6 +20,7 @@ from mobaide.core.pty_backend import PtyBackend
 from mobaide.core.session import (
     EXECUTE_CLEAR_DELAY_SECONDS,
     GRACEFUL_TERM_SECONDS,
+    LINE_CLEAR_DELAY_SECONDS,
     PASTE_PREFIX_DELAY_SECONDS,
     STARTUP_STALL_MIN_BYTES,
     SUBMIT_CR_DELAY_SECONDS,
@@ -198,9 +199,13 @@ class _ScriptedPtyBackend:
         self._drained = threading.Event()
         self._closed = False
         self._writes: list[bytes] = []
+        self.line_clear: bytes | None = None
 
     def spawn(self, cmd, cwd, env, rows, cols):  # noqa: D401, ARG002
         return None
+
+    def line_clear_keys(self) -> bytes | None:
+        return self.line_clear
 
     def read(self, size: int = 4096) -> bytes:
         with self._lock:
@@ -1787,6 +1792,52 @@ class TestWriteSubmitAndExecute:
             ("write", b"\x01\x0b"),
             ("sleep", PASTE_PREFIX_DELAY_SECONDS),
             ("write", paste),
+            ("sleep", SUBMIT_CR_DELAY_SECONDS),
+            ("write", b"\r"),
+        ]
+
+    @pytest.mark.parametrize(
+        ("line_clear", "expected_head"),
+        [
+            pytest.param(None, [("write", b"\x01\x0bdir")], id="readline-keys-apply"),
+            pytest.param(
+                b"\x1b",
+                [("write", b"\x1b"), ("sleep", LINE_CLEAR_DELAY_SECONDS), ("write", b"dir")],
+                id="cmd-prompt-esc-alone",
+            ),
+            pytest.param(b"", [("write", b"dir")], id="no-safe-clear"),
+        ],
+    )
+    async def test_write_submit_sends_the_line_clear_the_reader_understands(
+        self, line_clear: bytes | None, expected_head: list[tuple[str, object]],
+    ) -> None:
+        """cmd.exe has no Ctrl+A/Ctrl+K: it ran every composer send as the
+        command ``^A``. The clients' prefix must turn into the reading
+        program's own clear, as a write of its own (ConPTY reads Esc
+        followed by text as Alt+<key>), or be dropped."""
+        backend = _ScriptedPtyBackend([])
+        backend.line_clear = line_clear
+        session = TerminalSession(
+            _attention_config(), backend=cast(PtyBackend, backend),
+        )
+
+        events: list[tuple[str, object]] = []
+        scripted_write = backend.write
+
+        def _recording_write(data: bytes) -> None:
+            events.append(("write", data))
+            scripted_write(data)
+
+        backend.write = _recording_write  # type: ignore[method-assign]
+        sleep_mock = AsyncMock(
+            side_effect=lambda delay: events.append(("sleep", delay))
+        )
+
+        with patch("mobaide.core.session.asyncio.sleep", sleep_mock):
+            await session.write_submit(b"\x01\x0bdir")
+
+        assert events == [
+            *expected_head,
             ("sleep", SUBMIT_CR_DELAY_SECONDS),
             ("write", b"\r"),
         ]

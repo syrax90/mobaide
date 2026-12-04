@@ -65,8 +65,8 @@ class TrustKeyPinning(private val context: Context) {
         }
     }
 
-    private fun normalize(relayUrl: String): String {
-        val trimmed = relayUrl.trim().trimEnd('/')
-        return trimmed.lowercase()
-    }
+    private fun normalize(relayUrl: String): String = normalizeRelayUrl(relayUrl)
 }
+
+/** The form in which two relay URLs are compared: for the trust pin and for an enrolment code. */
+fun normalizeRelayUrl(relayUrl: String): String = relayUrl.trim().trimEnd('/').lowercase()

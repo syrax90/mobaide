@@ -1,6 +1,7 @@
 package com.mobaide.app.data.repository
 
 import app.cash.turbine.test
+import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.ApiException
@@ -16,6 +17,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -56,9 +58,13 @@ class AutoScanRepositoryTest {
         val bus = mockk<AgentEventBus>()
         every { bus.events } returns eventFlow
         val wsClient = mockk<AutoScanWsClient>(relaxed = true)
-        val repo = AutoScanRepository(restApi, bus, wsClient)
+        val authState = MutableStateFlow<SessionManager.AuthState>(SessionManager.AuthState.FullyConnected)
+        val sessionManager = mockk<SessionManager>()
+        every { sessionManager.authState } returns authState
+        val repo = AutoScanRepository(restApi, bus, wsClient, sessionManager)
         eventFlow.awaitSubscribers(2)
-        return Fixture(repo, restApi, bus, eventFlow, wsClient)
+        authState.awaitSubscribers()
+        return Fixture(repo, restApi, bus, eventFlow, wsClient, authState)
     }
 
     private data class Fixture(
@@ -67,6 +73,7 @@ class AutoScanRepositoryTest {
         val bus: AgentEventBus,
         val eventFlow: MutableSharedFlow<AgentEvent>,
         val wsClient: AutoScanWsClient,
+        val authState: MutableStateFlow<SessionManager.AuthState>,
     )
 
     // ---- refresh() ----------------------------------------------------------
@@ -387,6 +394,33 @@ class AutoScanRepositoryTest {
 
             val updated = awaitItem()
             assertEquals(pushed, updated)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun leavingTheConnectedAgent_resetsTheListToItsEmptyStart() = runTest {
+        val (repo, _, _, eventFlow, _, authState) = newRepo()
+
+        repo.observeList().test {
+            val initial = awaitItem()
+            eventFlow.emit(
+                AgentEvent.AutoScanListChanged(
+                    AutoScanListResponse(
+                        scans = listOf(instance("p1")),
+                        capacity = 1,
+                        max_scans = 10,
+                        available_workspaces = listOf("p1", "p2"),
+                    ),
+                ),
+            )
+            assertEquals(listOf("p1"), awaitItem().scans.map { it.workspace_name })
+
+            // A switch to another computer. One that the secure channel blocks
+            // never sends a snapshot that would replace this list.
+            authState.value = SessionManager.AuthState.UserOnly
+
+            assertEquals(initial, awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
     }

@@ -12,6 +12,12 @@ data class AgentSummaryResponse(
     val last_seen_at: String? = null,
     /** The build that last connected can uninstall itself when removed. */
     val supports_uninstall: Boolean = false,
+    /**
+     * The wire protocol of the build that last connected, or null when the
+     * relay does not know it. A hint only: 8 or higher selects the "Secure
+     * this computer" text. It never selects plaintext for a pinned agent.
+     */
+    val agent_protocol_version: Int? = null,
 )
 
 @Serializable
