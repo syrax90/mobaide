@@ -487,6 +487,23 @@ The relay counts device connections for the release gates. It records no content
 * The table ``secure_channel_daily`` counts, for each device and UTC day, the secure connections that opened (event ``opened``) and the ends with each of these codes (event ``close_{code}``). A handshake failure is an end with 4020. The relay writes the counts once a minute, and a restart loses at most that minute. It deletes rows after 35 days, and the rows of a device that is no longer in the registry.
 * ``deploy/prod/secure_channel_gate.py`` reads these values and prints the numbers of gate G2. It only reads.
 
+### Delta 2026-12-04: line clear on submit
+
+No version change: the frame layout and the bytes the apps send stay the same. Only the agent changes.
+
+Android and iOS put ``0x01 0x0B`` (Ctrl+A, Ctrl+K) at the start of every submit (``m``) payload, to clear the input line before the text. Readline, zle and the CLI TUIs read them as "go to the start of the line, delete to the end". A program without such keys took them as text: cmd.exe ran every message as the command ``^A``. The agent now sends the two bytes only where they work:
+
+| Who reads the line | What the agent sends in their place |
+|---|---|
+| A Linux or macOS terminal in canonical mode (``ICANON`` on: dash, ``read``, a password prompt) | The terminal's kill character (``VKILL``, normally Ctrl+U) |
+| cmd.exe at its own prompt (a Windows terminal session whose cmd.exe has no child process) | Esc |
+| A program that such a cmd.exe runs (PowerShell, Python, ssh, …) | Nothing: the two bytes are dropped, because Esc can mean something else there |
+| Anything else (readline, zle, the CLI TUIs, custom agent commands) | ``0x01 0x0B``, as before |
+
+* A replacement goes out as its own PTY write, and the agent waits 0.2 s (``LINE_CLEAR_DELAY_SECONDS``) before the rest of the payload. ConPTY reads Esc as the Esc key only when it arrives alone.
+* The web client has no command field and sends no ``m`` frame.
+* An older agent passes the two bytes on: with it, cmd.exe still runs ``^A``.
+
 ### Secure channel: not yet specified
 
 Later steps add these parts to this chapter:
