@@ -8,12 +8,13 @@ layout the same way ``test_launcher_rollback.py`` does.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from mobaide.launcher import __main__ as launcher
-from tests.conftest import make_release, release_names
+from tests.conftest import make_release, release_names, skip_if_not_linux
 
 
 def test_prune_keeps_current_and_rollback_target(tmp_path):
@@ -231,3 +232,78 @@ def test_resolve_keep_releases(monkeypatch, value, expected):
 def test_resolve_keep_releases_defaults_when_unset(monkeypatch):
     monkeypatch.delenv(launcher.KEEP_RELEASES_ENV, raising=False)
     assert launcher._resolve_keep_releases() == launcher.DEFAULT_KEEP_RELEASES
+
+
+_NOW = 2_000_000_000.0
+_GRACE = launcher.MANAGED_PYTHON_GRACE_SECONDS
+
+
+def _python_tree(
+    prefix: Path, name: str, *, age: float, installed_age: float | None = None
+) -> Path:
+    """An agent Python ``<prefix>/python/<name>`` whose dir is ``age``
+    seconds old and whose ``.installed`` marker is ``installed_age``
+    seconds old (the same age when None)."""
+    tree = prefix / "python" / name
+    (tree / "bin").mkdir(parents=True)
+    marker = tree / ".installed"
+    marker.touch()
+    marker_time = _NOW - (age if installed_age is None else installed_age)
+    os.utime(marker, (marker_time, marker_time))
+    os.utime(tree, (_NOW - age, _NOW - age))
+    return tree
+
+
+def _venv_uses(release_dir: Path, tree: Path) -> None:
+    """Write the ``pyvenv.cfg`` a venv built on ``tree`` has."""
+    venv = release_dir / "venv"
+    venv.mkdir(parents=True, exist_ok=True)
+    (venv / "pyvenv.cfg").write_text(
+        f"home = {tree / 'bin'}\ninclude-system-site-packages = false\n",
+        encoding="utf-8",
+    )
+
+
+@skip_if_not_linux
+def test_prune_managed_pythons_removes_only_old_trees_no_release_uses(tmp_path):
+    """A tree is removed once no release venv names it, the updater's
+    staging release included, and it is older than the grace period. A tree
+    an update just unpacked keeps the dir mtime of its archive, so the fresh
+    ``.installed`` marker is what spares it."""
+    current = _python_tree(tmp_path, "cpython-3.13.10+20250701", age=2 * _GRACE)
+    rollback = _python_tree(tmp_path, "cpython-3.13.9+20250601", age=30 * _GRACE)
+    staging = _python_tree(tmp_path, "cpython-3.13.11+20250801", age=2 * _GRACE)
+    just_unpacked = _python_tree(
+        tmp_path, "cpython-3.13.12+20250901", age=30 * _GRACE, installed_age=60,
+    )
+    unused = _python_tree(tmp_path, "cpython-3.13.8+20250501", age=30 * _GRACE)
+    _venv_uses(make_release(tmp_path, "0.2.0"), current)
+    _venv_uses(make_release(tmp_path, "0.1.0"), rollback)
+    _venv_uses(tmp_path / "releases" / ".staging-0.3.0-4242", staging)
+
+    pruned = launcher._prune_managed_pythons(tmp_path, _NOW)
+
+    assert pruned == [unused.name]
+    assert {p.name for p in (tmp_path / "python").iterdir()} == {
+        current.name, rollback.name, staging.name, just_unpacked.name,
+    }
+
+
+@skip_if_not_linux
+@pytest.mark.parametrize("case", ["unreadable-venv-config", "symlinked-python-dir"])
+def test_prune_managed_pythons_removes_nothing_it_cannot_judge(tmp_path, case):
+    """A ``pyvenv.cfg`` that cannot be read may name any tree, so nothing
+    is removed. A ``<prefix>/python`` that is a link is never followed."""
+    if case == "symlinked-python-dir":
+        elsewhere = tmp_path / "elsewhere"
+        unused = _python_tree(elsewhere, "cpython-3.13.8+20250501", age=30 * _GRACE)
+        (tmp_path / "python").symlink_to(elsewhere / "python", target_is_directory=True)
+        make_release(tmp_path, "0.2.0")
+    else:
+        unused = _python_tree(tmp_path, "cpython-3.13.8+20250501", age=30 * _GRACE)
+        (make_release(tmp_path, "0.2.0") / "venv" / "pyvenv.cfg").mkdir()
+
+    pruned = launcher._prune_managed_pythons(tmp_path, _NOW)
+
+    assert pruned == []
+    assert unused.is_dir()

@@ -44,6 +44,11 @@ State machine
   running version, so a replayed older manifest is refused.
 * Dependencies install only at the versions and hashes of the lock file
   that the signed manifest names.
+* Managed Python: an agent that runs on the CPython that ``deploy/install.sh``
+  put under ``<prefix>/python`` builds the new release on the newer build the
+  signed manifest names (``managed_python``), after a SHA-256 check of the
+  download. Older releases keep their own tree for rollback, and the launcher
+  removes a tree once no release venv uses it. Any other Python is kept.
 """
 from __future__ import annotations
 
@@ -121,6 +126,33 @@ _WINDOWS_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else
 # signed manifest names its SHA-256 in ``dependency_lock_sha256``.
 DEPENDENCY_LOCK_NAME = "requirements.lock"
 _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
+
+# The agent's own CPython (python-build-standalone) lives in
+# <prefix>/python/cpython-<version>+<build>. The download source, the
+# archive name and the ".installed" marker match install_managed_python in
+# deploy/install.sh; MOBAIDE_AGENT_PYTHON_MIRROR has the same meaning there.
+MANAGED_PYTHON_MIRROR_ENV = "MOBAIDE_AGENT_PYTHON_MIRROR"
+MANAGED_PYTHON_DEFAULT_MIRROR = (
+    "https://github.com/astral-sh/python-build-standalone/releases/download"
+)
+MANAGED_PYTHON_MARKER = ".installed"
+_MANAGED_PYTHON_VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+_MANAGED_PYTHON_BUILD_RE = re.compile(r"\d{8}")
+_MANAGED_PYTHON_NAME_RE = re.compile(r"cpython-(\d+\.\d+\.\d+)\+(\d{8})")
+# A download that is still running after this long fails, so a trickling
+# peer cannot hold the update lock (and the relay reader that awaits the
+# stage) for hours. The check runs between socket reads, and each read waits
+# at most the 120 s socket timeout.
+DOWNLOAD_DEADLINE_SECONDS = 15 * 60
+# The archives are 25 to 40 MB. A source that sends more stops here, before
+# the SHA-256 check, so it cannot fill the disk.
+MANAGED_PYTHON_MAX_BYTES = 256 * 1024 * 1024
+_MANAGED_PYTHON_ARCH = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "arm64": "aarch64",
+    "aarch64": "aarch64",
+}
 
 
 def _install_env() -> dict[str, str]:
@@ -255,6 +287,172 @@ class InstallLayout:
     @property
     def trust_public_key(self) -> Path:
         return self.trust_dir / "central_server.pub"
+
+    @property
+    def python_dir(self) -> Path:
+        return self.prefix / "python"
+
+
+@dataclass(frozen=True)
+class ManagedPython:
+    """One python-build-standalone build for this computer's target triple."""
+
+    version: str
+    build: str
+    triple: str
+    sha256: str
+
+    @property
+    def name(self) -> str:
+        return f"cpython-{self.version}+{self.build}"
+
+    @property
+    def rank(self) -> tuple[tuple[int, ...], int]:
+        return _version_tuple(self.version), int(self.build)
+
+    def url(self, mirror: str) -> str:
+        return (
+            f"{mirror.rstrip('/')}/{self.build}/"
+            f"{self.name}-{self.triple}-install_only_stripped.tar.gz"
+        )
+
+
+def _running_managed_python(layout: InstallLayout) -> tuple[tuple[int, ...], int] | None:
+    """Rank of the managed Python this process runs on, or None.
+
+    None on Windows and for any interpreter outside ``<prefix>/python``. A
+    symlinked ``<prefix>/python`` also gives None: the updater never follows it.
+    """
+    if sys.platform == "win32":
+        return None
+    root = layout.python_dir
+    try:
+        if root.is_symlink() or not root.is_dir():
+            return None
+        base = Path(sys.base_prefix).resolve(strict=True)
+        if base.parent != root.resolve(strict=True):
+            return None
+    except OSError:
+        return None
+    match = _MANAGED_PYTHON_NAME_RE.fullmatch(base.name)
+    if match is None:
+        return None
+    return _version_tuple(match.group(1)), int(match.group(2))
+
+
+def _managed_python_triple() -> str | None:
+    """This computer's python-build-standalone target triple.
+
+    Mirrors ``managed_python_triple`` in deploy/install.sh. The CPU comes from
+    the running interpreter, which is already the build install.sh chose.
+    """
+    arch = _MANAGED_PYTHON_ARCH.get(platform.machine().lower())
+    if arch is None:
+        return None
+    if sys.platform == "darwin":
+        return f"{arch}-apple-darwin"
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        glibc = bool(os.confstr("CS_GNU_LIBC_VERSION"))
+    except (ValueError, OSError):
+        glibc = False
+    if glibc:
+        return f"{arch}-unknown-linux-gnu"
+    if any(Path("/lib").glob("ld-musl-*")):
+        return f"{arch}-unknown-linux-musl"
+    return None
+
+
+def _managed_python_to_install(
+    manifest_body: dict[str, Any], layout: InstallLayout
+) -> ManagedPython | None:
+    """The managed Python the new release must run on, when it is newer.
+
+    None keeps the running interpreter: an agent not on the managed Python, a
+    manifest without ``managed_python``, no build for this computer, or a
+    build that is not newer than the running one. A malformed pin raises
+    ``ValueError`` before any download.
+    """
+    current = _running_managed_python(layout)
+    if current is None:
+        return None
+    pin = manifest_body.get("managed_python")
+    if pin is None:
+        return None
+    if not isinstance(pin, dict):
+        raise ValueError("manifest managed_python is not an object")
+    version, build, hashes = pin.get("version"), pin.get("build"), pin.get("sha256")
+    if not (
+        isinstance(version, str)
+        and _MANAGED_PYTHON_VERSION_RE.fullmatch(version)
+        and isinstance(build, str)
+        and _MANAGED_PYTHON_BUILD_RE.fullmatch(build)
+        and isinstance(hashes, dict)
+    ):
+        raise ValueError(f"manifest managed_python is malformed: {pin!r}")
+    triple = _managed_python_triple()
+    sha = hashes.get(triple) if triple is not None else None
+    if triple is None or sha is None:
+        logger.warning(
+            "updater.managed_python_no_build triple=%s python=%s+%s",
+            triple, version, build,
+        )
+        return None
+    if not isinstance(sha, str) or not _SHA256_HEX_RE.fullmatch(sha.lower()):
+        raise ValueError(f"manifest managed_python sha256 for {triple} is malformed")
+    candidate = ManagedPython(version, build, triple, sha.lower())
+    if candidate.rank <= current:
+        return None
+    return candidate
+
+
+def _managed_python_mirrors() -> list[str]:
+    """Download sources for a managed Python, in order.
+
+    ``MOBAIDE_AGENT_PYTHON_MIRROR`` from the agent's environment first
+    (install.sh puts a non-default one into the service), then the default
+    source, so a mirror that went away does not stop updates.
+    """
+    configured = os.environ.get(MANAGED_PYTHON_MIRROR_ENV, "").strip()
+    default = MANAGED_PYTHON_DEFAULT_MIRROR
+    if not configured or configured.rstrip("/") == default:
+        return [default]
+    try:
+        netloc = urllib.parse.urlsplit(configured).netloc
+    except ValueError:
+        reason = "malformed_url"
+    else:
+        # urllib cannot send URL credentials, and the URL goes to the log.
+        reason = "credentials_in_url" if "@" in netloc else None
+    if reason is not None:
+        logger.warning(
+            "updater.managed_python_mirror_ignored env=%s reason=%s",
+            MANAGED_PYTHON_MIRROR_ENV, reason,
+        )
+        return [default]
+    return [configured, default]
+
+
+def _check_managed_python(interpreter: Path) -> None:
+    """Fail unless ``interpreter`` runs and can build a venv with pip."""
+    subprocess.run(
+        [str(interpreter), "-I", "-c", "import ensurepip, ssl, venv"],
+        check=True,
+        capture_output=True,
+        timeout=120,
+        env=_install_env(),
+    )
+
+
+def _is_managed_python_complete(tree: Path) -> bool:
+    if tree.is_symlink() or not (tree / MANAGED_PYTHON_MARKER).is_file():
+        return False
+    try:
+        _check_managed_python(tree / "bin" / "python3")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
 
 
 def _wheel_basename_from_url(url: str) -> str:
@@ -626,6 +824,7 @@ class StagedBinaryUpdater:
         lock_sha = str(manifest_body.get("dependency_lock_sha256", "")).lower()
         if not _SHA256_HEX_RE.fullmatch(lock_sha):
             raise ValueError("manifest has no dependency lock (dependency_lock_sha256)")
+        managed_python = _managed_python_to_install(manifest_body, self._layout)
 
         releases_dir = self._layout.releases_dir
         releases_dir.mkdir(parents=True, exist_ok=True)
@@ -680,12 +879,21 @@ class StagedBinaryUpdater:
                     encoding="utf-8",
                 )
 
+                if managed_python is None:
+                    base_python = Path(sys.executable)
+                else:
+                    base_python = self._install_managed_python(managed_python)
+                    logger.info(
+                        "updater.managed_python version=%s python=%s",
+                        target_version, managed_python.name,
+                    )
+
                 # Build the venv WITHOUT pip in staging: only the bin/python
                 # symlinks exist (no console-script shebangs that would bake in
                 # the staging path and break once the dir is moved). pip + the
                 # wheel are installed below, AFTER the swap, at the final path.
                 venv_dir = staging_dir / "venv"
-                self._venv_builder(venv_dir)
+                self._venv_builder(venv_dir, base_python)
 
                 # Refuse to swap in a release whose interpreter is missing — that
                 # is exactly the bricked state (a launcher that can't exec its
@@ -748,15 +956,21 @@ class StagedBinaryUpdater:
         these names never parse as a version, so launcher GC ignores them.
         """
         releases_dir = self._layout.releases_dir
+        python_dir = self._layout.python_dir
         my_pid = os.getpid()
         now = time.time()
-        for pattern in (".staging-*", ".old-*"):
-            for scratch in releases_dir.glob(pattern):
-                if (
-                    _scratch_pid(scratch.name) == my_pid
-                    or _is_stale_scratch(scratch, now)
-                ):
-                    shutil.rmtree(scratch, ignore_errors=True)
+        scratches = [
+            *releases_dir.glob(".staging-*"),
+            *releases_dir.glob(".old-*"),
+        ]
+        if not python_dir.is_symlink():
+            scratches.extend(python_dir.glob(".staging-*"))
+        for scratch in scratches:
+            if (
+                _scratch_pid(scratch.name) == my_pid
+                or _is_stale_scratch(scratch, now)
+            ):
+                shutil.rmtree(scratch, ignore_errors=True)
 
     def _reclaim_incomplete_releases(self) -> None:
         """Remove stale, never-finalized ``releases/<v>`` dirs.
@@ -789,6 +1003,63 @@ class StagedBinaryUpdater:
             logger.info(
                 "updater.reclaimed_incomplete_release version=%s", entry.name
             )
+
+    def _install_managed_python(self, python: ManagedPython) -> Path:
+        """Put ``python`` under ``<prefix>/python`` and return its interpreter.
+
+        Same steps as ``install_managed_python`` in deploy/install.sh: reuse a
+        complete tree, else download, verify the signed SHA-256, unpack,
+        test-run and rename into place, so a failure leaves no partial tree.
+        """
+        root = self._layout.python_dir
+        target = root / python.name
+        interpreter = target / "bin" / "python3"
+        if root.is_symlink():
+            raise RuntimeError(f"{root} is a symlink; the agent's Python is not changed")
+        if _is_managed_python_complete(target):
+            return interpreter
+        staging = root / f".staging-{os.getpid()}"
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        try:
+            archive = staging / "python.tar.gz"
+            self._download_managed_python(python, archive)
+            with tarfile.open(archive, mode="r:gz") as tar:
+                tar.extractall(staging, filter="data")
+            unpacked = staging / "python"
+            _check_managed_python(unpacked / "bin" / "python3")
+            (unpacked / MANAGED_PYTHON_MARKER).write_text("", encoding="utf-8")
+            if not _is_managed_python_complete(target):
+                if target.exists() or target.is_symlink():
+                    os.replace(target, staging / "old")
+                os.replace(unpacked, target)
+        except Exception as exc:
+            raise RuntimeError(
+                f"could not install the agent's Python {python.name}: {exc}"
+            ) from exc
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        logger.info("updater.managed_python_installed python=%s", python.name)
+        return interpreter
+
+    def _download_managed_python(self, python: ManagedPython, archive: Path) -> None:
+        """Download ``python`` to ``archive`` from the first source that
+        serves the signed SHA-256; raise with every failure otherwise."""
+        failures: list[str] = []
+        for mirror in _managed_python_mirrors():
+            url = python.url(mirror)
+            logger.info("updater.managed_python_download python=%s url=%s", python.name, url)
+            try:
+                self._download_to(url, archive, max_bytes=MANAGED_PYTHON_MAX_BYTES)
+                self._verify_sha256(archive, python.sha256)
+                return
+            except Exception as exc:
+                logger.warning(
+                    "updater.managed_python_source_failed python=%s url=%s error=%s",
+                    python.name, url, exc,
+                )
+                failures.append(f"{url}: {exc}")
+        raise RuntimeError("; ".join(failures))
 
     @staticmethod
     def _swap_into_place(staging_dir: Path, release_dir: Path) -> Path | None:
@@ -830,13 +1101,31 @@ class StagedBinaryUpdater:
         return backup
 
     @staticmethod
-    def _download_to(url: str, dest: Path) -> None:
+    def _download_to(url: str, dest: Path, max_bytes: int | None = None) -> None:
         if url.startswith("file://") or url.startswith("/"):
             src = Path(url.removeprefix("file://"))
+            if max_bytes is not None and src.stat().st_size > max_bytes:
+                raise ValueError(f"{url} is larger than {max_bytes} bytes")
             shutil.copyfile(src, dest)
             return
+        deadline = time.monotonic() + DOWNLOAD_DEADLINE_SECONDS
         with _http.urlopen(url, timeout=120) as resp, dest.open("wb") as fh:
-            shutil.copyfileobj(resp, fh)
+            # read() blocks until it has the full size, however slowly the
+            # bytes come; read1() returns after one socket read.
+            read = getattr(resp, "read1", resp.read)
+            received = 0
+            while True:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(
+                        f"download of {url} took longer than {DOWNLOAD_DEADLINE_SECONDS} s"
+                    )
+                chunk = read(1 << 20)
+                if not chunk:
+                    break
+                received += len(chunk)
+                if max_bytes is not None and received > max_bytes:
+                    raise ValueError(f"download of {url} is larger than {max_bytes} bytes")
+                fh.write(chunk)
 
     @staticmethod
     def _verify_sha256(path: Path, expected: str) -> None:
@@ -858,7 +1147,7 @@ class StagedBinaryUpdater:
         os.replace(tmp, target)
 
 
-def _build_venv_without_pip(venv_dir: Path) -> None:
+def _build_venv_without_pip(venv_dir: Path, python: Path) -> None:
     """Create a pip-less venv — only the ``bin/python*`` symlinks, no scripts.
 
     A ``--without-pip`` venv carries no console-script shebangs (``pip``,
@@ -867,11 +1156,12 @@ def _build_venv_without_pip(venv_dir: Path) -> None:
     into ``releases/<v>`` before pip and the wheel are installed; the
     shebang-bearing scripts are written later by :func:`_finalize_wheel_install`
     running the FINAL-path interpreter, so they never encode the staging dir
-    (the "bad interpreter" bug this avoids).
+    (the "bad interpreter" bug this avoids). ``python`` is the base
+    interpreter: the running one, or a newer managed Python.
     """
     venv_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [sys.executable, "-m", "venv", "--without-pip", str(venv_dir)],
+        [str(python), "-m", "venv", "--without-pip", str(venv_dir)],
         check=True,
         capture_output=True,
         creationflags=_WINDOWS_NO_WINDOW,
