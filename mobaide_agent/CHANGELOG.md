@@ -1,5 +1,12 @@
 # mobaide_agent Changelog
 
+## [0.3.43](https://github.com/syrax90/mobaide/compare/agent-v0.3.42...agent-v0.3.43) (2026-12-04)
+
+
+### Features
+
+* **agent,server,android,ios,web:** add the secure channel and turn it on in compatible mode (proto-v8) ([#1046](https://github.com/syrax90/mobaide/issues/1046)) ([c18e263](https://github.com/syrax90/mobaide/commit/c18e26331677828b57538a8e43524fdbfad950b2))
+
 ## [0.3.42](https://github.com/syrax90/mobaide/compare/agent-v0.3.41...agent-v0.3.42) (2026-12-02)
 
 
