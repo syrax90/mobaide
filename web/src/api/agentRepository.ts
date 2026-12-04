@@ -1,4 +1,5 @@
 import { DEVICE_PLATFORM, getDeviceId, getDeviceName } from '../auth/deviceIdentity';
+import { isValidAgentId } from '../protocol/ids';
 import type { DeviceCodeBlockedReason } from '../routes/pair/pairCopy';
 import { relayClient } from './clients';
 import { toApiError } from './errors';
@@ -33,6 +34,9 @@ export async function listAgents(): Promise<Agent[]> {
     throw toApiError(response, error);
   }
   return data
+    // An agent ID that no agent can have is refused where it enters: the row
+    // is not shown, so nothing pins it, connects to it or calls it.
+    .filter((agent) => isValidAgentId(agent.agent_id))
     .map((agent) => ({
       agentId: agent.agent_id,
       name: agent.name,
@@ -104,6 +108,19 @@ export async function deleteAgent(agentId: string, uninstall = false): Promise<v
   }
 }
 
+/** The relay answered a pairing with an agent ID that no agent can have. */
+export class InvalidAgentIdError extends Error {
+  constructor() {
+    super('The server sent an agent ID that is not valid. Pairing stopped.');
+    this.name = 'InvalidAgentIdError';
+  }
+}
+
+function checkedAgentId(agentId: string): string {
+  if (!isValidAgentId(agentId)) throw new InvalidAgentIdError();
+  return agentId;
+}
+
 export interface PairingClaimResult {
   agentId: string;
   agentFriendlyName: string;
@@ -142,7 +159,7 @@ export async function claimPairing(
     throw toApiError(response, error);
   }
   return {
-    agentId: data.agent_id,
+    agentId: checkedAgentId(data.agent_id),
     agentFriendlyName: data.agent_friendly_name,
     wsDelivered: data.ws_delivered ?? null,
   };
@@ -244,7 +261,7 @@ export async function confirmDeviceCode(requestId: string): Promise<PairingClaim
     throw toApiError(response, error);
   }
   return {
-    agentId: data.agent_id,
+    agentId: checkedAgentId(data.agent_id),
     agentFriendlyName: data.agent_friendly_name,
     wsDelivered: data.ws_delivered ?? null,
   };

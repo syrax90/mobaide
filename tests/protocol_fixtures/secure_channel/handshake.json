@@ -1,0 +1,449 @@
+{
+  "test_only": "TEST-ONLY. Every key and secret in this file is derived from a fixed label and protects nothing. Never use one outside tests.",
+  "description": "Mobaide secure channel handshake vectors (PROTOCOL.md, proto-v8). prologues: build each prologue from purpose, agent_id and session_id. handshakes: the device uses keys.device_static_* and keys.device_ephemeral_*, the agent keys.agent_static_* and keys.agent_ephemeral_*; device_hello gives message_1_hex, the agent answers message_2_hex, both sides get handshake_hash_hex; records lists the records in order: the side in 'from' seals message_hex into the one record record_hex, or, with 'ping': true, makes a ping, which carries 'count' (the records that side received so far) and has no message. rejected_message_1: the agent must refuse message_1_hex for the given purpose, agent_id and session_id (agent side only). rejected_message_2: a device that sent message 1 of the handshake named by rejected_message_2_handshake must refuse message_2_hex; agent_static_public_hex, when present, is the agent key that the device pinned instead of keys.agent_static_public_hex. device_names: a client turns the text 'raw' into the device name 'clean' before it sends a hello.",
+  "channel_label": "MobaideSecureChannel",
+  "channel_version": 1,
+  "keys": {
+    "device_static_private_hex": "2f75b024036ed8bee3f44c464ac8493912313a5fe8ca31fdb5a400ab4a7e4ca9",
+    "device_static_public_hex": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+    "device_ephemeral_private_hex": "e3f7ad5dc1bcbc95b14e17cd3793bb0239030f8e2ab37b301c57e424646085df",
+    "device_ephemeral_public_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce37",
+    "agent_static_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+    "agent_static_public_hex": "908657d45c595bb08fceb44499b2f172151ec02131bbd165218dce1c7af10d08",
+    "agent_ephemeral_private_hex": "99a1f56f64334088c0c8709c10de30a15513f13bb6c0f78ffe34ff4b5032c35e",
+    "agent_ephemeral_public_hex": "a6fb0e4a3f6f0203aa7e93087888312c7166e9bec595a45b494142bbde77d95f"
+  },
+  "prologues": [
+    {
+      "name": "session_io",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c01010f6167656e742d746573742d303030311173657373696f6e2d746573742d30303031"
+    },
+    {
+      "name": "sessions_list",
+      "purpose": 2,
+      "agent_id": "agent-test-0001",
+      "session_id": "",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c01020f6167656e742d746573742d3030303100"
+    },
+    {
+      "name": "events",
+      "purpose": 3,
+      "agent_id": "agent-test-0001",
+      "session_id": "",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c01030f6167656e742d746573742d3030303100"
+    },
+    {
+      "name": "autoscan",
+      "purpose": 4,
+      "agent_id": "agent-test-0001",
+      "session_id": "",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c01040f6167656e742d746573742d3030303100"
+    },
+    {
+      "name": "requests",
+      "purpose": 5,
+      "agent_id": "agent-test-0001",
+      "session_id": "",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c01050f6167656e742d746573742d3030303100"
+    },
+    {
+      "name": "non_ascii_ids",
+      "purpose": 1,
+      "agent_id": "agent-é",
+      "session_id": "sitzung-ü-1",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c0101086167656e742dc3a90c7369747a756e672dc3bc2d31"
+    },
+    {
+      "name": "agent_id_of_128_bytes",
+      "purpose": 3,
+      "agent_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "session_id": "",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c010380616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616100"
+    },
+    {
+      "name": "ids_of_255_bytes",
+      "purpose": 1,
+      "agent_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "session_id": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c0101ff616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161ff737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373737373"
+    }
+  ],
+  "handshakes": [
+    {
+      "name": "requests_at_pairing",
+      "purpose": 5,
+      "agent_id": "agent-test-0001",
+      "session_id": "",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c01050f6167656e742d746573742d3030303100",
+      "device_hello": {
+        "name": "Pixel 9",
+        "platform": "android"
+      },
+      "device_hello_hex": "7b226e616d65223a22506978656c2039222c22706c6174666f726d223a22616e64726f6964227d",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8631dddfb11a4a5862948a83798acacc80364b0b80cb65e2d2d7ce0db814e1c6d7b2a523ed5992d43b5a72631f13c593efc4e3abb4955053ff0a5bdfb6a50c6b47176e08032fff8c5",
+      "message_2_hex": "a6fb0e4a3f6f0203aa7e93087888312c7166e9bec595a45b494142bbde77d95fd84c1530ed7592fa14813d38ea9141c9",
+      "handshake_hash_hex": "28f30ee46ab7c2b38b7c23d8332970de7a819ea5da0d822748eddf6bd036c86f",
+      "records": [
+        {
+          "from": "device",
+          "message_hex": "7b226465766963655f6964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c2270616972696e675f736563726574223a2230623762356138346233663331363465666335666235336435313630316233633434346363653232626530313962623230396432663231656232363533396365227d",
+          "record_hex": "13d981e1f1a95e07fb2e12d150ad285f3f63833cd8e81754a1e88b6997978ab692aae66064adf069f8350fc4c09e469ebc04a5473be1b9089637ba6d90c0251a92ac5bdd184194b883f2b5959d688e851a3517a39cb4eb7924e3cd3e0a1e90430d21da76f8c7fee38cc8078e354ef32952be90806fbab48d30372c7f79adcdd5095bdf125404ee9761baf97160bab5a23a818fac7f3aaa3c15"
+        },
+        {
+          "from": "agent",
+          "message_hex": "7b226f6b223a747275657d",
+          "record_hex": "d79553175127fca97e157cf4ff5c6800dce9cbf4e45cc8f67f601e74"
+        },
+        {
+          "from": "device",
+          "message_hex": "7b22726571756573745f6964223a223566326138633165396237643461333662306334643265386631613335633739222c226d6574686f64223a22474554222c2270617468223a222f6170692f73657373696f6e73227d",
+          "record_hex": "5ffda9258457aa330f558caa45d364205a246255009e04e436eb33a849ee2da736b061f514dca6cf845e0b552865d9db93cc21033c1fbd065f34cf01643258b5d479c1ab536e5ce7c8a4ec0c7899c1caacc8a0a19b41562dbf3e0f09ae1f758d0689d60377ec22b7"
+        },
+        {
+          "from": "agent",
+          "message_hex": "7b22726571756573745f6964223a223566326138633165396237643461333662306334643265386631613335633739222c22737461747573223a3230302c22626f6479223a7b2273657373696f6e73223a5b5d7d7d",
+          "record_hex": "a66515b1184b7af7518dd57417b2f072097d5dc004c878bb87c935a620d1504dc1a57fd89a739ab62e9e1ab04e8836e54cb4e42a0a6ff3216ec70da43ea177326b1aa41c2cf40b18e9d2412f10e80fb23bd21d53c3bca81288911c2fe80ecfd9770649ce8fde"
+        }
+      ]
+    },
+    {
+      "name": "session_io",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c01010f6167656e742d746573742d303030311173657373696f6e2d746573742d30303031",
+      "device_hello": {
+        "name": "iPhone 17",
+        "platform": "ios"
+      },
+      "device_hello_hex": "7b226e616d65223a226950686f6e65203137222c22706c6174666f726d223a22696f73227d",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7cd9e291441e286239493e89d73c5bb2bc3233a16b5965b04327a7024ce26a38cd7fa45e51dd6643b4fd1a2883",
+      "message_2_hex": "a6fb0e4a3f6f0203aa7e93087888312c7166e9bec595a45b494142bbde77d95fa7f7ec35f5a60112d4e8e656875a0424",
+      "handshake_hash_hex": "52185d1a4e07b43a82ac35e8afb10846577b69c82742269199279074a7d3c0a9",
+      "records": [
+        {
+          "from": "device",
+          "message_hex": "7b226465766963655f6964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031227d",
+          "record_hex": "13d981e1f1a95e07fb2e12d150ad285f3f63833cd8e81754a1e88b6997978ab692aae66064adf069f8350fc4c09e469ebc04a5476ae2f69592f7ce0e5a6f79da61c41ca3c9"
+        },
+        {
+          "from": "agent",
+          "message_hex": "7b226f6b223a747275657d",
+          "record_hex": "d79553175127fca97e157cf4ff5c6800dce9cbf4e45cc8f67f601e74"
+        },
+        {
+          "from": "agent",
+          "message_hex": "00ff1062696e617279206672616d652066726f6d20746865206167656e74",
+          "record_hex": "a61ec8d31f5361f35080aa7b01f1a7351c7d1dce518b3db6db8b63a571de177c0d856975033bd068483a4e712b78c0"
+        },
+        {
+          "from": "device",
+          "message_hex": "0162696e617279206672616d652066726f6d2074686520646576696365",
+          "record_hex": "5f87e93e8f47ad2f5c47a1a24c947e641d2d3d144c9550a16bec72a51eea40d85bdf42beb9e4278a8affa702c1f8"
+        },
+        {
+          "from": "agent",
+          "ping": true,
+          "count": 2,
+          "record_hex": "f68a105c91bb215cce30e5ce4fbb649550c816d7e91083ed0d"
+        },
+        {
+          "from": "device",
+          "ping": true,
+          "count": 3,
+          "record_hex": "278ec8fc46f488f4be092516151a1d2ae18f79bd3e8186909a"
+        },
+        {
+          "from": "agent",
+          "message_hex": "",
+          "record_hex": "6db3a44fe16c141a409b3c156eccf85c3b"
+        },
+        {
+          "from": "device",
+          "ping": true,
+          "count": 4,
+          "record_hex": "97bb48c209f25083328684831e7b3bcb4f5f9091d425944bf3"
+        }
+      ]
+    },
+    {
+      "name": "hello_name_at_the_limit",
+      "purpose": 2,
+      "agent_id": "agent-test-0001",
+      "session_id": "",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c01020f6167656e742d746573742d3030303100",
+      "device_hello": {
+        "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "platform": "android"
+      },
+      "device_hello_hex": "7b226e616d65223a22f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880222c22706c6174666f726d223a22616e64726f6964227d",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a86306d2894d6d6312537b3b2d280244b2d664b0b80cb65e2d2d7c402d61ab80d2da888e833d75bca84b48a4c34b868bc00aaab84bb8b1d7dd8b7667e2dd0f2900baf1a75b0c23ccb0f1263e3c9772cc6650c1e50575967ad28f6b667a7e0bd48c2128502c6d40af76c45fb9f5410fff6ab00f581546c5184b78bd122c6461a2683ecc71c9e9c7fd0c50d2b9ab49cc64945d23997f67b00488070745bc7ae62d761341f7042d1d070d039ea45b02405400316ae5130110b9dfecb21bb23fc0ca85ca25e3673531544215860df261a600192e82ad2e36851485121b50665aee145b853f14dfac3132f0af0e4fee0ed294384d0afa4c3987aa923adbdbddcc0805bb7676909ddc42e107f13cec372bf3e746635563c3f1df8fa21589cfb4dd6179033aecb3fabfa7c393b1d8f45caf1b26de906d48142279899e49168d8492602f626895859c3e3db148449698e8a2c3845d43cb193169e50115b56301f091a846528d92a8c7475d4e75c2fcd3acd9960070dde75a269bb8fa062055ea45b7f3315d6688c0c24587ae0eb036e60fd8c84065bb2d21a67c072f6d243c8fbf093c384fc25c25615c43ced9a6f32297f4bc701ec0581b0df3c6039cc506c95b7c8b50f41b4d149ee34db37582e1756204abc3bd65",
+      "message_2_hex": "a6fb0e4a3f6f0203aa7e93087888312c7166e9bec595a45b494142bbde77d95f259c676f413c32b4e342726688b19313",
+      "handshake_hash_hex": "ef2cc3fd73e201432fb88697ebf558738b00b59832b1cfd59eb9a86ee6d6cd37",
+      "records": [
+        {
+          "from": "device",
+          "message_hex": "7b226465766963655f6964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031227d",
+          "record_hex": "13d981e1f1a95e07fb2e12d150ad285f3f63833cd8e81754a1e88b6997978ab692aae66064adf069f8350fc4c09e469ebc04a5476ae2f69592f7ce0e5a6f79da61c41ca3c9"
+        },
+        {
+          "from": "agent",
+          "message_hex": "7b226f6b223a747275657d",
+          "record_hex": "d79553175127fca97e157cf4ff5c6800dce9cbf4e45cc8f67f601e74"
+        }
+      ]
+    },
+    {
+      "name": "events_device_not_enrolled",
+      "purpose": 3,
+      "agent_id": "agent-test-0001",
+      "session_id": "",
+      "prologue_hex": "4d6f62616964655365637572654368616e6e656c01030f6167656e742d746573742d3030303100",
+      "device_hello": {
+        "name": "Firefox — Büro",
+        "platform": "web"
+      },
+      "device_hello_hex": "7b226e616d65223a2246697265666f7820e280942042c3bc726f222c22706c6174666f726d223a22776562227d",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8635916cb0a0aff5b0a402a157911f9094464b0b80cb65e2d2d7cf6db8b4e16223a289c9c31d50ef46fba3b7eff240b33f35e2ebb525c05783181f21f67f28a346ca68466299725d4b518ef1d942e",
+      "message_2_hex": "a6fb0e4a3f6f0203aa7e93087888312c7166e9bec595a45b494142bbde77d95f655216480ca055db373b0145559b269d",
+      "handshake_hash_hex": "840066d38a8b3cca8292b41e3ee92d7c75ec7c88950a25ef63430c084cc8c5ea",
+      "records": [
+        {
+          "from": "device",
+          "message_hex": "7b226465766963655f6964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031227d",
+          "record_hex": "13d981e1f1a95e07fb2e12d150ad285f3f63833cd8e81754a1e88b6997978ab692aae66064adf069f8350fc4c09e469ebc04a5476ae2f69592f7ce0e5a6f79da61c41ca3c9"
+        },
+        {
+          "from": "agent",
+          "message_hex": "7b226f6b223a66616c73652c226572726f72223a226465766963655f6e6f745f656e726f6c6c6564227d",
+          "record_hex": "d79553175127fcbb6d0c6aec0147e689844151ec4e0c90d176a9bfbef19806d7c6a764a498e0e655c89aa9257b2ea187601985cb3d07afbfd21594"
+        }
+      ]
+    }
+  ],
+  "rejected_message_1": [
+    {
+      "name": "made_for_another_agent_key",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce3750f69ab4fce49cb09a5a735e487dfcb7539d7619a7470ee40a6101ae32238aad454fa9a11663c7186873a14ea18eb86ea334d0410387ce53c73d7ea9d96eb5cdd35245bcad49592081525a39f19d171a7b2f376a0282d9f679d5819d9e2fd0265cf7757a4257ba"
+    },
+    {
+      "name": "made_for_another_session",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8634094a1f51c77ccd5139395f17a52415064b0b80cb65e2d2d7ce0db814e1c6d7b2a523ed5992d43b5a72631f13c593efc4e3abb4955053fb153881e362480a09405ee3f737fe0b3"
+    },
+    {
+      "name": "made_for_another_purpose",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8631dddfb11a4a5862948a83798acacc80364b0b80cb65e2d2d7ce0db814e1c6d7b2a523ed5992d43b5a72631f13c593efc4e3abb4955053ff0a5bdfb6a50c6b47176e08032fff8c5"
+    },
+    {
+      "name": "made_for_another_agent_id",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a863c2c6d7f6411961ac0e02a2092b2636a464b0b80cb65e2d2d7ce0db814e1c6d7b2a523ed5992d43b5a72631f13c593efc4e3abb4955053f7f2745fb00a2db51309ddcd142fa8f74"
+    },
+    {
+      "name": "made_for_another_channel_version",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a86342e0a45dfd18fc93f7b028af5e58202164b0b80cb65e2d2d7ce0db814e1c6d7b2a523ed5992d43b5a72631f13c593efc4e3abb4955053fefa50c9cdf57ee649dac73688a070caf"
+    },
+    {
+      "name": "changed_device_key_byte",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b1191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7ce0db814e1c6d7b2a523ed5992d43b5a72631f13c593efc4e3abb4955053f4513717740cbdc6d750cca75afc5ee83"
+    },
+    {
+      "name": "changed_last_byte",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7ce0db814e1c6d7b2a523ed5992d43b5a72631f13c593efc4e3abb4955053f4513717740cbdc6d750cca75afc5ee82"
+    },
+    {
+      "name": "too_short",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7ce0db814e1c6d"
+    },
+    {
+      "name": "all_zero_ephemeral_key",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "00000000000000000000000000000000000000000000000000000000000000009cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7ce0db814e1c6d7b2a523ed5992d43b5a72631f13c593efc4e3abb4955053f4513717740cbdc6d750cca75afc5ee83"
+    },
+    {
+      "name": "hello_is_not_json",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a71fda24db1486079a6c1d4e80a34bf86644fdbb26bbe8137"
+    },
+    {
+      "name": "hello_is_not_an_object",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a44b08604a35e633767929edb4a1e293067177887a81df05659fd3ab1963169acdc33f3d45f"
+    },
+    {
+      "name": "hello_has_an_unknown_platform",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7ce890d5090021237c1873d7986e0df1ac312fb872142fb0579c772edd4c6235e8d6ba1623678bdc29"
+    },
+    {
+      "name": "hello_has_no_name",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0a601ba4f69782cdd90c3091123267a1175c1d731135e6d595469c12ac01291551fc85c8c"
+    },
+    {
+      "name": "hello_name_is_too_long",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7cdedc97451e232c661072cb9b2259bda63a32bd681531fc4426ba4e5f492c7d98f9132be1b7f14c1f39aafacd524107c8a0cd619c5297a62f7bf48378e4237985f88b88e54a7dd7c6cedd9bae318732b12704b7e1619b46e1c6e4b02b86ba8e538cdd928f3cd58a6ef13a10336bfcba3f6b0ef32dfa6fb7cc0084dd4d750d29962065dfd96fc0698c22e11cd6"
+    },
+    {
+      "name": "hello_is_too_long",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7cde90d5090021237c1873d7986e0df1a93a38a169123bb0066aa44155432b7d91b54767ffa9ef520127b4e4d34c5f19d6bed37f824c89b83165ea9d66fa3d679be69596fb5463c9d8d0c385b02f992caf391aa9ff7f8558ffd8faae3598a4904d92c38c912287d63cf12601377de3b8223944a13ce47bb5d319908f408467eff7c5539216ad99fbb177ebc5ed87e2eb6e24b4eab0d4efd99a65fce9e0393004429b5dd7304a6a22d56388ddc1d4adfd768d1d895680f6c6722dc1de75946afaebd089b21e94b46dcf943044c1b21f47fecf01e62214d7a5fa7aa3d1772a7dd22b5b3224f885549e86107234b261e819cc6cd8c30367a98ba5e32c192f0f4dfd794f5b3591f9ecd21c33155757437c592874b347eba631789dc8fbca890971a1e60d6b7a90af8d80650573d6cd31a7ac6618074a3304b2ab3b99de811581fa5d93811f7958c6bd65622828afadce9a2a0c53433166809f3517dac973487ae9c8a56aaa5f03b1b28e78402dad772ee158c666e03038c08a53dda14994f7af82cccc0f50e1ccb8a02aaca58eb4b34e364e0370cba6bc6c0fc44e040fee9449ced418dd59639244a6167aacfbe57b0e6dfb4cfc9f2894f20e83d31034dac4a8a53a185d4fbdf2212a130fc7ebbf2325fffda227eb323f677a7fbda249ae19c52aaba9670f904e55796fb4eee0aaf5002c2cfbae72d41b280c4bbbf3035fdde9c7ff40a8d1bca62d24f8950fc4d624026862befc9daa4ddc65402730342a99c52be87c16f566b0407a96247c621f916b521b7a3ecd53f161bb77541d51991b49f7d03e64c2572d22ad8a40406d99e1121c17c33e347780fb9a8a0c65cee05de831fe9a97c8275ded6e2ef370c307f7d59c7191e3377c4e890ad741e8692dc6a7d9578d5956f7c9f72de791379b85977d4ad8acbb910ddd220b52125d22fd1e76763afb0281583118283148bf565b0bbdd9aeb5eb8ced1b93f18411fade55abf9ee632d42f5aae1f51a78052a77543162f3ddcf6350ff0976c4df19237430f34350dfc29731414b3f8d7a9d8df4dfa73bc48a080dbb7009bde9e5f2f1ff9984a61dca4c3ca2c160dbf1d6e14f856d9ea2495bc9b3af0ca3f1cab634e4207ca7cce8e9b21bead5a9dc7541affe0bae136ab71f8622da7e586f47b3a1728ceffcdeb68a79fee0dc2ecd407230481038fae7c3692fb44416f0c5d129093f1652d74dd9ec783ad23e266e5d4916ced4e061c98be68ef2d5694e5b8b2be17b1730feb2daba2e9d637fc1b02463861e23112dc66d72828a4810cbda93570d110b5aec41daf622040d8f3305f2b859902d2dc2e10ed6220ade262bb4dd1397389a7b3572464ead9587c99e23bd8b24bc6a6d11e4275ac5c38307430f57733a7619db5619dc4713f53e23eedc2530b69278d856f4d64a90a42c8a1197fc670f5db005116600b7694b1067d650cc88ce7f961c1b1ed6a161fed61615ff856be0604c5e45aade196b819f3ed6a0f50e9bbc1b581394e6ebebca28e70dd8"
+    },
+    {
+      "name": "hello_name_has_a_control_character",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7ce0db814e1c1137384e2dc7ae7e7df1e4762cbf670f39fd5825f61a13462c7784f81421ada4f0ae43a5325c9d10fd5743f653d46f5b"
+    },
+    {
+      "name": "hello_name_has_a_format_character",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7ce0db814e1c11373a4e2ec0cc6e1bf1b8383da760142dff0872f6415f43307c9ff35f3830e4fbc20b971ee34d8a49193fc64f23"
+    },
+    {
+      "name": "hello_name_has_a_lone_surrogate",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7cecc79d13432960245c6cc9943851bcba397ee9240c3af00835ce6a0ed9cd9bc8b3302244d1556e8a13"
+    },
+    {
+      "name": "hello_name_has_101_code_points",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce379cf7076046af7d93b0191b039dbcf2bfee0f951385aec87eefe6d5abe1b7a8636764c15852f1309880417b6bde55103a64b0b80cb65e2d2d7c402d61ab80d2da888e833d75bca84b48a4c34b868bc00aaab84bb8b1d7dd8b7667e2dd0f2900baf1a75b0c23ccb0f1263e3c9772cc6650c1e50575967ad28f6b667a7e0bd48c2128502c6d40af76c45fb9f5410fff6ab00f581546c5184b78bd122c6461a2683ecc71c9e9c7fd0c50d2b9ab49cc64945d23997f67b00488070745bc7ae62d761341f7042d1d070d039ea45b02405400316ae5130110b9dfecb21bb23fc0ca85ca25e3673531544215860df261a600192e82ad2e36851485121b50665aee145b853f14dfac3132f0af0e4fee0ed294384d0afa4c3987aa923adbdbddcc0805bb7676909ddc42e107f13cec372bf3e746635563c3f1df8fa21589cfb4dd6179033aecb3fabfa7c393b1d8f45caf1b26de906d48142279899e49168d8492602f626895859c3e3db148449698e8a2c3845d43cb193169e50115b56301f091a846528d92a8c7475d4e75c2fcd3acd9960070dde75a269bb8fa062055ea45b7f3315d6688c0c24587ae0eb036e60fd8c84065bb2d21a67c072f6d243c8fbf093c384fc25c25615c43ced9a6f3f0244e4c3e53964e181eea8256ccc94a970b728c50a40963b8a9e83fbbba5cfc694fac328ea5f1efffc5b1"
+    },
+    {
+      "name": "device_key_is_a_low_order_point",
+      "purpose": 1,
+      "agent_id": "agent-test-0001",
+      "session_id": "session-test-0001",
+      "message_1_hex": "54cd5d939cc5b3b9f236647c02ea1d0530e133fade6c6331bc61cad11bf2ce3756b24bedac81995c8d3093da6af5458f205a6d992f8356b185545b85d5c7fd348212f80492f668a5027d2144631c030c64b0b80cb65e2d2d7ce0db814e1c6d7b2a523ed5992d43b5a72631f13c593efc4e3abb4955053f2770fae2d8193861d7f894d49c5dbac4"
+    }
+  ],
+  "rejected_message_2_handshake": "session_io",
+  "rejected_message_2": [
+    {
+      "name": "changed_first_byte",
+      "message_2_hex": "a7fb0e4a3f6f0203aa7e93087888312c7166e9bec595a45b494142bbde77d95fa7f7ec35f5a60112d4e8e656875a0424"
+    },
+    {
+      "name": "changed_last_byte",
+      "message_2_hex": "a6fb0e4a3f6f0203aa7e93087888312c7166e9bec595a45b494142bbde77d95fa7f7ec35f5a60112d4e8e656875a0425"
+    },
+    {
+      "name": "too_short",
+      "message_2_hex": "a6fb0e4a3f6f0203aa7e93087888312c7166e9bec595a45b494142bbde77d95fa7f7ec35f5a60112d4e8e656875a04"
+    },
+    {
+      "name": "all_zero_ephemeral_key",
+      "message_2_hex": "0000000000000000000000000000000000000000000000000000000000000000a7f7ec35f5a60112d4e8e656875a0424"
+    },
+    {
+      "name": "carries_a_payload",
+      "message_2_hex": "a6fb0e4a3f6f0203aa7e93087888312c7166e9bec595a45b494142bbde77d95f9cbd50372e1bded77063d3e7869368c0d7"
+    },
+    {
+      "name": "device_pinned_another_agent_key",
+      "agent_static_public_hex": "d8598fede1a09efd021555d60c775f8fd39f3233c603b8b288e0a4be1f6ce560",
+      "message_2_hex": "a6fb0e4a3f6f0203aa7e93087888312c7166e9bec595a45b494142bbde77d95fa7f7ec35f5a60112d4e8e656875a0424"
+    }
+  ],
+  "device_names": [
+    {
+      "name": "plain",
+      "raw": "Pixel 9",
+      "clean": "Pixel 9"
+    },
+    {
+      "name": "spaces_at_the_ends",
+      "raw": "  Pixel 9  ",
+      "clean": "Pixel 9"
+    },
+    {
+      "name": "control_characters",
+      "raw": "Pixel\u001b[2J\r\n9\u0000",
+      "clean": "Pixel[2J9"
+    },
+    {
+      "name": "format_characters",
+      "raw": "Pi‮xel​ 9﻿",
+      "clean": "Pixel 9"
+    },
+    {
+      "name": "line_separators",
+      "raw": "Pixel  9 ",
+      "clean": "Pixel 9"
+    },
+    {
+      "name": "non_ascii_stays",
+      "raw": "Büro — Firefox",
+      "clean": "Büro — Firefox"
+    },
+    {
+      "name": "cut_at_100_code_points",
+      "raw": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "clean": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    },
+    {
+      "name": "space_left_at_the_cut",
+      "raw": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
+      "clean": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "nothing_left",
+      "raw": " \u0007​ ",
+      "clean": "Unknown device"
+    },
+    {
+      "name": "empty",
+      "raw": "",
+      "clean": "Unknown device"
+    }
+  ]
+}

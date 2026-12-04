@@ -5,6 +5,7 @@ import { listAgents } from '../../api/agentRepository';
 import { ErrorState } from '../../components/ErrorState';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { useSelectedAgentStore } from '../../stores/selectedAgentStore';
+import { AgentSecurityNotice } from '../agents/AgentEncryption';
 import { AgentPicker } from '../sessions/AgentPicker';
 import { resolveSelectedAgent } from '../sessions/selectAgent';
 import { WorkspaceList } from './WorkspaceList';
@@ -58,13 +59,16 @@ export function WorkspacesScreen() {
           workspaces here.
         </p>
       ) : (
-        <WorkspaceList
-          // Remount on agent change so the list, its channel and any open undo
-          // window all start clean.
-          key={resolved}
-          agentId={resolved}
-          online={selected?.online ?? false}
-        />
+        <>
+          {selected !== undefined && <AgentSecurityNotice agent={selected} />}
+          <WorkspaceList
+            // Remount on agent change so the list, its channel and any open undo
+            // window all start clean.
+            key={resolved}
+            agentId={resolved}
+            online={selected?.online ?? false}
+          />
+        </>
       )}
     </section>
   );

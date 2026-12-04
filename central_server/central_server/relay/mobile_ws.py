@@ -25,7 +25,14 @@ from ..auth.dependencies import (
 )
 from ..auth.models import MobileTokenPayload
 from ..monitoring import record_send_queue_drop
-from .envelope import CH_AUTOSCAN, CH_CONTROL, CH_SESSION_IO, encode
+from .channel_stats import MODE_PLAINTEXT, note_channel_use
+from .envelope import (
+    CH_AUTOSCAN,
+    CH_CONTROL,
+    CH_SESSION_IO,
+    SECURE_CHANNEL_MIN_PROTOCOL_VERSION,
+    encode,
+)
 from .routing import (
     WS_CLOSE_AGENT_TRANSIENT_OFFLINE,
     WS_CLOSE_AUTH_FAILED,
@@ -71,6 +78,33 @@ def _send_session_lifecycle(
             session_id,
             event,
         )
+
+
+def notify_plaintext_streams(routing: RoutingTable, agent_id: str) -> None:
+    """Tell the agent how many plaintext clients listen to each of its streams.
+
+    The message holds the full counts, so a lost one is repaired by the next.
+    Only a proto-v8 agent gets it.
+    """
+    conn = routing.get_agent(agent_id)
+    if conn is None:
+        return
+    if (conn.protocol_version or 0) < SECURE_CHANNEL_MIN_PROTOCOL_VERSION:
+        # An older agent has no handler for this notice and would log a
+        # warning for each one. It sends every stream anyway.
+        return
+    body = {"type": "plaintext_streams", **routing.plaintext_stream_counts(agent_id)}
+    if not try_enqueue_control(conn, body):
+        logger.warning(
+            "relay.plaintext_streams.drop agent=%s — agent queue full", agent_id
+        )
+
+
+def _unregister_plaintext(
+    routing: RoutingTable, agent_id: str, channel_key: str, client: MobileClient
+) -> None:
+    routing.unregister_mobile(agent_id, channel_key, client)
+    notify_plaintext_streams(routing, agent_id)
 
 
 def _request_events_snapshot(routing: RoutingTable, agent_id: str) -> None:
@@ -148,6 +182,10 @@ async def _register_mobile(
             websocket, WS_CLOSE_AUTH_FAILED, "device_revoked"
         )
         return False
+    if not channel_key.startswith("secure:"):
+        note_channel_use(websocket.app, agent_id, payload.sub, MODE_PLAINTEXT)
+        # Before the attach or snapshot notice that the caller sends next.
+        notify_plaintext_streams(routing, agent_id)
     return True
 
 
@@ -201,7 +239,7 @@ async def relay_session_io(
                 websocket, agent_id, channel_key, session_id, client, routing
             )
     finally:
-        routing.unregister_mobile(agent_id, channel_key, client)
+        _unregister_plaintext(routing, agent_id, channel_key, client)
         _send_session_lifecycle(
             routing, agent_id, session_id, "mobile_session_detach"
         )
@@ -228,7 +266,7 @@ async def relay_sessions_list(websocket: WebSocket, agent_id: str) -> None:
     try:
         await _mobile_writer(websocket, client, binary=False)
     finally:
-        routing.unregister_mobile(agent_id, channel_key, client)
+        _unregister_plaintext(routing, agent_id, channel_key, client)
 
 
 @router.websocket("/ws/events/{agent_id}")
@@ -252,7 +290,7 @@ async def relay_events(websocket: WebSocket, agent_id: str) -> None:
     try:
         await _mobile_writer(websocket, client, binary=False)
     finally:
-        routing.unregister_mobile(agent_id, channel_key, client)
+        _unregister_plaintext(routing, agent_id, channel_key, client)
 
 
 @router.websocket("/ws/autoscan/{agent_id}")

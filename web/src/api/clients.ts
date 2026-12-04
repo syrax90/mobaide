@@ -5,6 +5,8 @@ import {
   prepareAgentToken,
   refreshUserTokenIfNeeded,
 } from './auth';
+import { agentApiPath } from '../protocol/ids';
+import { BLOCKED_DETAIL } from '../securechannel/refusals';
 import type { paths as AgentPaths } from './generated/agent';
 import type { paths as CentralServerPaths } from './generated/central-server';
 
@@ -200,6 +202,49 @@ relayClient.use(bearerMiddleware(getUserToken));
 relayClient.use(reachabilityMiddleware);
 
 /**
+ * Carries one agent API call and answers with a `Response`, like `fetch`.
+ */
+export type AgentTransport = (agentId: string, request: Request) => Promise<Response>;
+
+let agentTransport: AgentTransport | null = null;
+
+/**
+ * Register the transport of the agent axis. The secure channel sets it, so a
+ * device that is enrolled with an agent sends that agent's API calls on the
+ * request channel while every call site and generated type stays as it is.
+ * A seam for the same reason as the handlers above: this file imports nothing
+ * that holds app state.
+ */
+export function setAgentTransport(next: AgentTransport | null): void {
+  agentTransport = next;
+}
+
+function refusedAgentCall(detail: string): Promise<Response> {
+  return Promise.resolve(
+    new Response(JSON.stringify({ detail }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+    }),
+  );
+}
+
+/**
+ * The `fetch` of the agent axis. The agent ID is the value that the caller
+ * gave; the URL is only checked against it. A request that is not exactly a
+ * call to that agent's API is refused before any transport sees it. With no
+ * transport registered the key state of this device is unknown, so outside a
+ * unit test nothing is sent.
+ */
+function agentFetch(agentId: string, request: Request): Promise<Response> {
+  if (agentApiPath(request.url, agentId) === null) {
+    return refusedAgentCall('The request is not a valid agent API call.');
+  }
+  if (agentTransport !== null) return agentTransport(agentId, request);
+  if (import.meta.env.MODE === 'test') return globalThis.fetch(request);
+  return refusedAgentCall(BLOCKED_DETAIL.notReady);
+}
+
+/**
  * Agent-axis client: the relay's `/proxy/{agentId}/...` catch-all strips the
  * prefix and forwards the remaining path over the tunnel, so agent-schema
  * paths resolve beneath it. The catch-all is untyped in the central-server
@@ -210,6 +255,7 @@ relayClient.use(reachabilityMiddleware);
 export function createAgentClient(agentId: string) {
   const client = createClient<AgentPaths>({
     baseUrl: `/proxy/${encodeURIComponent(agentId)}`,
+    fetch: (request) => agentFetch(agentId, request),
   });
   // Registered before the bearer so the token exists by the time it is read.
   // `ensureAgentToken` is single-flight per agent and short-circuits to the

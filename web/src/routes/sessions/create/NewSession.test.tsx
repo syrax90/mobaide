@@ -198,8 +198,8 @@ const visited: string[] = [];
 function Probe() {
   const location = useLocation();
   const navigate = useNavigate();
-  // A layout effect runs in the same commit as the DOM change, so a `waitFor`
-  // that passes on the new DOM never reads `visited` before it is recorded.
+  // A layout effect runs in the commit that renders the location below, so an
+  // assertion that sees the new URL also sees it here.
   useLayoutEffect(() => {
     visited.push(location.search);
   }, [location]);

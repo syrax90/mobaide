@@ -22,16 +22,21 @@ import pytest
 
 from mobaide.agent.pairing_qr import (
     DEFAULT_PAIRING_WEB_ORIGIN,
+    PAIRING_QR_VERSION_ENV,
     PAIRING_WEB_ORIGIN_ENV,
     ParsedQrPayload,
+    ParsedQrPayloadV2,
     PendingPairing,
     clear_pending_pairing,
     compute_trust_key_fp,
     encode_qr_payload,
+    encode_qr_payload_v2,
     format_pairing_link,
     load_pending_pairing,
+    pairing_display_payload,
     pairing_web_origin,
     parse_qr_payload,
+    parse_qr_payload_v2,
     pending_pairing_path,
     read_pinned_trust_key_fp,
     render_qr_to_terminal,
@@ -66,6 +71,27 @@ def _case_ids(cases: list[dict]) -> list[str]:
 _ENCODE_CASES = _fixture_cases("encode_cases")
 _PARSE_CASES = _fixture_cases("parse_cases")
 _LINK_CASES = _fixture_cases("link_cases")
+
+_QR_PAYLOAD_V2_FIXTURE = json.loads(
+    (
+        Path(__file__).resolve().parents[2]
+        / "tests"
+        / "protocol_fixtures"
+        / "pairing"
+        / "qr_payload_v2.json"
+    ).read_text(encoding="utf-8")
+)
+
+
+def _v2_cases(key: str) -> list[dict]:
+    cases = _QR_PAYLOAD_V2_FIXTURE[key]
+    assert cases, f"{key} is empty — the golden would assert nothing"
+    return cases
+
+
+_V2_ENCODE_CASES = _v2_cases("encode_cases")
+_V2_PARSE_CASES = _v2_cases("parse_cases")
+_V2_LINK_CASES = _v2_cases("link_cases")
 
 
 @dataclass
@@ -181,6 +207,141 @@ class TestParseQrPayload:
             trust_key_fp=expected["trust_key_fp"],
             exp_unix=expected["exp_unix"],
         )
+
+
+class TestQrPayloadV2:
+    @pytest.mark.parametrize(
+        "case", _V2_ENCODE_CASES, ids=_case_ids(_V2_ENCODE_CASES)
+    )
+    def test_encode_matches_shared_golden(self, case):
+        out = encode_qr_payload_v2(
+            relay_url=case["relay_url"],
+            nonce=case["nonce"],
+            trust_key_fp=case["trust_key_fp"],
+            exp_unix=case["exp_unix"],
+            agent_key=bytes.fromhex(case["agent_key"]),
+            pairing_secret=bytes.fromhex(case["pairing_secret"]),
+            agent_id=case["agent_id"],
+        )
+
+        assert out == case["expect"]
+
+    @pytest.mark.parametrize(
+        "case", _V2_PARSE_CASES, ids=_case_ids(_V2_PARSE_CASES)
+    )
+    def test_parse_matches_shared_golden(self, case):
+        parsed = parse_qr_payload_v2(case["raw"])
+        expected = case["expect"]
+
+        if expected is None:
+            assert parsed is None
+            return
+        assert parsed == ParsedQrPayloadV2(**expected)
+
+    @pytest.mark.parametrize(
+        "case", _V2_LINK_CASES, ids=_case_ids(_V2_LINK_CASES)
+    )
+    def test_link_matches_shared_golden(self, monkeypatch, case):
+        monkeypatch.setenv(PAIRING_WEB_ORIGIN_ENV, case["origin"])
+
+        assert format_pairing_link(case["payload"]) == case["expect"]
+
+    @pytest.mark.parametrize(
+        ("nonce", "agent_id"), [("nonce-abc", "agent-1"), ("", "")]
+    )
+    def test_encode_refuses_a_code_that_is_not_one_of_the_two_kinds(
+        self, nonce, agent_id
+    ):
+        with pytest.raises(ValueError):
+            encode_qr_payload_v2(
+                relay_url="https://relay.test",
+                nonce=nonce,
+                trust_key_fp="ff" * 32,
+                exp_unix=1,
+                agent_key=b"\xa1" * 32,
+                pairing_secret=b"\xb2" * 32,
+                agent_id=agent_id,
+            )
+
+
+class TestPairingDisplayPayload:
+    """What a pairing QR on this computer shows: version 1 until the setting
+    says 2, and then the agent key and a one-time secret of its own."""
+
+    @pytest.fixture(autouse=True)
+    def _no_setting_from_the_host(self, monkeypatch):
+        monkeypatch.delenv(PAIRING_QR_VERSION_ENV, raising=False)
+
+    def _show(self, tmp_path, payload: str) -> str:
+        return pairing_display_payload(
+            payload, prefix=tmp_path, secure_dir=tmp_path / "secure_channel"
+        )
+
+    @pytest.mark.parametrize("setting", [None, "", "1", "3", "v2", "02"])
+    def test_version_1_is_shown_and_no_key_is_made_unless_the_setting_is_2(
+        self, monkeypatch, tmp_path, setting
+    ):
+        if setting is not None:
+            monkeypatch.setenv(PAIRING_QR_VERSION_ENV, setting)
+        payload = _far_future_payload()
+
+        assert self._show(tmp_path, payload) == payload
+        assert not (tmp_path / "secure_channel").exists()
+
+    def test_version_2_adds_the_agent_key_and_a_secret_that_works_once(
+        self, monkeypatch, tmp_path
+    ):
+        from mobaide.secure_channel.store import (
+            consume_pairing_secret,
+            load_agent_key,
+        )
+
+        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "2")
+        payload = _far_future_payload()
+        version_1 = parse_qr_payload(payload)
+
+        first = parse_qr_payload_v2(self._show(tmp_path, payload))
+        second = parse_qr_payload_v2(self._show(tmp_path, payload))
+
+        secure_dir = tmp_path / "secure_channel"
+        assert (first.relay_url, first.nonce, first.trust_key_fp, first.exp_unix) == (
+            version_1.relay_url, version_1.nonce, version_1.trust_key_fp,
+            version_1.exp_unix,
+        )
+        assert first.agent_id == ""
+        assert first.agent_key == load_agent_key(secure_dir).public_key.hex()
+        assert second.agent_key == first.agent_key
+        assert second.pairing_secret != first.pairing_secret
+        assert consume_pairing_secret(secure_dir, first.pairing_secret) is True
+        assert consume_pairing_secret(secure_dir, first.pairing_secret) is False
+        assert consume_pairing_secret(secure_dir, second.pairing_secret) is True
+
+    def test_the_agent_env_file_turns_version_2_on_and_the_process_wins(
+        self, monkeypatch, tmp_path
+    ):
+        env_file = tmp_path / "mobaide_agent" / ".env"
+        env_file.parent.mkdir()
+        env_file.write_text(f"{PAIRING_QR_VERSION_ENV}=2\n", encoding="utf-8")
+        payload = _far_future_payload()
+
+        assert self._show(tmp_path, payload).startswith("MOBA2|")
+        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "1")
+        assert self._show(tmp_path, payload) == payload
+
+    def test_an_unusable_key_store_shows_version_1_and_keeps_the_key_file(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "2")
+        secure_dir = tmp_path / "secure_channel"
+        secure_dir.mkdir()
+        (secure_dir / "agent_key.json").write_text("{not json", encoding="utf-8")
+        payload = _far_future_payload()
+
+        assert self._show(tmp_path, payload) == payload
+        assert (secure_dir / "agent_key.json").read_text(encoding="utf-8") == (
+            "{not json"
+        )
+        assert not (secure_dir / "pairing_secrets.json").exists()
 
 
 class TestPairingWebOrigin:

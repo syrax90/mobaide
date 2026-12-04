@@ -32,7 +32,9 @@ private struct AgentListContent: View {
             trustKeyPinning: container.trustKeyPinning,
             deviceIdentityStore: container.deviceIdentityStore,
             tokenStore: container.tokenStore,
-            router: container.router
+            router: container.router,
+            secureEnrolment: container.secureEnrolment,
+            secureChannelStatus: container.secureChannelStatus
         ))
     }
 
@@ -41,7 +43,12 @@ private struct AgentListContent: View {
             .navigationTitle("Agents")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .top, spacing: 0) {
-                GraceBannerSection(authRepository: container.authRepository)
+                VStack(spacing: 0) {
+                    GraceBannerSection(authRepository: container.authRepository)
+                    if container.secureChannelStatus.keysUnreadable {
+                        keysUnreadableBanner
+                    }
+                }
             }
             .toolbar {
                 // The web header's brand mark: the authenticated root carries
@@ -90,7 +97,23 @@ private struct AgentListContent: View {
             .overlay { busyOverlay }
             .refreshable { await model.refresh() }
             .task { await model.observeAgents() }
-            .task { await model.refresh() }
+            .task {
+                await model.refresh()
+                #if DEBUG
+                model.scanDevPairingCodeIfRequested()
+                #endif
+            }
+            .task { container.secureChannelStatus.refresh() }
+            // Another screen asked for the scanner of this list (the agent's
+            // settings, a blocked session list).
+            .onChange(of: container.secureChannelStatus.scanRequest) { _, request in
+                guard let request else { return }
+                if let agent = model.agents.first(where: { $0.agent_id == request.agentId }) {
+                    model.startSecure(agent)
+                } else {
+                    model.startScan()
+                }
+            }
             // Both legs of the agent switch a notification deep link can drive
             // pass through here, so the connected badge follows it.
             .onChange(of: authStateModel.state, initial: true) { _, _ in
@@ -174,28 +197,45 @@ private struct AgentListContent: View {
             List {
                 ForEach(model.agents, id: \.agent_id) { agent in
                     let isConnected = agent.agent_id == model.connectedAgentId
-                    HStack(spacing: 8) {
-                        Button { model.connect(agent) } label: {
-                            AgentRow(agent: agent, isConnected: isConnected)
+                    let secureState = container.secureChannelStatus.state(of: agent)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button { model.connect(agent) } label: {
+                                AgentRow(agent: agent, isConnected: isConnected, secureState: secureState)
+                            }
+                            .buttonStyle(.plain)
+                            Spacer(minLength: 0)
+                            Menu {
+                                Button { model.openSettings(agent) } label: {
+                                    Label("Settings", systemImage: "gearshape")
+                                }
+                                .disabled(model.isConnecting)
+                                if secureState.offersEnrolment {
+                                    Button { model.startSecure(agent) } label: {
+                                        Label(SecureChannelCopy.secureAction, systemImage: "lock.shield")
+                                    }
+                                }
+                                Button { model.startReRegister(agent) } label: {
+                                    Label("Re-register", systemImage: "arrow.triangle.2.circlepath")
+                                }
+                                Button(role: .destructive) { model.startDelete(agent) } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .foregroundStyle(colors.accent)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
                         }
-                        .buttonStyle(.plain)
-                        Spacer(minLength: 0)
-                        Menu {
-                            Button { model.openSettings(agent) } label: {
-                                Label("Settings", systemImage: "gearshape")
-                            }
-                            .disabled(model.isConnecting)
-                            Button { model.startReRegister(agent) } label: {
-                                Label("Re-register", systemImage: "arrow.triangle.2.circlepath")
-                            }
-                            Button(role: .destructive) { model.startDelete(agent) } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .foregroundStyle(colors.accent)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
+                        // The reminder stays on each computer that can be
+                        // secured until this device is enrolled with it.
+                        if secureState.offersEnrolment {
+                            SecureChannelActionButton(
+                                state: secureState,
+                                onSecure: { model.startSecure(agent) },
+                                onRetry: { container.secureChannelStatus.retry() }
+                            )
                         }
                     }
                     .pixelCard(selected: isConnected)
@@ -220,6 +260,21 @@ private struct AgentListContent: View {
         .buttonStyle(.plain)
         .padding(20)
         .accessibilityLabel("Scan pairing QR")
+    }
+
+    private var keysUnreadableBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SecureChannelStateLine(state: .keysUnreadable)
+            SecureChannelActionButton(
+                state: .keysUnreadable,
+                onSecure: {},
+                onRetry: { container.secureChannelStatus.retry() }
+            )
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pixelDangerPanel()
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     @ViewBuilder
@@ -345,6 +400,7 @@ private struct PixelNumberedStep: View {
 private struct AgentRow: View {
     let agent: AgentSummaryResponse
     let isConnected: Bool
+    let secureState: SecureChannelState
 
     @Environment(\.mobaideColors) private var colors
 
@@ -363,6 +419,7 @@ private struct AgentRow: View {
                 Text(agent.online ? "Online" : "Offline")
                     .font(.footnote)
                     .foregroundStyle(colors.textMuted)
+                SecureChannelStateLine(state: secureState)
             }
         }
         .padding(.vertical, 4)
@@ -375,22 +432,40 @@ private struct AgentRow: View {
 private struct PairingSheet: View {
     @Bindable var model: AgentListModel
 
+    /// The replace-key question shows two fingerprints, and "paired, not
+    /// encrypted" shows a message and the steps: both need the room.
+    private var needsFullHeight: Bool {
+        switch model.qrPairing {
+        case .confirmingKeyReplacement, .notSecured: true
+        default: false
+        }
+    }
+
     var body: some View {
         Group {
             switch model.qrPairing {
-            case .idle:
+            case .idle where model.secureIntro == nil:
                 QrScannerView(
                     onScan: { model.onScanResult($0) },
                     onCancel: { model.onScanCancelled() }
                 )
             default:
                 NavigationStack {
-                    PairingFlowView(model: model)
-                        .padding()
-                        .navigationBarTitleDisplayMode(.inline)
+                    // A short state stays centred. Only a state that is taller
+                    // than the sheet (landscape, large text) scrolls, so its
+                    // buttons can always be reached.
+                    ViewThatFits(in: .vertical) {
+                        PairingFlowView(model: model)
+                            .padding()
+                        ScrollView {
+                            PairingFlowView(model: model)
+                                .padding()
+                        }
+                    }
+                    .navigationBarTitleDisplayMode(.inline)
                 }
                 .pixelSheet()
-                .presentationDetents([.medium])
+                .presentationDetents(needsFullHeight ? [.large] : [.medium])
             }
         }
         .interactiveDismissDisabled(model.qrPairing.isClaiming)
@@ -412,12 +487,115 @@ private struct PairingFlowView: View {
             waiting(name: name, elapsed: elapsed)
         case .waitTimedOut(_, let name, let ws):
             notOnlineYet(name: name, wsDeliveredAtClaim: ws)
+        case .securing(let name):
+            progress(name.map { "Securing the connection to ‘\($0)’…" } ?? "Securing the connection…")
+        case .confirmingKeyReplacement(_, let name, let savedFingerprint, let newFingerprint):
+            confirmingKeyReplacement(name: name, savedFingerprint: savedFingerprint, newFingerprint: newFingerprint)
         case .success(_, let name):
             success(name: name)
+        case .secured(let name):
+            secured(name: name)
+        case .notSecured(let name, let message):
+            notSecured(name: name, message: message)
         case .error(let message):
             failure(message)
         case .idle:
-            EmptyView()
+            if let agent = model.secureIntro {
+                SecureChannelIntroView(
+                    agentName: agent.name,
+                    onScan: { model.continueToScanner() },
+                    onCancel: { model.dismissPairing() }
+                )
+            }
+        }
+    }
+
+    private func confirmingKeyReplacement(
+        name: String, savedFingerprint: String, newFingerprint: String
+    ) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 32))
+                .foregroundStyle(colors.warning)
+            Text(SecureChannelCopy.replaceTitle)
+                .font(MobaideTypography.dialogTitle)
+                .foregroundStyle(colors.accent)
+                .multilineTextAlignment(.center)
+            Text(name)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(colors.text)
+            VStack(alignment: .leading, spacing: 8) {
+                fingerprintRow(SecureChannelCopy.savedKeyLabel, savedFingerprint)
+                fingerprintRow(SecureChannelCopy.newKeyLabel, newFingerprint)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(SecureChannelCopy.replaceDetail)
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(colors.textMuted)
+            HStack(spacing: 12) {
+                Button(SecureChannelCopy.cancel, role: .cancel) { model.dismissPairing() }
+                    .buttonStyle(.pixel)
+                Button(SecureChannelCopy.replaceConfirm) { model.confirmKeyReplacement() }
+                    .buttonStyle(.pixelDanger)
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func fingerprintRow(_ label: String, _ fingerprint: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(colors.textMuted)
+            Text(fingerprint)
+                .font(MobaideTypography.code)
+                .foregroundStyle(colors.text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func secured(name: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(colors.ok)
+            Text(SecureChannelCopy.encrypted)
+                .font(MobaideTypography.dialogTitle)
+                .foregroundStyle(colors.accent)
+            Text(name)
+                .font(.callout)
+                .foregroundStyle(colors.text)
+            Text(SecureChannelCopy.encryptedDetail)
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(colors.textMuted)
+            Button("OK") { model.dismissPairing() }
+                .buttonStyle(.pixelPrimary)
+        }
+    }
+
+    private func notSecured(name: String, message: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "lock.open")
+                .font(.system(size: 40))
+                .foregroundStyle(colors.warning)
+            Text(SecureChannelCopy.notEncrypted)
+                .font(MobaideTypography.dialogTitle)
+                .foregroundStyle(colors.accent)
+                .multilineTextAlignment(.center)
+            Text(name)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(colors.text)
+            Text(message)
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(colors.textMuted)
+            SecureChannelSteps()
+            Button("Close") { model.dismissPairing() }
+                .buttonStyle(.pixelPrimary)
         }
     }
 

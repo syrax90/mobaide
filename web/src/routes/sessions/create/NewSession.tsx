@@ -30,6 +30,7 @@ import {
   saveSessionModeOrder,
 } from '../../../api/sessionModeOrderRepository';
 import { ErrorState } from '../../../components/ErrorState';
+import { AgentBlockNotice, useAgentBlock } from '../../agents/AgentEncryption';
 import { trimTrailingSeparator } from '../../../lib/pathCompletion';
 import { queryKeys, wsBackedQueryOptions } from '../../../lib/queryKeys';
 import type { SessionResponse } from '../../../protocol/dto/session';
@@ -71,6 +72,7 @@ import {
   chatAgentKind,
   type StartScanRequest,
 } from './buildCreateRequest';
+import { useSecureChannelStore } from '../../../securechannel/runtime';
 import { ResumeSessionDialog } from './ResumeSessionDialog';
 import { parkAutoScanDraft, takeAutoScanDraft } from './autoScanDraft';
 import { useAutoScanSources } from './useAutoScanSources';
@@ -222,6 +224,8 @@ export function NewSession() {
     enabled: resolvedAgentId !== '',
     ...wsBackedQueryOptions,
   });
+  // The secure channel refused the call: a Retry cannot help, the reason can.
+  const block = useAgentBlock(resolvedAgentId);
 
   const customTypes = useQuery({
     queryKey: queryKeys.customAgentTypes(),
@@ -688,7 +692,9 @@ export function NewSession() {
       void navigate(terminalPath(resolvedAgentId, session.session_id), { replace: true });
     },
     onError: (cause, request) => {
-      const failure = classifyCreateError(cause, request);
+      const failure = classifyCreateError(cause, request, {
+        encrypted: useSecureChannelStore.getState().pinned.has(resolvedAgentId),
+      });
       if (failure.kind === 'codexAuthRequired') {
         // A Codex resume, too: the sign-in re-sends that same request.
         pendingRequest.current = request;
@@ -940,10 +946,14 @@ export function NewSession() {
       {workspaces.isPending ? (
         <p className="page-note state-loading">Loading workspaces…</p>
       ) : workspaces.isError ? (
-        <ErrorState
-          message="Failed to load workspaces."
-          onRetry={() => void workspaces.refetch()}
-        />
+        block !== null ? (
+          <AgentBlockNotice block={block} />
+        ) : (
+          <ErrorState
+            message="Failed to load workspaces."
+            onRetry={() => void workspaces.refetch()}
+          />
+        )
       ) : location.step === 'workspace' ? (
         <WorkspaceStep
           agentId={resolvedAgentId}

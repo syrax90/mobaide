@@ -82,6 +82,7 @@ class ChatViewModelSignInTest {
     private fun createViewModel(): ChatViewModel =
         ChatViewModel(
             savedStateHandle = SavedStateHandle(mapOf("sessionId" to "chat-1")),
+            forkWatcher = mockk(relaxed = true),
             sessionRepository = sessionRepository,
             customAgentTypesRepository = mockk { every { observeTypes() } returns MutableStateFlow(emptyList()) },
             templatesRepository = mockk(relaxed = true),

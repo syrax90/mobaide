@@ -14,6 +14,7 @@ import { useDeferredCommit } from '../../lib/useDeferredCommit';
 import { forceReconnectAgentEvents, useAgentEvents } from '../../realtime';
 import { useToastStore } from '../../stores/toastStore';
 import { UndoBar } from '../../components/UndoBar';
+import { useAgentBlock } from '../agents/AgentEncryption';
 import { WorkspaceFormDialog } from './WorkspaceFormDialog';
 import { WorkspaceRow } from './WorkspaceRow';
 import { moveAnnouncement, moveItem, reconcileOrder } from './reorder';
@@ -34,6 +35,9 @@ export function WorkspaceList({ agentId, online }: WorkspaceListProps) {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
 
   useAgentEvents(agentId);
+  // While encryption blocks the computer, every call answers 503. The block
+  // above the list says why and carries the action.
+  const block = useAgentBlock(agentId);
 
   const workspaces = useQuery({
     queryKey: queryKeys.workspaces(agentId),
@@ -183,7 +187,9 @@ export function WorkspaceList({ agentId, online }: WorkspaceListProps) {
       ) : workspaces.isPending ? (
         <p className="page-note">Loading workspaces…</p>
       ) : workspaces.isError ? (
-        <p className="auth-error">Failed to load workspaces.</p>
+        block !== null ? null : (
+          <p className="auth-error">Failed to load workspaces.</p>
+        )
       ) : visible.length === 0 ? (
         <p className="empty-state">No workspaces yet. Create one to get started.</p>
       ) : (

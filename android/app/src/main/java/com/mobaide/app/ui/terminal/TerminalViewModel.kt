@@ -79,6 +79,9 @@ enum class ConnectionState { Live, Reconnecting, ReplayingBuffer, Suspended }
 /** Ctrl+A (0x01) + Ctrl+K (0x0B) — clears the PTY's current input line via
  *  readline line-edit keys (no SIGINT, unlike Ctrl+C), so a composer send never
  *  concatenates onto stale prompt text and a running task is never interrupted.
+ *  The agent swaps them for the clear of a program that lacks these keys (Esc at
+ *  the cmd.exe prompt, the tty kill character in canonical mode; PROTOCOL.md,
+ *  "line clear on submit").
  *  Holds the two raw control bytes; [TerminalViewModelSendInputTest] asserts them. */
 private const val CLEAR_INPUT_LINE = ""
 

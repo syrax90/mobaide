@@ -16,6 +16,10 @@ final class AppContainer {
     let terminalDisplayStore: TerminalDisplayStore
     let themeStore: ThemeStore
     let trustKeyPinning: TrustKeyPinning
+    let secureChannelKeyring: SecureChannelKeyring
+    let secureChannelStatus: SecureChannelStatus
+    let secureEnrolment: SecureEnrolment
+    let secureRequests: SecureRequestRouter
     let sessionManager: SessionManager
     let agentTokenProvider: SessionAgentTokenProvider
     let userTokenProvider: SessionUserTokenProvider
@@ -53,6 +57,7 @@ final class AppContainer {
     let appLifecycleController: AppLifecycleController
     let pushRegistrationCoordinator: PushRegistrationCoordinator
 
+    private let secureChannelReports: AsyncStream<SecureChannelReport>
     private var started = false
 
     init() {
@@ -87,13 +92,29 @@ final class AppContainer {
             tokenStore.clear()
             connectionStore.clear()
         }
+        let secureChannelKeyring = SecureChannelKeyring(userIdentityStore: userIdentityStore)
         let sessionManager = SessionManager(
             tokenStore: tokenStore,
             userIdentityStore: userIdentityStore,
             preferencesStore: preferencesStore,
             connectionStore: connectionStore,
+            secureChannelKeys: secureChannelKeyring,
             initialState: initialState
         )
+        // Every WebSocket and every API call to an agent goes through these
+        // two: for an agent with a pinned key they open only secure connections.
+        let secureChannelReporter = SecureChannelReporter()
+        let secureTransports = SecureTransportFactory(
+            keyring: secureChannelKeyring,
+            device: { [deviceIdentityStore] in
+                SecureDeviceIdentity(
+                    id: deviceIdentityStore.getOrCreateDeviceId(),
+                    name: deviceIdentityStore.getDeviceName()
+                )
+            },
+            reporter: secureChannelReporter
+        )
+        let secureRequests = SecureRequestRouter(keyring: secureChannelKeyring, transports: secureTransports)
 
         let agentTokenProvider = SessionAgentTokenProvider(
             tokenStore: tokenStore,
@@ -103,8 +124,14 @@ final class AppContainer {
         let sessionInvalidator = SessionInvalidatorAdapter(sessionManager: sessionManager)
 
         let agentAPI = AgentAPI(
-            baseURL: { [tokenStore] in tokenStore.getEffectiveBaseUrl() },
-            tokens: agentTokenProvider
+            agent: { [tokenStore] in
+                guard let relay = tokenStore.getRelayServerUrl(), let agentId = tokenStore.getAgentId() else {
+                    return nil
+                }
+                return RelayRouting.AgentAddress(relayServerURL: relay, agentId: agentId)
+            },
+            tokens: agentTokenProvider,
+            secure: secureRequests
         )
         let centralAPI = CentralAPI(
             centralServerURL: AppConfig.centralServerURL,
@@ -143,7 +170,7 @@ final class AppContainer {
             state: ConversionStateStore()
         )
 
-        let webSocketFactory = WebSocketCoreFactory.live()
+        let webSocketFactory = WebSocketCoreFactory.live(transportFactory: secureTransports)
         let agentEventBus = AgentEventBus(
             webSocketFactory: webSocketFactory,
             sessionManager: sessionManager,
@@ -180,6 +207,34 @@ final class AppContainer {
         self.terminalDisplayStore = terminalDisplayStore
         self.themeStore = themeStore
         self.trustKeyPinning = trustKeyPinning
+        self.secureChannelKeyring = secureChannelKeyring
+        self.secureChannelReports = secureChannelReporter.reports
+        self.secureRequests = secureRequests
+        self.secureChannelStatus = SecureChannelStatus(
+            keyring: secureChannelKeyring,
+            isAgentOnline: { [agentRepository] agentId in agentRepository.agent(id: agentId)?.online == true }
+        )
+        self.secureEnrolment = SecureEnrolment(
+            keyring: secureChannelKeyring,
+            transports: secureTransports,
+            requests: secureRequests,
+            sessionManager: sessionManager,
+            userIdentityStore: userIdentityStore,
+            tokenStore: tokenStore,
+            agentTokens: agentTokenProvider,
+            mintToken: { [centralAPI, deviceIdentityStore] userToken, agentId in
+                try await centralAPI.getMobileTokens(
+                    userToken: userToken,
+                    agentId: agentId,
+                    request: MobileTokenRequest(
+                        mobile_device_id: deviceIdentityStore.getOrCreateDeviceId(),
+                        mobile_device_name: deviceIdentityStore.getDeviceName(),
+                        platform: "ios"
+                    )
+                ).access_token
+            },
+            relayServerURL: { [tokenStore] in tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL }
+        )
         self.sessionManager = sessionManager
         self.agentTokenProvider = agentTokenProvider
         self.userTokenProvider = userTokenProvider
@@ -352,8 +407,17 @@ final class AppContainer {
         self.appLifecycleController = AppLifecycleController(
             coordinator: attentionCoordinator,
             agentEventBus: agentEventBus,
-            terminalSessionStore: terminalSessionStore
+            terminalSessionStore: terminalSessionStore,
+            // A request channel that was open when the app was suspended is
+            // dead: the next call opens a new one.
+            onResume: { [secureRequests, secureTransports] in
+                secureTransports.enforceConfirmLimits()
+                await secureRequests.closeAll()
+            }
         )
+        secureChannelStatus.onRetry = { [agentEventBus] in
+            Task { await agentEventBus.forceReconnect() }
+        }
         self.pushRegistrationCoordinator = PushRegistrationCoordinator(
             authStates: { sessionManager.authStates() },
             requestRegistration: {
@@ -400,6 +464,14 @@ final class AppContainer {
         started = true
         reviewPromptCoordinator.recordLaunch()
         authStateModel.bind(to: sessionManager)
+        // The device key of an account that signed in before this version.
+        await sessionManager.prepareSecureChannelKeys()
+        secureChannelStatus.start(reports: secureChannelReports, authStates: sessionManager.authStates())
+        Task { [sessionManager, secureRequests] in
+            for await state in sessionManager.authStateChanges() where state == .unauthenticated {
+                await secureRequests.closeAll()
+            }
+        }
         // Launch-time version gate (pre-WebSocket, Android `onResume` parity):
         // flips to the upgrade takeover when the server speaks a wire protocol
         // this build cannot. Non-blocking — a network error is a no-op.

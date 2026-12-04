@@ -11,14 +11,17 @@ final class AppLifecycleController {
     private let coordinator: AttentionCoordinator
     private let agentEventBus: AgentEventBus
     private let terminalSessionStore: TerminalSessionStore
+    private let onResume: @Sendable () async -> Void
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var didEnterBackground = false
 
     init(
         coordinator: AttentionCoordinator,
         agentEventBus: AgentEventBus,
-        terminalSessionStore: TerminalSessionStore
+        terminalSessionStore: TerminalSessionStore,
+        onResume: @escaping @Sendable () async -> Void = {}
     ) {
+        self.onResume = onResume
         self.coordinator = coordinator
         self.agentEventBus = agentEventBus
         self.terminalSessionStore = terminalSessionStore
@@ -50,7 +53,10 @@ final class AppLifecycleController {
             // teardown cancels this reconcile too — otherwise a slow snapshot
             // could re-post the previous agent's alerts after removeAll().
             coordinator.reconcileCancellable()
-            Task { [agentEventBus] in await agentEventBus.forceReconnect() }
+            Task { [agentEventBus, onResume] in
+                await onResume()
+                await agentEventBus.forceReconnect()
+            }
         default:
             break
         }

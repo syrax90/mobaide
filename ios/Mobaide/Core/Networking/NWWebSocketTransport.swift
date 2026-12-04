@@ -33,7 +33,7 @@ struct NWWebSocketTransportFactory: WebSocketTransportFactory {
 ///   the token-refreshing URL provider. `.upgradeRejected(statusCode:)`
 ///   exists for transports/intermediaries that do surface a real 401
 ///   (PROTOCOL.md: HTTP 401 at upgrade ≡ token rejected).
-final class NWWebSocketConnection: WebSocketTransportConnection, @unchecked Sendable {
+final class NWWebSocketConnection: TerminableTransportConnection, @unchecked Sendable {
     let events: AsyncStream<WebSocketTransportEvent>
 
     private let connection: NWConnection
@@ -112,6 +112,11 @@ final class NWWebSocketConnection: WebSocketTransportConnection, @unchecked Send
 
     func cancel() {
         cancelPing()
+        connection.cancel()
+    }
+
+    func terminate(code: UInt16) {
+        emitCloseAndFinish(code: code, reason: "")
         connection.cancel()
     }
 

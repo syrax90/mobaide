@@ -261,6 +261,7 @@ def _clean_env(monkeypatch):
         agents.PI_ACP_COMMAND_ENV,
         agents.REAL_IN_TEST_ENV,
         "CLAUDE_CODE_EXECUTABLE",
+        agents.CLAUDE_ARTIFACT_ENV,
         "CODEX_PATH",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -458,6 +459,22 @@ class TestPrepare:
         plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
 
         assert "CLAUDE_CODE_EXECUTABLE" not in plan.env
+
+    async def test_plan_turns_on_claude_artifacts(self, bin_dir):
+        spec = ClaudeChatSpec(FakeLauncher(), command_override="adapter")
+
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert plan.env[agents.CLAUDE_ARTIFACT_ENV] == "1"
+
+    async def test_user_artifact_choice_is_kept(self, bin_dir):
+        launcher = FakeLauncher()
+        launcher.env[agents.CLAUDE_ARTIFACT_ENV] = "0"
+        spec = ClaudeChatSpec(launcher, command_override="adapter")
+
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert plan.env[agents.CLAUDE_ARTIFACT_ENV] == "0"
 
     async def test_no_command_raises_unavailable(self, bin_dir):
         spec = ClaudeChatSpec(FakeLauncher())

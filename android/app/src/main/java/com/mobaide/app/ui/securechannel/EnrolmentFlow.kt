@@ -1,0 +1,121 @@
+package com.mobaide.app.ui.securechannel
+
+import com.mobaide.app.data.securechannel.EnrolResult
+import com.mobaide.app.data.securechannel.EnrolmentCodeCheck
+import com.mobaide.app.data.securechannel.SecureChannelEnrolment
+import com.mobaide.app.ui.agents.ParsedQrPairingPayload
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/** The dialog of one enrolment. No state holds a key or a secret. */
+sealed interface EnrolDialogState {
+    data object Hidden : EnrolDialogState
+
+    /** [agentName] is empty while the code is checked. */
+    data class Working(val agentName: String) : EnrolDialogState
+
+    data class ConfirmReplace(
+        val agentName: String,
+        val savedFingerprint: String,
+        val newFingerprint: String,
+    ) : EnrolDialogState
+
+    /** [afterPairing] is true when the same scan also paired the computer. */
+    data class Done(val agentName: String, val afterPairing: Boolean) : EnrolDialogState
+
+    data class Failed(val message: String) : EnrolDialogState
+}
+
+/** The values of one enrolment. It holds the pairing secret, so it is in no UI state and it never prints. */
+class EnrolmentRequest(
+    val agentId: String,
+    val agentName: String,
+    val agentKey: String,
+    val pairingSecret: String,
+) {
+    override fun toString(): String = "EnrolmentRequest"
+}
+
+/**
+ * The steps of one enrolment for a screen: check the code, enrol, ask before a
+ * pinned key is replaced. The owner shows [state] with `EnrolmentDialogs`.
+ */
+class EnrolmentFlow(
+    private val enrolment: SecureChannelEnrolment,
+    private val scope: CoroutineScope,
+) {
+    private val _state = MutableStateFlow<EnrolDialogState>(EnrolDialogState.Hidden)
+    val state: StateFlow<EnrolDialogState> = _state.asStateFlow()
+
+    private var pending: EnrolmentRequest? = null
+    private var afterPairing = false
+    private var job: Job? = null
+
+    /** A scanned enrolment code: the code shown by `mobaide-agent devices add`. */
+    fun startFromCode(code: ParsedQrPairingPayload) {
+        job?.cancel()
+        _state.value = EnrolDialogState.Working("")
+        job = scope.launch {
+            when (val check = enrolment.checkEnrolmentCode(code.relayUrl, code.agentId, code.expUnix)) {
+                is EnrolmentCodeCheck.Refused -> _state.value = EnrolDialogState.Failed(check.message)
+                is EnrolmentCodeCheck.Accepted -> {
+                    pending = EnrolmentRequest(code.agentId, check.agentName, code.agentKey, code.pairingSecret)
+                    afterPairing = false
+                    run(replace = false)
+                }
+            }
+        }
+    }
+
+    /** The second half of a pairing with a `MOBA2` code, when the computer is online. */
+    fun startAfterPairing(request: EnrolmentRequest) {
+        job?.cancel()
+        pending = request
+        afterPairing = true
+        job = scope.launch { run(replace = false) }
+    }
+
+    fun confirmReplace() {
+        if (_state.value !is EnrolDialogState.ConfirmReplace) return
+        job = scope.launch { run(replace = true) }
+    }
+
+    fun fail(message: String) {
+        job?.cancel()
+        pending = null
+        _state.value = EnrolDialogState.Failed(message)
+    }
+
+    fun dismiss() {
+        if (_state.value is EnrolDialogState.Working) return
+        pending = null
+        _state.value = EnrolDialogState.Hidden
+    }
+
+    private suspend fun run(replace: Boolean) {
+        val request = pending ?: return
+        _state.value = EnrolDialogState.Working(request.agentName)
+        val result = enrolment.enrol(request.agentId, request.agentKey, request.pairingSecret, replace)
+        _state.value = when (result) {
+            EnrolResult.Enrolled -> {
+                pending = null
+                EnrolDialogState.Done(request.agentName, afterPairing)
+            }
+            is EnrolResult.ConfirmReplace -> EnrolDialogState.ConfirmReplace(
+                agentName = request.agentName,
+                savedFingerprint = result.savedFingerprint,
+                newFingerprint = result.newFingerprint,
+            )
+            is EnrolResult.Failed -> {
+                pending = null
+                EnrolDialogState.Failed(
+                    if (afterPairing) SecureChannelCopy.pairedNotEncrypted(result.message) else result.message,
+                )
+            }
+        }
+    }
+}

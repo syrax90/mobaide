@@ -209,11 +209,19 @@ from mobaide.acp.wire import (
 )
 
 from mobaide import __version__
+from mobaide.secure_channel.connections import CLOSE_OPEN_REFUSED, SecureConnections
+from mobaide.secure_channel.state import SecureChannelState
 from .config import RelayConfig
+from .secure_handlers import (
+    RequestIdMemory,
+    open_secure_handler,
+    record_device_enrolled,
+)
 from .envelope import (
     CH_AUTOSCAN,
     CH_CONTROL,
     CH_EVENTS,
+    CH_SECURE,
     CH_SESSION_IO,
     CH_SESSIONS_LIST,
     MIN_CLIENT_PROTOCOL_VERSION,
@@ -447,6 +455,51 @@ def _state_frame(status: str, pid: int | None = None) -> bytes:
     return FRAME_STATE + json.dumps(payload).encode("utf-8")
 
 
+def session_handshake_frames(session: Any):
+    """The frames a client gets when it attaches: state, then the replay.
+
+    ``FRAME_REPLAY``, the output chunks, ``FRAME_REPLAY_END``. The plaintext
+    tunnel and each secure connection send the same frames.
+    """
+    yield _state_frame(_STATE_MAP.get(session.state, "running"), session.pid)
+    yield FRAME_REPLAY
+    if is_chat_session(session):
+        # Chat clients ask for the timeline with a ``sync`` command; a client
+        # without chat support shows this notice instead.
+        yield FRAME_OUTPUT + LEGACY_CLIENT_NOTICE
+        yield FRAME_REPLAY_END
+        return
+    # The ring is DA-stripped at write time inside ``_append_ring``;
+    # ``iter_ring_chunks`` takes a single snapshot of the (already clean) ring
+    # and yields chunks of ``REPLAY_CHUNK_BYTES`` each.
+    emitted_any = False
+    for chunk in session.iter_ring_chunks():
+        yield FRAME_OUTPUT + chunk
+        emitted_any = True
+    if not emitted_any:
+        yield FRAME_OUTPUT
+    yield FRAME_REPLAY_END
+
+
+async def session_event_frame(
+    session_manager: Any, session_id: str, event: SessionEvent
+) -> bytes | None:
+    """The session frame for one live event, or ``None`` when it has none.
+
+    The plaintext tunnel and each secure connection send the same frames.
+    """
+    if event.event_type == "output" and event.data:
+        return FRAME_OUTPUT + event.data
+    if event.event_type == "chat" and event.data:
+        return FRAME_CHAT + event.data
+    if event.event_type in _EVENT_TO_STATUS:
+        session = await session_manager.get_session(session_id)
+        return _state_frame(
+            _EVENT_TO_STATUS[event.event_type], session.pid if session else None
+        )
+    return None
+
+
 def _attention_user_event(payload: object) -> dict[str, object] | None:
     """Build the CH_CONTROL ``user_event`` message for a ``session.attention``
     bus event, or ``None`` when the bus payload is malformed.
@@ -506,6 +559,7 @@ class RelayClient:
         broadcaster: Any,  # SessionListBroadcaster
         app_state: Any,  # FastAPI app.state (for fanout access)
         allow_insecure_ws: bool = False,
+        secure_channel: SecureChannelState | None = None,
     ) -> None:
         self._config = config
         self._session_manager = session_manager
@@ -592,6 +646,40 @@ class RelayClient:
         self._unknown_session_input_total = 0
         self._unknown_session_notified: set[str] = set()
 
+        # Requests that the tunnel reader used to run one at a time still run
+        # one at a time, now that devices also send them on their own
+        # request-channel connections.
+        self._inline_proxy_lock = asyncio.Lock()
+        # Plaintext listeners at the relay, as the relay reports them
+        # (``plaintext_streams``). While a count is zero the agent sends that
+        # stream only inside secure connections. A relay from before proto-v8
+        # reports nothing, and then every stream goes out as before.
+        self._plaintext_demand = False
+        self._plaintext_events = 0
+        self._plaintext_sessions_list = 0
+        self._plaintext_sessions: dict[str, int] = {}
+        self._plaintext_list_tasks: set[asyncio.Task] = set()
+        # Secure channel connections (proto-v8). ``None`` when this agent has
+        # no usable key store: it then speaks only the plaintext paths.
+        self._secure: SecureConnections | None = None
+        self._request_ids = RequestIdMemory()
+        # Request-channel requests that started. Each one runs to its end
+        # when its device connection closes, as a proxy request does: a
+        # half-run request with a claimed ID would answer a repeat with a
+        # false "it ran". Only stop() cancels them.
+        self._secure_request_tasks: set[asyncio.Task] = set()
+        if secure_channel is not None:
+            self._secure = SecureConnections(
+                agent_id=lambda: self._config.agent_id,
+                agent_key=secure_channel.agent_key,
+                devices=secure_channel.devices,
+                directory=secure_channel.directory,
+                send_frame=self._send_secure_frame,
+                request_close=self._request_secure_close,
+                open_handler=lambda conn: open_secure_handler(self, conn),
+                on_enrolled=record_device_enrolled,
+            )
+
     async def start(self) -> None:
         """Start the relay client background task."""
         self._stopping = False
@@ -609,6 +697,8 @@ class RelayClient:
         """Gracefully shut down the relay client."""
         self._stopping = True
         self._cancel_all_subtasks()
+        if self._secure is not None:
+            self._secure.close_all()
         for task in [
             *self._voice_proxy_tasks,
             *self._settings_proxy_tasks,
@@ -619,6 +709,7 @@ class RelayClient:
             *self._files_proxy_tasks,
             *self._version_proxy_tasks,
             *self._session_create_tasks,
+            *self._secure_request_tasks,
         ]:
             task.cancel()
         if self._task and not self._task.done():
@@ -745,6 +836,10 @@ class RelayClient:
             finally:
                 self._cancel_all_subtasks()
                 self._ws = None
+                if self._secure is not None:
+                    # The relay closes the device side of each connection
+                    # when this tunnel goes away.
+                    self._secure.close_all()
 
     def set_manifest_update_callback(self, callback: Any) -> None:
         """Register an async callback fired with (manifest_body, signature_b64,
@@ -807,9 +902,7 @@ class RelayClient:
             "token": self._config.agent_token,
             "protocol_version": PROTOCOL_VERSION,
             "agent_version": __version__,
-            "capabilities": (
-                {"uninstall": True} if self._on_uninstall_requested else {}
-            ),
+            "capabilities": self._handshake_capabilities(),
         })
         await ws.send(auth_msg)
         raw = await asyncio.wait_for(ws.recv(), timeout=10.0)
@@ -829,12 +922,99 @@ class RelayClient:
             raise AgentUninstallRequested("Relay removed this agent")
         if msg_type != "auth_ok":
             raise ConnectionError(f"Relay auth failed: {resp}")
+        relay_capabilities = resp.get("capabilities")
+        self._plaintext_demand = (
+            isinstance(relay_capabilities, dict)
+            and relay_capabilities.get("plaintext_streams") is True
+        )
+        self._plaintext_events = 0
+        self._plaintext_sessions_list = 0
+        self._plaintext_sessions = {}
         self._latest_manifest = {
             "version": resp.get("latest_agent_version"),
             "manifest_body": resp.get("manifest_body"),
             "manifest_signature": resp.get("manifest_signature"),
         }
         await self._maybe_dispatch_manifest_update(self._latest_manifest)
+
+    def _handle_plaintext_streams(self, ctrl: dict) -> None:
+        """Take the relay's count of plaintext listeners for each stream."""
+
+        def count(value: object) -> int:
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                return value
+            return 0
+
+        sessions = ctrl.get("sessions")
+        list_listeners_before = self._plaintext_sessions_list
+        self._plaintext_events = count(ctrl.get("events"))
+        self._plaintext_sessions_list = count(ctrl.get("sessions_list"))
+        if not list_listeners_before and self._plaintext_sessions_list:
+            # A list client that stayed connected through a new tunnel has
+            # no other way to get the current list.
+            self._spawn_plaintext_session_list()
+        self._plaintext_sessions = (
+            {
+                str(session_id): count(listeners)
+                for session_id, listeners in list(sessions.items())[:4096]
+                if count(listeners)
+            }
+            if isinstance(sessions, dict)
+            else {}
+        )
+
+    def _spawn_plaintext_session_list(self) -> None:
+        ws = self._ws
+        if ws is None:
+            return
+
+        async def send() -> None:
+            try:
+                await ws.send(
+                    encode(
+                        CH_SESSIONS_LIST,
+                        "",
+                        orjson.dumps(_list_session_dicts(self._session_manager)),
+                    )
+                )
+            except Exception:
+                logger.debug("relay.sessions_list_send_failed", exc_info=True)
+
+        task = asyncio.create_task(send(), name="relay-sessions-list-once")
+        self._plaintext_list_tasks.add(task)
+        task.add_done_callback(self._plaintext_list_tasks.discard)
+
+    def _plaintext_session_wanted(self, session_id: str) -> bool:
+        return not self._plaintext_demand or session_id in self._plaintext_sessions
+
+    def _plaintext_events_wanted(self) -> bool:
+        return not self._plaintext_demand or self._plaintext_events > 0
+
+    def _plaintext_sessions_list_wanted(self) -> bool:
+        return not self._plaintext_demand or self._plaintext_sessions_list > 0
+
+    def _handshake_capabilities(self) -> dict[str, bool]:
+        capabilities: dict[str, bool] = {}
+        if self._on_uninstall_requested:
+            capabilities["uninstall"] = True
+        if self._secure is not None:
+            capabilities["secure_channel"] = True
+        return capabilities
+
+    async def _send_secure_frame(self, connection_id: str, data: bytes) -> None:
+        """Put one handshake message or one record of a secure connection on the tunnel."""
+        ws = self._ws
+        if ws is None:
+            raise ConnectionError("relay tunnel is down")
+        await ws.send(encode(CH_SECURE, connection_id, data))
+
+    async def _request_secure_close(self, connection_id: str, code: int) -> None:
+        """Ask the relay to close the device side of a secure connection."""
+        ws = self._ws
+        if ws is None:
+            return
+        notice = {"type": "secure_close", "connection_id": connection_id, "code": code}
+        await ws.send(encode(CH_CONTROL, "", json.dumps(notice).encode()))
 
     async def _maybe_dispatch_manifest_update(
         self, manifest: dict[str, object]
@@ -874,6 +1054,9 @@ class RelayClient:
             self._enqueue_session_input(session_id, payload, ws)
         elif channel == CH_AUTOSCAN:
             self._deliver_autoscan_inbound(session_id, payload)
+        elif channel == CH_SECURE:
+            if self._secure is not None:
+                self._secure.handle_frame(session_id, payload)
         elif channel == CH_CONTROL:
             await self._handle_control(payload, ws)
 
@@ -931,49 +1114,26 @@ class RelayClient:
             await self._handle_stop_session(ctrl, ws)
 
         elif msg_type == "proxy_request":
-            path = str(ctrl.get("path", ""))
-            if path.startswith(_VOICE_PATH_PREFIX):
-                self._spawn_voice_proxy(ctrl)
-            elif path == _AGENT_SETTINGS_PATH or path.startswith(_AGENT_SETTINGS_PATH + "/"):
-                self._spawn_settings_proxy(ctrl)
-            elif (
-                match_chat_sessions_route(path) is not None
-                or match_chat_session_route(path) is not None
-            ):
-                self._spawn_chat_proxy(ctrl)
-            elif (
-                path.startswith(_AUTOSCAN_GITHUB_PREFIX)
-                or path == "/api/autoscan/start"
-                or _LINEAR_DISCOVERY_ROUTE.match(path)
-            ):
-                self._spawn_autoscan_proxy(ctrl, ws)
-            elif _GIT_ITEMS_DELETE_ROUTE.match(path):
-                self._spawn_git_proxy(ctrl)
-            elif _GIT_WORKTREE_BASES_ROUTE.match(path):
-                self._spawn_aside(
-                    ctrl,
-                    self._worktree_bases_tasks,
-                    MAX_WORKTREE_BASES_TASKS,
-                    self._run_git_proxy,
-                    "relay-worktree-bases",
-                )
-            elif _SESSION_FILES_ROUTE.match(path):
-                self._spawn_files_proxy(ctrl)
-            elif path == "/api/version":
-                self._spawn_aside(
-                    ctrl,
-                    self._version_proxy_tasks,
-                    MAX_VERSION_PROXY_TASKS,
-                    lambda c: self._run_proxy_aside(c, ws),
-                    "relay-version",
-                )
-            elif (
-                path == "/api/sessions"
-                and str(ctrl.get("method", "GET")).upper() == "POST"
-            ):
-                self._spawn_session_create(ctrl, ws)
+            # Only the request channel sets a reply target; the relay cannot.
+            ctrl.pop("_reply", None)
+            await self._route_proxy_request(ctrl, ws)
+
+        elif msg_type == "plaintext_streams":
+            self._handle_plaintext_streams(ctrl)
+
+        elif msg_type == "secure_open":
+            if self._secure is not None:
+                self._secure.handle_open(ctrl)
             else:
-                await self._handle_proxy_request(ctrl, ws)
+                # No usable key store: refuse at once, so the device does not
+                # wait for a handshake answer that cannot come.
+                connection_id = ctrl.get("connection_id")
+                if isinstance(connection_id, str) and connection_id:
+                    await self._request_secure_close(connection_id, CLOSE_OPEN_REFUSED)
+
+        elif msg_type == "secure_close":
+            if self._secure is not None:
+                self._secure.handle_close(ctrl)
 
         elif msg_type == "open_autoscan":
             await self._handle_open_autoscan(ctrl, ws)
@@ -1009,6 +1169,63 @@ class RelayClient:
                 msg_type, self._unknown_control_type_total,
             )
 
+    async def _route_proxy_request(self, ctrl: dict, ws: ClientConnection) -> None:
+        """Run one agent API request and deliver its response.
+
+        The request comes from the relay's HTTP proxy, or from a device on the
+        secure request channel (``ctrl["_reply"]`` then takes the response).
+        Slow routes run aside, so they hold up neither the tunnel reader nor
+        the device connection.
+        """
+        path = str(ctrl.get("path", ""))
+        if path.startswith(_VOICE_PATH_PREFIX):
+            self._spawn_voice_proxy(ctrl)
+        elif path == _AGENT_SETTINGS_PATH or path.startswith(_AGENT_SETTINGS_PATH + "/"):
+            self._spawn_settings_proxy(ctrl)
+        elif (
+            match_chat_sessions_route(path) is not None
+            or match_chat_session_route(path) is not None
+        ):
+            self._spawn_chat_proxy(ctrl)
+        elif (
+            path.startswith(_AUTOSCAN_GITHUB_PREFIX)
+            or path == "/api/autoscan/start"
+            or _LINEAR_DISCOVERY_ROUTE.match(path)
+        ):
+            self._spawn_autoscan_proxy(ctrl, ws)
+        elif _GIT_ITEMS_DELETE_ROUTE.match(path):
+            self._spawn_git_proxy(ctrl)
+        elif _GIT_WORKTREE_BASES_ROUTE.match(path):
+            self._spawn_aside(
+                ctrl,
+                self._worktree_bases_tasks,
+                MAX_WORKTREE_BASES_TASKS,
+                self._run_git_proxy,
+                "relay-worktree-bases",
+            )
+        elif _SESSION_FILES_ROUTE.match(path):
+            self._spawn_files_proxy(ctrl)
+        elif path == "/api/version":
+            self._spawn_aside(
+                ctrl,
+                self._version_proxy_tasks,
+                MAX_VERSION_PROXY_TASKS,
+                lambda c: self._run_proxy_aside(c, ws),
+                "relay-version",
+            )
+        elif (
+            path == "/api/sessions"
+            and str(ctrl.get("method", "GET")).upper() == "POST"
+        ):
+            self._spawn_session_create(ctrl, ws)
+        else:
+            # The lock covers only the work. A response that waits for the
+            # flow control of one slow device must not hold up the requests
+            # of every other device, or the tunnel reader behind them.
+            async with self._inline_proxy_lock:
+                resp = await self._proxy_response(ctrl, ws)
+            await self._deliver_proxy_response(ctrl, resp, ws)
+
     async def _handle_mobile_attach(
         self, ctrl: dict, ws: ClientConnection
     ) -> None:
@@ -1031,6 +1248,8 @@ class RelayClient:
         session_id = ctrl.get("session_id", "")
         if not session_id:
             return
+        # An attach means a plaintext listener, also when its count was lost.
+        self._plaintext_sessions.setdefault(str(session_id), 1)
         session = await self._session_manager.get_session(session_id)
         if session is None:
             logger.debug(
@@ -1056,46 +1275,17 @@ class RelayClient:
         legacy sessions-list channel, where subscribers of
         ``/relay/ws/sessions/{agent_id}`` don't go through event_bus.
         """
+        # The request means a plaintext listener, also when its count was lost.
+        self._plaintext_events = max(self._plaintext_events, 1)
+        self._plaintext_sessions_list = max(self._plaintext_sessions_list, 1)
         session_dicts = _list_session_dicts(self._session_manager)
-
-        try:
-            self._event_bus.publish(
-                "sessions.changed", {"sessions": session_dicts}
-            )
-        except Exception:
-            logger.exception(
-                "relay.events_snapshot.sessions_publish_failed"
-            )
-
-        workspaces_store = getattr(self._app_state, "workspaces_store", None)
-        if workspaces_store is not None:
+        for event_type, payload in self._events_snapshot(session_dicts):
             try:
-                workspaces = workspaces_store.list_public()
-                self._event_bus.publish(
-                    "projects.changed", {"projects": workspaces}
-                )
+                self._event_bus.publish(event_type, payload)
             except Exception:
                 logger.exception(
-                    "relay.events_snapshot.workspaces_publish_failed"
+                    "relay.events_snapshot.publish_failed type=%s", event_type
                 )
-
-        voice = getattr(self._app_state, "voice", None)
-        if isinstance(voice, VoiceService):
-            try:
-                self._event_bus.publish(
-                    "voice.changed", voice.status().model_dump(mode="json")
-                )
-            except Exception:
-                logger.exception("relay.events_snapshot.voice_publish_failed")
-
-        agent_settings = getattr(self._app_state, "agent_settings", None)
-        if isinstance(agent_settings, AgentSettingsService):
-            try:
-                self._event_bus.publish(
-                    AGENT_SETTINGS_EVENT, agent_settings.status().model_dump(mode="json")
-                )
-            except Exception:
-                logger.exception("relay.events_snapshot.agent_settings_publish_failed")
 
         try:
             await ws.send(
@@ -1108,6 +1298,44 @@ class RelayClient:
                 "relay.events_snapshot.sessions_list_send_failed",
                 exc_info=True,
             )
+
+    def _events_snapshot(
+        self, session_dicts: list[dict] | None = None
+    ) -> list[tuple[str, dict]]:
+        """The events that seed a client that just connected to the events stream."""
+        if session_dicts is None:
+            session_dicts = _list_session_dicts(self._session_manager)
+        events: list[tuple[str, dict]] = [
+            ("sessions.changed", {"sessions": session_dicts})
+        ]
+
+        workspaces_store = getattr(self._app_state, "workspaces_store", None)
+        if workspaces_store is not None:
+            try:
+                events.append(
+                    ("projects.changed", {"projects": workspaces_store.list_public()})
+                )
+            except Exception:
+                logger.exception("relay.events_snapshot.workspaces_failed")
+
+        voice = getattr(self._app_state, "voice", None)
+        if isinstance(voice, VoiceService):
+            try:
+                events.append(
+                    ("voice.changed", voice.status().model_dump(mode="json"))
+                )
+            except Exception:
+                logger.exception("relay.events_snapshot.voice_failed")
+
+        agent_settings = getattr(self._app_state, "agent_settings", None)
+        if isinstance(agent_settings, AgentSettingsService):
+            try:
+                events.append(
+                    (AGENT_SETTINGS_EVENT, agent_settings.status().model_dump(mode="json"))
+                )
+            except Exception:
+                logger.exception("relay.events_snapshot.agent_settings_failed")
+        return events
 
     def _handle_mobile_detach(self, ctrl: dict) -> None:
         """Record that a mobile detached from a session.
@@ -1710,13 +1938,13 @@ class RelayClient:
             return {"status": 200, "body": left.model_dump()}
         return None
 
-    async def _handle_proxy_request(
-        self, ctrl: dict, ws: ClientConnection
+    async def _deliver_proxy_response(
+        self, ctrl: dict, resp: dict, ws: ClientConnection
     ) -> None:
-        """Handle a proxy_request forwarded from a mobile client via the
-        central server.  Dispatches on (method, path) and returns a
-        proxy_response control message with the result."""
-        resp = await self._proxy_response(ctrl, ws)
+        reply: Any = ctrl.get("_reply")
+        if callable(reply):
+            await reply(resp.get("status", 200), resp.get("body"))
+            return
         await ws.send(encode(CH_CONTROL, "", json.dumps(resp).encode()))
 
     async def _proxy_response(self, ctrl: dict, ws: ClientConnection) -> dict:
@@ -2025,7 +2253,7 @@ class RelayClient:
             except CustomCommandUnresolvedError as exc:
                 # An unknown/malformed custom kind, or a relay too old to
                 # inject resolved_command — a clean 400, never the generic
-                # 500 from _handle_proxy_request's catch-all.
+                # 500 from _proxy_response's catch-all.
                 return {"status": 400, "body": {"detail": str(exc)}}
             chat_error = chat_request_error(
                 parsed.ui, kind, parsed.chat_resume_id, self._session_manager
@@ -2268,7 +2496,7 @@ class RelayClient:
         if method == "POST" and path == "/api/codex/login":
             # Mirrors the direct-HTTP ``/api/codex/login`` handler so relay and
             # LAN clients get identical semantics. ``resolve_binary`` raising
-            # ``CliBinaryNotFoundError`` propagates to ``_handle_proxy_request``'s
+            # ``CliBinaryNotFoundError`` propagates to ``_proxy_response``'s
             # 503 handler (as ``POST /api/sessions`` does).
             launcher = getattr(self._app_state, "codex_launcher", None)
             if launcher is None:
@@ -3015,6 +3243,12 @@ class RelayClient:
         await self._send_proxy_result(ctrl, result)
 
     async def _send_proxy_result(self, ctrl: dict, result: dict) -> None:
+        reply: Any = ctrl.get("_reply")
+        if callable(reply):
+            # A request-channel request: the answer goes back inside the
+            # device's secure connection, or nowhere when that one closed.
+            await reply(result.get("status", 200), result.get("body"))
+            return
         # Whatever tunnel is live now: the central server matches the reply
         # by request_id, so an answer that outlived a reconnect still lands.
         ws = self._ws
@@ -3347,42 +3581,8 @@ class RelayClient:
         within a UI frame on append.
         """
         try:
-            status = _STATE_MAP.get(session.state, "running")
-            state = _state_frame(status, session.pid)
-            await ws.send(encode(CH_SESSION_IO, session_id, state))
-
-            await ws.send(encode(CH_SESSION_IO, session_id, FRAME_REPLAY))
-            if is_chat_session(session):
-                # Chat clients ask for the timeline with a ``sync`` command;
-                # a client without chat support shows this notice instead.
-                await ws.send(
-                    encode(
-                        CH_SESSION_IO,
-                        session_id,
-                        FRAME_OUTPUT + LEGACY_CLIENT_NOTICE,
-                    ),
-                )
-                await ws.send(
-                    encode(CH_SESSION_IO, session_id, FRAME_REPLAY_END),
-                )
-                return
-
-            # The ring is DA-stripped at write time inside ``_append_ring``;
-            # ``iter_ring_chunks`` takes a single snapshot of the (already
-            # clean) ring and yields chunks of ``REPLAY_CHUNK_BYTES`` each.
-            emitted_any = False
-            for chunk in session.iter_ring_chunks():
-                await ws.send(
-                    encode(CH_SESSION_IO, session_id, FRAME_OUTPUT + chunk),
-                )
-                emitted_any = True
-            if not emitted_any:
-                await ws.send(
-                    encode(CH_SESSION_IO, session_id, FRAME_OUTPUT),
-                )
-            await ws.send(
-                encode(CH_SESSION_IO, session_id, FRAME_REPLAY_END),
-            )
+            for frame in session_handshake_frames(session):
+                await ws.send(encode(CH_SESSION_IO, session_id, frame))
         except Exception as exc:
             logger.debug(
                 "relay.handshake_send_failed session_id=%s: %s",
@@ -3427,32 +3627,15 @@ class RelayClient:
                 event: SessionEvent = await queue.get()
                 if self._ws is None:
                     break
+                if not self._plaintext_session_wanted(session_id):
+                    # Only secure connections read this session now.
+                    continue
                 try:
-                    if event.event_type == "output" and event.data:
-                        envelope = encode(
-                            CH_SESSION_IO,
-                            session_id,
-                            FRAME_OUTPUT + event.data,
-                        )
-                        await ws.send(envelope)
-                    elif event.event_type == "chat" and event.data:
-                        await ws.send(
-                            encode(
-                                CH_SESSION_IO,
-                                session_id,
-                                FRAME_CHAT + event.data,
-                            )
-                        )
-                    elif event.event_type in _EVENT_TO_STATUS:
-                        session = await self._session_manager.get_session(
-                            session_id
-                        )
-                        pid = session.pid if session else None
-                        state = _state_frame(
-                            _EVENT_TO_STATUS[event.event_type], pid
-                        )
-                        envelope = encode(CH_SESSION_IO, session_id, state)
-                        await ws.send(envelope)
+                    frame = await session_event_frame(
+                        self._session_manager, session_id, event
+                    )
+                    if frame is not None:
+                        await ws.send(encode(CH_SESSION_IO, session_id, frame))
                 except Exception as exc:
                     logger.debug(
                         "relay.bridge_send_error session_id=%s: %s",
@@ -3506,13 +3689,16 @@ class RelayClient:
 
     async def _forward_session_list(self, ws: ClientConnection) -> None:
         """Forward session-list updates as CH_SESSIONS_LIST envelopes."""
-        initial = orjson.dumps(_list_session_dicts(self._session_manager))
-        await ws.send(encode(CH_SESSIONS_LIST, "", initial))
+        if self._plaintext_sessions_list_wanted():
+            initial = orjson.dumps(_list_session_dicts(self._session_manager))
+            await ws.send(encode(CH_SESSIONS_LIST, "", initial))
 
         q = self._broadcaster.subscribe()
         try:
             while True:
                 msg = await q.get()  # str, already JSON-serialized
+                if not self._plaintext_sessions_list_wanted():
+                    continue
                 await ws.send(
                     encode(CH_SESSIONS_LIST, "", msg.encode("utf-8"))
                 )
@@ -3532,10 +3718,11 @@ class RelayClient:
         try:
             while True:
                 event = await q.get()
-                payload = orjson.dumps(
-                    {"type": event.type, "payload": event.payload}
-                )
-                await ws.send(encode(CH_EVENTS, "", payload))
+                if self._plaintext_events_wanted():
+                    payload = orjson.dumps(
+                        {"type": event.type, "payload": event.payload}
+                    )
+                    await ws.send(encode(CH_EVENTS, "", payload))
                 if event.type == "session.attention":
                     ctrl = _attention_user_event(event.payload)
                     if ctrl is not None:

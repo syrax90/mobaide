@@ -39,6 +39,24 @@ final class InMemoryKeychainStore: KeychainStoring, @unchecked Sendable {
         lock.withLock { _ = storage.removeValue(forKey: key) }
     }
 
+    func read(forKey key: String) -> KeychainReadResult {
+        lock.withLock { storage[key].map(KeychainReadResult.found) ?? .notFound }
+    }
+
+    func add(_ data: Data, forKey key: String) -> Bool {
+        lock.withLock {
+            guard storage[key] == nil else { return false }
+            storage[key] = data
+            writeOrderStorage.append(key)
+            return true
+        }
+    }
+
+    func update(_ data: Data, forKey key: String) -> Bool {
+        set(data, forKey: key)
+        return true
+    }
+
     func removeAll() {
         lock.withLock { storage.removeAll() }
     }

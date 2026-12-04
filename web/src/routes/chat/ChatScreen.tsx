@@ -21,6 +21,7 @@ import { sessionDialogLabel, sessionKindLabel, worktreeInUse } from '../sessions
 import { terminalPath } from '../sessions/terminalPath';
 import { StopSessionDialog } from '../sessions/StopSessionDialog';
 import { useStopSession } from '../sessions/useStopSession';
+import { useAgentBlock } from '../agents/AgentEncryption';
 import { ConnectionOverlay } from '../terminal/ConnectionOverlay';
 import { useSessionGitMenu } from '../terminal/git/useSessionGitMenu';
 import { useSessionGone } from '../terminal/useSessionGone';
@@ -167,6 +168,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
   const gone = useStore(model.store, (view) => view.gone);
   const overrides = useStore(model.store, (view) => view.overrides);
   const live = connection === 'live';
+  const block = useAgentBlock(model.agentId);
   const closed = gone || state.status === 'stopped';
   const running = state.status === 'running';
   const kindLabel = session === undefined ? 'the agent' : sessionKindLabel(session, new Map());
@@ -399,13 +401,8 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     ...(state.acp_session_id !== null ? [{ label: 'Session ID', value: state.acp_session_id }] : []),
   ];
 
-  const overlay = closed
-    ? null
-    : channelStopped
-      ? 'Disconnected'
-      : live
-        ? null
-        : 'Reconnecting…';
+  const overlay =
+    closed || live ? null : (block?.message ?? (channelStopped ? 'Disconnected' : 'Reconnecting…'));
 
   const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
 
@@ -473,8 +470,11 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
           <ConnectionOverlay
             message={overlay}
             onRetry={
-              channelStopped
+              // A blocking state that needs a step at the computer: a new
+              // connection cannot help, so the button is not offered.
+              channelStopped && (block === null || block.retry !== undefined)
                 ? () => {
+                    block?.retry?.();
                     model.retryConnection();
                   }
                 : undefined

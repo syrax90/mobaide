@@ -202,6 +202,7 @@ private struct TerminalScreenContent: View {
 
     @Environment(Router.self) private var router
     @Environment(DeepLinkCoordinator.self) private var deepLink
+    @Environment(\.appContainer) private var appContainer
     @Environment(\.mobaideColors) private var colors
     @Environment(\.scenePhase) private var scenePhase
 
@@ -590,7 +591,7 @@ private struct TerminalScreenContent: View {
         case .live:
             EmptyView()
         case .reconnecting:
-            overlayChip("Reconnecting…")
+            overlayChip(appContainer?.reconnectingText() ?? "Reconnecting…")
         case .replayingBuffer:
             overlayChip("Replaying buffer…", emphasised: true)
         case .closed:

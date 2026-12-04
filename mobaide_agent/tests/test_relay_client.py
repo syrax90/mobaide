@@ -54,7 +54,7 @@ from mobaide.core import (
     CodexAuthRequiredError,
     CodexBinaryNotFoundError,
 )
-from mobaide.core.models import SessionInfo, SessionKind, SessionState
+from mobaide.core.models import SessionEvent, SessionInfo, SessionKind, SessionState
 
 
 def _assert_real_signature(fn, await_args) -> None:
@@ -860,9 +860,6 @@ class TestHandleCreateSessionPathErrors:
         assert isinstance(resp["error"], str) and resp["error"]
 
 
-# -- _handle_proxy_request: OSError/FileNotFoundError branches -----------------
-
-
 class TestHandleProxyRequestPathErrors:
     """Regression guards for WARN-01 on the proxy path.
 
@@ -870,7 +867,7 @@ class TestHandleProxyRequestPathErrors:
     (``POST /api/sessions`` proxied through a ``proxy_request`` control
     frame), the same 4-backslash symptom could resurface in the
     ``proxy_response.body.detail`` field. The new ``FileNotFoundError``
-    and ``OSError`` branches in ``_handle_proxy_request`` protect this
+    and ``OSError`` branches in ``_proxy_response`` protect this
     second path; prior to WARN-01 the method had zero test coverage at
     all.
     """
@@ -1142,7 +1139,7 @@ class TestDispatchProxyCodexLogin:
 
     async def test_binary_not_found_propagates_to_503(self, client, mock_app_state):
         """``resolve_binary`` raising ``CodexBinaryNotFoundError`` propagates to
-        ``_handle_proxy_request``'s 503 handler (same as ``POST /api/sessions``)."""
+        ``_proxy_response``'s 503 handler (same as ``POST /api/sessions``)."""
         launcher = MagicMock()
         launcher.resolve_binary.side_effect = CodexBinaryNotFoundError(
             searched_paths=["PATH:codex"],
@@ -1683,6 +1680,264 @@ class TestForwardEvents:
         assert ws.send.await_count == 1
         ch, _, _ = decode(ws.send.call_args_list[0][0][0])
         assert ch == CH_EVENTS
+
+
+class _PlaintextPumps:
+    """The three plaintext stream pumps of the agent on one fake tunnel:
+    the output of session ``s1``, the events and the session list."""
+
+    def __init__(self, client, mock_event_bus, mock_broadcaster) -> None:
+        self._client = client
+        self._ws = AsyncMock()
+        self._output: asyncio.Queue = asyncio.Queue()
+        self._events = mock_event_bus.subscribe.return_value
+        self._changes = mock_broadcaster.subscribe.return_value
+        self._tasks: list[asyncio.Task] = []
+
+    def start(self) -> None:
+        """Start the pumps, as the agent does once a tunnel is authenticated."""
+        client, ws = self._client, self._ws
+        client._ws = ws
+        self._tasks = [
+            asyncio.create_task(
+                client._session_output_pump("s1", self._output, MagicMock(), ws)
+            ),
+            asyncio.create_task(client._forward_events(ws)),
+            asyncio.create_task(client._forward_session_list(ws)),
+        ]
+
+    async def stop(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    async def _taken(self) -> None:
+        # A pump decides what to send in the same step that takes the item.
+        await _wait_until(
+            lambda: self._output.empty()
+            and self._events.empty()
+            and self._changes.empty()
+        )
+
+    async def feed(self, label: str) -> None:
+        """Give each stream one item named ``label`` and let the pumps take it."""
+        self._output.put_nowait(
+            SessionEvent(event_type="output", session_id="s1", data=label.encode())
+        )
+        self._events.put_nowait(
+            AgentEvent(type="session.updated", payload={"label": label})
+        )
+        self._changes.put_nowait(json.dumps([{"session_id": label}]))
+        await self._taken()
+
+    async def attention(self) -> None:
+        self._events.put_nowait(
+            AgentEvent(
+                type="session.attention",
+                payload={"session": _attention_session_wire()},
+            )
+        )
+        await self._taken()
+
+    def sent(self) -> list[tuple[int, str, object]]:
+        """What went to the tunnel in plaintext, the JSON streams parsed."""
+        frames: list[tuple[int, str, object]] = []
+        for call in self._ws.send.await_args_list:
+            channel, session_id, payload = decode(call.args[0])
+            frames.append(
+                (
+                    channel,
+                    session_id,
+                    payload if channel == CH_SESSION_IO else json.loads(payload),
+                )
+            )
+        return frames
+
+
+def _stream_frame(channel: int, label: str) -> tuple[int, str, object]:
+    """The frame that ``_PlaintextPumps.feed(label)`` makes on ``channel``."""
+    if channel == CH_SESSION_IO:
+        return (CH_SESSION_IO, "s1", FRAME_OUTPUT + label.encode())
+    if channel == CH_EVENTS:
+        return (
+            CH_EVENTS, "", {"type": "session.updated", "payload": {"label": label}}
+        )
+    return (CH_SESSIONS_LIST, "", [{"session_id": label}])
+
+
+async def _open_tunnel(client: RelayClient, capabilities: object) -> None:
+    """Authenticate ``client`` at a relay whose ``auth_ok`` names ``capabilities``."""
+    auth_ok: dict[str, object] = {"type": "auth_ok"}
+    if capabilities is not None:
+        auth_ok["capabilities"] = capabilities
+    ws = AsyncMock()
+    ws.recv = AsyncMock(return_value=json.dumps(auth_ok))
+    await client._authenticate(ws)
+
+
+async def _relay_says(client: RelayClient, **control) -> None:
+    await client._handle_control(json.dumps(control).encode(), AsyncMock())
+
+
+_NO_LISTENERS = {"events": 0, "sessions_list": 0, "sessions": {}}
+# The session list of the agent in these tests: it has no session.
+_CURRENT_LIST = (CH_SESSIONS_LIST, "", [])
+
+
+class TestPlaintextOnDemand:
+    """A relay with the ``plaintext_streams`` capability reports how many
+    plaintext clients listen to each stream. While a count is zero the agent
+    keeps that stream out of the tunnel, so an enrolled device's terminal
+    output, session list and events reach the relay only inside secure
+    connections. A relay without the capability reports nothing and must get
+    every stream as before, or apps from before proto-v8 go blank.
+    """
+
+    @pytest.fixture
+    async def pumps(
+        self, client, mock_event_bus, mock_broadcaster, mock_session_manager
+    ):
+        mock_session_manager.list_sessions = MagicMock(return_value=[])
+        pumps = _PlaintextPumps(client, mock_event_bus, mock_broadcaster)
+        yield pumps
+        await pumps.stop()
+
+    @pytest.mark.parametrize(
+        ("counts", "expected"),
+        [
+            ({"events": 1}, [_stream_frame(CH_EVENTS, "listener")]),
+            (
+                {"sessions_list": 1},
+                # The first list listener also gets the list as it is now.
+                [_CURRENT_LIST, _stream_frame(CH_SESSIONS_LIST, "listener")],
+            ),
+            ({"sessions": {"s1": 1}}, [_stream_frame(CH_SESSION_IO, "listener")]),
+            ({"sessions": {"s2": 5}}, []),
+        ],
+        ids=["events", "session list", "the session", "another session"],
+    )
+    async def test_only_a_stream_with_a_listener_goes_to_the_tunnel(
+        self, client, pumps, counts, expected
+    ):
+        await _open_tunnel(client, {"plaintext_streams": True})
+        pumps.start()
+
+        await pumps.feed("before a listener")
+        await _relay_says(client, type="plaintext_streams", **counts)
+        await pumps.feed("listener")
+        await _relay_says(client, type="plaintext_streams", **_NO_LISTENERS)
+        await pumps.feed("after the listener left")
+
+        assert pumps.sent() == expected
+
+    async def test_the_current_list_goes_out_once_when_the_first_list_listener_joins(
+        self, client, pumps
+    ):
+        """A list client that stayed connected through a new tunnel has no
+        other way to get the list. The relay sends the counts again at each
+        join and leave of any stream; those must not send the list again."""
+        await _open_tunnel(client, {"plaintext_streams": True})
+        pumps.start()
+        await pumps.feed("before a listener")
+
+        await _relay_says(client, type="plaintext_streams", sessions_list=1)
+        await _relay_says(client, type="plaintext_streams", sessions_list=2, events=1)
+        await _relay_says(client, type="plaintext_streams", sessions_list=1)
+        await pumps.feed("live")
+
+        assert [frame for frame in pumps.sent() if frame[0] == CH_SESSIONS_LIST] == [
+            _CURRENT_LIST,
+            _stream_frame(CH_SESSIONS_LIST, "live"),
+        ]
+
+    async def test_attention_still_reaches_the_relay_for_push_with_no_listener(
+        self, client, pumps
+    ):
+        await _open_tunnel(client, {"plaintext_streams": True})
+        pumps.start()
+
+        await pumps.attention()
+
+        assert pumps.sent() == [
+            (
+                CH_CONTROL,
+                "",
+                {
+                    "type": "user_event",
+                    "kind": "session.attention",
+                    "payload": {
+                        "session_id": "s1",
+                        "reason": "awaiting_permission",
+                        "title": "Fix the bug",
+                        "project_name": "proj",
+                        "kind": "claude",
+                    },
+                },
+            )
+        ]
+
+    @pytest.mark.parametrize(
+        ("notice", "channels"),
+        [
+            (
+                {"type": "mobile_session_attach", "session_id": "s1"},
+                [CH_SESSION_IO],
+            ),
+            (
+                {"type": "request_events_snapshot"},
+                [CH_EVENTS, CH_SESSIONS_LIST],
+            ),
+        ],
+        ids=["attach", "snapshot request"],
+    )
+    async def test_a_client_notice_counts_as_a_listener_when_its_count_was_lost(
+        self, client, pumps, notice, channels
+    ):
+        await _open_tunnel(client, {"plaintext_streams": True})
+        pumps.start()
+
+        await pumps.feed("before the client")
+        await _relay_says(client, **notice)
+        await pumps.feed("for the client")
+
+        assert sorted(pumps.sent(), key=lambda frame: frame[0]) == sorted(
+            (_stream_frame(channel, "for the client") for channel in channels),
+            key=lambda frame: frame[0],
+        )
+
+    @pytest.mark.parametrize(
+        "capabilities",
+        [None, {}, {"plaintext_streams": False}],
+        ids=["no capabilities", "empty", "turned off"],
+    )
+    async def test_a_relay_without_the_capability_gets_every_stream(
+        self, client, pumps, capabilities
+    ):
+        await _open_tunnel(client, capabilities)
+        pumps.start()
+
+        await pumps.feed("as before")
+
+        sent = pumps.sent()
+        assert (CH_SESSIONS_LIST, "", []) in sent
+        for channel in (CH_SESSION_IO, CH_EVENTS, CH_SESSIONS_LIST):
+            assert _stream_frame(channel, "as before") in sent
+        assert len(sent) == 4
+
+    async def test_a_new_tunnel_starts_with_no_listener(self, client, pumps):
+        """The counts belong to one tunnel. Kept over a reconnect, they would
+        send streams in plaintext for clients that left while the agent was away."""
+        await _open_tunnel(client, {"plaintext_streams": True})
+        await _relay_says(
+            client, type="plaintext_streams",
+            events=2, sessions_list=1, sessions={"s1": 3},
+        )
+
+        await _open_tunnel(client, {"plaintext_streams": True})
+        pumps.start()
+        await pumps.feed("after the reconnect")
+
+        assert pumps.sent() == []
 
 
 class TestAttentionUserEvent:

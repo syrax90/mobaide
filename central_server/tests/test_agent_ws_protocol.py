@@ -105,7 +105,7 @@ class TestAgentTunnelProtocolHandshake:
                 SUPPORTED_PROTOCOL_VERSIONS,
             )
             assert resp["min_client_protocol_version"] == MIN_CLIENT_PROTOCOL_VERSION
-            assert resp["capabilities"] == {}
+            assert resp["capabilities"] == {"plaintext_streams": True}
             # No manifest_store wired -> manifest fields stay null.
             assert resp["latest_agent_version"] is None
             assert resp["manifest_body"] is None

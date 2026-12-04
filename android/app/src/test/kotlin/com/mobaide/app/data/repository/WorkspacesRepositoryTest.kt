@@ -1,6 +1,7 @@
 package com.mobaide.app.data.repository
 
 import app.cash.turbine.test
+import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.ApiException
@@ -15,6 +16,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -41,9 +43,13 @@ class WorkspacesRepositoryTest {
         val eventFlow = MutableSharedFlow<AgentEvent>(replay = 0, extraBufferCapacity = 64)
         val bus = mockk<AgentEventBus>()
         every { bus.events } returns eventFlow
-        val repo = WorkspacesRepository(restApi, bus)
+        val authState = MutableStateFlow<SessionManager.AuthState>(SessionManager.AuthState.FullyConnected)
+        val sessionManager = mockk<SessionManager>()
+        every { sessionManager.authState } returns authState
+        val repo = WorkspacesRepository(restApi, bus, sessionManager)
         eventFlow.awaitSubscribers()
-        return Fixture(repo, restApi, bus, eventFlow)
+        authState.awaitSubscribers()
+        return Fixture(repo, restApi, bus, eventFlow, authState)
     }
 
     private data class Fixture(
@@ -51,6 +57,7 @@ class WorkspacesRepositoryTest {
         val restApi: RestApi,
         val bus: AgentEventBus,
         val eventFlow: MutableSharedFlow<AgentEvent>,
+        val authState: MutableStateFlow<SessionManager.AuthState>,
     )
 
     // ---- one-shot REST fetch ------------------------------------------------
@@ -84,6 +91,24 @@ class WorkspacesRepositoryTest {
             eventFlow.emit(AgentEvent.WorkspacesChanged(pushed))
 
             assertEquals(pushed, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun leavingTheConnectedAgent_clearsItsWorkspaces() = runTest {
+        val (repo, _, _, eventFlow, authState) = newRepo()
+
+        repo.observeWorkspaces().test {
+            assertEquals(emptyList<WorkspaceInfo>(), awaitItem())
+            eventFlow.emit(AgentEvent.WorkspacesChanged(listOf(workspace("alpha"))))
+            assertEquals(listOf(workspace("alpha")), awaitItem())
+
+            // A switch to another computer. One that the secure channel blocks
+            // never sends a snapshot that would replace this list.
+            authState.value = SessionManager.AuthState.UserOnly
+
+            assertEquals(emptyList<WorkspaceInfo>(), awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
     }

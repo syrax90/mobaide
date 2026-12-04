@@ -1,0 +1,190 @@
+{
+  "type": "PairingQrPayloadV2",
+  "description": "Golden table for the MOBA2 pairing payload (proto-v8): the encoding, the strict parse contract shared by mobaide_agent / Android / iOS / web, and the base64url pairing link. A MOBA2 text has exactly eight fields. It is a pairing code (relay nonce set, agent_id empty) or an enrolment code of a paired agent (nonce empty, agent_id set). An agent ID has 1 to 64 characters from [A-Za-z0-9_-]. Every key and secret in this file exists only for tests. Values are stored verbatim; blankness is tested after trimming. `exp_unix` follows the MOBA1 rules: a signed 64-bit integer parse with no clock comparison.",
+  "encode_cases": [
+    {
+      "name": "pairing_code",
+      "relay_url": "https://relay.test",
+      "nonce": "nonce-abc",
+      "trust_key_fp": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "exp_unix": 1700000000,
+      "agent_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "pairing_secret": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "agent_id": "",
+      "expect": "MOBA2|https://relay.test|nonce-abc|ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff|1700000000|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|"
+    },
+    {
+      "name": "enrolment_code",
+      "relay_url": "https://relay.test",
+      "nonce": "",
+      "trust_key_fp": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "exp_unix": 1700000000,
+      "agent_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "pairing_secret": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "agent_id": "agent-0123456789abcdef",
+      "expect": "MOBA2|https://relay.test||ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff|1700000000|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|agent-0123456789abcdef"
+    }
+  ],
+  "parse_cases": [
+    {
+      "name": "pairing_code",
+      "raw": "MOBA2|https://relay.test|nonce-abc|ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff|1700000000|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": {
+        "relay_url": "https://relay.test",
+        "nonce": "nonce-abc",
+        "trust_key_fp": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "exp_unix": 1700000000,
+        "agent_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "pairing_secret": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "agent_id": ""
+      }
+    },
+    {
+      "name": "enrolment_code",
+      "raw": "MOBA2|https://relay.test||ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff|1700000000|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|agent-0123456789abcdef",
+      "expect": {
+        "relay_url": "https://relay.test",
+        "nonce": "",
+        "trust_key_fp": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "exp_unix": 1700000000,
+        "agent_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "pairing_secret": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "agent_id": "agent-0123456789abcdef"
+      }
+    },
+    {
+      "name": "negative_exp_parses",
+      "raw": "MOBA2|r|n|f|-5|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": {
+        "relay_url": "r",
+        "nonce": "n",
+        "trust_key_fp": "f",
+        "exp_unix": -5,
+        "agent_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "pairing_secret": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "agent_id": ""
+      }
+    },
+    {
+      "name": "relay_url_is_stored_untrimmed",
+      "raw": "MOBA2| r |n|f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": {
+        "relay_url": " r ",
+        "nonce": "n",
+        "trust_key_fp": "f",
+        "exp_unix": 1,
+        "agent_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "pairing_secret": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "agent_id": ""
+      }
+    },
+    {
+      "name": "version_1_text",
+      "raw": "MOBA1|r|n|f|100",
+      "expect": null
+    },
+    {
+      "name": "lowercase_version",
+      "raw": "moba2|r|n|f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "seven_fields",
+      "raw": "MOBA2|r|n|f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "expect": null
+    },
+    {
+      "name": "nine_fields",
+      "raw": "MOBA2|r|n|f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2||",
+      "expect": null
+    },
+    {
+      "name": "nonce_and_agent_id_both_set",
+      "raw": "MOBA2|r|n|f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|agent-0123456789abcdef",
+      "expect": null
+    },
+    {
+      "name": "nonce_and_agent_id_both_empty",
+      "raw": "MOBA2|r||f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "nonce_blank_and_agent_id_blank",
+      "raw": "MOBA2|r| |f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2| ",
+      "expect": null
+    },
+    {
+      "name": "enrolment_code_agent_id_not_valid",
+      "raw": "MOBA2|r||f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|agent/1",
+      "expect": null
+    },
+    {
+      "name": "enrolment_code_agent_id_too_long",
+      "raw": "MOBA2|r||f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": null
+    },
+    {
+      "name": "blank_relay_url",
+      "raw": "MOBA2| |n|f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "blank_trust_key_fp",
+      "raw": "MOBA2|r|n| |1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "agent_key_too_short",
+      "raw": "MOBA2|r|n|f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "agent_key_uppercase_hex",
+      "raw": "MOBA2|r|n|f|1|A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "agent_key_not_hex",
+      "raw": "MOBA2|r|n|f|1|zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "pairing_secret_too_long",
+      "raw": "MOBA2|r|n|f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "pairing_secret_with_space",
+      "raw": "MOBA2|r|n|f|1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 |",
+      "expect": null
+    },
+    {
+      "name": "exp_with_space",
+      "raw": "MOBA2|r|n|f| 1|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "exp_not_a_number",
+      "raw": "MOBA2|r|n|f|soon|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "exp_over_64_bits",
+      "raw": "MOBA2|r|n|f|9223372036854775808|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|",
+      "expect": null
+    },
+    {
+      "name": "empty_text",
+      "raw": "",
+      "expect": null
+    }
+  ],
+  "link_cases": [
+    {
+      "name": "enrolment_link",
+      "payload": "MOBA2|https://relay.test||ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff|1700000000|a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1|b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2|agent-0123456789abcdef",
+      "origin": "https://app.mobaide.com",
+      "expect": "https://app.mobaide.com/pair#TU9CQTJ8aHR0cHM6Ly9yZWxheS50ZXN0fHxmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmfDE3MDAwMDAwMDB8YTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMXxiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyfGFnZW50LTAxMjM0NTY3ODlhYmNkZWY"
+    }
+  ]
+}

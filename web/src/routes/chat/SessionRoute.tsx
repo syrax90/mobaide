@@ -1,10 +1,20 @@
+import { useQuery } from '@tanstack/react-query';
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
+import { listAgents } from '../../api/agentRepository';
+import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { closeAttentionNotification } from '../../notifications/notificationService';
 import { isChatSession } from '../../protocol/dto/session';
-import { useAgentEvents, useConnectionStore, useSessionsSynced } from '../../realtime';
+import { isValidAgentId, isValidSessionId } from '../../protocol/ids';
+import {
+  forceReconnectAgentEvents,
+  useAgentEvents,
+  useConnectionStore,
+  useSessionsSynced,
+} from '../../realtime';
 import { agentEventsChannelName } from '../../realtime/channels';
 import { useVisibleSessionStore } from '../../stores/visibleSessionStore';
+import { AgentBlockNotice, useAgentBlock } from '../agents/AgentEncryption';
 import { useSessionRow } from '../terminal/useSessionRow';
 
 // Both lazy: xterm and its WebGL addon must not ride along for a chat session.
@@ -28,7 +38,13 @@ type SessionUi = 'chat' | 'terminal';
  */
 export function SessionRoute() {
   const { agentId, sessionId } = useParams();
-  if (agentId === undefined || sessionId === undefined) {
+  // A link or a notification gives these IDs. One that is not valid opens nothing.
+  if (
+    agentId === undefined ||
+    sessionId === undefined ||
+    !isValidAgentId(agentId) ||
+    !isValidSessionId(sessionId)
+  ) {
     return (
       <section className="page">
         <h1>Session not specified</h1>
@@ -43,9 +59,24 @@ function SessionUiSwitch({ agentId, sessionId }: { agentId: string; sessionId: s
   useAgentEvents(agentId);
   const synced = useSessionsSynced(agentId);
   const row = useSessionRow(agentId, sessionId);
-  const connected = useConnectionStore(
-    (state) => state.channels[agentEventsChannelName(agentId)]?.status === 'connected',
+  const status = useConnectionStore(
+    (state) => state.channels[agentEventsChannelName(agentId)]?.status,
   );
+  const connected = status === 'connected';
+  const block = useAgentBlock(agentId);
+  // Asked only once the channel gave up: a computer that left the account
+  // cannot be reconnected to.
+  const agents = useQuery({
+    queryKey: queryKeys.agents(),
+    queryFn: listAgents,
+    ...wsBackedQueryOptions,
+    enabled: status === 'stopped',
+  });
+  const notInAccount =
+    agents.data !== undefined && !agents.data.some((agent) => agent.agentId === agentId);
+  // Reconnect is offered once the list says the computer is still there, or
+  // the list could not be had: before that the button might vanish at once.
+  const listAnswered = agents.data !== undefined || agents.failureCount > 0;
   const route = `${agentId}/${sessionId}`;
   const [latched, setLatched] = useState<{ route: string; ui: SessionUi } | null>(null);
 
@@ -81,7 +112,42 @@ function SessionUiSwitch({ agentId, sessionId }: { agentId: string; sessionId: s
       </p>
     </section>
   );
-  if (ui === null) return placeholder;
+  if (ui === null) {
+    // A computer that the secure channel blocks never connects: say why,
+    // instead of "connecting" forever.
+    if (block !== null) {
+      return (
+        <section className="terminal-page terminal-page-empty">
+          <AgentBlockNotice block={block} />
+        </section>
+      );
+    }
+    // A channel that gave up does not try again by itself.
+    if (status === 'stopped') {
+      return (
+        <section className="terminal-page terminal-page-empty">
+          {notInAccount ? (
+            <p role="status">This computer is not in your account.</p>
+          ) : (
+            <>
+              <p role="status">Disconnected</p>
+              {listAnswered && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => forceReconnectAgentEvents(agentId)}
+                >
+                  Reconnect
+                </button>
+              )}
+            </>
+          )}
+          <Link to="/">Back to sessions</Link>
+        </section>
+      );
+    }
+    return placeholder;
+  }
   return (
     <Suspense fallback={placeholder}>{ui === 'chat' ? <ChatScreen /> : <TerminalScreen />}</Suspense>
   );

@@ -21,8 +21,10 @@ private struct SessionListContent: View {
     @Environment(Router.self) private var router
 
     private let reviewPrompt: ReviewPromptCoordinator
+    private let container: AppContainer
 
     init(container: AppContainer) {
+        self.container = container
         reviewPrompt = container.reviewPromptCoordinator
         _model = State(initialValue: SessionListModel(
             repository: container.sessionRepository,
@@ -45,6 +47,9 @@ private struct SessionListContent: View {
                         Image(systemName: "plus")
                     }
                 }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                SecureChannelBlockBanner(container: container)
             }
             .refreshable { await model.refresh() }
             .stopSessionConfirm(pending: $pendingKill, sessions: model.sessions) { session in
@@ -85,7 +90,15 @@ private struct SessionListContent: View {
     @ViewBuilder
     private var content: some View {
         if model.sessions.isEmpty, model.activeScans.isEmpty {
-            if model.isReconnecting {
+            if container.connectedAgentSecureBlock != nil {
+                // The computer is blocked: no connection will open, so the
+                // list does not show a load that cannot end. The banner above
+                // says why; the list can still be pulled to try again.
+                ScrollView {
+                    Color.clear.frame(height: 1)
+                }
+                .pixelScreenBackground()
+            } else if model.isReconnecting {
                 LoadingIndicator()
                     .pixelScreenBackground()
             } else {

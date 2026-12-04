@@ -321,3 +321,56 @@ class TestLinuxPtyControllingTerminal:
         finally:
             backend.terminate(force=True)
             backend.close()
+
+
+@pytest.mark.parametrize(
+    ("argv", "child", "expected"),
+    [
+        pytest.param(["cmd.exe"], False, b"\x1b", id="cmd-at-its-prompt"),
+        pytest.param(["cmd.exe"], True, b"", id="cmd-running-a-program"),
+        pytest.param(["cmd.exe"], OSError("no snapshot"), b"", id="cmd-unknown"),
+        pytest.param(["cmd.exe", "/c", "aider"], False, None, id="custom-agent-command"),
+    ],
+)
+def test_windows_line_clear_follows_who_reads_the_line(
+    argv: list[str], child: bool | OSError, expected: bytes | None,
+) -> None:
+    """cmd.exe's own prompt has no Ctrl+A/Ctrl+K but clears with Esc. A
+    program cmd runs owns the line and may read Esc as a key of its own, and
+    ``cmd /c`` runs a custom agent command that keeps the clients' keys."""
+    winpty = Mock()
+    winpty.PtyProcess.spawn.return_value = Mock(pid=4242)
+    has_child = Mock(side_effect=[child]) if isinstance(child, OSError) else Mock(return_value=child)
+    backend = WindowsPtyBackend()
+    with (
+        patch.dict(sys.modules, {"winpty": winpty}),
+        patch("mobaide.agent.windows_processes.has_child_process", has_child),
+    ):
+        backend.spawn(argv, cwd=None, env=None, rows=24, cols=80)
+        assert backend.line_clear_keys() == expected
+
+
+@skip_if_not_linux
+@pytest.mark.timeout(15)
+def test_posix_line_clear_is_the_kill_char_in_canonical_mode() -> None:
+    """dash and password prompts read in canonical mode, where Ctrl+A and
+    Ctrl+K become text; readline and the TUIs turn canonical mode off."""
+    import termios
+
+    backend = LinuxPtyBackend()
+    backend.spawn(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        cwd=None, env=None, rows=24, cols=80,
+    )
+    try:
+        fd = backend._master_fd
+        assert fd is not None
+        assert backend.line_clear_keys() == b"\x15"
+
+        attrs = termios.tcgetattr(fd)
+        attrs[3] &= ~termios.ICANON
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        assert backend.line_clear_keys() is None
+    finally:
+        backend.terminate(force=True)
+        backend.close()

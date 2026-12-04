@@ -19,8 +19,9 @@ object EncryptedPrefsFiles {
     const val AUTH = "mobaide_auth"
     const val CONNECTIONS = "mobaide_connections"
     const val USER_IDENTITY = "mobaide_user_identity"
+    const val SECURE_CHANNEL = "mobaide_secure_channel"
 
-    val ALL = listOf(AUTH, CONNECTIONS, USER_IDENTITY)
+    val ALL = listOf(AUTH, CONNECTIONS, USER_IDENTITY, SECURE_CHANNEL)
 }
 
 private const val TAG = "EncryptedPrefs"
@@ -29,11 +30,16 @@ private const val TAG = "EncryptedPrefs"
  * Open an encrypted prefs file, and replace it with an empty one when it
  * cannot be decrypted (a file restored from a backup or a device transfer).
  * The Keystore master key is shared by all stores, so it is never deleted.
+ *
+ * With [deleteWhenUnreadable] false, the file is never deleted: the second
+ * failure is thrown to the caller. Use it for a file whose loss the user
+ * cannot repair with a new sign-in.
  */
 fun openEncryptedPrefs(
     context: Context,
     fileName: String,
     create: (Context, String) -> SharedPreferences = ::createEncryptedPrefs,
+    deleteWhenUnreadable: Boolean = true,
 ): SharedPreferences {
     val firstFailure = try {
         return create(context, fileName)
@@ -45,7 +51,7 @@ fun openEncryptedPrefs(
     try {
         return create(context, fileName)
     } catch (e: Exception) {
-        if (!e.isKeysetFailure()) throw e
+        if (!e.isKeysetFailure() || !deleteWhenUnreadable) throw e
         Log.w(
             TAG,
             "Cannot open $fileName (${firstFailure.javaClass.name}, then ${e.javaClass.name}); " +

@@ -42,6 +42,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.mobaide.app.ui.theme.ChromeFontFamily
@@ -55,6 +57,16 @@ import com.mobaide.app.ui.sessions.panel.StopSessionDialog
 import com.mobaide.app.ui.autoscan.AutoScanCard
 import com.mobaide.app.ui.update.AgentOutdatedBanner
 
+private const val REFUSED_REFRESH_MS = 400L
+
+/**
+ * The pull-to-refresh indicator of the sessions list. While the secure channel
+ * of the computer is blocked, "reconnecting" has no end, so it does not turn
+ * the indicator: only a pull that was just refused shows it, for a moment.
+ */
+internal fun sessionListRefreshing(reconnecting: Boolean, connectionBlocked: Boolean, refusedRefresh: Boolean): Boolean =
+    if (connectionBlocked) refusedRefresh else reconnecting
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionListScreen(
@@ -65,6 +77,8 @@ fun SessionListScreen(
     onWorkspacesClick: () -> Unit = {},
     onAutoScanClick: (String) -> Unit = {},
     onBack: (() -> Unit)? = null,
+    /** Shown above the list: the notice of a secure channel state that blocks the connection. */
+    connectionNotice: @Composable () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -127,6 +141,7 @@ fun SessionListScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            connectionNotice()
             uiState.outdated?.let { outdated ->
                 AgentOutdatedBanner(
                     currentVersion = outdated.currentVersion,
@@ -135,9 +150,20 @@ fun SessionListScreen(
                     onDismiss = {},
                 )
             }
+            // A computer whose secure channel is blocked cannot answer a
+            // refresh, and its connection never leaves "reconnecting". So no
+            // refresh starts, and the indicator of a pull goes away by itself.
+            val connectionBlocked = LocalSecureChannelBlock.current != null
+            var refusedRefresh by remember { mutableStateOf(false) }
+            LaunchedEffect(refusedRefresh) {
+                if (refusedRefresh) {
+                    delay(REFUSED_REFRESH_MS)
+                    refusedRefresh = false
+                }
+            }
             PullToRefreshBox(
-                isRefreshing = uiState.isReconnecting,
-                onRefresh = viewModel::refresh,
+                isRefreshing = sessionListRefreshing(uiState.isReconnecting, connectionBlocked, refusedRefresh),
+                onRefresh = { if (connectionBlocked) refusedRefresh = true else viewModel.refresh() },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 LazyColumn(

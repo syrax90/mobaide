@@ -9,7 +9,6 @@ in-venv ``mobaide.launcher`` cannot do that without its own interpreter.
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import subprocess
 import sys
@@ -139,7 +138,7 @@ def test_stage_release_rejects_a_path_unsafe_manifest_version(
     manifest.write_text(json.dumps({"body": {"version": version}}))
     harness = (
         "set -euo pipefail\n"
-        f"PATH={shlex.quote(os.path.dirname(sys.executable))}:\"$PATH\"\n"
+        f"PYTHON={shlex.quote(sys.executable)}\n"
         f"MOBAIDE_AGENT_PREFIX={shlex.quote(str(prefix))}\n"
         f"PYTHON={shlex.quote(sys.executable)}\n"
         "info() { :; }\n"

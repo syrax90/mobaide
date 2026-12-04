@@ -20,6 +20,14 @@ enum KeychainAccessibility: Sendable {
     }
 }
 
+/// What a read found. `unavailable` means that the keychain cannot answer now
+/// (for example before the first unlock after a restart): the item can exist.
+enum KeychainReadResult: Sendable, Equatable {
+    case found(Data)
+    case notFound
+    case unavailable
+}
+
 /// Thin key-value facade over the keychain (one instance per Android
 /// EncryptedSharedPreferences file). Implementations must be thread-safe.
 protocol KeychainStoring: Sendable {
@@ -29,6 +37,17 @@ protocol KeychainStoring: Sendable {
     func set(_ data: Data, forKey key: String)
     func removeValue(forKey key: String)
     func removeAll()
+
+    /// A read that tells "no item" apart from "cannot read".
+    func read(forKey key: String) -> KeychainReadResult
+
+    /// Adds an item and never touches an item that exists. False when the item
+    /// exists or the keychain did not take it.
+    func add(_ data: Data, forKey key: String) -> Bool
+
+    /// Changes the value of an item in place, or adds the item when there is
+    /// none. It never deletes first, so a failure keeps the old value.
+    func update(_ data: Data, forKey key: String) -> Bool
 }
 
 extension KeychainStoring {

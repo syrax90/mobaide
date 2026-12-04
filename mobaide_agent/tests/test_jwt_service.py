@@ -98,6 +98,24 @@ class TestExpiredToken:
             svc.decode_token(token)
 
 
+class TestClockLeeway:
+    def test_a_token_issued_seconds_ahead_of_this_clock_decodes(self):
+        """A clock that stepped back a little (an NTP correction, a resumed VM)
+        must not make a token issued a moment ago "not yet valid"."""
+        svc = JwtService(SECRET)
+        token = jwt.encode(
+            {
+                "sub": "alice",
+                "type": "access",
+                "iat": datetime.now(UTC) + timedelta(seconds=5),
+            },
+            SECRET,
+            algorithm="HS256",
+        )
+
+        assert svc.decode_token(token).sub == "alice"
+
+
 class TestInvalidToken:
     def test_wrong_secret_raises_invalid_signature(self):
         svc_a = JwtService("secret-A")

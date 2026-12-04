@@ -7,6 +7,7 @@ import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
+import com.mobaide.app.data.securechannel.isValidAgentId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -105,6 +106,7 @@ class AgentSwitchCoordinator @Inject constructor(
      * running throws rather than racing the credential rewrite.
      */
     suspend fun switchTo(agent: AgentSummaryResponse) {
+        if (!isValidAgentId(agent.agent_id)) throw IllegalArgumentException("This computer has an ID that is not valid.")
         check(_switchingAgentId.compareAndSet(null, agent.agent_id)) { "Already connecting to an agent" }
         try {
             if (sessionManager.isLoggedIn()) {

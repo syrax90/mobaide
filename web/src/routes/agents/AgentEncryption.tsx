@@ -1,0 +1,249 @@
+import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router';
+import { listAgents, type Agent } from '../../api/agentRepository';
+import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
+import { ENCRYPTION_COPY } from '../../securechannel/encryptionCopy';
+import {
+  isBlockingEncryption,
+  useAgentEncryption,
+  type AgentEncryption,
+  type EncryptionSubject,
+} from '../../securechannel/encryptionState';
+import { reloadAccountKeys } from '../../securechannel/runtime';
+
+/** Where the user gives the code of `mobaide-agent devices add`. */
+const SECURE_PATH = '/pair';
+
+/** The one line that names the state, the same words on every client. */
+export function encryptionLine(state: AgentEncryption): string | null {
+  switch (state.kind) {
+    case 'loading':
+      return null;
+    case 'encrypted':
+      return ENCRYPTION_COPY.encrypted;
+    case 'canSecure':
+      return ENCRYPTION_COPY.notEncrypted;
+    case 'updateComputer':
+      return ENCRYPTION_COPY.updateComputer;
+    case 'removed':
+      return ENCRYPTION_COPY.removed;
+    case 'otherAccount':
+      return ENCRYPTION_COPY.otherAccount;
+    case 'keyChanged':
+      return ENCRYPTION_COPY.keyChanged;
+    case 'keysUnreadable':
+      return ENCRYPTION_COPY.keysUnreadable;
+    case 'browserUnsupported':
+      return ENCRYPTION_COPY.updateBrowser;
+  }
+}
+
+function lineTone(state: AgentEncryption): string {
+  if (state.kind === 'encrypted') return 'encryption-ok';
+  return isBlockingEncryption(state) ? 'encryption-blocked' : 'encryption-open';
+}
+
+function SecureSteps() {
+  return (
+    <>
+      <ol className="encryption-steps">
+        {ENCRYPTION_COPY.secureSteps.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
+      <p className="encryption-hint">{ENCRYPTION_COPY.secureStepsWeb}</p>
+    </>
+  );
+}
+
+function SecureAction({ primary = false }: { primary?: boolean }) {
+  return (
+    <Link className={primary ? 'button button-primary' : 'button'} to={SECURE_PATH}>
+      {ENCRYPTION_COPY.secureAction}
+    </Link>
+  );
+}
+
+/** The states whose next step is a new code from `mobaide-agent devices add`. */
+function needsSecureAction(state: AgentEncryption): boolean {
+  return (
+    state.kind === 'canSecure' ||
+    state.kind === 'removed' ||
+    state.kind === 'otherAccount' ||
+    state.kind === 'keyChanged'
+  );
+}
+
+function SecureLink() {
+  return (
+    <Link className="encryption-link" to={SECURE_PATH}>
+      {ENCRYPTION_COPY.secureAction}
+    </Link>
+  );
+}
+
+function TryAgainAction() {
+  return (
+    <button
+      type="button"
+      className="button"
+      onClick={() => {
+        void reloadAccountKeys();
+      }}
+    >
+      {ENCRYPTION_COPY.tryAgain}
+    </button>
+  );
+}
+
+/** The state of one computer as rows of an agent card's `<dl>`. */
+export function AgentEncryptionRows({ agent }: { agent: Agent }) {
+  const state = useAgentEncryption(agent);
+  const line = encryptionLine(state);
+  if (line === null) return null;
+  return (
+    <>
+      <div>
+        <dt>Encryption</dt>
+        <dd className={`encryption-line ${lineTone(state)}`}>
+          <span>{line}</span>
+          {needsSecureAction(state) && <SecureLink />}
+          {state.kind === 'keysUnreadable' && <TryAgainAction />}
+        </dd>
+      </div>
+    </>
+  );
+}
+
+/** The state with its explanation, steps and actions, for the details of one computer. */
+export function AgentEncryptionDetails({ agent }: { agent: EncryptionSubject }) {
+  const state = useAgentEncryption(agent);
+  const line = encryptionLine(state);
+  if (line === null) return null;
+  const blocking = isBlockingEncryption(state);
+  return (
+    <section
+      className={`encryption-details ${lineTone(state)}`}
+      role={blocking ? 'alert' : undefined}
+      aria-label="Encryption"
+    >
+      <p className="encryption-title">{line}</p>
+      {state.kind === 'encrypted' && <p>{ENCRYPTION_COPY.encryptedDetail}</p>}
+      {state.kind === 'keyChanged' && <p>{ENCRYPTION_COPY.keyChangedDetailWeb}</p>}
+      {(state.kind === 'canSecure' || state.kind === 'removed' || state.kind === 'otherAccount') && (
+        <SecureSteps />
+      )}
+      {'fingerprint' in state && (
+        // Collapsed: 64 hex digits take much room, and the scanned code already
+        // proved the key. It is for a check against `mobaide-agent key`.
+        <details className="advanced encryption-fingerprint">
+          <summary>{ENCRYPTION_COPY.fingerprintLabel}</summary>
+          <p className="encryption-hint">{ENCRYPTION_COPY.fingerprintHint}</p>
+          <code className="device-id">{state.fingerprint}</code>
+        </details>
+      )}
+      {needsSecureAction(state) && (
+        <div className="button-row">
+          <SecureAction primary={state.kind === 'canSecure'} />
+        </div>
+      )}
+      {state.kind === 'keysUnreadable' && (
+        <div className="button-row">
+          <TryAgainAction />
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Above the sessions of a computer. Only a blocking state gets the full
+ * block: it replaces the connection error that the list would show. "Not
+ * encrypted" is one line with the link, as a reminder until the device is
+ * enrolled. An encrypted computer shows nothing here.
+ */
+export function AgentSecurityNotice({ agent }: { agent: EncryptionSubject }) {
+  const state = useAgentEncryption(agent);
+  if (state.kind === 'loading' || state.kind === 'encrypted') return null;
+  if (state.kind === 'updateComputer') {
+    return (
+      <p className="page-note" role="status">
+        {ENCRYPTION_COPY.updateComputer}
+      </p>
+    );
+  }
+  if (state.kind === 'canSecure') {
+    return (
+      <p className="page-note encryption-reminder" role="status">
+        <span>{ENCRYPTION_COPY.notEncrypted}</span>
+        <SecureLink />
+      </p>
+    );
+  }
+  return <AgentEncryptionDetails agent={agent} />;
+}
+
+export interface AgentBlock {
+  message: string;
+  /** The next step is a new code from `mobaide-agent devices add`. */
+  needsCode: boolean;
+  /** Present when trying again can help without a step at the computer. */
+  retry?: () => void;
+}
+
+/**
+ * The blocking state of a computer, for a screen that shows a connection
+ * error of it. `null` when the secure channel does not block the connection.
+ */
+export function useAgentBlock(agentId: string): AgentBlock | null {
+  // Reads the list that the sessions screen keeps; it asks for nothing itself.
+  const agents = useQuery({
+    queryKey: queryKeys.agents(),
+    queryFn: listAgents,
+    ...wsBackedQueryOptions,
+    enabled: false,
+  });
+  const row = agents.data?.find((agent) => agent.agentId === agentId);
+  const state = useAgentEncryption({
+    agentId,
+    // A handshake fails only when the agent's tunnel is up, so an unknown
+    // state counts as online.
+    online: row?.online ?? true,
+    agentProtocolVersion: row?.agentProtocolVersion ?? null,
+  });
+  if (!isBlockingEncryption(state)) return null;
+  const message = encryptionLine(state) ?? '';
+  if (state.kind === 'keysUnreadable') {
+    return {
+      message,
+      needsCode: false,
+      retry: () => {
+        void reloadAccountKeys();
+      },
+    };
+  }
+  return { message, needsCode: needsSecureAction(state) };
+}
+
+/**
+ * In place of a "failed to load" with a Retry, on a screen whose call the
+ * secure channel refused: the reason, and the step that helps.
+ */
+export function AgentBlockNotice({ block }: { block: AgentBlock }) {
+  const { retry } = block;
+  return (
+    <div className="page-error" role="alert">
+      <p>{block.message}</p>
+      {block.needsCode && (
+        <Link className="button" to={SECURE_PATH}>
+          {ENCRYPTION_COPY.secureAction}
+        </Link>
+      )}
+      {retry !== undefined && (
+        <button type="button" className="button" onClick={retry}>
+          {ENCRYPTION_COPY.tryAgain}
+        </button>
+      )}
+    </div>
+  );
+}

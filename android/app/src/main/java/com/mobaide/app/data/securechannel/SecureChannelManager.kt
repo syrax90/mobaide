@@ -1,0 +1,386 @@
+package com.mobaide.app.data.securechannel
+
+import android.util.Log
+import java.security.MessageDigest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import okio.ByteString.Companion.toByteString
+
+/** Why no connection to an agent can open and no call can go out. Never a reason to use plaintext. */
+enum class BlockReason {
+    /** The key store cannot be read, or a pending key deletion could not finish. */
+    KeysUnreadable,
+
+    /** The user ID of the signed-in account is missing, empty or malformed. */
+    NoAccount,
+
+    /** Another account on this device has a pinned key for the agent. */
+    OtherAccount,
+
+    InvalidAgentId,
+
+    /** The account has no device key: only a sign-in or a start makes one. */
+    NoDeviceKey,
+}
+
+class SecureChannelBlockedException(val reason: BlockReason) :
+    Exception("the secure channel state blocks this connection: $reason")
+
+interface SecureChannelMonitor {
+    fun handshakeSucceeded(agentId: String)
+
+    /** The handshake failed while the agent was online. */
+    fun handshakeFailed(agentId: String)
+
+    fun opened(agentId: String)
+
+    /** The open result was a refusal. It came inside the channel. */
+    fun refused(agentId: String, error: String)
+}
+
+/**
+ * What the screens show for the secure channel of the signed-in account.
+ * [pins] maps the ID of each agent that has a pinned key to the fingerprint
+ * of that key. [otherAccount] holds the agents that only another account on
+ * this device has pinned.
+ */
+data class SecureChannelSnapshot(
+    /** False until the keys of the signed-in account were read: show no state before that. */
+    val ready: Boolean = false,
+    val keysUnreadable: Boolean = false,
+    val pins: Map<String, String> = emptyMap(),
+    val otherAccount: Set<String> = emptySet(),
+    val removed: Set<String> = emptySet(),
+    val keyChanged: Set<String> = emptySet(),
+)
+
+class PinsOnDevice(val own: ByteArray?, val others: List<ByteArray>) {
+    /**
+     * A pinned key that is not [agentKey], or null. The key of the signed-in
+     * account comes first. A pairing that brings [agentKey] must ask the user
+     * before it sends anything when this is not null.
+     */
+    fun differentFrom(agentKey: ByteArray): ByteArray? =
+        (listOfNotNull(own) + others).firstOrNull { !it.contentEquals(agentKey) }
+}
+
+sealed interface AgentKeyLookup {
+    class Pinned(val agentKey: ByteArray, val deviceKey: X25519KeyPair) : AgentKeyLookup
+
+    /** No account on this device has a pinned key for the agent: the proto-v7 plaintext paths are in use. */
+    data object NotPinned : AgentKeyLookup
+
+    /** An error, never "no key": open no connection and make no call. */
+    data class Blocked(val reason: BlockReason) : AgentKeyLookup
+}
+
+/**
+ * The fingerprint that every client and `mobaide-agent key` show for an agent
+ * key: the SHA-256 hash of the 32 key bytes as 64 lowercase hex characters in
+ * 16 groups of four.
+ */
+fun agentKeyFingerprint(agentKey: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(agentKey).toByteString().hex().chunked(4).joinToString(" ")
+
+/**
+ * The secure channel keys and states of this device.
+ *
+ * It answers one question for every connection to an agent: secure, plaintext,
+ * or none. Plaintext is the answer only when the keys were read and no account
+ * on this device has a pinned key for the agent. The relay chooses the user ID
+ * of a sign-in, so a pin under any user ID counts; a user ID that is missing or
+ * malformed, an agent ID that is not valid, and a key store that cannot be
+ * read all give "none". A close code never changes a key and never selects
+ * plaintext.
+ *
+ * Only [load] (sign-in and start) and [retry] make a device key. Every other
+ * call reads: an enrolment that runs across a sign-out cannot bring a key back.
+ *
+ * [openKeyStore] throws when the key file cannot be opened. That state stays
+ * until [retry]: this class makes no new key over a store that it cannot read.
+ */
+class SecureChannelManager(
+    private val openKeyStore: () -> SecureChannelKeyStore,
+    private val currentUserId: () -> String?,
+    private val handshakeFailureLimit: Int = 3,
+    private val pendingDeletes: PendingKeyDeletes = InMemoryPendingKeyDeletes(),
+) : SecureChannelMonitor {
+
+    private class Loaded(
+        val userId: String,
+        val deviceKey: X25519KeyPair?,
+        val pins: Map<String, ByteArray>,
+        val pinnedByAnyAccount: Set<String>,
+    )
+
+    private val lock = Any()
+    private var keyStore: SecureChannelKeyStore? = null
+    private var loaded: Loaded? = null
+    private var unreadable = false
+    private var accountForDeletion: String? = null
+    private val handshakeFailures = HashMap<String, Int>()
+    private var removed = emptySet<String>()
+    private var keyChanged = emptySet<String>()
+    private val listeners = ArrayList<(String?) -> Unit>()
+
+    private val _snapshot = MutableStateFlow(SecureChannelSnapshot())
+    val snapshot: StateFlow<SecureChannelSnapshot> = _snapshot.asStateFlow()
+
+    /**
+     * Called after a pin changed (with the agent ID) or after the key store
+     * became readable again (with null): connections must open again, because
+     * the answer of [lookup] changed.
+     */
+    fun addPolicyListener(listener: (agentId: String?) -> Unit) {
+        synchronized(lock) { listeners += listener }
+    }
+
+    /**
+     * For a sign-in and a start only: reads the keys of the signed-in account
+     * and makes its device key when it has none. Blocks on disk: do not call
+     * it on the main thread.
+     */
+    fun load() {
+        synchronized(lock) { keys(create = true) }
+    }
+
+    fun lookup(agentId: String): AgentKeyLookup = synchronized(lock) {
+        if (!isValidAgentId(agentId)) return AgentKeyLookup.Blocked(BlockReason.InvalidAgentId)
+        if (!isValidUserId(currentUserId())) return AgentKeyLookup.Blocked(BlockReason.NoAccount)
+        val keys = keys(create = false) ?: return AgentKeyLookup.Blocked(BlockReason.KeysUnreadable)
+        val pinned = keys.pins[agentId]
+        when {
+            pinned != null && keys.deviceKey != null -> AgentKeyLookup.Pinned(pinned, keys.deviceKey)
+            pinned != null -> AgentKeyLookup.Blocked(BlockReason.NoDeviceKey)
+            agentId in keys.pinnedByAnyAccount -> AgentKeyLookup.Blocked(BlockReason.OtherAccount)
+            else -> AgentKeyLookup.NotPinned
+        }
+    }
+
+    /** The device key of the signed-in account. It reads: an account with no key gets an error, not a new key. */
+    fun deviceKey(): X25519KeyPair = synchronized(lock) {
+        readKeys().deviceKey ?: throw SecureChannelBlockedException(BlockReason.NoDeviceKey)
+    }
+
+    /** The key that the signed-in account has pinned for the agent, or null. */
+    fun pinnedKey(agentId: String): ByteArray? = synchronized(lock) {
+        if (!isValidAgentId(agentId)) throw SecureChannelBlockedException(BlockReason.InvalidAgentId)
+        readKeys().pins[agentId]?.copyOf()
+    }
+
+    /**
+     * The keys that are pinned for the agent on this device: [PinsOnDevice.own]
+     * by the signed-in account, [PinsOnDevice.others] by other accounts. It
+     * reads the store, not a cache: the answer decides a question to the user.
+     */
+    fun pinsOnDevice(agentId: String): PinsOnDevice = synchronized(lock) {
+        if (!isValidAgentId(agentId)) throw SecureChannelBlockedException(BlockReason.InvalidAgentId)
+        val keys = readKeys()
+        val pins = try {
+            checkNotNull(keyStore).pinnedKeysForAgent(agentId)
+        } catch (e: Exception) {
+            throw SecureChannelBlockedException(BlockReason.KeysUnreadable)
+        }
+        PinsOnDevice(own = pins[keys.userId], others = (pins - keys.userId).values.toList())
+    }
+
+    /**
+     * Pins the key of an agent after its open result `ok`. [replace] is true
+     * only after the user confirmed that a different pinned key must go.
+     * [enrolledWith] is the device key of that connection: when the account
+     * has a different key now, or none (a sign-out came in between), the pin
+     * is refused.
+     */
+    fun pin(agentId: String, agentKey: ByteArray, replace: Boolean, enrolledWith: X25519KeyPair) {
+        val notify = synchronized(lock) {
+            if (!isValidAgentId(agentId)) throw SecureChannelBlockedException(BlockReason.InvalidAgentId)
+            val keys = readKeys()
+            if (keys.deviceKey?.publicKey?.contentEquals(enrolledWith.publicKey) != true) {
+                throw SecureChannelBlockedException(BlockReason.NoDeviceKey)
+            }
+            val store = checkNotNull(keyStore)
+            if (replace) {
+                store.replacePinnedAgentKey(keys.userId, agentId, agentKey)
+            } else {
+                store.pinAgentKey(keys.userId, agentId, agentKey)
+            }
+            loaded = Loaded(
+                keys.userId,
+                keys.deviceKey,
+                keys.pins + (agentId to agentKey.copyOf()),
+                keys.pinnedByAnyAccount + agentId,
+            )
+            handshakeFailures.remove(agentId)
+            removed = removed - agentId
+            keyChanged = keyChanged - agentId
+            publish()
+            listeners.toList()
+        }
+        notify.forEach { it(agentId) }
+    }
+
+    /**
+     * Deletes the device key and the pinned agent keys of one account. Call
+     * it only for a sign-out or an account deletion that the user asked for on
+     * this device: no close code and no server message leads here.
+     *
+     * The marker goes first, so a delete that fails finishes at the next
+     * [load], before any key is made or used. False when neither the delete
+     * nor the marker could be written.
+     */
+    fun deleteAccountKeys(userId: String): Boolean = synchronized(lock) {
+        // No key is ever stored under a user ID that is not valid.
+        if (!isValidUserId(userId)) return true
+        val marked = pendingDeletes.add(userId)
+        val deleted = try {
+            val store = keyStore ?: openKeyStore().also { keyStore = it }
+            store.deleteAccount(userId)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot delete the keys of the account now (${e.javaClass.name})")
+            false
+        }
+        if (deleted) pendingDeletes.remove(userId)
+        loaded = null
+        handshakeFailures.clear()
+        removed = emptySet()
+        keyChanged = emptySet()
+        publish()
+        deleted || marked
+    }
+
+    /**
+     * The user asked, on this device, to delete the signed-in account. The
+     * relay can end the session before the app signs out, so the user ID is
+     * kept from now: [takeAccountForDeletion] gives it to the sign-out that
+     * follows. A close code alone never sets it.
+     */
+    fun rememberAccountForDeletion() {
+        synchronized(lock) { accountForDeletion = currentUserId()?.takeIf(::isValidUserId) }
+    }
+
+    /** The ID from [rememberAccountForDeletion], one time. Call it also when the request was refused. */
+    fun takeAccountForDeletion(): String? = synchronized(lock) {
+        accountForDeletion.also { accountForDeletion = null }
+    }
+
+    /** Reads the key store again after it could not be read. True when the keys are readable now. */
+    fun retry(): Boolean {
+        val notify = synchronized(lock) {
+            if (!unreadable) return true
+            unreadable = false
+            keyStore = null
+            keys(create = true)
+            if (unreadable) return false
+            listeners.toList()
+        }
+        notify.forEach { it(null) }
+        return true
+    }
+
+    override fun handshakeSucceeded(agentId: String) = synchronized(lock) {
+        handshakeFailures.remove(agentId)
+        if (agentId in keyChanged) {
+            keyChanged = keyChanged - agentId
+            publish()
+        }
+    }
+
+    override fun handshakeFailed(agentId: String) = synchronized(lock) {
+        val failures = (handshakeFailures[agentId] ?: 0) + 1
+        handshakeFailures[agentId] = failures
+        if (failures >= handshakeFailureLimit && agentId !in keyChanged) {
+            keyChanged = keyChanged + agentId
+            publish()
+        }
+    }
+
+    override fun opened(agentId: String) = synchronized(lock) {
+        if (agentId in removed) {
+            removed = removed - agentId
+            publish()
+        }
+    }
+
+    override fun refused(agentId: String, error: String) = synchronized(lock) {
+        if (error == OpenRefusal.DEVICE_NOT_ENROLLED && agentId !in removed) {
+            removed = removed + agentId
+            publish()
+        }
+    }
+
+    private fun readKeys(): Loaded {
+        if (!isValidUserId(currentUserId())) throw SecureChannelBlockedException(BlockReason.NoAccount)
+        return keys(create = false) ?: throw SecureChannelBlockedException(BlockReason.KeysUnreadable)
+    }
+
+    /**
+     * The keys of the signed-in account. Null when no valid user ID is signed
+     * in or the store cannot be read: both block every connection.
+     */
+    private fun keys(create: Boolean): Loaded? {
+        val userId = currentUserId()?.takeIf(::isValidUserId)
+        if (userId == null) {
+            if (loaded != null) forget()
+            return null
+        }
+        if (unreadable) return null
+        loaded?.takeIf { it.userId == userId && (it.deviceKey != null || !create) }?.let { return it }
+        if (loaded != null && loaded?.userId != userId) forget()
+        loaded = try {
+            val store = keyStore ?: openKeyStore().also { keyStore = it }
+            finishPendingDeletes(store)
+            val pins = store.pinnedAgentKeys(userId)
+            val stored = store.deviceKey(userId)
+            // A pin is made only with a device key. Pins with no device key
+            // mean a damaged store: an error, and no reason to make a key.
+            if (stored == null && pins.isNotEmpty()) {
+                throw SecureChannelKeyStoreException("pinned keys with no device key")
+            }
+            val deviceKey = stored ?: if (create) store.getOrCreateDeviceKey(userId) else null
+            Loaded(userId, deviceKey, pins, store.agentIdsPinnedByAnyAccount())
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot read the secure channel keys (${e.javaClass.name})")
+            unreadable = true
+            null
+        }
+        publish()
+        return loaded
+    }
+
+    // A sign-out whose delete did not finish: its keys go before any key is made or read.
+    private fun finishPendingDeletes(store: SecureChannelKeyStore) {
+        for (userId in pendingDeletes.pending()) {
+            if (isValidUserId(userId)) store.deleteAccount(userId)
+            if (!pendingDeletes.remove(userId)) {
+                throw SecureChannelKeyStoreException("a key deletion could not be completed")
+            }
+        }
+    }
+
+    private fun forget() {
+        loaded = null
+        handshakeFailures.clear()
+        removed = emptySet()
+        keyChanged = emptySet()
+        publish()
+    }
+
+    private fun publish() {
+        val keys = loaded
+        val blocked = unreadable && isValidUserId(currentUserId())
+        _snapshot.value = SecureChannelSnapshot(
+            ready = keys != null || blocked,
+            keysUnreadable = blocked,
+            pins = keys?.pins?.mapValues { agentKeyFingerprint(it.value) }.orEmpty(),
+            otherAccount = keys?.let { it.pinnedByAnyAccount - it.pins.keys }.orEmpty(),
+            removed = removed,
+            keyChanged = keyChanged,
+        )
+    }
+
+    private companion object {
+        const val TAG = "SecureChannel"
+    }
+}
