@@ -4627,18 +4627,9 @@ body:has(dialog[open]) {
   color: var(--text-muted);
 }
 
-.encryption-fingerprint {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-}
-
-.encryption-fingerprint-label {
-  color: var(--text-muted);
-  font-family: var(--font-chrome);
-  font-size: var(--pix-sm);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+.encryption-fingerprint > :not(summary) {
+  display: block;
+  margin-top: 0.4rem;
 }
 
 /* The review's mic sits at the start of the footer, apart from Discard/Insert. */

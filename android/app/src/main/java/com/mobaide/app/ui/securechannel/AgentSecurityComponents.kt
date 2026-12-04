@@ -1,17 +1,21 @@
 package com.mobaide.app.ui.securechannel
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Warning
@@ -23,15 +27,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -246,7 +253,7 @@ fun EnrolmentDialogs(
 
 /**
  * The secure channel of the connected computer on its settings screen: the
- * state, what it means, the fingerprint of the pinned key, and the action.
+ * state, what it means, the fingerprint of the pinned key (collapsed), and the action.
  */
 @Composable
 fun AgentSecuritySection(
@@ -287,8 +294,45 @@ fun AgentSecuritySection(
             is AgentSecurityState.KeyChanged -> state.fingerprint
             else -> null
         }
-        if (fingerprint != null) {
-            Note(SecureChannelCopy.FINGERPRINT_LABEL)
+        if (fingerprint != null) FingerprintDisclosure(fingerprint)
+        AgentSecurityAction(state = state, onSecure = onSecure, onRetryKeys = onRetryKeys)
+    }
+}
+
+/**
+ * The fingerprint of the pinned key, collapsed until the user opens it: its 64
+ * hex digits take much room, and the scanned code already proved the key.
+ */
+@Composable
+private fun FingerprintDisclosure(fingerprint: String) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (expanded) "Collapse" else "Expand",
+                    onClick = { expanded = !expanded },
+                )
+                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                .heightIn(min = 48.dp)
+                .testTag("agent_key_fingerprint_toggle"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = SecureChannelCopy.FINGERPRINT_LABEL,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = null,
+            )
+        }
+        if (expanded) {
+            Note(SecureChannelCopy.FINGERPRINT_HINT)
             SelectionContainer {
                 Text(
                     text = fingerprint,
@@ -298,7 +342,6 @@ fun AgentSecuritySection(
                 )
             }
         }
-        AgentSecurityAction(state = state, onSecure = onSecure, onRetryKeys = onRetryKeys)
     }
 }
 

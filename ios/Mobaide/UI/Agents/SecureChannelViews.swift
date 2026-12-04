@@ -122,8 +122,53 @@ struct SecureChannelIntroView: View {
     }
 }
 
+/// The fingerprint of the pinned key, collapsed until the user opens it: its 64
+/// hex digits take much room, and the scanned code already proved the key.
+struct SecureChannelFingerprint: View {
+    let fingerprint: String
+
+    @State private var expanded = false
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            // Plain style: in a List row, default-style buttons all fire on any tap.
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    Text(SecureChannelCopy.fingerprintLabel)
+                        .font(.footnote)
+                        .foregroundStyle(colors.text)
+                    Spacer(minLength: 8)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .foregroundStyle(colors.textMuted)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("secure_channel_fingerprint_toggle")
+            if expanded {
+                Text(SecureChannelCopy.fingerprintHint)
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(fingerprint)
+                    .font(MobaideTypography.code)
+                    .foregroundStyle(colors.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("secure_channel_fingerprint")
+            }
+        }
+    }
+}
+
 /// The secure channel of the connected computer, in its settings: the state,
-/// what it means, the fingerprint of the pinned key, and the action.
+/// what it means, the fingerprint of the pinned key (collapsed), and the action.
 struct SecureChannelSection: View {
     let container: AppContainer
 
@@ -141,17 +186,7 @@ struct SecureChannelSection: View {
                     SecureChannelStateLine(state: state)
                     SecureChannelDetail(state: state)
                     if let fingerprint = state.fingerprint {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(SecureChannelCopy.fingerprintLabel)
-                                .font(.caption)
-                                .foregroundStyle(colors.textMuted)
-                            Text(fingerprint)
-                                .font(MobaideTypography.code)
-                                .foregroundStyle(colors.text)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("secure_channel_fingerprint")
-                        }
+                        SecureChannelFingerprint(fingerprint: fingerprint)
                     }
                     SecureChannelActionButton(
                         state: state,

@@ -22,6 +22,7 @@ object SecureChannelCopy {
     const val ENCRYPTED = "Encrypted"
     const val ENCRYPTED_DETAIL = "Session traffic between this device and this computer is encrypted."
     const val FINGERPRINT_LABEL = "Key fingerprint"
+    const val FINGERPRINT_HINT = "To check it, run mobaide-agent key on the computer. The text must match."
 
     const val NOT_ENCRYPTED = "Not encrypted"
     const val SECURE_ACTION = "Secure this computer"

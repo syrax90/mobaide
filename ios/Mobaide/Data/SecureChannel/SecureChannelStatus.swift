@@ -61,6 +61,7 @@ enum SecureChannelCopy {
     static let tryAgain = "Try again"
     static let scanCode = "Scan code"
     static let fingerprintLabel = "Key fingerprint"
+    static let fingerprintHint = "To check it, run mobaide-agent key on the computer. The text must match."
     static let replaceTitle = "This computer has a new key. Replace the saved key?"
     static let replaceDetail = "Only continue if you ran the command on your own computer."
     static let replaceConfirm = "Replace key"
