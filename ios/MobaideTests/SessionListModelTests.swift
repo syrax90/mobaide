@@ -27,8 +27,8 @@ final class SessionListModelTests: XCTestCase {
             tokenStore: harness.tokenStore
         )
         let agentAPI = AgentAPI(baseURL: { "https://agent.test" }, tokens: StubAgentTokens())
-        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness))
-        let autoScanRepo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient())
+        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness), sessionManager: harness.sessionManager)
+        let autoScanRepo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager)
         let model = SessionListModel(
             repository: repo,
             agentEventBus: bus,
@@ -52,8 +52,8 @@ final class SessionListModelTests: XCTestCase {
             tokens: FakeAgentTokens(token: AgentToken(value: "tok")),
             client: client
         )
-        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness))
-        let autoScanRepo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient())
+        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness), sessionManager: harness.sessionManager)
+        let autoScanRepo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager)
         return SessionListModel(
             repository: repo,
             agentEventBus: bus,

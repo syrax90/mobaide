@@ -21,7 +21,7 @@ final class AutoScanDetailModelTests: XCTestCase {
             urlProvider: { nil },
             isAuthenticated: { false }
         )
-        let repo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: wsClient)
+        let repo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: wsClient, sessionManager: harness.sessionManager)
         return AutoScanDetailModel(workspaceName: workspaceName, repository: repo)
     }
 
@@ -271,7 +271,7 @@ final class AutoScanDetailModelTests: XCTestCase {
             urlProvider: { "ws://host/ws/autoscan?token=t" },
             isAuthenticated: { true }
         )
-        let repo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: wsClient)
+        let repo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: wsClient, sessionManager: harness.sessionManager)
         _ = await repo.refresh()
         let model = AutoScanDetailModel(workspaceName: "p", repository: repo)
         let runTask = Task { await model.run() }

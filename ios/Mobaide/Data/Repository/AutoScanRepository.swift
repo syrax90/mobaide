@@ -5,21 +5,33 @@ import Foundation
 /// the whole list; `autoscan.status` replaces one instance) with a REST seed;
 /// mutations are optimistic and roll back on failure. **Detail** frames come
 /// from the dedicated `ws/autoscan` channel via `observeDetailFrames`.
+/// Leaving `.fullyConnected` empties the list, as in `SessionRepository`.
 @MainActor
 final class AutoScanRepository {
     private let agentAPI: AgentAPI
     private let agentEventBus: AgentEventBus
     private let wsClient: AutoScanWsClient
+    private let sessionManager: SessionManager
     private let listBroadcaster = Broadcaster<AutoScanListResponse>.stateFlow()
     private let errorBroadcaster = Broadcaster<AutoScanUiError>()
 
     private(set) var currentList = AutoScanListResponse()
     private var subscription: Task<Void, Never>?
+    private var authSubscription: Task<Void, Never>?
+    /// Bumped when the list is emptied, so a REST answer of the computer
+    /// before never lands in the list of the next one.
+    private var computerEpoch = 0
 
-    init(agentAPI: AgentAPI, agentEventBus: AgentEventBus, wsClient: AutoScanWsClient) {
+    init(
+        agentAPI: AgentAPI,
+        agentEventBus: AgentEventBus,
+        wsClient: AutoScanWsClient,
+        sessionManager: SessionManager
+    ) {
         self.agentAPI = agentAPI
         self.agentEventBus = agentEventBus
         self.wsClient = wsClient
+        self.sessionManager = sessionManager
         listBroadcaster.emit(currentList)
     }
 
@@ -51,6 +63,17 @@ final class AutoScanRepository {
                 await self?.apply(event)
             }
         }
+        let authStates = sessionManager.authStates()
+        authSubscription = Task { [weak self] in
+            for await state in authStates where state != .fullyConnected {
+                self?.forgetComputer()
+            }
+        }
+    }
+
+    private func forgetComputer() {
+        computerEpoch += 1
+        setList(AutoScanListResponse())
     }
 
     private func apply(_ event: AgentEvent) {
@@ -67,7 +90,8 @@ final class AutoScanRepository {
 
     @discardableResult
     func refresh() async -> AutoScanListResponse {
-        guard let list = try? await agentAPI.getAutoScanList() else { return currentList }
+        let epoch = computerEpoch
+        guard let list = try? await agentAPI.getAutoScanList(), epoch == computerEpoch else { return currentList }
         setList(list)
         return list
     }
