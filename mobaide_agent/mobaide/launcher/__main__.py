@@ -10,7 +10,9 @@ restart then boots the rolled-back version.
 
 It also garbage-collects superseded release dirs on each boot, keeping
 the current version plus the rollback target (see ``_prune_old_releases``),
-so updates don't leak a full venv per version forever.
+so updates don't leak a full venv per version forever, and then the agent
+Pythons under ``<prefix>/python`` that no release venv uses any more
+(``_prune_managed_pythons``).
 
 Stdlib-only on purpose — this module imports nothing from the rest of
 ``mobaide`` so it keeps working across release boundaries (GC'ing a
@@ -64,6 +66,14 @@ JOURNAL_NAME = ".boot_journal"
 DEFAULT_KEEP_RELEASES = 2
 MIN_KEEP_RELEASES = 2
 KEEP_RELEASES_ENV = "MOBAIDE_AGENT_KEEP_RELEASES"
+
+# An unused agent Python younger than this stays: an update running beside
+# the launcher may have just unpacked it and not yet built the venv on it.
+MANAGED_PYTHON_GRACE_SECONDS = 24 * 60 * 60
+# Marker of a complete agent Python tree. Keep in sync with
+# mobaide.agent.updater.MANAGED_PYTHON_MARKER and install_managed_python in
+# deploy/install.sh; this module is import-isolated.
+_MANAGED_PYTHON_MARKER = ".installed"
 
 
 def _default_prefix() -> Path:
@@ -301,6 +311,66 @@ def _prune_old_releases(
     return (kept, pruned)
 
 
+def _prune_managed_pythons(prefix: Path, now: float) -> list[str]:
+    """Remove ``<prefix>/python/cpython-*`` trees that no release venv uses.
+
+    A venv names its interpreter in ``pyvenv.cfg``; every dir under
+    ``releases/`` counts, scratch dirs too. Beyond install.sh: a tree changed
+    within ``MANAGED_PYTHON_GRACE_SECONDS`` stays, and an unreadable
+    ``pyvenv.cfg`` aborts the prune. Symlinks are never followed.
+    """
+    root = prefix / "python"
+    if sys.platform == "win32" or root.is_symlink() or not root.is_dir():
+        return []
+    configs: list[str] = []
+    try:
+        for release in (prefix / "releases").iterdir():
+            if release.is_symlink() or not release.is_dir():
+                continue
+            try:
+                configs.append(
+                    (release / "venv" / "pyvenv.cfg").read_text(
+                        encoding="utf-8", errors="replace"
+                    )
+                )
+            except FileNotFoundError:
+                continue
+        trees = [
+            p for p in root.iterdir()
+            if p.name.startswith("cpython-") and not p.is_symlink() and p.is_dir()
+        ]
+    except OSError:
+        return []
+
+    pruned: list[str] = []
+    for tree in trees:
+        if any(f"/python/{tree.name}/" in cfg for cfg in configs):
+            continue
+        marker = tree / _MANAGED_PYTHON_MARKER
+        try:
+            newest = tree.stat().st_mtime
+            if marker.exists():
+                newest = max(newest, marker.stat().st_mtime)
+        except OSError:
+            continue
+        if now - newest < MANAGED_PYTHON_GRACE_SECONDS:
+            continue
+        try:
+            shutil.rmtree(tree)
+        except OSError as exc:
+            sys.stderr.write(
+                f"mobaide-agent-launcher: could not remove the unused agent "
+                f"Python {tree.name}: {exc}\n"
+            )
+        else:
+            pruned.append(tree.name)
+    if pruned:
+        sys.stderr.write(
+            f"mobaide-agent-launcher: removed unused agent Pythons {pruned}\n"
+        )
+    return pruned
+
+
 def _exec_release(prefix: Path, version: str) -> None:
     release_dir = prefix / "releases" / version
     python = _resolve_python(release_dir)
@@ -496,6 +566,7 @@ def main() -> None:
                 version = rollback
 
     _prune_old_releases(prefix, version)
+    _prune_managed_pythons(prefix, now)
     _exec_release(prefix, version)
 
 

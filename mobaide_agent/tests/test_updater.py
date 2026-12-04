@@ -43,6 +43,7 @@ from mobaide.agent.updater import (
     _build_venv_without_pip,
     _finalize_wheel_install,
     _is_version_newer,
+    _managed_python_to_install,
     _release_venv_python,
     _version_tuple,
     _wheel_basename_from_url,
@@ -122,7 +123,7 @@ def layout(tmp_path: Path) -> InstallLayout:
     return layout
 
 
-def _fake_venv_builder(venv_dir: Path) -> None:
+def _fake_venv_builder(venv_dir: Path, python: Path) -> None:
     """Stub the pre-swap venv build: create only the interpreter the updater's
     pre-swap verification (``_release_venv_python``) probes for — the move-safe
     symlink a real ``--without-pip`` venv would have. Mirrors the layout
@@ -157,7 +158,7 @@ async def test_no_change_when_versions_match(layout) -> None:
         public_key_b64=public_key_b64,
         session_manager=None,
         current_version="0.2.0",
-        venv_builder=lambda venv: None,
+        venv_builder=lambda venv, python: None,
         finalizer=lambda python, wheel: None,
     )
     outcome = await updater.consider_manifest(
@@ -173,7 +174,7 @@ async def test_signature_failed_blocks_swap(layout) -> None:
         public_key_b64=base64.b64encode(b"\x00" * 32).decode(),
         session_manager=None,
         current_version="0.1.0",
-        venv_builder=lambda venv: None,
+        venv_builder=lambda venv, python: None,
         finalizer=lambda python, wheel: None,
     )
     outcome = await updater.consider_manifest(
@@ -197,7 +198,7 @@ async def test_deferred_when_session_active(layout, monkeypatch) -> None:
         public_key_b64=public_key_b64,
         session_manager=sm,
         current_version="0.1.0",
-        venv_builder=lambda venv: None,
+        venv_builder=lambda venv, python: None,
         finalizer=lambda python, wheel: None,
     )
     outcome = await updater.consider_manifest(
@@ -217,7 +218,7 @@ async def test_deferred_when_busy_probe_reports_busy(layout) -> None:
         public_key_b64=public_key_b64,
         session_manager=None,
         current_version="0.1.0",
-        venv_builder=lambda venv: installer_calls.append(venv),
+        venv_builder=lambda venv, python: installer_calls.append(venv),
         finalizer=lambda python, wheel: None,
         busy_probe=lambda: True,
     )
@@ -309,9 +310,9 @@ async def test_already_staged_version_is_not_staged_again(layout) -> None:
     builds: list[Path] = []
     exits: list[int] = []
 
-    def counting_builder(venv_dir: Path) -> None:
+    def counting_builder(venv_dir: Path, python: Path) -> None:
         builds.append(venv_dir)
-        _fake_venv_builder(venv_dir)
+        _fake_venv_builder(venv_dir, python)
 
     updater = StagedBinaryUpdater(
         layout=layout,
@@ -339,9 +340,9 @@ async def test_queued_caller_does_not_restage_the_same_release(layout) -> None:
     builds: list[Path] = []
     exits: list[int] = []
 
-    def counting_builder(venv_dir: Path) -> None:
+    def counting_builder(venv_dir: Path, python: Path) -> None:
         builds.append(venv_dir)
-        _fake_venv_builder(venv_dir)
+        _fake_venv_builder(venv_dir, python)
 
     updater = StagedBinaryUpdater(
         layout=layout,
@@ -394,7 +395,7 @@ async def test_signed_manifest_that_is_not_newer_is_refused(
         public_key_b64=public_key_b64,
         session_manager=None,
         current_version=current_version,
-        venv_builder=lambda venv: installer_calls.append(venv),
+        venv_builder=lambda venv, python: installer_calls.append(venv),
         finalizer=lambda python, requirements: installer_calls.append(python),
         exit_func=exits.append,
     )
@@ -511,7 +512,7 @@ async def test_failed_force_restage_preserves_running_release(layout) -> None:
     (live / "venv" / "bin").mkdir(parents=True)
     (live / "venv" / "bin" / "python").write_text("running", encoding="utf-8")
 
-    def _boom(venv_dir):
+    def _boom(venv_dir, python):
         raise RuntimeError("venv build failed mid-stage")
 
     updater = StagedBinaryUpdater(
@@ -688,11 +689,11 @@ class _FailingInstall:
         self.broken = True
         self.attempts = 0
 
-    def __call__(self, venv_dir: Path) -> None:
+    def __call__(self, venv_dir: Path, python: Path) -> None:
         self.attempts += 1
         if self.broken:
             raise RuntimeError("venv build failed on this computer")
-        _fake_venv_builder(venv_dir)
+        _fake_venv_builder(venv_dir, python)
 
 
 @pytest.fixture
@@ -1133,7 +1134,7 @@ def test_reclaim_incomplete_releases(layout) -> None:
         public_key_b64="x",
         session_manager=None,
         current_version="0.1.0",
-        venv_builder=lambda venv: None,
+        venv_builder=lambda venv, python: None,
         finalizer=lambda python, wheel: None,
     )
     updater._reclaim_incomplete_releases()
@@ -1219,12 +1220,16 @@ def test_sweep_preserves_concurrent_other_pid_scratch(layout) -> None:
     own.mkdir()
     other_recent = releases / f".staging-0.2.0-{os.getpid() + 1}"
     other_recent.mkdir()
+    own_python = layout.python_dir / f".staging-{os.getpid()}"
+    own_python.mkdir(parents=True)
+    other_recent_python = layout.python_dir / f".staging-{os.getpid() + 1}"
+    other_recent_python.mkdir()
     updater = StagedBinaryUpdater(
         layout=layout,
         public_key_b64="x",
         session_manager=None,
         current_version="0.1.0",
-        venv_builder=lambda venv: None,
+        venv_builder=lambda venv, python: None,
         finalizer=lambda python, wheel: None,
     )
     updater._sweep_scratch_dirs()
@@ -1232,6 +1237,10 @@ def test_sweep_preserves_concurrent_other_pid_scratch(layout) -> None:
     assert other_recent.exists(), (
         "a concurrent other-pid recent scratch must be preserved (no cross-"
         "process corruption)"
+    )
+    assert not own_python.exists(), "own-pid Python download should be swept"
+    assert other_recent_python.exists(), (
+        "a concurrent update's Python download must be preserved"
     )
 
 
@@ -1243,18 +1252,22 @@ def test_sweep_removes_stale_other_pid_scratch(layout) -> None:
     releases = layout.releases_dir
     stale = releases / f".old-0.2.0-{os.getpid() + 999}"
     stale.mkdir()
+    stale_python = layout.python_dir / f".staging-{os.getpid() + 999}"
+    stale_python.mkdir(parents=True)
     old = _time.time() - (_STALE_SCRATCH_SECONDS + 100)
     os.utime(stale, (old, old))
+    os.utime(stale_python, (old, old))
     updater = StagedBinaryUpdater(
         layout=layout,
         public_key_b64="x",
         session_manager=None,
         current_version="0.1.0",
-        venv_builder=lambda venv: None,
+        venv_builder=lambda venv, python: None,
         finalizer=lambda python, wheel: None,
     )
     updater._sweep_scratch_dirs()
     assert not stale.exists(), "stale other-pid scratch should be GC'd"
+    assert not stale_python.exists(), "stale Python download should be GC'd"
 
 
 async def test_non_dict_body_fails_closed(layout) -> None:
@@ -1267,7 +1280,7 @@ async def test_non_dict_body_fails_closed(layout) -> None:
         public_key_b64=public_key_b64,
         session_manager=None,
         current_version="0.1.0",
-        venv_builder=lambda venv: None,
+        venv_builder=lambda venv, python: None,
         finalizer=lambda python, wheel: None,
     )
     outcome = await updater.consider_manifest(
@@ -1318,7 +1331,7 @@ async def test_staging_rejects_non_pep427_wheel_url(layout) -> None:
         public_key_b64=public_key_b64,
         session_manager=None,
         current_version="0.1.0",
-        venv_builder=lambda venv: None,
+        venv_builder=lambda venv, python: None,
         finalizer=lambda python, wheel: None,
     )
     outcome = await updater.consider_manifest(
@@ -1590,7 +1603,7 @@ class TestVenvBuildAndFinalizeHideWindow:
         requirements_path = tmp_path / "requirements.txt"
         requirements_path.write_text(_LOCK_TEXT, encoding="utf-8")
 
-        _build_venv_without_pip(venv_dir)
+        _build_venv_without_pip(venv_dir, Path(sys.executable))
         _finalize_wheel_install(final_python, requirements_path)
 
         assert len(calls) == 3, (
@@ -1649,7 +1662,7 @@ class TestVenvBuildAndFinalizeHideWindow:
         requirements_path = tmp_path / "requirements.txt"
         requirements_path.write_text(_LOCK_TEXT, encoding="utf-8")
 
-        _build_venv_without_pip(venv_dir)
+        _build_venv_without_pip(venv_dir, Path(sys.executable))
         _finalize_wheel_install(venv_dir / "bin" / "python", requirements_path)
 
         assert len(calls) == 3
@@ -1725,7 +1738,7 @@ async def test_forward_only_skips_unparseable_signed_version(
         public_key_b64=public_key_b64,
         session_manager=None,
         current_version="0.2.0",
-        venv_builder=lambda venv: installer_calls.append(venv),
+        venv_builder=lambda venv, python: installer_calls.append(venv),
         finalizer=lambda python, wheel: None,
     )
 
@@ -1831,7 +1844,7 @@ def _refusing_updater(
         public_key_b64=public_key_b64,
         session_manager=None,
         current_version="0.1.0",
-        venv_builder=lambda venv: installer_calls.append(venv),
+        venv_builder=lambda venv, python: installer_calls.append(venv),
         finalizer=lambda python, requirements: installer_calls.append(python),
         exit_func=lambda code: None,
     )
@@ -2326,3 +2339,406 @@ def test_update_command_does_not_wait_after_a_failed_install(
 
     assert install.attempts == 2
     assert layout.current_version_file.read_text().strip() == "0.2.0"
+
+
+# The agent's own CPython (python-build-standalone) under <prefix>/python.
+# The tests run the updater as if this process ran on that Python, on a
+# computer whose python-build-standalone target is _PYTHON_TRIPLE.
+_PYTHON_TRIPLE = "x86_64-unknown-linux-gnu"
+_RUNNING_PYTHON = "cpython-3.13.9+20250601"
+_PINNED_PYTHON = "cpython-3.13.10+20250701"
+_skip_on_windows = pytest.mark.skipif(
+    sys.platform == "win32", reason="the agent manages its own Python on macOS and Linux only"
+)
+
+
+def _fake_python_build(python3_body: str = "exit 0") -> bytes:
+    """A python-build-standalone ``install_only`` tarball: one top-level
+    ``python/`` dir. Its ``bin/python3`` is a shell script."""
+    buf = BytesIO()
+    payload = f"#!/bin/sh\n{python3_body}\n".encode()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo("python/bin/python3")
+        info.size = len(payload)
+        info.mode = 0o755
+        tar.addfile(info, BytesIO(payload))
+    return buf.getvalue()
+
+
+def _python_pin(archive: bytes, triple: str = _PYTHON_TRIPLE) -> dict:
+    """The signed ``managed_python`` field naming ``_PINNED_PYTHON``."""
+    return {
+        "managed_python": {
+            "version": "3.13.10",
+            "build": "20250701",
+            "sha256": {triple: hashlib.sha256(archive).hexdigest()},
+        }
+    }
+
+
+class _PythonMirror:
+    """A local ``MOBAIDE_AGENT_PYTHON_MIRROR`` laid out like the
+    python-build-standalone releases."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    @property
+    def archive(self) -> Path:
+        """Where the updater looks for the build that ``_python_pin`` names."""
+        return (
+            self.root / "20250701"
+            / f"{_PINNED_PYTHON}-{_PYTHON_TRIPLE}-install_only_stripped.tar.gz"
+        )
+
+    def serve(self, archive: bytes) -> None:
+        self.archive.parent.mkdir(parents=True, exist_ok=True)
+        self.archive.write_bytes(archive)
+
+
+@pytest.fixture
+def default_python_source(tmp_path: Path, monkeypatch) -> _PythonMirror:
+    """The source the updater falls back to, as a local dir, so no test
+    reaches GitHub."""
+    import mobaide.agent.updater as _updater_mod
+
+    source = _PythonMirror(tmp_path / "python-default-source")
+    monkeypatch.setattr(_updater_mod, "MANAGED_PYTHON_DEFAULT_MIRROR", str(source.root))
+    return source
+
+
+@pytest.fixture
+def python_mirror(tmp_path: Path, monkeypatch, default_python_source) -> _PythonMirror:
+    mirror = _PythonMirror(tmp_path / "python-mirror")
+    monkeypatch.setenv("MOBAIDE_AGENT_PYTHON_MIRROR", str(mirror.root))
+    return mirror
+
+
+@pytest.fixture
+def python_triple(monkeypatch) -> str:
+    import mobaide.agent.updater as _updater_mod
+
+    monkeypatch.setattr(_updater_mod, "_managed_python_triple", lambda: _PYTHON_TRIPLE)
+    return _PYTHON_TRIPLE
+
+
+@pytest.fixture
+def on_managed_python(layout, monkeypatch, python_triple) -> Path:
+    """This process runs on ``<prefix>/python/_RUNNING_PYTHON``."""
+    running = layout.python_dir / _RUNNING_PYTHON
+    (running / "bin").mkdir(parents=True)
+    monkeypatch.setattr(sys, "base_prefix", str(running))
+    return running
+
+
+def _updater_recording_base_python(
+    layout, public_key_b64: str
+) -> tuple[StagedBinaryUpdater, list[Path]]:
+    """An updater on 0.1.0 whose venv builder records the base interpreter."""
+    base_pythons: list[Path] = []
+
+    def recording_builder(venv_dir: Path, python: Path) -> None:
+        base_pythons.append(python)
+        _fake_venv_builder(venv_dir, python)
+
+    updater = StagedBinaryUpdater(
+        layout=layout,
+        public_key_b64=public_key_b64,
+        session_manager=None,
+        current_version="0.1.0",
+        venv_builder=recording_builder,
+        finalizer=_fake_finalizer,
+        exit_func=lambda code: None,
+    )
+    return updater, base_pythons
+
+
+@_skip_on_windows
+@pytest.mark.parametrize(
+    "served_first",
+    [_fake_python_build("echo tampered; exit 0"), None],
+    ids=["sha256-mismatch", "download-failed"],
+)
+async def test_agent_moves_to_the_pinned_python_only_from_a_verified_download(
+    layout, on_managed_python, python_mirror, clock, served_first: bytes | None
+) -> None:
+    """An agent on its managed Python builds the new release on the newer
+    signed build. A failed or SHA-256-mismatched download changes nothing,
+    the retry installs it, and the old Python stays for a rollback."""
+    build = _fake_python_build()
+    public_key_b64, body, signature_b64 = _signed_manifest(
+        layout.prefix / "tmp", extra=_python_pin(build),
+    )
+    if served_first is not None:
+        python_mirror.serve(served_first)
+    updater, base_pythons = _updater_recording_base_python(layout, public_key_b64)
+
+    refused = await updater.consider_manifest(body, signature_b64, body["version"])
+
+    assert refused == "signature_failed"
+    assert base_pythons == []
+    assert list(layout.releases_dir.iterdir()) == []
+    assert not layout.current_version_file.exists()
+    assert list(layout.python_dir.iterdir()) == [on_managed_python]
+
+    python_mirror.serve(build)
+    clock.advance(15 * 60)
+    staged = await updater.consider_manifest(body, signature_b64, body["version"])
+
+    pinned = layout.python_dir / _PINNED_PYTHON
+    assert staged == "staged"
+    assert base_pythons == [pinned / "bin" / "python3"]
+    assert (pinned / ".installed").is_file()
+    assert {p.name for p in layout.python_dir.iterdir()} == {
+        _RUNNING_PYTHON, _PINNED_PYTHON,
+    }
+    assert layout.current_version_file.read_text().strip() == "0.2.0"
+
+
+@_skip_on_windows
+@pytest.mark.parametrize(
+    "mirror_serves",
+    [None, _fake_python_build("exit 1")],
+    ids=["mirror-has-no-file", "mirror-serves-other-bytes"],
+)
+async def test_a_python_mirror_that_fails_falls_back_to_the_default_source(
+    layout, on_managed_python, python_mirror, default_python_source, caplog,
+    mirror_serves: bytes | None,
+) -> None:
+    """A mirror that went away or serves other bytes must not stop updates:
+    the updater takes the signed build from the default source and never
+    installs the mirror's bytes. The log names the failed URL."""
+    build = _fake_python_build()
+    if mirror_serves is not None:
+        python_mirror.serve(mirror_serves)
+    default_python_source.serve(build)
+    public_key_b64, body, signature_b64 = _signed_manifest(
+        layout.prefix / "tmp", extra=_python_pin(build),
+    )
+    updater, base_pythons = _updater_recording_base_python(layout, public_key_b64)
+
+    with caplog.at_level(logging.DEBUG, logger="mobaide.agent.updater"):
+        outcome = await updater.consider_manifest(body, signature_b64, body["version"])
+
+    pinned = layout.python_dir / _PINNED_PYTHON
+    assert outcome == "staged"
+    assert base_pythons == [pinned / "bin" / "python3"]
+    assert (pinned / "bin" / "python3").read_bytes() == b"#!/bin/sh\nexit 0\n"
+    failures = [
+        r for r in caplog.records
+        if "updater.managed_python_source_failed" in r.getMessage()
+    ]
+    assert [r.levelno for r in failures] == [logging.WARNING]
+    assert f"url={python_mirror.archive} " in failures[0].getMessage()
+
+
+@_skip_on_windows
+@pytest.mark.parametrize(
+    "mirror, secret, reason",
+    [
+        (
+            "https://mirror-user:s3cret-token@mirror.example.test/pbs",
+            "s3cret-token",
+            "credentials_in_url",
+        ),
+        ("http://[mirror.example.test/pbs", "mirror.example.test", "malformed_url"),
+    ],
+    ids=["credentials-in-url", "malformed-url"],
+)
+async def test_a_python_mirror_the_updater_cannot_use_is_never_contacted_or_logged(
+    layout, on_managed_python, default_python_source, monkeypatch, caplog,
+    mirror: str, secret: str, reason: str,
+) -> None:
+    """A credentialed or unparsable mirror in the environment is not contacted
+    and not logged: the updater logs why it ignores it and uses the default
+    source."""
+    monkeypatch.setenv("MOBAIDE_AGENT_PYTHON_MIRROR", mirror)
+    opened: list[str] = []
+
+    def urlopen(url, timeout=None):
+        opened.append(url)
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr("mobaide.agent.updater._http.urlopen", urlopen)
+    build = _fake_python_build()
+    default_python_source.serve(build)
+    public_key_b64, body, signature_b64 = _signed_manifest(
+        layout.prefix / "tmp", extra=_python_pin(build),
+    )
+    updater, base_pythons = _updater_recording_base_python(layout, public_key_b64)
+
+    with caplog.at_level(logging.DEBUG, logger="mobaide.agent.updater"):
+        outcome = await updater.consider_manifest(body, signature_b64, body["version"])
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert outcome == "staged"
+    assert opened == []
+    assert base_pythons == [layout.python_dir / _PINNED_PYTHON / "bin" / "python3"]
+    assert [m for m in messages if secret in m] == []
+    assert [
+        r.levelno for r in caplog.records
+        if "updater.managed_python_mirror_ignored" in r.getMessage()
+        and f"reason={reason}" in r.getMessage()
+    ] == [logging.WARNING]
+
+
+class _TricklingResponse:
+    """An HTTP response whose body arrives in ``chunks`` 1 KiB socket reads,
+    each one ``seconds_per_chunk`` later on the test clock. As in
+    ``http.client``, ``read(size)`` waits until ``size`` bytes have arrived
+    or the body ends, and ``read1`` returns what one socket read gets."""
+
+    def __init__(self, clock: _Clock, chunks: int, seconds_per_chunk: float) -> None:
+        self._clock = clock
+        self._left = chunks
+        self._seconds_per_chunk = seconds_per_chunk
+
+    def __enter__(self) -> "_TricklingResponse":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        return None
+
+    def read1(self, size: int = -1) -> bytes:
+        if self._left == 0:
+            return b""
+        self._left -= 1
+        self._clock.advance(self._seconds_per_chunk)
+        return b"x" * 1024
+
+    def read(self, size: int = -1) -> bytes:
+        data = b""
+        while size < 0 or len(data) < size:
+            chunk = self.read1()
+            if not chunk:
+                break
+            data += chunk
+        return data
+
+
+@pytest.mark.parametrize("too_slow", [False, True], ids=["in-time", "past-the-deadline"])
+def test_a_download_that_trickles_past_the_deadline_fails(
+    tmp_path, monkeypatch, clock, too_slow: bool
+) -> None:
+    """A slow peer must not hold the update lock for hours: a download
+    still running at the deadline fails, at most one socket read later. A
+    download that ends in time keeps every byte."""
+    from mobaide.agent.updater import DOWNLOAD_DEADLINE_SECONDS
+
+    seconds_per_chunk = DOWNLOAD_DEADLINE_SECONDS / 10
+    chunks = 2000 if too_slow else 5
+    monkeypatch.setattr(
+        "mobaide.agent.updater._http.urlopen",
+        lambda url, timeout=None: _TricklingResponse(clock, chunks, seconds_per_chunk),
+    )
+    dest = tmp_path / "python.tar.gz"
+    started = clock.now
+
+    if too_slow:
+        with pytest.raises(TimeoutError):
+            StagedBinaryUpdater._download_to("https://python.test/python.tar.gz", dest)
+        assert clock.now - started <= DOWNLOAD_DEADLINE_SECONDS + seconds_per_chunk
+    else:
+        StagedBinaryUpdater._download_to("https://python.test/python.tar.gz", dest)
+        assert dest.read_bytes() == b"x" * 1024 * chunks
+
+
+@pytest.mark.parametrize("source", ["https", "local-path"])
+@pytest.mark.parametrize("over_the_cap", [False, True], ids=["at-the-cap", "over-the-cap"])
+def test_a_capped_download_fails_before_it_writes_past_the_cap(
+    tmp_path, monkeypatch, clock, source: str, over_the_cap: bool
+) -> None:
+    """A Python source cannot fill the disk before the SHA-256 check: a
+    download of more than ``max_bytes`` fails and never leaves more than
+    ``max_bytes`` on disk. A download of exactly ``max_bytes`` is kept whole."""
+    size = 4 * 1024
+    if source == "https":
+        monkeypatch.setattr(
+            "mobaide.agent.updater._http.urlopen",
+            lambda url, timeout=None: _TricklingResponse(clock, size // 1024, 0),
+        )
+        url = "https://python.test/python.tar.gz"
+    else:
+        served = tmp_path / "served.tar.gz"
+        served.write_bytes(b"x" * size)
+        url = str(served)
+    dest = tmp_path / "python.tar.gz"
+    max_bytes = size - 1 if over_the_cap else size
+
+    if over_the_cap:
+        with pytest.raises(ValueError, match="larger than"):
+            StagedBinaryUpdater._download_to(url, dest, max_bytes=max_bytes)
+        assert not dest.exists() or dest.stat().st_size <= max_bytes
+    else:
+        StagedBinaryUpdater._download_to(url, dest, max_bytes=max_bytes)
+        assert dest.read_bytes() == b"x" * size
+
+
+@_skip_on_windows
+@pytest.mark.parametrize(
+    "case", ["user-installed-python", "symlinked-python-dir", "no-build-for-this-computer"],
+)
+async def test_agent_not_on_a_managed_python_the_pin_fits_keeps_its_interpreter(
+    layout, tmp_path, monkeypatch, python_triple, python_mirror, case: str
+) -> None:
+    """A Python the user installed is never replaced. A ``<prefix>/python``
+    that is a link is never followed, and a pin with no build for this
+    computer changes nothing. In each case the release builds on the running
+    interpreter, although the mirror serves the pinned build."""
+    python_root = layout.python_dir
+    if case == "user-installed-python":
+        running = tmp_path / "usr" / "local"
+    elif case == "symlinked-python-dir":
+        python_root = tmp_path / "elsewhere"
+        layout.python_dir.symlink_to(python_root, target_is_directory=True)
+        running = layout.python_dir / _RUNNING_PYTHON
+    else:
+        running = layout.python_dir / _RUNNING_PYTHON
+    (python_root / _RUNNING_PYTHON).mkdir(parents=True)
+    running.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sys, "base_prefix", str(running))
+    triple = "aarch64-unknown-linux-musl" if case == "no-build-for-this-computer" else python_triple
+    build = _fake_python_build()
+    python_mirror.serve(build)
+    public_key_b64, body, signature_b64 = _signed_manifest(
+        layout.prefix / "tmp", extra=_python_pin(build, triple=triple),
+    )
+    updater, base_pythons = _updater_recording_base_python(layout, public_key_b64)
+
+    outcome = await updater.consider_manifest(body, signature_b64, body["version"])
+
+    assert outcome == "staged"
+    assert base_pythons == [Path(sys.executable)]
+    assert [p.name for p in python_root.iterdir()] == [_RUNNING_PYTHON]
+
+
+@_skip_on_windows
+@pytest.mark.parametrize(
+    "version, build, newer",
+    [
+        # Versions compare as numbers: 3.13.10 is newer than 3.13.9.
+        ("3.13.10", "20250101", True),
+        ("3.13.9", "20250602", True),
+        ("3.13.9", "20250601", False),
+        # A later build of an older CPython is not newer.
+        ("3.13.8", "20261231", False),
+    ],
+)
+def test_pinned_python_is_taken_only_when_newer_than_the_running_one(
+    layout, on_managed_python, version: str, build: str, newer: bool
+) -> None:
+    """A signed pin moves an agent forward only, by CPython version first and
+    then by build date, so a replayed older manifest never moves it back."""
+    body = {
+        "managed_python": {
+            "version": version,
+            "build": build,
+            "sha256": {_PYTHON_TRIPLE: "a" * 64},
+        }
+    }
+
+    chosen = _managed_python_to_install(body, layout)
+
+    assert (chosen.name if chosen else None) == (
+        f"cpython-{version}+{build}" if newer else None
+    )

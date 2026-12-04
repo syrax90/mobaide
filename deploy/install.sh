@@ -45,8 +45,11 @@ MOBAIDE_MINIMUM_AGENT_VERSION="0.3.38"
 # into <prefix>/python. MOBAIDE_AGENT_SKIP_PYTHON_INSTALL=1 (also read by
 # install.ps1) forbids that. MOBAIDE_AGENT_PYTHON_MIRROR (https://, file:// or
 # absolute path) replaces the download source; the SHA-256 check still applies.
+# A non-default value also goes into the agent's service environment
+# (agent_python_mirror), where the updater reads it.
 : "${MOBAIDE_AGENT_SKIP_PYTHON_INSTALL:=}"
-: "${MOBAIDE_AGENT_PYTHON_MIRROR:=https://github.com/astral-sh/python-build-standalone/releases/download}"
+MANAGED_PYTHON_DEFAULT_MIRROR="https://github.com/astral-sh/python-build-standalone/releases/download"
+: "${MOBAIDE_AGENT_PYTHON_MIRROR:=$MANAGED_PYTHON_DEFAULT_MIRROR}"
 MANAGED_PYTHON_VERSION="3.13.18"
 MANAGED_PYTHON_BUILD="20261124"
 # Set by resolve_python / install_managed_python; never taken from the
@@ -55,8 +58,11 @@ PYTHON=""
 PYTHON_STAGING=""
 # SHA-256 of cpython-<version>+<build>-<triple>-install_only_stripped.tar.gz,
 # from the SHA256SUMS file of that release. Update all six with the pins.
-# Keep the version in LOCK_PYTHON_VERSIONS and the triples in
-# LOCK_TARGET_PLATFORMS (deploy/prod/release_agent.py); a test checks both.
+# Keep the version in LOCK_PYTHON_VERSIONS, out of LOCK_PLATFORM_FOR_PYTHON,
+# and the triples in LOCK_TARGET_PLATFORMS (deploy/prod/release_agent.py).
+# release_agent.read_managed_python refuses a pin that breaks a rule.
+# release_agent.py copies this pin into the signed manifest, and the updater
+# moves agents on an older managed Python to it.
 managed_python_sha256() {
     case "$1" in
         aarch64-apple-darwin)       echo 296f0903cccda15a5c9d3d8393cd2204718aeffd9b095a00f812d75c7b1c0967 ;;
@@ -266,8 +272,9 @@ file_sha256() {
 }
 
 # Install (or reuse) the agent's own CPython under <prefix>/python and point
-# $PYTHON at it. The agent's venvs link to this interpreter, and the updater
-# builds new releases from it, so it stays for the life of the install.
+# $PYTHON at it. The agent's venvs link to this interpreter. The updater
+# builds later releases on it, or on a newer build that a signed manifest
+# names (mobaide.agent.updater: same layout, URL and SHA-256 check).
 install_managed_python() {
     local triple expected name dir url actual hint
     hint="Install 64-bit Python 3.12, 3.13 or 3.14 as 'python3' on PATH, or set
@@ -334,10 +341,31 @@ Install 64-bit Python 3.12, 3.13 or 3.14 as 'python3' on PATH and run the instal
     version="${MANAGED_PYTHON_VERSION%.*}"
 }
 
+# Print a non-default MOBAIDE_AGENT_PYTHON_MIRROR for the agent's service
+# environment, so the updater downloads later Python builds from the same
+# place (it falls back to the default source). Prints nothing for the default,
+# for a URL with credentials (the unit file is world-readable), or for a value
+# the unit and plist files cannot hold as written.
+agent_python_mirror() {
+    [ "$MOBAIDE_AGENT_PYTHON_MIRROR" = "$MANAGED_PYTHON_DEFAULT_MIRROR" ] && return 0
+    case "$MOBAIDE_AGENT_PYTHON_MIRROR" in
+        *@*)
+            warn "MOBAIDE_AGENT_PYTHON_MIRROR holds credentials; the service file gets none, and the agent's updater gets Python from the default source."
+            return 0
+            ;;
+        ''|*[!A-Za-z0-9._~:/+=,-]*)
+            warn "MOBAIDE_AGENT_PYTHON_MIRROR has characters the service file cannot hold; the agent's updater gets Python from the default source."
+            return 0
+            ;;
+    esac
+    printf '%s' "$MOBAIDE_AGENT_PYTHON_MIRROR"
+}
+
 # Remove agent Pythons under <prefix>/python that no release venv uses any
 # more, for example after a newer installer pinned a newer build. A venv names
 # its interpreter in pyvenv.cfg ("home = <prefix>/python/<name>/bin"); updater
-# staging dirs (releases/.staging-*) count too.
+# staging dirs (releases/.staging-*) count too. mobaide.launcher applies this
+# rule at each agent start, and also keeps a tree changed in the last 24 hours.
 prune_managed_pythons() {
     local root="$MOBAIDE_AGENT_PREFIX/python" d name cfg used
     [ -d "$root" ] && [ ! -L "$root" ] || return 0
@@ -1345,9 +1373,11 @@ LAUNCHER_EXEC
 }
 
 install_systemd_unit() {
-    local unit="/etc/systemd/system/mobaide-agent.service"
+    local unit="/etc/systemd/system/mobaide-agent.service" mirror mirror_env=""
     info "Installing systemd unit at $unit (User=$RUN_USER)"
     write_launcher_script
+    mirror="$(agent_python_mirror)"
+    [ -n "$mirror" ] && mirror_env="Environment=MOBAIDE_AGENT_PYTHON_MIRROR=$mirror"
     # ProtectHome is absent because the agent must read/write the user's
     # source tree under $RUN_HOME. ProtectSystem=strict still mounts the
     # rest of the OS hierarchy read-only; ReadWritePaths re-grants writes
@@ -1376,6 +1406,7 @@ EnvironmentFile=-$MOBAIDE_AGENT_PREFIX/mobaide_agent/.env
 Environment=MOBAIDE_AGENT_PREFIX=$MOBAIDE_AGENT_PREFIX
 Environment=HOME=$RUN_HOME
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/snap/bin:%h/.npm-global/bin:%h/.local/bin
+$mirror_env
 ExecStart=$MOBAIDE_AGENT_PREFIX/bin/mobaide-agent-launcher.sh
 Restart=on-failure
 RestartSec=5
@@ -1556,6 +1587,9 @@ install_launchd_plist() {
     local launcher="$MOBAIDE_AGENT_PREFIX/bin/mobaide-agent-launcher.sh"
     local label="com.mobaide.agent"
     local domain="gui/$RUN_UID"
+    local mirror mirror_env=""
+    mirror="$(agent_python_mirror)"
+    [ -n "$mirror" ] && mirror_env="<key>MOBAIDE_AGENT_PYTHON_MIRROR</key><string>$mirror</string>"
     info "Installing launchd plist at $plist (agent runs as $RUN_USER)"
     mkdir -p "$(dirname "$plist")"
     cat > "$plist" <<EOF
@@ -1578,6 +1612,7 @@ install_launchd_plist() {
          /opt/homebrew/bin and /usr/local/bin cover Apple-Silicon and Intel
          Homebrew where the Claude Code CLI and node typically live. -->
     <key>PATH</key><string>/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/bin:/sbin:/opt/homebrew/bin:$RUN_HOME/.npm-global/bin:$RUN_HOME/.local/bin</string>
+    $mirror_env
   </dict>
   <!-- The agent's projects.json / users.json store paths are relative
        (AgentConfig defaults) and resolve against the process CWD. launchd

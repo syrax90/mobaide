@@ -25,11 +25,15 @@ What it does:
      pyproject.toml and goes into the source tarball; uv confirms a binary
      wheel for every supported platform and a trial install proves that pip
      accepts the lock; SHA-256 of all three. A release never picks new
-     dependency versions: --update-lock does, for a pull request
+     dependency versions: --update-lock does, for a pull request. The
+     managed Python pin of deploy/install.sh must fit the lock
   3) Sign the manifest with the local Ed25519 key. The signed body names
-     the lock by SHA-256 and lists the keys agents may trust
+     the lock by SHA-256, lists the keys agents may trust and carries the
+     managed Python pin
   4) PUT the tarball and wheel to the relay, which stores them by SHA-256
-  5) Download each file anonymously from the manifest URL and check its SHA-256
+  5) Download each file anonymously from the manifest URL and check its SHA-256;
+     for a managed Python pin the relay does not publish yet, each of its
+     python-build-standalone archives too
   6) POST the manifest to the relay, then read it back and compare the version
 
 The relay hosts the release files itself, at content-addressed URLs: anonymous
@@ -139,6 +143,21 @@ VERIFIER_PIN_BLOCKS = {
     "deploy/install.sh": ("    cat > \"$1\" <<'VERIFIER_REQUIREMENTS'", "VERIFIER_REQUIREMENTS"),
     "deploy/install.ps1": ("$Script:VerifierRequirements = @'", "'@"),
 }
+# The CPython build deploy/install.sh downloads when a computer has no
+# suitable python3. The script is the one source: the release copies its pin
+# into the signed manifest, and agents on that Python move to the build the
+# manifest names.
+MANAGED_PYTHON_SCRIPT = "deploy/install.sh"
+MANAGED_PYTHON_VERSION_RE = re.compile(r'^MANAGED_PYTHON_VERSION="([^"]*)"$', re.MULTILINE)
+MANAGED_PYTHON_BUILD_RE = re.compile(r'^MANAGED_PYTHON_BUILD="([^"]*)"$', re.MULTILINE)
+MANAGED_PYTHON_MIRROR_RE = re.compile(r'^MANAGED_PYTHON_DEFAULT_MIRROR="([^"]+)"$', re.MULTILINE)
+# The agent-v0.3.42 and agent-v0.3.43 scripts give the default only here.
+MANAGED_PYTHON_LEGACY_MIRROR_RE = re.compile(
+    r'^: "\$\{MOBAIDE_AGENT_PYTHON_MIRROR:=([^}"$]+)\}"$', re.MULTILINE
+)
+MANAGED_PYTHON_HASHES_RE = re.compile(r"^managed_python_sha256\(\) \{\n(.*?)^\}", re.MULTILINE | re.DOTALL)
+MANAGED_PYTHON_CASE_RE = re.compile(r"^\s+([^\s)]+)\)", re.MULTILINE)
+MANAGED_PYTHON_HASH_RE = re.compile(r"^\s+([a-z0-9_]+(?:-[a-z0-9_]+)+)\)\s+echo ([0-9a-f]{64}) ;;$", re.MULTILINE)
 
 
 # ------------------------------------------------------------ signing key
@@ -324,6 +343,91 @@ def read_minimum_version(root: Path) -> str | None:
             + ", ".join(f"{rel} {found.get(rel, 'none')}" for rel in MINIMUM_VERSION_PATTERNS)
         )
     return next(iter(found.values()))
+
+
+def read_managed_python(root: Path) -> tuple[dict, str] | None:
+    """The managed Python pin of deploy/install.sh, in the shape the signed
+    manifest carries it, and the URL the script downloads it from. None for
+    a script from before the managed Python."""
+    text = (root / MANAGED_PYTHON_SCRIPT).read_text(encoding="utf-8")
+    version = MANAGED_PYTHON_VERSION_RE.search(text)
+    build = MANAGED_PYTHON_BUILD_RE.search(text)
+    hashes = MANAGED_PYTHON_HASHES_RE.search(text)
+    mirror = MANAGED_PYTHON_MIRROR_RE.search(text) or MANAGED_PYTHON_LEGACY_MIRROR_RE.search(text)
+    if not (version or build or hashes):
+        return None
+    if not (version and build and hashes and mirror):
+        raise ReleaseError(
+            f"{MANAGED_PYTHON_SCRIPT} has only part of its managed Python pin: it needs "
+            "MANAGED_PYTHON_VERSION, MANAGED_PYTHON_BUILD, managed_python_sha256 "
+            "and MANAGED_PYTHON_DEFAULT_MIRROR"
+        )
+    v, b = version.group(1), build.group(1)
+    if not SEMVER_RE.match(v) or not re.fullmatch(r"\d{8}", b):
+        raise ReleaseError(
+            f"{MANAGED_PYTHON_SCRIPT}: the managed Python must be X.Y.Z with an 8-digit "
+            f"build tag, found {v!r} and {b!r}"
+        )
+    minor = v.rsplit(".", 1)[0]
+    if minor not in LOCK_PYTHON_VERSIONS:
+        raise ReleaseError(
+            f"{MANAGED_PYTHON_SCRIPT} pins Python {v}, but the dependency lock covers only "
+            f"{', '.join(LOCK_PYTHON_VERSIONS)}. Add {minor} to LOCK_PYTHON_VERSIONS first."
+        )
+    cases = [c for c in MANAGED_PYTHON_CASE_RE.findall(hashes.group(1)) if c != "*"]
+    sha256 = dict(MANAGED_PYTHON_HASH_RE.findall(hashes.group(1)))
+    if not sha256 or sorted(cases) != sorted(sha256):
+        raise ReleaseError(
+            f"{MANAGED_PYTHON_SCRIPT}: every managed_python_sha256 entry must be "
+            "'<target triple>) echo <sha256> ;;'"
+        )
+    unknown = sorted(set(sha256) - set(LOCK_TARGET_PLATFORMS))
+    if unknown:
+        raise ReleaseError(
+            f"{MANAGED_PYTHON_SCRIPT} pins a managed Python for {', '.join(unknown)}, "
+            "which LOCK_TARGET_PLATFORMS does not cover"
+        )
+    # The updater does not check glibc, so the pin must install on every
+    # glibc the agent supports.
+    raised = sorted(
+        LOCK_PLATFORM_FOR_PYTHON[(triple, minor)]
+        for triple in sha256
+        if (triple, minor) in LOCK_PLATFORM_FOR_PYTHON
+    )
+    if raised:
+        raise ReleaseError(
+            f"{MANAGED_PYTHON_SCRIPT} pins Python {v}, but the dependency lock has glibc Linux wheels "
+            f"for Python {minor} only on {', '.join(raised)} (LOCK_PLATFORM_FOR_PYTHON). Agents on an "
+            "older glibc could not install the release. Pin an older Python minor version."
+        )
+    pin = {"version": v, "build": b, "sha256": dict(sorted(sha256.items()))}
+    return pin, mirror.group(1)
+
+
+def managed_python_url(mirror: str, pin: dict, triple: str) -> str:
+    """Same URL as install_managed_python in deploy/install.sh and the updater."""
+    name = f"cpython-{pin['version']}+{pin['build']}"
+    return f"{mirror.rstrip('/')}/{pin['build']}/{name}-{triple}-install_only_stripped.tar.gz"
+
+
+def check_managed_python_downloads(pin: dict, mirror: str, server_url: str) -> None:
+    """Agents on the managed Python download the build the manifest names. A
+    pin that the source does not serve would stop each of them from updating,
+    so a new pin is downloaded once per platform and checked, as an agent does."""
+    try:
+        record = with_retries(
+            "GET manifest.json",
+            lambda: http_json(f"{server_url}/api/v1/agent/manifest.json", timeout=30),
+            attempts=3, delay=5,
+        )
+    except ReleaseError:
+        record = None
+    body = record.get("body") if isinstance(record, dict) else None
+    if isinstance(body, dict) and body.get("managed_python") == pin:
+        ok(f"Managed Python {pin['version']}+{pin['build']} is already published; not downloaded again")
+        return
+    for triple, sha256 in pin["sha256"].items():
+        check_anonymous_download(managed_python_url(mirror, pin, triple), sha256)
 
 
 def minimum_python(requires_python: str) -> str:
@@ -806,7 +910,8 @@ def release_file_url(server_url: str, sha256: str, filename: str) -> str:
 
 def sign_manifest(key, version: str, server_url: str, tarball: Path, tarball_sha: str,
                   wheel: Path, wheel_sha: str, lock_sha: str,
-                  relay_pairing_key: str | None = None, next_signing_key: str | None = None) -> dict:
+                  relay_pairing_key: str | None = None, next_signing_key: str | None = None,
+                  managed_python: dict | None = None) -> dict:
     # Must stay byte-compatible with the canonical form the relay and the
     # agent verify: sorted keys, no whitespace.
     body = {
@@ -828,6 +933,10 @@ def sign_manifest(key, version: str, server_url: str, tarball: Path, tarball_sha
             "release_public_keys": [next_signing_key] if next_signing_key else [],
         },
     }
+    if managed_python is not None:
+        # The CPython build of deploy/install.sh: version, build tag and the
+        # SHA-256 of the archive for each target triple.
+        body["managed_python"] = managed_python
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
     signature = key.sign(canonical)
     key.public_key().verify(signature, canonical)
@@ -919,6 +1028,12 @@ def run(args: argparse.Namespace) -> int:
     step(f"Build {tag}")
     with temporary_worktree(commit) as src:
         check_install_scripts(src, key, version)
+        managed_python, python_mirror = read_managed_python(src) or (None, None)
+        if managed_python is None:
+            warn(f"{MANAGED_PYTHON_SCRIPT} at this tag has no managed Python; the manifest names none")
+        else:
+            ok(f"Managed Python {managed_python['version']}+{managed_python['build']} "
+               f"for {len(managed_python['sha256'])} platforms")
         if not args.skip_publish:
             check_relay_version(src, server_url)
         wheel, tarball, lock = build_artifacts(src, version, out_dir)
@@ -931,6 +1046,7 @@ def run(args: argparse.Namespace) -> int:
     record = sign_manifest(
         key, version, server_url, tarball, tarball_sha, wheel, wheel_sha, lock_sha,
         relay_pairing_key=relay_pairing_key, next_signing_key=next_signing_key,
+        managed_python=managed_python,
     )
     manifest = out_dir / "manifest.json"
     manifest.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -947,6 +1063,8 @@ def run(args: argparse.Namespace) -> int:
     upload_release_file(wheel, wheel_sha, token, server_url)
     check_anonymous_download(record["body"]["tarball_url"], tarball_sha)
     check_anonymous_download(record["body"]["wheel_url"], wheel_sha)
+    if managed_python is not None and python_mirror is not None:
+        check_managed_python_downloads(managed_python, python_mirror, server_url)
 
     step(f"Publish manifest to {server_url}")
     publish_manifest(record, token, server_url)

@@ -896,7 +896,7 @@ The script does the following:
    - Set `MOBAIDE_AGENT_SKIP_PYTHON_INSTALL` to any non-empty value to skip the download and stop when no suitable `python3` exists (as on Windows).
    - Set `MOBAIDE_AGENT_PYTHON_MIRROR` to an `https://` URL, a `file://` URL or an absolute path that holds copies of the release assets. The SHA-256 check still applies.
    - The download stops when the transfer stays below 1 KB/s for 60 s.
-   - The agent's auto-updater does not update the managed Python. Re-run the installer to refresh it.
+   - The agent's auto-updater moves the agent to a newer managed Python when a signed release names one, and removes unused ones. The installer puts a non-default `MOBAIDE_AGENT_PYTHON_MIRROR` into the agent's service environment, and the updater tries it before the default source. See [Managed Python updates](versioning-and-updates.md#managed-python-updates).
 3. Stages the release under `<prefix>/releases/<version>/venv/` (`/opt/mobaide` on Linux, `/usr/local/mobaide` on macOS).
 4. Writes the `releases/<version>/.installed` completion sentinel as its last install step.
 5. Writes `<prefix>/current_version`.
