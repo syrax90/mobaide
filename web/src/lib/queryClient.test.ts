@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiError } from '../api/errors';
+import {
+  BLOCKED_DETAIL,
+  DEVICE_REMOVED_DETAIL,
+  KEY_NOT_PROVED_DETAIL,
+} from '../securechannel/refusals';
 import { useToastStore } from '../stores/toastStore';
 import { queryClient } from './queryClient';
 
@@ -26,6 +31,32 @@ describe('queryClient error toast', () => {
     ).rejects.toBe(refused);
 
     expect(toasts()).toEqual(['relay refused']);
+  });
+
+  // The encryption state of the computer is on screen with its action. A
+  // toast would repeat it, or call a computer that is online "offline".
+  it('stays quiet for a call that the secure channel of this client refused', async () => {
+    const unavailable = (detail: string) =>
+      new ApiError({ status: 503, message: detail, code: null, retryAfterSeconds: null, detail });
+    const fail = (error: ApiError) =>
+      queryClient
+        .fetchQuery({ queryKey: [error.message], queryFn: () => Promise.reject(error), retry: false })
+        .catch(() => undefined);
+
+    for (const detail of [
+      BLOCKED_DETAIL.keysUnreadable,
+      BLOCKED_DETAIL.otherAccount,
+      BLOCKED_DETAIL.notReady,
+      DEVICE_REMOVED_DETAIL,
+      KEY_NOT_PROVED_DETAIL,
+    ]) {
+      await fail(unavailable(detail));
+    }
+    expect(toasts()).toEqual([]);
+
+    // A relay that says the agent is offline is still announced.
+    await fail(unavailable('Agent is offline'));
+    expect(toasts()).toEqual(['Agent is offline']);
   });
 
   it('stays quiet for a query that renders its own failure inline', async () => {

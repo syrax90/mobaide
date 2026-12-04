@@ -9,7 +9,7 @@
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubLocalStorage } from '../../../test/localStorageStub';
@@ -198,7 +198,9 @@ const visited: string[] = [];
 function Probe() {
   const location = useLocation();
   const navigate = useNavigate();
-  useEffect(() => {
+  // A layout effect runs in the commit that renders the location below, so an
+  // assertion that sees the new URL also sees it here.
+  useLayoutEffect(() => {
     visited.push(location.search);
   }, [location]);
   return (

@@ -43,6 +43,9 @@ from mobaide.manifest_signing import ManifestSignatureError, verify_signature_an
 logger = logging.getLogger(__name__)
 
 _AGENT_CRED_RE = re.compile(r"^[A-Za-z0-9_\-\.:+/=]{1,1024}$")
+# An agent ID goes into URL paths on every client, and it names the pinned
+# agent key there. A separator in it would let the relay pick a path shape.
+_AGENT_ID_RE = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
 
 _MAX_CLOCK_SKEW = timedelta(minutes=5)
 
@@ -291,7 +294,7 @@ class PairingWsClient:
         except KeyError as exc:
             raise PairingWsError(f"push missing field: {exc}") from exc
 
-        if not _AGENT_CRED_RE.match(agent_id):
+        if not _AGENT_ID_RE.match(agent_id):
             raise PairingWsError("agent_id failed credential validation")
         if not _AGENT_CRED_RE.match(agent_token):
             raise PairingWsError("agent_token failed credential validation")

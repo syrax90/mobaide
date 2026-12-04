@@ -5,6 +5,7 @@ import { listAgents } from '../../api/agentRepository';
 import { ErrorState } from '../../components/ErrorState';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { useSelectedAgentStore } from '../../stores/selectedAgentStore';
+import { AgentSecurityNotice } from '../agents/AgentEncryption';
 import { AgentPicker } from './AgentPicker';
 import { SessionList } from './SessionList';
 import { resolveSelectedAgent } from './selectAgent';
@@ -58,13 +59,16 @@ export function SessionsScreen() {
           here.
         </p>
       ) : (
-        <SessionList
-          // Remount on agent change so the list, its channel and the
-          // once-per-agent auto-resume attempt all start clean.
-          key={resolved}
-          agentId={resolved}
-          online={selected?.online ?? false}
-        />
+        <>
+          {selected !== undefined && <AgentSecurityNotice agent={selected} />}
+          <SessionList
+            // Remount on agent change so the list, its channel and the
+            // once-per-agent auto-resume attempt all start clean.
+            key={resolved}
+            agentId={resolved}
+            online={selected?.online ?? false}
+          />
+        </>
       )}
     </section>
   );

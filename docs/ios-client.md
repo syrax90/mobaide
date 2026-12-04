@@ -2,8 +2,8 @@
 
 Native iOS client (SwiftUI, iOS 17+) with feature parity to the Android app as
 the goal of the iOS series (CLA-97…CLA-106). The backend (`central_server/`
-relay + `mobaide_agent/`) and the wire protocol (v7 since CLA-155 — see
-`PROTOCOL.md`) are frozen. iOS conforms to them byte for byte, with one additive
+relay + `mobaide_agent/`) and the wire protocol (v8 since the secure channel, v7
+since CLA-155 — see `PROTOCOL.md`) are frozen. iOS conforms to them byte for byte, with one additive
 exception: CLA-99 added `POST /api/auth/apple` to the server, mirroring the
 Google verification path.
 
@@ -381,8 +381,8 @@ reference CLA-154).
 - The same repository holds the per-account mode order
   (`GET/PUT /api/session-mode-order`). It keeps the higher `version` and
   reconciles on user-events connect and on `session_mode_order.updated`.
-- `APP_PROTOCOL_VERSION` is 7, with four central DTO fixtures in the
-  golden-fixture registry.
+- `APP_PROTOCOL_VERSION` went to 7 for this feature, with four central DTO
+  fixtures in the golden-fixture registry.
 - The create-session mode step has one card per custom type plus an "Add custom
   agent…" card opening `CustomAgentTypeEditorSheet` (edit via long-press;
   delete confirmation spells out the shortcut cascade).
@@ -537,6 +537,23 @@ mint → wait → confirm flow (`DeviceCodePairingState`), beside the CLA-102 QR
 scanner. The account-level `trust_key_fp` pin behind it is documented in
 [docs/qr-pairing.md](qr-pairing.md).
 
+### Secure channel (proto-v8)
+
+The client half of the secure channel in compatible mode. PROTOCOL.md "proto-v8" is the contract.
+
+| File | Role |
+|---|---|
+| `Data/SecureChannel/SecureChannelKeyStore.swift` | One device key per account and the pinned agent keys, in the keychain (`afterFirstUnlockThisDeviceOnly`). |
+| `Data/SecureChannel/SecureChannelKeyring.swift` | Decides for each agent: plaintext, secure only, or blocked. |
+| `Data/SecureChannel/NoiseIK.swift`, `SecureChannel.swift` | The Noise handshake and the records. |
+| `Data/SecureChannel/SecureTransportFactory.swift`, `SecureWebSocketConnection.swift` | The one place that opens an agent WebSocket; the secure route for a pinned agent. |
+| `Data/SecureChannel/SecureRequestChannel.swift` | Agent API calls on the request channel. |
+| `Data/SecureChannel/SecureEnrolment.swift` | Enrolment from a `MOBA2` code; pins the key only after the open result `ok`. |
+| `Data/SecureChannel/SecureChannelStatus.swift`, `UI/Agents/SecureChannelViews.swift` | The state line of each computer ("Encrypted", "Not encrypted", removed, key changed). |
+| `Core/Protocol/WireID.swift` | Checks agent, session and user IDs where they enter. |
+
+The QR scanner reads `MOBA1` and `MOBA2`; see [qr-pairing.md](qr-pairing.md#version-2-code-moba2). iOS has no paste box for a code yet.
+
 ### Recent custom paths
 
 The wizard's "Custom path…" step loads a "Recent paths" section from
@@ -609,9 +626,9 @@ ios/
 │   ├── Assets.xcassets/          # AppIcon — single 1024×1024 opaque icon (iOS 17 needs no smaller
 │   │                             # sizes); Wordmark — the pixel mark, 1x only (see Theme below)
 │   ├── Core/                     # Concurrency, Protocol (TerminalFrame, JSONValue, WireJSON,
-│   │                             # ProtocolVersion), Networking, Storage (Keychain)
+│   │                             # ProtocolVersion, WireID), Networking, Storage (Keychain)
 │   ├── Data/                     # Auth, Events (AgentEventBus, UserEventBus), Local, Review,
-│   │                             # Security, Repository, Voice
+│   │                             # Security, SecureChannel, Repository, Voice
 │   ├── PrivacyInfo.xcprivacy     # App Store privacy manifest (see below)
 │   ├── Models/                   # one Swift file per Android dto/*.kt file (wire DTOs)
 │   ├── Notifications/            # attention (iOS-09) and APNs push (iOS-10) classes
@@ -1139,9 +1156,11 @@ to satisfy every arm that reads it.
 - **The web client is a second consumer since WEB-04.** `web/src/protocol/` reads
   the same JSON off disk under Vitest, and `protocol-integrity` runs that suite
   on every PR.
-- **Android is a third since WEB-06.** It reads `keys/` via
-  `KeyChordFixtureTest` and the `dto/` tree via `GitChangesDtoFixtureTest` (a
-  bidirectional registry gate like iOS's is still CLA-235). Both load through
+- **Android is a third since WEB-06.** It reads every fixture file: the `dto/` tree
+  through `DtoFixtureRegistry` and `DtoFixtureRoundTripTest`, plus fixture tests for
+  `keys/`, `frames/`, `relay/`, `pairing/`, `ansi/` and `secure_channel/`.
+  `ProtocolFixtureCoverageTest` fails when a fixture file is neither covered nor
+  deferred with a reason. All load through
   `android/app/src/test/kotlin/…/testing/ProtocolFixtures.kt`, which walks up from
   the Gradle working directory to find the repo root.
 
@@ -1174,11 +1193,15 @@ to satisfy every arm that reads it.
   the Kotlin.
 - `relay/relay_mapping.json` — relay path rewrites, WS URL construction, and REST
   base derivation tables.
+- `secure_channel/{noise_ik_public,handshake,records}.json` — vectors for the
+  proto-v8 secure channel. `handshake.json` and `records.json` are
+  built by `mobaide_agent/tests/secure_channel_vectors.py`. All keys are test-only.
 
 ### Adding a DTO type
 
 Create its fixture JSON and register the type in
-`ios/MobaideTests/Fixtures/FixtureRegistry.swift`. The DTO fixture test fails if
+`ios/MobaideTests/Fixtures/FixtureRegistry.swift` and in Android's
+`DtoFixtureRegistry.kt`. Each DTO fixture test fails if
 either side is missing (bidirectional coverage check). Then classify the new file
 in `web/src/protocol/__fixtures__/coverage.ts`. Its own gate fails until the file
 is either asserted by a web test or given an owning milestone.

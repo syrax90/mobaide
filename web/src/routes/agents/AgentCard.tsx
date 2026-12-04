@@ -1,4 +1,5 @@
 import type { Agent } from '../../api/agentRepository';
+import { AgentEncryptionRows } from './AgentEncryption';
 
 interface AgentCardProps {
   agent: Agent;
@@ -104,6 +105,7 @@ export function AgentCard({
           <dt>Last seen</dt>
           <dd>{agent.lastSeenAt ?? '—'}</dd>
         </div>
+        <AgentEncryptionRows agent={agent} />
       </dl>
     </li>
   );

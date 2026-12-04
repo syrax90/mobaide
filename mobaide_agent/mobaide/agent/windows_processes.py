@@ -2,7 +2,8 @@
 
 Used by the CLI's Scheduled-Task restart: ``schtasks /End`` terminates only the
 supervisor, and a supervisor that predates its kill-on-close Job Object leaves
-the launcher and agent running. Stdlib and ctypes only.
+the launcher and agent running. The PTY backend asks it whether a terminal's
+shell is running a program. Stdlib and ctypes only.
 
 Image paths are matched with ``ntpath`` so the selection helpers behave the
 same when the tests run on a POSIX host.
@@ -164,8 +165,8 @@ def _image_and_start(k32, pid: int) -> tuple[str | None, int | None]:
         k32.CloseHandle(handle)
 
 
-def list_processes() -> list[ProcessInfo]:
-    """Snapshot of every process with its parent, image path and start time."""
+def _process_pairs(k32) -> list[tuple[int, int]]:
+    """``(pid, parent pid)`` of every process, from one Toolhelp snapshot."""
     from ctypes import wintypes
 
     class _ProcessEntry32W(ctypes.Structure):
@@ -182,7 +183,6 @@ def list_processes() -> list[ProcessInfo]:
             ("szExeFile", wintypes.WCHAR * _MAX_PATH),
         ]
 
-    k32 = _kernel32()
     snapshot = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
     if not snapshot or snapshot == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -196,7 +196,25 @@ def list_processes() -> list[ProcessInfo]:
             ok = k32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         k32.CloseHandle(snapshot)
-    return [ProcessInfo(pid, ppid, *_image_and_start(k32, pid)) for pid, ppid in pairs]
+    return pairs
+
+
+def list_processes() -> list[ProcessInfo]:
+    """Snapshot of every process with its parent, image path and start time."""
+    k32 = _kernel32()
+    return [
+        ProcessInfo(pid, ppid, *_image_and_start(k32, pid))
+        for pid, ppid in _process_pairs(k32)
+    ]
+
+
+def has_child_process(pid: int) -> bool:
+    """Whether a running process names ``pid`` as its parent.
+
+    Also true for an orphan whose exited parent had the same PID, so use it
+    only where a false "yes" is the safe answer.
+    """
+    return any(ppid == pid for _, ppid in _process_pairs(_kernel32()))
 
 
 def terminate(pids: Iterable[int], *, timeout_s: float) -> list[int]:

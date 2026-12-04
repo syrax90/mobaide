@@ -12,6 +12,7 @@ import {
   useSessionsSynced,
 } from '../../realtime';
 import { useLastSessionStore } from '../../stores/lastSessionStore';
+import { useAgentBlock } from '../agents/AgentEncryption';
 import { AutoScanSection } from '../autoscan/AutoScanSection';
 import { SessionCard } from './SessionCard';
 import { StopSessionDialog } from './StopSessionDialog';
@@ -39,6 +40,9 @@ export function SessionList({ agentId, online }: SessionListProps) {
   // pushes its snapshot with no extra work here.
   useAgentEvents(agentId);
   const synced = useSessionsSynced(agentId);
+  // While encryption blocks the computer, every call answers 503. The block
+  // above the list says why and carries the action.
+  const block = useAgentBlock(agentId);
 
   const sessions = useQuery({
     queryKey: queryKeys.sessions(agentId),
@@ -104,10 +108,12 @@ export function SessionList({ agentId, online }: SessionListProps) {
       ) : sessions.isPending ? (
         <p className="page-note state-loading">Loading sessions…</p>
       ) : sessions.isError ? (
-        <ErrorState
-          message="Failed to load sessions."
-          onRetry={() => void sessions.refetch()}
-        />
+        block !== null ? null : (
+          <ErrorState
+            message="Failed to load sessions."
+            onRetry={() => void sessions.refetch()}
+          />
+        )
       ) : sessions.data.length === 0 ? (
         <p className="empty-state">No active sessions</p>
       ) : (

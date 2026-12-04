@@ -1,0 +1,214 @@
+import XCTest
+@testable import Mobaide
+
+/// The request channels as `AgentAPI` sees them: a fixed route answer and a
+/// record of every call that went onto a channel.
+private final class FakeRequestSecuring: AgentRequestSecuring, @unchecked Sendable {
+    struct Sent: Equatable {
+        let request: AgentChannelRequest
+        let agentId: String
+        let relayServerURL: String
+        let token: String
+    }
+
+    private let lock = NSLock()
+    private let answer: AgentRequestRoute
+    private var outcomes: [Result<AgentChannelResponse, any Error>]
+    private var sentStorage: [Sent] = []
+    private var askedStorage: [String] = []
+    private var ids = 0
+
+    init(route: AgentRequestRoute, outcomes: [Result<AgentChannelResponse, any Error>] = []) {
+        answer = route
+        self.outcomes = outcomes
+    }
+
+    var sent: [Sent] { lock.withLock { sentStorage } }
+    var askedFor: [String] { lock.withLock { askedStorage } }
+
+    func route(agentId: String) -> AgentRequestRoute {
+        lock.withLock { askedStorage.append(agentId) }
+        return answer
+    }
+
+    func newRequestId() -> String {
+        lock.withLock {
+            ids += 1
+            return "request-\(ids)"
+        }
+    }
+
+    func send(
+        _ request: AgentChannelRequest,
+        agentId: String,
+        relayServerURL: String,
+        token: String
+    ) async throws -> AgentChannelResponse {
+        let outcome = lock.withLock { () -> Result<AgentChannelResponse, any Error> in
+            sentStorage.append(Sent(request: request, agentId: agentId, relayServerURL: relayServerURL, token: token))
+            return outcomes.isEmpty
+                ? .success(AgentChannelResponse(status: 200, body: Data("[]".utf8)))
+                : outcomes.removeFirst()
+        }
+        return try outcome.get()
+    }
+}
+
+/// Where `AgentAPI` sends an agent API call: the request channel for a pinned
+/// agent, the relay's proxy route only when no account on this device pinned
+/// the agent, and nowhere in every other case.
+final class AgentAPISecureRouteTests: XCTestCase {
+    private static let unavailable = APIError(code: 503, errorBody: SecureRequestChannel.unavailableBody)
+    private static let sessionExpired = APIError(code: 401, errorBody: #"{"detail":"Session expired"}"#)
+
+    private var client: HTTPClient!
+
+    override func setUp() {
+        super.setUp()
+        StubURLProtocol.reset()
+        client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+    }
+
+    private func makeAPI(
+        _ secure: FakeRequestSecuring,
+        tokens: FakeAgentTokens = FakeAgentTokens(token: AgentToken(value: "tok"))
+    ) -> AgentAPI {
+        AgentAPI(
+            agent: { RelayRouting.AgentAddress(relayServerURL: "https://relay.test", agentId: "A1") },
+            tokens: tokens,
+            client: client,
+            secure: secure
+        )
+    }
+
+    private func apiError(of call: () async throws -> Void) async -> APIError? {
+        do {
+            try await call()
+            return nil
+        } catch {
+            return error as? APIError
+        }
+    }
+
+    func testACallToAPinnedAgentGoesOnTheRequestChannelAndNeverOnTheProxyRoute() async throws {
+        let secure = FakeRequestSecuring(route: .channel)
+        let api = makeAPI(secure)
+
+        let sessions = try await api.listSessions()
+        try await api.deleteSession(sessionId: "a b", force: true)
+
+        XCTAssertEqual(sessions, [])
+        XCTAssertEqual(
+            secure.sent,
+            [
+                .init(
+                    request: AgentChannelRequest(requestId: "request-1", method: "GET", path: "/api/sessions"),
+                    agentId: "A1", relayServerURL: "https://relay.test", token: "tok"
+                ),
+                .init(
+                    request: AgentChannelRequest(
+                        requestId: "request-2", method: "DELETE", path: "/api/sessions/a b", query: ["force": "true"]
+                    ),
+                    agentId: "A1", relayServerURL: "https://relay.test", token: "tok"
+                ),
+            ]
+        )
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    func testAnAgentThatNoAccountPinnedKeepsTheProxyRoute() async throws {
+        StubURLProtocol.enqueue(status: 200, body: "[]")
+        let secure = FakeRequestSecuring(route: .proxy)
+
+        _ = try await makeAPI(secure).listSessions()
+
+        let request = try XCTUnwrap(StubURLProtocol.requests.first)
+        XCTAssertEqual(request.url?.absoluteString, "https://relay.test/proxy/A1/api/sessions")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+        XCTAssertEqual(secure.askedFor, ["A1"])
+        XCTAssertTrue(secure.sent.isEmpty)
+    }
+
+    func testABlockedAgentGets503AndTheCallGoesNowhere() async {
+        let secure = FakeRequestSecuring(route: .blocked)
+        let api = makeAPI(secure)
+
+        let error = await apiError { _ = try await api.listSessions() }
+
+        XCTAssertEqual(error, Self.unavailable)
+        XCTAssertTrue(secure.sent.isEmpty)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    /// Also when the agent would be on the proxy route: a call that this
+    /// client cannot read as a call to its own agent is never sent.
+    func testACallThatIsNotExactlyACallToThisAgentGoesNowhere() async {
+        let secure = FakeRequestSecuring(route: .proxy)
+        let tokens = FakeAgentTokens(token: AgentToken(value: "tok"))
+        let apis = [
+            // The base URL names another agent than the one of this client.
+            AgentAPI(
+                baseURL: { "https://relay.test/proxy/A2" },
+                tokens: tokens,
+                client: client,
+                secure: secure,
+                agent: { RelayRouting.AgentAddress(relayServerURL: "https://relay.test", agentId: "A1") }
+            ),
+            // No agent as a value: the URL is read strictly.
+            AgentAPI(baseURL: { "https://relay.test/proxy/a%2Fb" }, tokens: tokens, client: client, secure: secure),
+            AgentAPI(baseURL: { "https://relay.test" }, tokens: tokens, client: client, secure: secure),
+        ]
+
+        for api in apis {
+            let error = await apiError { _ = try await api.listSessions() }
+            XCTAssertEqual(error, Self.unavailable)
+        }
+
+        XCTAssertTrue(secure.askedFor.isEmpty)
+        XCTAssertTrue(secure.sent.isEmpty)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    func testASessionIDThatCouldChangeThePathSendsNothing() async {
+        let secure = FakeRequestSecuring(route: .channel)
+        let api = makeAPI(secure)
+
+        for sessionId in ["a/b", "a?b", "a#b", "a\nb", ""] {
+            do {
+                try await api.deleteSession(sessionId: sessionId)
+                XCTFail("\(sessionId.debugDescription) was sent")
+            } catch {
+                XCTAssertTrue(error is InvalidWireID, "\(sessionId.debugDescription): \(error)")
+            }
+        }
+
+        XCTAssertTrue(secure.sent.isEmpty)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    /// The agent runs a request ID one time only. A refused token means that
+    /// the connection never opened, so the same ID goes out again, one time.
+    func testARefusedTokenGetsOneRefreshAndTheSameRequestIDAgain() async throws {
+        let secure = FakeRequestSecuring(route: .channel, outcomes: [.failure(SecureRequestError.tokenRejected)])
+        let tokens = FakeAgentTokens(token: AgentToken(value: "old"), refreshResult: "new")
+
+        _ = try await makeAPI(secure, tokens: tokens).listSessions()
+
+        XCTAssertEqual(secure.sent.map(\.token), ["old", "new"])
+        XCTAssertEqual(secure.sent.map(\.request.requestId), ["request-1", "request-1"])
+        XCTAssertEqual(tokens.refreshedTokenCallCount, 1)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    func testATokenThatIsRefusedAgainEndsWith401AndNoThirdCall() async {
+        let rejected: Result<AgentChannelResponse, any Error> = .failure(SecureRequestError.tokenRejected)
+        let secure = FakeRequestSecuring(route: .channel, outcomes: [rejected, rejected])
+        let api = makeAPI(secure, tokens: FakeAgentTokens(token: AgentToken(value: "old"), refreshResult: "new"))
+
+        let error = await apiError { _ = try await api.listSessions() }
+
+        XCTAssertEqual(error, Self.sessionExpired)
+        XCTAssertEqual(secure.sent.count, 2)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+}

@@ -100,6 +100,32 @@ export function buildWebSocketUrl(spec: WebSocketUrlSpec): string | null {
   return `${url}${separator}token=${spec.token}`;
 }
 
+export interface SecureWebSocketUrlSpec {
+  base: string;
+  agentId: string;
+  /** The purpose name of the contract: `session_io`, `events`, … */
+  purpose: string;
+  /** For `session_io` only. */
+  sessionId?: string;
+  token: string;
+}
+
+/**
+ * The one relay route of every secure connection (PROTOCOL.md "Secure channel
+ * relay route"). The IDs are percent-encoded here; the token is appended raw,
+ * as in {@link buildWebSocketUrl}.
+ */
+export function buildSecureWebSocketUrl(spec: SecureWebSocketUrlSpec): string {
+  const base = trimTrailingSlashes(spec.base);
+  const scheme = base.startsWith('https') ? 'wss' : 'ws';
+  const path = `relay/ws/secure/${encodeURIComponent(spec.agentId)}/${spec.purpose}`;
+  const session =
+    spec.sessionId === undefined || spec.sessionId === ''
+      ? ''
+      : `&session_id=${encodeURIComponent(spec.sessionId)}`;
+  return `${scheme}://${stripScheme(base)}/${path}?token=${spec.token}${session}`;
+}
+
 export interface AgentRestBaseSpec {
   mode: ConnectionMode;
   agentUrl?: string | null;

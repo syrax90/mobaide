@@ -90,7 +90,11 @@ CREATE TABLE IF NOT EXISTS mobile_devices (
     revoked_at       TEXT,
     platform         TEXT,
     push_token       TEXT,
-    push_environment TEXT
+    push_environment TEXT,
+    -- When the device last opened a secure channel connection, and when it
+    -- last used a plaintext relay path. The rollout gates read both.
+    last_secure_at    TEXT,
+    last_plaintext_at TEXT
 );
 
 -- Device revocation watermarks. No foreign key on purpose: the record must
@@ -248,6 +252,18 @@ CREATE TABLE IF NOT EXISTS cloud_voice_usage (
     seconds  INTEGER NOT NULL DEFAULT 0,
     requests INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, day)
+);
+
+-- Secure channel rollout gate: per device and UTC day, the connections that
+-- opened ('opened') and the ends per close code ('close_4020' ...). No foreign
+-- key, so a write for an unknown device cannot fail the batch. Rows go with
+-- the account, after 35 days, or when the device leaves mobile_devices.
+CREATE TABLE IF NOT EXISTS secure_channel_daily (
+    day       TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    event     TEXT NOT NULL,
+    count     INTEGER NOT NULL,
+    PRIMARY KEY (day, device_id, event)
 );
 
 -- Reversed-direction pairing: the browser mints a short typeable code,
@@ -863,6 +879,26 @@ class Database:
             await self._conn.executescript(_SCHEMA)
             await self._conn.execute("PRAGMA user_version = 24")
 
+        if version < 25:
+            # Additive: when each device last used the secure channel and a
+            # plaintext relay path (rollout gates of the secure channel).
+            col_cursor = await self._conn.execute(
+                "PRAGMA table_info(mobile_devices)"
+            )
+            device_cols = {r[1] for r in await col_cursor.fetchall()}
+            for column in ("last_secure_at", "last_plaintext_at"):
+                if device_cols and column not in device_cols:
+                    await self._conn.execute(
+                        f"ALTER TABLE mobile_devices ADD COLUMN {column} TEXT"
+                    )
+            await self._conn.execute("PRAGMA user_version = 25")
+
+        if version < 26:
+            # Additive: secure_channel_daily table (rollout gate counts of
+            # the secure channel). Pure _SCHEMA re-run.
+            await self._conn.executescript(_SCHEMA)
+            await self._conn.execute("PRAGMA user_version = 26")
+
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -1131,7 +1167,9 @@ class Database:
              ``mobile_devices``, ``prompt_templates``, ``user_shortcuts``,
              ``custom_agent_types``, ``user_session_mode_orders``,
              ``voice_engine_choices``, ``cloud_voice_usage`` and
-             ``pairing_device_codes`` owned by the user.
+             ``pairing_device_codes`` owned by the user, and the
+             ``secure_channel_daily`` rows of the user's devices (before
+             the devices themselves).
           5. Drop the ``users`` row.
 
         ``deletion_audit`` rows are intentionally NOT cascaded — they have no
@@ -1176,6 +1214,11 @@ class Database:
         )
         await self.conn.execute(
             "DELETE FROM user_refresh_tokens WHERE user_id = ?", (user_id,)
+        )
+        await self.conn.execute(
+            "DELETE FROM secure_channel_daily WHERE device_id IN "
+            "(SELECT device_id FROM mobile_devices WHERE user_id = ?)",
+            (user_id,),
         )
         await self.conn.execute(
             "DELETE FROM mobile_devices WHERE user_id = ?", (user_id,)
@@ -3438,6 +3481,48 @@ class Database:
             (user_id,),
         )
         return [dict(row) async for row in cursor]
+
+    async def get_mobile_device_platform(self, device_id: str) -> str | None:
+        cursor = await self.conn.execute(
+            "SELECT platform FROM mobile_devices WHERE device_id = ?",
+            (device_id,),
+        )
+        row = await cursor.fetchone()
+        return row["platform"] if row is not None else None
+
+    async def touch_mobile_device_channel(
+        self, device_id: str, *, secure: bool
+    ) -> None:
+        """Record that a device used the secure channel or a plaintext path."""
+        column = "last_secure_at" if secure else "last_plaintext_at"
+        await self.conn.execute(
+            f"UPDATE mobile_devices SET {column} = ? WHERE device_id = ?",
+            (_now_iso(), device_id),
+        )
+        await self.conn.commit()
+
+    async def add_secure_channel_daily_counts(
+        self, rows: list[tuple[str, str, str, int]]
+    ) -> None:
+        """Add ``(day, device_id, event, count)`` rows to the daily counts."""
+        await self.conn.executemany(
+            "INSERT INTO secure_channel_daily (day, device_id, event, count) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(day, device_id, event) DO UPDATE SET "
+            "    count = count + excluded.count",
+            rows,
+        )
+        await self.conn.commit()
+
+    async def purge_secure_channel_daily(self, before_day: str) -> None:
+        """Drop the daily counts of days before ``before_day``, and those of
+        devices that are no longer in the registry."""
+        await self.conn.execute(
+            "DELETE FROM secure_channel_daily WHERE day < ? "
+            "OR device_id NOT IN (SELECT device_id FROM mobile_devices)",
+            (before_day,),
+        )
+        await self.conn.commit()
 
     async def touch_mobile_device_last_seen(self, device_id: str) -> None:
         """Bump ``last_seen_at`` on every token mint (best-effort)."""

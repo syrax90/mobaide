@@ -5,6 +5,7 @@ import { CheckboxField } from '../../components/form/CheckboxField';
 import { KEEP_AWAKE_STATE, type KeepAwakeStatus } from '../../protocol/dto/agentSettings';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import { useVoiceReprobeOnline, voiceQueryFailed } from '../../voice/useVoiceStatus';
+import { AgentEncryptionDetails } from './AgentEncryption';
 import { useAgentSettings, useKeepAwakeCapability, useKeepAwakeSetting } from './useKeepAwake';
 
 interface AgentSettingsDialogProps {
@@ -75,7 +76,10 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   return (
     <Modal labelledBy={titleId} onClose={onClose}>
       <h2 id={titleId}>Settings · {agent.name}</h2>
-      <div className="agent-settings">{body}</div>
+      <div className="agent-settings">
+        {body}
+        <AgentEncryptionDetails agent={agent} />
+      </div>
       <div className="button-row agent-settings-footer">
         <button type="button" className="button" onClick={onClose}>
           Close

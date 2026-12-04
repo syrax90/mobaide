@@ -365,7 +365,9 @@ final class TerminalSessionModel {
     /// `m` submit: `0x01 0x0B` clear-input-line prefix, then the body wrapped in
     /// bracketed paste (`ESC[200~ … ESC[201~`) only when it spans multiple
     /// lines. The server appends the CR as a separate PTY write, so no trailing
-    /// CR is added here.
+    /// CR is added here. The agent swaps the prefix for the clear of a program
+    /// that lacks these keys (Esc at the cmd.exe prompt, the tty kill character
+    /// in canonical mode; PROTOCOL.md, "line clear on submit").
     ///
     /// Scalars, not `Character`s: Swift folds `CR LF` into one grapheme cluster
     /// that equals neither `"\n"` nor `"\r"`. Kotlin's UTF-16 scan has no such

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
 import queue
 import subprocess
@@ -8,6 +9,12 @@ import sys
 from typing import Protocol
 
 logger = logging.getLogger(__name__)
+
+# _POSIX_VDISABLE: a tty special character set to this is turned off (NUL on
+# Linux, 0xFF on macOS).
+_DISABLED_TTY_CHARS = (b"\x00", b"\xff")
+
+_CMD_NAMES = frozenset({"cmd", "cmd.exe"})
 
 
 def _terminal_env(env: dict[str, str] | None) -> dict[str, str]:
@@ -56,6 +63,15 @@ class PtyBackend(Protocol):
         running after ``timeout`` seconds."""
         ...
 
+    def line_clear_keys(self) -> bytes | None:
+        """Keys that clear the input line of the program reading the PTY now.
+
+        ``None`` when the keys the clients send for that (Ctrl+A, Ctrl+K)
+        apply, as in readline, zle and the CLI TUIs. ``b""`` when no key
+        clears the line safely.
+        """
+        ...
+
     def terminate(self, force: bool = False) -> None: ...
 
     def close(self) -> None: ...
@@ -71,6 +87,7 @@ class WindowsPtyBackend:
 
     def __init__(self) -> None:
         self._process: object | None = None  # winpty.PtyProcess at runtime
+        self._cmd_prompt = False
 
     def spawn(
         self,
@@ -90,6 +107,7 @@ class WindowsPtyBackend:
             env=spawn_env,
             dimensions=(rows, cols),
         )
+        self._cmd_prompt = _runs_cmd_prompt(cmd)
         logger.info("Windows PTY spawned pid=%s cmd=%s", self.get_pid(), cmd)
 
     def read(self, size: int = 4096) -> bytes:
@@ -141,6 +159,22 @@ class WindowsPtyBackend:
                 return None
             time.sleep(0.05)
         return self._process.exitstatus  # type: ignore[union-attr]
+
+    def line_clear_keys(self) -> bytes | None:
+        # cmd.exe edits its prompt with the console's line input, which has no
+        # Ctrl+A or Ctrl+K: they would stay in the command line as text. Esc
+        # clears that line. While cmd runs a program, the line is that
+        # program's, and Esc may mean something else there (a key prefix in
+        # bash, an interrupt in a TUI), so no key is sent.
+        if not self._cmd_prompt or self._process is None:
+            return None
+        from mobaide.agent.windows_processes import has_child_process
+
+        try:
+            busy = has_child_process(self._process.pid)  # type: ignore[union-attr]
+        except OSError:
+            busy = True
+        return b"" if busy else b"\x1b"
 
     def terminate(self, force: bool = False) -> None:
         if self._process is None:
@@ -278,6 +312,24 @@ class LinuxPtyBackend:
         except subprocess.TimeoutExpired:
             return None
 
+    def line_clear_keys(self) -> bytes | None:
+        # In canonical mode the tty itself edits the line (dash, ``read``, a
+        # password prompt): Ctrl+A and Ctrl+K would become part of the text,
+        # and the tty's kill character erases the line. Readline, zle and the
+        # TUIs turn canonical mode off while they read.
+        import termios
+
+        if self._master_fd is None:
+            return None
+        try:
+            attrs = termios.tcgetattr(self._master_fd)
+        except termios.error:
+            return None
+        if not attrs[3] & termios.ICANON:
+            return None
+        kill = attrs[6][termios.VKILL]
+        return b"" if kill in _DISABLED_TTY_CHARS else kill
+
     def terminate(self, force: bool = False) -> None:
         import signal
 
@@ -384,6 +436,9 @@ class FakePtyBackend:
     def wait_exit(self, timeout: float) -> int | None:
         return None if self._alive else 0
 
+    def line_clear_keys(self) -> bytes | None:
+        return None
+
     def terminate(self, force: bool = False) -> None:
         # Flip _alive so the session's is_alive()-gated teardown skips the
         # graceful-kill grace wait, and wake any blocked read() with EOF.
@@ -394,6 +449,15 @@ class FakePtyBackend:
         self._alive = False
         self._closed = True
         self._queue.put(_FAKE_PTY_EOF)
+
+
+def _runs_cmd_prompt(cmd: list[str]) -> bool:
+    """Whether ``cmd`` starts cmd.exe at its own prompt (not ``cmd /c``)."""
+    return (
+        bool(cmd)
+        and ntpath.basename(cmd[0]).lower() in _CMD_NAMES
+        and not any(arg.lower() == "/c" for arg in cmd[1:])
+    )
 
 
 def create_pty_backend() -> PtyBackend:

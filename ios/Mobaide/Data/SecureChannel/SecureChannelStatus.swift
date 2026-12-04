@@ -1,0 +1,255 @@
+import Foundation
+import Observation
+
+/// What the app shows for one computer. Android and web show the same texts.
+enum SecureChannelState: Equatable, Sendable {
+    case encrypted(fingerprint: String)
+    /// No pinned key, and the computer can use the secure channel.
+    case notEncrypted
+    /// No pinned key, and the computer runs an older Mobaide or an unknown one.
+    case updateComputer
+    /// The open result said `device_not_enrolled`. The pin stays.
+    case deviceRemoved(fingerprint: String)
+    /// The handshake failed three times in a row while the computer was online.
+    case keyChanged(fingerprint: String)
+    /// Another account on this device has a pinned key for this computer. The
+    /// signed-in account has none, and plaintext is not allowed.
+    case securedByOtherAccount
+    case keysUnreadable
+
+    /// The device opens no usable connection to this computer in this state.
+    var isBlocking: Bool {
+        switch self {
+        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable: true
+        case .encrypted, .notEncrypted, .updateComputer: false
+        }
+    }
+
+    /// The user can fix this state with a code from `mobaide-agent devices add`.
+    var offersEnrolment: Bool {
+        switch self {
+        case .notEncrypted, .deviceRemoved, .keyChanged, .securedByOtherAccount: true
+        case .encrypted, .updateComputer, .keysUnreadable: false
+        }
+    }
+
+    var fingerprint: String? {
+        switch self {
+        case .encrypted(let fingerprint), .deviceRemoved(let fingerprint), .keyChanged(let fingerprint):
+            fingerprint
+        case .notEncrypted, .updateComputer, .securedByOtherAccount, .keysUnreadable:
+            nil
+        }
+    }
+}
+
+enum SecureChannelCopy {
+    static let encrypted = "Encrypted"
+    static let encryptedDetail = "Session traffic between this device and this computer is encrypted."
+    static let notEncrypted = "Not encrypted"
+    static let secureAction = "Secure this computer"
+    static let stepRun = "1. On the computer, run: mobaide-agent devices add"
+    static let stepScan = "2. Scan the code that it shows."
+    static let updateComputer = "Not encrypted. Update Mobaide on your computer."
+    static let deviceRemoved = "This device was removed from this computer."
+    static let keyChanged = "This computer's key changed."
+    static let keyChangedDetail = "Pair again at the computer: run mobaide-agent devices add and scan the code."
+    static let securedByOtherAccount = "This computer is secured by another account on this device."
+    static let keysUnreadable = "Cannot read the encryption keys on this device."
+    static let savedKeyLabel = "Saved key:"
+    static let newKeyLabel = "New key:"
+    static let tryAgain = "Try again"
+    static let scanCode = "Scan code"
+    static let fingerprintLabel = "Key fingerprint"
+    static let replaceTitle = "This computer has a new key. Replace the saved key?"
+    static let replaceDetail = "Only continue if you ran the command on your own computer."
+    static let replaceConfirm = "Replace key"
+    static let cancel = "Cancel"
+
+    static let minProtocolVersion = 8
+
+    static func pairedNotEncrypted(_ reason: String) -> String {
+        "The computer is paired, but it is not encrypted. \(reason)"
+    }
+
+    static func line(_ state: SecureChannelState) -> String {
+        switch state {
+        case .encrypted: encrypted
+        case .notEncrypted: notEncrypted
+        case .updateComputer: updateComputer
+        case .deviceRemoved: deviceRemoved
+        case .keyChanged: keyChanged
+        case .securedByOtherAccount: securedByOtherAccount
+        case .keysUnreadable: keysUnreadable
+        }
+    }
+
+    /// The text under the one-line state, when the state has one.
+    static func detail(_ state: SecureChannelState) -> String? {
+        switch state {
+        case .encrypted: encryptedDetail
+        case .keyChanged: keyChangedDetail
+        case .notEncrypted, .deviceRemoved, .securedByOtherAccount: stepRun + "\n" + stepScan
+        case .updateComputer, .keysUnreadable: nil
+        }
+    }
+}
+
+/// Carries the reports of the secure connections, in order, to the status.
+final class SecureChannelReporter: SecureChannelReporting, Sendable {
+    let reports: AsyncStream<SecureChannelReport>
+    private let sink: AsyncStream<SecureChannelReport>.Continuation
+
+    init() {
+        (reports, sink) = AsyncStream.makeStream(of: SecureChannelReport.self)
+    }
+
+    func report(_ report: SecureChannelReport) {
+        sink.yield(report)
+    }
+}
+
+/// The secure channel state of each computer of the signed-in account.
+///
+/// The pins come from the key store. "Removed" and "key changed" come only
+/// from the secure connections themselves: an open result, or handshakes that
+/// failed. Neither changes a key, and neither opens a plaintext connection.
+@MainActor
+@Observable
+final class SecureChannelStatus {
+    static let handshakeFailuresForKeyChanged = 3
+
+    private enum Issue: Equatable {
+        case deviceRemoved
+        case keyChanged
+    }
+
+    private(set) var keysUnreadable = false
+    /// Agent ID to the fingerprint of its pinned key.
+    private(set) var fingerprints: [String: String] = [:]
+    /// The agents that only another account on this device has pinned.
+    private(set) var pinnedByOtherAccounts: Set<String> = []
+    private var issues: [String: Issue] = [:]
+    /// Set when a screen asks for the scanner of the agents list. A new value
+    /// for each request, so the same computer can be asked for twice.
+    private(set) var scanRequest: ScanRequest?
+
+    struct ScanRequest: Equatable {
+        let number: Int
+        let agentId: String
+    }
+
+    @ObservationIgnored private var handshakeFailures: [String: Int] = [:]
+    @ObservationIgnored private let keyring: SecureChannelKeyring
+    @ObservationIgnored private let isAgentOnline: @MainActor (String) -> Bool
+    @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    /// Runs after "Try again" read the keys: the connections open again.
+    @ObservationIgnored var onRetry: @MainActor () -> Void = {}
+
+    init(keyring: SecureChannelKeyring, isAgentOnline: @escaping @MainActor (String) -> Bool) {
+        self.keyring = keyring
+        self.isAgentOnline = isAgentOnline
+    }
+
+    /// Idempotent. Reads the pins now and after each change of the auth state.
+    func start(reports: AsyncStream<SecureChannelReport>, authStates: AsyncStream<AuthState>) {
+        guard tasks.isEmpty else { return }
+        tasks.append(Task { [weak self] in
+            for await report in reports {
+                self?.apply(report)
+            }
+        })
+        tasks.append(Task { [weak self] in
+            for await state in authStates {
+                if state == .unauthenticated {
+                    self?.forgetAccount()
+                }
+                self?.refresh()
+            }
+        })
+    }
+
+    func state(agentId: String, protocolVersion: Int?) -> SecureChannelState {
+        if keysUnreadable { return .keysUnreadable }
+        guard let fingerprint = fingerprints[agentId] else {
+            if pinnedByOtherAccounts.contains(agentId) { return .securedByOtherAccount }
+            return (protocolVersion ?? 0) >= SecureChannelCopy.minProtocolVersion ? .notEncrypted : .updateComputer
+        }
+        switch issues[agentId] {
+        case .deviceRemoved: return .deviceRemoved(fingerprint: fingerprint)
+        case .keyChanged: return .keyChanged(fingerprint: fingerprint)
+        case nil: return .encrypted(fingerprint: fingerprint)
+        }
+    }
+
+    func state(of agent: AgentSummaryResponse) -> SecureChannelState {
+        state(agentId: agent.agent_id, protocolVersion: agent.agent_protocol_version)
+    }
+
+    /// Reads the key store again. Also the "Try again" action.
+    func refresh() {
+        do {
+            fingerprints = try keyring.pinnedAgentKeys().mapValues(SecureChannelKeyring.fingerprint(of:))
+            pinnedByOtherAccounts = try keyring.agentsPinnedByOtherAccounts()
+            keysUnreadable = false
+        } catch {
+            keysUnreadable = true
+        }
+    }
+
+    /// A pin was written for this agent: what the old connections said is stale.
+    func pinChanged(agentId: String) {
+        issues[agentId] = nil
+        handshakeFailures[agentId] = nil
+        refresh()
+    }
+
+    func retry() {
+        keyring.forgetCachedKeys()
+        refresh()
+        onRetry()
+    }
+
+    func requestScan(agentId: String) {
+        scanRequest = ScanRequest(number: (scanRequest?.number ?? 0) + 1, agentId: agentId)
+    }
+
+    private func forgetAccount() {
+        issues = [:]
+        handshakeFailures = [:]
+    }
+
+    private func apply(_ report: SecureChannelReport) {
+        switch report {
+        case .handshakeFailed(let agentId):
+            guard isAgentOnline(agentId) else { return }
+            let failures = (handshakeFailures[agentId] ?? 0) + 1
+            handshakeFailures[agentId] = failures
+            if failures >= Self.handshakeFailuresForKeyChanged, issues[agentId] == nil {
+                issues[agentId] = .keyChanged
+            }
+        case .handshakeCompleted(let agentId):
+            handshakeFailures[agentId] = nil
+            if issues[agentId] == .keyChanged {
+                issues[agentId] = nil
+            }
+        case .opened(let agentId):
+            if issues[agentId] != nil {
+                issues[agentId] = nil
+            }
+            if keysUnreadable {
+                refresh()
+            }
+        case .refused(let agentId, let refusal):
+            if refusal == .deviceNotEnrolled {
+                issues[agentId] = .deviceRemoved
+            }
+        case .keysUnreadable:
+            if !keysUnreadable {
+                keysUnreadable = true
+            }
+        case .keysReadable:
+            refresh()
+        }
+    }
+}

@@ -1,5 +1,6 @@
 package com.mobaide.app.data.repository
 
+import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.ApiException
@@ -70,12 +71,11 @@ class AutoScanRepository(
     private val restApi: RestApi,
     private val eventBus: AgentEventBus,
     private val autoScanWsClient: AutoScanWsClient,
+    sessionManager: SessionManager,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val _list = MutableStateFlow(
-        AutoScanListResponse(scans = emptyList(), capacity = 0, max_scans = 5, available_workspaces = emptyList())
-    )
+    private val _list = MutableStateFlow(EMPTY_LIST)
 
     // One-shot events for the UI (Snackbar). replay=0 so we never re-show
     // a stale error after a screen is reopened.
@@ -99,6 +99,15 @@ class AutoScanRepository(
                     if (it.workspace_name == ev.instance.workspace_name) ev.instance else it
                 }
                 _list.value = current.copy(scans = updated)
+            }
+        }
+        // Same rule as SessionRepository: the previous computer's scans must
+        // not show for a computer that never sends a snapshot.
+        scope.launch {
+            sessionManager.authState.collect { state ->
+                if (state != SessionManager.AuthState.FullyConnected) {
+                    _list.value = EMPTY_LIST
+                }
             }
         }
     }
@@ -258,4 +267,13 @@ class AutoScanRepository(
             subscribe = listOf(workspaceName),
             resumeFromSeq = resumeFromSeq,
         )
+
+    private companion object {
+        val EMPTY_LIST = AutoScanListResponse(
+            scans = emptyList(),
+            capacity = 0,
+            max_scans = 5,
+            available_workspaces = emptyList(),
+        )
+    }
 }

@@ -1,0 +1,90 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
+import {
+  agentEncryption,
+  isBlockingEncryption,
+  type EncryptionFacts,
+  type EncryptionSubject,
+} from './encryptionState';
+
+const FINGERPRINT = 'aaaa bbbb';
+
+const agent = (over: Partial<EncryptionSubject> = {}): EncryptionSubject => ({
+  agentId: 'agent-1',
+  online: true,
+  agentProtocolVersion: 8,
+  ...over,
+});
+
+const facts = (over: Partial<EncryptionFacts> = {}): EncryptionFacts => ({
+  keys: 'ready',
+  pinned: new Map(),
+  notEnrolled: new Set(),
+  handshakeFailures: new Map(),
+  ...over,
+});
+
+const pinned = new Map([['agent-1', FINGERPRINT]]);
+
+describe('agentEncryption', () => {
+  it('offers the secure channel only for a computer that can use it', () => {
+    expect(agentEncryption(agent(), facts())).toEqual({ kind: 'canSecure' });
+    expect(agentEncryption(agent({ agentProtocolVersion: 7 }), facts())).toEqual({
+      kind: 'updateComputer',
+    });
+    expect(agentEncryption(agent({ agentProtocolVersion: null }), facts())).toEqual({
+      kind: 'updateComputer',
+    });
+  });
+
+  it('shows a pinned computer as encrypted whatever version the relay reports', () => {
+    const state = agentEncryption(agent({ agentProtocolVersion: 7 }), facts({ pinned }));
+
+    expect(state).toEqual({ kind: 'encrypted', fingerprint: FINGERPRINT });
+    expect(isBlockingEncryption(state)).toBe(false);
+  });
+
+  it('blocks when the keys cannot be read, pinned or not', () => {
+    const state = agentEncryption(agent(), facts({ keys: 'unreadable', pinned }));
+
+    expect(state).toEqual({ kind: 'keysUnreadable' });
+    expect(isBlockingEncryption(state)).toBe(true);
+    expect(agentEncryption(agent(), facts({ keys: 'unreadable' }))).toEqual(state);
+  });
+
+  it('blocks a pinned computer in a browser without X25519 and leaves the others on plaintext', () => {
+    const state = agentEncryption(agent(), facts({ keys: 'unsupported', pinned }));
+
+    expect(state).toEqual({ kind: 'browserUnsupported', fingerprint: FINGERPRINT });
+    expect(isBlockingEncryption(state)).toBe(true);
+    expect(agentEncryption(agent(), facts({ keys: 'unsupported' }))).toEqual({
+      kind: 'canSecure',
+    });
+  });
+
+  it('blocks a computer that removed this device', () => {
+    const state = agentEncryption(
+      agent(),
+      facts({ pinned, notEnrolled: new Set(['agent-1']) }),
+    );
+
+    expect(state).toEqual({ kind: 'removed', fingerprint: FINGERPRINT });
+    expect(isBlockingEncryption(state)).toBe(true);
+  });
+
+  it('says that the key changed only after three failed handshakes with an online computer', () => {
+    const failures = (count: number) => facts({ pinned, handshakeFailures: new Map([['agent-1', count]]) });
+
+    expect(agentEncryption(agent(), failures(2)).kind).toBe('encrypted');
+    expect(agentEncryption(agent({ online: false }), failures(3)).kind).toBe('encrypted');
+    const state = agentEncryption(agent(), failures(3));
+    expect(state).toEqual({ kind: 'keyChanged', fingerprint: FINGERPRINT });
+    expect(isBlockingEncryption(state)).toBe(true);
+  });
+
+  it('shows nothing while the keys of the account load', () => {
+    expect(agentEncryption(agent(), facts({ keys: 'loading', pinned }))).toEqual({
+      kind: 'loading',
+    });
+  });
+});
