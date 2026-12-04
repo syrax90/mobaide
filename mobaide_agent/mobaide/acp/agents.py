@@ -86,6 +86,9 @@ CODEX_ADAPTER = NpmAdapter(
 CLAUDE_ACP_PACKAGE = CLAUDE_ADAPTER.spec
 CLAUDE_ACP_BIN = CLAUDE_ADAPTER.bin_name
 CLAUDE_ACP_COMMAND_ENV = "MOBAIDE_ACP_CLAUDE_COMMAND"
+# Claude Code leaves out its Artifacts tools when the Agent SDK starts it,
+# unless this is set; a terminal session has them by default.
+CLAUDE_ARTIFACT_ENV = "CLAUDE_CODE_ARTIFACT"
 CODEX_ACP_COMMAND_ENV = "MOBAIDE_ACP_CODEX_COMMAND"
 ANTIGRAVITY_ACP_COMMAND_ENV = "MOBAIDE_ACP_ANTIGRAVITY_COMMAND"
 OPENCODE_ACP_COMMAND_ENV = "MOBAIDE_ACP_OPENCODE_COMMAND"
@@ -827,6 +830,7 @@ class ClaudeChatSpec(_AdapterSpec):
 
     def _adapter_env(self, base: Mapping[str, str]) -> dict[str, str]:
         env = dict(base)
+        env.setdefault(CLAUDE_ARTIFACT_ENV, "1")
         claude_bin = self._claude_bin()
         if claude_bin and "CLAUDE_CODE_EXECUTABLE" not in os.environ:
             env["CLAUDE_CODE_EXECUTABLE"] = claude_bin
