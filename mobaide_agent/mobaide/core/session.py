@@ -100,6 +100,17 @@ SUBMIT_CR_DELAY_SECONDS = 0.2
 # chunk: the following CR is swallowed and the prompt is never submitted.
 PASTE_PREFIX_DELAY_SECONDS = 0.2
 
+# The line clear clients put at the start of every submit: Ctrl+A, Ctrl+K,
+# which readline-style editors read as "go to the start, kill to the end".
+# A program without such an editor gets ``PtyBackend.line_clear_keys``
+# instead, since these two bytes would become part of its input.
+LINE_CLEAR_KEYS = b"\x01\x0b"
+
+# Pause between a replacement line clear and the text. ConPTY reads Esc as
+# the Esc key only when it arrives alone; followed by text in the same read,
+# it becomes Alt plus the next key.
+LINE_CLEAR_DELAY_SECONDS = 0.2
+
 BRACKETED_PASTE_START = b"\x1b[200~"
 
 # Pause after Ctrl+C so the TUI cancels stale input and redraws a fresh
@@ -738,6 +749,11 @@ class TerminalSession:
         which ``PASTE_PREFIX_DELAY_SECONDS`` passes before the paste — see
         that constant for why.
 
+        A leading ``LINE_CLEAR_KEYS`` is swapped for the keys the program
+        reading the line understands (``PtyBackend.line_clear_keys``), sent
+        alone ``LINE_CLEAR_DELAY_SECONDS`` ahead of the rest, or dropped when
+        no key clears that line safely.
+
         Awaited inline by the frame dispatchers, so frames for this session
         queue behind the delay — that ordering is intentional: bytes typed
         right after a submit logically follow the Enter.
@@ -745,6 +761,7 @@ class TerminalSession:
         Callers guard empty ``data``; an empty submit is dropped upstream so
         a buggy client cannot fire a bare Enter on a stale composer.
         """
+        data = await self._replace_line_clear(data)
         paste_at = data.find(BRACKETED_PASTE_START)
         if paste_at > 0:
             await self.write(data[:paste_at])
@@ -753,6 +770,23 @@ class TerminalSession:
         await self.write(data)
         await asyncio.sleep(SUBMIT_CR_DELAY_SECONDS)
         await self.write(b"\r")
+
+    async def _replace_line_clear(self, data: bytes) -> bytes:
+        """Send the reading program's own line clear in place of the
+        clients' one; return the bytes still to write."""
+        if not data.startswith(LINE_CLEAR_KEYS):
+            return data
+        loop = asyncio.get_running_loop()
+        keys = await loop.run_in_executor(None, self._backend.line_clear_keys)
+        if keys is None:
+            return data
+        if keys:
+            # Straight to the PTY: this Esc is no interrupt for the
+            # interrupt watch, and the user's text that follows does the
+            # input bookkeeping.
+            await loop.run_in_executor(None, self._backend.write, keys)
+            await asyncio.sleep(LINE_CLEAR_DELAY_SECONDS)
+        return data[len(LINE_CLEAR_KEYS):]
 
     async def write_execute(self, data: bytes) -> None:
         """Ctrl+C to cancel stale input, pause for the redraw, then submit ``data``."""

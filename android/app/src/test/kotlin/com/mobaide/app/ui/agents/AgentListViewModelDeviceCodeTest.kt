@@ -12,6 +12,9 @@ import com.mobaide.app.data.network.dto.DeviceCodeStatusResponse
 import com.mobaide.app.data.network.dto.PairingClaimResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
+import com.mobaide.app.data.securechannel.SecureChannelEnrolment
+import com.mobaide.app.data.securechannel.SecureChannelManager
+import com.mobaide.app.data.securechannel.SecureChannelSnapshot
 import com.mobaide.app.data.security.TrustKeyPinning
 import com.mobaide.app.testing.MainDispatcherRule
 import io.mockk.Runs
@@ -92,6 +95,10 @@ class AgentListViewModelDeviceCodeTest {
             agentRepository, connectionStore, tokenStore,
             sessionManager, agentEventBus, deviceIdentityStore,
         ),
+        mockk<SecureChannelManager>(relaxed = true).also {
+            every { it.snapshot } returns MutableStateFlow(SecureChannelSnapshot())
+        },
+        mockk<SecureChannelEnrolment>(relaxed = true),
     ).also {
         // Point the poll's deadline clock at virtual time. `delay` advances
         // only the test scheduler, so a loop comparing the real clock against

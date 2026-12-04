@@ -243,6 +243,26 @@ def _pin_voice_state_prefix(monkeypatch, tmp_path_factory):
     yield
 
 @pytest.fixture(autouse=True)
+def _pin_secure_channel_state(monkeypatch, tmp_path_factory):
+    """No test makes or reads the developer's real secure channel files.
+
+    ``create_app`` loads the agent key from the real state prefix and makes
+    one there when none exists. Each app of a test gets its own temp folder
+    instead. Tests of the store pass their own folder.
+    """
+    from mobaide.agent import app as agent_app
+    from mobaide.secure_channel.state import load_secure_channel_state
+
+    monkeypatch.setattr(
+        agent_app, "load_secure_channel_state",
+        lambda *_a, **_kw: load_secure_channel_state(
+            tmp_path_factory.mktemp("secure-state")
+        ),
+    )
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_real_sleep_lock(monkeypatch):
     """No test takes a real OS sleep lock.
 

@@ -241,6 +241,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "service. The next agent boot picks up pairing-pending state."
         ),
     )
+    from mobaide.secure_channel.cli import add_parsers as add_secure_channel_parsers
+
+    add_secure_channel_parsers(sub)
     voice = sub.add_parser(
         "voice",
         help="Manage on-PC voice input (speech-to-text): status, install, remove, benchmark.",
@@ -347,8 +350,18 @@ def _dispatch(
         from mobaide.voice.cli import run as run_voice
 
         return run_voice(args)
+    if command in ("devices", "key"):
+        from mobaide.secure_channel.cli import run as run_secure_channel
+
+        return run_secure_channel(args, restart_service=_try_restart_service)
     parser.print_help()
     return 2
+
+
+def _secure_channel_dir(args: argparse.Namespace) -> Path:
+    from mobaide.secure_channel.cli import directory_for
+
+    return directory_for(args)
 
 
 def _report_permission_denied(
@@ -630,6 +643,7 @@ def _run_pair_qr(args: argparse.Namespace) -> int:
     from mobaide.agent.pairing_qr import (
         compute_trust_key_fp,
         load_pending_pairing,
+        pairing_display_payload,
         parse_qr_payload,
         render_qr_to_terminal,
         save_pending_pairing,
@@ -712,8 +726,11 @@ def _run_pair_qr(args: argparse.Namespace) -> int:
     sys.stdout.write(
         "[mobaide-agent] Pairing QR — scan from the Mobaide mobile app:\n"
     )
-    render_qr_to_terminal(pending.qr_payload)
-    write_pairing_hints(pending.qr_payload)
+    shown_payload = pairing_display_payload(
+        pending.qr_payload, prefix=prefix, secure_dir=_secure_channel_dir(args)
+    )
+    render_qr_to_terminal(shown_payload)
+    write_pairing_hints(shown_payload)
     sys.stdout.write(
         f"[mobaide-agent] Pairing nonce expires at {pending.expires_at}\n"
     )
@@ -1135,6 +1152,7 @@ def _run_show_qr(args: argparse.Namespace) -> int:
     from mobaide.agent.install_paths import default_prefix
     from mobaide.agent.pairing_qr import (
         load_pending_pairing,
+        pairing_display_payload,
         render_qr_to_terminal,
         write_pairing_hints,
     )
@@ -1193,8 +1211,11 @@ def _run_show_qr(args: argparse.Namespace) -> int:
             "[mobaide-agent] Pending pairing QR — scan from the Mobaide "
             "mobile app:\n"
         )
-        render_qr_to_terminal(pending.qr_payload)
-        write_pairing_hints(pending.qr_payload)
+        shown_payload = pairing_display_payload(
+            pending.qr_payload, prefix=prefix, secure_dir=_secure_channel_dir(args)
+        )
+        render_qr_to_terminal(shown_payload)
+        write_pairing_hints(shown_payload)
         sys.stdout.write(
             f"[mobaide-agent] Pairing nonce expires at "
             f"{pending.expires_at}\n"

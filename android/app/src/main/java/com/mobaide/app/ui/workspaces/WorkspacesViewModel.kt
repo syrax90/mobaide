@@ -2,6 +2,7 @@ package com.mobaide.app.ui.workspaces
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
@@ -9,6 +10,7 @@ import com.mobaide.app.data.repository.MetadataResult
 import com.mobaide.app.data.repository.PathSuggestionRepository
 import com.mobaide.app.data.repository.WorkspaceConflictException
 import com.mobaide.app.data.repository.WorkspacesRepository
+import com.mobaide.app.data.repository.apiErrorDetail
 import com.mobaide.app.ui.common.PathSuggestionsController
 import com.mobaide.app.ui.common.PathSuggestionsUi
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -121,7 +123,9 @@ class WorkspacesViewModel @Inject constructor(
                     }
                 } catch (e: Exception) {
                     _uiState.update { it.copy(isLoading = false) }
-                    _events.tryEmit(WorkspacesUiEvent.Message("Failed to load workspaces: ${e.message}"))
+                    // The reason in the body, not the raw "HTTP 503: {json}".
+                    val reason = (e as? ApiException)?.let { apiErrorDetail(it.errorBody) } ?: e.message
+                    _events.tryEmit(WorkspacesUiEvent.Message("Failed to load workspaces: $reason"))
                 }
             }
         }

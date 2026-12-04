@@ -146,7 +146,7 @@ android {
         // Play uploads keep ascending.
         // A minor or major bump needs a `Release-As:` commit footer; see
         // docs/versioning-and-updates.md ("Cutting an Android minor or major").
-        val appVersionName = "3.7.17" // x-release-please-version
+        val appVersionName = "3.7.18" // x-release-please-version
         val appVersionParts = appVersionName.split(".").map { it.toInt() }
         versionCode = appVersionParts[0] * 10000 + appVersionParts[1] * 100 + appVersionParts[2]
         versionName = appVersionName
@@ -156,7 +156,7 @@ android {
         buildConfigField("String", "PRIVACY_POLICY_URL", "\"$privacyPolicyUrl\"")
         buildConfigField("String", "SUPPORT_GITHUB_URL", "\"$supportGithubUrl\"")
         buildConfigField("String", "SUPPORT_EMAIL", "\"$supportEmail\"")
-        buildConfigField("int", "APP_PROTOCOL_VERSION", "7")
+        buildConfigField("int", "APP_PROTOCOL_VERSION", "8")
         buildConfigField("int", "MIN_SERVER_PROTOCOL_VERSION", "6")
     }
 
@@ -249,6 +249,8 @@ dependencies {
 
     // Security
     implementation(libs.androidx.security.crypto)
+    // X25519 for the secure channel: the platform has it only from Android 13.
+    implementation(libs.tink.android)
 
     // DataStore (last-used workspace / session persistence)
     implementation(libs.androidx.datastore.preferences)

@@ -1,0 +1,258 @@
+import SwiftUI
+
+struct SecureChannelStateLine: View {
+    let state: SecureChannelState
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        Label {
+            Text(SecureChannelCopy.line(state))
+                .multilineTextAlignment(.leading)
+        } icon: {
+            Image(systemName: icon)
+        }
+        .font(.footnote)
+        .foregroundStyle(color)
+        .accessibilityIdentifier("secure_channel_state")
+    }
+
+    private var icon: String {
+        switch state {
+        case .encrypted: "lock.fill"
+        case .notEncrypted, .updateComputer: "lock.open"
+        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable: "lock.slash"
+        }
+    }
+
+    private var color: Color {
+        switch state {
+        case .encrypted: colors.ok
+        case .notEncrypted, .updateComputer: colors.warning
+        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable: colors.danger
+        }
+    }
+}
+
+/// The two steps that enrol this device with a computer.
+struct SecureChannelSteps: View {
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(SecureChannelCopy.stepRun)
+            Text(SecureChannelCopy.stepScan)
+        }
+        .font(.footnote)
+        .foregroundStyle(colors.text)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The text under the state line: the steps, or what else the user can do.
+struct SecureChannelDetail: View {
+    let state: SecureChannelState
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        switch state {
+        case .notEncrypted, .deviceRemoved, .securedByOtherAccount:
+            SecureChannelSteps()
+        case .encrypted, .keyChanged:
+            if let detail = SecureChannelCopy.detail(state) {
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(colors.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .updateComputer, .keysUnreadable:
+            EmptyView()
+        }
+    }
+}
+
+/// The action of a state: the scanner for a new code, or a new read of the keys.
+struct SecureChannelActionButton: View {
+    let state: SecureChannelState
+    let onSecure: () -> Void
+    let onRetry: () -> Void
+
+    var body: some View {
+        if state == .keysUnreadable {
+            Button(SecureChannelCopy.tryAgain, action: onRetry)
+                .buttonStyle(.pixelSmall)
+        } else if state.offersEnrolment {
+            Button(state == .notEncrypted ? SecureChannelCopy.secureAction : SecureChannelCopy.scanCode, action: onSecure)
+                .buttonStyle(.pixelSmall)
+                .accessibilityIdentifier("secure_channel_action")
+        }
+    }
+}
+
+/// The first content of the pairing sheet when the user chose "Secure this
+/// computer": the steps, then the scanner.
+struct SecureChannelIntroView: View {
+    let agentName: String
+    let onScan: () -> Void
+    let onCancel: () -> Void
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "lock.shield")
+                .font(.system(size: 44))
+                .foregroundStyle(colors.accent)
+            Text(SecureChannelCopy.secureAction)
+                .font(MobaideTypography.dialogTitle)
+                .foregroundStyle(colors.accent)
+            Text(agentName)
+                .font(.callout)
+                .foregroundStyle(colors.textMuted)
+            SecureChannelSteps()
+            HStack(spacing: 12) {
+                Button(SecureChannelCopy.cancel, role: .cancel, action: onCancel)
+                    .buttonStyle(.pixel)
+                Button(SecureChannelCopy.scanCode, action: onScan)
+                    .buttonStyle(.pixelPrimary)
+            }
+            .padding(.top, 4)
+        }
+    }
+}
+
+/// The fingerprint of the pinned key, collapsed until the user opens it: its 64
+/// hex digits take much room, and the scanned code already proved the key.
+struct SecureChannelFingerprint: View {
+    let fingerprint: String
+
+    @State private var expanded = false
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            // Plain style: in a List row, default-style buttons all fire on any tap.
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    Text(SecureChannelCopy.fingerprintLabel)
+                        .font(.footnote)
+                        .foregroundStyle(colors.text)
+                    Spacer(minLength: 8)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .foregroundStyle(colors.textMuted)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("secure_channel_fingerprint_toggle")
+            if expanded {
+                Text(SecureChannelCopy.fingerprintHint)
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(fingerprint)
+                    .font(MobaideTypography.code)
+                    .foregroundStyle(colors.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("secure_channel_fingerprint")
+            }
+        }
+    }
+}
+
+/// The secure channel of the connected computer, in its settings: the state,
+/// what it means, the fingerprint of the pinned key (collapsed), and the action.
+struct SecureChannelSection: View {
+    let container: AppContainer
+
+    @Environment(Router.self) private var router
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        if let agentId = container.tokenStore.getAgentId() {
+            let state = container.secureChannelStatus.state(
+                agentId: agentId,
+                protocolVersion: container.agentRepository.agent(id: agentId)?.agent_protocol_version
+            )
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    SecureChannelStateLine(state: state)
+                    SecureChannelDetail(state: state)
+                    if let fingerprint = state.fingerprint {
+                        SecureChannelFingerprint(fingerprint: fingerprint)
+                    }
+                    SecureChannelActionButton(
+                        state: state,
+                        onSecure: { requestScan(agentId) },
+                        onRetry: { container.secureChannelStatus.retry() }
+                    )
+                }
+                .padding(.vertical, 4)
+            } header: {
+                PixelSectionHeader("Encryption")
+            }
+            .pixelFormSection()
+        }
+    }
+
+    private func requestScan(_ agentId: String) {
+        container.secureChannelStatus.requestScan(agentId: agentId)
+        router.popToRoot()
+    }
+}
+
+/// Shown where the connection of the connected computer is in use, while a
+/// secure channel state blocks it. Renders nothing in every other state.
+struct SecureChannelBlockBanner: View {
+    let container: AppContainer
+
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        if let state = container.connectedAgentSecureBlock {
+            VStack(alignment: .leading, spacing: 8) {
+                SecureChannelStateLine(state: state)
+                SecureChannelDetail(state: state)
+                SecureChannelActionButton(
+                    state: state,
+                    onSecure: {
+                        if let agentId = container.tokenStore.getAgentId() {
+                            container.secureChannelStatus.requestScan(agentId: agentId)
+                        }
+                        router.popToRoot()
+                    },
+                    onRetry: { container.secureChannelStatus.retry() }
+                )
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .pixelDangerPanel()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+}
+
+extension AppContainer {
+    /// The secure channel state of the connected computer when it blocks the
+    /// connection, else nil.
+    var connectedAgentSecureBlock: SecureChannelState? {
+        guard let agentId = tokenStore.getAgentId() else { return nil }
+        let state = secureChannelStatus.state(
+            agentId: agentId,
+            protocolVersion: agentRepository.agent(id: agentId)?.agent_protocol_version
+        )
+        return state.isBlocking ? state : nil
+    }
+
+    /// The text of a "no connection" chip: the blocking state when there is one.
+    func reconnectingText(_ fallback: String = "Reconnecting…") -> String {
+        connectedAgentSecureBlock.map(SecureChannelCopy.line) ?? fallback
+    }
+}

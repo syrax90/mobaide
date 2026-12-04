@@ -1,0 +1,198 @@
+/**
+ * The transport of the typed agent API client. For an agent with a pinned key
+ * it answers each call from the request channel, as a `Response` with the same
+ * status and JSON body as the proxy route gives. For an agent with no pinned
+ * key it is the plain `fetch` to that route.
+ */
+import { clearAgentToken, ensureAgentToken } from '../auth/agentTokens';
+import { agentApiPath } from '../protocol/ids';
+import { buildSecureWebSocketUrl } from '../protocol/relayUrls';
+import { closePolicyFor } from '../realtime/closePolicy';
+import type { WebSocketLike } from '../realtime/webSocketChannel';
+import {
+  AGENT_OFFLINE_DETAIL,
+  AgentRequestChannel,
+  type AgentRequest,
+  type RequestSocketHooks,
+  type RequestSocketResult,
+} from './requestChannel';
+import {
+  noteSecureOutcome,
+  onAgentSecurityChange,
+  resolveAgentSecurity,
+} from './runtime';
+import { BLOCKED_DETAIL } from './refusals';
+import { Purpose } from './secureChannel';
+import { wrapSecureSocket } from './secureConnect';
+import { PURPOSE_NAME } from './secureSocket';
+
+/** The header a caller sets to send a call again with the request ID it used before. */
+export const REQUEST_ID_HEADER = 'X-Mobaide-Request-Id';
+
+export { BLOCKED_DETAIL };
+
+/** The request is not exactly a call to this agent's API: nothing is sent. */
+export const ROUTE_REFUSED_DETAIL = 'The request is not a valid agent API call.';
+
+/** Failures to reach the relay in a row before the agent token is made again. */
+const UNREACHABLE_BEFORE_REMINT = 3;
+
+type SocketFactory = (url: string) => WebSocketLike;
+
+let socketFactory: SocketFactory = (url) => new WebSocket(url) as unknown as WebSocketLike;
+
+/** Test seam: the raw WebSocket of the request channels. */
+export function setRequestSocketFactory(next: SocketFactory | null): void {
+  socketFactory = next ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
+}
+
+const channels = new Map<string, AgentRequestChannel>();
+const unreachableCounts = new Map<string, number>();
+
+async function openRequestSocket(
+  agentId: string,
+  hooks: RequestSocketHooks,
+): Promise<RequestSocketResult> {
+  const security = await resolveAgentSecurity(agentId);
+  if (security.mode === 'blocked') {
+    return { kind: 'unavailable', detail: BLOCKED_DETAIL[security.reason] };
+  }
+  // The pin went away after the call chose this channel. The call fails; the
+  // next one takes the proxy route.
+  if (security.mode === 'plaintext') return { kind: 'unavailable', detail: AGENT_OFFLINE_DETAIL };
+  const token = await ensureAgentToken(agentId);
+  if (token === null) return { kind: 'unavailable', detail: AGENT_OFFLINE_DETAIL };
+  const raw = socketFactory(
+    buildSecureWebSocketUrl({
+      base: window.location.origin,
+      agentId,
+      purpose: PURPOSE_NAME[Purpose.requests],
+      token,
+    }),
+  );
+  const socket = wrapSecureSocket({
+    raw,
+    agentId,
+    purpose: Purpose.requests,
+    deviceKey: security.deviceKey,
+    agentKey: security.agentKey,
+    validateJson: false,
+    onOutcome: (outcome) => {
+      noteSecureOutcome(agentId, outcome);
+      hooks.onOutcome(outcome);
+    },
+    onTransportOpen: () => {
+      unreachableCounts.delete(agentId);
+      hooks.onTransportOpen();
+    },
+  });
+  return { kind: 'socket', socket };
+}
+
+/**
+ * The same credential rules as the realtime channels. A browser sees a token
+ * that the relay refused before the upgrade only as a socket that never
+ * opened, so a few of those in a row drop the cached token too.
+ */
+function connectFailed(agentId: string, code: number, reason: string, opened: boolean): void {
+  let clear = closePolicyFor(code, 'agent', reason).clearAgentToken;
+  if (!opened) {
+    const count = (unreachableCounts.get(agentId) ?? 0) + 1;
+    unreachableCounts.set(agentId, count);
+    if (count >= UNREACHABLE_BEFORE_REMINT) clear = true;
+  }
+  if (clear) {
+    unreachableCounts.delete(agentId);
+    clearAgentToken(agentId);
+  }
+}
+
+function requestChannelFor(agentId: string): AgentRequestChannel {
+  let channel = channels.get(agentId);
+  if (channel === undefined) {
+    channel = new AgentRequestChannel({
+      openSocket: (hooks) => openRequestSocket(agentId, hooks),
+      onConnectFailed: (code, reason, opened) => {
+        connectFailed(agentId, code, reason, opened);
+      },
+    });
+    channels.set(agentId, channel);
+  }
+  return channel;
+}
+
+/** Close the request connection of one agent, or of every agent. */
+export function resetRequestChannels(agentId: string | null = null): void {
+  for (const [id, channel] of [...channels]) {
+    if (agentId !== null && id !== agentId) continue;
+    channel.dispose();
+    channels.delete(id);
+  }
+}
+
+let stopWatching: (() => void) | null = null;
+
+/** A pin that changed, or another account: the open connection used the old keys. */
+export function watchRequestChannels(): void {
+  stopWatching?.();
+  stopWatching = onAgentSecurityChange(resetRequestChannels);
+}
+
+/**
+ * The call as the proxy route would forward it: the decoded agent API path,
+ * the query as strings, and a JSON body for every method but GET.
+ */
+async function toAgentRequest(request: Request, path: string): Promise<AgentRequest> {
+  const url = new URL(request.url);
+  const method = request.method.toUpperCase();
+  const agentRequest: AgentRequest = { method, path, signal: request.signal };
+  const query: Record<string, string> = {};
+  let hasQuery = false;
+  for (const [key, value] of url.searchParams) {
+    Object.defineProperty(query, key, { value, enumerable: true, writable: true, configurable: true });
+    hasQuery = true;
+  }
+  if (hasQuery) agentRequest.query = query;
+  if (method !== 'GET') {
+    const text = await request.text();
+    if (text !== '') {
+      try {
+        agentRequest.body = JSON.parse(text) as unknown;
+      } catch {
+        // The proxy route forwards no body when it is not JSON.
+      }
+    }
+  }
+  const requestId = request.headers.get(REQUEST_ID_HEADER);
+  if (requestId !== null && /^[A-Za-z0-9._:-]{1,64}$/.test(requestId)) {
+    agentRequest.requestId = requestId;
+  }
+  return agentRequest;
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  const valid = Number.isInteger(status) && status >= 200 && status <= 599 ? status : 502;
+  if (valid === 204 || valid === 205 || valid === 304) return new Response(null, { status: valid });
+  return new Response(JSON.stringify(body ?? null), {
+    status: valid,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/**
+ * The agent ID is a value from the caller. The URL is only checked against
+ * it: a request that is not exactly `/proxy/{agentId}/api/…` is refused here
+ * with `503`, before the choice between the two routes, so it can never
+ * reach the plaintext route by a path that this code did not understand.
+ */
+export async function secureAgentTransport(agentId: string, request: Request): Promise<Response> {
+  const path = agentApiPath(request.url, agentId);
+  if (path === null) return jsonResponse(503, { detail: ROUTE_REFUSED_DETAIL });
+  const security = await resolveAgentSecurity(agentId);
+  if (security.mode === 'plaintext') return globalThis.fetch(request);
+  if (security.mode === 'blocked') {
+    return jsonResponse(503, { detail: BLOCKED_DETAIL[security.reason] });
+  }
+  const response = await requestChannelFor(agentId).request(await toAgentRequest(request, path));
+  return jsonResponse(response.status, response.body);
+}

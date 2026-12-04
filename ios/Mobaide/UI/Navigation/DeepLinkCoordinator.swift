@@ -69,15 +69,19 @@ final class DeepLinkCoordinator {
         }
     }
 
+    /// The IDs come from outside the app. A session ID that could change the
+    /// shape of a route, or an agent ID that is not valid, drops the tap.
     func handleTap(sessionId: String, agentId: String?) {
-        guard !sessionId.isBlank else { return }
-        stash(.sessionDetail(sessionId: sessionId), agentId: agentId.flatMap { $0.isBlank ? nil : $0 })
+        guard !sessionId.isBlank, WireID.isValidSessionId(sessionId) else { return }
+        let agent = agentId.flatMap { $0.isBlank ? nil : $0 }
+        if let agent, !WireID.isValidAgentId(agent) { return }
+        stash(.sessionDetail(sessionId: sessionId), agentId: agent)
     }
 
     /// The sessions drawer's agent switch: connect to `agentId` and land on
     /// its sessions list.
     func openSessions(ofAgent agentId: String) {
-        guard !agentId.isBlank else { return }
+        guard WireID.isValidAgentId(agentId) else { return }
         stash(.sessionList, agentId: agentId)
     }
 

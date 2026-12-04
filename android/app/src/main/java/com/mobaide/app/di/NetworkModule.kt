@@ -4,6 +4,7 @@ import com.mobaide.app.BuildConfig
 import com.mobaide.app.data.auth.AuthInterceptor
 import com.mobaide.app.data.auth.CentralAuthInterceptor
 import com.mobaide.app.data.network.CentralApi
+import com.mobaide.app.data.securechannel.SecureRequestInterceptor
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -38,9 +39,15 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(authInterceptor: AuthInterceptor): OkHttpClient {
+    fun provideOkHttpClient(
+        authInterceptor: AuthInterceptor,
+        secureRequestInterceptor: SecureRequestInterceptor,
+    ): OkHttpClient {
         return OkHttpClient.Builder()
             .addInterceptor(authInterceptor)
+            // After the token: it answers the agent API calls of a pinned
+            // agent from the request channel, with the token of the call.
+            .addInterceptor(secureRequestInterceptor)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

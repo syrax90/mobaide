@@ -209,6 +209,10 @@ final class DeleteAccountModel {
         }
         step = .confirmEmail(mode: mode, typedEmail: typedEmail, credential: credential, error: nil, submitting: true)
 
+        // Read before the request: once the server accepts it, the relay can
+        // close the user socket with 4010 and clear the identity before the
+        // logout below runs. The keys of this account must still be deleted.
+        let userId = authRepository.getUserId()
         let outcome: DeleteAccountResult
         do {
             outcome = try await dispatch(credential, mode: mode)
@@ -219,7 +223,7 @@ final class DeleteAccountModel {
 
         switch outcome {
         case .submitted:
-            await authRepository.userLogout()
+            await authRepository.userLogout(rememberedUserId: userId)
             step = .hidden
         case .forbidden:
             failConfirm(mode, typedEmail, credential, "This account cannot be self-deleted (seed admin).")

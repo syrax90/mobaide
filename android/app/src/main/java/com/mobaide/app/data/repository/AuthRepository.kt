@@ -12,6 +12,7 @@ import com.mobaide.app.data.network.dto.ResetErrorBody
 import com.mobaide.app.data.network.dto.ResetIpRateLimitedErrorBody
 import com.mobaide.app.data.network.dto.UserAuthResponse
 import com.mobaide.app.data.network.dto.VerificationRequiredErrorBody
+import com.mobaide.app.data.securechannel.SecureChannelManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 
@@ -114,6 +115,7 @@ class AuthRepository(
     private val userIdentityStore: UserIdentityStore,
     private val sessionManager: SessionManager,
     private val deviceIdentityStore: DeviceIdentityStore,
+    private val secureChannelKeys: SecureChannelManager? = null,
 ) {
 
     private val errorJson = Json { ignoreUnknownKeys = true }
@@ -319,7 +321,24 @@ class AuthRepository(
      * Full logout: clears user identity AND agent-connection tokens.
      */
     fun userLogout() {
+        // After an account deletion that the user asked for here, the relay can
+        // close the session before this call. The user ID that the request
+        // kept is then the only one.
+        val remembered = secureChannelKeys?.takeAccountForDeletion()
+        val userId = userIdentityStore.getUserId() ?: remembered
         sessionManager.userLogout()
+        forgetSecureChannelKeys(userId)
+    }
+
+    /**
+     * Only a sign-out or an account deletion that the user asked for on this
+     * device deletes the device key and the pinned agent keys of the account.
+     * A session that the server ended does not come here, so it keeps them.
+     * After the sign-out, so that nothing uses the keys in between.
+     */
+    private fun forgetSecureChannelKeys(userId: String?) {
+        if (userId.isNullOrEmpty()) return
+        secureChannelKeys?.deleteAccountKeys(userId)
     }
 
     /**
@@ -335,7 +354,9 @@ class AuthRepository(
      * and the state-flip happen atomically.
      */
     fun logout() {
+        val userId = userIdentityStore.getUserId()
         sessionManager.forceLogout()
+        forgetSecureChannelKeys(userId)
     }
 
     fun isLoggedIn(): Boolean = sessionManager.isLoggedIn()
@@ -394,8 +415,11 @@ class AuthRepository(
         mode: DeletionMode,
         body: DeleteAccountRequest,
     ): DeleteAccountResult {
+        secureChannelKeys?.rememberAccountForDeletion()
+        var accepted = false
         return try {
             centralApi.requestAccountDeletion(userToken, body)
+            accepted = true
             DeleteAccountResult.Submitted(mode)
         } catch (e: ApiException) {
             when (e.code) {
@@ -403,6 +427,9 @@ class AuthRepository(
                 403 -> DeleteAccountResult.ReauthFailed(parseDeleteReauthMessage(e))
                 else -> throw e
             }
+        } finally {
+            // A request that the server did not accept deletes nothing.
+            if (!accepted) secureChannelKeys?.takeAccountForDeletion()
         }
     }
 

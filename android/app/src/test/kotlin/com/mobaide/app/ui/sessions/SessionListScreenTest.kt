@@ -156,4 +156,14 @@ class SessionListScreenTest {
         assertEquals(listOf("s2" to true), stops)
         composeRule.onNodeWithTag(STOP_SESSION_DIALOG_FORCE_TAG).assertDoesNotExist()
     }
+
+    @Test
+    fun aBlockedComputer_doesNotTurnTheRefreshIndicatorWithoutEnd() {
+        // Not blocked: the indicator follows "reconnecting", as before.
+        assertEquals(true, sessionListRefreshing(reconnecting = true, connectionBlocked = false, refusedRefresh = false))
+        assertEquals(false, sessionListRefreshing(reconnecting = false, connectionBlocked = false, refusedRefresh = true))
+        // Blocked: "reconnecting" has no end, so only a pull that was just refused shows it.
+        assertEquals(false, sessionListRefreshing(reconnecting = true, connectionBlocked = true, refusedRefresh = false))
+        assertEquals(true, sessionListRefreshing(reconnecting = true, connectionBlocked = true, refusedRefresh = true))
+    }
 }

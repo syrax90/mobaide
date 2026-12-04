@@ -112,6 +112,9 @@ struct PermissionAnswerSender: Sendable {
         guard let userToken = userIdentityStore.getUserAccessToken() else {
             throw APIError(code: 401, errorBody: "Not signed in")
         }
+        guard WireID.isValidAgentId(agentId) else {
+            throw APIError(code: -1, errorBody: "This agent ID is not valid")
+        }
         let tokens = try await centralAPI.getMobileTokens(
             userToken: userToken,
             agentId: agentId,
@@ -123,9 +126,10 @@ struct PermissionAnswerSender: Sendable {
         )
         let relay = tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL
         let api = AgentAPI(
-            baseURL: { RelayRouting.agentRESTBaseURL(relayServerURL: relay, agentId: agentId) },
+            agent: { RelayRouting.AgentAddress(relayServerURL: relay, agentId: agentId) },
             tokens: MintedAgentToken(value: tokens.access_token),
-            client: agentAPI.client
+            client: agentAPI.client,
+            secure: agentAPI.secure
         )
         _ = try await api.respondToChatRequest(sessionId: action.sessionId, request: body)
     }

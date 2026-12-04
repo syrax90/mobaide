@@ -16,8 +16,16 @@
  * code is never compared against the pin store — otherwise a screenshot from
  * before a legitimate key rotation would trip the MITM refusal.
  */
-import type { ParsedPairingPayload } from '../../protocol/pairingPayload';
-import { parseMoba1, readPairingInput } from '../../protocol/pairingPayload';
+import type {
+  ParsedPairingPayload,
+  ParsedPairingPayloadV2,
+} from '../../protocol/pairingPayload';
+import {
+  isEnrolmentCode,
+  isMoba2,
+  parsePairingCode,
+  readPairingInput,
+} from '../../protocol/pairingPayload';
 import type { TrustPinResult } from '../../stores/trustPinStore';
 import {
   MALFORMED_PAYLOAD_MESSAGE,
@@ -25,10 +33,20 @@ import {
   trustMismatchMessage,
 } from './pairCopy';
 
+/**
+ * What a `MOBA2` code adds to the claim: the agent key and the one-time secret
+ * that enrol this device for the secure channel. It lives only in this state,
+ * in memory, until the enrolment connection used it.
+ */
+export interface EnrolSecret {
+  agentKey: string;
+  pairingSecret: string;
+}
+
 export type PairState =
   | { kind: 'idle' }
-  | { kind: 'confirming'; payload: ParsedPairingPayload }
-  | { kind: 'claiming'; payload: ParsedPairingPayload }
+  | { kind: 'confirming'; payload: ParsedPairingPayload; enrol?: EnrolSecret }
+  | { kind: 'claiming'; payload: ParsedPairingPayload; enrol?: EnrolSecret }
   | {
       kind: 'waitingForOnline';
       agentId: string;
@@ -36,6 +54,7 @@ export type PairState =
       wsDelivered: boolean | null;
       /** Bumped by "Keep waiting" so the watcher restarts its clock. */
       attempt: number;
+      enrol?: EnrolSecret;
     }
   | {
       kind: 'waitTimedOut';
@@ -43,8 +62,33 @@ export type PairState =
       friendlyName: string;
       wsDelivered: boolean | null;
       attempt: number;
+      enrol?: EnrolSecret;
     }
-  | { kind: 'success'; agentId: string; friendlyName: string }
+  /** An enrolment code: is its computer in this account, on this server? */
+  | { kind: 'checkingEnrolment'; code: ParsedPairingPayloadV2 }
+  | {
+      kind: 'confirmingEnrolment';
+      code: ParsedPairingPayloadV2;
+      friendlyName: string;
+      /** Of the agent key in the code, to compare with `mobaide-agent key`. */
+      fingerprint: string;
+    }
+  /** The enrolment connection runs. `paired`: a relay claim came before it. */
+  | {
+      kind: 'enrolling';
+      agentId: string;
+      friendlyName: string;
+      paired: boolean;
+    }
+  | {
+      kind: 'success';
+      agentId: string;
+      friendlyName: string;
+      /** The device is enrolled: traffic to this computer is encrypted. */
+      encrypted?: boolean;
+      /** The computer is paired, but the enrolment failed for this reason. */
+      enrolNotice?: string;
+    }
   | { kind: 'error'; message: string };
 
 /**
@@ -62,14 +106,29 @@ export function evaluatePairingInput(
 ): PairState {
   const text = readPairingInput(raw);
   if (text === null) return { kind: 'error', message: MALFORMED_PAYLOAD_MESSAGE };
-  const payload = parseMoba1(text);
-  if (payload === null) return { kind: 'error', message: MALFORMED_PAYLOAD_MESSAGE };
-  if (payload.expUnix <= nowSeconds) {
-    return { kind: 'error', message: expiredMessage(payload.expUnix, nowSeconds) };
+  const code = parsePairingCode(text);
+  if (code === null) return { kind: 'error', message: MALFORMED_PAYLOAD_MESSAGE };
+  if (code.expUnix <= nowSeconds) {
+    return { kind: 'error', message: expiredMessage(code.expUnix, nowSeconds) };
   }
-  const trust = checkTrust(payload.relayUrl, payload.trustKeyFp);
+  const trust = checkTrust(code.relayUrl, code.trustKeyFp);
   if (trust.verdict === 'mismatch') {
-    return { kind: 'error', message: trustMismatchMessage(payload.relayUrl) };
+    return { kind: 'error', message: trustMismatchMessage(code.relayUrl) };
   }
-  return { kind: 'confirming', payload };
+  if (!isMoba2(code)) return { kind: 'confirming', payload: code };
+  // No relay claim: the computer is paired already, and the code enrols this
+  // device with it.
+  if (isEnrolmentCode(code)) return { kind: 'checkingEnrolment', code };
+  // A pairing code: the same claim as MOBA1, then the enrolment.
+  return {
+    kind: 'confirming',
+    payload: {
+      version: code.version,
+      relayUrl: code.relayUrl,
+      nonce: code.nonce,
+      trustKeyFp: code.trustKeyFp,
+      expUnix: code.expUnix,
+    },
+    enrol: { agentKey: code.agentKey, pairingSecret: code.pairingSecret },
+  };
 }

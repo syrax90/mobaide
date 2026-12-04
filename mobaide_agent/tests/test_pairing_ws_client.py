@@ -411,6 +411,51 @@ class TestParseAndVerifyRejections:
                 expected_relay_url="https://relay.test",
             )
 
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "",
+            "agent/../other",        # path separator: another URL path shape
+            "agent%2Fother",         # encoded separator
+            "agent?x=1",             # starts a query string
+            "agent.one",             # a dot is not in the ID alphabet
+            "agent-1\n",             # trailing newline must not slip past the end anchor
+            "a" * 65,                # over the length limit
+        ],
+    )
+    def test_rejects_an_agent_id_outside_the_id_alphabet(self, bad):
+        # Every client puts the agent ID into relay URL paths and files the
+        # pinned agent key under it, so a signed push must not carry one that
+        # reads as a different path.
+        priv_b64, pub_b64 = _ed25519_keypair_b64()
+        push = _signed_push(
+            private_key_b64=priv_b64,
+            overrides={"agent_id": bad},
+        )
+
+        with pytest.raises(PairingWsError, match="agent_id failed"):
+            PairingWsClient._parse_and_verify(
+                push,
+                trust_pub_keys_b64=[pub_b64],
+                expected_relay_url="https://relay.test",
+            )
+
+    def test_accepts_the_longest_agent_id_of_the_id_alphabet(self):
+        priv_b64, pub_b64 = _ed25519_keypair_b64()
+        agent_id = ("Az09_-" * 11)[:64]
+        push = _signed_push(
+            private_key_b64=priv_b64,
+            overrides={"agent_id": agent_id},
+        )
+
+        claim = PairingWsClient._parse_and_verify(
+            push,
+            trust_pub_keys_b64=[pub_b64],
+            expected_relay_url="https://relay.test",
+        )
+
+        assert claim.agent_id == agent_id
+
     def test_rejects_missing_required_field(self):
         # A push that is correctly signed but omits one required field
         # (server bug or unexpected schema drift). The signature must

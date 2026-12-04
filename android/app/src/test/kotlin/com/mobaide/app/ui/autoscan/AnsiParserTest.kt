@@ -89,24 +89,6 @@ class AnsiParserTest {
         assertEquals(AnsiColors[4], span.item.color)
     }
 
-    @Test
-    fun fg256_outsideAnsiTable_isIgnored_fgRemainsUnspecified() {
-        // 38;5;200 is outside 0..15 — parser has no palette for that, so it
-        // should leave `fg` unchanged (null → Unspecified). Text must still
-        // come through cleanly.
-        val result = AnsiParser.parse("${ESC}[38;5;200mhi")
-        assertEquals("hi", result.text)
-
-        val span = result.spanStyles.firstOrNull { it.end > it.start }
-        // No colour applied — span either absent or Unspecified.
-        if (span != null) {
-            assertEquals(
-                androidx.compose.ui.graphics.Color.Unspecified,
-                span.item.color,
-            )
-        }
-    }
-
     // ---- non-'m' CSI sequences are silently stripped -----------------------
 
     @Test

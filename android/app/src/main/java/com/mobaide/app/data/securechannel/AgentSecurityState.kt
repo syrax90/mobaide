@@ -1,0 +1,51 @@
+package com.mobaide.app.data.securechannel
+
+const val SECURE_CHANNEL_MIN_AGENT_PROTOCOL = 8
+
+sealed interface AgentSecurityState {
+    data class Encrypted(val fingerprint: String) : AgentSecurityState
+
+    data object NotEncrypted : AgentSecurityState
+
+    data object UpdateComputer : AgentSecurityState
+
+    /** An open result said `device_not_enrolled`. The pin stays, and nothing goes in plaintext. */
+    data class DeviceRemoved(val fingerprint: String) : AgentSecurityState
+
+    /** The handshake failed three times in a row while the computer was online. The pin stays. */
+    data class KeyChanged(val fingerprint: String) : AgentSecurityState
+
+    data object KeysUnreadable : AgentSecurityState
+
+    /**
+     * This account has no pinned key for the computer, but another account on
+     * this device has one. Nothing goes in plaintext: the user enrols this
+     * account at the computer.
+     */
+    data object OtherAccount : AgentSecurityState
+
+    val isBlocking: Boolean
+        get() = this is DeviceRemoved || this is KeyChanged || this is KeysUnreadable || this is OtherAccount
+}
+
+/**
+ * [agentProtocolVersion] and [online] come from the relay's agent list and are
+ * hints: they select a text, and never a route.
+ */
+fun SecureChannelSnapshot.stateOf(
+    agentId: String,
+    agentProtocolVersion: Int?,
+    online: Boolean = true,
+): AgentSecurityState {
+    val fingerprint = pins[agentId]
+    return when {
+        keysUnreadable -> AgentSecurityState.KeysUnreadable
+        fingerprint != null && agentId in removed -> AgentSecurityState.DeviceRemoved(fingerprint)
+        // A computer that is offline proves nothing about its key.
+        fingerprint != null && agentId in keyChanged && online -> AgentSecurityState.KeyChanged(fingerprint)
+        fingerprint != null -> AgentSecurityState.Encrypted(fingerprint)
+        agentId in otherAccount -> AgentSecurityState.OtherAccount
+        (agentProtocolVersion ?: 0) >= SECURE_CHANNEL_MIN_AGENT_PROTOCOL -> AgentSecurityState.NotEncrypted
+        else -> AgentSecurityState.UpdateComputer
+    }
+}

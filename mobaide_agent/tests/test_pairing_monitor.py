@@ -41,7 +41,7 @@ from mobaide.agent.pairing_monitor import (
     run_pairing_monitor,
     write_credentials_to_env,
 )
-from mobaide.agent.pairing_qr import PendingPairing
+from mobaide.agent.pairing_qr import PAIRING_QR_VERSION_ENV, PendingPairing
 from mobaide.agent.pairing_ws import PairingClaim, PairingWsError
 from mobaide.agent.trust_store import record_manifest_trust
 from mobaide.agent.updater import InstallLayout
@@ -540,7 +540,7 @@ class _RunPairingMonitorTestBase:
         def _stub_clear(_layout):
             recorder["clear_calls"] = recorder.get("clear_calls", 0) + 1
 
-        async def _stub_render(_pending):
+        async def _stub_render(_pending, *_display):
             return None
 
         async def _on_paired(received_claim) -> None:
@@ -1403,7 +1403,7 @@ class TestRunPairingMonitorWsBeforeSaveOrdering(_RunPairingMonitorTestBase):
             order.append("clear_pending_pairing")
             recorder["clear_calls"] += 1
 
-        async def _stub_render(_pending):
+        async def _stub_render(_pending, *_display):
             order.append("render_qr")
 
         async def _stub_write(_env_path, _claim):
@@ -1573,7 +1573,7 @@ class TestRunPairingMonitorRetryPacing(_RunPairingMonitorTestBase):
         def _stub_save(_layout, pending):
             recorder["saved"].append(pending)
 
-        async def _stub_render(_pending):
+        async def _stub_render(_pending, *_display):
             return None
 
         async def _stub_write(_env_path, _claim):
@@ -2309,7 +2309,7 @@ class TestRunPairingMonitorBroadenedExceptionHandling(_RunPairingMonitorTestBase
         def _stub_clear(_layout):
             pass
 
-        async def _stub_render(_pending):
+        async def _stub_render(_pending, *_display):
             pass
 
         async def _stub_write(_env_path, _claim):
@@ -2390,7 +2390,7 @@ class TestRunPairingMonitorBroadenedExceptionHandling(_RunPairingMonitorTestBase
         def _stub_clear(_layout):
             pass
 
-        async def _stub_render(_pending):
+        async def _stub_render(_pending, *_display):
             pass
 
         async def _stub_write(_env_path, _claim):
@@ -2542,3 +2542,41 @@ class TestRenderPendingToStdout:
         await _pm._render_pending_to_stdout(pending)
 
         assert calls == [pending.qr_payload]
+
+    async def test_a_version_2_code_is_kept_out_of_an_output_that_is_not_a_terminal(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        # A version 2 code holds the one-time pairing secret. The monitor of
+        # a service writes to the service log, which other accounts of the
+        # computer and support bundles can read. The captured stdout of this
+        # test is not a terminal either.
+        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "2")
+        secure_dir = tmp_path / "secure_channel"
+        pending = self._make_pending()
+
+        await _pm._render_pending_to_stdout(
+            pending, prefix=tmp_path, secure_dir=secure_dir
+        )
+
+        out = capsys.readouterr().out
+        assert "show-qr" in out
+        assert "MOBA" not in out
+        assert pending.nonce not in out
+        assert not (secure_dir / "pairing_secrets.json").exists(), (
+            "no pairing secret must be made for a code that nobody can see"
+        )
+
+    async def test_a_version_2_code_is_shown_on_a_terminal(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "2")
+        monkeypatch.setattr(_pm, "render_qr_to_terminal", lambda *_a, **_k: None)
+        monkeypatch.setattr(_pm.sys.stdout, "isatty", lambda: True, raising=False)
+
+        await _pm._render_pending_to_stdout(
+            self._make_pending(),
+            prefix=tmp_path,
+            secure_dir=tmp_path / "secure_channel",
+        )
+
+        assert "\nMOBA2|https://relay.test|n-render-1|" in capsys.readouterr().out

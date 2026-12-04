@@ -1,0 +1,461 @@
+"""What the agent keeps on disk for the secure channel.
+
+Three owner-only files in ``<state prefix>/secure_channel/``, outside the
+release folders, so an update and a reinstall keep them and an uninstall
+deletes them:
+
+* ``agent_key.json`` — the agent's long-term X25519 key pair.
+* ``devices.json`` — the device list. This list is the authority on which
+  device may talk to the agent; the relay cannot change it.
+* ``pairing_secrets.json`` — the hash and the expiry of each pairing secret
+  that a QR on this computer showed. Never the secret itself.
+
+The running agent and the commands at the computer are different processes.
+They share these files: every change takes a file lock and writes atomically,
+and a reader loads a file again when it changed on disk.
+
+A file that exists but cannot be read is an error, never "no key": a new key
+in place of the old one would lock out every paired device without a word.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import hmac
+import json
+import os
+import re
+import sys
+import time
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator, TypeGuard
+
+from mobaide.agent._env_writer import atomic_write, restrict_perms
+from mobaide.voice.locking import FileLock
+
+from .channel import DEVICE_PLATFORMS, clean_device_name
+from .noise import DH_LEN, KeyPair
+
+DIR_NAME = "secure_channel"
+AGENT_KEY_FILE = "agent_key.json"
+DEVICES_FILE = "devices.json"
+PAIRING_SECRETS_FILE = "pairing_secrets.json"
+_LOCK_FILE = ".lock"
+
+PAIRING_SECRET_LEN = 32
+# The device claims at the relay first and connects to the agent after that.
+PAIRING_SECRET_GRACE_SECONDS = 120
+# The relay supplies the expiry of a pairing QR. It must not be able to keep
+# a secret alive for longer than a pairing takes.
+MAX_PAIRING_SECRET_LIFETIME_SECONDS = 15 * 60
+MAX_PAIRING_SECRETS = 16
+MAX_DEVICES = 64
+# A device opens several connections each minute; the time on disk need not
+# follow each one.
+LAST_SEEN_WRITE_INTERVAL_SECONDS = 300
+
+ADDED_BY_PAIRING = "pairing"
+ADDED_BY_APPROVAL = "approval"
+
+_HEX_KEY = re.compile(r"\A[0-9a-f]{64}\Z")
+DEVICE_ID_PATTERN = re.compile(
+    r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z"
+)
+_LOCK_WAIT_SECONDS = 10.0
+
+
+class SecureStoreError(Exception):
+    """A secure channel file exists but cannot be used."""
+
+
+def secure_channel_dir(state_prefix: Path) -> Path:
+    return Path(state_prefix) / DIR_NAME
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def is_hex_key(value: object) -> TypeGuard[str]:
+    """Whether ``value`` is a 32-byte value as 64 lowercase hex characters."""
+    return isinstance(value, str) and _HEX_KEY.match(value) is not None
+
+
+def key_fingerprint(public_key: bytes) -> str:
+    """SHA-256 of a public key, as 16 groups of four hex digits."""
+    digest = hashlib.sha256(public_key).hexdigest()
+    return " ".join(digest[i : i + 4] for i in range(0, len(digest), 4))
+
+
+@contextlib.contextmanager
+def _locked(directory: Path) -> Iterator[None]:
+    """Hold the cross-process lock of the secure channel folder."""
+    created = not directory.exists()
+    directory.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        with contextlib.suppress(OSError):
+            os.chmod(directory, 0o700)
+    elif created:
+        # Before the first key file exists: no inherited access for other users.
+        restrict_perms(directory)
+    lock = FileLock(directory / _LOCK_FILE)
+    deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+    while not lock.try_acquire():
+        if time.monotonic() >= deadline:
+            raise SecureStoreError(
+                "the secure channel files are in use by another process"
+            )
+        time.sleep(0.05)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _write_private(path: Path, value: object) -> None:
+    atomic_write(path, json.dumps(value, indent=2, sort_keys=True) + "\n", mode=0o600)
+    if sys.platform == "win32":
+        restrict_perms(path)
+
+
+def _read_json(path: Path) -> object | None:
+    """The parsed file, or ``None`` when it does not exist."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise SecureStoreError(f"cannot read {path.name}: {exc.strerror or exc}") from exc
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise SecureStoreError(f"{path.name} is damaged") from exc
+
+
+def _stamp(path: Path) -> tuple[int, int, int] | None:
+    """Tells one write of a store file from another.
+
+    Each write puts a new file in place, so the file ID changes even when the
+    time and the size of the file do not.
+    """
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+def _key_from_file(directory: Path) -> KeyPair | None:
+    raw = _read_json(directory / AGENT_KEY_FILE)
+    if raw is None:
+        return None
+    private_hex = raw.get("private_key") if isinstance(raw, dict) else None
+    if not is_hex_key(private_hex):
+        raise SecureStoreError(f"{AGENT_KEY_FILE} is damaged")
+    return KeyPair.from_private_key(bytes.fromhex(private_hex))
+
+
+def _store_new_key(directory: Path) -> KeyPair:
+    key = KeyPair.generate()
+    _write_private(
+        directory / AGENT_KEY_FILE,
+        {"private_key": key.private_key.hex(), "created_at": now_iso()},
+    )
+    return key
+
+
+def load_agent_key(directory: Path) -> KeyPair | None:
+    """The agent key, or ``None`` when this agent has none yet."""
+    return _key_from_file(directory)
+
+
+def agent_key_stamp(directory: Path) -> tuple[int, int, int] | None:
+    """When the agent key file last changed, so a running agent notices ``key replace``."""
+    return _stamp(directory / AGENT_KEY_FILE)
+
+
+def load_or_create_agent_key(directory: Path) -> KeyPair:
+    """The agent key. Makes one only when no key file exists."""
+    with _locked(directory):
+        return _key_from_file(directory) or _store_new_key(directory)
+
+
+def replace_agent_key(directory: Path) -> KeyPair:
+    """Make a new agent key and empty the device list.
+
+    Every device pinned the old key, so each one must pair again at the
+    computer. Only the command at the computer calls this.
+    """
+    with _locked(directory):
+        key = _store_new_key(directory)
+        _write_private(directory / DEVICES_FILE, {"devices": []})
+        _write_private(directory / PAIRING_SECRETS_FILE, {"secrets": []})
+        return key
+
+
+@dataclass(frozen=True)
+class DeviceRecord:
+    """One enrolled device (PROTOCOL.md, "Secure channel device list")."""
+
+    device_key: str
+    name: str
+    platform: str
+    device_id: str
+    added_at: str
+    added_by: str = ADDED_BY_PAIRING
+    approved_by: str | None = None
+    last_seen_at: str | None = None
+
+
+def _record_from_json(raw: object) -> DeviceRecord | None:
+    if not isinstance(raw, dict):
+        return None
+    device_key = raw.get("device_key")
+    platform = raw.get("platform")
+    device_id = raw.get("device_id")
+    added_at = raw.get("added_at")
+    if (
+        not is_hex_key(device_key)
+        or platform not in DEVICE_PLATFORMS
+        or not isinstance(device_id, str)
+        or not isinstance(added_at, str)
+    ):
+        return None
+    name = raw.get("name")
+    approved_by = raw.get("approved_by")
+    last_seen_at = raw.get("last_seen_at")
+    added_by = raw.get("added_by")
+    return DeviceRecord(
+        device_key=device_key,
+        name=clean_device_name(name if isinstance(name, str) else ""),
+        platform=platform,
+        device_id=device_id,
+        added_at=added_at,
+        added_by=added_by if added_by == ADDED_BY_APPROVAL else ADDED_BY_PAIRING,
+        approved_by=approved_by if is_hex_key(approved_by) else None,
+        last_seen_at=last_seen_at if isinstance(last_seen_at, str) else None,
+    )
+
+
+def _devices_from_file(directory: Path) -> list[DeviceRecord]:
+    raw = _read_json(directory / DEVICES_FILE)
+    if raw is None:
+        return []
+    items = raw.get("devices") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        raise SecureStoreError(f"{DEVICES_FILE} is damaged")
+    records: dict[str, DeviceRecord] = {}
+    for item in items:
+        record = _record_from_json(item)
+        if record is None:
+            raise SecureStoreError(f"{DEVICES_FILE} is damaged")
+        records[record.device_key] = record
+    return list(records.values())
+
+
+def _write_devices(directory: Path, records: list[DeviceRecord]) -> None:
+    _write_private(
+        directory / DEVICES_FILE, {"devices": [asdict(record) for record in records]}
+    )
+
+
+class DeviceList:
+    """The enrolled devices, as one process sees them.
+
+    ``get`` and ``all`` read the file again when another process changed it,
+    so a device that the command at the computer removed is gone for the
+    running agent at its next check.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        self._directory = directory
+        self._stamp: tuple[int, int, int] | None = None
+        self._loaded = False
+        self._records: dict[str, DeviceRecord] = {}
+        self._last_seen_written: dict[str, float] = {}
+
+    def _refresh(self) -> None:
+        stamp = _stamp(self._directory / DEVICES_FILE)
+        if self._loaded and stamp == self._stamp:
+            return
+        self._records = {r.device_key: r for r in _devices_from_file(self._directory)}
+        self._stamp = stamp
+        self._loaded = True
+
+    def _store(self, records: dict[str, DeviceRecord]) -> None:
+        _write_devices(self._directory, list(records.values()))
+        self._records = records
+        self._stamp = _stamp(self._directory / DEVICES_FILE)
+        self._loaded = True
+
+    def all(self) -> list[DeviceRecord]:
+        self._refresh()
+        return list(self._records.values())
+
+    def get(self, device_key: str) -> DeviceRecord | None:
+        self._refresh()
+        return self._records.get(device_key)
+
+    def keys(self) -> set[str]:
+        self._refresh()
+        return set(self._records)
+
+    def enrol(
+        self,
+        *,
+        device_key: str,
+        name: str,
+        platform: str,
+        device_id: str,
+        added_by: str = ADDED_BY_PAIRING,
+        approved_by: str | None = None,
+    ) -> DeviceRecord:
+        """Add a device, or renew the record of a device that pairs again."""
+        with _locked(self._directory):
+            records = {r.device_key: r for r in _devices_from_file(self._directory)}
+            if device_key not in records and len(records) >= MAX_DEVICES:
+                raise SecureStoreError("the device list is full")
+            now = now_iso()
+            record = DeviceRecord(
+                device_key=device_key,
+                name=name,
+                platform=platform,
+                device_id=device_id,
+                added_at=now,
+                added_by=added_by,
+                approved_by=approved_by,
+                last_seen_at=now,
+            )
+            records[device_key] = record
+            self._store(records)
+            self._last_seen_written[device_key] = time.monotonic()
+            return record
+
+    def remove(self, device_key: str) -> DeviceRecord | None:
+        with _locked(self._directory):
+            records = {r.device_key: r for r in _devices_from_file(self._directory)}
+            removed = records.pop(device_key, None)
+            if removed is not None:
+                self._store(records)
+            return removed
+
+    def touch(self, device_key: str, *, device_id: str) -> None:
+        """Record a valid open request. Writes at most once in five minutes."""
+        self._refresh()
+        current = self._records.get(device_key)
+        if current is None:
+            return
+        last = self._last_seen_written.get(device_key)
+        now = time.monotonic()
+        if (
+            last is not None
+            and now - last < LAST_SEEN_WRITE_INTERVAL_SECONDS
+            and current.device_id == device_id
+        ):
+            return
+        with _locked(self._directory):
+            records = {r.device_key: r for r in _devices_from_file(self._directory)}
+            record = records.get(device_key)
+            if record is None:
+                self._records = records
+                return
+            records[device_key] = replace(
+                record, last_seen_at=now_iso(), device_id=device_id
+            )
+            self._store(records)
+            self._last_seen_written[device_key] = now
+
+
+def _secret_hash(secret: bytes) -> str:
+    return hashlib.sha256(secret).hexdigest()
+
+
+def _secrets_from_file(directory: Path, now: float) -> list[dict[str, object]]:
+    """The stored hashes that have not expired. A damaged file counts as empty:
+    the only loss is that a QR on screen stops working."""
+    try:
+        raw = _read_json(directory / PAIRING_SECRETS_FILE)
+    except SecureStoreError:
+        return []
+    items = raw.get("secrets") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        return []
+    kept: list[dict[str, object]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        digest, expires_at = item.get("hash"), item.get("expires_at")
+        if (
+            is_hex_key(digest)
+            and isinstance(expires_at, int)
+            and not isinstance(expires_at, bool)
+            and expires_at > now
+        ):
+            kept.append({"hash": digest, "expires_at": expires_at})
+    return kept
+
+
+def new_pairing_secret(directory: Path, *, expires_at_unix: int) -> bytes:
+    """Make a one-time pairing secret for a QR and keep only its hash.
+
+    ``expires_at_unix`` is when the QR expires; the secret lives a short time
+    longer, because the device connects to the agent after its relay claim.
+    """
+    secret = os.urandom(PAIRING_SECRET_LEN)
+    with _locked(directory):
+        now = time.time()
+        entries = _secrets_from_file(directory, now)
+        expires_at = min(
+            int(expires_at_unix), int(now) + MAX_PAIRING_SECRET_LIFETIME_SECONDS
+        )
+        entries.append(
+            {
+                "hash": _secret_hash(secret),
+                "expires_at": expires_at + PAIRING_SECRET_GRACE_SECONDS,
+            }
+        )
+        _write_private(
+            directory / PAIRING_SECRETS_FILE,
+            {"secrets": entries[-MAX_PAIRING_SECRETS:]},
+        )
+    return secret
+
+
+def consume_pairing_secret(directory: Path, secret_hex: object) -> bool:
+    """Use up a pairing secret. True only for a secret that was still valid."""
+    if not is_hex_key(secret_hex):
+        return False
+    digest = _secret_hash(bytes.fromhex(secret_hex))
+    with _locked(directory):
+        entries = _secrets_from_file(directory, time.time())
+        kept = [
+            entry
+            for entry in entries
+            if not hmac.compare_digest(str(entry["hash"]), digest)
+        ]
+        if len(kept) == len(entries):
+            return False
+        _write_private(directory / PAIRING_SECRETS_FILE, {"secrets": kept})
+        return True
+
+
+__all__ = [
+    "ADDED_BY_APPROVAL",
+    "ADDED_BY_PAIRING",
+    "DEVICE_ID_PATTERN",
+    "DH_LEN",
+    "DeviceList",
+    "DeviceRecord",
+    "SecureStoreError",
+    "consume_pairing_secret",
+    "is_hex_key",
+    "key_fingerprint",
+    "load_agent_key",
+    "load_or_create_agent_key",
+    "new_pairing_secret",
+    "now_iso",
+    "replace_agent_key",
+    "secure_channel_dir",
+]

@@ -1374,6 +1374,13 @@ final class CreateSessionModel {
             // too old to launch custom agent types.
             submitting = false
             self.error = "Update your agent to launch custom agent types"
+        } catch let apiError as APIError where apiError.code == 400 && mode.isCustom
+            && launchScopeKey.map({ agentAPI.secure?.route(agentId: $0) == .channel }) == true {
+            // On the secure channel the relay cannot add the launch command of
+            // a custom type, so the agent answers 400 by contract. The type
+            // stays in the list: it starts again when the contract allows it.
+            submitting = false
+            self.error = Self.customTypeOnEncryptedComputerMessage
         } catch let apiError as APIError where apiError.code == 404 && mode.isCustom
             && ConflictDetail.string(from: apiError.errorBody) == "Custom agent type not found" {
             // The type was deleted between rendering the card and the launch —
@@ -1398,6 +1405,8 @@ final class CreateSessionModel {
         else { return false }
         return object["agent_update_required"] as? Bool == true
     }
+
+    static let customTypeOnEncryptedComputerMessage = "Custom agent types cannot start on an encrypted computer yet."
 
     func submitCodexLogin() async {
         let key = codexApiKey.trimmingCharacters(in: .whitespacesAndNewlines)

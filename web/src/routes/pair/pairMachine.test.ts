@@ -130,3 +130,74 @@ describe('evaluatePairingInput', () => {
     expect(checkTrust).toHaveBeenCalledWith('https://Relay.Test/', FP);
   });
 });
+
+describe('evaluatePairingInput with a version 2 code', () => {
+  const AGENT_KEY = 'a1'.repeat(32);
+  const SECRET = 'b2'.repeat(32);
+
+  const payloadV2 = (
+    over: Partial<Record<'relay' | 'nonce' | 'fp' | 'exp' | 'agentId', string>> = {},
+  ) =>
+    [
+      'MOBA2',
+      over.relay ?? 'https://relay.test',
+      over.nonce ?? 'nonce-abc',
+      over.fp ?? FP,
+      over.exp ?? String(NOW + 300),
+      AGENT_KEY,
+      SECRET,
+      over.agentId ?? '',
+    ].join('|');
+
+  it('claims a pairing code like version 1 and keeps the key and the secret for the enrolment', () => {
+    const state = evaluatePairingInput(payloadV2(), NOW, verifier('unpinned'));
+
+    expect(state).toEqual({
+      kind: 'confirming',
+      payload: {
+        version: 'MOBA2',
+        relayUrl: 'https://relay.test',
+        nonce: 'nonce-abc',
+        trustKeyFp: FP,
+        expUnix: NOW + 300,
+      },
+      enrol: { agentKey: AGENT_KEY, pairingSecret: SECRET },
+    });
+  });
+
+  it('sends an enrolment code to the account check and never to a relay claim', () => {
+    const state = evaluatePairingInput(
+      payloadV2({ nonce: '', agentId: 'agent-1' }),
+      NOW,
+      verifier('match', FP),
+    );
+
+    if (state.kind !== 'checkingEnrolment') throw new Error(`unexpected state ${state.kind}`);
+    expect(state.code.agentId).toBe('agent-1');
+    expect(state.code.agentKey).toBe(AGENT_KEY);
+    expect(state.code.pairingSecret).toBe(SECRET);
+  });
+
+  it('refuses an expired code before the trust key is asked', () => {
+    const checkTrust = verifier('unpinned');
+
+    const state = evaluatePairingInput(
+      payloadV2({ nonce: '', agentId: 'agent-1', exp: String(NOW) }),
+      NOW,
+      checkTrust,
+    );
+
+    expect(state.kind).toBe('error');
+    expect(checkTrust).not.toHaveBeenCalled();
+  });
+
+  it('refuses an enrolment code whose relay trust key does not match the pin', () => {
+    const state = evaluatePairingInput(
+      payloadV2({ nonce: '', agentId: 'agent-1' }),
+      NOW,
+      verifier('mismatch', 'e'.repeat(64)),
+    );
+
+    expect(state.kind).toBe('error');
+  });
+});

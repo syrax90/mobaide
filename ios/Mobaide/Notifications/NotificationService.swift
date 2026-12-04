@@ -101,12 +101,27 @@ final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDe
         default: return nil
         }
         guard let requestId = userInfo["request_id"] as? String, !requestId.isBlank else { return nil }
+        guard let target = validTarget(from: userInfo, identifier: identifier) else { return nil }
         return PermissionAction(
-            sessionId: sessionId(from: userInfo, identifier: identifier),
-            agentId: agentId(from: userInfo),
+            sessionId: target.sessionId,
+            agentId: target.agentId,
             requestId: requestId,
             choice: choice
         )
+    }
+
+    /// The session and the agent that a notification names, when both IDs
+    /// are valid. A payload comes from outside the app: a session ID that
+    /// could change the shape of a route, or an agent ID that is not valid,
+    /// makes the notification name nothing. A claimed agent that is not valid
+    /// is never read as "the connected agent".
+    static func validTarget(
+        from userInfo: [AnyHashable: Any], identifier: String
+    ) -> (sessionId: String, agentId: String?)? {
+        let session = sessionId(from: userInfo, identifier: identifier)
+        guard WireID.isValidSessionId(session) else { return nil }
+        guard let agent = agentId(from: userInfo) else { return (session, nil) }
+        return WireID.isValidAgentId(agent) ? (session, agent) : nil
     }
 
     /// Session id carried by a notification. Locally-posted alerts use the
@@ -350,12 +365,9 @@ final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDe
         if response.actionIdentifier == Self.allowActionId || response.actionIdentifier == Self.denyActionId {
             return
         }
-        onTap(
-            Self.sessionId(
-                from: userInfo,
-                identifier: response.notification.request.identifier
-            ),
-            Self.agentId(from: userInfo)
-        )
+        guard let target = Self.validTarget(
+            from: userInfo, identifier: response.notification.request.identifier
+        ) else { return }
+        onTap(target.sessionId, target.agentId)
     }
 }

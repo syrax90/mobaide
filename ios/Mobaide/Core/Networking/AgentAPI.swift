@@ -24,15 +24,46 @@ struct AgentAPI: Sendable {
     let baseURL: @Sendable () async -> String?
     let tokens: any AgentTokenProviding
     let client: HTTPClient
+    /// For an agent with a pinned key, every call goes through its request
+    /// channel instead of the proxy route. nil only where no key store exists.
+    let secure: (any AgentRequestSecuring)?
+    /// The agent of this client as values, for the decision between the
+    /// request channel and the proxy route. Without it, the decision reads
+    /// the URL strictly.
+    let agent: (@Sendable () async -> RelayRouting.AgentAddress?)?
 
     init(
         baseURL: @escaping @Sendable () async -> String?,
         tokens: any AgentTokenProviding,
-        client: HTTPClient = HTTPClient()
+        client: HTTPClient = HTTPClient(),
+        secure: (any AgentRequestSecuring)? = nil,
+        agent: (@Sendable () async -> RelayRouting.AgentAddress?)? = nil
     ) {
         self.baseURL = baseURL
         self.tokens = tokens
         self.client = client
+        self.secure = secure
+        self.agent = agent
+    }
+
+    /// The client of one agent, given as values: the base URL and the
+    /// routing decision both come from `agent`.
+    init(
+        agent: @escaping @Sendable () async -> RelayRouting.AgentAddress?,
+        tokens: any AgentTokenProviding,
+        client: HTTPClient = HTTPClient(),
+        secure: (any AgentRequestSecuring)?
+    ) {
+        self.init(
+            baseURL: {
+                guard let address = await agent(), WireID.isValidAgentId(address.agentId) else { return nil }
+                return RelayRouting.agentRESTBaseURL(relayServerURL: address.relayServerURL, agentId: address.agentId)
+            },
+            tokens: tokens,
+            client: client,
+            secure: secure,
+            agent: agent
+        )
     }
 
     // MARK: - Routes
@@ -72,7 +103,7 @@ struct AgentAPI: Sendable {
     func deleteChatSession(kind: String, sessionId: String) async throws {
         try await executeRaw(
             method: "DELETE",
-            url: "\(try await base())/api/chat/\(Self.encodePathSegment(kind))/sessions/\(Self.encodePathSegment(sessionId))"
+            url: "\(try await base())/api/chat/\(Self.encodePathSegment(kind))/sessions/\(try WireID.sessionPathSegment(sessionId))"
         )
     }
 
@@ -81,7 +112,7 @@ struct AgentAPI: Sendable {
     func respondToChatRequest(sessionId: String, request: ChatRespondRequest) async throws -> ChatRespondResponse {
         try await execute(
             method: "POST",
-            url: "\(try await base())/api/sessions/\(Self.encodePathSegment(sessionId))/chat/respond",
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/chat/respond",
             body: request
         )
     }
@@ -95,11 +126,11 @@ struct AgentAPI: Sendable {
         if force { params.append("force=true") }
         if removeWorktree { params.append("remove_worktree=true") }
         let query = params.isEmpty ? "" : "?" + params.joined(separator: "&")
-        try await executeRaw(method: "DELETE", url: "\(try await base())/api/sessions/\(sessionId)\(query)")
+        try await executeRaw(method: "DELETE", url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))\(query)")
     }
 
     func getScrollback(sessionId: String, lines: Int = 1000) async throws -> ScrollbackResponse {
-        try await execute(method: "GET", url: "\(try await base())/api/sessions/\(sessionId)/scrollback?lines=\(lines)")
+        try await execute(method: "GET", url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/scrollback?lines=\(lines)")
     }
 
     func getWorkspaces() async throws -> [WorkspaceInfo] {
@@ -182,7 +213,7 @@ struct AgentAPI: Sendable {
     /// body.
     func getSessionGitStatus(sessionId: String, etag: String? = nil) async throws -> GitStatusResponse {
         let query = etag.map { "?etag=\(Self.encodeQueryValue($0))" } ?? ""
-        return try await execute(method: "GET", url: "\(try await base())/api/sessions/\(sessionId)/git/status\(query)")
+        return try await execute(method: "GET", url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/status\(query)")
     }
 
     /// `GET /api/sessions/{id}/git/diff?path=&scope=&context=&orig_path=`.
@@ -199,14 +230,14 @@ struct AgentAPI: Sendable {
         if let origPath {
             query += "&orig_path=\(Self.encodeQueryValue(origPath))"
         }
-        return try await execute(method: "GET", url: "\(try await base())/api/sessions/\(sessionId)/git/diff\(query)")
+        return try await execute(method: "GET", url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/diff\(query)")
     }
 
     /// `POST /api/sessions/{id}/git/stage` — `git add -A` limited to `paths`.
     func stageSessionGit(sessionId: String, paths: [String]) async throws {
         let _: GitMutationResponse = try await execute(
             method: "POST",
-            url: "\(try await base())/api/sessions/\(sessionId)/git/stage",
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/stage",
             body: GitPathsRequest(paths: paths)
         )
     }
@@ -215,7 +246,7 @@ struct AgentAPI: Sendable {
     func unstageSessionGit(sessionId: String, paths: [String]) async throws {
         let _: GitMutationResponse = try await execute(
             method: "POST",
-            url: "\(try await base())/api/sessions/\(sessionId)/git/unstage",
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/unstage",
             body: GitPathsRequest(paths: paths)
         )
     }
@@ -225,7 +256,7 @@ struct AgentAPI: Sendable {
     func discardSessionGit(sessionId: String, paths: [String], scope: String) async throws {
         let _: GitMutationResponse = try await execute(
             method: "POST",
-            url: "\(try await base())/api/sessions/\(sessionId)/git/discard",
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/discard",
             body: GitDiscardRequest(paths: paths, scope: scope)
         )
     }
@@ -233,12 +264,12 @@ struct AgentAPI: Sendable {
     /// `GET /api/sessions/{id}/git/commit/context` — author identity and the
     /// previous commit for the commit sheet.
     func getSessionGitCommitContext(sessionId: String) async throws -> GitCommitContextResponse {
-        try await execute(method: "GET", url: "\(try await base())/api/sessions/\(sessionId)/git/commit/context")
+        try await execute(method: "GET", url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/commit/context")
     }
 
     /// `POST /api/sessions/{id}/git/commit` — commits the staged set only.
     func commitSessionGit(sessionId: String, request: GitCommitRequest) async throws -> GitCommitResponse {
-        try await execute(method: "POST", url: "\(try await base())/api/sessions/\(sessionId)/git/commit", body: request)
+        try await execute(method: "POST", url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/commit", body: request)
     }
 
     /// `POST /api/sessions/{id}/git/fetch|pull|push` — starts a job; the answer
@@ -249,7 +280,7 @@ struct AgentAPI: Sendable {
         pullMode: String = GitPullRequest.modeFFOnly,
         force: Bool = false
     ) async throws -> GitJobResponse {
-        let prefix = "\(try await base())/api/sessions/\(sessionId)/git"
+        let prefix = "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git"
         switch op {
         case GitJobResponse.opFetch:
             return try await execute(method: "POST", url: "\(prefix)/fetch", rawBody: Data())
@@ -264,7 +295,7 @@ struct AgentAPI: Sendable {
     func rebaseSessionGit(sessionId: String, onto: String) async throws -> GitRebaseResponse {
         try await execute(
             method: "POST",
-            url: "\(try await base())/api/sessions/\(sessionId)/git/rebase",
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/rebase",
             body: GitRebaseRequest(onto: onto)
         )
     }
@@ -273,7 +304,7 @@ struct AgentAPI: Sendable {
     func stepSessionGitRebase(sessionId: String, step: String) async throws -> GitRebaseResponse {
         try await execute(
             method: "POST",
-            url: "\(try await base())/api/sessions/\(sessionId)/git/rebase/\(step)",
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/rebase/\(Self.encodePathSegment(step))",
             rawBody: Data()
         )
     }
@@ -282,7 +313,7 @@ struct AgentAPI: Sendable {
     /// an `@` mention in a chat session's folder.
     func listSessionFiles(sessionId: String, q: String, limit: Int) async throws -> SessionFilesResponse {
         let query = "?q=\(Self.encodeQueryValue(q))&limit=\(limit)"
-        let id = Self.encodePathSegment(sessionId)
+        let id = try WireID.sessionPathSegment(sessionId)
         return try await execute(method: "GET", url: "\(try await base())/api/sessions/\(id)/files\(query)")
     }
 
@@ -298,7 +329,7 @@ struct AgentAPI: Sendable {
         let query = "?path=\(Self.encodeQueryValue(path))"
         return try await execute(
             method: "GET",
-            url: "\(try await base())/api/sessions/\(sessionId)/git/conflict\(query)"
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/conflict\(query)"
         )
     }
 
@@ -313,7 +344,7 @@ struct AgentAPI: Sendable {
     ) async throws {
         let _: GitMutationResponse = try await execute(
             method: "POST",
-            url: "\(try await base())/api/sessions/\(sessionId)/git/conflict/resolve",
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/conflict/resolve",
             body: GitConflictResolveRequest(
                 path: path, token: token, content: content, mark_resolved: markResolved
             )
@@ -324,7 +355,7 @@ struct AgentAPI: Sendable {
     func takeSessionGitConflict(sessionId: String, path: String, side: String) async throws {
         let _: GitMutationResponse = try await execute(
             method: "POST",
-            url: "\(try await base())/api/sessions/\(sessionId)/git/conflict/take",
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/conflict/take",
             body: GitConflictTakeRequest(path: path, side: side)
         )
     }
@@ -339,21 +370,21 @@ struct AgentAPI: Sendable {
     ) async throws {
         let _: GitMutationResponse = try await execute(
             method: "POST",
-            url: "\(try await base())/api/sessions/\(sessionId)/git/conflict/restore",
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/conflict/restore",
             body: GitConflictRestoreRequest(path: path, style: style, token: token)
         )
     }
 
     /// `GET /api/sessions/{id}/git/jobs/{job_id}` — the reconcile poll's snapshot.
     func getSessionGitJob(sessionId: String, jobId: String) async throws -> GitJobResponse {
-        try await execute(method: "GET", url: "\(try await base())/api/sessions/\(sessionId)/git/jobs/\(jobId)")
+        try await execute(method: "GET", url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/jobs/\(Self.encodePathSegment(jobId))")
     }
 
     /// `POST /api/sessions/{id}/git/jobs/{job_id}/cancel` — kills the job's git tree.
     func cancelSessionGitJob(sessionId: String, jobId: String) async throws -> GitJobResponse {
         try await execute(
             method: "POST",
-            url: "\(try await base())/api/sessions/\(sessionId)/git/jobs/\(jobId)/cancel",
+            url: "\(try await base())/api/sessions/\(try WireID.sessionPathSegment(sessionId))/git/jobs/\(Self.encodePathSegment(jobId))/cancel",
             rawBody: Data()
         )
     }
@@ -546,6 +577,27 @@ struct AgentAPI: Sendable {
         guard let requestURL = URL(string: url) else {
             throw APIError(code: -1, errorBody: "Invalid URL: \(url)")
         }
+        if let secure {
+            // With a key store, a call that is not exactly an agent API call
+            // of a valid agent goes nowhere: it never falls to the proxy route.
+            let target: RelayRouting.ProxyTarget?
+            if let agent {
+                target = await agent().flatMap { RelayRouting.proxyTarget(of: url, for: $0) }
+            } else {
+                target = RelayRouting.proxyTarget(of: requestURL)
+            }
+            guard let target else {
+                throw APIError(code: 503, errorBody: SecureRequestChannel.unavailableBody)
+            }
+            switch secure.route(agentId: target.agentId) {
+            case .proxy:
+                break
+            case .blocked:
+                throw APIError(code: 503, errorBody: SecureRequestChannel.unavailableBody)
+            case .channel:
+                return try await secureSend(method: method, url: requestURL, target: target, body: body, over: secure)
+            }
+        }
         var request = URLRequest(url: requestURL)
         request.httpMethod = method
         if let body {
@@ -557,6 +609,55 @@ struct AgentAPI: Sendable {
             throw APIError(code: response.statusCode, errorBody: String(decoding: data, as: UTF8.self))
         }
         return (data, response)
+    }
+
+    /// The same call on the agent's request channel. The caller sees the same
+    /// status codes and error bodies as on the proxy route. The access token
+    /// travels in the URL of the channel's connection, so a refused token
+    /// (close code 4001) gets the one reactive refresh that a 401 gets.
+    private func secureSend(
+        method: String,
+        url: URL,
+        target: RelayRouting.ProxyTarget,
+        body: Data?,
+        over secure: any AgentRequestSecuring
+    ) async throws -> (Data, HTTPURLResponse) {
+        guard let token = await tokens.validToken() else {
+            throw APIError(code: 401, errorBody: Self.sessionExpiredBody)
+        }
+        let request = AgentChannelRequest(
+            requestId: secure.newRequestId(),
+            method: method,
+            path: target.path,
+            query: target.query,
+            body: body
+        )
+        let response: AgentChannelResponse
+        do {
+            response = try await secure.send(
+                request, agentId: target.agentId, relayServerURL: target.relayServerURL, token: token.value
+            )
+        } catch SecureRequestError.tokenRejected {
+            // The connection never opened, so the call did not run: the same
+            // request ID goes out again.
+            guard !token.justRefreshed, let refreshed = await tokens.refreshedToken() else {
+                throw APIError(code: 401, errorBody: Self.sessionExpiredBody)
+            }
+            do {
+                response = try await secure.send(
+                    request, agentId: target.agentId, relayServerURL: target.relayServerURL, token: refreshed
+                )
+            } catch SecureRequestError.tokenRejected {
+                throw APIError(code: 401, errorBody: Self.sessionExpiredBody)
+            }
+        }
+        guard (200...299).contains(response.status) else {
+            throw APIError(code: response.status, errorBody: String(decoding: response.body, as: UTF8.self))
+        }
+        guard let http = HTTPURLResponse(url: url, statusCode: response.status, httpVersion: nil, headerFields: nil) else {
+            throw APIError(code: -1, errorBody: "Non-HTTP response")
+        }
+        return (response.body, http)
     }
 
     private func authorizedSend(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {

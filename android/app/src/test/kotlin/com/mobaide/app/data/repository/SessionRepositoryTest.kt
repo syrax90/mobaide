@@ -1,6 +1,7 @@
 package com.mobaide.app.data.repository
 
 import app.cash.turbine.test
+import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.RestApi
@@ -58,10 +59,14 @@ class SessionRepositoryTest {
         every { bus.events } returns eventFlow
         every { bus.connection } returns connectionFlow
         val wsManager = mockk<WebSocketManager>(relaxed = true)
-        val repo = SessionRepository(restApi, wsManager, bus)
+        val authState = MutableStateFlow<SessionManager.AuthState>(SessionManager.AuthState.FullyConnected)
+        val sessionManager = mockk<SessionManager>()
+        every { sessionManager.authState } returns authState
+        val repo = SessionRepository(restApi, wsManager, bus, sessionManager)
         eventFlow.awaitSubscribers(2)
         connectionFlow.awaitSubscribers()
-        return Fixture(repo, restApi, bus, eventFlow, wsManager, connectionFlow)
+        authState.awaitSubscribers()
+        return Fixture(repo, restApi, bus, eventFlow, wsManager, connectionFlow, authState)
     }
 
     private data class Fixture(
@@ -71,6 +76,7 @@ class SessionRepositoryTest {
         val eventFlow: MutableSharedFlow<AgentEvent>,
         val wsManager: WebSocketManager,
         val connectionFlow: MutableStateFlow<AgentEventBus.ConnState>,
+        val authState: MutableStateFlow<SessionManager.AuthState>,
     )
 
     // ---- SessionsChanged: full replace --------------------------------------
@@ -229,6 +235,29 @@ class SessionRepositoryTest {
             assertTrue(awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun leavingTheConnectedAgent_clearsTheListWithItsSync() = runTest {
+        val (repo, _, _, eventFlow, _, _, authState) = newRepo()
+
+        repo.observeSessionsSynced().test {
+            assertFalse(awaitItem())
+            eventFlow.emit(AgentEvent.SessionsChanged(listOf(session("s-1"))))
+            assertTrue(awaitItem())
+
+            // A switch to another computer. One that the secure channel blocks
+            // never sends a snapshot that would replace this list.
+            authState.value = SessionManager.AuthState.UserOnly
+
+            assertFalse(awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(
+            "the next computer must not list the sessions of this one",
+            emptyList<SessionResponse>(),
+            repo.observeSessionList().value,
+        )
     }
 
     @Test
