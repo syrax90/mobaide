@@ -22,8 +22,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.ui.common.pixel.PixelScaffold
 import com.mobaide.app.ui.common.pixel.PixelTopBar
+import com.mobaide.app.ui.securechannel.AgentSecurityHost
+import com.mobaide.app.ui.securechannel.AgentSecuritySection
+import com.mobaide.app.ui.securechannel.AgentSecurityViewModel
 import com.mobaide.app.ui.voice.DEFAULT_AGENT_NAME
 import com.mobaide.app.ui.voice.VoiceSettingsSection
 import com.mobaide.app.ui.voice.VoiceViewModel
@@ -31,17 +35,19 @@ import com.mobaide.app.ui.voice.VoiceViewModel
 /**
  * The settings of the connected agent (web `AgentSettingsDialog` and
  * `VoiceSettingsDialog`), opened from the agent's Settings action in My
- * Agents: voice input and keep awake.
+ * Agents: encryption, voice input and keep awake.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentSettingsScreen(
     voiceViewModel: VoiceViewModel,
     keepAwakeViewModel: KeepAwakeViewModel,
+    securityViewModel: AgentSecurityViewModel,
     onBack: () -> Unit,
 ) {
     val voiceState by voiceViewModel.uiState.collectAsStateWithLifecycle()
     val keepAwakeState by keepAwakeViewModel.uiState.collectAsStateWithLifecycle()
+    val securityState by securityViewModel.uiState.collectAsStateWithLifecycle()
     // Voice input is drawn from the cached cloud status: read it again each
     // time this screen comes on screen (opened, returned to, app foregrounded).
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
@@ -77,6 +83,25 @@ fun AgentSettingsScreen(
                 .padding(padding)
                 .verticalScroll(rememberScrollState()),
         ) {
+            AgentSecurityHost(
+                uiState = securityState,
+                canScan = securityState.security.let {
+                    it != null && it !is AgentSecurityState.Encrypted && it != AgentSecurityState.UpdateComputer
+                },
+                onScanResult = securityViewModel::onScanResult,
+                onConfirmReplace = securityViewModel::confirmReplace,
+                onDismissEnrol = securityViewModel::dismissEnrol,
+            ) { onSecure ->
+                if (securityState.security != null) {
+                    AgentSecuritySection(
+                        state = securityState.security,
+                        onSecure = onSecure,
+                        onRetryKeys = securityViewModel::retryKeys,
+                    )
+                    HorizontalDivider(thickness = 2.dp)
+                }
+            }
+
             VoiceSettingsSection(
                 state = voiceState,
                 onEnable = voiceViewModel::install,

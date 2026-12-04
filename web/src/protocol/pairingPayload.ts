@@ -15,10 +15,20 @@
  * can drive it from a Node environment.
  */
 
-/** `^MOBA1|` on the whitespace-stripped text — the anchored paste-box guard. */
-const PAYLOAD_PREFIX = 'MOBA1|';
+import { isValidAgentId } from './ids';
 
 const VERSION = 'MOBA1';
+const VERSION_2 = 'MOBA2';
+
+/** The anchored paste-box guard, on the whitespace-stripped text. */
+const PAYLOAD_PREFIXES = [`${VERSION}|`, `${VERSION_2}|`] as const;
+
+function hasPayloadPrefix(text: string): boolean {
+  return PAYLOAD_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
+/** A key or a secret inside a code: 32 bytes as lowercase hex. */
+const KEY_HEX_PATTERN = /^[0-9a-f]{64}$/;
 
 /**
  * What every client's integer parse accepts, spelled out.
@@ -81,6 +91,65 @@ export function parseMoba1(raw: string): ParsedPairingPayload | null {
   const expUnix = Number(expStr);
   if (!Number.isSafeInteger(expUnix)) return null;
   return { version, relayUrl, nonce, trustKeyFp, expUnix };
+}
+
+/**
+ * Version 2 of the code (PROTOCOL.md "Secure channel pairing code version 2"):
+ *
+ * ```
+ * MOBA2|{relay_url}|{nonce}|{trust_key_fp}|{exp_unix}|{agent_key}|{pairing_secret}|{agent_id}
+ * ```
+ *
+ * Exactly one of `nonce` and `agentId` is set. With a nonce it is a pairing
+ * code: the device claims the nonce at the relay, then enrols. With an agent ID
+ * it is an enrolment code of a computer that is already paired: no relay claim.
+ * Pinned by `tests/protocol_fixtures/pairing/qr_payload_v2.json`.
+ */
+export interface ParsedPairingPayloadV2 {
+  version: typeof VERSION_2;
+  relayUrl: string;
+  nonce: string;
+  trustKeyFp: string;
+  expUnix: number;
+  /** The agent public key, 64 lowercase hex characters. */
+  agentKey: string;
+  /** One use. Never log it and never store it. */
+  pairingSecret: string;
+  agentId: string;
+}
+
+export function parseMoba2(raw: string): ParsedPairingPayloadV2 | null {
+  const parts = raw.split('|');
+  if (parts.length !== 8) return null;
+  const [version, relayUrl, nonce, trustKeyFp, expStr, agentKey, pairingSecret, agentId] =
+    parts as [string, string, string, string, string, string, string, string];
+  if (version !== VERSION_2) return null;
+  if (isBlank(relayUrl) || isBlank(trustKeyFp)) return null;
+  if (isBlank(nonce) === isBlank(agentId)) return null;
+  // A code is one of the places where an agent ID enters. One that no agent
+  // can have is refused here, before anything pins it or connects to it.
+  if (!isBlank(agentId) && !isValidAgentId(agentId)) return null;
+  if (!EXP_UNIX_PATTERN.test(expStr)) return null;
+  const expUnix = Number(expStr);
+  if (!Number.isSafeInteger(expUnix)) return null;
+  if (!KEY_HEX_PATTERN.test(agentKey) || !KEY_HEX_PATTERN.test(pairingSecret)) return null;
+  return { version, relayUrl, nonce, trustKeyFp, expUnix, agentKey, pairingSecret, agentId };
+}
+
+export type ParsedPairingCode = ParsedPairingPayload | ParsedPairingPayloadV2;
+
+/** Reads either version of the code. */
+export function parsePairingCode(raw: string): ParsedPairingCode | null {
+  return parseMoba1(raw) ?? parseMoba2(raw);
+}
+
+export function isMoba2(code: ParsedPairingCode): code is ParsedPairingPayloadV2 {
+  return code.version === VERSION_2 && 'agentKey' in code;
+}
+
+/** An enrolment code names its agent and carries no relay nonce. */
+export function isEnrolmentCode(code: ParsedPairingPayloadV2): boolean {
+  return !isBlank(code.agentId);
 }
 
 /**
@@ -153,7 +222,7 @@ export function decodePairingFragment(hash: string): string | null {
     // back to the literal text rather than discarding a payload that parses.
     text = raw;
   }
-  if (text.startsWith(PAYLOAD_PREFIX)) return text;
+  if (hasPayloadPrefix(text)) return text;
   return decodeBase64Url(text);
 }
 
@@ -172,7 +241,7 @@ export function decodePairingFragment(hash: string): string | null {
 export function readPairingInput(text: string): string | null {
   const stripped = text.replace(/\s+/g, '');
   if (stripped === '') return null;
-  if (stripped.startsWith(PAYLOAD_PREFIX)) return stripped;
+  if (hasPayloadPrefix(stripped)) return stripped;
   const hashIndex = stripped.lastIndexOf('#');
   if (hashIndex >= 0) return decodePairingFragment(stripped.slice(hashIndex + 1));
   return decodeBase64Url(stripped);

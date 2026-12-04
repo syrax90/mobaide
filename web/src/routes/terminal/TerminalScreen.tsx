@@ -22,6 +22,7 @@ import { stripControls } from '../../terminal/terminalPaste';
 import { CollapseIcon, ExpandIcon } from '../chat/ChatIcons';
 import { TemplateEditorDialog } from '../templates/TemplateEditorDialog';
 import { useSaveTemplate } from '../templates/useSaveTemplate';
+import { useAgentBlock } from '../agents/AgentEncryption';
 import { ConnectionOverlay, overlayMessage } from './ConnectionOverlay';
 import { useSessionGitMenu } from './git/useSessionGitMenu';
 import { JumpToBottom } from './JumpToBottom';
@@ -154,7 +155,10 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
   const surfaceId = useId();
 
   const running = isSessionRunning(view.status);
-  const overlay = overlayMessage(view);
+  // While the socket is down, a blocking state of the secure channel says why.
+  const block = useAgentBlock(model.agentId);
+  const socketDown = view.channelStopped || (!view.suspended && view.connection === 'connecting');
+  const overlay = socketDown && block !== null ? block.message : overlayMessage(view);
   // `replayPainting` mirrors the model's own `pendingReplayWrites` term: after
   // `'e'` the connection flips live synchronously while the parser is still
   // consuming replayed history, so without it the screen would offer an enabled
@@ -319,8 +323,11 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
           <ConnectionOverlay
             message={overlay}
             onRetry={
-              view.channelStopped
+              // A blocking state that needs a step at the computer: a new
+              // connection cannot help, so the button is not offered.
+              view.channelStopped && (block === null || block.retry !== undefined)
                 ? () => {
+                    block?.retry?.();
                     model.retryConnection();
                   }
                 : undefined

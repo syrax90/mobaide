@@ -75,6 +75,12 @@ enum InvalidationReason: Equatable, Sendable {
 ///   (replay-1 so a pre-subscription invalidation is still delivered);
 ///   `.manual` is silent. `markUserLoggedIn` clears the replay cache so a
 ///   stale rejection cannot re-fire after a successful re-login.
+/// - The secure channel keys of an account (its device key and its pinned
+///   agent keys) are deleted only by an explicit sign-out, which is also how
+///   an account deletion on this device ends. A rejected token, a removed
+///   account and an account switch keep them: a lost key costs the user a
+///   new pairing at each computer, and a close code is never a reason to
+///   delete one.
 ///
 /// Refresh invariants:
 /// - Single-flight: the in-flight `Task` itself is cached in actor state
@@ -96,6 +102,7 @@ actor SessionManager {
     private let userIdentityStore: UserIdentityStore
     private let preferencesStore: PreferencesStore
     private let connectionStore: ConnectionStore
+    private let secureChannelKeys: (any SecureChannelAccountKeys)?
     private let refreshTransport: RefreshTransport
 
     private let authStateBroadcaster = Broadcaster<AuthState>.stateFlow()
@@ -110,6 +117,7 @@ actor SessionManager {
         userIdentityStore: UserIdentityStore,
         preferencesStore: PreferencesStore,
         connectionStore: ConnectionStore,
+        secureChannelKeys: (any SecureChannelAccountKeys)? = nil,
         initialState: AuthState? = nil,
         refreshTransport: RefreshTransport? = nil
     ) {
@@ -117,6 +125,7 @@ actor SessionManager {
         self.userIdentityStore = userIdentityStore
         self.preferencesStore = preferencesStore
         self.connectionStore = connectionStore
+        self.secureChannelKeys = secureChannelKeys
         self.refreshTransport = refreshTransport ?? Self.defaultRefreshTransport()
         let initial = initialState
             ?? AuthState.initial(tokenStore: tokenStore, userIdentityStore: userIdentityStore)
@@ -162,8 +171,26 @@ actor SessionManager {
             clearAccountScopedStores()
         }
         persist()
+        secureChannelKeys?.ensureDeviceKey(userId: userId)
         sessionEventsBroadcaster.clearReplay()
         setState(.userOnly)
+    }
+
+    /// Makes the device key of the signed-in account when it has none: an
+    /// account that signed in before the secure channel existed. A key store
+    /// that cannot be read stays as it is.
+    func prepareSecureChannelKeys() {
+        guard isUserAuthenticated(), let userId = userIdentityStore.getUserId() else { return }
+        secureChannelKeys?.ensureDeviceKey(userId: userId)
+    }
+
+    /// Runs `persist` only while `expectedUserId` is the signed-in account.
+    /// Actor-isolated with the sign-out teardown, so a sign-out is strictly
+    /// before (nothing is written, nil) or strictly after (the teardown
+    /// deletes what `persist` wrote).
+    func persistForAccount<T: Sendable>(expectedUserId: String, _ persist: () throws -> T) rethrows -> T? {
+        guard isUserAuthenticated(), userIdentityStore.getUserId() == expectedUserId else { return nil }
+        return try persist()
     }
 
     /// Mark the agent connection as established — call only after tokens
@@ -199,14 +226,26 @@ actor SessionManager {
         cancelInFlightRefresh()
     }
 
-    /// Full logout: clears user identity AND agent tokens, silently.
-    func userLogout() {
+    /// Full logout: clears user identity AND agent tokens, silently. The one
+    /// teardown that also deletes the account's secure channel keys.
+    ///
+    /// `rememberedUserId` is the account whose deletion the user asked for
+    /// on this device, read before the request went out. The relay can close
+    /// the user socket with 4010 before this call, and then no user ID is on
+    /// file here any more; the keys of that account are deleted all the same.
+    func userLogout(rememberedUserId: String? = nil) {
+        let userId = userIdentityStore.getUserId()
         invalidateUserSession(.manual)
+        // After the identity is gone, so no connection can read "no pinned
+        // key" for a signed-in account and pick a plaintext route.
+        for account in Set([userId, rememberedUserId].compactMap { $0 }) {
+            secureChannelKeys?.deleteAccount(userId: account)
+        }
     }
 
     /// Legacy alias for `userLogout` (Android parity).
     func forceLogout() {
-        invalidateUserSession(.manual)
+        userLogout()
     }
 
     /// Atomically clear the entire session and signal why. Idempotent while

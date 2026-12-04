@@ -188,6 +188,32 @@ describe('Pair deep link', () => {
     }
   });
 
+  it('gives a signed-out visitor the code after a sign-in that loads the page again', async () => {
+    const { scrubPairingFragment, takeScrubbedPairingCode } = await import('./pairingHandoff');
+    const code = payload();
+    const addresses: unknown[] = [];
+    // The first load, signed out: `main.tsx` scrubs the address before the
+    // session is known, so this is where the code must be put aside.
+    scrubPairingFragment({
+      location: { pathname: '/pair', search: '', hash: `#${fragmentFor(code)}` },
+      history: {
+        state: null,
+        replaceState: (_state: unknown, _unused: string, url: unknown) => {
+          addresses.push(url);
+        },
+      } as unknown as History,
+    });
+    expect(addresses).toEqual(['/pair']);
+    expect(sessionStorage.getItem(HANDOFF_KEY)).toBe(code);
+    // Sign-in loaded the page again: nothing of the first load is in memory.
+    takeScrubbedPairingCode();
+
+    renderPair();
+
+    expect(await screen.findByText('Pair this agent?')).toBeInTheDocument();
+    expect(sessionStorage.getItem(HANDOFF_KEY)).toBeNull();
+  });
+
   it('consumes the stash on read so a single-use nonce is not retried', async () => {
     sessionStorage.setItem(HANDOFF_KEY, payload());
 

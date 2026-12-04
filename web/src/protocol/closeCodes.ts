@@ -33,6 +33,20 @@ export const WS_CLOSE = {
   streamDesync: 4013,
   /** Relay-side "agent busy" on the autoscan channel. Transient. */
   agentBusy: 1013,
+  /**
+   * Secure channel codes (PROTOCOL.md "Secure channel close codes"). The relay
+   * can send any of them, so each is a hint: a device never sends plaintext and
+   * never changes a key because of one.
+   */
+  secureChannelHandshakeFailed: 4020,
+  secureChannelRecordInvalid: 4021,
+  secureChannelDeviceNotEnrolled: 4022,
+  secureChannelPairingRefused: 4023,
+  secureChannelOpenRefused: 4024,
+  secureChannelQueueFull: 4025,
+  secureChannelRequired: 4026,
+  secureChannelTimeout: 4027,
+  secureChannelUnavailable: 4028,
 } as const;
 
 export type WsCloseCode = (typeof WS_CLOSE)[keyof typeof WS_CLOSE];

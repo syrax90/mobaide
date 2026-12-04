@@ -1,0 +1,217 @@
+// @vitest-environment node
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KeyStoreError, SecureChannelKeyStore } from './keyStore';
+import { generateKeyPair, type Bytes, type X25519KeyPair } from './noiseIk';
+
+/**
+ * The store runs on an in-memory IndexedDB. One factory is one browser
+ * profile, so a second store on the same factory is a page reload or a second
+ * tab. Every key is made at run time.
+ */
+
+// One ID starts with the other: a delete by key range must not reach the longer one.
+const USER = 'user-1';
+const OTHER_USER = 'user-10';
+
+let profile: IDBFactory;
+
+beforeEach(() => {
+  profile = new IDBFactory();
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const openStore = (): SecureChannelKeyStore => new SecureChannelKeyStore(profile);
+
+const agentKey = async (): Promise<Bytes> => (await generateKeyPair()).publicKey;
+
+/** Two key pairs hold the same private key when they agree on the same secret with one peer. */
+async function sharedSecret(pair: X25519KeyPair, peer: X25519KeyPair): Promise<Uint8Array> {
+  const algorithm = { name: 'X25519' };
+  const peerKey = await crypto.subtle.importKey('raw', peer.publicKey, algorithm, false, []);
+  return new Uint8Array(
+    await crypto.subtle.deriveBits({ ...algorithm, public: peerKey }, pair.privateKey, 256),
+  );
+}
+
+describe('SecureChannelKeyStore', () => {
+  it('holds no key before one is asked for', async () => {
+    const store = openStore();
+
+    expect(await store.deviceKey(USER)).toBeNull();
+    expect(await store.pinnedAgentKey(USER, 'agent-1')).toBeNull();
+  });
+
+  it('makes the device key once and keeps it across a reload', async () => {
+    const created = await openStore().getOrCreateDeviceKey(USER);
+    const peer = await generateKeyPair();
+
+    const reloaded = await openStore().getOrCreateDeviceKey(USER);
+
+    expect(reloaded.publicKey).toEqual(created.publicKey);
+    expect(await sharedSecret(reloaded, peer)).toEqual(await sharedSecret(created, peer));
+  });
+
+  it('stores a private key that script cannot export', async () => {
+    await openStore().getOrCreateDeviceKey(USER);
+
+    const stored = await openStore().deviceKey(USER);
+
+    expect(stored?.privateKey.extractable).toBe(false);
+    if (stored === null) throw new Error('the device key is not stored');
+    await expect(crypto.subtle.exportKey('pkcs8', stored.privateKey)).rejects.toThrow();
+    await expect(crypto.subtle.exportKey('jwk', stored.privateKey)).rejects.toThrow();
+  });
+
+  it('ends with one device key when two tabs ask at the same time', async () => {
+    const [first, second] = await Promise.all([
+      openStore().getOrCreateDeviceKey(USER),
+      openStore().getOrCreateDeviceKey(USER),
+    ]);
+
+    expect(second.publicKey).toEqual(first.publicKey);
+    expect((await openStore().deviceKey(USER))?.publicKey).toEqual(first.publicKey);
+  });
+
+  it('keeps a pinned agent key across a reload until it is unpinned', async () => {
+    const pinned = await agentKey();
+    await openStore().pinAgentKey(USER, 'agent-1', pinned);
+
+    expect(await openStore().pinnedAgentKey(USER, 'agent-1')).toEqual(pinned);
+    expect(await openStore().pinnedAgentKey(USER, 'agent-2')).toBeNull();
+
+    await openStore().unpinAgentKey(USER, 'agent-1');
+
+    expect(await openStore().pinnedAgentKey(USER, 'agent-1')).toBeNull();
+  });
+
+  it('never replaces a different pinned key, only the replace call does', async () => {
+    const store = openStore();
+    const pinned = await agentKey();
+    const other = await agentKey();
+    await store.pinAgentKey(USER, 'agent-1', pinned);
+
+    await store.pinAgentKey(USER, 'agent-1', pinned);
+    await expect(store.pinAgentKey(USER, 'agent-1', other)).rejects.toBeInstanceOf(KeyStoreError);
+    expect(await store.pinnedAgentKey(USER, 'agent-1')).toEqual(pinned);
+
+    await store.replacePinnedAgentKey(USER, 'agent-1', other);
+    expect(await openStore().pinnedAgentKey(USER, 'agent-1')).toEqual(other);
+  });
+
+  it('reports a stored value that is not valid and never replaces it', async () => {
+    const store = openStore();
+    await store.getOrCreateDeviceKey(USER);
+    await store.pinAgentKey(USER, 'agent-1', await agentKey());
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = profile.open('mobaide-secure-channel');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? new Error('open failed'));
+    });
+    const broken = db.transaction('keys', 'readwrite');
+    broken.objectStore('keys').put('not a key', [USER, 'device']);
+    broken.objectStore('keys').put('not a key', [USER, 'agent', 'agent-1']);
+    await new Promise<void>((resolve) => {
+      broken.oncomplete = () => resolve();
+    });
+    db.close();
+
+    await expect(store.deviceKey(USER)).rejects.toBeInstanceOf(KeyStoreError);
+    await expect(store.getOrCreateDeviceKey(USER)).rejects.toBeInstanceOf(KeyStoreError);
+    await expect(store.pinnedAgentKey(USER, 'agent-1')).rejects.toBeInstanceOf(KeyStoreError);
+    await expect(store.pinAgentKey(USER, 'agent-1', await agentKey())).rejects.toBeInstanceOf(
+      KeyStoreError,
+    );
+    await expect(store.deviceKey(USER)).rejects.toBeInstanceOf(KeyStoreError);
+  });
+
+  it('gives each account its own device key and pinned keys', async () => {
+    const store = openStore();
+    const mine = await store.getOrCreateDeviceKey(USER);
+    await store.pinAgentKey(USER, 'agent-1', await agentKey());
+
+    expect(await store.deviceKey(OTHER_USER)).toBeNull();
+    expect(await store.pinnedAgentKey(OTHER_USER, 'agent-1')).toBeNull();
+    const theirs = await store.getOrCreateDeviceKey(OTHER_USER);
+    expect(theirs.publicKey).not.toEqual(mine.publicKey);
+    expect((await store.deviceKey(USER))?.publicKey).toEqual(mine.publicKey);
+  });
+
+  it('deletes the keys of one account only', async () => {
+    const store = openStore();
+    const theirDeviceKey = await store.getOrCreateDeviceKey(OTHER_USER);
+    const theirPinnedKey = await agentKey();
+    await store.pinAgentKey(OTHER_USER, 'agent-1', theirPinnedKey);
+    const oldDeviceKey = await store.getOrCreateDeviceKey(USER);
+    await store.pinAgentKey(USER, 'agent-1', await agentKey());
+    await store.pinAgentKey(USER, 'agent-2', await agentKey());
+
+    await store.deleteAccount(USER);
+
+    const reloaded = openStore();
+    expect(await reloaded.deviceKey(USER)).toBeNull();
+    expect(await reloaded.pinnedAgentKey(USER, 'agent-1')).toBeNull();
+    expect(await reloaded.pinnedAgentKey(USER, 'agent-2')).toBeNull();
+    expect((await reloaded.deviceKey(OTHER_USER))?.publicKey).toEqual(theirDeviceKey.publicKey);
+    expect(await reloaded.pinnedAgentKey(OTHER_USER, 'agent-1')).toEqual(theirPinnedKey);
+    expect((await reloaded.getOrCreateDeviceKey(USER)).publicKey).not.toEqual(
+      oldDeviceKey.publicKey,
+    );
+  });
+
+  it('lists the pins of every account of the device, and not the device keys', async () => {
+    const store = openStore();
+    await store.getOrCreateDeviceKey(USER);
+    const mine = await agentKey();
+    const theirs = await agentKey();
+    await store.pinAgentKey(USER, 'agent-1', mine);
+    await store.pinAgentKey(OTHER_USER, 'agent-1', theirs);
+    await store.pinAgentKey(OTHER_USER, 'agent-2', theirs);
+
+    const byId = (a: { userId: string; agentId: string }, b: typeof a) =>
+      `${a.userId}/${a.agentId}`.localeCompare(`${b.userId}/${b.agentId}`);
+    expect((await openStore().devicePins()).sort(byId)).toEqual(
+      [
+        { userId: USER, agentId: 'agent-1', key: mine },
+        { userId: OTHER_USER, agentId: 'agent-1', key: theirs },
+        { userId: OTHER_USER, agentId: 'agent-2', key: theirs },
+      ].sort(byId),
+    );
+    expect((await store.pinsForAgent('agent-2')).map((pin) => pin.userId)).toEqual([OTHER_USER]);
+  });
+
+  it('opens the database one time for many calls', async () => {
+    const opens = vi.spyOn(profile, 'open');
+    const store = openStore();
+
+    await store.getOrCreateDeviceKey(USER);
+    await store.pinAgentKey(USER, 'agent-1', await agentKey());
+    await Promise.all([store.devicePins(), store.pinsForAgent('agent-1'), store.deviceKey(USER)]);
+
+    expect(opens).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers "cannot read", never "no key", after the database was deleted under the page', async () => {
+    const store = openStore();
+    await store.getOrCreateDeviceKey(USER);
+    await store.pinAgentKey(USER, 'agent-1', await agentKey());
+
+    // Another page, or the browser, deletes the site data while this page holds
+    // the database open.
+    await new Promise<void>((resolve, reject) => {
+      const request = profile.deleteDatabase('mobaide-secure-channel');
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error ?? new Error('delete failed'));
+    });
+
+    await expect(store.pinnedAgentKey(USER, 'agent-1')).rejects.toBeInstanceOf(KeyStoreError);
+    await expect(store.devicePins()).rejects.toBeInstanceOf(KeyStoreError);
+    await expect(store.getOrCreateDeviceKey(USER)).rejects.toBeInstanceOf(KeyStoreError);
+    // A page that loads after the loss starts from an empty store.
+    expect(await openStore().deviceKey(USER)).toBeNull();
+  });
+});

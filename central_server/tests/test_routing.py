@@ -91,6 +91,56 @@ class TestListAttachedSessions:
         assert routing.list_attached_sessions("agent-1") == []
 
 
+class TestPlaintextStreamCounts:
+    """The agent sends a stream in plaintext only while its count here is
+    above zero. So a secure connection or an Auto Scan stream must never add
+    to a count, and a session that the last plaintext client left must drop
+    out of the report.
+    """
+
+    def test_counts_only_the_plaintext_listeners_of_each_stream(
+        self, routing: RoutingTable
+    ):
+        routing.register_agent("agent-1", _mock_ws())
+
+        def join(channel_key: str) -> MobileClient:
+            client = MobileClient(device_id="dev-1", websocket=_mock_ws())
+            routing.register_mobile("agent-1", channel_key, client)
+            return client
+
+        join("events")
+        join("events")
+        join("sessions_list")
+        join("session_io:s1")
+        join("session_io:s1")
+        left = join("session_io:s2")
+        join("secure:c1")
+        join("autoscan:sub-1")
+        routing.unregister_mobile("agent-1", "session_io:s2", left)
+
+        assert routing.plaintext_stream_counts("agent-1") == {
+            "events": 2,
+            "sessions_list": 1,
+            "sessions": {"s1": 2},
+        }
+
+    def test_an_agent_with_secure_connections_only_has_no_plaintext_listener(
+        self, routing: RoutingTable
+    ):
+        routing.register_agent("agent-1", _mock_ws())
+        for connection_id in ("c1", "c2", "c3"):
+            routing.register_mobile(
+                "agent-1", f"secure:{connection_id}",
+                MobileClient(device_id="dev-1", websocket=_mock_ws()),
+            )
+
+        assert routing.plaintext_stream_counts("agent-1") == {
+            "events": 0,
+            "sessions_list": 0,
+            "sessions": {},
+        }
+
+
 class TestTryEnqueueControl:
     """``try_enqueue_control`` is the shared wire-format helper used by
     both ``mobile_ws._send_session_lifecycle`` and

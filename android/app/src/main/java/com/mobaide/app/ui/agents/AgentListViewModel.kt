@@ -11,8 +11,16 @@ import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
 import com.mobaide.app.data.repository.SwitchDestination
+import com.mobaide.app.data.securechannel.SecureChannelEnrolment
+import com.mobaide.app.data.securechannel.SecureChannelManager
+import com.mobaide.app.data.securechannel.SecureChannelSnapshot
 import com.mobaide.app.data.security.TrustKeyPinning
+import com.mobaide.app.ui.securechannel.EnrolDialogState
+import com.mobaide.app.ui.securechannel.EnrolmentFlow
+import com.mobaide.app.ui.securechannel.EnrolmentRequest
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -157,6 +165,10 @@ data class AgentListUiState(
      */
     val isScannerLaunching: Boolean = false,
     val showInstallSheet: Boolean = false,
+    /** The secure channel keys and states: each row takes its own state from it. */
+    val security: SecureChannelSnapshot = SecureChannelSnapshot(),
+    /** The dialog of an enrolment that a scan started. */
+    val enrol: EnrolDialogState = EnrolDialogState.Hidden,
 )
 
 @HiltViewModel
@@ -168,7 +180,21 @@ class AgentListViewModel @Inject constructor(
     private val deviceIdentityStore: DeviceIdentityStore,
     private val trustKeyPinning: TrustKeyPinning,
     private val agentSwitchCoordinator: AgentSwitchCoordinator,
+    private val secureChannelManager: SecureChannelManager,
+    secureChannelEnrolment: SecureChannelEnrolment,
 ) : ViewModel() {
+
+    private val enrolFlow = EnrolmentFlow(secureChannelEnrolment, viewModelScope)
+
+    /**
+     * The agent key and the pairing secret of a claimed `MOBA2` pairing code,
+     * until the computer is online and this device enrols. Kept here, out of
+     * the UI state, because it holds the secret.
+     */
+    private var pendingEnrolment: EnrolmentRequest? = null
+
+    /** The key store reads the disk. Tests replace it. */
+    internal var io: CoroutineDispatcher = Dispatchers.IO
 
     private val _uiState = MutableStateFlow(
         AgentListUiState(connectedAgentId = tokenStore.getAgentId()),
@@ -237,6 +263,16 @@ class AgentListViewModel @Inject constructor(
         viewModelScope.launch {
             agentSwitchCoordinator.errors.collect { message ->
                 _uiState.update { it.copy(error = message) }
+            }
+        }
+        viewModelScope.launch {
+            secureChannelManager.snapshot.collect { snapshot ->
+                _uiState.update { it.copy(security = snapshot) }
+            }
+        }
+        viewModelScope.launch {
+            enrolFlow.state.collect { enrol ->
+                _uiState.update { it.copy(enrol = enrol) }
             }
         }
         viewModelScope.launch {
@@ -396,6 +432,7 @@ class AgentListViewModel @Inject constructor(
     fun onScanQrClicked() {
         if (_uiState.value.isScannerLaunching) return
         cancelWaitForOnlineWatcher()
+        pendingEnrolment = null
         _uiState.update {
             it.copy(qrPairing = QrPairingState.Idle, isScannerLaunching = true)
         }
@@ -404,7 +441,18 @@ class AgentListViewModel @Inject constructor(
 
     fun dismissQrPairing() {
         cancelWaitForOnlineWatcher()
+        pendingEnrolment = null
         _uiState.update { it.copy(qrPairing = QrPairingState.Idle) }
+    }
+
+    /** The user allowed a new key in place of the pinned key of a computer. */
+    fun confirmReplaceKey() = enrolFlow.confirmReplace()
+
+    fun dismissEnrol() = enrolFlow.dismiss()
+
+    /** Reads the key store again. The connections open again by themselves when it is readable. */
+    fun retryKeys() {
+        viewModelScope.launch(io) { secureChannelManager.retry() }
     }
 
     /** Give the agent another [WAIT_FOR_ONLINE_TIMEOUT_SECONDS] after a [QrPairingState.WaitTimedOut]. */
@@ -555,6 +603,7 @@ class AgentListViewModel @Inject constructor(
         if (state !is DeviceCodePairingState.Confirming) return
         if (state.blockedReason != null) return
         cancelDeviceCodePoll()
+        pendingEnrolment = null
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -664,7 +713,13 @@ class AgentListViewModel @Inject constructor(
     fun onScanResult(result: Result<ParsedQrPairingPayload>) {
         _uiState.update { it.copy(isScannerLaunching = false) }
         result.fold(
-            onSuccess = { payload ->
+            onSuccess = scanned@{ payload ->
+                // An enrolment code makes no relay claim: it enrols this
+                // device with a computer that the account already has.
+                if (payload.isEnrolmentCode) {
+                    enrolFlow.startFromCode(payload)
+                    return@scanned
+                }
                 viewModelScope.launch {
                     val nowSec = System.currentTimeMillis() / 1000L
                     if (payload.expUnix <= nowSec) {
@@ -739,6 +794,17 @@ class AgentListViewModel @Inject constructor(
                 // persisted credentials. The agent may still fail to
                 // receive, validate, or write them — see WaitingForOnline's
                 // KDoc for the full chain of post-claim failure modes.
+                // A MOBA2 code also enrols this device, after the agent is online.
+                pendingEnrolment = if (state.payload.hasAgentKey) {
+                    EnrolmentRequest(
+                        agentId = response.agent_id,
+                        agentName = response.agent_friendly_name,
+                        agentKey = state.payload.agentKey,
+                        pairingSecret = state.payload.pairingSecret,
+                    )
+                } else {
+                    null
+                }
                 startWaitingForOnlineWatcher(
                     agentId = response.agent_id,
                     friendlyName = response.agent_friendly_name,
@@ -808,9 +874,7 @@ class AgentListViewModel @Inject constructor(
         // The status_changed event may have raced ahead of the REST snapshot
         // inside claimAgentByPairing — observed in CI on fast loopback networks.
         if (isAgentOnline(agentId)) {
-            _uiState.update {
-                it.copy(qrPairing = QrPairingState.Success(agentId, friendlyName))
-            }
+            finishPairing(agentId, friendlyName)
             return
         }
         waitForOnlineJob = viewModelScope.launch {
@@ -823,9 +887,7 @@ class AgentListViewModel @Inject constructor(
                     refreshAgentsBestEffort()
                 }
                 if (isAgentOnline(agentId)) {
-                    _uiState.update {
-                        it.copy(qrPairing = QrPairingState.Success(agentId, friendlyName))
-                    }
+                    finishPairing(agentId, friendlyName)
                     return@launch
                 }
                 val pairing = _uiState.value.qrPairing
@@ -849,6 +911,24 @@ class AgentListViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    /**
+     * The paired computer is online. A `MOBA1` pairing is complete. A `MOBA2`
+     * pairing now enrols this device, before any other connection to the
+     * computer opens: the user cannot open the computer while the dialog shows.
+     */
+    private fun finishPairing(agentId: String, friendlyName: String) {
+        val enrolment = pendingEnrolment?.takeIf { it.agentId == agentId }
+        pendingEnrolment = null
+        if (enrolment == null) {
+            _uiState.update {
+                it.copy(qrPairing = QrPairingState.Success(agentId, friendlyName))
+            }
+            return
+        }
+        _uiState.update { it.copy(qrPairing = QrPairingState.Idle) }
+        enrolFlow.startAfterPairing(enrolment)
     }
 
     private fun isAgentOnline(agentId: String): Boolean =

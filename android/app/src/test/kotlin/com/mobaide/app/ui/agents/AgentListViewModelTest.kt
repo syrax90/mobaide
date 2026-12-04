@@ -11,6 +11,9 @@ import com.mobaide.app.data.network.dto.MobileTokenResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
 import com.mobaide.app.data.repository.SwitchDestination
+import com.mobaide.app.data.securechannel.SecureChannelEnrolment
+import com.mobaide.app.data.securechannel.SecureChannelManager
+import com.mobaide.app.data.securechannel.SecureChannelSnapshot
 import com.mobaide.app.data.security.TrustKeyPinning
 import com.mobaide.app.testing.MainDispatcherRule
 import io.mockk.Runs
@@ -118,6 +121,10 @@ class AgentListViewModelTest {
             sessionManager, agentEventBus, deviceIdentityStore,
             trustKeyPinning,
             coordinator,
+            mockk<SecureChannelManager>(relaxed = true).also {
+                every { it.snapshot } returns MutableStateFlow(SecureChannelSnapshot())
+            },
+            mockk<SecureChannelEnrolment>(relaxed = true),
         )
 
     companion object {

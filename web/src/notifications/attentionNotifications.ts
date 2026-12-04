@@ -38,6 +38,7 @@ import { sessionAttentionSchema } from '../protocol/dto/userEvents';
 import { useNotificationPrefsStore } from '../stores/notificationPrefsStore';
 import { useToastStore } from '../stores/toastStore';
 import { useVisibleSessionStore } from '../stores/visibleSessionStore';
+import { isValidAgentId, isValidSessionId } from '../protocol/ids';
 import { attentionContent } from './attentionContent';
 import { attentionDelivery } from './attentionSuppression';
 import {
@@ -89,6 +90,10 @@ export function handleAttentionEvent(envelope: EventEnvelope): AttentionOutcome 
   if (!decoded.success) return 'ignored';
 
   const payload = decoded.data;
+  // The IDs of an alert become a link into the app. One that could change the
+  // shape of a path, or that no agent can have, is dropped where it enters.
+  if (!isValidSessionId(payload.session_id)) return 'ignored';
+  if (payload.agent_id !== undefined && !isValidAgentId(payload.agent_id)) return 'ignored';
   if (attentionContent(payload) === null) return 'ignored';
   dropHeld(payload.session_id);
   const requestId = payload.request_id;

@@ -1,10 +1,14 @@
 """Tests for AuthService."""
 from __future__ import annotations
 
+import json
 import time
+from types import SimpleNamespace
 
 import jwt
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from central_server.auth.models import UserTokenPayload
 from central_server.auth.service import AuthService
@@ -415,6 +419,80 @@ class TestLegacyDashboardTokenAgeOutWithExplicitTtl:
         assert auth.decode_dashboard_token(token).sub == "user-1"
         with pytest.raises(jwt.ExpiredSignatureError):
             auth.decode_dashboard_token(token, ttl_minutes=30)
+
+
+class TestClockLeeway:
+    """A clock that stepped back a little (an NTP correction, a resumed VM)
+    must not make a token issued a moment ago "not yet valid"."""
+
+    def test_tokens_issued_seconds_ahead_of_this_clock_decode(self, auth: AuthService):
+        issued = int(time.time()) + 5
+        mobile_jwt = jwt.encode(
+            {
+                "sub": "device-1",
+                "type": "mobile_access",
+                "agent_id": "a",
+                "iat": issued,
+                "exp": issued + 3600,
+            },
+            TEST_SECRET,
+            algorithm="HS256",
+        )
+
+        assert auth.decode_mobile_token(mobile_jwt).sub == "device-1"
+        assert auth.decode_dashboard_token(
+            _dashboard_token(iat=issued, exp=issued + 3600)
+        ).sub == "user-1"
+
+    async def test_a_google_id_token_issued_seconds_ahead_of_this_clock_signs_in(
+        self, db: Database, monkeypatch
+    ):
+        signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public_pem = signing_key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        ).decode()
+        monkeypatch.setattr(
+            "google.auth.transport.requests.Request",
+            lambda: _GoogleCertsEndpoint({"k1": public_pem}),
+        )
+        auth = AuthService(
+            CentralServerConfig(
+                jwt_secret_key=TEST_SECRET,
+                email_verification_required=False,
+                google_client_id="client-1.apps.googleusercontent.com",
+            ),
+            db,
+        )
+        user_id = await db.create_user(email="g@example.com", google_sub="g-1")
+        issued = int(time.time()) + 5
+        id_token = jwt.encode(
+            {
+                "iss": "https://accounts.google.com",
+                "aud": "client-1.apps.googleusercontent.com",
+                "sub": "g-1",
+                "email": "g@example.com",
+                "email_verified": True,
+                "iat": issued,
+                "exp": issued + 3600,
+            },
+            signing_key,
+            algorithm="RS256",
+            headers={"kid": "k1"},
+        )
+
+        signed_in_id, _role, _token, is_new = await auth.google_authenticate(id_token)
+
+        assert (signed_in_id, is_new) == (user_id, False)
+
+
+class _GoogleCertsEndpoint:
+    """Google's signing-certificate endpoint, served from memory."""
+
+    def __init__(self, certs: dict[str, str]) -> None:
+        self._body = json.dumps(certs).encode()
+
+    def __call__(self, url, method="GET", **kwargs):
+        return SimpleNamespace(status=200, data=self._body)
 
 
 class TestAdminDashboardSession:

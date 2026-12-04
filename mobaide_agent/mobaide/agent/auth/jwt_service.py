@@ -8,6 +8,10 @@ import jwt
 
 logger = logging.getLogger(__name__)
 
+# A clock that steps back a little (an NTP correction, a resumed VM) must not
+# turn a token issued a moment ago into "not yet valid".
+JWT_CLOCK_LEEWAY_SECONDS = 10
+
 
 @dataclass
 class TokenPayload:
@@ -56,7 +60,12 @@ class JwtService:
 
     def decode_token(self, token: str) -> TokenPayload:
         """Decode and validate a JWT token. Raises jwt.InvalidTokenError on failure."""
-        data = jwt.decode(token, self._secret, algorithms=[self._algorithm])
+        data = jwt.decode(
+            token,
+            self._secret,
+            algorithms=[self._algorithm],
+            leeway=JWT_CLOCK_LEEWAY_SECONDS,
+        )
         exp_claim = data.get("exp")
         return TokenPayload(
             sub=data["sub"],

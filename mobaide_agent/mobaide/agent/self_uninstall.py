@@ -91,6 +91,9 @@ PREFIX_ENTRIES: tuple[str, ...] = (
     # copy kept of an unreadable templates file.
     "autoscan_templates.json",
     "autoscan_templates.json.bak",
+    # The agent key, the device list and the pairing-secret hashes of the
+    # secure channel (mobaide/secure_channel/store.py).
+    "secure_channel",
     *VOICE_PREFIX_ENTRIES,
     # The transcript-cleanup work dir: only its prompt file.
     "voice-cleanup",
