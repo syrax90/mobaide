@@ -111,12 +111,18 @@ enum SecureRequestCodec {
 /// `503` when the connection closes after the call went out, or the error of
 /// a connection that did not open. The channel never sends a call again by
 /// itself: only the caller knows whether a repeat is safe.
+///
+/// After a connection that did not open, new calls get the same `503` with no
+/// new connection: `refusalHold` after `device_not_enrolled`; after failed
+/// handshakes, `firstHandshakeHold` doubled each time up to `refusalHold`.
+/// A connection that opens, or `close()`, ends the hold.
 actor SecureRequestChannel {
     typealias Connect = @Sendable (_ token: String) -> (any WebSocketTransportConnection)?
 
     static let timeoutBody = #"{"detail":"Agent did not respond in time"}"#
     static let closedBody = #"{"detail":"Agent is offline"}"#
     static let unavailableBody = #"{"detail":"Secure channel is not available"}"#
+    private static let maxHoldDoublings = 16
 
     private enum OpenOutcome: Sendable {
         case opened
@@ -127,8 +133,11 @@ actor SecureRequestChannel {
 
     private let connect: Connect
     private let sleeper: any Sleeper
+    private let now: @Sendable () -> ContinuousClock.Instant
     private let responseLimit: Duration
     private let idleLimit: Duration
+    private let refusalHold: Duration
+    private let firstHandshakeHold: Duration
 
     private var connection: (any WebSocketTransportConnection)?
     private var isOpen = false
@@ -140,17 +149,27 @@ actor SecureRequestChannel {
     /// The calls that went out on the current connection.
     private var onWire: Set<String> = []
     private var idleTimer: Task<Void, Never>?
+    /// No new connection opens before this time.
+    private var holdUntil: ContinuousClock.Instant?
+    /// Failed handshakes in a row, until a connection opens.
+    private var handshakeFailures = 0
 
     init(
         connect: @escaping Connect,
         sleeper: any Sleeper = ContinuousSleeper(),
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         responseLimit: Duration = .seconds(30),
-        idleLimit: Duration = .seconds(120)
+        idleLimit: Duration = .seconds(120),
+        refusalHold: Duration = .seconds(30),
+        firstHandshakeHold: Duration = .seconds(1)
     ) {
         self.connect = connect
         self.sleeper = sleeper
+        self.now = now
         self.responseLimit = responseLimit
         self.idleLimit = idleLimit
+        self.refusalHold = refusalHold
+        self.firstHandshakeHold = firstHandshakeHold
     }
 
     func send(_ request: AgentChannelRequest, token: String) async throws -> AgentChannelResponse {
@@ -176,8 +195,15 @@ actor SecureRequestChannel {
         }
     }
 
-    /// Closes the connection. Each open call gets `503`.
+    /// Closes the connection and ends a hold: the next call opens a new
+    /// connection at once. Each open call gets `503`.
     func close() {
+        holdUntil = nil
+        handshakeFailures = 0
+        closeConnection()
+    }
+
+    private func closeConnection() {
         guard let connection else { return }
         connection.close(code: WebSocketCore.normalCloseCode, reason: "")
         tearDown(.closed)
@@ -210,6 +236,8 @@ actor SecureRequestChannel {
     private func open(token: String) async -> OpenOutcome {
         if isOpen, connection != nil { return .opened }
         if connection == nil {
+            if let holdUntil, now() < holdUntil { return .closed }
+            holdUntil = nil
             guard let fresh = connect(token) else { return .closed }
             generation += 1
             let mine = generation
@@ -232,6 +260,8 @@ actor SecureRequestChannel {
         switch event {
         case .opened:
             isOpen = true
+            holdUntil = nil
+            handshakeFailures = 0
             settleOpen(.opened)
         case .text(let text):
             guard let (id, response) = SecureRequestCodec.decodeResponse(text) else {
@@ -243,10 +273,30 @@ actor SecureRequestChannel {
         case .binary:
             break
         case .closed(let code, _):
+            if !isOpen {
+                holdAfterFailedOpen(code: code)
+            }
             tearDown(code == WebSocketCore.authFailedCloseCode ? .tokenRejected : .closed)
         case .failed:
             tearDown(isOpen ? .closed : .unreachable)
         }
+    }
+
+    /// The secure connection ends with 4022 after the open result
+    /// `device_not_enrolled`, and with 4020 after a failed handshake.
+    private func holdAfterFailedOpen(code: UInt16) {
+        let hold: Duration
+        switch code {
+        case SecureChannelCloseCode.deviceNotEnrolled:
+            hold = refusalHold
+        case SecureChannelCloseCode.handshakeFailed:
+            handshakeFailures += 1
+            let doublings = min(handshakeFailures - 1, Self.maxHoldDoublings)
+            hold = min(refusalHold, firstHandshakeHold * (1 << doublings))
+        default:
+            return
+        }
+        holdUntil = now() + hold
     }
 
     private func settleOpen(_ outcome: OpenOutcome) {
@@ -284,7 +334,7 @@ actor SecureRequestChannel {
 
     private func closeWhenIdle() {
         guard waiters.isEmpty else { return }
-        close()
+        closeConnection()
     }
 }
 
@@ -293,6 +343,7 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
     private let keyring: SecureChannelKeyring
     private let transports: SecureTransportFactory
     private let sleeper: any Sleeper
+    private let now: @Sendable () -> ContinuousClock.Instant
     private let randomBytes: @Sendable (Int) -> [UInt8]
     private let channels = OSAllocatedUnfairLock(initialState: [String: SecureRequestChannel]())
 
@@ -300,11 +351,13 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
         keyring: SecureChannelKeyring,
         transports: SecureTransportFactory,
         sleeper: any Sleeper = ContinuousSleeper(),
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         randomBytes: @escaping @Sendable (Int) -> [UInt8] = SecureRequestRouter.systemRandomBytes
     ) {
         self.keyring = keyring
         self.transports = transports
         self.sleeper = sleeper
+        self.now = now
         self.randomBytes = randomBytes
     }
 
@@ -335,7 +388,8 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
         try await channel(agentId: agentId, relayServerURL: relayServerURL).send(request, token: token)
     }
 
-    /// Closes the request channel of one agent, for example after its pin changed.
+    /// Closes the request channel of one agent, for example after its pin
+    /// changed. The next call to it opens a connection at once.
     func close(agentId: String) async {
         let closing = channels.withLock { channels in
             channels.filter { $0.key.hasSuffix("|" + agentId) }.map(\.value)
@@ -362,7 +416,8 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
                         agentId: agentId, relayServerURL: relayServerURL, token: token
                     )
                 },
-                sleeper: sleeper
+                sleeper: sleeper,
+                now: now
             )
             channels[key] = fresh
             return fresh

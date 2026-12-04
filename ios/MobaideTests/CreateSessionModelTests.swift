@@ -49,14 +49,14 @@ final class CreateSessionModelTests: XCTestCase {
             tokenStore: harness.tokenStore
         )
         let agentAPI = AgentAPI(baseURL: { "https://agent.test" }, tokens: StubAgentTokens())
-        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness))
+        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness), sessionManager: harness.sessionManager)
         return CreateSessionModel(
             agentAPI: agentAPI,
             sessionRepository: repo,
             preferencesStore: prefs ?? isolatedPrefs(),
             tokenStore: tokenStore ?? harness.tokenStore,
             customAgentTypesRepository: typesRepo ?? makeTypesRepo(),
-            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient())
+            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager)
         )
     }
 
@@ -73,14 +73,14 @@ final class CreateSessionModelTests: XCTestCase {
         )
         let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
         let agentAPI = AgentAPI(baseURL: { "http://agent.example.com" }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client)
-        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness))
+        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness), sessionManager: harness.sessionManager)
         return CreateSessionModel(
             agentAPI: agentAPI,
             sessionRepository: repo,
             preferencesStore: prefs ?? isolatedPrefs(),
             tokenStore: tokenStore ?? harness.tokenStore,
             customAgentTypesRepository: typesRepo ?? makeTypesRepo(),
-            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient())
+            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager)
         )
     }
 

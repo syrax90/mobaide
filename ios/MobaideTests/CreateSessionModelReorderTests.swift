@@ -59,7 +59,7 @@ final class CreateSessionModelReorderTests: XCTestCase {
         )
         var workspacesRepository: WorkspacesRepository?
         if observesWorkspaces {
-            let repository = WorkspacesRepository(agentAPI: agentAPI, agentEventBus: bus)
+            let repository = WorkspacesRepository(agentAPI: agentAPI, agentEventBus: bus, sessionManager: harness.sessionManager)
             repository.start()
             workspacesRepository = repository
         }
@@ -68,12 +68,13 @@ final class CreateSessionModelReorderTests: XCTestCase {
             sessionRepository: SessionRepository(
                 agentAPI: agentAPI,
                 agentEventBus: bus,
-                terminalSessionStore: TerminalTestSupport.store(harness)
+                terminalSessionStore: TerminalTestSupport.store(harness),
+                sessionManager: harness.sessionManager
             ),
             preferencesStore: PreferencesStore(defaults: UserDefaults(suiteName: "cw-reorder-\(UUID().uuidString)")!),
             tokenStore: harness.tokenStore,
             customAgentTypesRepository: typesRepo,
-            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient()),
+            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager),
             workspacesRepository: workspacesRepository
         )
         return (model, bus)
@@ -361,7 +362,7 @@ final class CreateSessionModelReorderTests: XCTestCase {
             tokens: FakeAgentTokens(token: AgentToken(value: "tok")),
             client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
         )
-        let repository = WorkspacesRepository(agentAPI: agentAPI, agentEventBus: bus)
+        let repository = WorkspacesRepository(agentAPI: agentAPI, agentEventBus: bus, sessionManager: harness.sessionManager)
         repository.start()
         await bus.start()
         let connection = try await socket.connection(1)
@@ -375,12 +376,13 @@ final class CreateSessionModelReorderTests: XCTestCase {
             sessionRepository: SessionRepository(
                 agentAPI: agentAPI,
                 agentEventBus: bus,
-                terminalSessionStore: TerminalTestSupport.store(harness)
+                terminalSessionStore: TerminalTestSupport.store(harness),
+                sessionManager: harness.sessionManager
             ),
             preferencesStore: PreferencesStore(defaults: UserDefaults(suiteName: "cw-reorder-\(UUID().uuidString)")!),
             tokenStore: harness.tokenStore,
             customAgentTypesRepository: makeTypesRepo(),
-            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient()),
+            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager),
             workspacesRepository: repository
         )
         return (model, connection)

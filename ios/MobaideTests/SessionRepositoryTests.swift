@@ -8,8 +8,9 @@ final class SessionRepositoryTests: XCTestCase {
         func refreshedToken() async -> String? { nil }
     }
 
-    private func makeStack() -> (SessionRepository, AgentEventBus, FakeWebSocketTransportFactory, TerminalSessionStore) {
-        let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
+    private func makeStack(
+        harness: SessionHarness = SessionHarness(userLoggedIn: true, agentConnected: true)
+    ) -> (SessionRepository, AgentEventBus, FakeWebSocketTransportFactory, TerminalSessionStore) {
         let factory = FakeWebSocketTransportFactory()
         let bus = AgentEventBus(
             webSocketFactory: WebSocketCoreFactory.live(transportFactory: factory, sleeper: RecordingSleeper()),
@@ -18,7 +19,7 @@ final class SessionRepositoryTests: XCTestCase {
         )
         let agentAPI = AgentAPI(baseURL: { "https://agent.test" }, tokens: StubAgentTokens())
         let store = TerminalTestSupport.store(harness)
-        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: store)
+        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: store, sessionManager: harness.sessionManager)
         return (repo, bus, factory, store)
     }
 
@@ -255,6 +256,66 @@ final class SessionRepositoryTests: XCTestCase {
         )
     }
 
+    func testLeavingFullyConnectedEmptiesTheListButABusReconnectKeepsIt() async throws {
+        let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
+        let (repo, bus, factory, _) = makeStack(harness: harness)
+        repo.start()
+        await bus.start()
+        let connection = try await factory.connection(1)
+        connection.emit(.opened)
+        connection.emit(.text(sessionsChanged(["a"])))
+        let synced = await waitForSynced(repo, true)
+        XCTAssertTrue(synced)
+
+        // Pull-to-refresh.
+        await bus.forceReconnect()
+        _ = try await factory.connection(2)
+        let unsynced = await waitForSynced(repo, false)
+        XCTAssertTrue(unsynced)
+        XCTAssertEqual(repo.currentSessions.map(\.session_id), ["a"], "a bus reconnect must not flash an empty list")
+
+        // An agent switch or a disconnect: the next computer may never send a snapshot.
+        await harness.sessionManager.agentDisconnect()
+        let list = await waitFor(repo) { $0.isEmpty }
+        XCTAssertEqual(list.map(\.session_id), [], "no session of the computer before may stay on screen")
+        XCTAssertFalse(repo.sessionsSynced)
+    }
+
+    func testAListAnswerOfTheComputerBeforeNeverLandsAfterTheListIsEmptied() async throws {
+        StubURLProtocol.reset()
+        let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
+        let bus = AgentEventBus(
+            webSocketFactory: WebSocketCoreFactory.live(transportFactory: FakeWebSocketTransportFactory(), sleeper: RecordingSleeper()),
+            sessionManager: harness.sessionManager,
+            tokenStore: harness.tokenStore
+        )
+        let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+        let agentAPI = AgentAPI(baseURL: { "http://agent.example.com" }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client)
+        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness), sessionManager: harness.sessionManager)
+        repo.start()
+        StubURLProtocol.enqueue(status: 200, body: "[\(session("a"))]")
+        try await repo.listSessions()
+        XCTAssertEqual(repo.currentSessions.map(\.session_id), ["a"])
+
+        StubURLProtocol.enqueue(status: 200, body: "[\(session("late"))]")
+        StubURLProtocol.hold = { _ in true }
+        let late = Task { try await repo.listSessions() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while StubURLProtocol.requests.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertEqual(StubURLProtocol.requests.count, 2, "the second list call must be in flight")
+
+        await harness.sessionManager.agentDisconnect()
+        _ = await waitFor(repo) { $0.isEmpty }
+        StubURLProtocol.releaseHeld()
+        _ = try await late.value
+
+        XCTAssertEqual(repo.currentSessions.map(\.session_id), [], "the answer of the computer before is dropped")
+        XCTAssertFalse(repo.sessionsSynced)
+        StubURLProtocol.reset()
+    }
+
     func testEndedSessionNoticeIsDeliveredThenCleared() async throws {
         let (repo, _, _, _) = makeStack()
         let collector = StreamCollector(repo.endedSessionNotices())
@@ -284,7 +345,7 @@ final class SessionRepositoryTests: XCTestCase {
         )
         let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
         let agentAPI = AgentAPI(baseURL: { "http://agent.example.com" }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client)
-        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness))
+        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness), sessionManager: harness.sessionManager)
 
         let response = try await repo.createSession(CreateSessionRequest(workspace_name: "p", cli: "codex"))
 

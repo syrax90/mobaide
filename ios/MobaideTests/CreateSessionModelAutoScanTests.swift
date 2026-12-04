@@ -43,7 +43,8 @@ final class CreateSessionModelAutoScanTests: XCTestCase {
         return AutoScanRepository(
             agentAPI: stubbedAgentAPI(),
             agentEventBus: makeBus(harness),
-            wsClient: idleWsClient()
+            wsClient: idleWsClient(),
+            sessionManager: harness.sessionManager
         )
     }
 
@@ -60,7 +61,8 @@ final class CreateSessionModelAutoScanTests: XCTestCase {
             sessionRepository: SessionRepository(
                 agentAPI: agentAPI,
                 agentEventBus: bus,
-                terminalSessionStore: TerminalTestSupport.store(harness)
+                terminalSessionStore: TerminalTestSupport.store(harness),
+                sessionManager: harness.sessionManager
             ),
             preferencesStore: prefs ?? isolatedPrefs(),
             tokenStore: harness.tokenStore,
