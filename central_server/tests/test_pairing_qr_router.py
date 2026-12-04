@@ -35,6 +35,7 @@ from central_server.config import CentralServerConfig
 from central_server.pairing.qr_signer import compute_trust_key_fp, hash_pairing_nonce
 from central_server.pairing.ws_handlers import PairingWsRegistry
 
+from tests.conftest import AsgiWebSocket
 from tests.test_user_events import _make_user_client
 
 _CLAIM_DEV_UUID = "11111111-1111-4111-8111-111111111111"
@@ -645,6 +646,90 @@ class TestClaimWsDispatch:
             f"read_and_clear_claimed_credentials; got "
             f"{consumed.get('relay_url')!r}"
         )
+
+
+async def _open_pairing_socket(app, nonce: str) -> AsgiWebSocket:
+    sock = AsgiWebSocket(app, f"/ws/pairing/{nonce}", "")
+    assert (await sock.sent())["type"] == "websocket.accept"
+    assert json.loads((await sock.sent())["text"]) == {"type": "ready"}
+    return sock
+
+
+class TestAgentDropMidWait:
+    """The agent never sends on its pairing socket, yet its close must end the
+    endpoint and free the nonce at once, not when the TTL runs out."""
+
+    async def test_a_reconnect_to_the_same_nonce_is_accepted_and_gets_the_claim(
+        self, client, qr_app, api_auth_headers
+    ):
+        nonce = await TestClaim._initiate_nonce(self, client)
+
+        first = await _open_pairing_socket(qr_app, nonce)
+        first.client_closes()
+        await first.endpoint_ended()
+
+        # A waiter still held for the dropped socket would refuse this as a
+        # 4001 duplicate before accept.
+        again = await _open_pairing_socket(qr_app, nonce)
+        resp = await client.post(
+            "/api/pairing/claim",
+            json={
+                "nonce": nonce,
+                "trust_key_fp": compute_trust_key_fp(qr_app.state._test_pub_b64),
+                "mobile_device_id": _CLAIM_DEV_UUID,
+            },
+            headers=api_auth_headers,
+        )
+        assert resp.status_code == 200
+        assert resp.json()["ws_delivered"] is True
+
+        push = json.loads((await again.sent())["bytes"])
+        assert push["agent_id"] == resp.json()["agent_id"]
+        _verify_with_the_relay_pairing_key(qr_app, push)
+        assert await again.sent() == {
+            "type": "websocket.close", "code": 1000, "reason": "claim delivered",
+        }
+        await again.endpoint_ended()
+
+
+class TestDeliveredNonceIsSingleUse:
+    """Anyone who holds the nonce (QR text, printed pairing link) can open its
+    socket, so a claim the agent already received must not be handed out again."""
+
+    async def test_a_socket_opened_after_delivery_is_closed_without_the_token(
+        self, client, qr_app, api_auth_headers
+    ):
+        nonce = await TestClaim._initiate_nonce(self, client)
+        agent = await _open_pairing_socket(qr_app, nonce)
+        resp = await client.post(
+            "/api/pairing/claim",
+            json={
+                "nonce": nonce,
+                "trust_key_fp": compute_trust_key_fp(qr_app.state._test_pub_b64),
+                "mobile_device_id": _CLAIM_DEV_UUID,
+            },
+            headers=api_auth_headers,
+        )
+        assert resp.json()["ws_delivered"] is True
+        push = json.loads((await agent.sent())["bytes"])
+        assert push["agent_id"] == resp.json()["agent_id"]
+        assert await agent.sent() == {
+            "type": "websocket.close", "code": 1000, "reason": "claim delivered",
+        }
+        await agent.endpoint_ended()
+
+        other = await _open_pairing_socket(qr_app, nonce)
+        assert await other.sent() == {
+            "type": "websocket.close", "code": 4410, "reason": "Nonce already delivered",
+        }
+        await other.endpoint_ended()
+
+        cur = await qr_app.state.db.conn.execute(
+            "SELECT claimed_token_raw FROM pairing_tokens WHERE token_hash = ?",
+            (hash_pairing_nonce(nonce),),
+        )
+        (staged,) = await cur.fetchone()
+        assert staged is None
 
 
 class TestClaimDeviceReassignment:
