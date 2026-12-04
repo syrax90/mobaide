@@ -8,9 +8,6 @@
  * HTML-emitting library (`ansi_up`) could not be used: there would be nothing of
  * the right shape to assert.
  *
- * A deliberate superset of Android's parser, which handles only foreground
- * 30-37/90-97 and 256-indices 0-15 (tracked in CLA-250).
- *
  * The terminal screen has no parser of its own — xterm.js owns SGR there — so
  * this is the only consumer.
  */

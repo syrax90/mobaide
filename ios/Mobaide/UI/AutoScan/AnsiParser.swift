@@ -30,12 +30,8 @@ struct AnsiRun: Equatable, Sendable {
     var underline: Bool = false
 }
 
-/// SGR (`ESC[…m`) → styled runs / `AttributedString`. A superset of the
-/// Android `AnsiParser` (which handled only foreground 30-37/90-97 and 256
-/// indices 0-15): this adds background, italic/underline, the 6×6×6 cube
-/// (`index = 16 + 36r + 6g + b`, xterm channel levels `0,95,135,175,215,255`),
-/// the 232-255 grayscale ramp, and 24-bit truecolor — the fuller color coverage
-/// this port targets. Non-SGR CSI sequences are dropped.
+/// SGR (`ESC[…m`) → styled runs / `AttributedString`, matching the Android and
+/// web parsers. Non-SGR CSI sequences are dropped.
 ///
 /// `parse(_:)` is pure and `nonisolated`; the detail model builds
 /// `AttributedString`s off the main actor via `Task.detached`.

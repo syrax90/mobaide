@@ -1850,8 +1850,8 @@ picker. The tab-lifecycle contract — the socket stays open when hidden, web
 sends no `device_id`, and a tab therefore never suppresses a push — is a
 cross-client contract rather than a divergence. Two gaps found in other
 components are filed rather than fixed: the agent's relay events-snapshot
-handler omits `autoscan.list.changed` (CLA-249), and Android's ANSI parser is
-still a 16-colour subset with no fixture consumer (CLA-250).
+handler omits `autoscan.list.changed` (CLA-249). Android's ANSI parser was a
+16-colour subset (CLA-250); it now matches the shared golden too.
 
 WEB-08's divergences are all platform-convention exempt: the paste box and the
 `/pair` deep link (a desktop browser has no camera, as does the setup guide's
