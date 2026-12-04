@@ -9,6 +9,11 @@ description = "Central relay server for Mobaide — WebSocket relay with user-ow
 requires-python = ">=3.12"
 dependencies = [
     "fastapi",
+    # <1.46: opentelemetry-api 1.46.0 makes get_logger() take keyword
+    # arguments only, and FastAPI 0.165.1 still passes them by position, so
+    # every HTTP request fails with a TypeError. FastAPI needs this package.
+    # Remove the cap when a FastAPI release calls get_logger() by keyword.
+    "opentelemetry-api<1.46",
     # >=0.52.1: first release whose "websockets-sansio" implementation (the
     # key __main__.py pins) applies write flow control. Below it send_bytes
     # never parks, MobileClient.send_queue never fills, and a stalled peer's
