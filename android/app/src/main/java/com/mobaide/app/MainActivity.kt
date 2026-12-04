@@ -25,6 +25,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.mobaide.app.data.analytics.AgentPairedConversion
 import com.mobaide.app.data.auth.DevLoginHandoff
 import com.mobaide.app.data.auth.SessionManager
+import com.mobaide.app.data.chat.ChatForkWatcher
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.events.UserEventBus
 import com.mobaide.app.data.local.PreferencesStore
@@ -37,6 +38,7 @@ import com.mobaide.app.data.review.ReviewPromptCoordinator
 import com.mobaide.app.data.securechannel.SecureChannelLifecycle
 import com.mobaide.app.data.securechannel.isValidSessionId
 import com.mobaide.app.notifications.SessionEventService
+import com.mobaide.app.ui.common.AppNotices
 import com.mobaide.app.ui.navigation.AppNavigation
 import com.mobaide.app.ui.review.InAppReviewManager
 import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
@@ -89,6 +91,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var inAppReviewManager: InAppReviewManager
+
+    @Inject
+    lateinit var chatForkWatcher: ChatForkWatcher
 
     @Inject
     lateinit var secureChannelLifecycle: SecureChannelLifecycle
@@ -219,17 +224,19 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalSecureChannelBlock provides secureChannelBlock?.let(SecureChannelCopy::line),
                 ) {
-                    AppNavigation(
-                        sessionManager = sessionManager,
-                        agentSwitchCoordinator = agentSwitchCoordinator,
-                        deepLinkSessionId = deepLinkSessionId,
-                        onDeepLinkConsumed = { deepLinkSessionId.value = null },
-                        onImmediateUpdate = {
-                            lifecycleScope.launch {
-                                inAppUpdateManager.requestImmediateUpdate(this@MainActivity)
-                            }
-                        },
-                    )
+                    AppNotices(notices = chatForkWatcher.notices) {
+                        AppNavigation(
+                            sessionManager = sessionManager,
+                            agentSwitchCoordinator = agentSwitchCoordinator,
+                            deepLinkSessionId = deepLinkSessionId,
+                            onDeepLinkConsumed = { deepLinkSessionId.value = null },
+                            onImmediateUpdate = {
+                                lifecycleScope.launch {
+                                    inAppUpdateManager.requestImmediateUpdate(this@MainActivity)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
