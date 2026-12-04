@@ -27,6 +27,8 @@ export const ENCRYPTION_COPY = {
   tryAgain: 'Try again',
   updateBrowser: 'Update your browser to connect to this computer.',
   fingerprintLabel: 'Key fingerprint',
+  /** Under the fingerprint, which stays collapsed until the user opens it. */
+  fingerprintHint: 'To check it, run mobaide-agent key on the computer. The text must match.',
   replaceKeyTitle: 'This computer has a new key. Replace the saved key?',
   savedKeyLabel: 'Saved key',
   newKeyLabel: 'New key',

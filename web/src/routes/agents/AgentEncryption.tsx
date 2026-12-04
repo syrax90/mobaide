@@ -111,12 +111,6 @@ export function AgentEncryptionRows({ agent }: { agent: Agent }) {
           {state.kind === 'keysUnreadable' && <TryAgainAction />}
         </dd>
       </div>
-      {'fingerprint' in state && (
-        <div>
-          <dt>{ENCRYPTION_COPY.fingerprintLabel}</dt>
-          <dd className="device-id">{state.fingerprint}</dd>
-        </div>
-      )}
     </>
   );
 }
@@ -140,10 +134,13 @@ export function AgentEncryptionDetails({ agent }: { agent: EncryptionSubject }) 
         <SecureSteps />
       )}
       {'fingerprint' in state && (
-        <p className="encryption-fingerprint">
-          <span className="encryption-fingerprint-label">{ENCRYPTION_COPY.fingerprintLabel}</span>
+        // Collapsed: 64 hex digits take much room, and the scanned code already
+        // proved the key. It is for a check against `mobaide-agent key`.
+        <details className="advanced encryption-fingerprint">
+          <summary>{ENCRYPTION_COPY.fingerprintLabel}</summary>
+          <p className="encryption-hint">{ENCRYPTION_COPY.fingerprintHint}</p>
           <code className="device-id">{state.fingerprint}</code>
-        </p>
+        </details>
       )}
       {needsSecureAction(state) && (
         <div className="button-row">
