@@ -58,6 +58,7 @@ from .relay.envelope import (
     MIN_CLIENT_PROTOCOL_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS,
 )
+from .relay.channel_stats import daily_cutoff_day, flush_daily_counts
 from .relay.routing import RoutingTable
 from .security_headers import SecurityHeadersMiddleware
 
@@ -357,8 +358,7 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
         # Retention first: a pending row that crossed the 90-day line while
         # the server was down must be gone before anything resumes it, and
         # the hourly loop's first sweep is an hour away.
-        await _purge_stale_ad_attribution(db)
-        await _purge_old_cloud_voice_usage(db)
+        await _purge_expired_rows(db)
         await app.state.ads_uploader.resume_pending()
 
         # Runs every 60 s; interval is not surfaced in the function signature.
@@ -380,6 +380,9 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
         retention_purge_task = asyncio.create_task(
             _retention_purge_loop(db), name="retention-purge"
         )
+        channel_stats_flush_task = asyncio.create_task(
+            _channel_stats_flush_loop(db), name="channel-stats-flush"
+        )
 
         yield
 
@@ -389,6 +392,7 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
         heartbeat_flush_task.cancel()
         monitoring_task.cancel()
         retention_purge_task.cancel()
+        channel_stats_flush_task.cancel()
         try:
             await cleanup_task
         except asyncio.CancelledError:
@@ -409,6 +413,10 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
             await retention_purge_task
         except asyncio.CancelledError:
             pass
+        try:
+            await channel_stats_flush_task
+        except asyncio.CancelledError:
+            pass
         # Final sweep after the loop is cancelled (no interleaving) and
         # before db.close() so still-connected agents' freshest heartbeats
         # survive the restart.
@@ -416,6 +424,10 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
             await _flush_agent_heartbeats(db, app.state.routing)
         except Exception as exc:
             logger.exception("heartbeat_flush.shutdown_error: %s", exc)
+        try:
+            await flush_daily_counts(db)
+        except Exception as exc:
+            logger.exception("channel_stats_flush.shutdown_error: %s", exc)
         await app.state.cloud_voice_service.aclose()
         await app.state.ads_uploader.aclose()
         await app.state.push_dispatcher.aclose()
@@ -572,6 +584,7 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
     from .relay.agent_ws import router as agent_ws_router
     from .relay.mobile_proxy import router as mobile_proxy_router
     from .relay.mobile_ws import router as mobile_ws_router
+    from .relay.secure_ws import router as secure_ws_router
     from .relay.user_ws import router as user_ws_router
     from .session_mode_order.router import router as session_mode_order_router
     from .shortcuts.router import router as shortcuts_router
@@ -581,6 +594,7 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
     app.include_router(agents_router)
     app.include_router(agent_ws_router)
     app.include_router(mobile_ws_router)
+    app.include_router(secure_ws_router)
     app.include_router(mobile_proxy_router)
     app.include_router(user_ws_router)
     app.include_router(pairing_router)
@@ -684,19 +698,45 @@ async def _purge_old_cloud_voice_usage(db: Database) -> None:
     await db.purge_cloud_voice_usage(usage_cutoff_day())
 
 
+async def _purge_old_secure_channel_daily(db: Database) -> None:
+    await db.purge_secure_channel_daily(daily_cutoff_day())
+
+
+async def _purge_expired_rows(db: Database) -> None:
+    """Enforce the retention the privacy policy promises, whether or not the
+    feature that wrote the rows still runs: 90 days for sign-up click
+    attribution, 35 days for the cloud voice usage counts and the secure
+    channel daily counts. Runs at startup and then hourly."""
+    await _purge_stale_ad_attribution(db)
+    await _purge_old_cloud_voice_usage(db)
+    await _purge_old_secure_channel_daily(db)
+
+
 async def _retention_purge_loop(db: Database) -> None:
-    """Hourly: enforce the retention the privacy policy promises, whether or
-    not the feature that wrote the rows still runs: 90 days for sign-up click
-    attribution, 35 days for the cloud voice usage counts."""
+    """Hourly: ``_purge_expired_rows``."""
     while True:
         try:
             await asyncio.sleep(3600)
-            await _purge_stale_ad_attribution(db)
-            await _purge_old_cloud_voice_usage(db)
+            await _purge_expired_rows(db)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.exception("retention_purge.error: %s", exc)
+
+
+_CHANNEL_STATS_FLUSH_SECONDS = 60
+
+
+async def _channel_stats_flush_loop(db: Database) -> None:
+    """Every minute: write the secure channel daily counts held in memory."""
+    while True:
+        try:
+            await asyncio.sleep(_CHANNEL_STATS_FLUSH_SECONDS)
+            await flush_daily_counts(db)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("channel_stats_flush.error: %s", exc)
 
 
 async def _account_deletion_sweeper_loop(

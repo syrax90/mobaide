@@ -153,6 +153,9 @@ struct AuthRepository: Sendable {
         guard let userToken = userIdentityStore.getUserAccessToken() else {
             throw APIError(code: -1, errorBody: "Not signed in")
         }
+        guard WireID.isValidAgentId(agentId) else {
+            throw APIError(code: -1, errorBody: "This agent ID is not valid")
+        }
         let requestUserId = userIdentityStore.getUserId()
         if await sessionManager.isLoggedIn() {
             await sessionManager.agentDisconnect()
@@ -209,7 +212,11 @@ struct AuthRepository: Sendable {
 
     func isLoggedIn() async -> Bool { await sessionManager.isLoggedIn() }
 
-    func userLogout() async { await sessionManager.userLogout() }
+    func userLogout(rememberedUserId: String? = nil) async {
+        await sessionManager.userLogout(rememberedUserId: rememberedUserId)
+    }
+
+    func getUserId() -> String? { userIdentityStore.getUserId() }
 
     func logout() async { await sessionManager.forceLogout() }
 

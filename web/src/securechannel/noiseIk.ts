@@ -5,7 +5,7 @@
  * (https://noiseprotocol.org/noise.html). X25519, AES-256-GCM, SHA-256 and HMAC
  * come from WebCrypto; this module holds only the handshake logic. A device
  * never answers a handshake, so the responder side does not exist here.
- * PROTOCOL.md "proto-v8" is the contract. Nothing in the app uses this yet.
+ * PROTOCOL.md "proto-v8" is the contract.
  */
 
 export type Bytes = Uint8Array<ArrayBuffer>;

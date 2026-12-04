@@ -1,0 +1,446 @@
+package com.mobaide.app.ui.securechannel
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mobaide.app.data.securechannel.AgentSecurityState
+import com.mobaide.app.ui.agents.ParsedQrPairingPayload
+import com.mobaide.app.ui.agents.rememberQrPairingScanner
+import com.mobaide.app.ui.common.pixel.PixelAlertDialog
+import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
+import com.mobaide.app.ui.common.pixel.PixelButton
+import com.mobaide.app.ui.common.pixel.PixelButtonStyle
+import com.mobaide.app.ui.common.pixel.PixelTextButton
+import com.mobaide.app.ui.theme.ChromeFontFamily
+import com.mobaide.app.ui.theme.MobaideTheme
+import com.mobaide.app.ui.theme.pixel
+
+@Composable
+private fun stateColor(state: AgentSecurityState): Color = when {
+    state is AgentSecurityState.Encrypted -> MaterialTheme.pixel.statusRunning
+    state.isBlocking -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+@Composable
+fun AgentSecurityLine(state: AgentSecurityState, modifier: Modifier = Modifier) {
+    val color = stateColor(state)
+    Row(
+        modifier = modifier.testTag("agent_security_line"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = when {
+                state is AgentSecurityState.Encrypted -> Icons.Default.Lock
+                state.isBlocking -> Icons.Default.Warning
+                else -> Icons.Default.LockOpen
+            },
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = SecureChannelCopy.line(state),
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+        )
+    }
+}
+
+/**
+ * The action that a state offers, or nothing: "Secure this computer" opens the
+ * steps, and "Try again" reads the key store again.
+ */
+@Composable
+fun AgentSecurityAction(
+    state: AgentSecurityState,
+    onSecure: () -> Unit,
+    onRetryKeys: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when (state) {
+        is AgentSecurityState.Encrypted, AgentSecurityState.UpdateComputer -> Unit
+        AgentSecurityState.KeysUnreadable -> PixelTextButton(
+            onClick = onRetryKeys,
+            modifier = modifier.testTag("agent_security_retry"),
+        ) { Text(SecureChannelCopy.TRY_AGAIN) }
+        AgentSecurityState.NotEncrypted,
+        AgentSecurityState.OtherAccount,
+        is AgentSecurityState.DeviceRemoved,
+        is AgentSecurityState.KeyChanged,
+        -> PixelTextButton(
+            onClick = onSecure,
+            modifier = modifier.testTag("agent_security_secure"),
+        ) { Text(SecureChannelCopy.SECURE_ACTION) }
+    }
+}
+
+@Composable
+fun SecureStepsDialog(
+    state: AgentSecurityState,
+    onScan: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    PixelAlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                when (state) {
+                    is AgentSecurityState.DeviceRemoved -> SecureChannelCopy.DEVICE_REMOVED
+                    is AgentSecurityState.KeyChanged -> SecureChannelCopy.KEY_CHANGED
+                    AgentSecurityState.OtherAccount -> SecureChannelCopy.OTHER_ACCOUNT
+                    else -> SecureChannelCopy.SECURE_ACTION
+                },
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state is AgentSecurityState.KeyChanged) {
+                    Text(SecureChannelCopy.KEY_CHANGED_STEPS)
+                } else {
+                    Text(SecureChannelCopy.STEP_RUN)
+                    Text(SecureChannelCopy.STEP_SCAN)
+                }
+            }
+        },
+        confirmButton = {
+            PixelButton(text = SecureChannelCopy.SCAN_ACTION, onClick = onScan)
+        },
+        dismissButton = {
+            PixelTextButton(onClick = onDismiss) { Text(SecureChannelCopy.CANCEL) }
+        },
+    )
+}
+
+@Composable
+fun EnrolmentDialogs(
+    state: EnrolDialogState,
+    onConfirmReplace: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    when (state) {
+        EnrolDialogState.Hidden -> Unit
+        is EnrolDialogState.Working -> PixelAlertDialog(
+            onDismissRequest = {},
+            title = { Text(SecureChannelCopy.WORKING_TITLE) },
+            text = {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    PixelBlinkCursor()
+                }
+            },
+            confirmButton = {},
+        )
+        is EnrolDialogState.ConfirmReplace -> PixelAlertDialog(
+            onDismissRequest = onDismiss,
+            // No title slot: a long title does not scroll, and in landscape it
+            // took half of the dialog. The question is the heading of one
+            // scrolling body, so the name, both fingerprints and the warning
+            // are reachable in one scroll, and the buttons stay in view.
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = SecureChannelCopy.REPLACE_TITLE,
+                        modifier = Modifier
+                            .testTag("enrol_replace_question")
+                            .semantics { heading() },
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    if (state.agentName.isNotBlank()) {
+                        Text(
+                            text = state.agentName,
+                            modifier = Modifier.testTag("enrol_replace_computer"),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                    Text(
+                        text = SecureChannelCopy.savedKey(state.savedFingerprint),
+                        modifier = Modifier.testTag("enrol_replace_saved_key"),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = ChromeFontFamily,
+                    )
+                    Text(
+                        text = SecureChannelCopy.newKey(state.newFingerprint),
+                        modifier = Modifier.testTag("enrol_replace_new_key"),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = ChromeFontFamily,
+                    )
+                    Text(SecureChannelCopy.REPLACE_TEXT)
+                }
+            },
+            confirmButton = {
+                PixelButton(
+                    text = SecureChannelCopy.REPLACE_CONFIRM,
+                    onClick = onConfirmReplace,
+                    modifier = Modifier.testTag("enrol_replace_confirm"),
+                    style = PixelButtonStyle.Danger,
+                )
+            },
+            dismissButton = {
+                PixelTextButton(onClick = onDismiss) { Text(SecureChannelCopy.CANCEL) }
+            },
+        )
+        is EnrolDialogState.Done -> PixelAlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(SecureChannelCopy.ENCRYPTED) },
+            text = {
+                Text(
+                    if (state.afterPairing) {
+                        SecureChannelCopy.pairedDone(state.agentName)
+                    } else {
+                        SecureChannelCopy.ENCRYPTED_DETAIL
+                    },
+                )
+            },
+            confirmButton = {
+                PixelTextButton(onClick = onDismiss) { Text("OK") }
+            },
+        )
+        is EnrolDialogState.Failed -> PixelAlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(SecureChannelCopy.FAILED_TITLE) },
+            text = { Text(state.message) },
+            confirmButton = {
+                PixelButton(text = "Close", onClick = onDismiss)
+            },
+        )
+    }
+}
+
+/**
+ * The secure channel of the connected computer on its settings screen: the
+ * state, what it means, the fingerprint of the pinned key, and the action.
+ */
+@Composable
+fun AgentSecuritySection(
+    state: AgentSecurityState?,
+    onSecure: () -> Unit,
+    onRetryKeys: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (state == null) return
+    Column(
+        modifier = modifier
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("agent_security_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text = SecureChannelCopy.SECTION_TITLE, style = MaterialTheme.typography.titleMedium)
+        Text(
+            text = SecureChannelCopy.line(state),
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium,
+            color = stateColor(state),
+        )
+        when (state) {
+            is AgentSecurityState.Encrypted -> Note(SecureChannelCopy.ENCRYPTED_DETAIL)
+            AgentSecurityState.NotEncrypted,
+            AgentSecurityState.OtherAccount,
+            is AgentSecurityState.DeviceRemoved,
+            -> {
+                Note(SecureChannelCopy.STEP_RUN)
+                Note(SecureChannelCopy.STEP_SCAN)
+            }
+            is AgentSecurityState.KeyChanged -> Note(SecureChannelCopy.KEY_CHANGED_STEPS)
+            AgentSecurityState.UpdateComputer, AgentSecurityState.KeysUnreadable -> Unit
+        }
+        val fingerprint = when (state) {
+            is AgentSecurityState.Encrypted -> state.fingerprint
+            is AgentSecurityState.DeviceRemoved -> state.fingerprint
+            is AgentSecurityState.KeyChanged -> state.fingerprint
+            else -> null
+        }
+        if (fingerprint != null) {
+            Note(SecureChannelCopy.FINGERPRINT_LABEL)
+            SelectionContainer {
+                Text(
+                    text = fingerprint,
+                    modifier = Modifier.testTag("agent_key_fingerprint"),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = ChromeFontFamily,
+                )
+            }
+        }
+        AgentSecurityAction(state = state, onSecure = onSecure, onRetryKeys = onRetryKeys)
+    }
+}
+
+@Composable
+private fun Note(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/**
+ * A banner for a state in which the connection to the computer cannot work:
+ * the device was removed, the key changed, or the keys cannot be read. It
+ * shows nothing in every other state.
+ */
+@Composable
+fun SecureChannelNotice(
+    state: AgentSecurityState?,
+    onSecure: () -> Unit,
+    onRetryKeys: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (state == null || !state.isBlocking) return
+    // A column: at a large font scale a button beside the message would squeeze it.
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.errorContainer)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .testTag("secure_channel_notice"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = SecureChannelCopy.line(state),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        AgentSecurityAction(
+            state = state,
+            onSecure = onSecure,
+            onRetryKeys = onRetryKeys,
+            modifier = Modifier.align(Alignment.End),
+        )
+    }
+}
+
+/**
+ * [SecureChannelNotice] for the connected computer, with its scanner and its
+ * dialogs. A drop-in for the screens that show the connection errors of the
+ * computer, so it gets its ViewModel by itself, as `GraceBannerSection` does.
+ */
+@Composable
+fun SecureChannelNoticeSection(
+    modifier: Modifier = Modifier,
+    viewModel: AgentSecurityViewModel = hiltViewModel(),
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    AgentSecurityHost(
+        uiState = uiState,
+        canScan = uiState.security?.isBlocking == true,
+        onScanResult = viewModel::onScanResult,
+        onConfirmReplace = viewModel::confirmReplace,
+        onDismissEnrol = viewModel::dismissEnrol,
+    ) { onSecure ->
+        SecureChannelNotice(
+            state = uiState.security,
+            onSecure = onSecure,
+            onRetryKeys = viewModel::retryKeys,
+            modifier = modifier,
+        )
+    }
+}
+
+/**
+ * Gives [content] the "Secure this computer" action: it shows the steps, opens
+ * the QR scanner, and shows the dialogs of the enrolment that follows. The
+ * scanner is made only while [canScan] is true, because making it asks Play
+ * services for the scanner module.
+ */
+@Composable
+fun AgentSecurityHost(
+    uiState: AgentSecurityUiState,
+    canScan: Boolean,
+    onScanResult: (Result<ParsedQrPairingPayload>) -> Unit,
+    onConfirmReplace: () -> Unit,
+    onDismissEnrol: () -> Unit,
+    content: @Composable (onSecure: () -> Unit) -> Unit,
+) {
+    val scanner = if (canScan) rememberQrPairingScanner() else null
+    var showSteps by remember { mutableStateOf(false) }
+    // The steps close when the state that offered them is gone.
+    LaunchedEffect(uiState.security) {
+        if (uiState.security == null || uiState.security is AgentSecurityState.Encrypted) showSteps = false
+    }
+
+    content { showSteps = true }
+
+    val security = uiState.security
+    if (showSteps && security != null) {
+        SecureStepsDialog(
+            state = security,
+            onScan = {
+                showSteps = false
+                scanner?.launch(onScanResult)
+            },
+            onDismiss = { showSteps = false },
+        )
+    }
+    EnrolmentDialogs(
+        state = uiState.enrol,
+        onConfirmReplace = onConfirmReplace,
+        onDismiss = onDismissEnrol,
+    )
+}
+
+private const val PREVIEW_FINGERPRINT =
+    "3f1a 9c0e 77b2 4d5a 0e1f 8a6b c3d4 e5f6 0718 293a 4b5c 6d7e 8f90 a1b2 c3d4 e5f6"
+
+@Composable
+private fun AgentSecurityPreviewContent() {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        AgentSecurityLine(AgentSecurityState.Encrypted(PREVIEW_FINGERPRINT))
+        AgentSecurityLine(AgentSecurityState.NotEncrypted)
+        AgentSecurityLine(AgentSecurityState.UpdateComputer)
+        SecureChannelNotice(AgentSecurityState.KeyChanged(PREVIEW_FINGERPRINT), onSecure = {}, onRetryKeys = {})
+        SecureChannelNotice(AgentSecurityState.KeysUnreadable, onSecure = {}, onRetryKeys = {})
+        AgentSecuritySection(AgentSecurityState.Encrypted(PREVIEW_FINGERPRINT), onSecure = {}, onRetryKeys = {})
+        AgentSecuritySection(AgentSecurityState.NotEncrypted, onSecure = {}, onRetryKeys = {})
+    }
+}
+
+@Preview(name = "Secure channel light", showBackground = true, backgroundColor = 0xFFF4F4F4)
+@Composable
+private fun AgentSecurityPreviewLight() {
+    MobaideTheme(darkTheme = false) { AgentSecurityPreviewContent() }
+}
+
+@Preview(name = "Secure channel dark", showBackground = true, backgroundColor = 0xFF121212)
+@Composable
+private fun AgentSecurityPreviewDark() {
+    MobaideTheme(darkTheme = true) { AgentSecurityPreviewContent() }
+}

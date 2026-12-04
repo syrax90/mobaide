@@ -31,6 +31,9 @@ import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.data.repository.ShortcutsRepository
 import com.mobaide.app.data.repository.TemplatesRepository
 import com.mobaide.app.data.repository.VersionGateRepository
+import com.mobaide.app.data.securechannel.SecureChannelManager
+import com.mobaide.app.data.securechannel.SecureDialer
+import com.mobaide.app.data.securechannel.SecureSocketOpener
 import com.mobaide.app.data.security.TrustKeyPinning
 import dagger.Module
 import dagger.Provides
@@ -59,6 +62,9 @@ object RepositoryModule {
         tokenStore: TokenStore,
         sessionManager: SessionManager,
         userIdentityStore: UserIdentityStore,
+        secureChannelManager: SecureChannelManager,
+        secureDialer: SecureDialer,
+        secureSockets: SecureSocketOpener,
     ): WebSocketManager {
         return WebSocketManager(
             client = client,
@@ -66,7 +72,15 @@ object RepositoryModule {
             sessionManager = sessionManager,
             userIdentityStore = userIdentityStore,
             userClient = userClient,
-        )
+            secureDialer = secureDialer,
+            secureSockets = secureSockets,
+        ).also { manager ->
+            // A new pin moves each live connection of that agent to the secure
+            // route at once. The live connections are those of the connected agent.
+            secureChannelManager.addPolicyListener { agentId ->
+                if (agentId == null || agentId == tokenStore.getAgentId()) manager.reconnectAgentConnections()
+            }
+        }
     }
 
     @Provides
@@ -76,8 +90,15 @@ object RepositoryModule {
         userIdentityStore: UserIdentityStore,
         sessionManager: SessionManager,
         deviceIdentityStore: DeviceIdentityStore,
+        secureChannelManager: SecureChannelManager,
     ): AuthRepository {
-        return AuthRepository(centralApi, userIdentityStore, sessionManager, deviceIdentityStore)
+        return AuthRepository(
+            centralApi,
+            userIdentityStore,
+            sessionManager,
+            deviceIdentityStore,
+            secureChannelManager,
+        )
     }
 
     @Provides
@@ -95,8 +116,9 @@ object RepositoryModule {
         restApi: RestApi,
         webSocketManager: WebSocketManager,
         eventBus: AgentEventBus,
+        sessionManager: SessionManager,
     ): SessionRepository {
-        return SessionRepository(restApi, webSocketManager, eventBus)
+        return SessionRepository(restApi, webSocketManager, eventBus, sessionManager)
     }
 
     @Provides
@@ -111,14 +133,19 @@ object RepositoryModule {
         restApi: RestApi,
         eventBus: AgentEventBus,
         autoScanWsClient: AutoScanWsClient,
+        sessionManager: SessionManager,
     ): AutoScanRepository {
-        return AutoScanRepository(restApi, eventBus, autoScanWsClient)
+        return AutoScanRepository(restApi, eventBus, autoScanWsClient, sessionManager)
     }
 
     @Provides
     @Singleton
-    fun provideWorkspacesRepository(restApi: RestApi, eventBus: AgentEventBus): WorkspacesRepository {
-        return WorkspacesRepository(restApi, eventBus)
+    fun provideWorkspacesRepository(
+        restApi: RestApi,
+        eventBus: AgentEventBus,
+        sessionManager: SessionManager,
+    ): WorkspacesRepository {
+        return WorkspacesRepository(restApi, eventBus, sessionManager)
     }
 
     @Provides

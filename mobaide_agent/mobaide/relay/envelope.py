@@ -9,6 +9,8 @@ Channel types:
     0x03  events         -- session_id_len=0, payload = JSON text
     0x04  autoscan       -- session_id = per-mobile subscription id, payload = JSON text
     0x10  control        -- session_id_len=0, payload = JSON control message
+    0x20  secure         -- session_id = connection id, payload = one handshake
+                           message or one record of a secure channel (opaque)
 
 Note: intentionally duplicated — the two packages are independent and cannot share code.
 """
@@ -19,17 +21,25 @@ CH_SESSIONS_LIST = 0x02
 CH_EVENTS = 0x03
 CH_AUTOSCAN = 0x04
 CH_CONTROL = 0x10
+CH_SECURE = 0x20
 
 # Wire-contract version. Single integer, monotonically incremented on any
 # breaking change to the JSON shapes carried over CH_CONTROL or CH_EVENTS,
 # or to the binary frame layout on CH_SESSION_IO. Mirrored in the matching
 # central_server envelope module — CI enforces equality.
-PROTOCOL_VERSION: int = 7
+PROTOCOL_VERSION: int = 8
 MIN_CLIENT_PROTOCOL_VERSION: int = 6
-SUPPORTED_PROTOCOL_VERSIONS: tuple[int, ...] = (6, 7)
+SUPPORTED_PROTOCOL_VERSIONS: tuple[int, ...] = (6, 7, 8)
+# First version whose agents answer secure channel connections.
+SECURE_CHANNEL_MIN_PROTOCOL_VERSION: int = 8
 
 # Application-private close codes (RFC 6455 §7.4.2).
 PROTOCOL_INCOMPATIBLE_CLOSE_CODE = 4002
+# Secure channel close codes (PROTOCOL.md, "Secure channel close codes").
+SECURE_CHANNEL_CLOSE_CODE_MIN = 4020
+SECURE_CHANNEL_CLOSE_CODE_MAX = 4027
+SECURE_CHANNEL_QUEUE_FULL_CLOSE_CODE = 4025
+SECURE_CHANNEL_UNAVAILABLE_CLOSE_CODE = 4028
 
 _VALID_CHANNELS = {
     CH_SESSION_IO,
@@ -37,6 +47,7 @@ _VALID_CHANNELS = {
     CH_EVENTS,
     CH_AUTOSCAN,
     CH_CONTROL,
+    CH_SECURE,
 }
 
 

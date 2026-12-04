@@ -85,6 +85,116 @@ def encode_qr_payload(
     return f"MOBA1|{relay_url}|{nonce}|{trust_key_fp}|{exp_unix}"
 
 
+PAIRING_QR_VERSION_ENV = "MOBAIDE_AGENT_PAIRING_QR_VERSION"
+ENROLMENT_QR_TTL_SECONDS = 600
+_HEX_32_BYTES = re.compile(r"\A[0-9a-f]{64}\Z")
+_AGENT_ID = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
+
+
+@dataclass(frozen=True)
+class ParsedQrPayloadV2:
+    """In-memory form of a ``MOBA2|...`` QR text.
+
+    Exactly one of ``nonce`` and ``agent_id`` is set: a pairing QR has the
+    relay nonce, an enrolment QR of a paired agent has the agent ID.
+    """
+
+    relay_url: str
+    nonce: str
+    trust_key_fp: str
+    exp_unix: int
+    agent_key: str
+    pairing_secret: str
+    agent_id: str
+
+
+def encode_qr_payload_v2(
+    *,
+    relay_url: str,
+    nonce: str,
+    trust_key_fp: str,
+    exp_unix: int,
+    agent_key: bytes,
+    pairing_secret: bytes,
+    agent_id: str = "",
+) -> str:
+    """Build the ``MOBA2|...`` QR text.
+
+    The agent adds its key and the one-time pairing secret here, on the
+    computer. The relay never receives either value.
+    """
+    if bool(nonce) == bool(agent_id):
+        raise ValueError("a version 2 QR has a nonce or an agent ID, not both")
+    return (
+        f"MOBA2|{relay_url}|{nonce}|{trust_key_fp}|{exp_unix}"
+        f"|{agent_key.hex()}|{pairing_secret.hex()}|{agent_id}"
+    )
+
+
+def pairing_qr_version(prefix: Path | None = None) -> int:
+    """The version of the pairing QR this computer shows: 1 until the setting says 2.
+
+    Version 2 stays off by default because an app from before the secure
+    channel cannot read it. The process environment wins over the agent's
+    env file.
+    """
+    raw = os.environ.get(PAIRING_QR_VERSION_ENV, "").strip()
+    if not raw and prefix is not None:
+        from ._env_writer import env_path_for_prefix, parse_env_file
+
+        try:
+            raw = parse_env_file(env_path_for_prefix(prefix)).get(
+                PAIRING_QR_VERSION_ENV, ""
+            ).strip()
+        except OSError:
+            raw = ""
+    return 2 if raw == "2" else 1
+
+
+def pairing_display_payload(
+    payload: str, *, prefix: Path, secure_dir: Path | None = None
+) -> str:
+    """The text that a pairing QR on this computer shows for ``payload``.
+
+    The relay's version 1 text, or with the version 2 setting the same data
+    plus the agent key and a new one-time pairing secret. Each call makes a
+    new secret, so each QR on screen has its own. When the key store cannot
+    be used the version 1 text is shown: pairing then works without the
+    secure channel, and nothing here raises.
+    """
+    if pairing_qr_version(prefix) != 2:
+        return payload
+    parsed = parse_qr_payload(payload)
+    if parsed is None:
+        return payload
+    from mobaide.agent.install_paths import state_prefix
+    from mobaide.secure_channel.store import (
+        SecureStoreError,
+        load_or_create_agent_key,
+        new_pairing_secret,
+        secure_channel_dir,
+    )
+
+    directory = secure_dir or secure_channel_dir(state_prefix())
+    try:
+        agent_key = load_or_create_agent_key(directory)
+        secret = new_pairing_secret(directory, expires_at_unix=parsed.exp_unix)
+    except (SecureStoreError, OSError) as exc:
+        sys.stderr.write(
+            f"[mobaide-agent] Secure channel keys are not usable ({exc}); "
+            "showing a pairing code without them.\n"
+        )
+        return payload
+    return encode_qr_payload_v2(
+        relay_url=parsed.relay_url,
+        nonce=parsed.nonce,
+        trust_key_fp=parsed.trust_key_fp,
+        exp_unix=parsed.exp_unix,
+        agent_key=agent_key.public_key,
+        pairing_secret=secret,
+    )
+
+
 DEFAULT_PAIRING_WEB_ORIGIN = "https://app.mobaide.com"
 
 PAIRING_WEB_ORIGIN_ENV = "MOBAIDE_AGENT_PAIR_WEB_ORIGIN"
@@ -111,7 +221,7 @@ def pairing_web_origin() -> str:
 
 
 def format_pairing_link(payload: str) -> str:
-    """Build the browser pairing link for a ``MOBA1|...`` payload.
+    """Build the browser pairing link for a ``MOBA1|...`` or ``MOBA2|...`` payload.
 
     The payload rides in the fragment, base64url-encoded without padding: a
     raw ``|`` is not a legal URL character and terminal linkifiers stop at it,
@@ -145,6 +255,11 @@ def _stream_can_encode(out, text: str) -> bool:
     return True
 
 
+_UPDATE_APP_HINT = (
+    "[mobaide-agent] If the app says this is not a Mobaide pairing code, "
+    "update the app.\n"
+)
+
 _UNPRINTABLE_HINT = (
     "[mobaide-agent] The pairing code contains characters this console cannot "
     "render — scan the QR above instead.\n"
@@ -177,12 +292,14 @@ def write_pairing_hints(payload: str, *, stream=None) -> None:
     link = format_pairing_link(payload)
     if not _stream_can_encode(out, payload) or not _stream_can_encode(out, link):
         out.write(_UNPRINTABLE_HINT)
-        out.flush()
-        return
-    out.write("[mobaide-agent] Pairing code (copy this entire line):\n")
-    out.write(f"{payload}\n")
-    out.write("[mobaide-agent] Or open this link in a browser:\n")
-    out.write(f"{link}\n")
+    else:
+        out.write("[mobaide-agent] Pairing code (copy this entire line):\n")
+        out.write(f"{payload}\n")
+        out.write("[mobaide-agent] Or open this link in a browser:\n")
+        out.write(f"{link}\n")
+    if payload.startswith("MOBA2|"):
+        # An app from before proto-v8 reads only MOBA1 and says so in these words.
+        out.write(_UPDATE_APP_HINT)
     out.flush()
 
 
@@ -191,6 +308,52 @@ _EXP_UNIX_PATTERN = re.compile(r"\A[+-]?[0-9]+\Z")
 _INT64_MIN = -(2**63)
 
 _INT64_MAX = 2**63 - 1
+
+
+def _parse_exp_unix(exp_str: str) -> int | None:
+    if not _EXP_UNIX_PATTERN.match(exp_str):
+        return None
+    try:
+        exp_unix = int(exp_str)
+    except ValueError:
+        return None
+    return exp_unix if _INT64_MIN <= exp_unix <= _INT64_MAX else None
+
+
+def parse_qr_payload_v2(text: str) -> ParsedQrPayloadV2 | None:
+    """Parse a ``MOBA2|...`` text. Returns None on any malformedness.
+
+    Pinned across the implementations by
+    ``tests/protocol_fixtures/pairing/qr_payload_v2.json``: exactly eight
+    fields; ``relay_url`` and ``trust_key_fp`` non-blank once trimmed; the
+    agent key and the pairing secret are 64 lowercase hex characters; exactly
+    one of ``nonce`` and ``agent_id`` is non-blank; an agent ID has 1 to 64
+    characters from ``[A-Za-z0-9_-]``.
+    """
+    parts = text.split("|")
+    if len(parts) != 8 or parts[0] != "MOBA2":
+        return None
+    _, relay_url, nonce, trust_key_fp, exp_str, agent_key, secret, agent_id = parts
+    if not relay_url.strip() or not trust_key_fp.strip():
+        return None
+    if bool(nonce.strip()) == bool(agent_id.strip()):
+        return None
+    if agent_id and not _AGENT_ID.match(agent_id):
+        return None
+    if not _HEX_32_BYTES.match(agent_key) or not _HEX_32_BYTES.match(secret):
+        return None
+    exp_unix = _parse_exp_unix(exp_str)
+    if exp_unix is None:
+        return None
+    return ParsedQrPayloadV2(
+        relay_url=relay_url,
+        nonce=nonce,
+        trust_key_fp=trust_key_fp,
+        exp_unix=exp_unix,
+        agent_key=agent_key,
+        pairing_secret=secret,
+        agent_id=agent_id,
+    )
 
 
 def parse_qr_payload(text: str) -> ParsedQrPayload | None:

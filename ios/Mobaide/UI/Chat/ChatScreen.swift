@@ -116,7 +116,7 @@ struct ChatScreen: View {
                 dock.layoutPriority(1)
             }
             if !model.isLive && !model.sessionClosed {
-                ChatOverlayChip(text: "Reconnecting…")
+                ChatOverlayChip(text: container.reconnectingText())
             }
             SideDrawer(isOpen: $drawerOpen, dragTranslation: drawerDrag) {
                 SessionsPanel(

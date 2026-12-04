@@ -45,6 +45,8 @@ from .pairing_qr import (
     compute_trust_key_fp,
     encode_qr_payload,
     load_pending_pairing,
+    pairing_display_payload,
+    pairing_qr_version,
     parse_qr_payload,
     render_qr_to_terminal,
     save_pending_pairing,
@@ -439,7 +441,11 @@ async def write_credentials_to_env(
     restrict_perms(env_path)
 
 
-async def _render_pending_to_stdout(pending: PendingPairing) -> None:
+async def _render_pending_to_stdout(
+    pending: PendingPairing,
+    prefix: Path | None = None,
+    secure_dir: Path | None = None,
+) -> None:
     """Print the QR, the pasteable payload and the browser link for operators.
 
     The stdout QR is a convenience for operators tailing the service log
@@ -458,11 +464,31 @@ async def _render_pending_to_stdout(pending: PendingPairing) -> None:
     incident).
     """
     try:
+        if (
+            prefix is not None
+            and pairing_qr_version(prefix) == 2
+            and not sys.stdout.isatty()
+        ):
+            # A version 2 code holds a pairing secret, and this output is the
+            # service log. The interactive command shows the code instead.
+            sys.stdout.write(
+                "[mobaide-agent] A pairing code is ready. Run 'mobaide-agent "
+                "show-qr' on this computer to see it.\n"
+            )
+            sys.stdout.flush()
+            return
         sys.stdout.write(
             "[mobaide-agent] Pairing QR — scan from the Mobaide mobile app:\n"
         )
-        render_qr_to_terminal(pending.qr_payload)
-        write_pairing_hints(pending.qr_payload)
+        shown_payload = (
+            pending.qr_payload
+            if prefix is None
+            else pairing_display_payload(
+                pending.qr_payload, prefix=prefix, secure_dir=secure_dir
+            )
+        )
+        render_qr_to_terminal(shown_payload)
+        write_pairing_hints(shown_payload)
         sys.stdout.write(
             f"[mobaide-agent] Pairing nonce expires at {pending.expires_at}\n"
         )
@@ -503,6 +529,7 @@ async def run_pairing_monitor(
     relay_server_url: str,
     current_agent_id: str | None = None,
     on_paired: Callable[[PairingClaim], Awaitable[None]] | None = None,
+    secure_channel_dir: Path | None = None,
 ) -> None:
     """Drive the pairing flow until paired or cancelled.
 
@@ -671,7 +698,9 @@ async def run_pairing_monitor(
                         save_pending_pairing(layout, pending)
                         unsaved = None
                     dropped_after_403 = False
-                    await _render_pending_to_stdout(pending)
+                    await _render_pending_to_stdout(
+                        pending, layout.prefix, secure_channel_dir
+                    )
                     wait_started = time.monotonic()
                     claim = await conn.wait_for_claim(
                         timeout_s=timeout_s,

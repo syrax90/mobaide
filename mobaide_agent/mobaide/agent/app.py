@@ -65,6 +65,8 @@ from mobaide.voice.cleanup import (
 from mobaide.voice.models import VOICE_CAPABILITIES
 from mobaide.voice.router import router as voice_router
 from mobaide.voice.service import VoiceService
+from mobaide.secure_channel.state import load_secure_channel_state
+from mobaide.secure_channel.store import secure_channel_dir
 
 from .auth.jwt_service import JwtService
 from .auth.router import router as auth_router
@@ -333,6 +335,7 @@ async def _start_relay_in_process(
         broadcaster=app.state.broadcaster,
         app_state=app.state,
         allow_insecure_ws=allow_insecure_ws,
+        secure_channel=getattr(app.state, "secure_channel", None),
     )
     if updater is not None:
         relay_client.set_manifest_update_callback(updater.consider_manifest)
@@ -494,6 +497,11 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         asyncio.get_running_loop().run_in_executor(
             PROBE_POOL, build_chat_capabilities, app.state.chat_agents
         )
+        # The agent key is made here at the first start; the device list is
+        # the authority on which device may open a secure channel.
+        app.state.secure_channel = await asyncio.to_thread(
+            load_secure_channel_state, state_prefix(test_mode=config.is_test_mode)
+        )
         app.state.pairing_task = None
         if relay_cfg is not None and not pairing_pending:
             await _start_relay_in_process(app, relay_cfg)
@@ -587,6 +595,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                     relay_server_url=relay_cfg.server_url,
                     current_agent_id=relay_cfg.agent_id or None,
                     on_paired=_on_paired,
+                    secure_channel_dir=secure_channel_dir(
+                        state_prefix(test_mode=app.state.config.is_test_mode)
+                    ),
                 ),
                 name="pairing-monitor",
             )
@@ -809,6 +820,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
 
     app.state.config = config
     app.state.pairing_pending = pairing_pending
+    # Loaded at startup (lifespan), not here: tools that only build the app,
+    # such as the OpenAPI dump, must not make a key in the install prefix.
+    app.state.secure_channel = None
 
     # Mutable, file-backed workspaces store (seeds from PROJECTS env var on
     # first boot, then file wins forever). Every downstream consumer

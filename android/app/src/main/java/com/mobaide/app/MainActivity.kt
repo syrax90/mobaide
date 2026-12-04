@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,9 +34,13 @@ import com.mobaide.app.data.repository.ServerCompatibility
 import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.data.repository.VersionGateRepository
 import com.mobaide.app.data.review.ReviewPromptCoordinator
+import com.mobaide.app.data.securechannel.SecureChannelLifecycle
+import com.mobaide.app.data.securechannel.isValidSessionId
 import com.mobaide.app.notifications.SessionEventService
 import com.mobaide.app.ui.navigation.AppNavigation
 import com.mobaide.app.ui.review.InAppReviewManager
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.update.InAppUpdateManager
 import dagger.hilt.android.AndroidEntryPoint
@@ -85,6 +90,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var inAppReviewManager: InAppReviewManager
 
+    @Inject
+    lateinit var secureChannelLifecycle: SecureChannelLifecycle
+
     /** When the review card was last launched, on the monotonic clock; 0 before the first one. */
     private var reviewLaunchedAtMs = 0L
 
@@ -100,6 +108,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        secureChannelLifecycle.start()
         agentEventBus.start()
         userEventBus.start()
         // Arm the conversion window at launch, before any sign-in, so a
@@ -204,18 +213,24 @@ class MainActivity : ComponentActivity() {
                 )
                 onDispose {}
             }
+            val secureChannelBlock by secureChannelLifecycle.connectedAgentBlock
+                .collectAsStateWithLifecycle(initialValue = null)
             MobaideTheme(darkTheme = darkTheme) {
-                AppNavigation(
-                    sessionManager = sessionManager,
-                    agentSwitchCoordinator = agentSwitchCoordinator,
-                    deepLinkSessionId = deepLinkSessionId,
-                    onDeepLinkConsumed = { deepLinkSessionId.value = null },
-                    onImmediateUpdate = {
-                        lifecycleScope.launch {
-                            inAppUpdateManager.requestImmediateUpdate(this@MainActivity)
-                        }
-                    },
-                )
+                CompositionLocalProvider(
+                    LocalSecureChannelBlock provides secureChannelBlock?.let(SecureChannelCopy::line),
+                ) {
+                    AppNavigation(
+                        sessionManager = sessionManager,
+                        agentSwitchCoordinator = agentSwitchCoordinator,
+                        deepLinkSessionId = deepLinkSessionId,
+                        onDeepLinkConsumed = { deepLinkSessionId.value = null },
+                        onImmediateUpdate = {
+                            lifecycleScope.launch {
+                                inAppUpdateManager.requestImmediateUpdate(this@MainActivity)
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -241,7 +256,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeSessionExtra(intent: Intent?) {
-        val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() }
+        // The ID goes into routes: one that could change their shape is dropped here.
+        val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() && isValidSessionId(it) }
         if (sessionId != null) {
             deepLinkSessionId.value = sessionId
             // Clear so a config-change / re-create doesn't re-navigate.

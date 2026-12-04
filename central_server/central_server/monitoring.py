@@ -40,6 +40,9 @@ logger = get_logger(__name__)
 #   proxy_request                relay/mobile_proxy (enqueue → 503)
 #   manifest_broadcast           manifest/router broadcast
 #   pairing_push                 pairing/ws_handlers nonce delivery
+#   secure_agent_to_device / secure_device_to_agent
+#                                relay/secure_ws: the connection was closed
+#                                with 4025; no record was dropped
 SEND_QUEUE_DROPS: Counter[str] = Counter()
 
 
@@ -93,6 +96,9 @@ def sample_process_stats(
 def _emit_sample(
     routing: RoutingTable, lag_max_ms: float, lag_avg_ms: float
 ) -> None:
+    # Imported here: relay.routing imports this module at its top.
+    from .relay.channel_stats import channel_connection_counts, secure_close_counts
+
     stats = sample_process_stats()
     logger.info(
         "monitoring.sample",
@@ -104,6 +110,8 @@ def _emit_sample(
         open_fds=stats.open_fds,
         queue_drops_total=sum(SEND_QUEUE_DROPS.values()),
         queue_drops=dict(SEND_QUEUE_DROPS),
+        channel_connections=channel_connection_counts(),
+        secure_closes=secure_close_counts(),
         **routing.gauges(),
     )
 

@@ -92,6 +92,7 @@ export const COVERED_FIXTURES: readonly string[] = [
   'frames/chat_frames.json',
   'keys/key_chords.json',
   'pairing/qr_payload.json',
+  'pairing/qr_payload_v2.json',
   'relay/relay_mapping.json',
   'secure_channel/handshake.json',
   'secure_channel/noise_ik_public.json',

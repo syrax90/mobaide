@@ -138,9 +138,15 @@ class AgentConnection:
     # DB row, which two overlapping tunnels can leave describing the other
     # connection.
     protocol_version: int | None = None
+    # The version string of THIS tunnel's auth message, for the rollout counts.
+    agent_version: str | None = None
+    # The agent said in its auth message that it serves secure connections.
+    secure_channel: bool = False
     send_queue: asyncio.Queue[bytes] = field(
         default_factory=lambda: asyncio.Queue(maxsize=_AGENT_QUEUE_SIZE)
     )
+    # Bytes of CH_SECURE envelopes waiting in ``send_queue`` (relay/secure_ws.py).
+    secure_bytes_queued: int = 0
     connected_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     last_heartbeat: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc)
@@ -312,6 +318,24 @@ class RoutingTable:
         for clients in channels.values():
             result.extend(clients)
         return result
+
+    def plaintext_stream_counts(self, agent_id: str) -> dict[str, object]:
+        """How many plaintext clients listen to each stream of an agent.
+
+        The agent sends session output, the session list and events in
+        plaintext only while a count here is above zero.
+        """
+        channels = self._mobile_clients.get(agent_id, {})
+        prefix = "session_io:"
+        return {
+            "events": len(channels.get("events", ())),
+            "sessions_list": len(channels.get("sessions_list", ())),
+            "sessions": {
+                key[len(prefix):]: len(clients)
+                for key, clients in channels.items()
+                if key.startswith(prefix) and clients
+            },
+        }
 
     def list_attached_sessions(self, agent_id: str) -> list[str]:
         """Session ids with at least one mobile attached on ``session_io:*``.

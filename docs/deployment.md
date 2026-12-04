@@ -329,6 +329,13 @@ The relay emits a `monitoring.sample` structured log line every 60 s (`MONITORIN
 - `open_fds`
 - routing gauges (`agents_online`, `mobile_sockets`, `user_sockets`, `users_connected`, `attached_sessions`, `agent_queue_depth_max`/`_total`)
 - cumulative per-site send-queue drop counters (`queue_drops`, `queue_drops_total`)
+- `secure_closes`: secure connections that ended with a code from 4020 to 4027, keyed `{code}|{platform}`
+
+The table `secure_channel_daily` holds the secure connections that opened and the ends by close code, for each device and UTC day. The relay writes it once a minute and deletes rows after 35 days. To print the numbers of gate G2, run the read-only report from your machine:
+
+```bash
+ssh mobaide "docker exec -i mobaide-central-server python - --days 7" < deploy/prod/secure_channel_gate.py
+```
 
 #### Revisit triggers
 

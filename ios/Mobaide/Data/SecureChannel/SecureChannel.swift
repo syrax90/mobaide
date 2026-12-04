@@ -13,6 +13,13 @@ enum SecureChannelWire {
     static let maxFragmentBodyLength = maxRecordLength - Noise.tagLength - 1
     static let maxMessageLength = 16 * 1024 * 1024
 
+    /// PROTOCOL.md, "Secure channel flow control". Sizes are whole records
+    /// as they are on the wire. A side sends no record that carries a message
+    /// while `flowWindow` bytes or more are unconfirmed, and it sends a ping at
+    /// once when it received `flowAckStep` bytes since its last ping.
+    static let flowWindow = 524_288
+    static let flowAckStep = 131_072
+
     fileprivate static let maxDeviceHelloLength = 1024
     fileprivate static let maxDeviceNameScalars = 100
     fileprivate static let maxIdLength = 255
@@ -208,6 +215,54 @@ final class SecureChannel: Sendable {
             let records = try encrypt(fragments, with: &state.cipher)
             state.sentFirst = true
             return records
+        }
+    }
+
+    /// Encrypts one message one record at a time, so that a ping can take the
+    /// next counter between two fragments of a long message. Put each record
+    /// on the wire before the next call of `next`, `seal` or `ping`.
+    func sealEach(_ message: Data) throws -> RecordSealer {
+        guard message.count <= SecureChannelWire.maxMessageLength else {
+            throw SecureChannelArgumentError("message is too long")
+        }
+        guard message.count <= SecureChannelWire.maxFragmentBodyLength || sender.withLock({ $0.sentFirst }) else {
+            throw SecureChannelArgumentError("the first message must fit in one record")
+        }
+        return RecordSealer(channel: self, message: Data(message))
+    }
+
+    /// The records of one message, each encrypted when it is asked for.
+    struct RecordSealer: Sendable {
+        private let channel: SecureChannel
+        private let message: Data
+        private var offset = 0
+        private(set) var isDone = false
+
+        fileprivate init(channel: SecureChannel, message: Data) {
+            self.channel = channel
+            self.message = message
+        }
+
+        /// The next record, or nil after the last one.
+        mutating func next() throws -> Data? {
+            guard !isDone else { return nil }
+            let rest = message.count - offset
+            let isLast = rest <= SecureChannelWire.maxFragmentBodyLength
+            let length = isLast ? rest : SecureChannelWire.maxFragmentBodyLength
+            var fragment = Data([isLast ? SecureChannelWire.kindFinal : SecureChannelWire.kindMore])
+            fragment.append(message.subdata(in: offset..<offset + length))
+            let record = try channel.sealRecord(fragment)
+            offset += length
+            isDone = isLast
+            return record
+        }
+    }
+
+    private func sealRecord(_ fragment: Data) throws -> Data {
+        try sender.withLock { state in
+            let record = try encrypt([fragment], with: &state.cipher)[0]
+            state.sentFirst = true
+            return record
         }
     }
 

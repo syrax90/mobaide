@@ -14,7 +14,7 @@
  * an ordinary abnormal close.
  */
 import { getAccessToken } from '../auth/sessionTransport';
-import { clearAgentToken, ensureAgentToken } from '../auth/agentTokens';
+import { clearAgentToken } from '../auth/agentTokens';
 import { useSessionStore } from '../auth/sessionStore';
 import { ensureFreshUserToken } from '../auth/userTokens';
 import { AutoScanCursor, buildSubscribeMessage } from '../protocol/autoscanFrames';
@@ -23,6 +23,9 @@ import {
   encodeTerminalFrame,
   type TerminalOutboundFrame,
 } from '../protocol/terminalCodec';
+import { onAgentSecurityChange } from '../securechannel/runtime';
+import { Purpose } from '../securechannel/secureChannel';
+import { agentChannelTarget } from '../securechannel/secureConnect';
 import { useConnectionStore } from './connectionStore';
 import { registerDisposable, unregisterDisposable } from './liveChannels';
 import {
@@ -58,6 +61,14 @@ function disposeChannel(owner: { dispose: () => void }, channel: WebSocketChanne
 type ChannelOverrides = Partial<
   Pick<WebSocketChannelOptions, 'socketFactory' | 'scheduler' | 'random'>
 >;
+
+/** Connect again when the route of this agent changed between plaintext and secure. */
+function agentResumeSignal(agentId: string): (listener: () => void) => () => void {
+  return (listener) =>
+    onAgentSecurityChange((changed) => {
+      if (changed === null || changed === agentId) listener();
+    });
+}
 
 async function userToken(): Promise<string | null> {
   // Pre-emptive, like the mobile URL providers: a token that expires seconds
@@ -111,17 +122,12 @@ export function createAgentEventsChannel(
   return new WebSocketChannel({
     name: agentEventsChannelName(agentId),
     axis: 'agent',
-    buildUrl: async () => {
-      const token = await ensureAgentToken(agentId);
-      if (token === null) return null;
-      return buildWebSocketUrl({
-        base: originBase(),
-        mode: 'relay',
-        path: 'ws/events',
-        agentId: encodeURIComponent(agentId),
-        token,
-      });
-    },
+    buildUrl: () =>
+      agentChannelTarget(originBase(), {
+        agentId,
+        purpose: Purpose.events,
+      }),
+    resumeSignal: agentResumeSignal(agentId),
     onStateChange: publishState,
     onClearAgentToken: () => {
       clearAgentToken(agentId);
@@ -135,18 +141,16 @@ export function sessionChannelName(agentId: string, sessionId: string): string {
 }
 
 /** The per-session socket's URL builder, shared by the PTY and chat channels. */
-function sessionSocketUrl(agentId: string, sessionId: string): () => Promise<string | null> {
-  return async () => {
-    const token = await ensureAgentToken(agentId);
-    if (token === null) return null;
-    return buildWebSocketUrl({
-      base: originBase(),
-      mode: 'relay',
-      path: `ws/session/${encodeURIComponent(sessionId)}`,
-      agentId: encodeURIComponent(agentId),
-      token,
+function sessionSocketUrl(
+  agentId: string,
+  sessionId: string,
+): WebSocketChannelOptions['buildUrl'] {
+  return () =>
+    agentChannelTarget(originBase(), {
+      agentId,
+      purpose: Purpose.sessionIo,
+      sessionId,
     });
-  };
 }
 
 /**
@@ -172,6 +176,7 @@ export class SessionIoChannel {
       axis: 'agent',
       binary: true,
       buildUrl: sessionSocketUrl(agentId, sessionId),
+      resumeSignal: agentResumeSignal(agentId),
       onOpen: () => {
         this.resendCachedSize();
       },
@@ -230,6 +235,7 @@ export class ChatSessionChannel {
       axis: 'agent',
       binary: true,
       buildUrl: sessionSocketUrl(agentId, sessionId),
+      resumeSignal: agentResumeSignal(agentId),
       onOpen,
       onStateChange: publishState,
       onClearAgentToken: () => {
@@ -279,17 +285,12 @@ export class AutoScanChannel {
     this.channel = new WebSocketChannel({
       name: autoscanChannelName(agentId),
       axis: 'agent',
-      buildUrl: async () => {
-        const token = await ensureAgentToken(agentId);
-        if (token === null) return null;
-        return buildWebSocketUrl({
-          base: originBase(),
-          mode: 'relay',
-          path: 'ws/autoscan',
-          agentId: encodeURIComponent(agentId),
-          token,
-        });
-      },
+      buildUrl: () =>
+        agentChannelTarget(originBase(), {
+          agentId,
+          purpose: Purpose.autoscan,
+        }),
+      resumeSignal: agentResumeSignal(agentId),
       onOpen: (send) => {
         send(buildSubscribeMessage(this.subscribe, this.cursor));
       },

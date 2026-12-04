@@ -43,6 +43,16 @@ class SecureChannelKeyStore(context: Context) {
     fun pinnedAgentKey(userId: String, agentId: String): ByteArray? =
         prefs.getString(agentKeyName(userId, agentId), null)?.let { decodeKey(it, "pinned agent key") }
 
+    /** Every pinned agent key of one account, by agent ID. */
+    fun pinnedAgentKeys(userId: String): Map<String, ByteArray> {
+        val prefix = agentKeyPrefix(userId)
+        return prefs.all.entries
+            .filter { it.key.startsWith(prefix) }
+            .associate { (name, stored) ->
+                name.removePrefix(prefix) to decodeKey(stored as? String ?: "", "pinned agent key")
+            }
+    }
+
     /**
      * Pins the key of a newly paired agent. Throws when a different key is
      * already pinned for it: only [replacePinnedAgentKey] changes a pin.
@@ -67,12 +77,40 @@ class SecureChannelKeyStore(context: Context) {
         prefs.edit().remove(agentKeyName(userId, agentId)).apply()
     }
 
-    /** Deletes the device key and every pinned agent key of one account. */
+    /**
+     * The IDs of the agents that have a pinned key under any account of this
+     * install. The relay chooses the user ID of a sign-in, so "no pin for this
+     * account" must never mean "plaintext is allowed" on its own.
+     */
+    fun agentIdsPinnedByAnyAccount(): Set<String> =
+        prefs.all.keys
+            .filter { it.startsWith(AGENT_KEY_NAME_START) }
+            .mapTo(HashSet()) { it.substringAfterLast('\n') }
+
+    /**
+     * The key that each account of this install has pinned for one agent, by
+     * user ID. A device keeps one key for an agent ID: a different key under
+     * any account needs the user's answer before a pairing uses a new one.
+     */
+    fun pinnedKeysForAgent(agentId: String): Map<String, ByteArray> {
+        val end = "\n" + checked(agentId)
+        return prefs.all.entries
+            .filter { it.key.startsWith(AGENT_KEY_NAME_START) && it.key.endsWith(end) }
+            .associate { (name, stored) ->
+                name.removePrefix(AGENT_KEY_NAME_START).removeSuffix(end) to
+                    decodeKey(stored as? String ?: "", "pinned agent key")
+            }
+    }
+
+    /**
+     * Deletes the device key and every pinned agent key of one account. The
+     * write is synchronous and checked: a sign-out must not leave keys behind.
+     */
     fun deleteAccount(userId: String): Unit = synchronized(WRITE_LOCK) {
         val agentKeys = agentKeyPrefix(userId)
         val editor = prefs.edit().remove(deviceKeyName(userId))
         prefs.all.keys.filter { it.startsWith(agentKeys) }.forEach(editor::remove)
-        editor.apply()
+        if (!editor.commit()) throw SecureChannelKeyStoreException("the keys could not be deleted")
     }
 
     /**
@@ -103,8 +141,10 @@ class SecureChannelKeyStore(context: Context) {
         }
 
         // The line feed keeps the names of one account apart from another's.
+        private const val AGENT_KEY_NAME_START = "agent_key\n"
+
         private fun deviceKeyName(userId: String) = "device_key\n${checked(userId)}"
-        private fun agentKeyPrefix(userId: String) = "agent_key\n${checked(userId)}\n"
+        private fun agentKeyPrefix(userId: String) = "$AGENT_KEY_NAME_START${checked(userId)}\n"
         private fun agentKeyName(userId: String, agentId: String) = agentKeyPrefix(userId) + checked(agentId)
 
         private fun checked(id: String): String {

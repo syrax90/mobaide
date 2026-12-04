@@ -14,6 +14,7 @@
  * `clearAgentToken`.
  */
 import { relayClient } from '../api/clients';
+import { isValidAgentId } from '../protocol/ids';
 import { DEVICE_PLATFORM, getDeviceId, getDeviceName } from './deviceIdentity';
 import { readSession } from './sessionTransport';
 import { singleFlight } from './singleFlight';
@@ -247,6 +248,8 @@ async function rotate(refreshToken: string): Promise<AgentTokenPair | null> {
  * with the device, and the user session is still authority enough to re-mint.
  */
 export function ensureAgentToken(agentId: string): Promise<string | null> {
+  // An ID that no agent can have gets no token request and so no connection.
+  if (!isValidAgentId(agentId)) return Promise.resolve(null);
   return singleFlight<string | null>(
     `agent-token-${agentId}`,
     async () => {

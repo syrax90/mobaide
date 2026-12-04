@@ -77,6 +77,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
+import com.mobaide.app.data.securechannel.AgentSecurityState
+import com.mobaide.app.data.securechannel.stateOf
+import com.mobaide.app.ui.securechannel.AgentSecurityAction
+import com.mobaide.app.ui.securechannel.AgentSecurityLine
+import com.mobaide.app.ui.securechannel.EnrolmentDialogs
+import com.mobaide.app.ui.securechannel.SecureStepsDialog
 import com.mobaide.app.ui.common.CopyableCodeBlock
 import com.mobaide.app.ui.common.GraceBannerSection
 
@@ -91,6 +97,8 @@ fun AgentListScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val qrScanLauncher = rememberQrPairingScanner()
+    // The steps of "Secure this computer", for the state of the row that asked.
+    var secureSteps by remember { mutableStateOf<AgentSecurityState?>(null) }
 
     LaunchedEffect(qrScanLauncher) {
         qrScanLauncher.warmUp()
@@ -183,6 +191,13 @@ fun AgentListScreen(
                                 onSettings = { viewModel.openAgentSettings(agent) },
                                 onReRegister = { viewModel.showReRegisterDialog(agent) },
                                 onDelete = { viewModel.showDeleteConfirm(agent) },
+                                security = uiState.security.takeIf { it.ready }?.stateOf(
+                                    agent.agent_id,
+                                    agent.agent_protocol_version,
+                                    agent.online,
+                                ),
+                                onSecure = { state -> secureSteps = state },
+                                onRetryKeys = viewModel::retryKeys,
                             )
                         }
                     }
@@ -233,6 +248,23 @@ fun AgentListScreen(
         state = uiState.deviceCodePairing,
         onConfirm = viewModel::confirmDeviceCode,
         onDismiss = viewModel::dismissDeviceCodePairing,
+    )
+
+    secureSteps?.let { state ->
+        SecureStepsDialog(
+            state = state,
+            onScan = {
+                secureSteps = null
+                viewModel.onScanQrClicked()
+            },
+            onDismiss = { secureSteps = null },
+        )
+    }
+
+    EnrolmentDialogs(
+        state = uiState.enrol,
+        onConfirmReplace = viewModel::confirmReplaceKey,
+        onDismiss = viewModel::dismissEnrol,
     )
 
     if (uiState.showInstallSheet) {
@@ -681,6 +713,9 @@ private fun AgentCard(
     onSettings: () -> Unit,
     onReRegister: () -> Unit,
     onDelete: () -> Unit,
+    security: AgentSecurityState?,
+    onSecure: (AgentSecurityState) -> Unit,
+    onRetryKeys: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -722,6 +757,14 @@ private fun AgentCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (agent.online) MaterialTheme.pixel.statusRunning else MaterialTheme.pixel.statusStopped,
                 )
+                if (security != null) {
+                    AgentSecurityLine(state = security)
+                    AgentSecurityAction(
+                        state = security,
+                        onSecure = { onSecure(security) },
+                        onRetryKeys = onRetryKeys,
+                    )
+                }
             }
 
             if (isConnected) {

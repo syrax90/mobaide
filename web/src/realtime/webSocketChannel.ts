@@ -46,6 +46,8 @@ export interface ChannelState {
 /** The slice of the browser `WebSocket` this channel uses. */
 export interface WebSocketLike {
   readonly readyState: number;
+  /** Bytes that `send` took and that are not on the network yet, where the socket knows it. */
+  readonly bufferedAmount?: number;
   binaryType: string;
   send(data: string | ArrayBufferView): void;
   close(code?: number, reason?: string): void;
@@ -74,12 +76,32 @@ export const realScheduler: Scheduler = {
 
 export type ChannelSend = (data: string | Uint8Array) => boolean;
 
+/**
+ * Where a connect attempt goes when a bare URL is not enough: the secure
+ * channel puts its own socket around the raw one, so the channel above sees
+ * the decrypted messages of the same protocol.
+ */
+export interface ChannelTarget {
+  url: string;
+  /**
+   * `transportOpened` reports that the raw socket opened: the relay accepted
+   * the credential, whatever happens to the connection after that.
+   */
+  wrap?: (raw: WebSocketLike, transportOpened: () => void) => WebSocketLike;
+}
+
 export interface WebSocketChannelOptions {
   /** Stable identity used as the connection-store key, e.g. `agent-events:A1`. */
   name: string;
   axis: ChannelAxis;
   /** Full `ws(s)://…?token=…`, or null when the channel is not connectable now. */
-  buildUrl: () => Promise<string | null>;
+  buildUrl: () => Promise<string | ChannelTarget | null>;
+  /**
+   * A signal that the answer of `buildUrl` changed (the agent got a pinned key,
+   * the keys became readable). The channel then connects again at once, unless
+   * its owner disconnected it.
+   */
+  resumeSignal?: (listener: () => void) => () => void;
   /** Set `binaryType = 'arraybuffer'` — the session I/O channel needs it. */
   binary?: boolean;
   /**
@@ -137,6 +159,9 @@ export class WebSocketChannel {
   private connecting = false;
   private generation = 0;
   private openedThisCycle = false;
+  private transportOpenedThisCycle = false;
+  private gaveUp = false;
+  private stopResumeSignal: (() => void) | null = null;
   private preOpenFailures = 0;
   private unbuildableUrlAttempts = 0;
   private state: ChannelState = { status: 'idle', attempt: 0, lastCloseCode: null };
@@ -168,6 +193,12 @@ export class WebSocketChannel {
    */
   connect(): void {
     this.shouldReconnect = true;
+    this.gaveUp = false;
+    if (this.stopResumeSignal === null && this.options.resumeSignal !== undefined) {
+      this.stopResumeSignal = this.options.resumeSignal(() => {
+        this.resume();
+      });
+    }
     if (this.connecting || this.socket !== null || this.cancelReconnect !== null) {
       return;
     }
@@ -177,6 +208,9 @@ export class WebSocketChannel {
   /** Stop for good. The channel can be started again with `connect()`. */
   disconnect(): void {
     this.shouldReconnect = false;
+    this.gaveUp = false;
+    this.stopResumeSignal?.();
+    this.stopResumeSignal = null;
     this.cancelPendingReconnect();
     this.closeSocket('Client disconnect');
     this.backoff.reset();
@@ -196,6 +230,16 @@ export class WebSocketChannel {
     this.backoff.reset();
     this.closeSocket('Force reconnect');
     void this.doConnect();
+  }
+
+  /**
+   * Connect again now, also from a stop that the channel chose itself. A
+   * channel that its owner disconnected stays down.
+   */
+  resume(): void {
+    if (!this.shouldReconnect && !this.gaveUp) return;
+    this.connect();
+    this.forceReconnect();
   }
 
   send(data: string | Uint8Array): boolean {
@@ -256,9 +300,10 @@ export class WebSocketChannel {
     this.connecting = true;
     this.setState({ ...this.state, status: 'connecting' });
 
-    let url: string | null;
+    let target: ChannelTarget | null;
     try {
-      url = await this.options.buildUrl();
+      const built = await this.options.buildUrl();
+      target = typeof built === 'string' ? { url: built } : built;
     } catch (error) {
       this.releaseConnecting(myGeneration);
       // Same guard as the success path: a channel torn down while its token
@@ -267,6 +312,7 @@ export class WebSocketChannel {
       // leave a zombie with no owner to clean it up.
       if (myGeneration !== this.generation || !this.shouldReconnect) return;
       this.emit({ kind: 'error', message: describeError(error) });
+      this.gaveUp = true;
       this.setState({ ...this.state, status: 'stopped' });
       return;
     }
@@ -274,7 +320,7 @@ export class WebSocketChannel {
     this.releaseConnecting(myGeneration);
     if (myGeneration !== this.generation || !this.shouldReconnect) return;
 
-    if (url === null) {
+    if (target === null) {
       this.emit({ kind: 'disconnected' });
       this.unbuildableUrlAttempts += 1;
       // The two axes mean different things by "no URL". On the user axis it is
@@ -288,6 +334,7 @@ export class WebSocketChannel {
         this.unbuildableUrlAttempts >= MAX_UNBUILDABLE_URL_ATTEMPTS
       ) {
         this.shouldReconnect = false;
+        this.gaveUp = true;
         this.setState({ ...this.state, status: 'stopped' });
         return;
       }
@@ -298,7 +345,13 @@ export class WebSocketChannel {
 
     let socket: WebSocketLike;
     try {
-      socket = this.socketFactory(url);
+      const raw = this.socketFactory(target.url);
+      socket =
+        target.wrap === undefined
+          ? raw
+          : target.wrap(raw, () => {
+              if (myGeneration === this.generation) this.transportOpenedThisCycle = true;
+            });
       if (this.options.binary === true) socket.binaryType = 'arraybuffer';
     } catch (error) {
       // The `WebSocket` constructor throws `SyntaxError` synchronously for a URL
@@ -371,9 +424,11 @@ export class WebSocketChannel {
     this.socket = null;
     this.emit({ kind: 'disconnected' });
 
-    const openedThisCycle = this.openedThisCycle;
+    const openedThisCycle = this.openedThisCycle || this.transportOpenedThisCycle;
     this.openedThisCycle = false;
-    if (!openedThisCycle) this.preOpenFailures += 1;
+    this.transportOpenedThisCycle = false;
+    if (openedThisCycle) this.preOpenFailures = 0;
+    else this.preOpenFailures += 1;
 
     const policy = closePolicyFor(code, this.options.axis, reason);
     // A per-agent `mobile_access` JWT minted while its TTL was 0 has no `exp`,
@@ -393,6 +448,7 @@ export class WebSocketChannel {
 
     if (!policy.reconnect) {
       this.shouldReconnect = false;
+      this.gaveUp = true;
       this.cancelPendingReconnect();
       this.setState({ status: 'stopped', attempt: this.state.attempt, lastCloseCode: code });
       return;

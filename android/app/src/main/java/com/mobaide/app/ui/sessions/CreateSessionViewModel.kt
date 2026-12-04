@@ -15,6 +15,7 @@ import com.mobaide.app.data.local.JunieLaunchPrefs
 import com.mobaide.app.data.local.PiLaunchPrefs
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.ApiException
+import com.mobaide.app.data.securechannel.SecureRequestInterceptor
 import com.mobaide.app.data.network.dto.AUTO_SCAN_SOURCE_GITHUB
 import com.mobaide.app.data.network.dto.AUTO_SCAN_SOURCE_LINEAR
 import com.mobaide.app.data.network.dto.AUTO_SCAN_UI_CHAT
@@ -1129,7 +1130,10 @@ class CreateSessionViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(isLoadingWorkspaces = false, error = "Failed to load workspaces: ${e.message}")
+                    it.copy(
+                        isLoadingWorkspaces = false,
+                        error = "Failed to load workspaces: ${errorText(e, e.message ?: "unknown error")}",
+                    )
                 }
             }
         }
@@ -3212,6 +3216,17 @@ class CreateSessionViewModel @Inject constructor(
                             submitting = false,
                             error = "Update your agent to launch custom agent types",
                         )
+                    }
+                } else if (
+                    e is ApiException && e.code == 400 &&
+                    request.cli?.startsWith("custom_") == true &&
+                    extractDetail(e.errorBody) == SecureRequestInterceptor.CUSTOM_TYPE_DETAIL
+                ) {
+                    // The computer is encrypted: on the secure channel the relay
+                    // cannot hand over the type's launch command yet. The type
+                    // stays in the list; only this launch is refused.
+                    _uiState.update {
+                        it.copy(submitting = false, error = SecureRequestInterceptor.CUSTOM_TYPE_DETAIL)
                     }
                 } else if (
                     e is ApiException && e.code == 404 &&

@@ -202,18 +202,28 @@ describe('AutoScanChannel', () => {
 });
 
 describe('identifier handling in channel URLs', () => {
-  it('percent-encodes ids so a stray character cannot reshape the URL', async () => {
-    // `createAgentClient` already encodes the same identifier for the REST base;
-    // a `#` left raw here would truncate the URL before `?token=`, producing a
-    // permanent 4001 on that channel.
+  it('percent-encodes a session id and opens nothing for an id that could reshape the URL', async () => {
+    // A `#` left raw would truncate the URL before `?token=`, and a `/` would
+    // move the route. Such an id is refused; any other character is encoded.
     const seams = testSeams();
 
-    new SessionIoChannel('a/b', 's#1', seams.overrides).channel.connect();
+    new SessionIoChannel('A1', 's 1&x', seams.overrides).channel.connect();
     await settle();
-
     expect(seams.sockets[0]?.url).toBe(
-      `${wsOrigin()}/relay/ws/session/a%2Fb/s%231?token=agent-jwt`,
+      `${wsOrigin()}/relay/ws/session/A1/s%201%26x?token=agent-jwt`,
     );
+
+    for (const [agentId, sessionId] of [
+      ['a/b', 's1'],
+      ['A1', 's#1'],
+      ['A1', 'a/b'],
+      ['A1', 's?1'],
+      ['A1', ''],
+    ] as const) {
+      new SessionIoChannel(agentId, sessionId, seams.overrides).channel.connect();
+    }
+    await settle();
+    expect(seams.sockets).toHaveLength(1);
   });
 
   it('leaves an ordinary id byte-identical to the golden mapping', async () => {

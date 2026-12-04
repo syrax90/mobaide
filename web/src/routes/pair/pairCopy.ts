@@ -9,6 +9,8 @@
  * no "clear app data").
  */
 import { isApiError } from '../../api/errors';
+import type { EnrolFailure } from '../../securechannel/enrol';
+import { ENCRYPTION_COPY } from '../../securechannel/encryptionCopy';
 
 /** Both mobile clients cap the post-claim wait here; the agent's own write-retry ceiling. */
 export const WAIT_FOR_ONLINE_TIMEOUT_SECONDS = 60;
@@ -16,10 +18,11 @@ export const WAIT_FOR_ONLINE_TIMEOUT_SECONDS = 60;
 /**
  * Android says "Scanned QR is not a Mobaide pairing code"; there is nothing to
  * scan here, and the two things a user can paste are named instead — a paste
- * box can be wrong in ways a camera cannot.
+ * box can be wrong in ways a camera cannot. It names no version: the line can
+ * be a `MOBA1` or a `MOBA2` code.
  */
 export const MALFORMED_PAYLOAD_MESSAGE =
-  'That is not a Mobaide pairing code. Copy the whole MOBA1|… line the agent printed, or the link next to it.';
+  'That is not a Mobaide pairing code. Copy the whole line that starts with MOBA and that the computer printed, or the link next to it.';
 
 const FRESH_CODE_HINT =
   'On the agent host, run `mobaide-agent show-qr` to render a fresh one.';
@@ -88,6 +91,53 @@ export function trustPinMismatchMessage(): string {
     'paired (`mobaide-agent show-trust-fp`) and contact the relay operator if ' +
     'they differ.'
   );
+}
+
+const NEW_ENROLMENT_CODE_HINT =
+  'On the computer, run `mobaide-agent devices add` to get a new code.';
+
+/**
+ * The computer of an enrolment code is not in this account, and the relay of
+ * the code is known to differ from the server in use.
+ *
+ * A constant. The relay URL of a code is free text that anybody can put into
+ * a link, so it never goes into a message of this page.
+ */
+export const ENROLMENT_OTHER_SERVER_MESSAGE = 'This code is for a different server.';
+
+/** An enrolment code works only for the account that owns the computer. */
+export const ENROLMENT_UNKNOWN_AGENT_MESSAGE =
+  'This code is for a computer that is not in your account. Sign in to the account that paired it, then use a new code.';
+
+/** The user kept the saved key when the code brought a different one. */
+export const ENROLMENT_KEY_KEPT_MESSAGE =
+  'The saved key was kept. Nothing changed for this computer.';
+
+/** Why the enrolment connection did not end with a pinned key. */
+export function enrolFailureMessage(reason: EnrolFailure): string {
+  switch (reason) {
+    case 'browserUnsupported':
+      return `${ENCRYPTION_COPY.updateBrowser} It needs Chrome or Edge 133, Firefox 130, or Safari 17.`;
+    case 'keysUnreadable':
+      return ENCRYPTION_COPY.keysUnreadable;
+    case 'signedOut':
+      return 'Sign in again, then use a new code.';
+    case 'invalidAgent':
+      return `The code names a computer that is not valid. ${NEW_ENROLMENT_CODE_HINT}`;
+    case 'pairingRefused':
+      return `This code was already used, or it expired. ${NEW_ENROLMENT_CODE_HINT}`;
+    case 'handshakeFailed':
+      return `This code does not match the key of this computer. ${NEW_ENROLMENT_CODE_HINT}`;
+    case 'agentOffline':
+      return `The computer did not answer. Check that Mobaide runs on it. ${NEW_ENROLMENT_CODE_HINT}`;
+    case 'agentTooOld':
+      return `Update Mobaide on your computer. ${NEW_ENROLMENT_CODE_HINT}`;
+    case 'refused':
+      return `The computer refused the connection. ${NEW_ENROLMENT_CODE_HINT}`;
+    case 'noToken':
+    case 'unreachable':
+      return 'Could not reach the server. Check your connection, then try the code again.';
+  }
 }
 
 /** Why a confirm is going to be refused, known before the user clicks. */

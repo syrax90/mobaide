@@ -21,6 +21,7 @@ from .envelope import (
     CH_AUTOSCAN,
     CH_CONTROL,
     CH_EVENTS,
+    CH_SECURE,
     CH_SESSION_IO,
     CH_SESSIONS_LIST,
     MIN_CLIENT_PROTOCOL_VERSION,
@@ -29,6 +30,8 @@ from .envelope import (
     decode,
     encode,
 )
+from . import secure_ws
+from .mobile_ws import notify_plaintext_streams
 from .routing import (
     AGENT_UNINSTALL_TYPE,
     WS_CLOSE_AGENT_TRANSIENT_OFFLINE,
@@ -161,12 +164,21 @@ async def agent_tunnel(websocket: WebSocket) -> None:
     # await: the DB handshake write below can lose a race between two
     # overlapping tunnels, but routing always describes the current one.
     conn.protocol_version = client_protocol_version
+    handshake_capabilities = auth_msg.get("capabilities")
+    conn.secure_channel = (
+        isinstance(handshake_capabilities, dict)
+        and handshake_capabilities.get("secure_channel") is True
+    )
+    # Secure connections that outlived the previous tunnel carry connection
+    # IDs this one never saw: close them so each device runs a new handshake.
+    secure_ws.close_all_for_agent(routing, agent_id)
     # Resolve owner once at registration so the offline-broadcast path
     # (which runs after the tunnel is torn down) doesn't have to hit the DB.
     conn.owner_user_id = await db.get_agent_owner(agent_id)
     reported_version = auth_msg.get("agent_version")
     if not (isinstance(reported_version, str) and reported_version):
         reported_version = None
+    conn.agent_version = reported_version
     # update_agent_handshake_info also bumps last_seen_at, so the connect
     # path issues a single UPDATE+commit. Heartbeats after this point are
     # in-memory only (RoutingTable.last_heartbeat); they reach the DB via
@@ -186,7 +198,9 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         "server_protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
         "min_client_protocol_version": MIN_CLIENT_PROTOCOL_VERSION,
         "server_version": __version__,
-        "capabilities": {},
+        # This relay reports the plaintext listeners of each stream, so the
+        # agent can stop sending a stream in plaintext when nobody reads it.
+        "capabilities": {"plaintext_streams": True},
         "latest_agent_version": None,
         "manifest_body": None,
         "manifest_signature": None,
@@ -213,6 +227,7 @@ async def agent_tunnel(websocket: WebSocket) -> None:
     # session so the new agent re-sends the PTY handshake (state/replay/ring)
     # and those mobiles don't get stuck on a grayed-out keyboard waiting
     # for a state frame that will never arrive.
+    notify_plaintext_streams(routing, agent_id)
     for sid in routing.list_attached_sessions(agent_id):
         _enqueue_attach(conn, sid)
 
@@ -313,6 +328,11 @@ async def _reader(
                     for client in clients:
                         _try_enqueue(client, payload, binary=False)
 
+                elif channel == CH_SECURE:
+                    secure_ws.deliver_to_device(
+                        routing, agent_id, session_id, payload
+                    )
+
                 elif channel == CH_CONTROL:
                     await _handle_control(
                         websocket, agent_id, payload, routing
@@ -340,6 +360,7 @@ async def _writer(websocket: WebSocket, conn) -> None:
     try:
         while True:
             data = await conn.send_queue.get()
+            secure_ws.note_secure_frame_sent(conn, data)
             await websocket.send_bytes(data)
     except WebSocketDisconnect:
         pass
@@ -414,6 +435,11 @@ async def _handle_control_json(
 
     elif msg_type == "user_event":
         _handle_user_event(websocket, agent_id, ctrl, routing)
+
+    elif msg_type == "secure_close":
+        secure_ws.close_from_agent(
+            routing, agent_id, ctrl.get("connection_id"), ctrl.get("code")
+        )
 
     else:
         global _unknown_control_type_total

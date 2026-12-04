@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, Response
 from ..auth.dependencies import get_mobile_user
 from ..auth.models import MobileTokenPayload
 from ..monitoring import record_send_queue_drop
+from .channel_stats import MODE_PLAINTEXT, note_channel_use
 from .envelope import CH_CONTROL, encode
 from .routing import RoutingTable
 
@@ -235,6 +236,9 @@ async def proxy_to_agent(
 
     query = dict(request.query_params) if request.query_params else None
 
+    note_channel_use(
+        request.app, agent_id, payload.sub, MODE_PLAINTEXT, count=False
+    )
     mobile_proxy: MobileProxy = request.app.state.mobile_proxy
     result = await mobile_proxy.forward(
         agent_id=agent_id,

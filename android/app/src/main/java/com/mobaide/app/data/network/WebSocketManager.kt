@@ -5,6 +5,17 @@ import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.auth.UserIdentityStore
 import com.mobaide.app.data.repository.VersionGateRepository
+import com.mobaide.app.data.securechannel.Purpose
+import com.mobaide.app.data.securechannel.SecureConnectionParams
+import com.mobaide.app.data.securechannel.SecureDialer
+import com.mobaide.app.data.securechannel.SecureChannelBlockedException
+import com.mobaide.app.data.securechannel.SecureSocketOpener
+import com.mobaide.app.data.securechannel.isValidAgentId
+import com.mobaide.app.data.securechannel.isValidSessionId
+import com.mobaide.app.data.securechannel.secureRelayUrl
+import java.util.Collections
+import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -78,6 +90,13 @@ class WebSocketConnection(
      * connection.
      */
     private val onIncompatibleServer: ((reason: String) -> Unit)? = null,
+    /**
+     * Opens the socket for the URL that [urlProvider] gave. The default opens
+     * it as it is. A connection to an agent with a pinned key opens a secure
+     * connection here instead, whose listener events have the same meaning.
+     */
+    private val openSocket: (url: String, listener: WebSocketListener) -> WebSocket =
+        { url, listener -> client.newWebSocket(Request.Builder().url(url).build(), listener) },
 ) {
     /**
      * Degrade uncaught coroutine exceptions to [WsEvent.Error] instead of
@@ -256,8 +275,7 @@ class WebSocketConnection(
         if (!shouldReconnect) return
 
         val myGeneration = generation
-        val request = Request.Builder().url(url).build()
-        val opened = client.newWebSocket(request, object : WebSocketListener() {
+        val opened = openSocket(url, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (myGeneration != generation) return
                 backoffMs = INITIAL_BACKOFF_MS
@@ -418,7 +436,28 @@ class WebSocketManager(
      * yet — see [resolveUserEventsUrl].
      */
     private val centralServerUrl: String = BuildConfig.CENTRAL_SERVER_URL,
+    /**
+     * Decides between the secure channel and the plaintext route for each
+     * agent connection. Null only where no agent has a pinned key (tests of
+     * the plaintext routes): production always passes both.
+     */
+    private val secureDialer: SecureDialer? = null,
+    private val secureSockets: SecureSocketOpener? = null,
 ) {
+    // Weak: a connection that its owner dropped needs no reconnect.
+    private val agentConnections: MutableSet<WebSocketConnection> =
+        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+
+    /**
+     * Opens every live agent connection again. Call it when the answer to
+     * "secure or plaintext" changed for an agent: after a new pin, each
+     * connection must leave the plaintext route at once.
+     */
+    fun reconnectAgentConnections() {
+        val connections = synchronized(agentConnections) { agentConnections.toList() }
+        connections.forEach { it.forceReconnect() }
+    }
+
     /**
      * Build a [WebSocketConnection] whose URL provider pulls the latest
      * credentials from [TokenStore] every reconnect, so a token rotated
@@ -429,9 +468,17 @@ class WebSocketManager(
      * endpoints with the paired agent's ID.
      */
     fun createConnection(path: String): WebSocketConnection {
+        // The path is read one time, into values. No later step parses a URL
+        // to find the agent, the purpose or the session.
+        val route = AgentSocketRoute.of(path)
+        // The provider and the opener of one attempt run one after the other
+        // under the connection's mutex, so this slot holds the secure values
+        // of the URL that the provider returned last.
+        val secureAttempt = AtomicReference<SecureConnectionParams?>(null)
         // Use an anonymous function instead of a lambda so early `return null`
         // exits only the URL provider (not the enclosing function).
         val provider: () -> String? = fun(): String? {
+            secureAttempt.set(null)
             if (!sessionManager.isLoggedIn()) return null
 
             if (tokenStore.isAccessTokenExpiringSoon()) {
@@ -444,11 +491,31 @@ class WebSocketManager(
             val token = tokenStore.getAccessToken() ?: return null
 
             val serverUrl = tokenStore.getRelayServerUrl() ?: return null
-            val agentId = tokenStore.getAgentId() ?: return null
+            val agentId = tokenStore.getAgentId()?.takeIf(::isValidAgentId) ?: return null
+            // A session ID that could change the shape of the route opens nothing.
+            if (route is AgentSocketRoute.Session && !isValidSessionId(route.sessionId)) return null
+
+            // The secure route is the answer when this account has a pinned key
+            // for the agent. The plaintext route is the answer only when no
+            // account on this device has one. Every other state opens nothing.
+            if (secureDialer != null && secureSockets != null) {
+                // A route that this class does not know never opens.
+                val purpose = route.purpose ?: return null
+                val sessionId = (route as? AgentSocketRoute.Session)?.sessionId.orEmpty()
+                val secure = try {
+                    secureDialer.paramsFor(agentId, purpose, sessionId)
+                } catch (e: SecureChannelBlockedException) {
+                    return null
+                }
+                if (secure != null) {
+                    secureAttempt.set(secure)
+                    return secureRelayUrl(serverUrl, agentId, purpose, token, sessionId)
+                }
+            }
+
             val wsScheme = if (serverUrl.startsWith("https")) "wss" else "ws"
             val host = serverUrl.removePrefix("https://").removePrefix("http://")
-            val relayPath = mapToRelayPath(path, agentId)
-            val url = "$wsScheme://$host/$relayPath"
+            val url = "$wsScheme://$host/${route.plaintextRelayPath(agentId)}"
 
             val separator = if (url.contains("?")) "&" else "?"
             return "$url${separator}token=$token"
@@ -458,7 +525,64 @@ class WebSocketManager(
             client = client,
             sessionManager = sessionManager,
             urlProvider = provider,
-        )
+            openSocket = { url, listener ->
+                val request = Request.Builder().url(url).build()
+                val secure = secureAttempt.getAndSet(null)
+                if (secure != null && secureSockets != null) {
+                    secureSockets.open(client, request, secure, listener)
+                } else {
+                    client.newWebSocket(request, listener)
+                }
+            },
+        ).also(agentConnections::add)
+    }
+
+    /**
+     * An agent WebSocket path as values. [purpose] is the secure connection
+     * that replaces it, or null for a path that this class does not know.
+     *
+     * | Agent Path               | Relay Path                                     |
+     * |--------------------------|------------------------------------------------|
+     * | `ws/session/{sid}`       | `relay/ws/session/{agentId}/{sid}`             |
+     * | `ws/events`              | `relay/ws/events/{agentId}`                    |
+     * | `ws/sessions`            | `relay/ws/sessions/{agentId}`                  |
+     * | `ws/autoscan`            | `relay/ws/autoscan/{agentId}`                  |
+     */
+    private sealed interface AgentSocketRoute {
+        val purpose: Purpose?
+
+        fun plaintextRelayPath(agentId: String): String
+
+        class Session(val sessionId: String) : AgentSocketRoute {
+            override val purpose = Purpose.SESSION_IO
+
+            // The session ID is one path segment, whatever characters it holds.
+            override fun plaintextRelayPath(agentId: String): String {
+                val segment = HttpUrl.Builder().scheme("http").host("relay").addPathSegment(sessionId)
+                    .build().encodedPathSegments.last()
+                return "relay/ws/session/$agentId/$segment"
+            }
+        }
+
+        class Stream(private val name: String, override val purpose: Purpose) : AgentSocketRoute {
+            override fun plaintextRelayPath(agentId: String) = "relay/ws/$name/$agentId"
+        }
+
+        class Other(private val path: String) : AgentSocketRoute {
+            override val purpose: Purpose? = null
+
+            override fun plaintextRelayPath(agentId: String) = "relay/$path/$agentId"
+        }
+
+        companion object {
+            fun of(path: String): AgentSocketRoute = when {
+                path.startsWith("ws/session/") -> Session(path.removePrefix("ws/session/"))
+                path == "ws/events" -> Stream("events", Purpose.EVENTS)
+                path == "ws/sessions" -> Stream("sessions", Purpose.SESSIONS_LIST)
+                path == "ws/autoscan" -> Stream("autoscan", Purpose.AUTOSCAN)
+                else -> Other(path)
+            }
+        }
     }
 
     /**
@@ -517,33 +641,5 @@ class WebSocketManager(
                 )
             },
         )
-    }
-
-    /**
-     * Map an agent WebSocket path to its relay endpoint.
-     *
-     * | Agent Path               | Relay Path                                     |
-     * |--------------------------|------------------------------------------------|
-     * | `ws/session/{sid}`       | `relay/ws/session/{agentId}/{sid}`             |
-     * | `ws/events`              | `relay/ws/events/{agentId}`                    |
-     * | `ws/sessions`            | `relay/ws/sessions/{agentId}`                  |
-     * | `ws/autoscan`            | `relay/ws/autoscan/{agentId}`                  |
-     */
-    private fun mapToRelayPath(path: String, agentId: String): String {
-        if (path.startsWith("ws/session/")) {
-            val sessionId = path.removePrefix("ws/session/")
-            return "relay/ws/session/$agentId/$sessionId"
-        }
-        if (path == "ws/events") {
-            return "relay/ws/events/$agentId"
-        }
-        if (path == "ws/sessions") {
-            return "relay/ws/sessions/$agentId"
-        }
-        if (path == "ws/autoscan") {
-            return "relay/ws/autoscan/$agentId"
-        }
-        // Fallback: prepend relay prefix
-        return "relay/$path/$agentId"
     }
 }

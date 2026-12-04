@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readFixture } from './__fixtures__/load';
 import {
   agentRestBaseUrl,
+  buildSecureWebSocketUrl,
   buildWebSocketUrl,
   mapToRelayPath,
   type ConnectionMode,
@@ -111,5 +112,31 @@ describe('relay URL rules the fixtures imply but do not spell out', () => {
         token: 't',
       }),
     ).toBeNull();
+  });
+});
+
+describe('the secure channel relay route', () => {
+  it('puts the purpose in the path and percent-encodes the IDs', () => {
+    expect(
+      buildSecureWebSocketUrl({
+        base: 'https://relay.test/',
+        agentId: 'agent/1',
+        purpose: 'session_io',
+        sessionId: 's 1&x',
+        token: 'tok_-1',
+      }),
+    ).toBe('wss://relay.test/relay/ws/secure/agent%2F1/session_io?token=tok_-1&session_id=s%201%26x');
+  });
+
+  it('sends no session ID for a purpose that has none', () => {
+    expect(
+      buildSecureWebSocketUrl({
+        base: 'http://localhost:8000',
+        agentId: 'a1',
+        purpose: 'events',
+        sessionId: '',
+        token: 't',
+      }),
+    ).toBe('ws://localhost:8000/relay/ws/secure/a1/events?token=t');
   });
 });

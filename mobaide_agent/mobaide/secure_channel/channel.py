@@ -9,6 +9,7 @@ import enum
 import json
 import threading
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from .noise import (
@@ -232,6 +233,23 @@ class SecureChannel:
             records = self._encrypt(fragments)
             self._sent_first = True
             return records
+
+    def seal_each(self, message: bytes) -> Iterator[bytes]:
+        """Encrypt one message, one record at each step.
+
+        A record exists only when the caller asks for it. So the caller can
+        wait between two fragments and send a ping there: the ping then takes
+        the next counter. Send each record before the next step, and finish
+        one message before the next ``seal`` or ``seal_each``.
+        """
+        fragments = fragment_message(message)
+        if not self._sent_first and len(fragments) != 1:
+            raise ValueError("the first message must fit in one record")
+        for fragment in fragments:
+            with self._send_lock:
+                record = self._encrypt([fragment])[0]
+                self._sent_first = True
+            yield record
 
     def ping(self) -> bytes:
         """A record with no message. It confirms the records received so far."""

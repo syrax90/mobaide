@@ -8,6 +8,9 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
     let last_seen_at: String?
     /// The build that last connected can uninstall itself when removed.
     let supports_uninstall: Bool
+    /// A hint from the relay: 8 or higher means that the computer can use the
+    /// secure channel. It only selects the text that the app shows.
+    let agent_protocol_version: Int?
 
     init(
         agent_id: String,
@@ -15,7 +18,8 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
         online: Bool,
         created_at: String,
         last_seen_at: String?,
-        supports_uninstall: Bool = false
+        supports_uninstall: Bool = false,
+        agent_protocol_version: Int? = nil
     ) {
         self.agent_id = agent_id
         self.name = name
@@ -23,6 +27,7 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
         self.created_at = created_at
         self.last_seen_at = last_seen_at
         self.supports_uninstall = supports_uninstall
+        self.agent_protocol_version = agent_protocol_version
     }
 }
 
@@ -35,6 +40,7 @@ extension AgentSummaryResponse {
         created_at = try container.decode(String.self, forKey: .created_at)
         last_seen_at = try container.decodeIfPresent(String.self, forKey: .last_seen_at)
         supports_uninstall = try container.decodeIfPresent(Bool.self, forKey: .supports_uninstall) ?? false
+        agent_protocol_version = try container.decodeIfPresent(Int.self, forKey: .agent_protocol_version)
     }
 }
 

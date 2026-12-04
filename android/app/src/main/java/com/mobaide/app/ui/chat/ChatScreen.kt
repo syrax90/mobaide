@@ -101,6 +101,7 @@ import com.mobaide.app.ui.terminal.FullScreenInputSheet
 import com.mobaide.app.ui.terminal.SaveTemplateDialog
 import com.mobaide.app.ui.terminal.TemplatesPickerSheet
 import com.mobaide.app.ui.terminal.TerminalOverflowMenu
+import com.mobaide.app.ui.securechannel.reconnectingText
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
@@ -894,7 +895,7 @@ private fun ReconnectingBanner() {
                 .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
             Text(
-                text = "Reconnecting…".chromeCaps(),
+                text = reconnectingText().chromeCaps(),
                 color = PxDarkText,
                 style = MaterialTheme.typography.labelMedium,
             )
