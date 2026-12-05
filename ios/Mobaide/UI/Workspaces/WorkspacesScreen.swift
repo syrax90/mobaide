@@ -30,7 +30,9 @@ private struct WorkspacesContent: View {
         self.container = container
         _model = State(initialValue: WorkspacesListModel(
             repository: container.workspacesRepository,
-            agentEventBus: container.agentEventBus
+            agentEventBus: container.agentEventBus,
+            agentRepository: container.agentRepository,
+            connectedAgentId: container.tokenStore.getAgentId()
         ))
     }
 
@@ -58,6 +60,7 @@ private struct WorkspacesContent: View {
             .task { await model.seed() }
             .task { await model.observeWorkspaces() }
             .task { await model.observeConnection() }
+            .task { await model.observeAgents() }
             .task {
                 autoScanAnyWorkspace = (try? await container.agentAPI.getAgentVersion())?.autoScanCapability != nil
             }
@@ -72,7 +75,17 @@ private struct WorkspacesContent: View {
     @ViewBuilder
     private var content: some View {
         if model.workspaces.isEmpty {
-            if model.isReconnecting {
+            if model.isOffline {
+                ScrollView {
+                    PixelEmptyState(
+                        "Computer offline",
+                        systemImage: "wifi.slash",
+                        description: "Its workspaces appear when it is back online."
+                    )
+                        .padding(16)
+                }
+                .pixelScreenBackground()
+            } else if model.isReconnecting {
                 LoadingIndicator()
                     .pixelScreenBackground()
             } else {

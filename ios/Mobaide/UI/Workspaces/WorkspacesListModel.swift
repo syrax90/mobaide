@@ -12,24 +12,37 @@ import SwiftUI
 final class WorkspacesListModel {
     private(set) var workspaces: [WorkspaceInfo] = []
     private(set) var isReconnecting = false
+    /// The account's agent list says the connected computer is offline.
+    private(set) var isOffline = false
     var undoToast: UndoToast?
     var message: String?
 
     private let repository: WorkspacesRepository
     private let agentEventBus: AgentEventBus
     private let sleeper: any Sleeper
+    private let agentRepository: AgentRepository
+    private let connectedAgentId: String?
 
     private var authoritative: [WorkspaceInfo] = []
     private var pendingOrder: [String]?
     private var lastDeleted: WorkspaceInfo?
     private var undoWindow: Task<Void, Never>?
 
-    init(repository: WorkspacesRepository, agentEventBus: AgentEventBus, sleeper: any Sleeper = ContinuousSleeper()) {
+    init(
+        repository: WorkspacesRepository,
+        agentEventBus: AgentEventBus,
+        agentRepository: AgentRepository,
+        connectedAgentId: String?,
+        sleeper: any Sleeper = ContinuousSleeper()
+    ) {
         self.repository = repository
         self.agentEventBus = agentEventBus
+        self.agentRepository = agentRepository
+        self.connectedAgentId = connectedAgentId
         self.sleeper = sleeper
         self.authoritative = repository.currentWorkspaces
         self.workspaces = repository.currentWorkspaces.sorted { $0.order < $1.order }
+        updateOffline(agentRepository.currentAgents)
     }
 
     var isEmpty: Bool { workspaces.isEmpty && !isReconnecting }
@@ -45,6 +58,19 @@ final class WorkspacesListModel {
         for await state in agentEventBus.connectionStates() {
             isReconnecting = state == .connecting
         }
+    }
+
+    func observeAgents() async {
+        for await agents in agentRepository.agents() {
+            updateOffline(agents)
+        }
+    }
+
+    /// The relay accepts the event stream of an offline computer before it
+    /// closes it with 4012, so a short "connected" proves nothing. The listed
+    /// flag follows `agent.status_changed` pushes instead.
+    private func updateOffline(_ agents: [AgentSummaryResponse]) {
+        isOffline = agents.first { $0.agent_id == connectedAgentId }?.online == false
     }
 
     func seed() async {

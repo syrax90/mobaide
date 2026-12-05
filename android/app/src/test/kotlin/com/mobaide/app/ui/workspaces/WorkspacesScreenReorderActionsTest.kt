@@ -10,9 +10,11 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performCustomAccessibilityActionWithLabel
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.WorkspaceInfo
+import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
 import com.mobaide.app.data.repository.PathSuggestionRepository
@@ -70,6 +72,9 @@ class WorkspacesScreenReorderActionsTest {
             autoScanRepo,
             mockk<LinearMetadataRepository>(relaxed = true),
             PathSuggestionRepository(mockk<RestApi>(), tokenStore),
+            mockk<AgentRepository> { every { observeAgents() } returns MutableStateFlow(emptyList()) },
+            mockk<AgentEventBus> { every { connection } returns MutableStateFlow(AgentEventBus.ConnState.Connected) },
+            tokenStore,
         )
         composeRule.setContent {
             MobaideTheme { WorkspacesScreen(viewModel = vm, onBack = {}) }
