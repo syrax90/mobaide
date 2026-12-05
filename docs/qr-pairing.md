@@ -123,10 +123,11 @@ proto-v8 adds a second code version for the secure channel. It appends the agent
 
 | Code | Carries | Shown by | What the device does |
 |---|---|---|---|
-| Pairing code | `nonce`, empty `agent_id` | `pair-qr`, `show-qr`, `re-pair`, only with the setting below | Claims the nonce as for `MOBA1`, then enrols |
+| Pairing code | `nonce`, empty `agent_id` | `pair-qr`, `show-qr`, `re-pair`, unless the setting below says `1` | Claims the nonce as for `MOBA1`, then enrols |
 | Enrolment code | `agent_id`, empty `nonce` | `mobaide-agent devices add`, always | Enrols with an agent that its account already owns; no relay claim |
 
-- `MOBAIDE_AGENT_PAIRING_QR_VERSION=2` (environment or env file) turns on `MOBA2` pairing codes. It is off by default, because an app from before proto-v8 cannot read `MOBA2`.
+- `MOBA2` is the default pairing code, so each new QR pairing also enrols the device on the secure channel. `MOBAIDE_AGENT_PAIRING_QR_VERSION=1` (environment or env file) brings back `MOBA1` for an app from before proto-v8, which cannot read `MOBA2`. Older agents showed `MOBA1` unless the setting was `2`.
+- A typed device code (`/api/pairing/device-code/...`) carries no agent key, so it never enrols the device. That device stays on plaintext until it scans an enrolment code from `devices add`.
 - `devices add` prints the QR, the text line and the `/pair#` link, as above. An enrolment code lives 10 minutes.
 - Under a `MOBA2` code, the agent also prints: "If the app says this is not a Mobaide pairing code, update the app." An app from before proto-v8 says "Scanned QR is not a Mobaide pairing code".
 - A `MOBA2` code holds a secret. The agent service never writes it to its log: the log says that a code is ready, and `mobaide-agent show-qr` shows it.

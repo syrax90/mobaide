@@ -265,8 +265,8 @@ class TestQrPayloadV2:
 
 
 class TestPairingDisplayPayload:
-    """What a pairing QR on this computer shows: version 1 until the setting
-    says 2, and then the agent key and a one-time secret of its own."""
+    """What a pairing QR on this computer shows: version 2, with the agent key
+    and a one-time secret of its own, unless the setting turns version 1 back."""
 
     @pytest.fixture(autouse=True)
     def _no_setting_from_the_host(self, monkeypatch):
@@ -277,26 +277,31 @@ class TestPairingDisplayPayload:
             payload, prefix=tmp_path, secure_dir=tmp_path / "secure_channel"
         )
 
-    @pytest.mark.parametrize("setting", [None, "", "1", "3", "v2", "02"])
-    def test_version_1_is_shown_and_no_key_is_made_unless_the_setting_is_2(
+    @pytest.mark.parametrize("setting", ["1", " 1 "])
+    def test_only_the_setting_1_shows_version_1_and_makes_no_key(
         self, monkeypatch, tmp_path, setting
     ):
-        if setting is not None:
-            monkeypatch.setenv(PAIRING_QR_VERSION_ENV, setting)
+        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, setting)
         payload = _far_future_payload()
 
         assert self._show(tmp_path, payload) == payload
         assert not (tmp_path / "secure_channel").exists()
 
-    def test_version_2_adds_the_agent_key_and_a_secret_that_works_once(
-        self, monkeypatch, tmp_path
+    @pytest.mark.parametrize("setting", ["", "2", "3", "v1", "01"])
+    def test_any_other_setting_keeps_version_2(self, monkeypatch, tmp_path, setting):
+        # A typo must not quietly drop the secure channel enrolment.
+        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, setting)
+
+        assert self._show(tmp_path, _far_future_payload()).startswith("MOBA2|")
+
+    def test_by_default_version_2_adds_the_agent_key_and_a_secret_that_works_once(
+        self, tmp_path
     ):
         from mobaide.secure_channel.store import (
             consume_pairing_secret,
             load_agent_key,
         )
 
-        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "2")
         payload = _far_future_payload()
         version_1 = parse_qr_payload(payload)
 
@@ -316,17 +321,17 @@ class TestPairingDisplayPayload:
         assert consume_pairing_secret(secure_dir, first.pairing_secret) is False
         assert consume_pairing_secret(secure_dir, second.pairing_secret) is True
 
-    def test_the_agent_env_file_turns_version_2_on_and_the_process_wins(
+    def test_the_agent_env_file_turns_version_1_back_and_the_process_wins(
         self, monkeypatch, tmp_path
     ):
         env_file = tmp_path / "mobaide_agent" / ".env"
         env_file.parent.mkdir()
-        env_file.write_text(f"{PAIRING_QR_VERSION_ENV}=2\n", encoding="utf-8")
+        env_file.write_text(f"{PAIRING_QR_VERSION_ENV}=1\n", encoding="utf-8")
         payload = _far_future_payload()
 
-        assert self._show(tmp_path, payload).startswith("MOBA2|")
-        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "1")
         assert self._show(tmp_path, payload) == payload
+        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "2")
+        assert self._show(tmp_path, payload).startswith("MOBA2|")
 
     def test_an_unusable_key_store_shows_version_1_and_keeps_the_key_file(
         self, monkeypatch, tmp_path, capsys

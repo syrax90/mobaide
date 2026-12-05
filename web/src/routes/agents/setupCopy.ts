@@ -24,7 +24,7 @@ export const PAIRING_HINT_LINK_LABEL = '[mobaide-agent] Or open this link in a b
 /**
  * A stand-in for the payload, shaped like the real one.
  *
- * Every field but the `MOBA1` version tag is a placeholder rather than a
+ * Every field but the `MOBA2` version tag is a placeholder rather than a
  * plausible-looking value, so a user comparing this against their terminal can
  * never mistake the example for something copyable — and so nothing here can be
  * wrong for their deployment. That includes the relay URL, which is the agent's
@@ -34,11 +34,12 @@ export const PAIRING_HINT_LINK_LABEL = '[mobaide-agent] Or open this link in a b
  * agent never prints. Not being able to show the right value is a reason to
  * show a placeholder, not a reason to show a wrong one.
  *
- * What carries the recognition is the `[mobaide-agent]` labels and the `MOBA1|`
- * prefix, none of which vary by deployment.
+ * What carries the recognition is the `[mobaide-agent]` labels and the `MOBA2|`
+ * prefix, none of which vary by deployment. The agent shows `MOBA2` by default;
+ * the empty last field is the agent ID, which only an enrolment code carries.
  */
 export const PAIRING_HINT_EXAMPLE_PAYLOAD =
-  'MOBA1|<relay-url>|<nonce>|<fingerprint>|<expires>';
+  'MOBA2|<relay-url>|<nonce>|<fingerprint>|<expires>|<agent-key>|<secret>|';
 
 /**
  * The link the agent prints, for a browser served from `webOrigin`.

@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { parseMoba1 } from '../../protocol/pairingPayload';
+import { parsePairingCode } from '../../protocol/pairingPayload';
 import {
   PAIRING_HINT_CODE_LABEL,
   PAIRING_HINT_EXAMPLE_PAYLOAD,
@@ -77,6 +77,6 @@ describe('pairing hint example', () => {
     // The placeholders are the whole safety story here: were they filled with
     // plausible values, a user could paste the example and get "expired" or
     // "not a Mobaide pairing code" instead of understanding it was a sample.
-    expect(parseMoba1(PAIRING_HINT_EXAMPLE_PAYLOAD)).toBeNull();
+    expect(parsePairingCode(PAIRING_HINT_EXAMPLE_PAYLOAD)).toBeNull();
   });
 });

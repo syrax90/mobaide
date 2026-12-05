@@ -606,7 +606,7 @@ machine from the browser.
 and iOS `EmptyAgentsState`: install first, pair second, escape hatches last.
 Mobile's step 2 is "scan the QR"; a browser has no camera, so the web
 equivalent is the two lines `pairing_qr.write_pairing_hints` prints *under* that
-QR — the `MOBA1|…` payload and the `/pair#…` link — which is why web's steps 2
+QR — the `MOBA2|…` payload (`MOBA1|…` from an older agent or with the version 1 setting) and the `/pair#…` link — which is why web's steps 2
 and 3 are alternatives rather than a sequence.
 
 Three divergences from mobile, all platform-convention: the install one-liners
@@ -617,7 +617,7 @@ the browser.
 
 **The example payload and link.**
 
-- The example payload carries `<placeholder>` fields that `parseMoba1` rejects,
+- The example payload is a `MOBA2` line with `<placeholder>` fields that `parsePairingCode` rejects,
   so it can never be mistaken for a live code.
 - The link's origin is `window.location.origin`, never a hard-coded
   `app.mobaide.com`: the agent's `MOBAIDE_AGENT_PAIR_WEB_ORIGIN` means "origin of

@@ -172,8 +172,8 @@ function PairingPasteForm() {
           setError(undefined);
         }}
         error={error}
-        placeholder="MOBA1|https://…"
-        hint="Paste the MOBA1|… line, or the link — either works. Line breaks from a wrapped terminal are fine."
+        placeholder="MOBA2|https://…"
+        hint="Paste the MOBA2|… line (or MOBA1|… from an older agent), or the link — either works. Line breaks from a wrapped terminal are fine."
         className="pair-input"
         autoCapitalize="off"
         autoCorrect="off"

@@ -2549,8 +2549,8 @@ class TestRenderPendingToStdout:
         # A version 2 code holds the one-time pairing secret. The monitor of
         # a service writes to the service log, which other accounts of the
         # computer and support bundles can read. The captured stdout of this
-        # test is not a terminal either.
-        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "2")
+        # test is not a terminal either. Version 2 is the default.
+        monkeypatch.delenv(PAIRING_QR_VERSION_ENV, raising=False)
         secure_dir = tmp_path / "secure_channel"
         pending = self._make_pending()
 
