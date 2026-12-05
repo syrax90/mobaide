@@ -554,6 +554,8 @@ The client half of the secure channel in compatible mode. PROTOCOL.md "proto-v8"
 
 The QR scanner reads `MOBA1` and `MOBA2`; see [qr-pairing.md](qr-pairing.md#version-2-code-moba2). iOS has no paste box for a code yet.
 
+After a failed open, the request channel holds new connections, as PROTOCOL.md "Secure channel client rules" says: 30 s after `device_not_enrolled` (4022), and 1 s doubling to 30 s after failed handshakes (4020). During the hold each call gets the offline 503 without connecting. An open connection, a new pin or `close()` ends the hold. When the auth state leaves fully connected (a computer switch or a disconnect), `SessionRepository`, `WorkspacesRepository` and `AutoScanRepository` empty their caches, so an offline or blocked computer shows none of the previous computer's data. A pull-to-refresh only reconnects the bus and keeps the lists. The Workspaces page shows the secure-channel banner instead of "No workspaces".
+
 ### Recent custom paths
 
 The wizard's "Custom path…" step loads a "Recent paths" section from

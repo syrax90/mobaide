@@ -33,7 +33,7 @@ final class CreateSessionModelWorktreeBaseTests: XCTestCase {
         )
         let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
         let agentAPI = AgentAPI(baseURL: { "http://agent.example.com" }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client)
-        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness))
+        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness), sessionManager: harness.sessionManager)
         let wsClient = AutoScanWsClient(
             webSocketFactory: .live(transportFactory: FakeWebSocketTransportFactory(), sleeper: RecordingSleeper()),
             urlProvider: { nil },
@@ -48,7 +48,7 @@ final class CreateSessionModelWorktreeBaseTests: XCTestCase {
                 centralAPI: TerminalTestSupport.stubbedCentralAPI(),
                 userIdentityStore: SessionHarness(userLoggedIn: true).userIdentityStore
             ),
-            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: wsClient)
+            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: wsClient, sessionManager: harness.sessionManager)
         )
     }
 

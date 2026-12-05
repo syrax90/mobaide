@@ -4,11 +4,15 @@ import Foundation
 /// push-driven off the agent event bus — `sessions.changed` replaces the whole
 /// snapshot, `session.updated`/`session.attention` upsert by id — so no screen
 /// polls REST for it. Create/delete are thin pass-throughs to `AgentAPI`.
+///
+/// Leaving `.fullyConnected` empties the list, so a computer that never sends a
+/// snapshot shows no sessions of the previous one.
 @MainActor
 final class SessionRepository {
     private let agentAPI: AgentAPI
     private let agentEventBus: AgentEventBus
     private let terminalSessionStore: TerminalSessionStore
+    private let sessionManager: SessionManager
     private let broadcaster = Broadcaster<[SessionResponse]>.stateFlow()
     private let syncedBroadcaster = Broadcaster<Bool>.stateFlow()
     private let endedNoticeBroadcaster = Broadcaster<String>(replay: .latestClearable)
@@ -21,11 +25,21 @@ final class SessionRepository {
     private(set) var sessionsSynced = false
     private var subscription: Task<Void, Never>?
     private var connectionSubscription: Task<Void, Never>?
+    private var authSubscription: Task<Void, Never>?
+    /// Bumped when the list is emptied, so a REST answer of the computer
+    /// before never lands in the list of the next one.
+    private var computerEpoch = 0
 
-    init(agentAPI: AgentAPI, agentEventBus: AgentEventBus, terminalSessionStore: TerminalSessionStore) {
+    init(
+        agentAPI: AgentAPI,
+        agentEventBus: AgentEventBus,
+        terminalSessionStore: TerminalSessionStore,
+        sessionManager: SessionManager
+    ) {
         self.agentAPI = agentAPI
         self.agentEventBus = agentEventBus
         self.terminalSessionStore = terminalSessionStore
+        self.sessionManager = sessionManager
         broadcaster.emit([])
         syncedBroadcaster.emit(false)
     }
@@ -70,6 +84,20 @@ final class SessionRepository {
                 await self?.setSynced(false)
             }
         }
+        // The auth state, not the bus state: a pull-to-refresh reconnects the
+        // bus and must not flash an empty list.
+        let authStates = sessionManager.authStates()
+        authSubscription = Task { [weak self] in
+            for await state in authStates where state != .fullyConnected {
+                self?.forgetComputer()
+            }
+        }
+    }
+
+    private func forgetComputer() {
+        computerEpoch += 1
+        setSessions([])
+        setSynced(false)
     }
 
     private func setSynced(_ value: Bool) {
@@ -155,7 +183,9 @@ final class SessionRepository {
 
     @discardableResult
     func listSessions() async throws -> [SessionResponse] {
+        let epoch = computerEpoch
         let list = try await agentAPI.listSessions()
+        guard epoch == computerEpoch else { return currentSessions }
         setSessions(list)
         setSynced(true)
         return list

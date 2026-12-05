@@ -295,7 +295,8 @@ final class AppContainer {
         let sessionRepository = SessionRepository(
             agentAPI: agentAPI,
             agentEventBus: agentEventBus,
-            terminalSessionStore: terminalSessionStore
+            terminalSessionStore: terminalSessionStore,
+            sessionManager: sessionManager
         )
         self.sessionRepository = sessionRepository
         // Assigned post-init because SessionRepository takes the store in its
@@ -316,7 +317,8 @@ final class AppContainer {
         }
         self.workspacesRepository = WorkspacesRepository(
             agentAPI: agentAPI,
-            agentEventBus: agentEventBus
+            agentEventBus: agentEventBus,
+            sessionManager: sessionManager
         )
         self.voiceRepository = VoiceRepository(
             agentAPI: agentAPI,
@@ -337,7 +339,8 @@ final class AppContainer {
         self.autoScanRepository = AutoScanRepository(
             agentAPI: agentAPI,
             agentEventBus: agentEventBus,
-            wsClient: autoScanWsClient
+            wsClient: autoScanWsClient,
+            sessionManager: sessionManager
         )
         self.router = Router()
         self.authStateModel = AuthStateModel(initial: initialState)

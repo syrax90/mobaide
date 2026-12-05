@@ -16,7 +16,7 @@ final class WorkspaceFormModelTests: XCTestCase {
             tokenStore: harness.tokenStore
         )
         let agentAPI = AgentAPI(baseURL: { "https://agent.test" }, tokens: StubAgentTokens())
-        return WorkspacesRepository(agentAPI: agentAPI, agentEventBus: bus)
+        return WorkspacesRepository(agentAPI: agentAPI, agentEventBus: bus, sessionManager: harness.sessionManager)
     }
 
     private func wireObject(_ body: some Encodable) throws -> [String: JSONValue] {

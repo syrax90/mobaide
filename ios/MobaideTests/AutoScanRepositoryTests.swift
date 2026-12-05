@@ -30,12 +30,13 @@ final class AutoScanRepositoryTests: XCTestCase {
             tokenStore: harness.tokenStore
         )
         let agentAPI = AgentAPI(baseURL: { "https://agent.test" }, tokens: StubAgentTokens())
-        let repo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: makeWsClient())
+        let repo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: makeWsClient(), sessionManager: harness.sessionManager)
         return (repo, bus, factory)
     }
 
-    private func makeRESTRepo() -> AutoScanRepository {
-        let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
+    private func makeRESTRepo(
+        harness: SessionHarness = SessionHarness(userLoggedIn: true, agentConnected: true)
+    ) -> AutoScanRepository {
         let bus = AgentEventBus(
             webSocketFactory: .live(transportFactory: FakeWebSocketTransportFactory(), sleeper: RecordingSleeper()),
             sessionManager: harness.sessionManager,
@@ -47,7 +48,7 @@ final class AutoScanRepositoryTests: XCTestCase {
             tokens: FakeAgentTokens(token: AgentToken(value: "tok")),
             client: client
         )
-        return AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: makeWsClient())
+        return AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: makeWsClient(), sessionManager: harness.sessionManager)
     }
 
     private func statusFrame(name: String, status: String) -> String {
@@ -115,6 +116,23 @@ final class AutoScanRepositoryTests: XCTestCase {
         XCTAssertEqual(repo.autoScanPrompt, "do it")
     }
 
+    func testLeavingFullyConnectedEmptiesTheList() async {
+        StubURLProtocol.enqueue(
+            status: 200,
+            body: #"{"scans":[{"project_name":"a","status":"scanning","started_at":1.5,"last_activity_at":1.5}],"max_scans":5}"#
+        )
+        let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
+        let repo = makeRESTRepo(harness: harness)
+        repo.start()
+        _ = await repo.refresh()
+        XCTAssertEqual(repo.currentScans.map(\.workspace_name), ["a"])
+
+        await harness.sessionManager.agentDisconnect()
+
+        let list = await waitFor(repo) { $0.scans.isEmpty }
+        XCTAssertEqual(list.scans.map(\.workspace_name), [], "no scan of the computer before may stay on screen")
+    }
+
     func testStartScanAddsOptimisticPlaceholder() async throws {
         StubURLProtocol.enqueue(status: 200, body: "{}")
         let repo = makeRESTRepo()
@@ -179,7 +197,7 @@ final class AutoScanRepositoryTests: XCTestCase {
         )
         let agentAPI = AgentAPI(baseURL: { "https://agent.test" }, tokens: StubAgentTokens())
         let wsFactory = FakeWebSocketTransportFactory()
-        let repo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: makeWsClient(factory: wsFactory))
+        let repo = AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: makeWsClient(factory: wsFactory), sessionManager: harness.sessionManager)
 
         let collector = StreamCollector(repo.observeDetailFrames(workspace: "p", resume: ["p": 9]))
         let conn = try await wsFactory.connection(1)
