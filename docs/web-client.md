@@ -683,6 +683,7 @@ Every agent connection and agent API call for a computer with a pinned key goes 
 | `requestChannel.ts`, `requestTransport.ts` | Agent API calls on the request channel, with the same status codes as the proxy route. |
 | `enrol.ts`, `routes/pair/enrolmentCheck.ts` | Enrolment from a `MOBA2` code; an enrolment code must name an agent of the signed-in account. |
 | `encryptionState.ts`, `encryptionCopy.ts`, `routes/agents/AgentEncryption.tsx` | The state of each computer ("Encrypted" with its fingerprint, "Not encrypted", removed, key changed). |
+| `routes/pair/pairPaths.ts` | "Secure this computer" opens `/pair?secure`. That mode shows only the `mobaide-agent devices add` steps. Plain `/pair` shows only the `show-qr` pairing steps. Both modes accept any code. |
 | `src/protocol/ids.ts` | Checks agent, session and user IDs where they enter. |
 
 ## Workspaces, git & templates (WEB-09)

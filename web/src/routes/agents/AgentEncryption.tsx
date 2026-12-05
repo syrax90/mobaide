@@ -10,9 +10,7 @@ import {
   type EncryptionSubject,
 } from '../../securechannel/encryptionState';
 import { reloadAccountKeys } from '../../securechannel/runtime';
-
-/** Where the user gives the code of `mobaide-agent devices add`. */
-const SECURE_PATH = '/pair';
+import { SECURE_PATH } from '../pair/pairPaths';
 
 /** The one line that names the state, the same words on every client. */
 export function encryptionLine(state: AgentEncryption): string | null {

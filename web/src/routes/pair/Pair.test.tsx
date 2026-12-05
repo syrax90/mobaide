@@ -167,6 +167,16 @@ describe('Pair deep link', () => {
     expect(await screen.findByText('Pair this agent?')).toBeInTheDocument();
   });
 
+  it('keeps the "Secure this computer" mode across the sign-in bounce', async () => {
+    useSessionStore.setState({ authState: { kind: 'unauthenticated' } });
+
+    renderPair('/pair?secure');
+
+    await waitFor(() => {
+      expect(currentLocation()).toBe('/login?next=%2Fpair%3Fsecure');
+    });
+  });
+
   it('still pairs a signed-in visitor when session storage is denied', async () => {
     // Safari's "block all cookies", a partitioned context, a locked-down
     // profile: `setItem` throws. The scrub takes the fragment either way, so
