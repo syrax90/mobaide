@@ -1,5 +1,17 @@
 # central_server Changelog
 
+## [0.2.41](https://github.com/syrax90/mobaide/compare/server-v0.2.40...server-v0.2.41) (2026-12-05)
+
+
+### Features
+
+* **android:** say when a chat fork finishes after leaving the chat ([#1037](https://github.com/syrax90/mobaide/issues/1037)) ([fe21074](https://github.com/syrax90/mobaide/commit/fe21074ee8bc93333e9dc89a9b0dd87df65010a4))
+
+
+### Bug Fixes
+
+* **server,android,ios,web:** show the encryption state right after pairing ([#1059](https://github.com/syrax90/mobaide/issues/1059)) ([a2b9173](https://github.com/syrax90/mobaide/commit/a2b91738d68dc592e43d3c31edca54b1826f9983))
+
 ## [0.2.40](https://github.com/syrax90/mobaide/compare/server-v0.2.39...server-v0.2.40) (2026-12-04)
 
 
