@@ -307,6 +307,17 @@ describe('Pair paste box', () => {
     expect(useTrustPinStore.getState().pins).toEqual({ 'https://relay.test': FP });
   });
 
+  it('shows only the "devices add" steps in the secure mode, and still pairs a pairing code', async () => {
+    renderPair('/pair?secure');
+
+    expect(screen.getByText('mobaide-agent devices add')).toBeInTheDocument();
+    expect(screen.queryByText('mobaide-agent show-qr')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Code'), { target: { value: payload() } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(await screen.findByText('Pair this agent?')).toBeInTheDocument();
+  });
 });
 
 describe('Pair claim', () => {

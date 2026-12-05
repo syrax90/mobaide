@@ -88,8 +88,10 @@ export type PairState =
       encrypted?: boolean;
       /** The computer is paired, but the enrolment failed for this reason. */
       enrolNotice?: string;
+      /** The end of a `mobaide-agent devices add` code, which paired nothing. */
+      enrolOnly?: true;
     }
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string; enrolOnly?: true };
 
 /**
  * Turn raw pasted or deep-linked text into the next state.

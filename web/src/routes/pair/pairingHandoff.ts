@@ -19,8 +19,8 @@
  * overwrite each other's code.
  */
 import { decodePairingFragment } from '../../protocol/pairingPayload';
+import { PAIR_PATH } from './pairPaths';
 
-const PAIR_PATH = '/pair';
 export const PAIRING_HANDOFF_KEY = 'mobaide-pairing';
 
 type HandoffStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;

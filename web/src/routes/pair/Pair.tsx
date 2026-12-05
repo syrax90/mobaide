@@ -12,6 +12,7 @@ import { ENCRYPTION_COPY } from '../../securechannel/encryptionCopy';
 import { enrolDevice, type EnrolResult } from '../../securechannel/enrol';
 import { holdAgentConnections } from '../../securechannel/runtime';
 import { useSelectedAgentStore } from '../../stores/selectedAgentStore';
+import { SecureSteps } from '../agents/AgentEncryption';
 import { checkTrustPin, pinTrustKey } from '../../stores/trustPinStore';
 import {
   ENROLMENT_KEY_KEPT_MESSAGE,
@@ -29,7 +30,7 @@ import {
   writePairingHandoff,
 } from './pairingHandoff';
 import { evaluatePairingInput, type EnrolSecret, type PairState } from './pairMachine';
-import { SECURE_PATH, isSecureSearch } from './pairPaths';
+import { PAIR_PATH, SECURE_PATH, isSecureSearch } from './pairPaths';
 import { useWaitForOnline } from './useWaitForOnline';
 import { WaitTimedOutPanel } from './WaitTimedOutPanel';
 
@@ -42,7 +43,8 @@ function isEnrolmentOnly(state: PairState): boolean {
   return (
     state.kind === 'checkingEnrolment' ||
     state.kind === 'confirmingEnrolment' ||
-    (state.kind === 'enrolling' && !state.paired)
+    (state.kind === 'enrolling' && !state.paired) ||
+    ((state.kind === 'success' || state.kind === 'error') && state.enrolOnly === true)
   );
 }
 
@@ -135,7 +137,7 @@ export function Pair() {
   const entrySearchRef = useRef(location.search);
   useEffect(() => {
     if (authenticated) return;
-    const next = isSecureSearch(entrySearchRef.current) ? SECURE_PATH : '/pair';
+    const next = isSecureSearch(entrySearchRef.current) ? SECURE_PATH : PAIR_PATH;
     void navigate(`/login?next=${encodeURIComponent(next)}`, { replace: true });
   }, [authenticated, navigate]);
 
@@ -201,7 +203,13 @@ export function Pair() {
       if (result.kind === 'enrolled') {
         if (input.trust !== undefined) pinTrustKey(input.trust.relayUrl, input.trust.trustKeyFp);
         useSelectedAgentStore.getState().setSelectedAgent(agentId);
-        setState({ kind: 'success', agentId, friendlyName, encrypted: true });
+        setState({
+          kind: 'success',
+          agentId,
+          friendlyName,
+          encrypted: true,
+          ...(input.paired ? {} : { enrolOnly: true }),
+        });
         return;
       }
       const message =
@@ -212,7 +220,7 @@ export function Pair() {
         useSelectedAgentStore.getState().setSelectedAgent(agentId);
         setState({ kind: 'success', agentId, friendlyName, enrolNotice: message });
       } else {
-        setState({ kind: 'error', message });
+        setState({ kind: 'error', message, enrolOnly: true });
       }
     },
     onError: (_error: unknown, input) => {
@@ -225,7 +233,7 @@ export function Pair() {
               friendlyName: input.friendlyName,
               enrolNotice: message,
             }
-          : { kind: 'error', message },
+          : { kind: 'error', message, enrolOnly: true },
       );
     },
   });
@@ -260,7 +268,7 @@ export function Pair() {
       } catch (error) {
         next = { kind: 'error', message: claimErrorMessage(error) };
       }
-      if (!stale) setState(next);
+      if (!stale) setState(next.kind === 'error' ? { ...next, enrolOnly: true } : next);
     })();
     return () => {
       stale = true;
@@ -360,14 +368,7 @@ export function Pair() {
       {state.kind === 'idle' && (
         <>
           {secureMode ? (
-            <>
-              <ol className="encryption-steps">
-                {ENCRYPTION_COPY.secureSteps.map((step) => (
-                  <li key={step}>{step}</li>
-                ))}
-              </ol>
-              <p className="page-note">{ENCRYPTION_COPY.secureStepsWeb}</p>
-            </>
+            <SecureSteps />
           ) : (
             <p className="auth-subtitle">
               Run <code>mobaide-agent show-qr</code> on the machine you want to work on,
@@ -501,7 +502,11 @@ export function Pair() {
               onClick={() => {
                 const { code, friendlyName } = state;
                 if (code.expUnix <= nowSeconds()) {
-                  setState({ kind: 'error', message: expiredMessage(code.expUnix, nowSeconds()) });
+                  setState({
+                    kind: 'error',
+                    message: expiredMessage(code.expUnix, nowSeconds()),
+                    enrolOnly: true,
+                  });
                   return;
                 }
                 setState({ kind: 'enrolling', agentId: code.agentId, friendlyName, paired: false });
@@ -627,12 +632,7 @@ export function Pair() {
             The computer is in your account and you can use it. To encrypt its traffic,
             secure this computer:
           </p>
-          <ol className="encryption-steps">
-            {ENCRYPTION_COPY.secureSteps.map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ol>
-          <p className="page-note">{ENCRYPTION_COPY.secureStepsWeb}</p>
+          <SecureSteps />
           <div className="button-row">
             <Link className="button button-primary" to={SECURE_PATH} onClick={reset}>
               {ENCRYPTION_COPY.secureAction}
