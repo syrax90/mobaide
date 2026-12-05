@@ -229,20 +229,68 @@ def _normalise_user_path(path: str) -> str:
     return os.path.abspath(os.path.expandvars(os.path.expanduser(path)))
 
 
-def _nvm_version_key(path: str) -> tuple[int, ...]:
-    """Parse the ``vX.Y.Z`` segment of an nvm path into a comparable tuple.
+def _version_key(version_dir: str) -> tuple[int, ...]:
+    """Parse a ``vX.Y.Z`` (or ``X.Y.Z``) folder name into a comparable tuple.
 
-    nvm directories are named like ``v18.20.4``; lexicographic sort would rank
-    ``v9.x`` after ``v10.x`` because ``'1' < '9'``. Falling back to ``(0,)`` for
-    unparseable names keeps such entries below any real semver-named one without
-    crashing.
+    Lexicographic sort would rank ``v9.x`` after ``v10.x`` because
+    ``'1' < '9'``. Unparseable names (``latest``, ``lts``) get ``(0,)``, below
+    any real version, instead of raising.
     """
     try:
-        version_dir = Path(path).parent.parent.name
-        parts = version_dir.lstrip("v").split(".")
-        return tuple(int(p) for p in parts)
-    except (ValueError, IndexError):
+        return tuple(int(p) for p in version_dir.lstrip("v").split("."))
+    except ValueError:
         return (0,)
+
+
+def _newest_version(pattern: str, version_dir_up: int) -> str | None:
+    """The match of ``pattern`` with the highest version, where the version
+    folder is ``version_dir_up`` levels above the matched file."""
+    matches = glob.glob(pattern)
+    if not matches:
+        return None
+    return max(matches, key=lambda m: _version_key(Path(m).parents[version_dir_up - 1].name))
+
+
+def _env_dir(var: str, default: Path) -> Path:
+    value = os.environ.get(var)
+    return Path(value).expanduser() if value else default
+
+
+def _node_version_manager_fallbacks(bin_name: str, home: Path) -> list[str]:
+    """Where nvm, Volta, fnm, mise and asdf keep Node.js and its npm-global
+    CLIs. A launchd or systemd service does not run the shell profile that
+    puts them on PATH, so the agent looks in their folders. Without a default
+    to follow, the newest installed Node.js wins."""
+    data_home = _env_dir("XDG_DATA_HOME", home / ".local" / "share")
+    candidates = [
+        _newest_version(str(home / ".nvm" / "versions" / "node" / "*" / "bin" / bin_name), 2),
+    ]
+    fnm_dirs = (
+        _env_dir("FNM_DIR", data_home / "fnm"),
+        home / "Library" / "Application Support" / "fnm",
+        home / ".fnm",
+    )
+    for fnm_dir in dict.fromkeys(fnm_dirs):
+        candidates.append(str(fnm_dir / "aliases" / "default" / "bin" / bin_name))
+        candidates.append(
+            _newest_version(
+                str(fnm_dir / "node-versions" / "*" / "installation" / "bin" / bin_name), 3
+            )
+        )
+    mise_dir = _env_dir("MISE_DATA_DIR", data_home / "mise")
+    candidates.append(
+        _newest_version(str(mise_dir / "installs" / "node" / "*" / "bin" / bin_name), 2)
+    )
+    asdf_dir = _env_dir("ASDF_DATA_DIR", home / ".asdf")
+    candidates.append(
+        _newest_version(str(asdf_dir / "installs" / "nodejs" / "*" / "bin" / bin_name), 2)
+    )
+    # Volta's installer creates its node and npm shims before any Node.js is
+    # installed, and such a shim only fails: last, and only with a Node.js.
+    volta_dir = _env_dir("VOLTA_HOME", home / ".volta")
+    if glob.glob(str(volta_dir / "tools" / "image" / "node" / "*")):
+        candidates.append(str(volta_dir / "bin" / bin_name))
+    return [candidate for candidate in candidates if candidate]
 
 
 def posix_npm_fallbacks(bin_name: str) -> list[str]:
@@ -254,12 +302,7 @@ def posix_npm_fallbacks(bin_name: str) -> list[str]:
         f"/usr/local/bin/{bin_name}",
         f"/opt/homebrew/bin/{bin_name}",
     ]
-    nvm_matches = glob.glob(
-        str(home / ".nvm" / "versions" / "node" / "*" / "bin" / bin_name)
-    )
-    if nvm_matches:
-        candidates.append(max(nvm_matches, key=_nvm_version_key))
-    return candidates
+    return candidates + _node_version_manager_fallbacks(bin_name, home)
 
 
 def windows_npm_fallbacks(bin_name: str) -> list[str]:

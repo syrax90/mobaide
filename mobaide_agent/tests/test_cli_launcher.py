@@ -695,3 +695,111 @@ class TestProbeWithRealLaunchers:
         installed.unlink()
 
         assert probe_cli_available(launcher) is False
+
+
+@skip_if_not_linux
+class TestPosixNpmFallbacks:
+    """Node.js from a version manager is found although the service PATH
+    does not have it."""
+
+    @pytest.fixture
+    def home(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(cli_launcher.Path, "home", classmethod(lambda cls: tmp_path))
+        return tmp_path
+
+    @staticmethod
+    def _make(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(stat.S_IRWXU)
+        return str(path)
+
+    def test_without_version_managers_only_fixed_folders_are_listed(self, home):
+        assert cli_launcher.posix_npm_fallbacks("node") == [
+            str(home / ".npm-global" / "bin" / "node"),
+            str(home / ".local" / "bin" / "node"),
+            "/usr/local/bin/node",
+            "/opt/homebrew/bin/node",
+            str(home / ".local" / "share" / "fnm" / "aliases" / "default" / "bin" / "node"),
+            str(home / "Library" / "Application Support" / "fnm" / "aliases" / "default" / "bin" / "node"),
+            str(home / ".fnm" / "aliases" / "default" / "bin" / "node"),
+        ]
+
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            (".nvm/versions/node/v9.11.2/bin", ".nvm/versions/node/v22.11.0/bin"),
+            (
+                ".local/share/fnm/node-versions/v20.18.0/installation/bin",
+                ".local/share/fnm/node-versions/v22.11.0/installation/bin",
+            ),
+            (
+                "Library/Application Support/fnm/node-versions/v9.0.0/installation/bin",
+                "Library/Application Support/fnm/node-versions/v22.0.0/installation/bin",
+            ),
+            (".local/share/mise/installs/node/20.18.0/bin", ".local/share/mise/installs/node/22.11.0/bin"),
+            (".asdf/installs/nodejs/20.18.0/bin", ".asdf/installs/nodejs/22.11.0/bin"),
+        ],
+    )
+    def test_the_newest_installed_version_is_listed(self, home, old, new):
+        self._make(home / old / "node")
+        newest = self._make(home / new / "node")
+
+        fallbacks = cli_launcher.posix_npm_fallbacks("node")
+
+        assert newest in fallbacks
+        assert str(home / old / "node") not in fallbacks
+
+    def test_a_non_version_folder_does_not_beat_a_real_version(self, home):
+        self._make(home / ".local/share/mise/installs/node/latest/bin/node")
+        real = self._make(home / ".local/share/mise/installs/node/22.11.0/bin/node")
+
+        assert real in cli_launcher.posix_npm_fallbacks("node")
+
+    def test_nvm_keeps_its_place_before_the_other_managers(self, home):
+        nvm = self._make(home / ".nvm/versions/node/v22.0.0/bin/node")
+        fallbacks = cli_launcher.posix_npm_fallbacks("node")
+
+        default_fnm = str(home / ".local" / "share" / "fnm" / "aliases" / "default" / "bin" / "node")
+        assert fallbacks.index(nvm) < fallbacks.index(default_fnm)
+
+    def test_a_volta_shim_without_node_is_not_listed(self, home):
+        self._make(home / ".volta/bin/node")
+
+        assert str(home / ".volta" / "bin" / "node") not in cli_launcher.posix_npm_fallbacks("node")
+
+    def test_volta_with_node_comes_after_the_other_managers(self, home):
+        volta = self._make(home / ".volta/bin/node")
+        self._make(home / ".volta/tools/image/node/22.11.0/bin/node")
+        mise = self._make(home / ".local/share/mise/installs/node/22.0.0/bin/node")
+
+        fallbacks = cli_launcher.posix_npm_fallbacks("node")
+
+        assert fallbacks[-1] == volta
+        assert fallbacks.index(mise) < fallbacks.index(volta)
+
+    def test_the_managers_own_folder_variables_are_followed(self, home, tmp_path, monkeypatch):
+        custom = tmp_path / "custom"
+        monkeypatch.setenv("VOLTA_HOME", str(custom / "volta"))
+        monkeypatch.setenv("FNM_DIR", str(custom / "fnm"))
+        monkeypatch.setenv("MISE_DATA_DIR", str(custom / "mise"))
+        monkeypatch.setenv("ASDF_DATA_DIR", str(custom / "asdf"))
+        self._make(custom / "volta/tools/image/node/22.0.0/bin/node")
+        mise = self._make(custom / "mise/installs/node/22.0.0/bin/node")
+        asdf = self._make(custom / "asdf/installs/nodejs/22.0.0/bin/node")
+
+        fallbacks = cli_launcher.posix_npm_fallbacks("node")
+
+        assert str(custom / "volta" / "bin" / "node") in fallbacks
+        assert str(custom / "fnm" / "aliases" / "default" / "bin" / "node") in fallbacks
+        assert mise in fallbacks
+        assert asdf in fallbacks
+
+    def test_xdg_data_home_moves_the_fnm_and_mise_defaults(self, home, tmp_path, monkeypatch):
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+        mise = self._make(tmp_path / "data/mise/installs/node/22.0.0/bin/node")
+
+        fallbacks = cli_launcher.posix_npm_fallbacks("node")
+
+        assert str(tmp_path / "data" / "fnm" / "aliases" / "default" / "bin" / "node") in fallbacks
+        assert mise in fallbacks

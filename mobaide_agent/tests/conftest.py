@@ -44,6 +44,14 @@ def _no_github_enterprise_probe(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_node_version_manager_env(monkeypatch):
+    """The npm fallback lookup follows ``Path.home()``, not the developer's
+    own Volta, fnm, mise or asdf folders."""
+    for name in ("VOLTA_HOME", "FNM_DIR", "MISE_DATA_DIR", "ASDF_DATA_DIR", "XDG_DATA_HOME"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _pin_claude_binary(monkeypatch):
     """Pin the resolver to the literal string ``"claude"`` for every test.
 

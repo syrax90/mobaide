@@ -33,9 +33,6 @@ from .cli_launcher import (
     windows_npm_fallbacks,
 )
 
-# Re-exported (explicit ``as`` alias) only so ``test_claude_resolver`` can
-# reference ``claude_launcher._nvm_version_key`` directly.
-from .cli_launcher import _nvm_version_key as _nvm_version_key
 from .hook_settings import HOOK_TOKEN_ENV, remove_session_hooks, write_session_hooks
 from .workspaces_config import WorkspaceConfig
 from .workspaces_store import safe_path_exists
@@ -46,8 +43,6 @@ if TYPE_CHECKING:
 # ``AdHocLaunch`` / ``LaunchSpec`` / ``LaunchTarget`` / ``check_cwd_exists`` are
 # imported above from ``cli_launcher`` and re-exported here so the existing
 # ``from mobaide.core.claude_launcher import ...`` sites keep working.
-# ``_nvm_version_key`` is referenced as ``claude_launcher._nvm_version_key`` by
-# ``test_claude_resolver``.
 
 
 class ClaudeBinaryNotFoundError(CliBinaryNotFoundError):
