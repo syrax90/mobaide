@@ -43,17 +43,20 @@ function lineTone(state: AgentEncryption): string {
   return isBlockingEncryption(state) ? 'encryption-blocked' : 'encryption-open';
 }
 
-/** The open lock of a computer that is not encrypted, as on Android and iOS. */
+/**
+ * The open lock of a computer that is not encrypted: the shackle is lifted to
+ * the right, as in the iOS `lock.open` symbol and the Android icon.
+ */
 function OpenLockIcon() {
   return (
     <svg className="encryption-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <rect x="5" y="1" width="6" height="1" />
-      <rect x="4" y="2" width="2" height="3" />
-      <rect x="10" y="2" width="2" height="5" />
-      <rect x="3" y="7" width="10" height="2" />
-      <rect x="3" y="9" width="4" height="3" />
-      <rect x="9" y="9" width="4" height="3" />
-      <rect x="3" y="12" width="10" height="3" />
+      <rect x="7" y="1" width="7" height="2" />
+      <rect x="7" y="3" width="2" height="5" />
+      <rect x="12" y="3" width="2" height="3" />
+      <rect x="1" y="8" width="10" height="2" />
+      <rect x="1" y="10" width="4" height="3" />
+      <rect x="7" y="10" width="4" height="3" />
+      <rect x="1" y="13" width="10" height="3" />
     </svg>
   );
 }

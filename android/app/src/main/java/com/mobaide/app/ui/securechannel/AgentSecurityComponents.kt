@@ -17,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -74,11 +73,11 @@ fun AgentSecurityLine(state: AgentSecurityState, modifier: Modifier = Modifier) 
             imageVector = when {
                 state is AgentSecurityState.Encrypted -> Icons.Default.Lock
                 state.isBlocking -> Icons.Default.Warning
-                else -> Icons.Default.LockOpen
+                else -> OpenLockIcon
             },
             contentDescription = null,
             tint = color,
-            modifier = Modifier.size(12.dp),
+            modifier = Modifier.size(14.dp),
         )
         Text(
             text = SecureChannelCopy.line(state),
