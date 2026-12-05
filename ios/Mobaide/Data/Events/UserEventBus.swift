@@ -178,8 +178,10 @@ actor UserEventBus {
 
     private func route(_ text: String) async {
         switch UserEnvelopeDemux.demux(text) {
-        case .agentStatusChanged(let agentId, let online):
-            await agentStatusApplier.updateAgentOnline(agentId: agentId, online: online)
+        case .agentStatusChanged(let agentId, let online, let protocolVersion):
+            await agentStatusApplier.updateAgentOnline(
+                agentId: agentId, online: online, protocolVersion: protocolVersion
+            )
         case .templateUpserted(let template):
             await templateSync.applyUpserted(template)
         case .templateDeleted(let templateId):
@@ -243,7 +245,7 @@ actor UserEventBus {
 /// (no `UnknownEnvelopeType` counterpart on this channel).
 enum UserEnvelopeDemux {
     enum Action: Equatable, Sendable {
-        case agentStatusChanged(agentId: String, online: Bool)
+        case agentStatusChanged(agentId: String, online: Bool, protocolVersion: Int?)
         case templateUpserted(TemplateDto)
         case templateDeleted(templateId: String)
         case shortcutUpserted(ShortcutDto)
@@ -265,7 +267,9 @@ enum UserEnvelopeDemux {
             guard let payload = try? WireJSON.decoder().decode(AgentStatusChangedPayload.self, from: data) else {
                 return .none
             }
-            return .agentStatusChanged(agentId: payload.agent_id, online: payload.online)
+            return .agentStatusChanged(
+                agentId: payload.agent_id, online: payload.online, protocolVersion: payload.agent_protocol_version
+            )
         case "template.created", "template.updated":
             guard let template = try? WireJSON.decoder().decode(TemplateDto.self, from: data) else {
                 return .none

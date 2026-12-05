@@ -14,7 +14,8 @@ user's other ones.
 Message format mirrors the per-agent events channel: text JSON envelopes
 of the shape ``{"type": "...", "payload": {...}}``. Current event types:
 
-- ``agent.status_changed`` — payload: ``{"agent_id": str, "online": bool}``
+- ``agent.status_changed`` — payload: ``{"agent_id": str, "online": bool,
+  "agent_protocol_version"?: int}`` (the version only when online)
 - ``template.created`` — payload: full template row
 - ``template.updated`` — payload: full template row (PATCH or /touch)
 - ``template.deleted`` — payload: ``{"template_id": str, "version": int,

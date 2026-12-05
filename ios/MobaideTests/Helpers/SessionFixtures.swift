@@ -182,16 +182,16 @@ struct SessionHarness {
 
 final class RecordingAgentStatusApplier: AgentStatusApplying, @unchecked Sendable {
     private let lock = NSLock()
-    private var updatesStorage: [(agentId: String, online: Bool)] = []
+    private var updatesStorage: [(agentId: String, online: Bool, protocolVersion: Int?)] = []
     private var refreshCountStorage = 0
     private var clearCountStorage = 0
 
-    var updates: [(agentId: String, online: Bool)] { lock.withLock { updatesStorage } }
+    var updates: [(agentId: String, online: Bool, protocolVersion: Int?)] { lock.withLock { updatesStorage } }
     var refreshCount: Int { lock.withLock { refreshCountStorage } }
     var clearCount: Int { lock.withLock { clearCountStorage } }
 
-    func updateAgentOnline(agentId: String, online: Bool) async {
-        lock.withLock { updatesStorage.append((agentId, online)) }
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async {
+        lock.withLock { updatesStorage.append((agentId, online, protocolVersion)) }
     }
 
     func refreshAgents() async throws {

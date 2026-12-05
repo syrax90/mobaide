@@ -96,6 +96,22 @@ class TestBroadcastStatus:
                 "payload": {"agent_id": "agent-1", "online": True},
             }
 
+    def test_online_envelope_carries_the_protocol_version_when_given(
+        self, routing: RoutingTable
+    ):
+        c = _make_user_client("user-a")
+        routing.register_user_client("user-a", c)
+
+        _broadcast_status(
+            routing, "user-a", "agent-1", online=True, agent_protocol_version=8
+        )
+
+        assert json.loads(c.send_queue.get_nowait())["payload"] == {
+            "agent_id": "agent-1",
+            "online": True,
+            "agent_protocol_version": 8,
+        }
+
     def test_full_queue_does_not_raise(self, routing: RoutingTable):
         # Saturate the send queue, then broadcast — the helper must swallow
         # asyncio.QueueFull (the docstring guarantees drop-on-full behavior).
@@ -260,8 +276,14 @@ class TestUserEventsEndpoint:
                     )
                 )
                 assert json.loads(agent_a1.receive_text())["type"] == "auth_ok"
+                # The online event carries the tunnel's negotiated protocol:
+                # a just-paired computer is listed with no version until then.
                 env = json.loads(user_ws.receive_text())
-                assert env["payload"] == {"agent_id": agent_id, "online": True}
+                assert env["payload"] == {
+                    "agent_id": agent_id,
+                    "online": True,
+                    "agent_protocol_version": PROTOCOL_VERSION,
+                }
 
                 # Reconnect: second tunnel replaces A1 in the routing
                 # table (register_agent unconditionally overwrites).
@@ -287,6 +309,7 @@ class TestUserEventsEndpoint:
                     assert env["payload"] == {
                         "agent_id": agent_id,
                         "online": True,
+                        "agent_protocol_version": PROTOCOL_VERSION,
                     }
 
                     # Close A1 first, while A2 is still active.

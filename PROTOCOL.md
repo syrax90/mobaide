@@ -2358,7 +2358,7 @@ APNs push pipeline for session attention (CLA-106 — **additive, no version bum
 
 **User-scoped events channel** (``/relay/ws/user-events``, documented here for the first time): a one-way server→client text channel authenticated with the dashboard/user JWT. Each frame is a JSON envelope ``{"type": <kind>, "payload": {...}}``.
 
-Existing kinds (all server-originated): ``agent.status_changed`` ``{"agent_id", "online"}`` and ``template.created`` / ``template.updated`` (full template row) / ``template.deleted`` ``{"template_id", "version", "updated_at"}``. Clients must ignore unknown kinds (both apps already do — Android ``else -> Unit``, iOS ``default: .none``).
+Existing kinds (all server-originated): ``agent.status_changed`` ``{"agent_id", "online", "agent_protocol_version"?}`` (the version is present on ``online: true`` only — the negotiated protocol of the tunnel that just connected; clients patch their cached agent row with it, so a just-paired or just-updated computer does not keep a missing or stale version) and ``template.created`` / ``template.updated`` (full template row) / ``template.deleted`` ``{"template_id", "version", "updated_at"}``. Clients must ignore unknown kinds (both apps already do — Android ``else -> Unit``, iOS ``default: .none``).
 
 #### Session attention user event
 

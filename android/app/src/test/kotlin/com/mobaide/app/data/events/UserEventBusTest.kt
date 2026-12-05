@@ -226,6 +226,25 @@ class UserEventBusTest {
         bus.stop()
     }
 
+    @Test
+    fun message_agentStatusChangedWithProtocolVersion_forwardsTheVersion() = runTest {
+        val (bus, connEvents, _, _, repo, _) = newBus()
+        every { repo.updateAgentOnline(any(), any(), any()) } just Runs
+        bus.start()
+        awaitSubscribed(connEvents)
+
+        emit(
+            connEvents,
+            WsEvent.Message(
+                """{"type":"agent.status_changed","payload":{"agent_id":"a-42","online":true,"agent_protocol_version":8}}""",
+            ),
+        )
+
+        verify(timeout = 2000, exactly = 1) { repo.updateAgentOnline("a-42", true, 8) }
+
+        bus.stop()
+    }
+
     // ---- parse(): malformed payloads are dropped silently -------------------
 
     @Test

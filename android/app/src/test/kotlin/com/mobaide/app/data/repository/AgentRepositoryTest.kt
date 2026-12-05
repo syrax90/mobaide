@@ -36,12 +36,14 @@ class AgentRepositoryTest {
         id: String,
         name: String = "agent-$id",
         online: Boolean = true,
+        protocolVersion: Int? = null,
     ): AgentSummaryResponse = AgentSummaryResponse(
         agent_id = id,
         name = name,
         online = online,
         created_at = "2026-04-16T12:00:00Z",
         last_seen_at = null,
+        agent_protocol_version = protocolVersion,
     )
 
     private data class Fixture(
@@ -202,6 +204,41 @@ class AgentRepositoryTest {
             repo.updateAgentOnline("a-1", online = false)
             val second = awaitItem()
             assertFalse(second[0].online)
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun updateAgentOnline_patchesProtocolVersion_andKeepsItWhenTheEventHasNone() = runTest {
+        // A just-paired computer is fetched before its tunnel connects, so its
+        // row has no version and the list showed "Update Mobaide on your
+        // computer" until a manual refresh. The online event's version must
+        // land in the cache; an event without one must not erase it.
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(
+            agent("a-1", online = false, protocolVersion = null),
+        )
+        repo.refreshAgents()
+
+        repo.observeAgents().test {
+            awaitItem()
+
+            repo.updateAgentOnline("a-1", online = true, protocolVersion = 8)
+            val connected = awaitItem().single()
+            assertTrue(connected.online)
+            assertEquals(8, connected.agent_protocol_version)
+
+            repo.updateAgentOnline("a-1", online = true)
+            expectNoEvents()
+
+            repo.updateAgentOnline("a-1", online = true, protocolVersion = 9)
+            assertEquals(9, awaitItem().single().agent_protocol_version)
+
+            repo.updateAgentOnline("a-1", online = false)
+            val offline = awaitItem().single()
+            assertFalse(offline.online)
+            assertEquals(9, offline.agent_protocol_version)
 
             cancelAndIgnoreRemainingEvents()
         }

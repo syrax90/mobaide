@@ -173,7 +173,9 @@ class TestDisconnectFlush:
 
         broadcasts: list[tuple[str, bool]] = []
 
-        def _record_status(routing, user_id, agent_id, *, online):
+        def _record_status(
+            routing, user_id, agent_id, *, online, agent_protocol_version=None
+        ):
             broadcasts.append((agent_id, online))
 
         monkeypatch.setattr(db, "touch_agent_last_seen", _boom)

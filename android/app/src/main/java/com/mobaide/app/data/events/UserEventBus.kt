@@ -195,7 +195,7 @@ class UserEventBus @Inject constructor(
                     Log.w(TAG, "Malformed agent.status_changed payload", t)
                     return
                 }
-                agentRepository.updateAgentOnline(p.agent_id, p.online)
+                agentRepository.updateAgentOnline(p.agent_id, p.online, p.agent_protocol_version)
             }
             "template.created", "template.updated" -> {
                 val t = try {

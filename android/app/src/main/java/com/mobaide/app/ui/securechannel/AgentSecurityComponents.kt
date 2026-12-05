@@ -59,7 +59,7 @@ import com.mobaide.app.ui.theme.pixel
 private fun stateColor(state: AgentSecurityState): Color = when {
     state is AgentSecurityState.Encrypted -> MaterialTheme.pixel.statusRunning
     state.isBlocking -> MaterialTheme.colorScheme.error
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
+    else -> MaterialTheme.pixel.warning
 }
 
 @Composable

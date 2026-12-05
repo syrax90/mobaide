@@ -220,7 +220,10 @@ async def agent_tunnel(websocket: WebSocket) -> None:
     # drop the notification (the client's reconnect logic will call
     # `refreshAgents()` to resync).
     if conn.owner_user_id:
-        _broadcast_status(routing, conn.owner_user_id, agent_id, online=True)
+        _broadcast_status(
+            routing, conn.owner_user_id, agent_id, online=True,
+            agent_protocol_version=client_protocol_version,
+        )
 
     # The previous agent tunnel may have died while mobiles stayed put.
     # Replay ``mobile_session_attach`` for each currently-attached mobile
@@ -610,13 +613,14 @@ def _broadcast_status(
     agent_id: str,
     *,
     online: bool,
+    agent_protocol_version: int | None = None,
 ) -> None:
-    broadcast_user_event(
-        routing,
-        user_id,
-        "agent.status_changed",
-        {"agent_id": agent_id, "online": online},
-    )
+    # The protocol version rides on the online event: a computer that was just
+    # paired or updated has a stale version in every list the clients hold.
+    payload: dict[str, object] = {"agent_id": agent_id, "online": online}
+    if agent_protocol_version is not None:
+        payload["agent_protocol_version"] = agent_protocol_version
+    broadcast_user_event(routing, user_id, "agent.status_changed", payload)
 
 
 async def _safe_close(websocket: WebSocket, code: int, reason: str) -> None:

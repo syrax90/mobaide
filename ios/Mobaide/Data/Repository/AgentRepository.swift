@@ -64,14 +64,16 @@ final class AgentRepository: AgentStatusApplying {
         return agent(id: id)
     }
 
-    /// Patch one agent's `online` flag in place. No-op when the agent is not
-    /// cached or the flag is unchanged (Android parity — avoids spurious emits).
-    func updateAgentOnline(agentId: String, online: Bool) async {
-        guard let index = currentAgents.firstIndex(where: { $0.agent_id == agentId }),
-              currentAgents[index].online != online
-        else { return }
+    /// Patch one agent's `online` flag in place, and its protocol version when
+    /// the event carries one: a computer that was just paired or updated is
+    /// listed with no version or an old one. No-op when the agent is not cached
+    /// or nothing changed (Android parity — avoids spurious emits).
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async {
+        guard let index = currentAgents.firstIndex(where: { $0.agent_id == agentId }) else { return }
+        let existing = currentAgents[index]
+        let version = protocolVersion ?? existing.agent_protocol_version
+        guard existing.online != online || existing.agent_protocol_version != version else { return }
         var list = currentAgents
-        let existing = list[index]
         list[index] = AgentSummaryResponse(
             agent_id: existing.agent_id,
             name: existing.name,
@@ -79,7 +81,7 @@ final class AgentRepository: AgentStatusApplying {
             created_at: existing.created_at,
             last_seen_at: existing.last_seen_at,
             supports_uninstall: existing.supports_uninstall,
-            agent_protocol_version: existing.agent_protocol_version
+            agent_protocol_version: version
         )
         setAgents(list)
     }

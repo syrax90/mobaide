@@ -43,6 +43,31 @@ function lineTone(state: AgentEncryption): string {
   return isBlockingEncryption(state) ? 'encryption-blocked' : 'encryption-open';
 }
 
+/** The open lock of a computer that is not encrypted, as on Android and iOS. */
+function OpenLockIcon() {
+  return (
+    <svg className="encryption-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <rect x="5" y="1" width="6" height="1" />
+      <rect x="4" y="2" width="2" height="3" />
+      <rect x="10" y="2" width="2" height="5" />
+      <rect x="3" y="7" width="10" height="2" />
+      <rect x="3" y="9" width="4" height="3" />
+      <rect x="9" y="9" width="4" height="3" />
+      <rect x="3" y="12" width="10" height="3" />
+    </svg>
+  );
+}
+
+/** The line of a state, with the open lock when the state is "not encrypted". */
+function EncryptionLabel({ state, text }: { state: AgentEncryption; text: string }) {
+  return (
+    <span className="encryption-label">
+      {lineTone(state) === 'encryption-open' && <OpenLockIcon />}
+      {text}
+    </span>
+  );
+}
+
 function SecureSteps() {
   return (
     <>
@@ -106,7 +131,7 @@ export function AgentEncryptionRows({ agent }: { agent: Agent }) {
       <div>
         <dt>Encryption</dt>
         <dd className={`encryption-line ${lineTone(state)}`}>
-          <span>{line}</span>
+          <EncryptionLabel state={state} text={line} />
           {needsSecureAction(state) && <SecureLink />}
           {state.kind === 'keysUnreadable' && <TryAgainAction />}
         </dd>
@@ -127,7 +152,9 @@ export function AgentEncryptionDetails({ agent }: { agent: EncryptionSubject }) 
       role={blocking ? 'alert' : undefined}
       aria-label="Encryption"
     >
-      <p className="encryption-title">{line}</p>
+      <p className="encryption-title">
+        <EncryptionLabel state={state} text={line} />
+      </p>
       {state.kind === 'encrypted' && <p>{ENCRYPTION_COPY.encryptedDetail}</p>}
       {state.kind === 'keyChanged' && <p>{ENCRYPTION_COPY.keyChangedDetailWeb}</p>}
       {(state.kind === 'canSecure' || state.kind === 'removed' || state.kind === 'otherAccount') && (
@@ -167,15 +194,15 @@ export function AgentSecurityNotice({ agent }: { agent: EncryptionSubject }) {
   if (state.kind === 'loading' || state.kind === 'encrypted') return null;
   if (state.kind === 'updateComputer') {
     return (
-      <p className="page-note" role="status">
-        {ENCRYPTION_COPY.updateComputer}
+      <p className="page-note encryption-open" role="status">
+        <EncryptionLabel state={state} text={ENCRYPTION_COPY.updateComputer} />
       </p>
     );
   }
   if (state.kind === 'canSecure') {
     return (
-      <p className="page-note encryption-reminder" role="status">
-        <span>{ENCRYPTION_COPY.notEncrypted}</span>
+      <p className="page-note encryption-reminder encryption-open" role="status">
+        <EncryptionLabel state={state} text={ENCRYPTION_COPY.notEncrypted} />
         <SecureLink />
       </p>
     );
