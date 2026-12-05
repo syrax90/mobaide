@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.40](https://github.com/syrax90/mobaide/compare/web-v0.1.39...web-v0.1.40) (2026-12-05)
+
+
+### Features
+
+* **agent,web:** show pairing code version 2 by default (E2E step 2E) ([#1061](https://github.com/syrax90/mobaide/issues/1061)) ([5c42ab7](https://github.com/syrax90/mobaide/commit/5c42ab70279140210c04aebfe04ddd0206bc0e6b))
+
 ## [0.1.39](https://github.com/syrax90/mobaide/compare/web-v0.1.38...web-v0.1.39) (2026-12-05)
 
 
