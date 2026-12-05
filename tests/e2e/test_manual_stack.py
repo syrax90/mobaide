@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import io
 import json
 import os
@@ -340,19 +341,79 @@ def test_build_agent_env_fake_voice_is_opt_in_and_sanitized(monkeypatch, tmp_pat
     assert env["MOBAIDE_VOICE_DIR"] == ""
 
 
-def test_version_2_pairing_codes_are_opt_in_and_never_inherited(monkeypatch, tmp_path):
-    """An app from before the secure channel cannot read a version 2 code, so
-    a value left in the shell must not turn it on for a plain `up`."""
-    monkeypatch.setenv("MOBAIDE_AGENT_PAIRING_QR_VERSION", "2")
+def test_version_1_pairing_codes_are_opt_in_and_never_inherited(monkeypatch, tmp_path):
+    """The stack agent shows the default version 2 code. A value left in the
+    shell must not take the secure channel away from a plain `up`."""
+    monkeypatch.setenv("MOBAIDE_AGENT_PAIRING_QR_VERSION", "1")
     state = {"jwt_secret_key": "secret", "agent_id": "agent-1", "agent_token": "tok"}
 
     plain = ms.build_parser().parse_args(["up"])
     env = ms.build_agent_env(state, plain, tmp_path / "agent", 9101)
     assert "MOBAIDE_AGENT_PAIRING_QR_VERSION" not in env
 
-    v2 = ms.build_parser().parse_args(["up", "--pairing-qr-v2"])
-    env = ms.build_agent_env(state, v2, tmp_path / "agent", 9101)
-    assert env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] == "2"
+    v1 = ms.build_parser().parse_args(["up", "--pairing-qr-v1"])
+    env = ms.build_agent_env(state, v1, tmp_path / "agent", 9101)
+    assert env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] == "1"
+
+
+def test_unpaired_agent_boots_with_no_identity_from_the_state_or_the_shell(
+    monkeypatch, tmp_path
+):
+    """`up --unpaired` boots the agent as an install leaves it. An identity in
+    its env would pair it without a scan, and the QR test would prove nothing."""
+    monkeypatch.setenv("RELAY_AGENT_ID", "host-agent")
+    monkeypatch.setenv("RELAY_AGENT_TOKEN", "host-token")
+    state = {"jwt_secret_key": "secret", "agent_id": "agent-1", "agent_token": "tok"}
+    prefix = tmp_path / ms.UNPAIRED_AGENT_DIR_NAME
+
+    unpaired = ms.build_parser().parse_args(["up", "--unpaired"])
+    env = ms.build_agent_env(state, unpaired, prefix, 9101)
+    assert "RELAY_AGENT_ID" not in env
+    assert "RELAY_AGENT_TOKEN" not in env
+    assert env["MOBAIDE_AGENT_PREFIX"] == str(prefix)
+    # The loopback relay serves its pairing key over plain http.
+    assert env["MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH"] == "1"
+
+    plain = ms.build_parser().parse_args(["up"])
+    env = ms.build_agent_env(state, plain, tmp_path / "agent", 9101)
+    assert (env["RELAY_AGENT_ID"], env["RELAY_AGENT_TOKEN"]) == ("agent-1", "tok")
+    assert "MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH" not in env
+
+
+def test_unpaired_prefix_trusts_the_relays_pairing_key_through_the_manifest(tmp_path):
+    """An unpaired agent learns the relay pairing key only from a manifest that
+    its pinned release key verifies. That key must be the one the relay signs
+    the credential push with, or no QR claim is ever accepted."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    import mobaide
+    from mobaide.agent.updater import InstallLayout
+    from mobaide.manifest_signing import verify_signature
+
+    leftover = tmp_path / ms.UNPAIRED_AGENT_DIR_NAME / "mobaide_agent" / ".env"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("RELAY_AGENT_ID=old\nRELAY_AGENT_TOKEN=old\n", encoding="utf-8")
+
+    prefix = ms.prepare_unpaired_prefix(tmp_path, "ws://127.0.0.1:9123")
+    relay = ms.unpaired_relay_env(tmp_path, tmp_path / "server", "release-token")
+    manifest = ms.stack_signed_manifest(tmp_path)
+
+    assert ms.read_env_file(leftover) == {"RELAY_SERVER_URL": "ws://127.0.0.1:9123"}
+    assert ms.unpaired_agent_id(prefix) is None
+    pinned = InstallLayout(prefix=prefix).trust_public_key.read_text(
+        encoding="utf-8").strip()
+    assert pinned == relay["MANIFEST_SIGNING_PUBLIC_KEY"]
+    verify_signature(manifest["body"], manifest["signature_b64"], pinned)
+    pairing = Ed25519PrivateKey.from_private_bytes(
+        base64.b64decode(relay["RELAY_PAIRING_PRIVATE_KEY"]))
+    assert manifest["body"]["trust"]["relay_pairing_public_keys"] == [
+        base64.b64encode(pairing.public_key().public_bytes_raw()).decode("ascii")]
+    # The checkout's own version: the agent takes the trust data and installs
+    # nothing from the placeholder URLs.
+    assert manifest["body"]["version"] == mobaide.__version__
+    # The same keys on the next run, as an app pins them per relay URL.
+    assert ms.unpaired_relay_env(tmp_path, tmp_path / "server", "t2")[
+        "RELAY_PAIRING_PRIVATE_KEY"] == relay["RELAY_PAIRING_PRIVATE_KEY"]
 
 
 def test_devices_command_runs_against_the_stack_agent_and_leaves_no_env_file(
@@ -390,6 +451,87 @@ def test_devices_command_runs_against_the_stack_agent_and_leaves_no_env_file(
     assert seen["env"]["MOBAIDE_AGENT_PREFIX"] == str(agent_dir)
     assert seen["env"]["MOBAIDE_AGENT_TRUST_KEY"] == ms.stack_trust_key(tmp_path)
     assert not env_file.exists()
+
+
+def _record_calls(monkeypatch) -> list:
+    calls = []
+
+    def fake_call(command, *, env, cwd):
+        calls.append({"command": command, "env": env})
+        return 6
+
+    monkeypatch.setattr(ms, "load_deps", lambda **_: None)
+    monkeypatch.setattr(ms.subprocess, "call", fake_call)
+    return calls
+
+
+def test_devices_acts_on_the_qr_paired_agent_and_keeps_its_identity(
+    monkeypatch, tmp_path
+):
+    """While `up --unpaired` runs, `devices` reaches the agent that a scan
+    paired. The identity the claim wrote must stay: without it that agent is
+    unpaired again."""
+    prefix = tmp_path / ms.UNPAIRED_AGENT_DIR_NAME
+    state = {**ms.default_state(), "agent_id": "agent-1", "agent_token": "tok",
+             "server_host": "0.0.0.0", "server_port": 9123,
+             "runtime": {"unpaired_prefix": str(prefix)}}
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    env_file = prefix / "mobaide_agent" / ".env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text("RELAY_SERVER_URL=ws://127.0.0.1:9123\n", encoding="utf-8")
+    calls = _record_calls(monkeypatch)
+    args = ms.build_parser().parse_args(
+        ["devices", "--state-dir", str(tmp_path), "list"])
+
+    with pytest.raises(SystemExit):
+        ms.cmd_devices(args)
+    assert calls == []
+
+    identity = ("RELAY_SERVER_URL=ws://127.0.0.1:9123\n"
+                "RELAY_AGENT_ID=qr-agent\nRELAY_AGENT_TOKEN=qr-token\n")
+    env_file.write_text(identity, encoding="utf-8")
+
+    assert ms.cmd_devices(args) == 6
+    assert calls[0]["command"][1:] == [
+        "-m", "mobaide", "devices", "list", "--prefix", str(prefix)]
+    assert calls[0]["env"]["MOBAIDE_AGENT_PREFIX"] == str(prefix)
+    assert env_file.read_text(encoding="utf-8") == identity
+    assert not (tmp_path / "agent" / "mobaide_agent" / ".env").exists()
+
+
+def test_show_qr_renders_only_the_unpaired_agents_published_code(
+    monkeypatch, tmp_path
+):
+    """`show-qr` renders the code the running agent published: a nonce of its
+    own would race the agent's claim. Settings come from the run, never from
+    the shell."""
+    monkeypatch.setenv("MOBAIDE_AGENT_PAIRING_QR_VERSION", "1")
+    monkeypatch.setenv("MOBAIDE_AGENT_PAIR_WEB_ORIGIN", "https://elsewhere.test")
+    calls = _record_calls(monkeypatch)
+    args = ms.build_parser().parse_args(["show-qr", "--state-dir", str(tmp_path)])
+    prefix = str(tmp_path / ms.UNPAIRED_AGENT_DIR_NAME)
+
+    def run_with(runtime: dict) -> dict:
+        state = {**ms.default_state(), "runtime": runtime}
+        (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        assert ms.cmd_show_qr(args) == 6
+        return calls[-1]
+
+    with pytest.raises(SystemExit):
+        ms.cmd_show_qr(args)
+    assert calls == []
+
+    call = run_with({"unpaired_prefix": prefix})
+    assert call["command"][1:] == [
+        "-m", "mobaide", "show-qr", "--require-pending", "--prefix", prefix]
+    assert call["env"]["MOBAIDE_AGENT_PREFIX"] == prefix
+    assert "MOBAIDE_AGENT_PAIRING_QR_VERSION" not in call["env"]
+    assert "MOBAIDE_AGENT_PAIR_WEB_ORIGIN" not in call["env"]
+
+    call = run_with({"unpaired_prefix": prefix, "pairing_qr_version": 1,
+                     "web_port": 5180})
+    assert call["env"]["MOBAIDE_AGENT_PAIRING_QR_VERSION"] == "1"
+    assert call["env"]["MOBAIDE_AGENT_PAIR_WEB_ORIGIN"] == "http://localhost:5180"
 
 
 def test_parse_adb_devices_skips_daemon_chatter():

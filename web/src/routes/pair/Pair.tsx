@@ -341,8 +341,8 @@ export function Pair() {
         <>
           <p className="auth-subtitle">
             Run <code>mobaide-agent show-qr</code> on the machine you want to work on,
-            then paste the <code>MOBA1|…</code> line it prints — or open the link next
-            to it.
+            then paste the <code>MOBA2|…</code> line it prints (<code>MOBA1|…</code> from an
+            older agent) — or open the link next to it.
           </p>
           <p className="auth-subtitle">
             To encrypt the traffic of a computer that is already paired, run{' '}
@@ -359,7 +359,7 @@ export function Pair() {
               label="Pairing code"
               value={pasted}
               onChange={setPasted}
-              placeholder="MOBA1|https://…"
+              placeholder="MOBA2|https://…"
               hint="Line breaks from a wrapped terminal are fine — they are stripped before the code is read."
               className="pair-input"
               autoCapitalize="off"

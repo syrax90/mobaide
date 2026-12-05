@@ -132,11 +132,12 @@ def encode_qr_payload_v2(
 
 
 def pairing_qr_version(prefix: Path | None = None) -> int:
-    """The version of the pairing QR this computer shows: 1 until the setting says 2.
+    """The version of the pairing QR this computer shows: 2 unless the setting says 1.
 
-    Version 2 stays off by default because an app from before the secure
-    channel cannot read it. The process environment wins over the agent's
-    env file.
+    A version 2 code also enrols the device on the secure channel. The setting
+    ``1`` brings back the version 1 code for an app from before the secure
+    channel, which cannot read version 2. The process environment wins over
+    the agent's env file.
     """
     raw = os.environ.get(PAIRING_QR_VERSION_ENV, "").strip()
     if not raw and prefix is not None:
@@ -148,7 +149,7 @@ def pairing_qr_version(prefix: Path | None = None) -> int:
             ).strip()
         except OSError:
             raw = ""
-    return 2 if raw == "2" else 1
+    return 1 if raw == "1" else 2
 
 
 def pairing_display_payload(
@@ -156,11 +157,10 @@ def pairing_display_payload(
 ) -> str:
     """The text that a pairing QR on this computer shows for ``payload``.
 
-    The relay's version 1 text, or with the version 2 setting the same data
-    plus the agent key and a new one-time pairing secret. Each call makes a
-    new secret, so each QR on screen has its own. When the key store cannot
-    be used the version 1 text is shown: pairing then works without the
-    secure channel, and nothing here raises.
+    The relay's version 1 text plus the agent key and a new one-time pairing
+    secret per call, or the relay's text alone with the version 1 setting.
+    When the key store cannot be used the version 1 text is shown, so pairing
+    works without the secure channel and nothing here raises.
     """
     if pairing_qr_version(prefix) != 2:
         return payload

@@ -28,11 +28,14 @@ from mobaide.__main__ import (
 )
 from mobaide.agent._env_writer import env_path_for_prefix
 from mobaide.agent.pairing_qr import (
+    PAIRING_QR_VERSION_ENV,
     PAIRING_WEB_ORIGIN_ENV,
     PendingPairing,
     compute_trust_key_fp,
     format_pairing_link,
     load_pending_pairing,
+    parse_qr_payload,
+    parse_qr_payload_v2,
     save_pending_pairing,
 )
 from mobaide.agent.pairing_ws import PairingWsError
@@ -46,6 +49,24 @@ _REAL_LOCAL_AGENT_HEALTH = _main._local_agent_health
 def _no_local_agent(monkeypatch):
     """No test may reach whatever agent really listens on this host's PORT."""
     monkeypatch.setattr(_main, "_local_agent_health", lambda _env_kv: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_qr_version_from_the_host(monkeypatch):
+    monkeypatch.delenv(PAIRING_QR_VERSION_ENV, raising=False)
+
+
+def _shown_code(lines: list[str], payload: str) -> str:
+    """The one version 2 code line printed for the relay's ``payload``."""
+    codes = [line for line in lines if line.startswith("MOBA2|")]
+    assert len(codes) == 1, lines
+    relay, shown = parse_qr_payload(payload), parse_qr_payload_v2(codes[0])
+    assert shown is not None
+    assert (shown.relay_url, shown.nonce, shown.trust_key_fp, shown.exp_unix) == (
+        relay.relay_url, relay.nonce, relay.trust_key_fp, relay.exp_unix,
+    )
+    assert payload not in lines
+    return codes[0]
 
 
 def _ns(**overrides) -> argparse.Namespace:
@@ -229,8 +250,8 @@ class TestRunPairQrEarlyExits:
 
         assert rc == 0
         lines = capsys.readouterr().out.split("\n")
-        assert payload in lines
-        assert format_pairing_link(payload) in lines
+        code = _shown_code(lines, payload)
+        assert format_pairing_link(code) in lines
 
 
 class TestRunPairQrManifestFetch:
@@ -419,6 +440,12 @@ class TestRunShowQrRequirePending:
         assert rc == 0
         out = capsys.readouterr().out
         assert "Pending pairing QR" in out
+        # The installer shows this code, so a new install pairs on the
+        # secure channel.
+        _shown_code(
+            out.split("\n"),
+            f"MOBA1|https://relay.test|installer-nonce|{'ee' * 32}|2999999999",
+        )
 
 
 def _agent_reports(monkeypatch, health):
@@ -468,7 +495,7 @@ class TestRunShowQrAsksTheRunningAgent:
         assert rc == 0
         lines = capsys.readouterr().out.split("\n")
         assert "Waiting for the agent to publish its pairing QR" in lines[0]
-        assert published[0] in lines
+        _shown_code(lines, published[0])
 
     def test_service_that_never_publishes_returns_7(self, tmp_path, capsys, monkeypatch):
         _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
@@ -492,7 +519,7 @@ class TestRunShowQrAsksTheRunningAgent:
 
         assert rc == 0
         out = capsys.readouterr().out
-        assert payload in out.split("\n")
+        _shown_code(out.split("\n"), payload)
         assert "Waiting" not in out
 
     def test_no_agent_answering_keeps_the_initiate_fall_through(

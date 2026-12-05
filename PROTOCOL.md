@@ -432,7 +432,7 @@ Rules:
 * The link form is ``{web origin}/pair#{base64url(code), no padding}``, as for ``MOBA1``. The fragment never reaches a server. The web page removes the fragment from the address bar and from its own storage before it uses the code, and never logs it.
 * Each code that the agent shows has its own pairing secret. The agent stores only the SHA-256 hash of the secret and the expiry. The secret expires 120 seconds after ``exp_unix``, because the device connects to the agent after its relay claim.
 * An enrolment code lives 10 minutes.
-* The agent shows ``MOBA1`` for a new pairing until the setting ``MOBAIDE_AGENT_PAIRING_QR_VERSION=2`` is in its environment or its env file. An app from before the secure channel cannot read ``MOBA2``. An enrolment code is always ``MOBA2``.
+* The agent shows ``MOBA2`` for a new pairing. The setting ``MOBAIDE_AGENT_PAIRING_QR_VERSION=1`` in its environment or its env file brings back ``MOBA1``, which an app from before the secure channel needs: such an app cannot read ``MOBA2``. An enrolment code is always ``MOBA2``. Older agents showed ``MOBA1`` unless the setting was ``2``.
 * A code holds a secret. No component writes a ``MOBA2`` text or a pairing link to a log. The agent service prints a ``MOBA2`` pairing code only to a terminal; to its log it writes that a code is ready, and ``mobaide-agent show-qr`` shows the code.
 * The relay supplies ``exp_unix`` of a pairing code. The agent lets a pairing secret live at most 15 minutes, plus the 120 seconds.
 * An agent ID has 1 to 64 characters from ``[A-Za-z0-9_-]``. The agent refuses a credential push with a different agent ID, and a client refuses such an ID wherever it meets one.
@@ -472,7 +472,7 @@ A person at the computer is the root of trust. These commands change the files t
 | ``mobaide-agent devices remove <number or key start>`` | Removes a device. The running agent closes its connections within a few seconds. |
 | ``mobaide-agent key`` | Prints the fingerprint of the agent key. |
 | ``mobaide-agent key replace`` | Makes a new agent key, removes every device, and restarts the agent. The running agent uses the new key within a few seconds, also with ``--no-restart``. Each device shows "This computer's key changed" and must pair again. |
-| ``mobaide-agent pair-qr``, ``show-qr``, ``re-pair`` | Show a pairing code, as before. With the version 2 setting the code is ``MOBA2``. |
+| ``mobaide-agent pair-qr``, ``show-qr``, ``re-pair`` | Show a pairing code, as before. The code is ``MOBA2``, or ``MOBA1`` with the version 1 setting. |
 
 The agent keeps its key, the device list and the pairing-secret hashes in ``<prefix>/secure_channel/``, in files that only the owner can read. An update and a reinstall keep this folder. An uninstall deletes it. The agent makes its key at the first start.
 
