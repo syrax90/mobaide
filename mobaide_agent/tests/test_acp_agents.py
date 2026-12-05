@@ -372,12 +372,16 @@ class TestCommandResolution:
         assert spec.available() is True
 
     @skip_if_not_linux
-    def test_node_from_a_version_manager_off_path_is_found(self, bin_dir, tmp_path, monkeypatch):
+    def test_node_from_a_version_manager_off_path_is_found_past_a_bare_volta_shim(self, bin_dir, tmp_path, monkeypatch):
         home = tmp_path / "home"
         fnm_bin = home / ".local" / "share" / "fnm" / "aliases" / "default" / "bin"
         fnm_bin.mkdir(parents=True)
         node = _install(fnm_bin, "node")
         npm = _install(fnm_bin, "npm")
+        volta_bin = home / ".volta" / "bin"
+        volta_bin.mkdir(parents=True)
+        _install(volta_bin, "node")
+        _install(volta_bin, "npm")
         monkeypatch.setattr(cli_launcher.Path, "home", classmethod(lambda cls: home))
         monkeypatch.setattr(
             agents,

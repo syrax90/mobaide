@@ -720,7 +720,6 @@ class TestPosixNpmFallbacks:
             str(home / ".local" / "bin" / "node"),
             "/usr/local/bin/node",
             "/opt/homebrew/bin/node",
-            str(home / ".volta" / "bin" / "node"),
             str(home / ".local" / "share" / "fnm" / "aliases" / "default" / "bin" / "node"),
             str(home / "Library" / "Application Support" / "fnm" / "aliases" / "default" / "bin" / "node"),
             str(home / ".fnm" / "aliases" / "default" / "bin" / "node"),
@@ -761,7 +760,23 @@ class TestPosixNpmFallbacks:
         nvm = self._make(home / ".nvm/versions/node/v22.0.0/bin/node")
         fallbacks = cli_launcher.posix_npm_fallbacks("node")
 
-        assert fallbacks.index(nvm) < fallbacks.index(str(home / ".volta" / "bin" / "node"))
+        default_fnm = str(home / ".local" / "share" / "fnm" / "aliases" / "default" / "bin" / "node")
+        assert fallbacks.index(nvm) < fallbacks.index(default_fnm)
+
+    def test_a_volta_shim_without_node_is_not_listed(self, home):
+        self._make(home / ".volta/bin/node")
+
+        assert str(home / ".volta" / "bin" / "node") not in cli_launcher.posix_npm_fallbacks("node")
+
+    def test_volta_with_node_comes_after_the_other_managers(self, home):
+        volta = self._make(home / ".volta/bin/node")
+        self._make(home / ".volta/tools/image/node/22.11.0/bin/node")
+        mise = self._make(home / ".local/share/mise/installs/node/22.0.0/bin/node")
+
+        fallbacks = cli_launcher.posix_npm_fallbacks("node")
+
+        assert fallbacks[-1] == volta
+        assert fallbacks.index(mise) < fallbacks.index(volta)
 
     def test_the_managers_own_folder_variables_are_followed(self, home, tmp_path, monkeypatch):
         custom = tmp_path / "custom"
@@ -769,6 +784,7 @@ class TestPosixNpmFallbacks:
         monkeypatch.setenv("FNM_DIR", str(custom / "fnm"))
         monkeypatch.setenv("MISE_DATA_DIR", str(custom / "mise"))
         monkeypatch.setenv("ASDF_DATA_DIR", str(custom / "asdf"))
+        self._make(custom / "volta/tools/image/node/22.0.0/bin/node")
         mise = self._make(custom / "mise/installs/node/22.0.0/bin/node")
         asdf = self._make(custom / "asdf/installs/nodejs/22.0.0/bin/node")
 

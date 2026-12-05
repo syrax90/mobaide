@@ -264,7 +264,6 @@ def _node_version_manager_fallbacks(bin_name: str, home: Path) -> list[str]:
     data_home = _env_dir("XDG_DATA_HOME", home / ".local" / "share")
     candidates = [
         _newest_version(str(home / ".nvm" / "versions" / "node" / "*" / "bin" / bin_name), 2),
-        str(_env_dir("VOLTA_HOME", home / ".volta") / "bin" / bin_name),
     ]
     fnm_dirs = (
         _env_dir("FNM_DIR", data_home / "fnm"),
@@ -286,6 +285,11 @@ def _node_version_manager_fallbacks(bin_name: str, home: Path) -> list[str]:
     candidates.append(
         _newest_version(str(asdf_dir / "installs" / "nodejs" / "*" / "bin" / bin_name), 2)
     )
+    # Volta's installer creates its node and npm shims before any Node.js is
+    # installed, and such a shim only fails: last, and only with a Node.js.
+    volta_dir = _env_dir("VOLTA_HOME", home / ".volta")
+    if glob.glob(str(volta_dir / "tools" / "image" / "node" / "*")):
+        candidates.append(str(volta_dir / "bin" / bin_name))
     return [candidate for candidate in candidates if candidate]
 
 
