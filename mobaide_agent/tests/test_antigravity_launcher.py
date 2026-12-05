@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import stat
 from pathlib import Path
@@ -8,6 +9,11 @@ from types import SimpleNamespace
 import pytest
 
 from mobaide.core import antigravity_launcher, cli_launcher
+from mobaide.core.antigravity_auth import (
+    GEMINI_KEY_ENV,
+    AntigravityKeyStore,
+    fake_check_gemini_key,
+)
 from mobaide.core.antigravity_launcher import (
     AntigravityBinaryNotFoundError,
     AntigravityLauncher,
@@ -91,6 +97,48 @@ async def test_argv_add_dirs_repeats_flag(tmp_path: Path):
 
 
 # env
+
+GEMINI_KEY = "AIzaSyTestKey0123456789abcdefghijklmnop"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("switches", "auto_scan", "key_env", "routed"),
+    [
+        (["terminal"], False, True, True),
+        (["terminal"], False, False, False),
+        (["auto_scan", "chat", "voice_cleanup"], False, True, False),
+        (["auto_scan"], True, True, True),
+        (["terminal"], True, True, False),
+    ],
+    ids=["terminal", "chat-build", "other-switches", "auto-scan", "auto-scan-switch-off"],
+)
+async def test_the_key_reaches_agy_only_when_the_switch_of_its_use_is_on(
+    tmp_path: Path, monkeypatch, switches, auto_scan, key_env, routed
+):
+    """The key goes into the env and ``--settings`` points at the gemini
+    provider file only for the use whose switch is on; a chat build never
+    gets it (the chat sends it in ACP ``authenticate``)."""
+    monkeypatch.delenv(GEMINI_KEY_ENV, raising=False)
+    store = AntigravityKeyStore(
+        tmp_path / "state", tmp_path / "state" / "agent_settings.json", check=fake_check_gemini_key
+    )
+    await store.save_key(GEMINI_KEY)
+    store.set_use_for(switches)
+
+    spec = await AntigravityLauncher(key_store=store).build(
+        _make_workspace(str(tmp_path)), AntigravityOptions(auto_scan=auto_scan), key_env=key_env,
+    )
+
+    assert GEMINI_KEY not in spec.argv
+    if routed:
+        assert spec.env[GEMINI_KEY_ENV] == GEMINI_KEY
+        assert spec.argv[:2] == ["agy", "--settings"]
+        assert json.loads(Path(spec.argv[2]).read_text(encoding="utf-8")) == {"modelProvider": "gemini"}
+    else:
+        assert GEMINI_KEY_ENV not in spec.env
+        assert "--settings" not in spec.argv
+
 
 
 @pytest.mark.asyncio

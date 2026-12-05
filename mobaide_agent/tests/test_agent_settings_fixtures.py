@@ -17,6 +17,8 @@ from mobaide.agent.settings.keep_awake import KeepAwakeState
 from mobaide.agent.settings.models import (
     AGENT_SETTINGS_CAPABILITIES,
     AgentSettingsResponse,
+    AntigravityKeySaveResponse,
+    AntigravityUseForRequest,
     KeepAwakeSettingsRequest,
 )
 
@@ -27,6 +29,8 @@ _FIXTURE_DIR = (
 _MODELS = {
     "AgentSettingsResponse": AgentSettingsResponse,
     "KeepAwakeSettingsRequest": KeepAwakeSettingsRequest,
+    "AntigravityUseForRequest": AntigravityUseForRequest,
+    "AntigravityKeySaveResponse": AntigravityKeySaveResponse,
 }
 
 

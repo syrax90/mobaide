@@ -17,6 +17,7 @@ from typing import Any
 from mobaide import __version__
 
 from .agents import ChatAgentSpec, ChatAgentUnavailableError, ChatLaunchPlan
+from .authenticate import open_with_key
 from .install import PROBE_POOL, AdapterInstallError
 from .rpc import (
     ERR_AUTH_REQUIRED,
@@ -230,17 +231,18 @@ class ChatCatalog:
         async def no_requests(method: str, params: Any) -> Any:
             raise AcpRpcError(ERR_METHOD_NOT_FOUND, f"Method not found: {method}")
 
-        conn = AcpConnection(
-            plan.argv,
-            cwd=plan.process_cwd or os.path.expanduser("~"),
-            env=plan.env,
-            on_notification=lambda _m, _p: None,
-            on_request=no_requests,
-            name=f"acp-catalog-{kind}",
-        )
-        try:
-            await conn.start()
-            init = await conn.request(
+        def make_conn(env: Mapping[str, str]) -> AcpConnection:
+            return AcpConnection(
+                plan.argv,
+                cwd=plan.process_cwd or os.path.expanduser("~"),
+                env=dict(env),
+                on_notification=lambda _m, _p: None,
+                on_request=no_requests,
+                name=f"acp-catalog-{kind}",
+            )
+
+        async def initialize(conn: AcpConnection) -> Any:
+            return await conn.request(
                 "initialize",
                 {
                     "protocolVersion": 1,
@@ -249,12 +251,13 @@ class ChatCatalog:
                 },
                 INIT_TIMEOUT,
             )
+
+        try:
+            # The list needs the same login as the chats (``agy acp``
+            # refuses ``session/list`` while signed out).
+            conn, init = await open_with_key(make_conn, plan.env, initialize, plan.authenticate)
         except (OSError, AcpProcessError, AcpRpcError, TimeoutError) as exc:
-            await conn.close(grace=0.5)
             raise ChatCatalogError(502, f"Could not start {spec.display_name}: {exc}") from None
-        except asyncio.CancelledError:
-            await asyncio.shield(conn.close(grace=0.5))
-            raise
         caps = init.get("agentCapabilities") if isinstance(init, dict) else None
         session_caps = caps.get("sessionCapabilities") if isinstance(caps, dict) else None
         can_list = isinstance(session_caps, dict) and session_caps.get("list") is not None
@@ -295,6 +298,11 @@ class ChatCatalog:
         lister.idle_handle = loop.call_later(
             IDLE_SECONDS, lambda: asyncio.ensure_future(self._drop(kind))
         )
+
+    async def drop(self, kind: str) -> None:
+        """Close the lister of ``kind``: the next request starts one with the
+        current login (after the Antigravity key or its switches changed)."""
+        await self._drop(kind)
 
     async def _drop(self, kind: str) -> None:
         lister = self._listers.pop(kind, None)

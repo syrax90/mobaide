@@ -58,9 +58,9 @@ final class KeepAwakeModel {
         if let probe { return await probe.value }
         let task = Task { @MainActor in
             defer { self.probe = nil }
-            let supported: Bool
+            let found: AgentSettingsRepository.Capabilities
             do {
-                supported = try await self.repository.keepAwakeSupported()
+                found = try await self.repository.probeCapabilities()
             } catch is AgentURLNotConfiguredError {
                 self.availability = .noAgent
                 return
@@ -68,8 +68,8 @@ final class KeepAwakeModel {
                 self.availability = .unreachable
                 return
             }
-            self.availability = supported ? .available : .outdated
-            guard supported else { return }
+            self.availability = found.keepAwake ? .available : .outdated
+            guard found.keepAwake || found.antigravityKey else { return }
             do {
                 try await self.repository.refresh()
             } catch {

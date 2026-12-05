@@ -253,6 +253,7 @@ fun AppNavigation(
             AgentSettingsScreen(
                 voiceViewModel = hiltViewModel(),
                 keepAwakeViewModel = hiltViewModel(),
+                antigravityKeyViewModel = hiltViewModel(),
                 securityViewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
             )

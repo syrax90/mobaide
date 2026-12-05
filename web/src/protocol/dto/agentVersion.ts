@@ -276,17 +276,30 @@ export function voiceCleanupKinds(info: AgentVersionInfo | undefined): readonly 
   return kinds.filter((kind): kind is string => typeof kind === 'string');
 }
 
+/** `capabilities.agent_settings.<key>`, with `gitCapability`'s explicit-`true` rule. */
+function agentSettingsCapability(info: AgentVersionInfo | undefined, key: string): boolean {
+  if (info === undefined) return false;
+  const settings = info.capabilities.agent_settings;
+  if (typeof settings !== 'object' || settings === null) return false;
+  return Object.hasOwn(settings, key) && (settings as Record<string, unknown>)[key] === true;
+}
+
 /**
  * `capabilities.agent_settings.keep_awake` (Delta 2026-11-23): the agent can
  * keep its computer awake (`/api/agent/settings`). Explicit `true` only.
  */
 export function keepAwakeCapability(info: AgentVersionInfo | undefined): boolean {
-  if (info === undefined) return false;
-  const settings = info.capabilities.agent_settings;
-  if (typeof settings !== 'object' || settings === null) return false;
+  return agentSettingsCapability(info, 'keep_awake');
+}
+
+/**
+ * `capabilities.agent_settings.antigravity_key` (Delta 2026-12-05), and the
+ * agent lists the `antigravity` CLI as installed: the agent settings show the
+ * Antigravity section only then.
+ */
+export function antigravityKeyCapability(info: AgentVersionInfo | undefined): boolean {
   return (
-    Object.hasOwn(settings, 'keep_awake') &&
-    (settings as Record<string, unknown>).keep_awake === true
+    agentSettingsCapability(info, 'antigravity_key') && cliAvailable(info, 'antigravity') === true
   );
 }
 

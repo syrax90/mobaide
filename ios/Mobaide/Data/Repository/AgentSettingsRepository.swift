@@ -9,6 +9,9 @@ import Observation
 @Observable
 final class AgentSettingsRepository {
     private(set) var settings: AgentSettingsResponse?
+    /// The last probe found `capabilities.agent_settings.antigravity_key` and
+    /// an available `antigravity` CLI. Cleared with `settings`.
+    private(set) var antigravityKeyOffered = false
 
     @ObservationIgnored private let agentAPI: AgentAPI
     @ObservationIgnored private let agentEventBus: AgentEventBus
@@ -40,13 +43,29 @@ final class AgentSettingsRepository {
         subscriptions.append(Task { [weak self] in
             for await state in states where state != .fullyConnected {
                 self?.settings = nil
+                self?.antigravityKeyOffered = false
             }
         })
     }
 
-    /// `capabilities.agent_settings.keep_awake` of the connected agent.
-    func keepAwakeSupported() async throws -> Bool {
-        try await agentAPI.getAgentVersion().keepAwakeCapability
+    struct Capabilities: Equatable {
+        /// `capabilities.agent_settings.keep_awake`.
+        let keepAwake: Bool
+        /// `capabilities.agent_settings.antigravity_key` and the agent lists
+        /// the `antigravity` CLI as available.
+        let antigravityKey: Bool
+    }
+
+    /// The agent-settings capabilities of the connected agent, from one
+    /// `GET /api/version`.
+    func probeCapabilities() async throws -> Capabilities {
+        let version = try await agentAPI.getAgentVersion()
+        let found = Capabilities(
+            keepAwake: version.keepAwakeCapability,
+            antigravityKey: version.antigravityKeyCapability
+        )
+        antigravityKeyOffered = found.antigravityKey
+        return found
     }
 
     /// A snapshot that arrived while this request was in flight is newer and wins.
@@ -63,6 +82,32 @@ final class AgentSettingsRepository {
     func setKeepAwake(_ enabled: Bool) async throws -> AgentSettingsResponse {
         let before = events
         let answer = try await agentAPI.setKeepAwake(enabled: enabled)
+        if events == before { settings = answer }
+        return answer
+    }
+
+    /// The key goes straight to the agent and is not kept here.
+    @discardableResult
+    func saveAntigravityKey(_ apiKey: String) async throws -> AntigravityKeySaveResponse {
+        let before = events
+        let answer = try await agentAPI.saveAntigravityKey(apiKey)
+        if events == before { settings = answer.settings }
+        return answer
+    }
+
+    @discardableResult
+    func removeAntigravityKey() async throws -> AgentSettingsResponse {
+        let before = events
+        let answer = try await agentAPI.removeAntigravityKey()
+        if events == before { settings = answer }
+        return answer
+    }
+
+    /// `useFor` replaces the whole set on the agent.
+    @discardableResult
+    func setAntigravityUseFor(_ useFor: [String]) async throws -> AgentSettingsResponse {
+        let before = events
+        let answer = try await agentAPI.setAntigravityUseFor(useFor)
         if events == before { settings = answer }
         return answer
     }

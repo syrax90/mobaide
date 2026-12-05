@@ -59,6 +59,8 @@ class AgentSettingsDtoFixtureTest {
     fun everyFixture_decodesFromWireAndCanonicalAlike() {
         fixture("AgentSettingsResponse").assertCanonicalDecodesLikeWire(AgentSettingsResponse.serializer())
         fixture("KeepAwakeSettingsRequest").assertCanonicalDecodesLikeWire(KeepAwakeSettingsRequest.serializer())
+        fixture("AntigravityKeySaveResponse").assertCanonicalDecodesLikeWire(AntigravityKeySaveResponse.serializer())
+        fixture("AntigravityUseForRequest").assertCanonicalDecodesLikeWire(AntigravityUseForRequest.serializer())
     }
 
     @Test

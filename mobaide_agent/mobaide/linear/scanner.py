@@ -189,6 +189,9 @@ def _agent_options(cli: str, options: Mapping[str, object] | None, prompt: str):
     values = {key: value for key, value in chosen.items() if key in allowed}
     if "add_dirs" in values:
         values["add_dirs"] = tuple(values["add_dirs"])  # type: ignore[arg-type]
+    if option_type is AntigravityOptions:
+        # The Gemini API key's ``auto_scan`` switch picks the login.
+        values["auto_scan"] = True
     return option_type(**values, initial_prompt=prompt)
 
 
@@ -907,6 +910,28 @@ class AutoScanInstance:
             spec = await launcher.build(
                 replace(workspace, path=str(cwd)), options, session_id=session_id,
             )
+            key_store = getattr(launcher, "key_store", None)
+            if isinstance(options, AntigravityOptions) and key_store is not None and (
+                key_store.key_for("auto_scan") is not None
+            ):
+                # The session can read the key, and it runs on issue text.
+                self._emit("log", {
+                    "line": (
+                        f"{issue.identifier}: Antigravity runs on your Gemini API key. "
+                        "Commands in this terminal session can read the key."
+                    ),
+                    "level": "warning",
+                    "ansi": False,
+                })
+                if options.model and options.model not in spec.argv:
+                    self._emit("log", {
+                        "line": (
+                            f"{issue.identifier}: the Gemini API key does not offer "
+                            f"{options.model}, so Antigravity uses its default model."
+                        ),
+                        "level": "warning",
+                        "ansi": False,
+                    })
         except CliAuthRequiredError as exc:
             self._emit_issue(issue, "session_spawn", "failed", error=str(exc))
             raise

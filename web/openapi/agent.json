@@ -2,8 +2,18 @@
   "components": {
     "schemas": {
       "AgentSettingsResponse": {
-        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload.",
+        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload. ``antigravity`` is null on\nan agent without the key store.",
         "properties": {
+          "antigravity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AntigravityKeyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "keep_awake": {
             "$ref": "#/components/schemas/KeepAwakeStatus"
           }
@@ -12,6 +22,86 @@
           "keep_awake"
         ],
         "title": "AgentSettingsResponse",
+        "type": "object"
+      },
+      "AntigravityKeyRequest": {
+        "description": "``PUT /api/agent/settings/antigravity_key``: save or replace the\nGemini API key. Google checks it first; the switches stay as they are.",
+        "properties": {
+          "api_key": {
+            "format": "password",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Api Key",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "api_key"
+        ],
+        "title": "AntigravityKeyRequest",
+        "type": "object"
+      },
+      "AntigravityKeySaveResponse": {
+        "description": "The settings after a key was saved, and a note for the user (Google\ncould not check the key) or null.",
+        "properties": {
+          "antigravity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AntigravityKeyStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keep_awake": {
+            "$ref": "#/components/schemas/KeepAwakeStatus"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "keep_awake"
+        ],
+        "title": "AntigravityKeySaveResponse",
+        "type": "object"
+      },
+      "AntigravityKeyStatus": {
+        "description": "The optional Gemini API key for Antigravity. The key itself never\nleaves the agent. ``use_for`` lists the switches that are on (``chat``,\n``terminal``, ``auto_scan``, ``voice_cleanup``); it is empty while no key\nis saved, and empty by default.",
+        "properties": {
+          "key_saved": {
+            "title": "Key Saved",
+            "type": "boolean"
+          },
+          "use_for": {
+            "items": {
+              "enum": [
+                "chat",
+                "terminal",
+                "auto_scan",
+                "voice_cleanup"
+              ],
+              "type": "string"
+            },
+            "title": "Use For",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key_saved",
+          "use_for"
+        ],
+        "title": "AntigravityKeyStatus",
         "type": "object"
       },
       "AntigravityOptionsModel": {
@@ -111,6 +201,29 @@
           }
         },
         "title": "AntigravityScanOptionsModel",
+        "type": "object"
+      },
+      "AntigravityUseForRequest": {
+        "description": "``PUT /api/agent/settings/antigravity_use_for``: the switches to turn\non; every other one turns off. A non-empty list needs a saved key.",
+        "properties": {
+          "use_for": {
+            "items": {
+              "enum": [
+                "chat",
+                "terminal",
+                "auto_scan",
+                "voice_cleanup"
+              ],
+              "type": "string"
+            },
+            "title": "Use For",
+            "type": "array"
+          }
+        },
+        "required": [
+          "use_for"
+        ],
+        "title": "AntigravityUseForRequest",
         "type": "object"
       },
       "AttentionRequest": {
@@ -5394,6 +5507,107 @@
           }
         },
         "summary": "Get Agent Settings",
+        "tags": [
+          "agent-settings"
+        ]
+      }
+    },
+    "/api/agent/settings/antigravity_key": {
+      "delete": {
+        "operationId": "delete_antigravity_key_api_agent_settings_antigravity_key_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Delete Antigravity Key",
+        "tags": [
+          "agent-settings"
+        ]
+      },
+      "put": {
+        "operationId": "put_antigravity_key_api_agent_settings_antigravity_key_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AntigravityKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AntigravityKeySaveResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Antigravity Key",
+        "tags": [
+          "agent-settings"
+        ]
+      }
+    },
+    "/api/agent/settings/antigravity_use_for": {
+      "put": {
+        "operationId": "put_antigravity_use_for_api_agent_settings_antigravity_use_for_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AntigravityUseForRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Antigravity Use For",
         "tags": [
           "agent-settings"
         ]

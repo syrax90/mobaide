@@ -58,6 +58,7 @@ from mobaide.acp.trust import (
     JunieFolderTrust,
     PiFolderTrust,
 )
+from mobaide.core.antigravity_auth import AntigravityKeyStore, fake_check_gemini_key
 from mobaide.core.antigravity_launcher import AntigravityBinaryNotFoundError, AntigravityOptions
 from mobaide.core.claude_launcher import (
     NO_AUTO_MEMORY_ENV,
@@ -136,14 +137,16 @@ class FakeAgyLauncher:
     def __init__(self, binary: str | None = "/opt/agy/bin/agy") -> None:
         self.binary = binary
         self.built: list[tuple[object, AntigravityOptions]] = []
+        self.key_envs: list[bool] = []
 
     def resolve_binary(self) -> str:
         if self.binary is None:
             raise AntigravityBinaryNotFoundError(searched_paths=["PATH:agy"])
         return self.binary
 
-    async def build(self, target, options, session_id=None) -> LaunchSpec:
+    async def build(self, target, options, session_id=None, *, key_env=True) -> LaunchSpec:
         self.built.append((target, options))
+        self.key_envs.append(key_env)
         cwd = target.path if isinstance(target, WorkspaceConfig) else target.cwd
         return LaunchSpec(argv=["agy"], cwd=cwd, env={"PATH": "/usr/bin", "LAUNCHER": "1"})
 
@@ -1092,9 +1095,8 @@ class TestAntigravityPrepare:
         (data / "settings.json").write_text(
             json.dumps({"trustedWorkspaces": [os.path.realpath(workspace)]}), encoding="utf-8"
         )
-        spec = AntigravityChatSpec(
-            FakeAgyLauncher(str(agy_bin)), command_override="agy acp", app_data_dir=data
-        )
+        launcher = FakeAgyLauncher(str(agy_bin))
+        spec = AntigravityChatSpec(launcher, command_override="agy acp", app_data_dir=data)
         elsewhere = tmp_path / "elsewhere"
         options = AntigravityOptions(
             model="Gemini 3.8 Flash (High)",
@@ -1105,6 +1107,8 @@ class TestAntigravityPrepare:
         plan = await spec.prepare(AdHocLaunch(cwd=str(workspace)), options)
 
         assert plan.argv == ["agy", "acp", "--dangerously-skip-permissions"]
+        # The chat's key goes in ACP ``authenticate``, never in the env.
+        assert launcher.key_envs == [False]
         assert plan.cwd == str(workspace)
         # ``agy acp`` works in its own working directory, whatever session/new says.
         assert plan.process_cwd == str(workspace)
@@ -2124,6 +2128,43 @@ class TestSignInMethods:
         assert marker.exists()
         assert await key.submit_secret("sk-test") == (True, "")
         assert not marker.exists()
+
+    async def test_the_antigravity_key_method_turns_on_its_switch_and_google_turns_it_off(
+        self, tmp_path
+    ):
+        store = AntigravityKeyStore(
+            tmp_path / "state", tmp_path / "state" / "agent_settings.json", check=fake_check_gemini_key
+        )
+        google, key = antigravity_sign_in_methods(
+            None, {"PATH": "/usr/bin"}, fake=True, key_store=store, use="auto_scan"
+        )
+        assert (key.id, key.auth_method) == ("gemini-api-key", "gemini-api-key")
+        assert key.submit_secret is not None and google.on_success is not None
+
+        assert (await key.submit_secret("bad"))[0] is False
+        assert store.key() is None
+        assert await key.submit_secret("AIzaSyTestKey0123456789abcdefghijklmnop") == (True, "")
+        assert store.use_for() == ("auto_scan",)
+        store.set_use_for(["auto_scan", "terminal"])
+
+        google.on_success()
+
+        assert store.use_for() == ("terminal",)
+        assert store.key_saved
+
+        # Auto Scan always asks, so its card shows the warning first.
+        assert key.use_saved is not None and key.use_saved(False) is False
+        (_, chat_key) = antigravity_sign_in_methods(
+            None, {"PATH": "/usr/bin"}, fake=True, key_store=store, use="chat"
+        )
+        assert chat_key.use_saved is not None
+        # A session that has not sent the saved key uses it, with no paste.
+        assert chat_key.use_saved(False) is True
+        assert store.use_for() == ("chat", "terminal")
+        # Another session on the same switch has not sent it either.
+        assert chat_key.use_saved(False) is True
+        # This session sent it and still shows the card: that key failed.
+        assert chat_key.use_saved(True) is False
 
     def test_antigravity_logs_in_through_agy_acp(self):
         (method,) = antigravity_sign_in_methods("/opt/agy/bin/agy", {"PATH": "/usr/bin"})

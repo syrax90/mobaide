@@ -4546,6 +4546,35 @@ body:has(dialog[open]) {
   justify-content: flex-end;
 }
 
+.agent-settings-section,
+.agent-settings-form,
+.agent-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.agent-settings-section {
+  margin-top: 0.5rem;
+}
+
+.agent-settings-title {
+  margin: 0;
+  font-family: var(--font-chrome);
+  font-size: var(--pix-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text);
+}
+
+.agent-settings-group-title {
+  font-family: var(--font-chrome);
+  font-size: var(--pix-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
 /* The encryption state of one computer: a line in its card, a block in its
    details and above its sessions. */
 .encryption-line {

@@ -46,6 +46,13 @@ def test_redacts_pty_stdin():
     assert out["pty_stdin"] == REDACTED
 
 
+def test_redacts_google_api_key_in_string():
+    key = "AIzaSyTestKey0123456789abcdefghijklmnop"
+    out = _run({"event": "agy", "detail": f"API key not valid: {key}", "x-goog-api-key": key})
+    assert key not in out["detail"]
+    assert out["x-goog-api-key"] == REDACTED
+
+
 def test_redacts_bearer_in_string():
     out = _run({"event": "req", "h": "Authorization: Bearer abc.def.ghi"})
     assert "Bearer abc.def.ghi" not in out["h"]

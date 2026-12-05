@@ -2,7 +2,8 @@ import SwiftUI
 
 /// The settings of the connected agent (Android `AgentSettingsScreen`, web
 /// `AgentSettingsDialog` and `VoiceSettingsDialog`), opened from the agent's
-/// Settings action in My Agents: encryption, voice input and keep awake.
+/// Settings action in My Agents: encryption, voice input, keep awake and the
+/// Antigravity Gemini API key.
 struct AgentSettingsScreen: View {
     @Environment(\.appContainer) private var container
 
@@ -16,12 +17,15 @@ struct AgentSettingsScreen: View {
 private struct AgentSettingsContent: View {
     @State private var voice: VoiceInputModel
     @State private var keepAwake: KeepAwakeModel
+    @State private var antigravity: AntigravityKeyModel
     private let container: AppContainer
 
     init(container: AppContainer) {
         self.container = container
         _voice = State(initialValue: VoiceInputModel(container: container, sessionId: nil))
-        _keepAwake = State(initialValue: KeepAwakeModel(container: container))
+        let keepAwake = KeepAwakeModel(container: container)
+        _keepAwake = State(initialValue: keepAwake)
+        _antigravity = State(initialValue: AntigravityKeyModel(container: container, agentName: keepAwake.agentName))
     }
 
     var body: some View {
@@ -29,6 +33,7 @@ private struct AgentSettingsContent: View {
             SecureChannelSection(container: container)
             VoiceSettingsSection(voice: voice)
             KeepAwakeSection(model: keepAwake)
+            AntigravityKeySection(model: antigravity)
         }
         .pixelForm()
         .navigationTitle(title)

@@ -6,7 +6,13 @@ import { KEEP_AWAKE_STATE, type KeepAwakeStatus } from '../../protocol/dto/agent
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import { useVoiceReprobeOnline, voiceQueryFailed } from '../../voice/useVoiceStatus';
 import { AgentEncryptionDetails } from './AgentEncryption';
-import { useAgentSettings, useKeepAwakeCapability, useKeepAwakeSetting } from './useKeepAwake';
+import { AntigravityKeySetting } from './AntigravityKeySetting';
+import {
+  useAgentSettings,
+  useAntigravityKeyCapability,
+  useKeepAwakeCapability,
+  useKeepAwakeSetting,
+} from './useKeepAwake';
 
 interface AgentSettingsDialogProps {
   agent: Agent;
@@ -33,6 +39,7 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   const capability = useKeepAwakeCapability(agent.agentId);
   const probeFailed = voiceQueryFailed(capability);
   const supported = capability.data === true;
+  const antigravityKey = useAntigravityKeyCapability(agent.agentId).data === true;
   const settings = useAgentSettings(agent.agentId, supported);
   const settingsFailed = supported && voiceQueryFailed(settings);
   // The capability probe is shared with voice input: the same re-probe when
@@ -64,12 +71,22 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
       </p>
     );
   } else {
+    const antigravity = settings.data.antigravity;
     body = (
-      <KeepAwakeSetting
-        agentId={agent.agentId}
-        agentName={agent.name}
-        status={settings.data.keep_awake}
-      />
+      <>
+        <KeepAwakeSetting
+          agentId={agent.agentId}
+          agentName={agent.name}
+          status={settings.data.keep_awake}
+        />
+        {antigravityKey && antigravity !== undefined && (
+          <AntigravityKeySetting
+            agentId={agent.agentId}
+            agentName={agent.name}
+            status={antigravity}
+          />
+        )}
+      </>
     );
   }
 

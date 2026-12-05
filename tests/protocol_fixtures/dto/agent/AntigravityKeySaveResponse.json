@@ -1,0 +1,60 @@
+{
+  "type": "AntigravityKeySaveResponse",
+  "cases": [
+    {
+      "name": "checked",
+      "wire": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off",
+          "message": null
+        },
+        "antigravity": {
+          "key_saved": true,
+          "use_for": []
+        },
+        "note": null
+      },
+      "decoded_canonical": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off"
+        },
+        "antigravity": {
+          "key_saved": true,
+          "use_for": []
+        }
+      }
+    },
+    {
+      "name": "unchecked",
+      "wire": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off",
+          "message": null
+        },
+        "antigravity": {
+          "key_saved": true,
+          "use_for": [
+            "terminal"
+          ]
+        },
+        "note": "Google could not be reached, so the key was saved without a check. Your first message checks it."
+      },
+      "decoded_canonical": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off"
+        },
+        "antigravity": {
+          "key_saved": true,
+          "use_for": [
+            "terminal"
+          ]
+        },
+        "note": "Google could not be reached, so the key was saved without a check. Your first message checks it."
+      }
+    }
+  ]
+}

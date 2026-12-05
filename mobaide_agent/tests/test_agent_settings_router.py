@@ -13,6 +13,7 @@ from starlette.testclient import TestClient
 from mobaide.agent.settings.keep_awake import KeepAwake, KeepAwakeError
 from mobaide.agent.settings.models import AGENT_SETTINGS_CAPABILITIES
 from mobaide.agent.settings.service import AgentSettingsService
+from mobaide.core.antigravity_auth import AntigravityKeyStore, fake_check_gemini_key
 from mobaide.relay.client import RelayClient
 from mobaide.relay.envelope import CH_CONTROL, decode
 
@@ -21,6 +22,9 @@ from .keep_awake_support import FakeBackend
 
 SETTINGS = "/api/agent/settings"
 KEEP_AWAKE = "/api/agent/settings/keep_awake"
+ANTIGRAVITY_KEY = "/api/agent/settings/antigravity_key"
+ANTIGRAVITY_USE_FOR = "/api/agent/settings/antigravity_use_for"
+GEMINI_KEY = "AIzaSyTestKey0123456789abcdefghijklmnop"
 
 
 @pytest.fixture
@@ -92,7 +96,10 @@ class TestRouting:
         resp = await _assert_parity(http, headers, relay, "GET", SETTINGS)
 
         assert resp.status_code == 200
-        assert resp.json() == {"keep_awake": {"enabled": False, "state": "off", "message": None}}
+        assert resp.json() == {
+            "keep_awake": {"enabled": False, "state": "off", "message": None},
+            "antigravity": None,
+        }
 
     async def test_keep_awake_on_then_off_on_both_transports(self, http, headers, relay, backend, settings_file):
         on = await _assert_parity(http, headers, relay, "PUT", KEEP_AWAKE, {"enabled": True})
@@ -169,6 +176,85 @@ class TestRouting:
         assert result["body"]["keep_awake"]["state"] == "off"
 
 
+class TestAntigravityKey:
+    """The fake key check refuses the key ``bad`` and takes any other."""
+
+    @pytest.fixture
+    def key_store(self, tmp_path, settings_file) -> AntigravityKeyStore:
+        return AntigravityKeyStore(tmp_path / "state", settings_file, check=fake_check_gemini_key)
+
+    @pytest.fixture(autouse=True)
+    def with_key_store(self, settings_app, relay, backend, settings_file, key_store):
+        service = AgentSettingsService(
+            settings_file,
+            publish=settings_app.state.event_bus.publish,
+            keep_awake=KeepAwake(backend),
+            antigravity_key=key_store,
+        )
+        settings_app.state.agent_settings = service
+        relay._app_state.agent_settings = service
+
+    async def test_save_switch_and_remove_on_both_transports_never_echo_the_key(
+        self, http, headers, relay, key_store, settings_file
+    ):
+        saved = await _assert_parity(http, headers, relay, "PUT", ANTIGRAVITY_KEY, {"api_key": GEMINI_KEY})
+
+        assert saved.status_code == 200
+        assert saved.json()["antigravity"] == {"key_saved": True, "use_for": []}
+        assert saved.json()["note"] is None
+        assert GEMINI_KEY not in saved.text
+
+        on = await _assert_parity(
+            http, headers, relay, "PUT", ANTIGRAVITY_USE_FOR, {"use_for": ["terminal", "chat"]}
+        )
+
+        assert on.json()["antigravity"] == {"key_saved": True, "use_for": ["chat", "terminal"]}
+        assert (await _assert_parity(http, headers, relay, "GET", SETTINGS)).json() == on.json()
+        assert GEMINI_KEY not in settings_file.read_text(encoding="utf-8")
+
+        removed = await _assert_parity(http, headers, relay, "DELETE", ANTIGRAVITY_KEY)
+
+        assert removed.json()["antigravity"] == {"key_saved": False, "use_for": []}
+        assert key_store.key() is None
+
+    async def test_a_refused_key_is_400_invalid_key_on_both_transports(self, http, headers, relay, key_store):
+        resp = await _assert_parity(http, headers, relay, "PUT", ANTIGRAVITY_KEY, {"api_key": "bad"})
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"]["code"] == "invalid_key"
+        assert key_store.key() is None
+
+    async def test_a_switch_without_a_key_is_409_no_key_on_both_transports(
+        self, http, headers, relay, settings_file
+    ):
+        resp = await _assert_parity(http, headers, relay, "PUT", ANTIGRAVITY_USE_FOR, {"use_for": ["chat"]})
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"]["code"] == "no_key"
+        assert not settings_file.exists()
+
+    @pytest.mark.parametrize(
+        ("method", "url", "body"),
+        [
+            ("PUT", ANTIGRAVITY_KEY, {"api_key": GEMINI_KEY}),
+            ("DELETE", ANTIGRAVITY_KEY, None),
+            ("PUT", ANTIGRAVITY_USE_FOR, {"use_for": []}),
+        ],
+    )
+    async def test_key_routes_require_auth(self, http, key_store, method, url, body):
+        assert (await http.request(method, url, json=body)).status_code == 401
+        assert key_store.key() is None
+
+    async def test_a_rejected_body_never_echoes_the_value(self, http, headers, relay):
+        too_long = GEMINI_KEY * 20
+        resp = await http.put(ANTIGRAVITY_KEY, headers=headers, json={"api_key": too_long})
+        dispatched = await relay._dispatch_agent_settings("PUT", ANTIGRAVITY_KEY, {"api_key": too_long})
+
+        assert resp.status_code == dispatched["status"] == 422
+        assert GEMINI_KEY not in resp.text
+        assert GEMINI_KEY not in json.dumps(dispatched["body"])
+
+
 class TestVersionCapability:
     async def test_direct_and_relay_advertise_the_agent_settings_capability(self, http, headers, relay):
         direct = await http.get("/api/version", headers=headers)
@@ -204,7 +290,10 @@ class TestConnectSnapshots:
 
         calls = [c[0] for c in mock_event_bus.publish.call_args_list if c[0][0] == "agent_settings.changed"]
         assert calls == [
-            ("agent_settings.changed", {"keep_awake": {"enabled": True, "state": "active", "message": None}}),
+            (
+                "agent_settings.changed",
+                {"keep_awake": {"enabled": True, "state": "active", "message": None}, "antigravity": None},
+            ),
         ]
 
 
@@ -264,7 +353,7 @@ class TestRelaySettingsDispatchIsOffTheReader:
             "type": "proxy_response",
             "request_id": "r-put",
             "status": 200,
-            "body": {"keep_awake": {"enabled": True, "state": "active", "message": None}},
+            "body": {"keep_awake": {"enabled": True, "state": "active", "message": None}, "antigravity": None},
         }
 
     async def test_stop_cancels_an_in_flight_settings_request(self, tunnel, backend):

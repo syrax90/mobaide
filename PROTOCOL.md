@@ -1223,6 +1223,24 @@ Cursor CLI is a managed agent of kind `cursor`, for terminal and chat sessions.
 * Not supported for Cursor: a model picker in the wizard, "your turn" alerts for terminal sessions, continuing a session started in Cursor's terminal UI.
 * Test mode runs the fake agent with `--flavor cursor`.
 
+### Delta 2026-12-05: Antigravity Gemini API key
+
+Additive delta within proto-v7 (2026-12-05, Gemini API key for Antigravity — agent, web, Android and iOS): **three REST routes, one capability key, one response key and one sign-in method. No version bump; `central_server` is untouched.**
+
+An optional Gemini API key replaces the Google login of `agy` where the user turns it on. One key per agent; four switches, all off by default: `chat` (chats, the Continue list and forks), `terminal` (terminal sessions the user starts), `auto_scan` (Auto Scan sessions in both UIs) and `voice_cleanup`.
+
+* `capabilities.agent_settings.antigravity_key: true` on `GET /api/version`. Clients show the Antigravity section of the agent settings only when it is `true` and the agent lists the `antigravity` CLI.
+* `AgentSettingsResponse` gains `antigravity`: `{"key_saved": bool, "use_for": ["chat" | "terminal" | "auto_scan" | "voice_cleanup", …]}`, or `null` on an agent without the key store. `use_for` is empty while no key is saved. The key itself is never sent to a client. `agent_settings.changed` carries it too, also after a chat's sign-in card saved a key or a Google sign-in turned `chat` off.
+* `PUT /api/agent/settings/antigravity_key` `{"api_key": string}` (1–512 characters) → `AntigravityKeySaveResponse` (`AgentSettingsResponse` plus `note`: `null`, or text when Google could not be reached and the key was saved unchecked). The agent asks Google first (`GET https://generativelanguage.googleapis.com/v1beta/models` with `x-goog-api-key`; `GOOGLE_GEMINI_BASE_URL` overrides the host). `400 invalid_key` with Google's reason when Google refuses the key or the value is not one token of printable ASCII. The switches stay as they are.
+* `DELETE /api/agent/settings/antigravity_key` → `AgentSettingsResponse`. Every switch turns off.
+* `PUT /api/agent/settings/antigravity_use_for` `{"use_for": [...]}` → `AgentSettingsResponse`. The listed switches turn on, the others off. `409 no_key` for a non-empty list while no key is saved; `422` for an unknown value.
+* `404 not_supported` on an agent without the key store; `500 storage_error` when a file cannot be written. Both transports answer identically; validation errors never echo `api_key`.
+* Storage: the key in `<state dir>/antigravity-gemini-key` (`0600`); the switches as `antigravity_use_for` in `<state dir>/agent_settings.json`.
+* Chats: after `initialize`, when the session's switch is on (`chat`, or `auto_scan` for an Auto Scan chat) and `authMethods` lists `gemini-api-key`, the agent sends `authenticate {"methodId": "gemini-api-key", "_meta": {"apiKey": …}}` before `session/new`, `session/load`, `session/list` and `session/fork`. An `agy` that answers `-32602` is started again with `GEMINI_API_KEY` in its env and `authenticate` without `_meta`; the chat then adds a `warning` notice that its commands can read the key. An Auto Scan chat does not fall back: its start fails with that reason. The `gemini-api-key` sign-in method is offered only when `authMethods` lists it. The sign-in card `text` says which login the chats use while a key is saved.
+* Terminal sessions (and terminal-UI Auto Scan): `GEMINI_API_KEY` in the env and `--settings <state dir>/antigravity-key-settings.json` (`{"modelProvider": "gemini"}`) before the other flags. A `model` the key's catalog does not list is dropped. `capabilities.cli.antigravity.models` lists the catalog of the `terminal` switch's route.
+* Voice cleanup: `--settings antigravity-key-settings.json` in its work folder (`toolPermission: strict` plus `modelProvider: gemini`) and the key in its env, with the cleanup model picked from the key's catalog.
+* Golden fixtures: `AgentSettingsResponse.json` (every case gains `antigravity`), new `AntigravityUseForRequest.json` and `AntigravityKeySaveResponse.json`, and `antigravity_key` in the `agent_settings_capability` case of `VersionInfoResponse.json`.
+
 ### Delta 2026-11-11: sign-in from the chat
 
 Additive delta within proto-v7 (2026-11-11): **one chat request kind, one chat command. No version bump; `central_server` is untouched.**
@@ -1233,7 +1251,7 @@ A chat session can now sign its coding agent in on the PC. ACP agents report a m
 |-------|----------------|---------------|
 | Claude Code | `claude_ai`, `console` | `claude auth login --claudeai` / `--console`: prints the sign-in page, then reads the code that the page shows. With the browser on the PC it finishes alone. |
 | Codex | `chatgpt`, `api_key` | `codex login --device-auth`: prints the page and a one-time code to enter there. `api_key`: the value goes to `codex login --with-api-key` on stdin. |
-| Antigravity | `google` | `agy acp --login`: prints the Google sign-in page, then reads the code (or the address of the page the user lands on). |
+| Antigravity | `google`, `gemini-api-key` | `agy acp --login`: prints the Google sign-in page, then reads the code (or the address of the page the user lands on). `gemini-api-key` (Delta 2026-12-05): asks for a Gemini API key (`input.secret: true`); the agent checks it with Google, saves it and turns on the session's switch (`chat`, or `auto_scan` for an Auto Scan chat), then the restarted `agy acp` signs in with ACP `authenticate`. With a key already saved, picking the method turns on the switch and signs in with no input; it still asks when this session already sent the saved key, and always in an Auto Scan chat. |
 | GitHub Copilot | `github` | `copilot login --device-code`: prints GitHub's device page and a one-time code to enter there. |
 | Cursor | `cursor` | `cursor-agent login`: prints a sign-in page that works on any device. No code to type; it finishes alone. |
 | Pi | `openai-codex`, `anthropic`, `openrouter-key`, `google-key`, `openai-key`, `anthropic-key` | `pi auth login <provider> --no-browser`: ChatGPT prints a device page and a one-time code to enter there; Claude prints the sign-in page, then reads the code that the page shows. A `*-key` method asks for an API key (`input.secret: true`) and runs `pi auth login <provider> --api-key` (providers `openrouter`, `google`, `openai`, `anthropic`) in a PTY; the key is typed at Pi's prompt, never put in argv. Pi does not check the key; a wrong key fails the first prompt, which offers the sign-in again. `anthropic-key` replaces a Claude account login. |

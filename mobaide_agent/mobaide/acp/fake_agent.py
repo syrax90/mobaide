@@ -94,6 +94,9 @@ prompt, the others fail ``session/new``. ``fake_agent.py login [--flavor F]
 [--device]`` is its login command: it prints a sign-in page and reads a code
 (any code but ``bad``), or with ``--device`` shows a one-time code (the Cursor
 flavor: only the page) and finishes alone; on success it removes that file.
+The Antigravity flavor also lists agy's ``gemini-api-key`` sign-in method and
+takes ``authenticate`` with ``_meta.apiKey`` (or ``GEMINI_API_KEY``), which
+signs that process in.
 """
 from __future__ import annotations
 
@@ -328,6 +331,9 @@ class FakeAgent:
         self.loop = loop
         self.codex = flavor == "codex"
         self.agy = flavor == "antigravity"
+        # Signed in with a Gemini API key (``authenticate``), whatever the
+        # signed-out marker says.
+        self.key_auth = False
         self.opencode = flavor == "opencode"
         self.copilot = flavor == "copilot"
         self.cursor = flavor == "cursor"
@@ -652,6 +658,27 @@ class FakeAgent:
         if msg_id is not None:
             self.send({"jsonrpc": "2.0", "id": msg_id, "result": result})
 
+    def authenticate(self, params: dict[str, Any]) -> dict[str, Any]:
+        """agy's ``gemini-api-key`` method: the key comes in ``_meta.apiKey``,
+        or from ``GEMINI_API_KEY``. Set ``MOBAIDE_FAKE_AGY_NO_META=1`` to stand
+        in for a build that reads the env only."""
+        if params.get("methodId") != "gemini-api-key":
+            raise _RpcError(-32602, "Unsupported authentication method")
+        meta = params.get("_meta")
+        key = meta.get("apiKey") if isinstance(meta, dict) else None
+        if os.environ.get("MOBAIDE_FAKE_AGY_NO_META"):
+            key = None
+        if not key:
+            key = os.environ.get("GEMINI_API_KEY")
+        if not key:
+            raise _RpcError(
+                -32602,
+                "GEMINI_API_KEY is not set; pass an API key in _meta.apiKey or set the "
+                "GEMINI_API_KEY environment variable.",
+            )
+        self.key_auth = True
+        return {}
+
     async def dispatch(self, method: str, params: dict[str, Any]) -> Any:
         if method == "initialize" and signed_out() and not (
             self.codex or self.agy or self.copilot or self.cursor or self.junie or self.pi
@@ -661,7 +688,9 @@ class FakeAgent:
                 "jsonrpc": "2.0", "method": "_auth/status_update",
                 "params": {"authStatus": {"kind": "none", "label": "Not logged in"}},
             }))
-        if method in ("session/new", "session/load") and signed_out() and (
+        if method == "authenticate" and self.agy:
+            return self.authenticate(params)
+        if method in ("session/new", "session/load") and signed_out() and not self.key_auth and (
             self.codex or self.agy or self.copilot or self.cursor or self.junie or self.pi
         ):
             raise _RpcError(AUTH_REQUIRED, "Authentication required")
@@ -686,7 +715,10 @@ class FakeAgent:
                         "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}},
                     },
                     "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.3"},
-                    "authMethods": [],
+                    "authMethods": [
+                        {"id": "oauth-personal", "name": "Google (personal)"},
+                        {"id": "gemini-api-key", "name": "Gemini API key"},
+                    ],
                 }
             if self.opencode:
                 return {
@@ -1243,7 +1275,7 @@ class FakeAgent:
             raise _RpcError(-32603, "The model request failed (fake error)")
         if not (self.codex or self.agy or self.opencode or self.copilot or self.cursor or self.junie or self.pi):
             await self.usage_limit(s, lower)
-        if signed_out():
+        if signed_out() and not self.key_auth:
             await asyncio.sleep(0.2)
             raise _RpcError(AUTH_REQUIRED, "Authentication required")
         if self.junie and "nomodel" in lower:

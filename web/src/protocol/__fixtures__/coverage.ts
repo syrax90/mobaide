@@ -61,8 +61,10 @@ const OWNER = {
    * here too, as do the transcript cleanup request and response;
    * `VoiceStatusResponse` also rides the `voice.changed` event and keeps its
    * Zod mirror. The keep-awake write body `KeepAwakeSettingsRequest` is
-   * REST-only too; `AgentSettingsResponse` also rides
-   * `agent_settings.changed` and keeps its Zod mirror.
+   * REST-only too, as is the Antigravity key switches body
+   * `AntigravityUseForRequest`; `AgentSettingsResponse` also rides
+   * `agent_settings.changed` and keeps its Zod mirror, and
+   * `AntigravityKeySaveResponse` extends that mirror with `note`.
    */
   generated: 'shipped — typed by the generated OpenAPI schema',
   /** Editing a custom agent type on web: CLA-231. */
@@ -99,6 +101,7 @@ export const COVERED_FIXTURES: readonly string[] = [
   'secure_channel/records.json',
   'voice/pcm16_chunks.json',
   'dto/agent/AgentSettingsResponse.json',
+  'dto/agent/AntigravityKeySaveResponse.json',
   'dto/agent/AntigravityOptionsModel.json',
   'dto/agent/AutoScanFilterDto.json',
   'dto/agent/AutoScanInstanceDto.json',
@@ -134,6 +137,7 @@ export const COVERED_FIXTURES: readonly string[] = [
 /** Fixture files no TypeScript test reads yet, each with the milestone that will. */
 export const DEFERRED_FIXTURES: Readonly<Record<string, string>> = {
   // REST-only: the wizard fetches templates when it opens; no socket carries them.
+  'dto/agent/AntigravityUseForRequest.json': OWNER.generated,
   'dto/agent/AutoScanTemplatesResponse.json': OWNER.generated,
   'dto/agent/CodexLoginRequest.json': OWNER.generated,
   'dto/agent/CodexLoginResponse.json': OWNER.generated,
