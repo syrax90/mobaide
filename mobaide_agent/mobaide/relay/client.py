@@ -15,7 +15,6 @@ import random
 import re
 import ssl
 import struct
-import sys
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -75,6 +74,7 @@ from mobaide.agent.git.changes_conflicts import (
     take_session_conflict,
 )
 from mobaide.agent.fs.models import FS_CAPABILITIES
+from mobaide.agent.restart import request_restart
 from mobaide.agent.updater import newer_version
 from mobaide.agent.fs.service import FsListError, list_dirs
 from mobaide.agent.fs.session_files import list_session_files
@@ -2156,10 +2156,10 @@ class RelayClient:
             )
             logger.info("relay.force_update_now outcome=%s", outcome)
             if outcome == "staged":
-                # Defer the supervisor exit so the proxy_response frame
-                # has a chance to be written back to central_server before
-                # the worker dies.
-                asyncio.get_running_loop().call_later(1.0, sys.exit, 75)
+                # Defer the restart so the proxy_response frame reaches
+                # central_server first. A bare sys.exit from a loop callback
+                # left the process running and offline (see restart.py).
+                asyncio.get_running_loop().call_later(1.0, request_restart)
             return {"status": 200, "body": {"outcome": outcome}}
 
         if method == "GET" and path == "/api/sessions":
