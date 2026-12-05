@@ -159,6 +159,7 @@ data class WorkspacesChangedPayload(@SerialName("projects") val workspaces: List
 data class AgentStatusChangedPayload(
     val agent_id: String,
     val online: Boolean,
+    val agent_protocol_version: Int? = null,
 )
 
 @Serializable

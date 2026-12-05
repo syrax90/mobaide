@@ -156,7 +156,12 @@ final class UserEventBusTests: XCTestCase {
         let action = UserEnvelopeDemux.demux(
             #"{"type":"agent.status_changed","payload":{"agent_id":"A1","online":true}}"#
         )
-        XCTAssertEqual(action, .agentStatusChanged(agentId: "A1", online: true))
+        XCTAssertEqual(action, .agentStatusChanged(agentId: "A1", online: true, protocolVersion: nil))
+
+        let versioned = UserEnvelopeDemux.demux(
+            #"{"type":"agent.status_changed","payload":{"agent_id":"A1","online":true,"agent_protocol_version":8}}"#
+        )
+        XCTAssertEqual(versioned, .agentStatusChanged(agentId: "A1", online: true, protocolVersion: 8))
     }
 
     func testFirstAgentPairedFixtureDemux() throws {

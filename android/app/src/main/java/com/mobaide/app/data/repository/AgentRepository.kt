@@ -41,18 +41,21 @@ class AgentRepository(
     }
 
     /**
-     * Patch the online flag on a single agent in the cached list.
+     * Patch the online flag on a single agent in the cached list, and its
+     * protocol version when the event carries one: a computer that was just
+     * paired or updated is listed with no version or an old one.
      * Idempotent; a no-op if the agent isn't in the cache (e.g. it was
      * just created on another device and we haven't refreshed yet — the
      * next `refreshAgents` call will pick it up).
      */
-    fun updateAgentOnline(agentId: String, online: Boolean) {
+    fun updateAgentOnline(agentId: String, online: Boolean, protocolVersion: Int? = null) {
         _agents.update { current ->
             var changed = false
             val next = current.map { a ->
-                if (a.agent_id == agentId && a.online != online) {
+                val version = protocolVersion ?: a.agent_protocol_version
+                if (a.agent_id == agentId && (a.online != online || a.agent_protocol_version != version)) {
                     changed = true
-                    a.copy(online = online)
+                    a.copy(online = online, agent_protocol_version = version)
                 } else a
             }
             if (changed) next else current

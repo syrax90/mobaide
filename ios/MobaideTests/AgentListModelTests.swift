@@ -115,7 +115,7 @@ final class AgentListModelTests: XCTestCase {
         StubURLProtocol.enqueue(status: 200, body: agentsJSON(id: "a1", online: false))  // watcher pre-loop refresh → offline
         model.confirmClaim()
         await waitUntil { sleeper.durations.count >= 1 }
-        await harness.agentRepository.updateAgentOnline(agentId: "a1", online: true)  // WS push wins
+        await harness.agentRepository.updateAgentOnline(agentId: "a1", online: true, protocolVersion: nil)  // WS push wins
         sleeper.release()
         await waitUntil { self.isSuccess(model.qrPairing) }
         XCTAssertTrue(isSuccess(model.qrPairing))

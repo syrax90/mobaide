@@ -4,8 +4,9 @@ import Foundation
 /// so this issue can ship the bus with no-op stubs; the real
 /// agent/template repositories implement them in iOS-06.
 protocol AgentStatusApplying: Sendable {
-    /// Patch the online flag of one agent in the local snapshot.
-    func updateAgentOnline(agentId: String, online: Bool) async
+    /// Patch the online flag of one agent in the local snapshot, and its
+    /// protocol version when the event carries one.
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async
     /// Full REST reconcile after (re)connect, recovering transitions
     /// missed while the socket was down.
     func refreshAgents() async throws
@@ -75,7 +76,7 @@ protocol FirstAgentPairedApplying: Sendable {
 }
 
 struct NoOpAgentStatusApplier: AgentStatusApplying {
-    func updateAgentOnline(agentId: String, online: Bool) async {}
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async {}
     func refreshAgents() async throws {}
     func clear() async {}
 }

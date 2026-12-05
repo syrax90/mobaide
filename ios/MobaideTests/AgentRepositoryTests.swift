@@ -28,8 +28,25 @@ final class AgentRepositoryTests: XCTestCase {
         let repo = makeRepo()
         StubURLProtocol.enqueue(status: 200, body: agentsJSON(id: "a1", online: false))
         try await repo.refreshAgents()
-        await repo.updateAgentOnline(agentId: "a1", online: true)
+        await repo.updateAgentOnline(agentId: "a1", online: true, protocolVersion: nil)
         XCTAssertEqual(repo.currentAgents.first?.online, true)
+    }
+
+    func testUpdateAgentOnlinePatchesProtocolVersionAndKeepsItWhenTheEventHasNone() async throws {
+        // A just-paired computer is fetched before its tunnel connects, so its
+        // row has no version and the list asked to update Mobaide until a
+        // manual refresh. The online event's version must land in the cache.
+        let repo = makeRepo()
+        StubURLProtocol.enqueue(status: 200, body: agentsJSON(id: "a1", online: false))
+        try await repo.refreshAgents()
+
+        await repo.updateAgentOnline(agentId: "a1", online: true, protocolVersion: 8)
+        XCTAssertEqual(repo.currentAgents.first?.online, true)
+        XCTAssertEqual(repo.currentAgents.first?.agent_protocol_version, 8)
+
+        await repo.updateAgentOnline(agentId: "a1", online: false, protocolVersion: nil)
+        XCTAssertEqual(repo.currentAgents.first?.online, false)
+        XCTAssertEqual(repo.currentAgents.first?.agent_protocol_version, 8)
     }
 
     func testCreateRefreshesAfter() async throws {
