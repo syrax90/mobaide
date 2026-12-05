@@ -4563,6 +4563,25 @@ body:has(dialog[open]) {
   color: var(--danger);
 }
 
+/* Not encrypted: yellow with an open lock, the same as Android and iOS. */
+.encryption-open .encryption-label {
+  color: var(--warning);
+}
+
+.encryption-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+}
+
+.encryption-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+  shape-rendering: crispEdges;
+}
+
 .encryption-reminder {
   display: flex;
   flex-wrap: wrap;
@@ -4589,6 +4608,10 @@ body:has(dialog[open]) {
 
 .encryption-details.encryption-blocked {
   box-shadow: inset 0 0 0 2px var(--danger);
+}
+
+.encryption-details.encryption-open {
+  box-shadow: inset 0 0 0 2px var(--warning);
 }
 
 .encryption-details p {
