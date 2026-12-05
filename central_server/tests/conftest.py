@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 
 import pytest
@@ -205,3 +206,47 @@ async def registered_agent(db, viewer_user) -> tuple[str, str]:
     ``viewer_user`` is the default agent owner for tests.
     """
     return await db.register_agent("test-agent", viewer_user["id"])
+
+
+class AsgiWebSocket:
+    """One WebSocket connection driven straight through the ASGI app.
+
+    Starlette's TestClient cancels the app task on exit, masking an endpoint
+    that never notices the close. uvicorn only delivers ``websocket.disconnect``
+    via ``receive()``; our own queues reproduce that.
+    """
+
+    def __init__(self, app, path: str, query: str) -> None:
+        self._inbound: asyncio.Queue[dict] = asyncio.Queue()
+        self._outbound: asyncio.Queue[dict] = asyncio.Queue()
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "scheme": "ws",
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 50000),
+            "root_path": "",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": query.encode(),
+            "headers": [(b"host", b"testserver")],
+            "subprotocols": [],
+        }
+        self._inbound.put_nowait({"type": "websocket.connect"})
+        self.task = asyncio.create_task(
+            app(scope, self._inbound.get, self._outbound.put)
+        )
+
+    async def sent(self) -> dict:
+        return await asyncio.wait_for(self._outbound.get(), timeout=2)
+
+    def client_sends(self, text: str) -> None:
+        self._inbound.put_nowait({"type": "websocket.receive", "text": text})
+
+    def client_closes(self) -> None:
+        self._inbound.put_nowait({"type": "websocket.disconnect", "code": 1000})
+
+    async def endpoint_ended(self) -> None:
+        # An endpoint that never reads would wait on its send queue forever.
+        await asyncio.wait_for(self.task, timeout=2)
