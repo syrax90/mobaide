@@ -96,7 +96,7 @@ def test_resolver_nvm_picks_v10_over_v9_using_semver_key(
     monkeypatch, tmp_path, clean_resolver_state
 ):
     """A lexicographic ``sorted(...)[-1]`` ranks ``v9.x`` ABOVE ``v10.x``
-    because ``'9' > '1'`` byte-wise. The resolver uses ``_nvm_version_key``
+    because ``'9' > '1'`` byte-wise. The resolver uses ``_version_key``
     to parse the ``vX.Y.Z`` segment into an int tuple so ``max(...)``
     correctly picks v10 when both are installed.
     """
