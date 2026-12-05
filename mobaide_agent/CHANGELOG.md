@@ -1,5 +1,19 @@
 # mobaide_agent Changelog
 
+## [0.3.44](https://github.com/syrax90/mobaide/compare/agent-v0.3.43...agent-v0.3.44) (2026-12-05)
+
+
+### Features
+
+* **android:** say when a chat fork finishes after leaving the chat ([#1037](https://github.com/syrax90/mobaide/issues/1037)) ([fe21074](https://github.com/syrax90/mobaide/commit/fe21074ee8bc93333e9dc89a9b0dd87df65010a4))
+
+
+### Bug Fixes
+
+* **agent:** give Claude chat sessions the Artifacts tools ([#1048](https://github.com/syrax90/mobaide/issues/1048)) ([0529dbf](https://github.com/syrax90/mobaide/commit/0529dbfa5adc9a0db0364e382ba67a5dba6a29de))
+* **agent:** refresh the CLI model lists every 5 minutes ([#1035](https://github.com/syrax90/mobaide/issues/1035)) ([23d754b](https://github.com/syrax90/mobaide/commit/23d754b84803f5a2a7464df9b6adc629ff4c5032))
+* **agent:** skip the startup stall watchdog for shell sessions ([#1012](https://github.com/syrax90/mobaide/issues/1012)) ([#1034](https://github.com/syrax90/mobaide/issues/1034)) ([b840c71](https://github.com/syrax90/mobaide/commit/b840c714f0f933d80498d714895bd6840cccf174))
+
 ## [0.3.43](https://github.com/syrax90/mobaide/compare/agent-v0.3.42...agent-v0.3.43) (2026-12-04)
 
 

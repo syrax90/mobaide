@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.18](https://github.com/syrax90/mobaide/compare/ios-v1.1.17...ios-v1.1.18) (2026-12-05)
+
+
+### Features
+
+* **android,ios,web:** collapse the key fingerprint of an encrypted computer ([#1049](https://github.com/syrax90/mobaide/issues/1049)) ([10d5ee8](https://github.com/syrax90/mobaide/commit/10d5ee8c8ca1fc7a43f984dd284dc8a291a4795a))
+
+
+### Bug Fixes
+
+* **android:** read 24-bit and 256-color SGR correctly in Auto Scan log ([#1036](https://github.com/syrax90/mobaide/issues/1036)) ([ddfd223](https://github.com/syrax90/mobaide/commit/ddfd223fcd0b4ba539263cc5b6fc0695b4647c54))
+* **server,android,ios,web:** show the encryption state right after pairing ([#1059](https://github.com/syrax90/mobaide/issues/1059)) ([a2b9173](https://github.com/syrax90/mobaide/commit/a2b91738d68dc592e43d3c31edca54b1826f9983))
+
 ## [1.1.17](https://github.com/syrax90/mobaide/compare/ios-v1.1.16...ios-v1.1.17) (2026-12-04)
 
 

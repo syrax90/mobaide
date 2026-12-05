@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.39](https://github.com/syrax90/mobaide/compare/web-v0.1.38...web-v0.1.39) (2026-12-05)
+
+
+### Features
+
+* **android,ios,web:** collapse the key fingerprint of an encrypted computer ([#1049](https://github.com/syrax90/mobaide/issues/1049)) ([10d5ee8](https://github.com/syrax90/mobaide/commit/10d5ee8c8ca1fc7a43f984dd284dc8a291a4795a))
+
+
+### Bug Fixes
+
+* **agent:** refresh the CLI model lists every 5 minutes ([#1035](https://github.com/syrax90/mobaide/issues/1035)) ([23d754b](https://github.com/syrax90/mobaide/commit/23d754b84803f5a2a7464df9b6adc629ff4c5032))
+* **android,web:** draw a clearly open lock for unencrypted computers ([#1060](https://github.com/syrax90/mobaide/issues/1060)) ([5fa5bf7](https://github.com/syrax90/mobaide/commit/5fa5bf705fdad4812a7698bb4b9db5186869988f))
+* **android:** read 24-bit and 256-color SGR correctly in Auto Scan log ([#1036](https://github.com/syrax90/mobaide/issues/1036)) ([ddfd223](https://github.com/syrax90/mobaide/commit/ddfd223fcd0b4ba539263cc5b6fc0695b4647c54))
+* **server,android,ios,web:** show the encryption state right after pairing ([#1059](https://github.com/syrax90/mobaide/issues/1059)) ([a2b9173](https://github.com/syrax90/mobaide/commit/a2b91738d68dc592e43d3c31edca54b1826f9983))
+
 ## [0.1.38](https://github.com/syrax90/mobaide/compare/web-v0.1.37...web-v0.1.38) (2026-12-04)
 
 
