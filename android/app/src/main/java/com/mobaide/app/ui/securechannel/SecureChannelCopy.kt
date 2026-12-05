@@ -30,8 +30,6 @@ object SecureChannelCopy {
     const val STEP_SCAN = "2. Scan the code that it shows."
     const val SCAN_ACTION = "Scan code"
 
-    const val UPDATE_COMPUTER = "Not encrypted. Update Mobaide on your computer."
-
     const val DEVICE_REMOVED = "This device was removed from this computer."
 
     const val KEY_CHANGED = "This computer's key changed."
@@ -63,8 +61,7 @@ object SecureChannelCopy {
 
     fun line(state: AgentSecurityState): String = when (state) {
         is AgentSecurityState.Encrypted -> ENCRYPTED
-        AgentSecurityState.NotEncrypted -> NOT_ENCRYPTED
-        AgentSecurityState.UpdateComputer -> UPDATE_COMPUTER
+        AgentSecurityState.NotEncrypted, AgentSecurityState.UpdateComputer -> NOT_ENCRYPTED
         is AgentSecurityState.DeviceRemoved -> DEVICE_REMOVED
         is AgentSecurityState.KeyChanged -> KEY_CHANGED
         AgentSecurityState.KeysUnreadable -> KEYS_UNREADABLE

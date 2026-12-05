@@ -13,7 +13,6 @@ export const ENCRYPTION_COPY = {
   ],
   /** A browser has no camera for the code: the page takes the text or the link. */
   secureStepsWeb: 'In a browser, paste the code line, or open the link that the command prints.',
-  updateComputer: 'Not encrypted. Update Mobaide on your computer.',
   removed: 'This device was removed from this computer.',
   otherAccount: 'This computer is secured by another account on this device.',
   keyChanged: "This computer's key changed.",

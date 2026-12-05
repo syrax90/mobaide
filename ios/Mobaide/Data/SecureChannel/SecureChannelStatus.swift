@@ -50,7 +50,6 @@ enum SecureChannelCopy {
     static let secureAction = "Secure this computer"
     static let stepRun = "1. On the computer, run: mobaide-agent devices add"
     static let stepScan = "2. Scan the code that it shows."
-    static let updateComputer = "Not encrypted. Update Mobaide on your computer."
     static let deviceRemoved = "This device was removed from this computer."
     static let keyChanged = "This computer's key changed."
     static let keyChangedDetail = "Pair again at the computer: run mobaide-agent devices add and scan the code."
@@ -76,8 +75,7 @@ enum SecureChannelCopy {
     static func line(_ state: SecureChannelState) -> String {
         switch state {
         case .encrypted: encrypted
-        case .notEncrypted: notEncrypted
-        case .updateComputer: updateComputer
+        case .notEncrypted, .updateComputer: notEncrypted
         case .deviceRemoved: deviceRemoved
         case .keyChanged: keyChanged
         case .securedByOtherAccount: securedByOtherAccount

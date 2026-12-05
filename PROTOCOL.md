@@ -445,7 +445,7 @@ A device keeps, for each agent ID, at most one pinned agent key. These rules giv
 |----------------|-----------------------|-----------------|------------------|
 | A pinned key | Anything | Opens only secure connections. Sends every agent API call on the request channel. | "Encrypted" |
 | No pinned key | Version 8 or higher | Uses the proto-v7 plaintext paths. | "Not encrypted. Secure this computer." with the steps to scan an enrolment code |
-| No pinned key | Version 7 or lower | Uses the proto-v7 plaintext paths. | "Not encrypted. Update Mobaide on your computer." |
+| No pinned key | Version 7 or lower | Uses the proto-v7 plaintext paths. | "Not encrypted", with no steps |
 | A key store that it cannot read | Anything | Opens no connection to an agent. | That the keys cannot be read, and how to try again |
 
 * **Device key.** The device makes its key at the first sign-in after the update, one key for each account. An explicit sign-out and an account deletion that the user asks for on this device delete the key and the pinned agent keys of that account. An expired session keeps them. A close code or a server message alone never deletes them. Enrolment reads the device key and never makes one.

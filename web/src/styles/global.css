@@ -4563,6 +4563,10 @@ body:has(dialog[open]) {
   color: var(--danger);
 }
 
+.encryption-line.encryption-open span {
+  color: var(--warning);
+}
+
 .encryption-reminder {
   display: flex;
   flex-wrap: wrap;

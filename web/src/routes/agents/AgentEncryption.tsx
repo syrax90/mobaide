@@ -22,9 +22,8 @@ export function encryptionLine(state: AgentEncryption): string | null {
     case 'encrypted':
       return ENCRYPTION_COPY.encrypted;
     case 'canSecure':
-      return ENCRYPTION_COPY.notEncrypted;
     case 'updateComputer':
-      return ENCRYPTION_COPY.updateComputer;
+      return ENCRYPTION_COPY.notEncrypted;
     case 'removed':
       return ENCRYPTION_COPY.removed;
     case 'otherAccount':
@@ -168,7 +167,7 @@ export function AgentSecurityNotice({ agent }: { agent: EncryptionSubject }) {
   if (state.kind === 'updateComputer') {
     return (
       <p className="page-note" role="status">
-        {ENCRYPTION_COPY.updateComputer}
+        {ENCRYPTION_COPY.notEncrypted}
       </p>
     );
   }
