@@ -196,6 +196,9 @@ class UserEventBus @Inject constructor(
                     return
                 }
                 agentRepository.updateAgentOnline(p.agent_id, p.online)
+                // An agent that comes back online can be a new build. Its cached
+                // row keeps the old protocol version until the list is read again.
+                if (p.online) refreshAgentsLater()
             }
             "template.created", "template.updated" -> {
                 val t = try {
@@ -304,6 +307,13 @@ class UserEventBus @Inject constructor(
      * and the collector must not hold back the events behind it meanwhile.
      * The repository drops an answer older than one it already applied.
      */
+    private fun refreshAgentsLater() {
+        scope.launch {
+            runCatching { agentRepository.refreshAgents() }
+                .onFailure { Log.w(TAG, "refreshAgents on agent online failed", it) }
+        }
+    }
+
     private fun refreshCloudVoice(cause: String) {
         scope.launch {
             runCatching { cloudVoiceRepository.refresh() }

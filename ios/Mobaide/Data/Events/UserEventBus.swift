@@ -180,6 +180,11 @@ actor UserEventBus {
         switch UserEnvelopeDemux.demux(text) {
         case .agentStatusChanged(let agentId, let online):
             await agentStatusApplier.updateAgentOnline(agentId: agentId, online: online)
+            // An agent that comes back online can be a new build. Its cached
+            // row keeps the old protocol version until the list is read again.
+            if online {
+                Task { [agentStatusApplier] in try? await agentStatusApplier.refreshAgents() }
+            }
         case .templateUpserted(let template):
             await templateSync.applyUpserted(template)
         case .templateDeleted(let templateId):

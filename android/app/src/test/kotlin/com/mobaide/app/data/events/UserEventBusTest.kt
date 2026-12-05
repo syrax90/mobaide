@@ -195,6 +195,28 @@ class UserEventBusTest {
     }
 
     @Test
+    fun message_agentOnline_rereadsAgentList_soANewBuildsProtocolVersionIsSeen() = runTest {
+        val (bus, connEvents, _, _, repo, _) = newBus()
+        bus.start()
+        awaitSubscribed(connEvents)
+
+        emit(
+            connEvents,
+            WsEvent.Message("""{"type":"agent.status_changed","payload":{"agent_id":"a-1","online":false}}"""),
+        )
+        verify(timeout = 2000, exactly = 1) { repo.updateAgentOnline("a-1", false) }
+        coVerify(exactly = 0) { repo.refreshAgents() }
+
+        emit(
+            connEvents,
+            WsEvent.Message("""{"type":"agent.status_changed","payload":{"agent_id":"a-1","online":true}}"""),
+        )
+        coVerify(timeout = 2000, exactly = 1) { repo.refreshAgents() }
+
+        bus.stop()
+    }
+
+    @Test
     fun message_multipleAgentStatusChanges_areAllForwardedInOrder() = runTest {
         val (bus, connEvents, _, _, repo, _) = newBus()
         bus.start()
