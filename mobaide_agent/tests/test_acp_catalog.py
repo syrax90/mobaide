@@ -428,6 +428,23 @@ class TestAllFoldersLister:
 
         assert [r["session_id"] for r in page["sessions"]] == ([] if cwd else ["mine-1"])
 
+    async def test_windows_agy_folders_are_hidden_and_listed_as_windows_paths(self, monkeypatch):
+        # agy on Windows reports "/D:/work", which Mobaide cannot open.
+        monkeypatch.setattr(catalog_mod, "_WINDOWS", True)
+        rows = [
+            {"sessionId": "cleanup-1", "cwd": "/D:/state/voice-cleanup", "updatedAt": "2026-11-12T10:00:00Z"},
+            {"sessionId": "mine-1", "cwd": "/D:/work/proj", "updatedAt": "2026-11-12T09:00:00Z"},
+        ]
+        catalog = ChatCatalog(
+            {"antigravity": AllFoldersSpec(rows)}, hidden_folders=["D:/state/voice-cleanup"]
+        )
+        try:
+            page = await catalog.list_sessions("antigravity", cwd=None, cursor=None)
+        finally:
+            await catalog.close()
+
+        assert [(r["session_id"], r["cwd"]) for r in page["sessions"]] == [("mine-1", "D:/work/proj")]
+
     async def test_hidden_rows_do_not_take_the_places_of_a_cut_page(self, tmp_path):
         work = tmp_path / "voice-cleanup"
         rows = [

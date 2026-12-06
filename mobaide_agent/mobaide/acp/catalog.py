@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
@@ -75,7 +76,11 @@ class ChatCatalog:
         not the user's (the voice cleanup runs): they are never listed."""
         self._specs = specs
         hidden = [os.fspath(folder) for folder in hidden_folders]
-        self._hidden = frozenset(hidden) | frozenset(os.path.realpath(f) for f in hidden)
+        self._hidden = (
+            frozenset(hidden)
+            | frozenset(os.path.realpath(f) for f in hidden)
+            | frozenset(_path_key(f) for f in hidden)
+        )
         self._listers: dict[str, _Lister] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._setups: dict[str, asyncio.Future[ChatLaunchPlan]] = {}
@@ -313,9 +318,29 @@ class ChatCatalog:
         await lister.conn.close(grace=1.0)
 
 
+# agy on Windows stores its folders as "/D:/work": a rooted path on the
+# current drive, which is not the folder "D:/work".
+_SLASHED_DRIVE = re.compile(r"^/[A-Za-z]:[\\/]")
+_WINDOWS = os.name == "nt"
+
+
+def _native_cwd(entry: Any) -> Any:
+    """The row with a Windows folder written as the OS writes it."""
+    if not _WINDOWS or not isinstance(entry, dict):
+        return entry
+    cwd = entry.get("cwd")
+    if isinstance(cwd, str) and _SLASHED_DRIVE.match(cwd):
+        return {**entry, "cwd": cwd[1:]}
+    return entry
+
+
+def _path_key(path: str | os.PathLike[str]) -> str:
+    return os.path.normcase(os.path.normpath(os.fspath(path)))
+
+
 def _in_hidden_folder(entry: Any, hidden: frozenset[str]) -> bool:
     cwd = entry.get("cwd") if isinstance(entry, dict) else None
-    return isinstance(cwd, str) and cwd in hidden
+    return isinstance(cwd, str) and (cwd in hidden or _path_key(cwd) in hidden)
 
 
 def _local_page(
@@ -326,7 +351,7 @@ def _local_page(
     app on the PC has it open (``open_elsewhere``). Rows of a ``hidden``
     folder are left out before the page is cut."""
     raw = result.get("sessions") if isinstance(result, dict) else None
-    rows = [entry for entry in raw if isinstance(entry, dict)] if isinstance(raw, list) else []
+    rows = [_native_cwd(entry) for entry in raw if isinstance(entry, dict)] if isinstance(raw, list) else []
     if hidden:
         rows = [entry for entry in rows if not _in_hidden_folder(entry, hidden)]
     if cwd:
@@ -358,6 +383,7 @@ def _normalize_page(result: Any, hidden: frozenset[str] = frozenset()) -> dict[s
     sessions: list[dict[str, Any]] = []
     raw = result.get("sessions") if isinstance(result, dict) else None
     if isinstance(raw, list):
+        raw = [_native_cwd(e) for e in raw]
         if hidden:
             raw = [e for e in raw if not _in_hidden_folder(e, hidden)]
         for entry in raw[:PAGE_MAX]:
