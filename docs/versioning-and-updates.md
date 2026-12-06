@@ -579,6 +579,14 @@ be running. It is a small JSON document:
     "trust": {
       "relay_pairing_public_keys": ["<base64 Ed25519 public key>"],
       "release_public_keys": ["<base64 Ed25519 public key>"]
+    },
+    "managed_python": {
+      "version": "3.13.18",
+      "build": "20261124",
+      "sha256": {
+        "aarch64-apple-darwin": "296f...",
+        "x86_64-unknown-linux-gnu": "b56c..."
+      }
     }
   },
   "signature_b64": "<Ed25519 signature over canonical JSON of body>"
@@ -597,12 +605,23 @@ be running. It is a small JSON document:
   `requirements.lock` inside the tarball. `trust` lists extra release keys
   and the relay pairing keys. The agent reads them only from a manifest whose
   signature verified (see [Trust data from the manifest](#trust-data-from-the-manifest)).
+  `managed_python` is the CPython build that `install.sh` downloads (see
+  [Managed Python updates](#managed-python-updates)): version, build tag, and
+  the SHA-256 of the `install_only_stripped` archive for each target triple.
+  `release_agent.py` reads it from `deploy/install.sh` at the tag, the one
+  source of the pin, and stops when the version is not in
+  `LOCK_PYTHON_VERSIONS`, when `LOCK_PLATFORM_FOR_PYTHON` limits the version
+  to a newer glibc, or when a triple is not in `LOCK_TARGET_PLATFORMS`. A
+  tag whose `install.sh` has no pin gives a manifest without the field.
 * **Publishing** — `release_agent.py`:
   1. uploads the tarball and the wheel to `central_server` (see
      [Release file hosting](#release-file-hosting));
   2. runs the **anonymous download gate**: a full GET, with retries, of every
-     URL the signed manifest names, and a SHA-256 check of each body. It stops
-     if any URL fails or serves other bytes;
+     URL the signed manifest names, and a SHA-256 check of each body. When the
+     published manifest names another `managed_python` (or none), the gate also
+     downloads each python-build-standalone archive of the new pin (about 30 MB
+     each) from the default `MOBAIDE_AGENT_PYTHON_MIRROR` of `install.sh`. It
+     stops if any URL fails or serves other bytes;
   3. only then POSTs the record to `POST /api/internal/agent_manifest` on
      `central_server` with header `X-Release-Token: <agent/release-token>`.
 
@@ -692,6 +711,9 @@ launcher's `wss://` path).
 │       ├── .installed
 │       ├── requirements.lock       # hashed dependency lock, checked against the manifest
 │       └── venv/
+├── python/                          # macOS/Linux only, when install.sh got the agent's own Python
+│   ├── cpython-3.13.18+20261124/    # used by 0.1.0/venv (pyvenv.cfg "home")
+│   └── cpython-3.13.19+20261220/    # used by 0.2.0/venv, installed by the updater
 └── bin/                             # launcher wrapper; Windows mobaide-agent.cmd
 ```
 
@@ -737,7 +759,9 @@ It then execs
    into the failing release; the supervisor's hard cap finally stops the loop.
 4. Garbage-collects superseded release directories, keeping the current version
    plus the rollback target (`MOBAIDE_AGENT_KEEP_RELEASES`; see
-   **Rollback target** below). Cleanup is
+   **Rollback target** below). Then it removes each `<prefix>/python/cpython-*`
+   tree that no `releases/*/venv/pyvenv.cfg` names (see
+   [Managed Python updates](#managed-python-updates)). Cleanup is
    best-effort — a failed deletion is logged and retried on the next boot, and
    never blocks startup.
 5. `os.execv`s into `<prefix>/releases/<version>/venv/bin/python -m mobaide run`.
@@ -836,6 +860,7 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
   dependency. A failed install is reported as `signature_failed` and the agent
   stays on the current version. The venv, `ensurepip` and pip child processes
   run with `PYTHONSAFEPATH=1`.
+* **Managed Python** — see [Managed Python updates](#managed-python-updates).
 * **Retry wait after a failed install** — after a failed stage or pointer
   swap, the agent waits 15 minutes before it tries the same manifest again.
   The wait doubles after each failure, up to 24 hours. A manifest with a
@@ -885,6 +910,91 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
   incomplete, lack a usable venv, or whose name is not a parseable version are
   never selected. Set `MOBAIDE_AGENT_KEEP_RELEASES=<n>` (floor `2`) to retain
   more rollback targets.
+
+### Managed Python updates
+
+`install.sh` downloads its own CPython (python-build-standalone) into
+`<prefix>/python/cpython-<version>+<build>` when a computer has no suitable
+`python3` (see [Installing the agent](#installing-the-agent-end-users)). This
+Python has its own OpenSSL, which the agent uses for its TLS connection to the
+relay. The updater keeps it current:
+
+* **Who moves.** Only an agent whose interpreter (`sys.base_prefix`) is a
+  `cpython-<version>+<build>` tree directly in a real (not symlinked)
+  `<prefix>/python`. An agent on a Python that the user installed, and every
+  Windows agent, keeps its Python as before.
+* **When.** The signed manifest names a `managed_python` build for this
+  computer's triple that is newer (version, then build tag) than the running
+  one. The triple is found as in `install.sh`: the CPU of the running
+  interpreter, and on Linux glibc (`CS_GNU_LIBC_VERSION`) or musl
+  (`/lib/ld-musl-*`). An older or equal pin, a manifest without the field, or
+  no hash for this triple keeps the running Python. A malformed field fails
+  the stage.
+* **How.** During the stage, before the venv is built:
+  1. Reuse `<prefix>/python/cpython-<version>+<build>` when it is complete:
+     not a symlink, has the `.installed` marker, and its `bin/python3` runs
+     `import ensurepip, ssl, venv`.
+  2. Otherwise download
+     `<mirror>/<build>/cpython-<version>+<build>-<triple>-install_only_stripped.tar.gz`
+     into `<prefix>/python/.staging-<pid>`. The agent tries
+     `MOBAIDE_AGENT_PYTHON_MIRROR` from its environment first, then the
+     python-build-standalone GitHub releases (the default of `install.sh`).
+     `install.sh` puts a non-default mirror into the service environment
+     (systemd `Environment=`, LaunchAgent `EnvironmentVariables`) when it holds
+     only `A-Z a-z 0-9 . _ ~ : / + = , -`; otherwise it warns. A URL with
+     credentials (`user:token@host`) never goes into the service file. The
+     updater ignores a URL with credentials or one it cannot parse in its
+     environment, logs `updater.managed_python_mirror_ignored`, and uses the
+     default source. An install from before this
+     change has no mirror in its service file: run `install.sh` again with
+     `MOBAIDE_AGENT_PYTHON_MIRROR` set. Do not put a secret in the mirror URL:
+     on Linux every local user can read the unit file and `systemctl show`. A
+     download body that runs longer than 15 minutes (plus at most one 120 s
+     socket wait) fails. The archives are about 25 to 40 MB, so the computer
+     needs about 45 KB/s (360 kbit/s); a slower link gets the update after it
+     moves to a faster one.
+  3. Check the SHA-256 from the signed manifest. A source that fails, serves
+     other bytes, or sends more than 256 MB counts as failed: the updater logs
+     `updater.managed_python_source_failed` with the URL and the reason, and
+     tries the next source. Then unpack with the `data` tar filter, test-run
+     the interpreter, write `.installed`, and rename the tree into place.
+  4. Build the release venv with the new interpreter, then finalize it as
+     usual.
+* **Failures.** A wrong SHA-256, a failed download, unpack or test run fails
+  the stage: the agent stays on its current release, and the scratch dir is
+  deleted. The usual [retry wait](#state-machine) applies (15 minutes,
+  doubling to 24 hours). A Python tree that is already in place stays and is
+  reused on the next try.
+* **Rollback.** Each release venv keeps the tree it was built on. The previous
+  release, kept as the rollback target, still runs on its own Python, so the
+  launcher's crash-loop rollback works across a Python change.
+* **Cleanup.** At each start, after the release prune, `mobaide.launcher`
+  removes every `cpython-*` tree that no `releases/*/venv/pyvenv.cfg` names
+  (the updater's `.staging-*` dirs count too). This is the
+  `prune_managed_pythons` rule of `install.sh`. It skips symlinks, a tree
+  whose dir or `.installed` marker changed in the last 24 hours (an update
+  beside the launcher may not have built its venv yet), and everything when a
+  `pyvenv.cfg` cannot be read. A scratch dir of a stopped update is removed
+  by the next stage after 24 hours.
+* **Raising the pin.** Change `MANAGED_PYTHON_VERSION`,
+  `MANAGED_PYTHON_BUILD` and all six hashes in `managed_python_sha256` of
+  `deploy/install.sh` (from the `SHA256SUMS` file of that
+  python-build-standalone release). A new minor version (for example 3.13 to
+  3.14) needs `LOCK_PYTHON_VERSIONS` and a lock that cover it first.
+  `release_agent.py` refuses a minor version that `LOCK_PLATFORM_FOR_PYTHON`
+  limits to a newer glibc (3.15 needs glibc 2.39): the updater does not check
+  glibc, so such a pin would stop updates on older Linux computers. The next
+  agent release carries the pin, and `release_agent.py` downloads each new
+  archive once before it publishes. Agents move with the release after the
+  first one that carries this updater.
+* **Windows.** No change: the agent keeps the Python that `install.ps1` found
+  or installed (winget `Python.Python.3.12` or python.org 3.12.10). A patch
+  update of that same installation (for example through `winget upgrade`)
+  applies at the next agent start, because the release venvs point at its
+  folder. Python 3.12 has no Windows builds after 3.12.10, so such a computer
+  gets newer CPython and OpenSSL fixes only from a newer Python on PATH and a
+  re-run of `install.ps1`. The move of Windows to the managed Python is
+  tracked in [#1051](https://github.com/syrax90/mobaide/issues/1051).
 
 ### HTTPS bootstrap (side-channel update path)
 
@@ -995,8 +1105,9 @@ Both scripts are auto-published from `deploy/` to the root of the
    `<prefix>/python/cpython-3.13.18+20261124`. The release venvs, and the
    auto-updater's later venvs, run on it. A root run always downloads and checks
    it again; a non-root run reuses it. After staging, the script removes
-   managed Pythons that no release venv uses. The auto-updater does not update
-   the managed Python; re-run the installer to refresh it. Set
+   managed Pythons that no release venv uses. The auto-updater moves the agent
+   to a newer build that a signed manifest names (see
+   [Managed Python updates](#managed-python-updates)). Set
    `MOBAIDE_AGENT_SKIP_PYTHON_INSTALL` (any non-empty value) to stop instead
    when no suitable `python3` exists. `MOBAIDE_AGENT_PYTHON_MIRROR` points the
    download at a copy of the release assets (`https://`, `file://` or an
@@ -1016,8 +1127,10 @@ registration and `%ProgramFiles%\MobaideAgent` writes. If no Python 3.12+ is on
 PATH, auto-install it at machine scope: `winget install Python.Python.3.12`,
 else the official python.org installer (Authenticode-verified against the
 Python Software Foundation signer before execution); a manual-download message
-only when both fail. Set `MOBAIDE_AGENT_SKIP_PYTHON_INSTALL=1` to opt out (`install.sh` honours the same variable) and
-require a pre-installed interpreter (CI / locked-down hosts). Under `irm | iex`
+only when both fail. The auto-updater never changes this Python (see
+[Managed Python updates](#managed-python-updates)). Set
+`MOBAIDE_AGENT_SKIP_PYTHON_INSTALL=1` to opt out (`install.sh` honours the same
+variable) and require a pre-installed interpreter (CI / locked-down hosts). Under `irm | iex`
 the elevation re-launch re-fetches the installer from
 `MOBAIDE_AGENT_INSTALL_URL`.
 

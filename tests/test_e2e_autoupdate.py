@@ -81,7 +81,7 @@ def _build_tarball_and_wheel(target_dir: Path, version: str) -> tuple[Path, Path
     return tarball_path, wheel_path
 
 
-def _stub_venv_builder(venv_dir: Path) -> None:
+def _stub_venv_builder(venv_dir: Path, python: Path) -> None:
     """Minimal stand-in for the pre-swap venv build (``venv_builder``).
 
     A real ``--without-pip`` build produces a runnable interpreter; ``_stage_release``

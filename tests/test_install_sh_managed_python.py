@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import plistlib
 import re
 import shlex
 import subprocess
@@ -409,6 +410,88 @@ class TestPruneManagedPythons:
 
         assert proc.returncode == 0, proc.stderr
         assert (elsewhere / "cpython-3.13.1").is_dir()
+
+
+_MIRROR_LINES_RE = re.compile(
+    r'^(?:MANAGED_PYTHON_DEFAULT_MIRROR=.*|: "\$\{MOBAIDE_AGENT_PYTHON_MIRROR:=.*)$', re.M
+)
+_UNIT_PATH = '"/etc/systemd/system/mobaide-agent.service"'
+
+
+class TestServicePythonMirror:
+    """A non-default MOBAIDE_AGENT_PYTHON_MIRROR goes into the systemd unit and
+    launchd plist. The default goes nowhere, and a value the files cannot
+    hold as written is dropped with a warning."""
+
+    def _service_files(
+        self, tmp_path: Path, mirror: str | None
+    ) -> tuple[subprocess.CompletedProcess[str], str, dict[str, str]]:
+        """Write both service files with the mirror set to ``mirror``
+        (None: unset). Return the unit text and the plist's
+        ``EnvironmentVariables``. Service managers are stubs."""
+        mirror_lines = _MIRROR_LINES_RE.findall(_read_install_sh_text())
+        assert len(mirror_lines) == 2, mirror_lines
+        unit = tmp_path / "mobaide-agent.service"
+        home = tmp_path / "home"
+        systemd = _sh_function("install_systemd_unit")
+        assert systemd.count(_UNIT_PATH) == 1
+        proc = _run(
+            f"MOBAIDE_AGENT_PREFIX={shlex.quote(str(tmp_path / 'prefix'))}\n"
+            f"RUN_HOME={shlex.quote(str(home))}\n"
+            "RUN_USER=alice\nRUN_GROUP=staff\nRUN_UID=501\n"
+            + (
+                "unset MOBAIDE_AGENT_PYTHON_MIRROR\n"
+                if mirror is None
+                else f"MOBAIDE_AGENT_PYTHON_MIRROR={shlex.quote(mirror)}\n"
+            )
+            + "\n".join(mirror_lines) + "\n"
+            + _LOG_FUNCS
+            + "write_launcher_script() { :; }\n"
+            + "install_systemd_uninstall_helper() { :; }\n"
+            + "systemctl() { :; }\n"
+            + "chown() { :; }\n"
+            + "id() { echo 501; }\n"
+            + "launchctl_user() { :; }\n"
+            + "await_label_unloaded() { :; }\n"
+            + _sh_function("agent_python_mirror")
+            + systemd.replace(_UNIT_PATH, shlex.quote(str(unit)))
+            + _sh_function("install_launchd_plist")
+            + "install_systemd_unit\n"
+            + "install_launchd_plist\n"
+        )
+        assert proc.returncode == 0, proc.stderr
+        plist = home / "Library" / "LaunchAgents" / "com.mobaide.agent.plist"
+        return (
+            proc,
+            unit.read_text(encoding="utf-8"),
+            plistlib.loads(plist.read_bytes())["EnvironmentVariables"],
+        )
+
+    @pytest.mark.parametrize(
+        "mirror, in_service",
+        [
+            (None, None),
+            ("https://mirror.example.test/pbs", "https://mirror.example.test/pbs"),
+            ("https://mirror.example.test/pbs\nExecStartPre=/bin/sh -c id", None),
+            ("https://mirror-user:s3cret-token@mirror.example.test/pbs", None),
+        ],
+        ids=["default", "own-mirror", "unsafe-value", "credentials-in-url"],
+    )
+    def test_only_a_safe_non_default_mirror_reaches_the_service(
+        self, tmp_path: Path, mirror: str | None, in_service: str | None
+    ) -> None:
+        proc, unit, plist_env = self._service_files(tmp_path, mirror)
+
+        unit_mirrors = [
+            line.removeprefix("Environment=MOBAIDE_AGENT_PYTHON_MIRROR=")
+            for line in unit.splitlines()
+            if line.startswith("Environment=MOBAIDE_AGENT_PYTHON_MIRROR=")
+        ]
+        assert unit_mirrors == ([in_service] if in_service else [])
+        assert "ExecStartPre" not in unit
+        assert plist_env.get("MOBAIDE_AGENT_PYTHON_MIRROR") == in_service
+        dropped = mirror is not None and in_service is None
+        assert ("MOBAIDE_AGENT_PYTHON_MIRROR" in proc.stderr) == dropped
 
 
 def test_an_exported_python_staging_is_not_deleted_on_exit(tmp_path: Path) -> None:
