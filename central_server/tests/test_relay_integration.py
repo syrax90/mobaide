@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -23,6 +24,8 @@ from central_server.relay.envelope import (
     encode,
 )
 from central_server.relay.routing import AgentConnection
+
+from tests.conftest import AsgiWebSocket
 
 
 def _mock_agent_ws() -> MagicMock:
@@ -889,3 +892,48 @@ class TestCloseDesyncedHelper:
         assert client not in routing.get_mobile_clients(
             "agent-1", "session_io:s1"
         )
+
+
+class TestReleaseOnClientClose:
+    """The agent-to-mobile-only channels never expect a client frame, yet a
+    client close must still end the endpoint and unregister the client at
+    once, not when a later frame fails to send."""
+
+    @pytest.mark.parametrize(
+        ("route", "channel_key"),
+        [("events", "events"), ("sessions", "sessions_list")],
+    )
+    async def test_close_unregisters_client_and_tells_the_agent(
+        self, app, registered_agent, caplog, route, channel_key
+    ):
+        caplog.set_level(logging.INFO, logger="central_server.relay.mobile_ws")
+        agent_id, _ = registered_agent
+        agent_conn = _register_proto_v8_agent(app, agent_id)
+        access = await _mobile_access_token(app, agent_id)
+        routing = app.state.routing
+
+        sock = AsgiWebSocket(
+            app, f"/relay/ws/{route}/{agent_id}", f"token={access}"
+        )
+        assert (await sock.sent())["type"] == "websocket.accept"
+        joined = await _wait_control_msgs(agent_conn, 2)
+        assert joined[-1] == {"type": "request_events_snapshot"}
+        (client,) = routing.get_mobile_clients(agent_id, channel_key)
+
+        # An inbound frame is dropped; it must not end the stream. The second
+        # frame only arrives if the writer outlived the reader's turn on it.
+        sock.client_sends("hello")
+        for body in ('{"seq": 1}', '{"seq": 2}'):
+            client.send_queue.put_nowait(body)
+            assert await sock.sent() == {"type": "websocket.send", "text": body}
+        assert routing.get_mobile_clients(agent_id, channel_key) == {client}
+
+        # Close with no frame in flight.
+        sock.client_closes()
+        await sock.endpoint_ended()
+
+        assert routing.get_mobile_clients(agent_id, channel_key) == set()
+        assert await _wait_control_msgs(agent_conn, 1) == [_plaintext_streams()]
+        messages = [r.getMessage() for r in caplog.records]
+        assert not any("relay.mobile_writer_error" in m for m in messages)
+        assert not any("relay.mobile_reader_error" in m for m in messages)

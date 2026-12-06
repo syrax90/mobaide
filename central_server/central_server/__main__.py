@@ -39,6 +39,10 @@ def main() -> None:
         # memory goes to connection headroom instead (load model:
         # ~10k sockets at Tier B).
         ws_per_message_deflate=False,
+        # A task that never ends (a socket that writes but never reads) would
+        # hold shutdown until Docker's SIGKILL, skipping the lifespan shutdown
+        # (heartbeat flush, db.close()). After this limit uvicorn cancels it.
+        timeout_graceful_shutdown=5,
     )
 
 

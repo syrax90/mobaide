@@ -35,7 +35,8 @@ final class SessionsPanelModelTests: XCTestCase {
         let sessionRepository = SessionRepository(
             agentAPI: agentAPI,
             agentEventBus: bus,
-            terminalSessionStore: TerminalTestSupport.store(harness)
+            terminalSessionStore: TerminalTestSupport.store(harness),
+            sessionManager: harness.sessionManager
         )
         let centralAPI = TerminalTestSupport.stubbedCentralAPI()
         let agentRepository = AgentRepository(centralAPI: centralAPI, userIdentityStore: harness.userIdentityStore)

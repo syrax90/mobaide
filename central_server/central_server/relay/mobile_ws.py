@@ -248,30 +248,24 @@ async def relay_session_io(
 @router.websocket("/ws/sessions/{agent_id}")
 async def relay_sessions_list(websocket: WebSocket, agent_id: str) -> None:
     """Session list relay — agent-to-mobile only."""
-    payload = await _validate_mobile_connection(websocket, agent_id)
-    if payload is None:
-        return
-    device_id = payload.sub
-
-    routing: RoutingTable = websocket.app.state.routing
-    client = MobileClient(device_id=device_id, websocket=websocket)
-    channel_key = "sessions_list"
-    if not await _register_mobile(
-        websocket, agent_id, channel_key, client, payload
-    ):
-        return
-
-    _request_events_snapshot(routing, agent_id)
-
-    try:
-        await _mobile_writer(websocket, client, binary=False)
-    finally:
-        _unregister_plaintext(routing, agent_id, channel_key, client)
+    await _relay_to_mobile_only(websocket, agent_id, "sessions_list")
 
 
 @router.websocket("/ws/events/{agent_id}")
 async def relay_events(websocket: WebSocket, agent_id: str) -> None:
     """Events relay — agent-to-mobile only."""
+    await _relay_to_mobile_only(websocket, agent_id, "events")
+
+
+async def _relay_to_mobile_only(
+    websocket: WebSocket, agent_id: str, channel_key: str
+) -> None:
+    """Relay one agent-to-mobile JSON channel.
+
+    Inbound frames are dropped, but a reader runs beside the writer: uvicorn
+    reports a client close only through ``receive()``, so without it the client
+    stays registered and graceful shutdown waits on this endpoint.
+    """
     payload = await _validate_mobile_connection(websocket, agent_id)
     if payload is None:
         return
@@ -279,7 +273,6 @@ async def relay_events(websocket: WebSocket, agent_id: str) -> None:
 
     routing: RoutingTable = websocket.app.state.routing
     client = MobileClient(device_id=device_id, websocket=websocket)
-    channel_key = "events"
     if not await _register_mobile(
         websocket, agent_id, channel_key, client, payload
     ):
@@ -287,9 +280,23 @@ async def relay_events(websocket: WebSocket, agent_id: str) -> None:
 
     _request_events_snapshot(routing, agent_id)
 
+    reader_task = asyncio.create_task(
+        _mobile_reader(websocket, client),
+        name=f"mobile-{channel_key}-reader-{device_id}",
+    )
+    writer_task = asyncio.create_task(
+        _mobile_writer(websocket, client, binary=False),
+        name=f"mobile-{channel_key}-writer-{device_id}",
+    )
     try:
-        await _mobile_writer(websocket, client, binary=False)
+        await asyncio.wait(
+            {reader_task, writer_task}, return_when=asyncio.FIRST_COMPLETED
+        )
     finally:
+        # Cancel both, not only the pending one, so neither outlives the
+        # endpoint when the endpoint itself is cancelled.
+        reader_task.cancel()
+        writer_task.cancel()
         _unregister_plaintext(routing, agent_id, channel_key, client)
 
 
@@ -474,6 +481,21 @@ async def _close_desynced(
     except Exception:
         # Already closed by the peer; same as safe_send_reason_and_close.
         pass
+
+
+async def _mobile_reader(websocket: WebSocket, client: MobileClient) -> None:
+    """Drop inbound frames and return once the client disconnects."""
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                return
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.exception(
+            "relay.mobile_reader_error device=%s: %s", client.device_id, exc
+        )
 
 
 async def _mobile_writer(

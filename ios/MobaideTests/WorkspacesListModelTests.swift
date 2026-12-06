@@ -25,7 +25,7 @@ final class WorkspacesListModelTests: XCTestCase {
             tokens: FakeAgentTokens(token: AgentToken(value: "tok")),
             client: client
         )
-        let repo = WorkspacesRepository(agentAPI: agentAPI, agentEventBus: bus)
+        let repo = WorkspacesRepository(agentAPI: agentAPI, agentEventBus: bus, sessionManager: harness.sessionManager)
         repo.start()
         let model = WorkspacesListModel(
             repository: repo,

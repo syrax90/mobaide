@@ -48,6 +48,9 @@ private struct WorkspacesContent: View {
                     Button { sheet = .create } label: { Image(systemName: "plus") }
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                SecureChannelBlockBanner(container: container)
+            }
             .refreshable { await model.refresh() }
             .sheet(item: $sheet) { mode in
                 WorkspaceFormSheet(mode: mode, container: container, onOpenGit: { workspaceName in
@@ -75,7 +78,14 @@ private struct WorkspacesContent: View {
     @ViewBuilder
     private var content: some View {
         if model.workspaces.isEmpty {
-            if model.isOffline {
+            if container.connectedAgentSecureBlock != nil {
+                // A blocked computer sends no list, and the banner above says
+                // why. The list can still be pulled to try again.
+                ScrollView {
+                    Color.clear.frame(height: 1)
+                }
+                .pixelScreenBackground()
+            } else if model.isOffline {
                 ScrollView {
                     PixelEmptyState(
                         "Computer offline",

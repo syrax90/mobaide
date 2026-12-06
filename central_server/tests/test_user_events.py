@@ -26,6 +26,7 @@ from central_server.relay.envelope import PROTOCOL_VERSION
 from central_server.relay.routing import RoutingTable, UserClient
 
 from tests.conftest import (
+    AsgiWebSocket,
     TEST_ADMIN_EMAIL,
     TEST_ADMIN_PASSWORD,
     TEST_VIEWER_EMAIL,
@@ -474,52 +475,10 @@ class TestDeviceIdHint:
             assert envelope["payload"]["agent_id"] == "agent-xyz"
 
 
-class _AsgiUserSocket:
-    """One ``/ws/user-events`` connection driven straight through the ASGI app.
-
-    Starlette's TestClient cancels the app task on exit, masking an endpoint
-    that never notices the close. uvicorn only delivers ``websocket.disconnect``
-    via ``receive()``; our own queues reproduce that.
-    """
-
-    def __init__(self, app, query: str) -> None:
-        self._inbound: asyncio.Queue[dict] = asyncio.Queue()
-        self._outbound: asyncio.Queue[dict] = asyncio.Queue()
-        scope = {
-            "type": "websocket",
-            "asgi": {"version": "3.0"},
-            "http_version": "1.1",
-            "scheme": "ws",
-            "server": ("testserver", 80),
-            "client": ("127.0.0.1", 50000),
-            "root_path": "",
-            "path": "/ws/user-events",
-            "raw_path": b"/ws/user-events",
-            "query_string": query.encode(),
-            "headers": [(b"host", b"testserver")],
-            "subprotocols": [],
-        }
-        self._inbound.put_nowait({"type": "websocket.connect"})
-        self.task = asyncio.create_task(
-            app(scope, self._inbound.get, self._outbound.put)
-        )
-
-    async def sent(self) -> dict:
-        return await asyncio.wait_for(self._outbound.get(), timeout=2)
-
-    def client_sends(self, text: str) -> None:
-        self._inbound.put_nowait({"type": "websocket.receive", "text": text})
-
-    def client_closes(self) -> None:
-        self._inbound.put_nowait({"type": "websocket.disconnect", "code": 1000})
-
-    async def endpoint_ended(self) -> None:
-        # Without a reader the endpoint would wait on its send queue forever.
-        await asyncio.wait_for(self.task, timeout=2)
-
-
-async def _open_bound_socket(app, token: str, device_id: str) -> _AsgiUserSocket:
-    sock = _AsgiUserSocket(app, f"token={token}&device_id={device_id}")
+async def _open_bound_socket(app, token: str, device_id: str) -> AsgiWebSocket:
+    sock = AsgiWebSocket(
+        app, "/ws/user-events", f"token={token}&device_id={device_id}"
+    )
     assert (await sock.sent())["type"] == "websocket.accept"
     return sock
 

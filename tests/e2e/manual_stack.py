@@ -83,6 +83,13 @@ DEFAULT_STOP_TIMEOUT = 90.0
 STOP_REQUEST_NAME = "stop.request"
 # The stack's stand-in for the release signing key.
 TRUST_KEY_NAME = "trust-key"
+# The stack's relay pairing key, which signs the credential push of a QR
+# pairing (`up --unpaired`).
+PAIRING_KEY_NAME = "relay-pairing-key"
+# The prefix of the agent that `up --unpaired` boots. A new one each run.
+UNPAIRED_AGENT_DIR_NAME = "agent-unpaired"
+# Its relay keeps the signed manifest here, apart from the plain run's store.
+UNPAIRED_MANIFEST_NAME = "manifest-unpaired.json"
 
 # Internal wiring only: seeded via ADMIN_SEED_EMAIL/ADMIN_SEED_PASSWORD so the
 # script can authenticate the admin-gated /api/health counts for its own
@@ -198,6 +205,13 @@ SANITIZED_ENV_VARS = (
     "MOBAIDE_WORKTREES_DIR",
     "MOBAIDE_AGENT_PAIRING_QR_VERSION",
     "MOBAIDE_AGENT_TRUST_KEY",
+    "MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH",
+    "MOBAIDE_AGENT_PAIR_WEB_ORIGIN",
+    "MANIFEST_SIGNING_PUBLIC_KEY",
+    "MANIFEST_SIGNING_PRIVATE_KEY",
+    "RELAY_PAIRING_PRIVATE_KEY",
+    "RELEASE_AUTH_TOKEN",
+    "PUBLIC_BASE_URL",
     *CLOUD_VOICE_ENV_VARS,
     *CLOUD_VOICE_OPTIONAL_ENV_VARS,
     "CLOUD_VOICE_ENABLED",
@@ -1029,8 +1043,15 @@ def build_agent_env(
     # A dev .env names the real ~/.mobaide/worktrees; keep the stack's
     # worktrees in its throwaway prefix.
     env["MOBAIDE_WORKTREES_DIR"] = str(agent_dir / "worktrees")
-    if getattr(args, "pairing_qr_v2", False):
-        env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] = "2"
+    if getattr(args, "pairing_qr_v1", False):
+        env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] = "1"
+    if getattr(args, "unpaired", False):
+        # As after an install: the identity comes from the QR claim, which the
+        # agent writes into its prefix's env file.
+        env.pop("RELAY_AGENT_ID")
+        env.pop("RELAY_AGENT_TOKEN")
+        # The loopback relay is plain http, also for the pairing key fetch.
+        env["MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH"] = "1"
     return env
 
 
@@ -1041,9 +1062,15 @@ def stack_trust_key(state_dir: Path) -> str:
     Made once per state dir: an app pins the fingerprint for a relay URL at
     its first scan and refuses a different one later.
     """
+    private = _stack_private_key(state_dir, TRUST_KEY_NAME)
+    return base64.b64encode(private.public_key().public_bytes_raw()).decode("ascii")
+
+
+def _stack_private_key(state_dir: Path, name: str):
+    """The Ed25519 key kept in ``state_dir / name``, made on first use."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    path = state_dir / TRUST_KEY_NAME
+    path = state_dir / name
     try:
         private = Ed25519PrivateKey.from_private_bytes(
             base64.b64decode(path.read_text(encoding="ascii").strip(), validate=True)
@@ -1057,7 +1084,103 @@ def stack_trust_key(state_dir: Path) -> str:
         )
         if os.name != "nt":
             os.chmod(path, 0o600)
-    return base64.b64encode(private.public_key().public_bytes_raw()).decode("ascii")
+    return private
+
+
+def unpaired_relay_env(state_dir: Path, server_dir: Path, release_token: str) -> dict:
+    """What the relay needs for a QR pairing: the release key that checks the
+    manifest, the pairing key that signs the credential push, and the token
+    that lets this script publish the manifest."""
+    pairing = _stack_private_key(state_dir, PAIRING_KEY_NAME)
+    return {
+        "MANIFEST_SIGNING_PUBLIC_KEY": stack_trust_key(state_dir),
+        "MANIFEST_SIGNING_PRIVATE_KEY": "",
+        "RELAY_PAIRING_PRIVATE_KEY": base64.b64encode(
+            pairing.private_bytes_raw()
+        ).decode("ascii"),
+        "RELEASE_AUTH_TOKEN": release_token,
+        "PUBLIC_BASE_URL": "",
+        "MANIFEST_STORE_PATH": str(server_dir / UNPAIRED_MANIFEST_NAME),
+    }
+
+
+def stack_signed_manifest(state_dir: Path) -> dict:
+    """A release manifest signed with the stack's release key.
+
+    An unpaired agent learns the relay pairing key only from a signed
+    manifest. It carries the checkout's own version, so the agent takes its
+    trust data and installs nothing.
+    """
+    import mobaide
+    from mobaide.manifest_signing import canonical_json
+
+    release = _stack_private_key(state_dir, TRUST_KEY_NAME)
+    pairing = _stack_private_key(state_dir, PAIRING_KEY_NAME)
+    body = {
+        "version": mobaide.__version__,
+        "tarball_url": "https://manual-stack.invalid/agent.tar.gz",
+        "tarball_sha256": "0" * 64,
+        "wheel_url": "https://manual-stack.invalid/agent.whl",
+        "wheel_sha256": "0" * 64,
+        "released_at": _utc_now(),
+        "trust": {
+            "relay_pairing_public_keys": [
+                base64.b64encode(pairing.public_key().public_bytes_raw()).decode("ascii")
+            ],
+        },
+    }
+    signature = base64.b64encode(release.sign(canonical_json(body))).decode("ascii")
+    return {"body": body, "signature_b64": signature}
+
+
+def prepare_unpaired_prefix(state_dir: Path, relay_ws_url: str) -> Path:
+    """A new agent prefix as the installer leaves it: the pinned release key
+    and an env file that names the relay but no agent identity."""
+    from mobaide.agent._env_writer import env_path_for_prefix
+    from mobaide.agent.updater import InstallLayout
+
+    prefix = state_dir / UNPAIRED_AGENT_DIR_NAME
+    shutil.rmtree(prefix, ignore_errors=True)
+    layout = InstallLayout(prefix=prefix)
+    layout.trust_dir.mkdir(parents=True, exist_ok=True)
+    layout.trust_public_key.write_text(
+        stack_trust_key(state_dir) + "\n", encoding="utf-8", newline="\n"
+    )
+    env_file = env_path_for_prefix(prefix)
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text(
+        f"RELAY_SERVER_URL={relay_ws_url}\n", encoding="utf-8", newline="\n"
+    )
+    return prefix
+
+
+def unpaired_agent_id(prefix: Path) -> str | None:
+    """The agent ID that a QR claim wrote into ``prefix``, or None before it."""
+    env_file = prefix / "mobaide_agent" / ".env"
+    try:
+        values = read_env_file(env_file)
+    except (OSError, ValueError):
+        return None
+    if values.get("RELAY_AGENT_ID") and values.get("RELAY_AGENT_TOKEN"):
+        return values["RELAY_AGENT_ID"]
+    return None
+
+
+def wait_for_pending_pairing(prefix: Path, child: "ChildProcess", timeout: float = 60.0) -> None:
+    """Wait until the unpaired agent has a pairing code to show."""
+    pending = prefix / "run" / "pending_pairing.json"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pending.exists():
+            return
+        if not child.alive():
+            child.dump_tail()
+            die(f"{child.name} exited with code {child.proc.returncode} before it "
+                "showed a pairing code (last log lines above)")
+        time.sleep(0.5)
+    child.dump_tail()
+    die(f"the unpaired agent showed no pairing code within {timeout:.0f}s "
+        f"(no {pending}); see the log lines above")
 
 
 @contextlib.contextmanager
@@ -1094,9 +1217,22 @@ def cmd_devices(args: argparse.Namespace) -> int:
 
     `devices add` shows an enrolment code: an app that is signed in to the
     stack's account scans it and then talks to the agent on the secure channel.
+    While `up --unpaired` runs, it acts on that agent once a scan paired it.
     """
     state_dir = args.state_dir
     state = _read_state(state_dir)
+    unpaired_prefix = ((state or {}).get("runtime") or {}).get("unpaired_prefix")
+    if unpaired_prefix:
+        prefix = Path(unpaired_prefix)
+        if unpaired_agent_id(prefix) is None:
+            die("the unpaired agent is not paired yet; scan its code first "
+                "(python tests/e2e/manual_stack.py show-qr)")
+        load_deps(auto_install=False)
+        env = base_child_env()
+        env["MOBAIDE_AGENT_PREFIX"] = str(prefix)
+        command = [sys.executable, "-m", "mobaide", "devices", *args.devices_args,
+                   "--prefix", str(prefix)]
+        return subprocess.call(command, env=env, cwd=state_dir)
     if not state or not state.get("agent_id") or not state.get("agent_token"):
         die(f"no agent recorded in {state_dir}; run `up` first")
     load_deps(auto_install=False)
@@ -1108,6 +1244,30 @@ def cmd_devices(args: argparse.Namespace) -> int:
                "--prefix", str(agent_dir)]
     with agent_identity_file(state, agent_dir):
         return subprocess.call(command, env=env, cwd=state_dir)
+
+
+def cmd_show_qr(args: argparse.Namespace) -> int:
+    """Run `mobaide-agent show-qr` for the agent of a running `up --unpaired`.
+
+    It prints the pairing QR, the code line and the link to this terminal
+    only: a version 2 code holds a pairing secret.
+    """
+    state = _read_state(args.state_dir)
+    runtime = (state or {}).get("runtime") or {}
+    prefix = runtime.get("unpaired_prefix")
+    if not prefix:
+        die("no unpaired agent is running; start one with `up --unpaired`")
+    load_deps(auto_install=False)
+    env = base_child_env()
+    env["MOBAIDE_AGENT_PREFIX"] = prefix
+    if runtime.get("pairing_qr_version"):
+        env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] = str(runtime["pairing_qr_version"])
+    if runtime.get("web_port"):
+        # The printed link then opens this stack's web client.
+        env["MOBAIDE_AGENT_PAIR_WEB_ORIGIN"] = f"http://localhost:{runtime['web_port']}"
+    command = [sys.executable, "-m", "mobaide", "show-qr", "--require-pending",
+               "--prefix", prefix]
+    return subprocess.call(command, env=env, cwd=args.state_dir)
 
 
 def build_web_env(args: argparse.Namespace, state: dict) -> dict:
@@ -1150,7 +1310,7 @@ def wait_for_http_ok(
     die(f"{child.name} did not become ready within {timeout:.0f}s ({url})")
 
 
-def provision(deps, client, state: dict, save) -> None:
+def provision(deps, client, state: dict, save, *, with_agent: bool = True) -> None:
     """Login (register on first run) and ensure the persisted agent exists."""
     try:
         client.register_and_login(state["email"], state["password"])
@@ -1160,7 +1320,8 @@ def provision(deps, client, state: dict, save) -> None:
             "The credentials in state.json no longer match the server DB.\n"
             "Rerun with --fresh (new account) or pass matching --email/--password."
         )
-    ensure_agent(client, state, save)
+    if with_agent:
+        ensure_agent(client, state, save)
 
 
 def ensure_agent(client, state: dict, save, prefix: str = "") -> None:
@@ -2993,8 +3154,17 @@ def print_ready_banner(
         f"-> http://127.0.0.1:{port}",
         f"  App login:          {state['email']}  /  {state['password']}  (apps "
         "launched by this script sign in by themselves)",
-        f"  Agent:              {state['agent_name']} (online, id {state['agent_id'][:8]}...)",
     ]
+    if getattr(args, "unpaired", False):
+        lines += [
+            "  Agent:              UNPAIRED, as after an install (--unpaired); "
+            "pair it from an app:",
+            "      python tests/e2e/manual_stack.py show-qr   (QR, code line and "
+            "link; iOS simulator: `ios --pairing-code CODE`)",
+        ]
+    else:
+        lines.append(f"  Agent:              {state['agent_name']} (online, id "
+                     f"{state['agent_id'][:8]}...)")
     if wsl_distro:
         lines.append(f"  WSL agent:          {state['wsl_agent_name']} (online in WSL "
                      f"'{wsl_distro}', id {state['wsl_agent_id'][:8]}...; log "
@@ -3124,6 +3294,11 @@ def cmd_up(args: argparse.Namespace) -> int:
         if os.name != "nt":
             die("--wsl and --wsl-reset need Windows (an agent inside a WSL distro)")
         wsl_cfg = load_wsl_config(args.wsl_config)
+    if args.unpaired and wsl_cfg is not None:
+        die("--unpaired cannot run with --wsl: the WSL agent waits for the stack "
+            "agent's tunnel, which an unpaired agent opens only after its scan")
+    if args.unpaired and args.smoke:
+        die("--smoke needs a paired agent; drop --unpaired")
     deps = load_deps(auto_install=True, reinstall=args.reinstall)
     report_checkout_code()
 
@@ -3293,11 +3468,20 @@ def cmd_up(args: argparse.Namespace) -> int:
                 f"(create {state_dir / FAKE_SPEECH_DOWN_NAME} to make it unavailable)")
         elif args.cloud_voice:
             log("cloud voice input: the speech service from CLOUD_VOICE_URL")
+        release_token = secrets.token_urlsafe(24)
+        if args.unpaired:
+            # The relay refuses a manifest that is not newer than the one it
+            # holds, so each unpaired run starts with an empty store.
+            (server_dir / UNPAIRED_MANIFEST_NAME).unlink(missing_ok=True)
         log(f"starting central_server on {args.host}:{args.port} (MOBAIDE_ENV=test)")
         server = ChildProcess(
             "server",
             [sys.executable, "-u", "-m", "central_server"],
-            build_server_env(state, args, server_dir, cloud_voice_env(args, fake_speech)),
+            build_server_env(state, args, server_dir, {
+                **cloud_voice_env(args, fake_speech),
+                **(unpaired_relay_env(state_dir, server_dir, release_token)
+                   if args.unpaired else {}),
+            }),
             server_dir,
             logs_dir / "server.log",
         )
@@ -3312,16 +3496,31 @@ def cmd_up(args: argparse.Namespace) -> int:
         )
 
         client = deps.mmc.MockMobileClient(f"http://{probe_host}:{args.port}")
-        provision(deps, client, state, save)
+        provision(deps, client, state, save, with_agent=not args.unpaired)
+        agent_prefix = agent_dir
+        if args.unpaired:
+            deps.httpx.post(
+                f"http://{probe_host}:{args.port}/api/internal/agent_manifest",
+                json=stack_signed_manifest(state_dir),
+                headers={"X-Release-Token": release_token},
+                timeout=30,
+            ).raise_for_status()
+            agent_prefix = prepare_unpaired_prefix(
+                state_dir, f"ws://{probe_host}:{args.port}"
+            )
+            state["runtime"]["unpaired_prefix"] = str(agent_prefix)
+            if args.pairing_qr_v1:
+                state["runtime"]["pairing_qr_version"] = 1
+            save()
 
         agent_port = free_loopback_port()
         mode = "fake echo PTY (test mode)" if args.fake_pty else "real PTY (production mode)"
-        log(f"starting mobaide agent with {mode}")
+        log(f"starting {'an unpaired ' if args.unpaired else ''}mobaide agent with {mode}")
         agent = ChildProcess(
             "agent",
             [sys.executable, "-u", "-m", "mobaide"],
-            build_agent_env(state, args, agent_dir, agent_port),
-            agent_dir,
+            build_agent_env(state, args, agent_prefix, agent_port),
+            agent_prefix,
             logs_dir / "agent.log",
         )
         children.append(agent)
@@ -3334,12 +3533,18 @@ def cmd_up(args: argparse.Namespace) -> int:
             child=agent,
             expect_status_ok=True,
         )
-        # The 4012-safe gate: agent's relay tunnel is up, not just its HTTP port.
-        # agents_online is admin-gated, so poll with the seeded admin's token, not
-        # the app-owner's (which the agent-ownership endpoints reject as admin).
         admin_token = client.login(_HEALTH_ADMIN_EMAIL, _HEALTH_ADMIN_PASSWORD)
-        client.wait_agents_online(1, timeout=45, token=admin_token)
-        log("agent tunnel is online (agents_online >= 1)")
+        if args.unpaired:
+            wait_for_pending_pairing(agent_prefix, agent)
+            log("the agent waits for a pairing scan; show its code from another "
+                "shell: python tests/e2e/manual_stack.py show-qr")
+        else:
+            # The 4012-safe gate: agent's relay tunnel is up, not just its HTTP
+            # port. agents_online is admin-gated, so poll with the seeded admin's
+            # token, not the app-owner's (which the agent-ownership endpoints
+            # reject as admin).
+            client.wait_agents_online(1, timeout=45, token=admin_token)
+            log("agent tunnel is online (agents_online >= 1)")
 
         if wsl_cfg is not None:
             assert wsl_work is not None
@@ -3409,8 +3614,15 @@ def cmd_up(args: argparse.Namespace) -> int:
         if ios_installed and simulator_udid is not None:
             launch_ios_app(simulator_udid, state)
 
+        paired_by_qr = False
         while True:
             time.sleep(1)
+            if args.unpaired and not paired_by_qr:
+                qr_agent_id = unpaired_agent_id(agent_prefix)
+                if qr_agent_id:
+                    paired_by_qr = True
+                    log(f"the agent is paired by QR (id {qr_agent_id[:8]}...); "
+                        "`devices` commands now act on it")
             if stop_request.exists():
                 log("stop requested (`manual_stack.py stop`): shutting down")
                 return exit_code
@@ -3832,9 +4044,14 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--smoke", action="store_true",
                     help="after boot, drive one echo session end-to-end "
                          "(requires --fake-pty)")
-    up.add_argument("--pairing-qr-v2", action="store_true",
-                    help="the agent shows version 2 pairing codes (MOBA2): sets "
-                         "MOBAIDE_AGENT_PAIRING_QR_VERSION=2 for it")
+    up.add_argument("--unpaired", action="store_true",
+                    help="boot a new unpaired agent, as after an install, so an "
+                         "app pairs it by QR: run `show-qr` from another shell "
+                         "to see its code. A plain `up` uses the stack agent again")
+    up.add_argument("--pairing-qr-v1", action="store_true",
+                    help="the agent shows version 1 pairing codes (MOBA1), as for "
+                         "an app from before the secure channel: sets "
+                         "MOBAIDE_AGENT_PAIRING_QR_VERSION=1 for it")
     up.add_argument("--fake-voice", action="store_true",
                     help="run voice input with MOBAIDE_VOICE_FAKE=1: a tiny "
                          "generated model and a deterministic transcript, so "
@@ -3906,7 +4123,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="restore/remove the CENTRAL_SERVER_URL line")
     ios.add_argument("--pairing-code", default=None, metavar="CODE",
                      help="relaunch the DEBUG app on the simulator and hand it "
-                          "CODE (the code line that `devices add` prints) as "
+                          "CODE (the code line that `devices add` or `show-qr` prints) as "
                           "if the camera scanned it: the simulator has no camera")
     ios.set_defaults(func=cmd_ios)
 
@@ -3942,6 +4159,14 @@ def build_parser() -> argparse.ArgumentParser:
                          help="passed on to `mobaide-agent devices`")
     devices.set_defaults(func=cmd_devices)
 
+    show_qr = sub.add_parser(
+        "show-qr",
+        help="while `up --unpaired` runs: show the agent's pairing QR, code "
+             "line and link (`mobaide-agent show-qr`)",
+    )
+    _add_common_args(show_qr)
+    show_qr.set_defaults(func=cmd_show_qr)
+
     return parser
 
 
@@ -3965,7 +4190,7 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     argv = list(sys.argv[1:] if argv is None else argv)
-    known = {"up", "android", "ios", "status", "stop", "clean", "devices"}
+    known = {"up", "android", "ios", "status", "stop", "clean", "devices", "show-qr"}
     if not argv:
         argv = ["up"]
     elif argv[0] not in known and argv[0] not in ("-h", "--help"):

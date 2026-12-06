@@ -7,12 +7,14 @@ export const ENCRYPTION_COPY = {
   encryptedDetail: 'Session traffic between this device and this computer is encrypted.',
   notEncrypted: 'Not encrypted',
   secureAction: 'Secure this computer',
-  secureSteps: [
-    '1. On the computer, run: mobaide-agent devices add',
-    '2. Scan the code that it shows.',
-  ],
-  /** A browser has no camera for the code: the page takes the text or the link. */
-  secureStepsWeb: 'In a browser, paste the code line, or open the link that the command prints.',
+  /** Step 1 of "Secure this computer", before the command. */
+  secureStepRun: '1. On the computer, run:',
+  secureCommand: 'mobaide-agent devices add',
+  /**
+   * Step 2 in a browser. The mobile clients say "2. Scan the code that it
+   * shows.", but a browser has no camera for the code: it takes the text or the link.
+   */
+  secureStepPasteWeb: '2. Paste the code line that it prints, or open its link.',
   updateComputer: 'Not encrypted. Update Mobaide on your computer.',
   removed: 'This device was removed from this computer.',
   otherAccount: 'This computer is secured by another account on this device.',

@@ -1452,3 +1452,136 @@ class TestCommittedInstallScripts:
 
         ra.check_lock_grammar(pin, "the verifier pin", "--update-verifier-pin")
         assert len(ra.lock_pins(pin)[ra.VERIFIER_PACKAGE]) == 1
+
+
+class TestManagedPythonPin:
+    """The release copies the managed Python pin of ``deploy/install.sh``
+    into the signed manifest. Agents on that Python move to the build it
+    names, so a pin they cannot use must stop the release."""
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="agents manage their own Python on macOS and Linux only"
+    )
+    def test_agents_read_the_pin_the_release_signs_at_the_url_it_checks(
+        self, tmp_path, monkeypatch
+    ):
+        """The release tool and the agent are separate programs: the signed
+        field names, the archive URL and the default mirror must match, or
+        the release checks other files than agents download."""
+        import mobaide.agent.updater as updater
+
+        pin, mirror = ra.read_managed_python(_REPO_ROOT)
+        key = Ed25519PrivateKey.generate()
+        record = _sign(key, managed_python=pin)
+        body = record["body"]
+        verify_signature(body, record["signature_b64"], ra.public_key_b64(key))
+        layout = InstallLayout(prefix=tmp_path / "agent")
+        running = layout.python_dir / "cpython-3.12.0+20230101"
+        running.mkdir(parents=True)
+        monkeypatch.setattr(sys, "base_prefix", str(running))
+
+        assert mirror == updater.MANAGED_PYTHON_DEFAULT_MIRROR
+        assert pin["sha256"]
+        for triple, sha256 in pin["sha256"].items():
+            monkeypatch.setattr(updater, "_managed_python_triple", lambda t=triple: t)
+            chosen = updater._managed_python_to_install(body, layout)
+
+            assert chosen is not None, triple
+            assert chosen.sha256 == sha256
+            assert chosen.url(mirror) == ra.managed_python_url(mirror, pin, triple)
+
+    @pytest.mark.parametrize(
+        "pattern, replacement, message",
+        [
+            (r'^MANAGED_PYTHON_BUILD="', 'OLD_PYTHON_BUILD="', "only part of its managed Python pin"),
+            (r'^MANAGED_PYTHON_VERSION="\d+\.\d+\.', 'MANAGED_PYTHON_VERSION="3.11.', "LOCK_PYTHON_VERSIONS"),
+            (r"^(\s+)x86_64-unknown-linux-gnu\)", r"\1x86_64-unknown-freebsd)", "LOCK_TARGET_PLATFORMS"),
+            (r'^MANAGED_PYTHON_VERSION="\d+\.\d+\.', 'MANAGED_PYTHON_VERSION="3.15.', "LOCK_PLATFORM_FOR_PYTHON"),
+            (r'^MANAGED_PYTHON_DEFAULT_MIRROR=".*"\n', "", "only part of its managed Python pin"),
+        ],
+        ids=[
+            "partial-pin", "python-outside-the-lock", "platform-outside-the-lock",
+            "python-needs-a-newer-glibc", "mirror-only-as-a-variable",
+        ],
+    )
+    def test_a_pin_agents_cannot_use_stops_the_release(
+        self, tmp_path, pattern, replacement, message
+    ):
+        script = tmp_path / ra.MANAGED_PYTHON_SCRIPT
+        script.parent.mkdir(parents=True)
+        text, count = re.subn(
+            pattern,
+            replacement,
+            (_REPO_ROOT / ra.MANAGED_PYTHON_SCRIPT).read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
+        )
+        assert count == 1
+        script.write_text(text, encoding="utf-8")
+
+        with pytest.raises(ReleaseError, match=message):
+            ra.read_managed_python(tmp_path)
+
+    def test_a_script_from_before_the_mirror_constant_gives_the_same_pin_and_mirror(
+        self, tmp_path
+    ):
+        """The release reads install.sh at the tag it releases. The
+        agent-v0.3.42 and agent-v0.3.43 scripts give the default mirror only
+        as the default of MOBAIDE_AGENT_PYTHON_MIRROR, and the release must
+        still sign their pin and check their archives."""
+        current = (_REPO_ROOT / ra.MANAGED_PYTHON_SCRIPT).read_text(encoding="utf-8")
+        legacy, removed = re.subn(
+            r'^MANAGED_PYTHON_DEFAULT_MIRROR="([^"]+)"\n'
+            r': "\$\{MOBAIDE_AGENT_PYTHON_MIRROR:=\$MANAGED_PYTHON_DEFAULT_MIRROR\}"$',
+            r': "${MOBAIDE_AGENT_PYTHON_MIRROR:=\1}"',
+            current,
+            flags=re.MULTILINE,
+        )
+        assert removed == 1
+        script = tmp_path / ra.MANAGED_PYTHON_SCRIPT
+        script.parent.mkdir(parents=True)
+        script.write_text(legacy, encoding="utf-8")
+
+        assert ra.read_managed_python(tmp_path) == ra.read_managed_python(_REPO_ROOT)
+
+    @pytest.mark.parametrize(
+        "published, checked",
+        [("same-pin", False), ("older-pin", True), ("relay-unreachable", True)],
+    )
+    def test_a_new_pin_is_downloaded_for_every_platform_before_it_is_published(
+        self, monkeypatch, published, checked
+    ):
+        """Agents on the managed Python download the build the manifest
+        names. A pin the source does not serve would stop each of them from
+        updating, so a pin the relay does not publish yet is fetched and
+        checked once per platform."""
+        pin = {
+            "version": "3.13.18",
+            "build": "20261124",
+            "sha256": {"aarch64-apple-darwin": "a" * 64, "x86_64-unknown-linux-gnu": "b" * 64},
+        }
+        mirror = "https://python.test/releases/download"
+        monkeypatch.setattr(release_common.time, "sleep", lambda _seconds: None)
+
+        def http_json(url, **_kwargs):
+            assert url == f"{SERVER_URL}/api/v1/agent/manifest.json"
+            if published == "relay-unreachable":
+                raise urllib.error.HTTPError(url, 503, "error", None, io.BytesIO(b""))
+            build = pin["build"] if published == "same-pin" else "20250101"
+            return {"body": {"managed_python": {**pin, "build": build}}}
+
+        downloads: list[tuple[str, str]] = []
+        monkeypatch.setattr(ra, "http_json", http_json)
+        monkeypatch.setattr(
+            ra, "check_anonymous_download", lambda url, sha: downloads.append((url, sha)),
+        )
+
+        ra.check_managed_python_downloads(pin, mirror, SERVER_URL)
+
+        assert downloads == (
+            [
+                (ra.managed_python_url(mirror, pin, triple), sha256)
+                for triple, sha256 in pin["sha256"].items()
+            ]
+            if checked
+            else []
+        )

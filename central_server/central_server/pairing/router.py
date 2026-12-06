@@ -1089,10 +1089,12 @@ async def _build_signed_push_for_consumed(
 async def pairing_ws(websocket: WebSocket, nonce: str) -> None:
     """Agent's per-nonce credential delivery channel.
 
-    Single-use: a second WS connection for the same nonce is closed with
-    4001 ``duplicate``. Bounded by the nonce's TTL: if no claim arrives
-    before ``expires_at``, the WS closes with 4408 ``TTL exceeded`` and
-    the agent re-renders the QR.
+    One waiter per nonce: a second WS connection for the same nonce, while
+    the first is open, is closed with 4001 ``duplicate``. An agent close
+    frees the slot at once, so its reconnect is accepted. Single-use: once
+    the credentials are delivered, a new connection gets 4410. Bounded by
+    the nonce's TTL: if no claim arrives before ``expires_at``, the WS
+    closes with 4408 ``TTL exceeded`` and the agent re-renders the QR.
 
     Race resolution: a claim that lands before
     the agent connects, between the lookup and the waiter registration,
@@ -1195,14 +1197,32 @@ async def pairing_ws(websocket: WebSocket, nonce: str) -> None:
         timeout_s = max(
             0.0, (expires_at - datetime.now(timezone.utc)).total_seconds()
         )
+        claim_task = asyncio.create_task(queue.get())
+        close_task = asyncio.create_task(
+            _wait_for_agent_close(websocket, nonce[:8])
+        )
         try:
-            payload = await asyncio.wait_for(queue.get(), timeout=timeout_s)
-        except asyncio.TimeoutError:
+            done, _ = await asyncio.wait(
+                {claim_task, close_task},
+                timeout=timeout_s,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            claim_task.cancel()
+            close_task.cancel()
+        if close_task in done:
+            # A claim that raced in is still in claimed_token_raw; the agent's
+            # reconnect gets it through the recovery branch above.
+            return
+        if claim_task not in done:
             if websocket.client_state == WebSocketState.CONNECTED:
                 await websocket.close(code=4408, reason="TTL exceeded")
             return
 
-        await websocket.send_bytes(payload)
+        await websocket.send_bytes(claim_task.result())
+        # The push is out. Clear the staged token so the recovery branch
+        # cannot hand it to anyone else who holds the nonce.
+        await db.read_and_clear_claimed_credentials(nonce)
         if websocket.client_state == WebSocketState.CONNECTED:
             await websocket.close(code=1000, reason="claim delivered")
     except WebSocketDisconnect:
@@ -1213,6 +1233,24 @@ async def pairing_ws(websocket: WebSocket, nonce: str) -> None:
             await websocket.close(code=1011, reason="server error")
     finally:
         await registry.unregister_waiter(token_hash)
+
+
+async def _wait_for_agent_close(websocket: WebSocket, nonce_prefix: str) -> None:
+    """Drop inbound frames and return once the agent disconnects.
+
+    uvicorn reports a close only through ``receive()``. Without this reader a
+    dropped agent keeps the waiter until the TTL and its reconnect is refused
+    as a duplicate.
+    """
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                return
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        logger.exception("pairing_ws.reader_error nonce_prefix=%s", nonce_prefix)
 
 
 def _resolve_public_base_url_from_app(websocket: WebSocket) -> str:

@@ -86,6 +86,52 @@ async def test_force_now_invokes_updater_with_relay_manifest(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_relay_force_now_restarts_through_request_restart(
+    monkeypatch, relay_config, mock_session_manager, mock_event_bus,
+    mock_broadcaster, mock_app_state,
+):
+    """A bare ``sys.exit(75)`` scheduled on the loop left the agent running
+    but offline after "Install now" over the relay; the restart must go
+    through ``request_restart`` like the HTTP route."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import mobaide.relay.client as relay_mod
+
+    restart_calls: list[tuple] = []
+    monkeypatch.setattr(
+        relay_mod, "request_restart", lambda *args: restart_calls.append(args),
+    )
+    mock_app_state.updater = _SpyUpdater("staged")
+    client = relay_mod.RelayClient(
+        config=relay_config,
+        session_manager=mock_session_manager,
+        event_bus=mock_event_bus,
+        broadcaster=mock_broadcaster,
+        app_state=mock_app_state,
+    )
+    client._latest_manifest = {
+        "version": "0.2.0", "manifest_body": {"version": "0.2.0"},
+        "manifest_signature": "sig",
+    }
+    scheduled: list[tuple] = []
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(
+        loop, "call_later", lambda delay, cb, *args: scheduled.append((cb, args)),
+    )
+
+    result = await client._dispatch_proxy(
+        "POST", "/api/agent/update/force_now", None, None, AsyncMock(),
+    )
+
+    assert result == {"status": 200, "body": {"outcome": "staged"}}
+    assert len(scheduled) == 1
+    callback, args = scheduled[0]
+    callback(*args)
+    assert restart_calls == [()]
+
+
+@pytest.mark.asyncio
 async def test_force_now_503_when_updater_disabled():
     app = _build_app(None, None)
     transport = ASGITransport(app=app)

@@ -10,9 +10,7 @@ import {
   type EncryptionSubject,
 } from '../../securechannel/encryptionState';
 import { reloadAccountKeys } from '../../securechannel/runtime';
-
-/** Where the user gives the code of `mobaide-agent devices add`. */
-const SECURE_PATH = '/pair';
+import { SECURE_PATH } from '../pair/pairPaths';
 
 /** The one line that names the state, the same words on every client. */
 export function encryptionLine(state: AgentEncryption): string | null {
@@ -71,16 +69,15 @@ function EncryptionLabel({ state, text }: { state: AgentEncryption; text: string
   );
 }
 
-function SecureSteps() {
+/** The two steps of "Secure this computer" in a browser. */
+export function SecureSteps() {
   return (
-    <>
-      <ol className="encryption-steps">
-        {ENCRYPTION_COPY.secureSteps.map((step) => (
-          <li key={step}>{step}</li>
-        ))}
-      </ol>
-      <p className="encryption-hint">{ENCRYPTION_COPY.secureStepsWeb}</p>
-    </>
+    <ol className="encryption-steps">
+      <li>
+        {ENCRYPTION_COPY.secureStepRun} <code>{ENCRYPTION_COPY.secureCommand}</code>
+      </li>
+      <li>{ENCRYPTION_COPY.secureStepPasteWeb}</li>
+    </ol>
   );
 }
 

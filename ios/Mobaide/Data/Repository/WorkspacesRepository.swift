@@ -4,23 +4,30 @@ import Foundation
 /// the agent event bus: every `projects.changed` carries the full authoritative
 /// snapshot, so mutations never patch local state — they call REST and the bus
 /// echo reconciles the cache. REST seeds the cache only while it is still empty.
+/// Leaving `.fullyConnected` empties it, as in `SessionRepository`.
 @MainActor
 final class WorkspacesRepository {
     private let agentAPI: AgentAPI
     private let agentEventBus: AgentEventBus
+    private let sessionManager: SessionManager
     private let broadcaster = Broadcaster<[WorkspaceInfo]>.stateFlow()
 
     private(set) var currentWorkspaces: [WorkspaceInfo] = []
     private var subscription: Task<Void, Never>?
+    private var authSubscription: Task<Void, Never>?
+    /// Bumped when the caches are emptied, so a REST answer of the computer
+    /// before never lands in the caches of the next one.
+    private var computerEpoch = 0
 
     // In-session Linear metadata cache keyed by workspace name, feeding the form's
     // auto-scan filter subform so reopening a workspace does not refetch.
     private var labelCache: [String: [LinearLabelDto]] = [:]
     private var stateCache: [String: [LinearStateDto]] = [:]
 
-    init(agentAPI: AgentAPI, agentEventBus: AgentEventBus) {
+    init(agentAPI: AgentAPI, agentEventBus: AgentEventBus, sessionManager: SessionManager) {
         self.agentAPI = agentAPI
         self.agentEventBus = agentEventBus
+        self.sessionManager = sessionManager
         broadcaster.emit([])
     }
 
@@ -38,6 +45,21 @@ final class WorkspacesRepository {
                 await self?.apply(event)
             }
         }
+        let authStates = sessionManager.authStates()
+        authSubscription = Task { [weak self] in
+            for await state in authStates where state != .fullyConnected {
+                self?.forgetComputer()
+            }
+        }
+    }
+
+    /// The Linear metadata is keyed by workspace name, which another
+    /// computer can use for another workspace.
+    private func forgetComputer() {
+        computerEpoch += 1
+        labelCache = [:]
+        stateCache = [:]
+        setWorkspaces([])
     }
 
     private func apply(_ event: AgentEvent) {
@@ -56,7 +78,10 @@ final class WorkspacesRepository {
     @discardableResult
     func seedIfEmpty() async -> [WorkspaceInfo] {
         guard currentWorkspaces.isEmpty else { return currentWorkspaces }
-        guard let list = try? await agentAPI.getWorkspaces() else { return currentWorkspaces }
+        let epoch = computerEpoch
+        guard let list = try? await agentAPI.getWorkspaces(), epoch == computerEpoch else {
+            return currentWorkspaces
+        }
         setWorkspaces(list)
         return list
     }
@@ -86,15 +111,17 @@ final class WorkspacesRepository {
 
     func linearLabels(workspaceName: String, forceRefresh: Bool) async throws -> [LinearLabelDto] {
         if !forceRefresh, let cached = labelCache[workspaceName] { return cached }
+        let epoch = computerEpoch
         let labels = try await agentAPI.getLinearLabels(workspaceName: workspaceName)
-        labelCache[workspaceName] = labels
+        if epoch == computerEpoch { labelCache[workspaceName] = labels }
         return labels
     }
 
     func linearStates(workspaceName: String, forceRefresh: Bool) async throws -> [LinearStateDto] {
         if !forceRefresh, let cached = stateCache[workspaceName] { return cached }
+        let epoch = computerEpoch
         let states = try await agentAPI.getLinearStates(workspaceName: workspaceName)
-        stateCache[workspaceName] = states
+        if epoch == computerEpoch { stateCache[workspaceName] = states }
         return states
     }
 
