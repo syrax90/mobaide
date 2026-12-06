@@ -1,5 +1,17 @@
 # Android Changelog
 
+## [3.7.20](https://github.com/syrax90/mobaide/compare/android-v3.7.19...android-v3.7.20) (2026-12-06)
+
+
+### Features
+
+* **agent,android,ios,web:** optional Gemini API key for Antigravity ([#1043](https://github.com/syrax90/mobaide/issues/1043)) ([#1065](https://github.com/syrax90/mobaide/issues/1065)) ([3ad1b4a](https://github.com/syrax90/mobaide/commit/3ad1b4a3b6d4cb3f727bd7ee84bb473a8175e061))
+
+
+### Bug Fixes
+
+* **android,ios:** show "offline" instead of a blank list for an offline computer ([#1039](https://github.com/syrax90/mobaide/issues/1039)) ([#1062](https://github.com/syrax90/mobaide/issues/1062)) ([568dca8](https://github.com/syrax90/mobaide/commit/568dca88fe9dcfaffbb0534d9fc6c969bd67eb75))
+
 ## [3.7.19](https://github.com/syrax90/mobaide/compare/android-v3.7.18...android-v3.7.19) (2026-12-05)
 
 

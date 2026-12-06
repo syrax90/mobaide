@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.41](https://github.com/syrax90/mobaide/compare/web-v0.1.40...web-v0.1.41) (2026-12-06)
+
+
+### Features
+
+* **agent,android,ios,web:** optional Gemini API key for Antigravity ([#1043](https://github.com/syrax90/mobaide/issues/1043)) ([#1065](https://github.com/syrax90/mobaide/issues/1065)) ([3ad1b4a](https://github.com/syrax90/mobaide/commit/3ad1b4a3b6d4cb3f727bd7ee84bb473a8175e061))
+
+
+### Bug Fixes
+
+* **web:** give "Secure this computer" its own page mode ([#1066](https://github.com/syrax90/mobaide/issues/1066)) ([4c39c86](https://github.com/syrax90/mobaide/commit/4c39c86289054c6fa8308b24f7db9302cf8f099f))
+
 ## [0.1.40](https://github.com/syrax90/mobaide/compare/web-v0.1.39...web-v0.1.40) (2026-12-05)
 
 
