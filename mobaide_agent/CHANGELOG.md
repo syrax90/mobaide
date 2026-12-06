@@ -1,5 +1,18 @@
 # mobaide_agent Changelog
 
+## [0.3.46](https://github.com/syrax90/mobaide/compare/agent-v0.3.45...agent-v0.3.46) (2026-12-06)
+
+
+### Features
+
+* **agent,android,ios,web:** optional Gemini API key for Antigravity ([#1043](https://github.com/syrax90/mobaide/issues/1043)) ([#1065](https://github.com/syrax90/mobaide/issues/1065)) ([3ad1b4a](https://github.com/syrax90/mobaide/commit/3ad1b4a3b6d4cb3f727bd7ee84bb473a8175e061))
+* **agent:** auto-update the agent's managed Python (CPython/OpenSSL fixes) ([#1057](https://github.com/syrax90/mobaide/issues/1057)) ([9e3eb60](https://github.com/syrax90/mobaide/commit/9e3eb60b70740147cdc77b6470af5ad2ba02804c))
+
+
+### Bug Fixes
+
+* **agent:** find Node.js from nvm, Volta, fnm, mise and asdf off PATH ([#1064](https://github.com/syrax90/mobaide/issues/1064)) ([53ce9cf](https://github.com/syrax90/mobaide/commit/53ce9cf462f1cb4d2b52bf73623f38c71b24d96a))
+
 ## [0.3.45](https://github.com/syrax90/mobaide/compare/agent-v0.3.44...agent-v0.3.45) (2026-12-05)
 
 

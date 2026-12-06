@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.19](https://github.com/syrax90/mobaide/compare/ios-v1.1.18...ios-v1.1.19) (2026-12-06)
+
+
+### Features
+
+* **agent,android,ios,web:** optional Gemini API key for Antigravity ([#1043](https://github.com/syrax90/mobaide/issues/1043)) ([#1065](https://github.com/syrax90/mobaide/issues/1065)) ([3ad1b4a](https://github.com/syrax90/mobaide/commit/3ad1b4a3b6d4cb3f727bd7ee84bb473a8175e061))
+
+
+### Bug Fixes
+
+* **android,ios:** show "offline" instead of a blank list for an offline computer ([#1039](https://github.com/syrax90/mobaide/issues/1039)) ([#1062](https://github.com/syrax90/mobaide/issues/1062)) ([568dca8](https://github.com/syrax90/mobaide/commit/568dca88fe9dcfaffbb0534d9fc6c969bd67eb75))
+* **ios:** clear a computer's lists on switch and hold the request channel after failed opens ([#1052](https://github.com/syrax90/mobaide/issues/1052)) ([643fc1c](https://github.com/syrax90/mobaide/commit/643fc1cfcd9012362f0bc8d77d6bbfb2802c009f))
+
 ## [1.1.18](https://github.com/syrax90/mobaide/compare/ios-v1.1.17...ios-v1.1.18) (2026-12-05)
 
 

@@ -1,5 +1,12 @@
 # central_server Changelog
 
+## [0.2.42](https://github.com/syrax90/mobaide/compare/server-v0.2.41...server-v0.2.42) (2026-12-06)
+
+
+### Bug Fixes
+
+* **server:** read from relay event sockets so a client close frees them ([#1025](https://github.com/syrax90/mobaide/issues/1025)) ([#1053](https://github.com/syrax90/mobaide/issues/1053)) ([1dbb338](https://github.com/syrax90/mobaide/commit/1dbb3384e5c9ec3fef76d8c14f127c9f3265ccfd))
+
 ## [0.2.41](https://github.com/syrax90/mobaide/compare/server-v0.2.40...server-v0.2.41) (2026-12-05)
 
 
