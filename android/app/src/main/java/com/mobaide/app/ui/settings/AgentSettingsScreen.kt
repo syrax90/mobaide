@@ -35,24 +35,27 @@ import com.mobaide.app.ui.voice.VoiceViewModel
 /**
  * The settings of the connected agent (web `AgentSettingsDialog` and
  * `VoiceSettingsDialog`), opened from the agent's Settings action in My
- * Agents: encryption, voice input and keep awake.
+ * Agents: encryption, voice input, keep awake and the Antigravity key.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentSettingsScreen(
     voiceViewModel: VoiceViewModel,
     keepAwakeViewModel: KeepAwakeViewModel,
+    antigravityKeyViewModel: AntigravityKeyViewModel,
     securityViewModel: AgentSecurityViewModel,
     onBack: () -> Unit,
 ) {
     val voiceState by voiceViewModel.uiState.collectAsStateWithLifecycle()
     val keepAwakeState by keepAwakeViewModel.uiState.collectAsStateWithLifecycle()
     val securityState by securityViewModel.uiState.collectAsStateWithLifecycle()
+    val antigravityState by antigravityKeyViewModel.uiState.collectAsStateWithLifecycle()
     // Voice input is drawn from the cached cloud status: read it again each
     // time this screen comes on screen (opened, returned to, app foregrounded).
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         voiceViewModel.refreshCloudIfStale()
         keepAwakeViewModel.refresh()
+        antigravityKeyViewModel.refresh()
     }
     val agentName = keepAwakeState.agentName
 
@@ -121,6 +124,21 @@ fun AgentSettingsScreen(
                 state = keepAwakeState,
                 onKeepAwakeChange = keepAwakeViewModel::setKeepAwake,
             )
+
+            antigravityState.settings?.let { settings ->
+                HorizontalDivider(thickness = 2.dp)
+                AntigravityKeySection(
+                    state = antigravityState,
+                    settings = settings,
+                    onOpenForm = antigravityKeyViewModel::openForm,
+                    onCancelForm = antigravityKeyViewModel::cancelForm,
+                    onSaveKey = antigravityKeyViewModel::saveKey,
+                    onAskRemove = antigravityKeyViewModel::askRemove,
+                    onDismissRemove = antigravityKeyViewModel::dismissRemove,
+                    onConfirmRemove = antigravityKeyViewModel::removeKey,
+                    onUseForChange = antigravityKeyViewModel::setUseFor,
+                )
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
         }

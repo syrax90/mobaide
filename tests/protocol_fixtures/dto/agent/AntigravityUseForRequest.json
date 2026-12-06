@@ -1,0 +1,22 @@
+{
+  "type": "AntigravityUseForRequest",
+  "cases": [
+    {
+      "name": "none",
+      "wire": {
+        "use_for": []
+      }
+    },
+    {
+      "name": "all",
+      "wire": {
+        "use_for": [
+          "chat",
+          "terminal",
+          "auto_scan",
+          "voice_cleanup"
+        ]
+      }
+    }
+  ]
+}

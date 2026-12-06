@@ -34,6 +34,11 @@ from mobaide.core import (
     SessionManager,
     create_pty_backend,
 )
+from mobaide.core.antigravity_auth import (
+    AntigravityKeyStore,
+    check_gemini_key,
+    fake_check_gemini_key,
+)
 from mobaide.core.attention_gate import HookKind
 from mobaide.core.cli_launcher import (
     await_model_cache_warmup,
@@ -873,9 +878,17 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     # no hooks and no auth probe (``agy`` signs in via Google/keyring with no
     # detectable marker; its login prompt renders in the PTY when needed).
     # Binary resolves lazily.
+    # The optional Gemini API key and the switches that pick where agy uses it.
+    app.state.antigravity_key = AntigravityKeyStore(
+        state_prefix(test_mode=config.is_test_mode),
+        state_prefix(test_mode=config.is_test_mode) / SETTINGS_FILE_NAME,
+        # Test mode never calls Google: the key "bad" is refused, any other works.
+        check=fake_check_gemini_key if config.is_test_mode else check_gemini_key,
+    )
     app.state.antigravity_launcher = AntigravityLauncher(
         agy_bin_override=config.agy_bin,
         worktree_mgr=worktree_mgr,
+        key_store=app.state.antigravity_key,
     )
     # OpenCode CLI launcher — sibling of Antigravity: no hooks, no auth probe
     # (OpenCode starts without an account). Binary resolves lazily.
@@ -972,7 +985,8 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                 ),
                 "antigravity": AntigravityCleanup(
                     app.state.antigravity_launcher.resolve_binary,
-                    lambda: app.state.antigravity_launcher.cached_models,
+                    lambda: app.state.antigravity_launcher.models_for("voice_cleanup"),
+                    lambda: app.state.antigravity_key.key_for("voice_cleanup"),
                 ),
                 "opencode": OpenCodeCleanup(app.state.opencode_launcher.resolve_binary),
                 "copilot": CopilotCleanup(app.state.copilot_launcher.resolve_binary),
@@ -990,7 +1004,17 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     app.state.agent_settings = AgentSettingsService(
         state_prefix(test_mode=config.is_test_mode) / SETTINGS_FILE_NAME,
         publish=app.state.event_bus.publish,
+        antigravity_key=app.state.antigravity_key,
     )
+    # A chat lists its stored sessions with the login its new chats use.
+    catalog_drops: set[asyncio.Task[None]] = set()
+
+    def _drop_antigravity_lister() -> None:
+        task = asyncio.get_running_loop().create_task(app.state.chat_catalog.drop("antigravity"))
+        catalog_drops.add(task)
+        task.add_done_callback(catalog_drops.discard)
+
+    app.state.antigravity_key.subscribe(_drop_antigravity_lister)
     app.state.fanouts = {}  # session_id -> SessionEventFanout
 
     def _on_session_created(session) -> None:

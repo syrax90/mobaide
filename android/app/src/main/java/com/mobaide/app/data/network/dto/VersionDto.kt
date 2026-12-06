@@ -199,9 +199,18 @@ fun VersionInfoResponse.voiceCapability(): VoiceCapability? = runCatching {
  * `capabilities.agent_settings.keep_awake`: the agent can keep its computer
  * awake (`/api/agent/settings`). Explicit JSON `true` only.
  */
-fun VersionInfoResponse.keepAwakeCapability(): Boolean = runCatching {
+fun VersionInfoResponse.keepAwakeCapability(): Boolean = agentSettingsCapability("keep_awake")
+
+/**
+ * `capabilities.agent_settings.antigravity_key` and an available `antigravity`
+ * CLI: the agent can hold a Gemini API key for Antigravity.
+ */
+fun VersionInfoResponse.antigravityKeyCapability(): Boolean =
+    agentSettingsCapability("antigravity_key") && cliAvailable("antigravity") == true
+
+private fun VersionInfoResponse.agentSettingsCapability(key: String): Boolean = runCatching {
     capabilities["agent_settings"]?.jsonObject
-        ?.get("keep_awake")?.jsonPrimitive
+        ?.get(key)?.jsonPrimitive
         ?.let { !it.isString && it.booleanOrNull == true }
 }.getOrNull() == true
 

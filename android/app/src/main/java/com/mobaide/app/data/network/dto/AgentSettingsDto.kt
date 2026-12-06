@@ -21,10 +21,55 @@ data class KeepAwakeStatus(
     }
 }
 
-/** `GET /api/agent/settings`, every settings write, and the `agent_settings.changed` payload. */
+/**
+ * The Gemini API key for Antigravity. The key itself never reaches a client. [use_for] is an open vocabulary: a value
+ * this client does not know is kept and sent back, never shown.
+ */
+@Serializable
+data class AntigravityKeySettings(
+    val key_saved: Boolean,
+    val use_for: List<String> = emptyList(),
+) {
+    companion object {
+        const val USE_CHAT = "chat"
+        const val USE_TERMINAL = "terminal"
+        const val USE_AUTO_SCAN = "auto_scan"
+        const val USE_VOICE_CLEANUP = "voice_cleanup"
+    }
+}
+
+/**
+ * `GET /api/agent/settings`, every settings write, and the `agent_settings.changed` payload.
+ * [antigravity] is null on an agent without the key store, or one that predates it.
+ */
 @Serializable
 data class AgentSettingsResponse(
     val keep_awake: KeepAwakeStatus,
+    val antigravity: AntigravityKeySettings? = null,
+)
+
+/** `PUT /api/agent/settings/antigravity_key`: the settings, plus a [note] when the key was saved unchecked. */
+@Serializable
+data class AntigravityKeySaveResponse(
+    val keep_awake: KeepAwakeStatus,
+    val antigravity: AntigravityKeySettings? = null,
+    val note: String? = null,
+) {
+    fun settings() = AgentSettingsResponse(keep_awake = keep_awake, antigravity = antigravity)
+}
+
+/** The `PUT /api/agent/settings/antigravity_key` body. Not a data class: its `toString` must not print the key. */
+@Serializable
+class AntigravityKeyRequest(
+    val api_key: String,
+) {
+    override fun toString() = "AntigravityKeyRequest(api_key=<redacted>)"
+}
+
+/** `PUT /api/agent/settings/antigravity_use_for`: the full set of switches that are on. */
+@Serializable
+data class AntigravityUseForRequest(
+    val use_for: List<String>,
 )
 
 /** `PUT /api/agent/settings/keep_awake`; answers the full [AgentSettingsResponse]. */

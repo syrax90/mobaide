@@ -8,7 +8,8 @@
           "enabled": false,
           "state": "off",
           "message": null
-        }
+        },
+        "antigravity": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -24,7 +25,8 @@
           "enabled": true,
           "state": "active",
           "message": null
-        }
+        },
+        "antigravity": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -40,7 +42,8 @@
           "enabled": true,
           "state": "failed",
           "message": "systemd-inhibit: Failed to inhibit: Access denied"
-        }
+        },
+        "antigravity": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -57,7 +60,8 @@
           "enabled": false,
           "state": "unsupported",
           "message": "This agent runs inside WSL, and Windows decides when the computer sleeps. Turn this on for a Mobaide agent installed on Windows itself."
-        }
+        },
+        "antigravity": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -74,12 +78,67 @@
           "enabled": true,
           "state": "paused_by_os",
           "message": null
-        }
+        },
+        "antigravity": null
       },
       "decoded_canonical": {
         "keep_awake": {
           "enabled": true,
           "state": "paused_by_os"
+        }
+      }
+    },
+    {
+      "name": "antigravity_key_saved",
+      "wire": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off",
+          "message": null
+        },
+        "antigravity": {
+          "key_saved": true,
+          "use_for": [
+            "chat",
+            "auto_scan"
+          ]
+        }
+      },
+      "decoded_canonical": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off"
+        },
+        "antigravity": {
+          "key_saved": true,
+          "use_for": [
+            "chat",
+            "auto_scan"
+          ]
+        }
+      }
+    },
+    {
+      "name": "antigravity_no_key",
+      "wire": {
+        "keep_awake": {
+          "enabled": true,
+          "state": "active",
+          "message": null
+        },
+        "antigravity": {
+          "key_saved": false,
+          "use_for": []
+        }
+      },
+      "decoded_canonical": {
+        "keep_awake": {
+          "enabled": true,
+          "state": "active"
+        },
+        "antigravity": {
+          "key_saved": false,
+          "use_for": []
         }
       }
     }

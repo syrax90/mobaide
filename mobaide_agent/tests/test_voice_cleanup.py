@@ -1216,6 +1216,23 @@ class TestAntigravityCommand:
         assert settings == {"toolPermission": "strict"}
         assert call["env"]["PATH"].split(os.pathsep)[0] == os.path.dirname(agy_binary)
 
+    async def test_the_key_switch_runs_on_the_gemini_provider_with_the_key_in_env_only(
+        self, work_dir, agy_binary
+    ):
+        key = "AIzaSyTestKey0123456789abcdefghijklmnop"
+        run = _Claude(_agy_answer("Fix the bug.\n"))
+        cli = AntigravityCleanup(lambda: agy_binary, lambda: AGY_MODELS, lambda: key)
+        cleaner = TranscriptCleaner(clis={"antigravity": cli}, work_dir=work_dir, run=run)
+
+        await cleaner.clean("um fix the bug", "antigravity")
+
+        (call,) = run.calls
+        assert call["env"]["GEMINI_API_KEY"] == key
+        assert key not in call["argv"]
+        assert call["argv"][-2:] == ["--settings", "antigravity-key-settings.json"]
+        settings = json.loads((work_dir / "antigravity-key-settings.json").read_text(encoding="utf-8"))
+        assert settings == {"toolPermission": "strict", "modelProvider": "gemini"}
+
     async def test_rules_are_the_system_prompt_of_a_tool_less_agent(self, work_dir, agy_binary):
         run = _Claude(_agy_answer("Hi, how are you?"))
 

@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from mobaide import __version__
 
 from .agents import ChatAgentSpec, ChatAgentUnavailableError, ChatLaunchPlan
+from .authenticate import open_with_key
 from .install import PROBE_POOL, AdapterInstallError
 from .rpc import (
     ERR_AUTH_REQUIRED,
@@ -74,7 +76,11 @@ class ChatCatalog:
         not the user's (the voice cleanup runs): they are never listed."""
         self._specs = specs
         hidden = [os.fspath(folder) for folder in hidden_folders]
-        self._hidden = frozenset(hidden) | frozenset(os.path.realpath(f) for f in hidden)
+        self._hidden = (
+            frozenset(hidden)
+            | frozenset(os.path.realpath(f) for f in hidden)
+            | frozenset(_path_key(f) for f in hidden)
+        )
         self._listers: dict[str, _Lister] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._setups: dict[str, asyncio.Future[ChatLaunchPlan]] = {}
@@ -230,17 +236,18 @@ class ChatCatalog:
         async def no_requests(method: str, params: Any) -> Any:
             raise AcpRpcError(ERR_METHOD_NOT_FOUND, f"Method not found: {method}")
 
-        conn = AcpConnection(
-            plan.argv,
-            cwd=plan.process_cwd or os.path.expanduser("~"),
-            env=plan.env,
-            on_notification=lambda _m, _p: None,
-            on_request=no_requests,
-            name=f"acp-catalog-{kind}",
-        )
-        try:
-            await conn.start()
-            init = await conn.request(
+        def make_conn(env: Mapping[str, str]) -> AcpConnection:
+            return AcpConnection(
+                plan.argv,
+                cwd=plan.process_cwd or os.path.expanduser("~"),
+                env=dict(env),
+                on_notification=lambda _m, _p: None,
+                on_request=no_requests,
+                name=f"acp-catalog-{kind}",
+            )
+
+        async def initialize(conn: AcpConnection) -> Any:
+            return await conn.request(
                 "initialize",
                 {
                     "protocolVersion": 1,
@@ -249,12 +256,13 @@ class ChatCatalog:
                 },
                 INIT_TIMEOUT,
             )
+
+        try:
+            # The list needs the same login as the chats (``agy acp``
+            # refuses ``session/list`` while signed out).
+            conn, init = await open_with_key(make_conn, plan.env, initialize, plan.authenticate)
         except (OSError, AcpProcessError, AcpRpcError, TimeoutError) as exc:
-            await conn.close(grace=0.5)
             raise ChatCatalogError(502, f"Could not start {spec.display_name}: {exc}") from None
-        except asyncio.CancelledError:
-            await asyncio.shield(conn.close(grace=0.5))
-            raise
         caps = init.get("agentCapabilities") if isinstance(init, dict) else None
         session_caps = caps.get("sessionCapabilities") if isinstance(caps, dict) else None
         can_list = isinstance(session_caps, dict) and session_caps.get("list") is not None
@@ -296,6 +304,11 @@ class ChatCatalog:
             IDLE_SECONDS, lambda: asyncio.ensure_future(self._drop(kind))
         )
 
+    async def drop(self, kind: str) -> None:
+        """Close the lister of ``kind``: the next request starts one with the
+        current login (after the Antigravity key or its switches changed)."""
+        await self._drop(kind)
+
     async def _drop(self, kind: str) -> None:
         lister = self._listers.pop(kind, None)
         if lister is None:
@@ -305,9 +318,29 @@ class ChatCatalog:
         await lister.conn.close(grace=1.0)
 
 
+# agy on Windows stores its folders as "/D:/work": a rooted path on the
+# current drive, which is not the folder "D:/work".
+_SLASHED_DRIVE = re.compile(r"^/[A-Za-z]:[\\/]")
+_WINDOWS = os.name == "nt"
+
+
+def _native_cwd(entry: Any) -> Any:
+    """The row with a Windows folder written as the OS writes it."""
+    if not _WINDOWS or not isinstance(entry, dict):
+        return entry
+    cwd = entry.get("cwd")
+    if isinstance(cwd, str) and _SLASHED_DRIVE.match(cwd):
+        return {**entry, "cwd": cwd[1:]}
+    return entry
+
+
+def _path_key(path: str | os.PathLike[str]) -> str:
+    return os.path.normcase(os.path.normpath(os.fspath(path)))
+
+
 def _in_hidden_folder(entry: Any, hidden: frozenset[str]) -> bool:
     cwd = entry.get("cwd") if isinstance(entry, dict) else None
-    return isinstance(cwd, str) and cwd in hidden
+    return isinstance(cwd, str) and (cwd in hidden or _path_key(cwd) in hidden)
 
 
 def _local_page(
@@ -318,7 +351,7 @@ def _local_page(
     app on the PC has it open (``open_elsewhere``). Rows of a ``hidden``
     folder are left out before the page is cut."""
     raw = result.get("sessions") if isinstance(result, dict) else None
-    rows = [entry for entry in raw if isinstance(entry, dict)] if isinstance(raw, list) else []
+    rows = [_native_cwd(entry) for entry in raw if isinstance(entry, dict)] if isinstance(raw, list) else []
     if hidden:
         rows = [entry for entry in rows if not _in_hidden_folder(entry, hidden)]
     if cwd:
@@ -350,6 +383,7 @@ def _normalize_page(result: Any, hidden: frozenset[str] = frozenset()) -> dict[s
     sessions: list[dict[str, Any]] = []
     raw = result.get("sessions") if isinstance(result, dict) else None
     if isinstance(raw, list):
+        raw = [_native_cwd(e) for e in raw]
         if hidden:
             raw = [e for e in raw if not _in_hidden_folder(e, hidden)]
         for entry in raw[:PAGE_MAX]:

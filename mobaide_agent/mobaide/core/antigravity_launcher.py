@@ -7,7 +7,11 @@ see :mod:`program_status`), no workspace files, and no pre-spawn auth probe —
 ``agy`` authenticates via Google Sign-In / the system keyring with no env-var
 or config-file marker to detect, so binary presence is the only availability
 signal and an unauthenticated ``agy`` simply renders its login prompt inside
-the PTY. It
+the PTY. A Gemini API key the user saved in Mobaide (see
+:mod:`antigravity_auth`) replaces that login for the terminal sessions and
+Auto Scan runs its switches name: ``GEMINI_API_KEY`` in the env plus a
+``--settings`` file with ``"modelProvider": "gemini"``, for that process
+only. It
 supports git worktrees on stored workspaces, resolved the same way Codex does
 (``create_standard_worktree``). Flags are verified against ``agy --help``
 (https://antigravity.google/docs/cli/reference): only the curated interactive
@@ -21,7 +25,7 @@ import os
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -41,6 +45,8 @@ from .workspaces_config import WorkspaceConfig
 
 if TYPE_CHECKING:
     from mobaide.linear.worktree import WorktreeManager
+
+    from .antigravity_auth import AntigravityKeyStore
 
 _AGY_BIN_ENV_VAR = "MOBAIDE_AGY_BIN"
 # ``agy models`` is a fast local listing; bound it so a wedged probe can never
@@ -105,7 +111,9 @@ def _resolve_agy_binary(override: str | None = None) -> str:
     )
 
 
-def _run_agy_models(binary: str) -> str | None:
+def _run_agy_models(
+    binary: str, settings: str | None = None, env: dict[str, str] | None = None
+) -> str | None:
     """Run ``agy models`` and return its stdout, or ``None`` on non-zero exit.
 
     Module-level so tests can monkeypatch the subprocess seam (mirrors
@@ -114,9 +122,12 @@ def _run_agy_models(binary: str) -> str | None:
     ``NotImplementedError`` under the WindowsSelectorEventLoop the agent runs
     uvicorn on; see ``codex_auth`` for the precedent).
     """
+    # ``--settings`` goes before the subcommand: agy refuses it after one.
+    flags = ("--settings", settings) if settings else ()
     completed = subprocess.run(
-        shim_safe_argv(binary, "models"),
+        shim_safe_argv(binary, *flags, "models"),
         capture_output=True,
+        env=env,
         timeout=_MODELS_TIMEOUT,
         creationflags=WINDOWS_NO_WINDOW,
     )
@@ -160,6 +171,9 @@ class AntigravityOptions:
     base_branch: str | None = None
     # First message, sent with ``--prompt-interactive`` (Auto Scan only).
     initial_prompt: str | None = None
+    # Set by Auto Scan, never by a client: the ``auto_scan`` key switch
+    # decides the login instead of ``terminal`` / ``chat``.
+    auto_scan: bool = False
 
     def __post_init__(self) -> None:
         if self.skip_permissions and self.sandbox:
@@ -186,11 +200,18 @@ class AntigravityLauncher:
         self,
         agy_bin_override: str | None = None,
         worktree_mgr: WorktreeManager | None = None,
+        key_store: AntigravityKeyStore | None = None,
     ) -> None:
         self._agy_bin_override = agy_bin_override
         self._worktree_mgr = worktree_mgr
+        self.key_store = key_store
         self._resolved_binary: str | None = None
         self._cached_models: tuple[str, ...] | None = None
+        # The ``agy models`` list of the API-key route: the key's catalog
+        # differs from the Google login's (Gemini models only).
+        self._key_models: tuple[str, ...] | None = None
+        if key_store is not None:
+            key_store.subscribe(self._on_key_change)
         # monotonic() of the last enumeration attempt, successful or not, so
         # refresh_stale_model_caches retries a failing ``agy models`` once per
         # TTL rather than on every version probe.
@@ -210,8 +231,21 @@ class AntigravityLauncher:
 
     @property
     def cached_models(self) -> tuple[str, ...] | None:
-        """Model names enumerated by a prior :meth:`list_models` — never spawns."""
+        """Model names of the route new terminal sessions use, enumerated by a
+        prior :meth:`list_models` — never spawns."""
+        return self.models_for("terminal")
+
+    def models_for(self, use: str) -> tuple[str, ...] | None:
+        """The cached model list of the login that the key switch ``use``
+        picks: the key's catalog when it is on, else the Google login's."""
+        if self.key_store is not None and self.key_store.key_for(use) is not None:
+            return self._key_models
         return self._cached_models
+
+    def _on_key_change(self) -> None:
+        # The next warm-up lists the models of the new route.
+        self._key_models = None
+        self._models_checked_at = None
 
     @property
     def models_stale(self) -> bool:
@@ -229,23 +263,52 @@ class AntigravityLauncher:
         ``None`` without memoizing a list, so capabilities omit the ``models``
         key and the client falls back to its hardcoded list.
         """
-        if self._cached_models is not None and not self.models_stale:
-            return list(self._cached_models)
+        key_route = self._key_route_env()
+        if (
+            self._cached_models is not None
+            and (key_route is None or self._key_models is not None)
+            and not self.models_stale
+        ):
+            return self._listed()
         try:
             models = await self._enumerate_models()
+            key_models = await self._enumerate_models(*key_route) if key_route else None
         finally:
             self._models_checked_at = time.monotonic()
         if models:
             self._cached_models = tuple(models)
-        return list(self._cached_models) if self._cached_models is not None else None
+        if key_models:
+            self._key_models = tuple(key_models)
+        return self._listed()
 
-    async def _enumerate_models(self) -> list[str] | None:
+    def _listed(self) -> list[str] | None:
+        models = self.cached_models
+        return list(models) if models is not None else None
+
+    def _key_route_env(self) -> tuple[str, dict[str, str]] | None:
+        """(settings path, env) to list the key's catalog, while a switch is on."""
+        store = self.key_store
+        if store is None or not store.use_for():
+            return None
+        use = store.use_for()[0]
+        routed = store.key_env(os.environ.copy(), use)
+        if routed is None:
+            return None
+        env, settings = routed
+        return settings, env
+
+    async def _enumerate_models(
+        self, settings: str | None = None, env: dict[str, str] | None = None
+    ) -> list[str] | None:
         try:
             binary = self._resolve_binary()
         except CliBinaryNotFoundError:
             return None
         try:
-            output = await asyncio.to_thread(_run_agy_models, binary)
+            if settings is None:
+                output = await asyncio.to_thread(_run_agy_models, binary)
+            else:
+                output = await asyncio.to_thread(_run_agy_models, binary, settings, env)
         except (OSError, subprocess.SubprocessError):
             return None
         if output is None:
@@ -258,19 +321,48 @@ class AntigravityLauncher:
         target: LaunchTarget,
         options: AntigravityOptions,
         session_id: str | None = None,
+        *,
+        key_env: bool = True,
     ) -> LaunchSpec:
         # ``session_id`` is accepted for ``CliLauncher`` parity but unused:
         # Antigravity has no per-session hooks. There is deliberately no
         # pre-spawn auth probe (unlike Codex) — ``agy`` exposes no detectable
         # credential marker, so an unauthenticated CLI renders its login prompt
         # inside the PTY instead of being blocked with a 409.
-        argv = self._build_argv(options)
+        # ``key_env=False`` (a chat) never puts the key in the env: the chat
+        # hands it to ``agy acp`` in ACP ``authenticate``.
         env = self._build_env(target)
+        settings: str | None = None
+        if key_env and self.key_store is not None:
+            use = "auto_scan" if options.auto_scan else "terminal"
+            routed = self.key_store.key_env(env, use)
+            if routed is not None:
+                env, settings = routed
+                options = self._with_route_model(options)
+        argv = self._build_argv(options, settings)
         cwd = await self._resolve_cwd(target, options)
         return LaunchSpec(argv=argv, cwd=cwd, env=env, created_files=[])
 
-    def _build_argv(self, options: AntigravityOptions) -> list[str]:
+    def _with_route_model(self, options: AntigravityOptions) -> AntigravityOptions:
+        """Drop a model the key's catalog does not list (a Claude model picked
+        from the Google login's list): agy would refuse to start with it."""
+        known = self._key_models
+        if not options.model:
+            return options
+        if known is None:
+            # Not listed yet (a switch just changed): the key's catalog holds
+            # Gemini models only.
+            if "gemini" in options.model.lower():
+                return options
+        elif options.model in known:
+            return options
+        return replace(options, model=None)
+
+    def _build_argv(self, options: AntigravityOptions, settings: str | None = None) -> list[str]:
         argv: list[str] = [self._resolve_binary()]
+        if settings:
+            # A file, not inline JSON: no quoting trouble on Windows.
+            argv += ["--settings", settings]
         if options.model:
             # Full display names contain spaces/parens; safe as one argv
             # element because the spawn execs argv directly, never via a shell.

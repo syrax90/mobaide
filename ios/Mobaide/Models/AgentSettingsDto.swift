@@ -14,10 +14,52 @@ struct KeepAwakeStatus: Codable, Equatable, Sendable {
     let message: String?
 }
 
+/// The agent's Gemini API key for Antigravity. The key itself never reaches a client. `use_for` is an open vocabulary:
+/// a value this client does not know is kept but never shown.
+struct AntigravityKeyStatus: Codable, Equatable, Sendable {
+    static let useForChat = "chat"
+    static let useForTerminal = "terminal"
+    static let useForAutoScan = "auto_scan"
+    static let useForVoiceCleanup = "voice_cleanup"
+
+    let key_saved: Bool
+    let use_for: [String]
+}
+
 /// `GET /api/agent/settings`, every settings write, and the
-/// `agent_settings.changed` payload.
+/// `agent_settings.changed` payload. `antigravity` is nil from an agent
+/// without the key store.
 struct AgentSettingsResponse: Codable, Equatable, Sendable {
     let keep_awake: KeepAwakeStatus
+    let antigravity: AntigravityKeyStatus?
+
+    init(keep_awake: KeepAwakeStatus, antigravity: AntigravityKeyStatus? = nil) {
+        self.keep_awake = keep_awake
+        self.antigravity = antigravity
+    }
+}
+
+/// `PUT /api/agent/settings/antigravity_key`. `note` is set when Google
+/// could not be reached and the key was saved unchecked.
+struct AntigravityKeySaveResponse: Codable, Equatable, Sendable {
+    let keep_awake: KeepAwakeStatus
+    let antigravity: AntigravityKeyStatus?
+    let note: String?
+
+    var settings: AgentSettingsResponse {
+        AgentSettingsResponse(keep_awake: keep_awake, antigravity: antigravity)
+    }
+}
+
+/// `PUT /api/agent/settings/antigravity_key` body. A secret: never logged.
+struct AntigravityKeySaveRequest: Encodable, Sendable {
+    let api_key: String
+}
+
+/// `PUT /api/agent/settings/antigravity_use_for`: the full set of switches
+/// that should be on; the others turn off.
+struct AntigravityUseForRequest: Codable, Equatable, Sendable {
+    let use_for: [String]
 }
 
 /// `PUT /api/agent/settings/keep_awake`; answers the full `AgentSettingsResponse`.

@@ -171,6 +171,14 @@ extension VersionInfoResponse {
         return false
     }
 
+    /// `capabilities.agent_settings.antigravity_key` (explicit JSON `true`)
+    /// and the agent lists the `antigravity` CLI as available: the agent keeps
+    /// a Gemini API key for Antigravity and can use it.
+    var antigravityKeyCapability: Bool {
+        guard case .bool(true)? = capabilities["agent_settings"]?["antigravity_key"] else { return false }
+        return cliAvailable("antigravity") == true
+    }
+
     var gitCapabilities: GitCapabilities {
         GitCapabilities(
             stage: gitCapability("stage"),

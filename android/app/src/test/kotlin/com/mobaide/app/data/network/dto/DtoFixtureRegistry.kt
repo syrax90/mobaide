@@ -20,7 +20,9 @@ internal object DtoFixtureRegistry {
 
     private val agent: Map<String, KSerializer<*>> = mapOf(
         "AgentSettingsResponse" to AgentSettingsResponse.serializer(),
+        "AntigravityKeySaveResponse" to AntigravityKeySaveResponse.serializer(),
         "AntigravityOptionsModel" to AntigravityOptionsModel.serializer(),
+        "AntigravityUseForRequest" to AntigravityUseForRequest.serializer(),
         "AutoScanFilterDto" to AutoScanFilterDto.serializer(),
         "AutoScanInstanceDto" to AutoScanInstanceDto.serializer(),
         "AutoScanListResponse" to AutoScanListResponse.serializer(),

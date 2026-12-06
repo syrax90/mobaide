@@ -9,7 +9,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from mobaide.agent.auth.dependencies import get_current_user
 
-from .models import AgentSettingsResponse, KeepAwakeSettingsRequest
+from .models import (
+    AgentSettingsResponse,
+    AntigravityKeyRequest,
+    AntigravityKeySaveResponse,
+    AntigravityUseForRequest,
+    KeepAwakeSettingsRequest,
+)
 from .service import AgentSettingsError, AgentSettingsService
 
 router = APIRouter(
@@ -40,5 +46,33 @@ async def put_keep_awake(
 ) -> AgentSettingsResponse:
     try:
         return await _service(request).set_keep_awake(body.enabled)
+    except AgentSettingsError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
+
+
+@router.put("/antigravity_key", response_model=AntigravityKeySaveResponse)
+async def put_antigravity_key(
+    body: AntigravityKeyRequest, request: Request
+) -> AntigravityKeySaveResponse:
+    try:
+        return await _service(request).save_antigravity_key(body.api_key.get_secret_value())
+    except AgentSettingsError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
+
+
+@router.delete("/antigravity_key", response_model=AgentSettingsResponse)
+async def delete_antigravity_key(request: Request) -> AgentSettingsResponse:
+    try:
+        return await _service(request).remove_antigravity_key()
+    except AgentSettingsError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
+
+
+@router.put("/antigravity_use_for", response_model=AgentSettingsResponse)
+async def put_antigravity_use_for(
+    body: AntigravityUseForRequest, request: Request
+) -> AgentSettingsResponse:
+    try:
+        return await _service(request).set_antigravity_use_for(list(body.use_for))
     except AgentSettingsError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc

@@ -77,7 +77,8 @@
         "min_client_version": 6,
         "capabilities": {
           "agent_settings": {
-            "keep_awake": true
+            "keep_awake": true,
+            "antigravity_key": true
           }
         },
         "latest_agent_version": "0.3.40"

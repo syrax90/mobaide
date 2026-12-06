@@ -5,6 +5,8 @@ import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.AgentSettingsResponse
+import com.mobaide.app.data.network.dto.AntigravityKeySaveResponse
+import com.mobaide.app.data.network.dto.antigravityKeyCapability
 import com.mobaide.app.data.network.dto.keepAwakeCapability
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +52,9 @@ class AgentSettingsRepository(
     /** `capabilities.agent_settings.keep_awake` of the connected agent. */
     suspend fun keepAwakeSupported(): Boolean = restApi.getAgentVersion().keepAwakeCapability()
 
+    /** The agent can hold a Gemini API key for Antigravity, and has the CLI. */
+    suspend fun antigravityKeySupported(): Boolean = restApi.getAgentVersion().antigravityKeyCapability()
+
     /** A snapshot that arrived while this request was in flight is newer and wins. */
     suspend fun refresh(): AgentSettingsResponse {
         val before = events.get()
@@ -62,6 +67,27 @@ class AgentSettingsRepository(
     suspend fun setKeepAwake(enabled: Boolean): AgentSettingsResponse {
         val before = events.get()
         val answer = restApi.setKeepAwake(enabled)
+        if (events.get() == before) _settings.value = answer
+        return answer
+    }
+
+    suspend fun saveAntigravityKey(apiKey: String): AntigravityKeySaveResponse {
+        val before = events.get()
+        val answer = restApi.saveAntigravityKey(apiKey)
+        if (events.get() == before) _settings.value = answer.settings()
+        return answer
+    }
+
+    suspend fun removeAntigravityKey(): AgentSettingsResponse {
+        val before = events.get()
+        val answer = restApi.removeAntigravityKey()
+        if (events.get() == before) _settings.value = answer
+        return answer
+    }
+
+    suspend fun setAntigravityUseFor(useFor: List<String>): AgentSettingsResponse {
+        val before = events.get()
+        val answer = restApi.setAntigravityUseFor(useFor)
         if (events.get() == before) _settings.value = answer
         return answer
     }

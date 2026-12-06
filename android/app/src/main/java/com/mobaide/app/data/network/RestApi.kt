@@ -2,6 +2,9 @@ package com.mobaide.app.data.network
 
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.network.dto.AgentSettingsResponse
+import com.mobaide.app.data.network.dto.AntigravityKeyRequest
+import com.mobaide.app.data.network.dto.AntigravityKeySaveResponse
+import com.mobaide.app.data.network.dto.AntigravityUseForRequest
 import com.mobaide.app.data.network.dto.AutoScanListResponse
 import com.mobaide.app.data.network.dto.AutoScanTemplatesResponse
 import com.mobaide.app.data.network.dto.ChatRespondRequest
@@ -607,6 +610,27 @@ class RestApi(
             Request.Builder()
                 .url(agentSettingsUrl("keep_awake").build())
                 .put(json.encodeToString(KeepAwakeSettingsRequest(enabled)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    /** The agent asks Google about the key first, which can take ~10 s; `400 invalid_key` when Google refuses it. */
+    suspend fun saveAntigravityKey(apiKey: String): AntigravityKeySaveResponse =
+        execute(
+            Request.Builder()
+                .url(agentSettingsUrl("antigravity_key").build())
+                .put(json.encodeToString(AntigravityKeyRequest(apiKey)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    suspend fun removeAntigravityKey(): AgentSettingsResponse =
+        execute(Request.Builder().url(agentSettingsUrl("antigravity_key").build()).delete().build())
+
+    /** [useFor] replaces the whole set; `409 no_key` for a non-empty set while no key is saved. */
+    suspend fun setAntigravityUseFor(useFor: List<String>): AgentSettingsResponse =
+        execute(
+            Request.Builder()
+                .url(agentSettingsUrl("antigravity_use_for").build())
+                .put(json.encodeToString(AntigravityUseForRequest(useFor)).toRequestBody(jsonMediaType))
                 .build(),
         )
 

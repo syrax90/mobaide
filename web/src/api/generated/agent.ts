@@ -21,6 +21,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/settings/antigravity_key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Antigravity Key */
+        put: operations["put_antigravity_key_api_agent_settings_antigravity_key_put"];
+        post?: never;
+        /** Delete Antigravity Key */
+        delete: operations["delete_antigravity_key_api_agent_settings_antigravity_key_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/settings/antigravity_use_for": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Antigravity Use For */
+        put: operations["put_antigravity_use_for_api_agent_settings_antigravity_use_for_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/settings/keep_awake": {
         parameters: {
             query?: never;
@@ -1364,10 +1399,48 @@ export interface components {
         /**
          * AgentSettingsResponse
          * @description ``GET /api/agent/settings``, every settings write, and the
-         *     ``agent_settings.changed`` event payload.
+         *     ``agent_settings.changed`` event payload. ``antigravity`` is null on
+         *     an agent without the key store.
          */
         AgentSettingsResponse: {
+            antigravity?: components["schemas"]["AntigravityKeyStatus"] | null;
             keep_awake: components["schemas"]["KeepAwakeStatus"];
+        };
+        /**
+         * AntigravityKeyRequest
+         * @description ``PUT /api/agent/settings/antigravity_key``: save or replace the
+         *     Gemini API key. Google checks it first; the switches stay as they are.
+         */
+        AntigravityKeyRequest: {
+            /**
+             * Api Key
+             * Format: password
+             */
+            api_key: string;
+        };
+        /**
+         * AntigravityKeySaveResponse
+         * @description The settings after a key was saved, and a note for the user (Google
+         *     could not check the key) or null.
+         */
+        AntigravityKeySaveResponse: {
+            antigravity?: components["schemas"]["AntigravityKeyStatus"] | null;
+            keep_awake: components["schemas"]["KeepAwakeStatus"];
+            /** Note */
+            note?: string | null;
+        };
+        /**
+         * AntigravityKeyStatus
+         * @description The optional Gemini API key for Antigravity. The key itself never
+         *     leaves the agent. ``use_for`` lists the switches that are on (``chat``,
+         *     ``terminal``, ``auto_scan``, ``voice_cleanup``); it is empty while no key
+         *     is saved, and empty by default.
+         */
+        AntigravityKeyStatus: {
+            /** Key Saved */
+            key_saved: boolean;
+            /** Use For */
+            use_for: ("chat" | "terminal" | "auto_scan" | "voice_cleanup")[];
         };
         /**
          * AntigravityOptionsModel
@@ -1439,6 +1512,15 @@ export interface components {
              * @default false
              */
             skip_permissions: boolean;
+        };
+        /**
+         * AntigravityUseForRequest
+         * @description ``PUT /api/agent/settings/antigravity_use_for``: the switches to turn
+         *     on; every other one turns off. A non-empty list needs a saved key.
+         */
+        AntigravityUseForRequest: {
+            /** Use For */
+            use_for: ("chat" | "terminal" | "auto_scan" | "voice_cleanup")[];
         };
         /**
          * AttentionRequest
@@ -3733,6 +3815,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentSettingsResponse"];
+                };
+            };
+        };
+    };
+    put_antigravity_key_api_agent_settings_antigravity_key_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AntigravityKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AntigravityKeySaveResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_antigravity_key_api_agent_settings_antigravity_key_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettingsResponse"];
+                };
+            };
+        };
+    };
+    put_antigravity_use_for_api_agent_settings_antigravity_use_for_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AntigravityUseForRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

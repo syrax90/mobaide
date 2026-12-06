@@ -173,6 +173,8 @@ from mobaide.linear.scanner import (
 from mobaide.linear.worktree import WorktreeCreationError
 from mobaide.agent.settings.models import (
     AGENT_SETTINGS_CAPABILITIES,
+    AntigravityKeyRequest,
+    AntigravityUseForRequest,
     KeepAwakeSettingsRequest,
 )
 from mobaide.agent.settings.service import (
@@ -321,6 +323,14 @@ _VOICE_DICTATION_ROUTE = re.compile(r"^/api/voice/dictations/([^/]+)(?:/(audio|f
 # Applying keep-awake on Linux starts an inhibitor and waits for it to take
 # its lock, so these routes run aside from the tunnel reader too.
 _AGENT_SETTINGS_PATH = "/api/agent/settings"
+_AGENT_SETTINGS_PATHS = frozenset(
+    {
+        _AGENT_SETTINGS_PATH,
+        _AGENT_SETTINGS_PATH + "/keep_awake",
+        _AGENT_SETTINGS_PATH + "/antigravity_key",
+        _AGENT_SETTINGS_PATH + "/antigravity_use_for",
+    }
+)
 MAX_SETTINGS_PROXY_TASKS = 8
 
 # PTY frame type bytes — must stay in sync with agent/ws/session_io.py.
@@ -3053,7 +3063,7 @@ class RelayClient:
         """``/api/agent/settings`` with the same service calls, models and
         error bodies as ``mobaide.agent.settings.router``; ``None`` for any
         other path."""
-        if path not in (_AGENT_SETTINGS_PATH, _AGENT_SETTINGS_PATH + "/keep_awake"):
+        if path not in _AGENT_SETTINGS_PATHS:
             return None
         service = getattr(self._app_state, "agent_settings", None)
         if not isinstance(service, AgentSettingsService):
@@ -3072,6 +3082,14 @@ class RelayClient:
             elif method == "PUT" and path.endswith("/keep_awake"):
                 request = KeepAwakeSettingsRequest.model_validate(body or {})
                 resp = await service.set_keep_awake(request.enabled)
+            elif method == "PUT" and path.endswith("/antigravity_key"):
+                key_request = AntigravityKeyRequest.model_validate(body or {})
+                resp = await service.save_antigravity_key(key_request.api_key.get_secret_value())
+            elif method == "DELETE" and path.endswith("/antigravity_key"):
+                resp = await service.remove_antigravity_key()
+            elif method == "PUT" and path.endswith("/antigravity_use_for"):
+                use_request = AntigravityUseForRequest.model_validate(body or {})
+                resp = await service.set_antigravity_use_for(list(use_request.use_for))
             else:
                 return None
         except ValidationError as exc:

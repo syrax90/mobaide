@@ -50,6 +50,14 @@ from . import normalize as nz
 from . import subagents as sa
 from . import wake as wk
 from .agents import ChatLaunchPlan, ConfigIntent
+from .authenticate import (
+    advertised_methods,
+    authenticate,
+    env_with_key,
+    key_auth_for,
+    open_with_key,
+    wants_key_in_env,
+)
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstallError
 from .presence import PresenceHold
 from .rpc import (
@@ -398,6 +406,9 @@ class ChatSession:
         self._signed_in_notice = False
         # The last start failed for a missing login.
         self._start_auth_failed = False
+        # The agent refused the key in ``authenticate._meta``: its processes
+        # get the key in their env instead (see :mod:`.authenticate`).
+        self._key_in_env = False
         # The error item of the last failed start; the next start drops it.
         self._start_error_item: str | None = None
         # A sign-in finished while a turn or a restart ran.
@@ -724,7 +735,7 @@ class ChatSession:
         conn = AcpConnection(
             self._plan.argv,
             cwd=self._plan.process_cwd or os.path.expanduser("~"),
-            env=self._plan.env,
+            env=self._process_env(),
             on_notification=on_notification,
             on_request=on_request,
             on_exit=on_exit,
@@ -733,6 +744,69 @@ class ChatSession:
         holder.append(conn)
         await conn.start()
         self._conn = conn
+
+    def _process_env(self) -> dict[str, str]:
+        auth = self._plan.authenticate() if self._plan.authenticate is not None else None
+        if self._key_in_env and auth is not None:
+            return env_with_key(self._plan.env, auth)
+        return self._plan.env
+
+    async def _initialize(self, conn: AcpConnection) -> Any:
+        return await conn.request(
+            "initialize",
+            {
+                "protocolVersion": ACP_PROTOCOL_VERSION,
+                "clientCapabilities": self._client_capabilities(),
+                "clientInfo": {"name": "mobaide", "title": "Mobaide", "version": __version__},
+            },
+            INITIALIZE_TIMEOUT,
+        )
+
+    async def _sign_in_with_key(self, conn: AcpConnection, init: Any) -> tuple[AcpConnection, Any]:
+        """Send the key sign-in when one applies; an agent that refuses the key
+        in ``_meta`` starts again with it in its env (once per session)."""
+        self._sign_in.limit_to(advertised_methods(init))
+        auth = key_auth_for(self._plan.authenticate, init)
+        self._sign_in.key_sent = auth is not None
+        if auth is None:
+            return conn, init
+        try:
+            await authenticate(conn, auth, in_env=self._key_in_env)
+            return conn, init
+        except AcpRpcError as exc:
+            if not wants_key_in_env(
+                exc, in_env=self._key_in_env, allow_env=self._plan.key_env_fallback
+            ):
+                raise
+        logger.warning("chat.key_auth_in_env session=%s", self.session_id)
+        # _spawn reads the flag; it stays only when the env sign-in works.
+        self._key_in_env = True
+        restarting, self._restarting = self._restarting, True
+        try:
+            await conn.close(grace=0.5)
+            await self._spawn()
+            respawned = self._conn
+            assert respawned is not None
+            init = await self._initialize(respawned)
+            await authenticate(respawned, auth, in_env=True)
+        except BaseException:
+            self._key_in_env = False
+            raise
+        finally:
+            self._restarting = restarting
+        self._timeline.upsert(
+            {
+                "id": self._next_id("n"),
+                "type": "notice",
+                "severity": "warning",
+                "title": "Commands in this chat can read your Gemini API key",
+                "text": (
+                    "This Antigravity version takes the key only from its environment, "
+                    "so the commands it runs can read it. Use a key with a spend cap."
+                ),
+            }
+        )
+        return respawned, init
 
     async def _bootstrap(self, *, load_id: str | None) -> None:
         conn = self._conn
@@ -744,15 +818,9 @@ class ChatSession:
         self._stored_plans.clear()
         self._scripts.clear()
         try:
-            init = await conn.request(
-                "initialize",
-                {
-                    "protocolVersion": ACP_PROTOCOL_VERSION,
-                    "clientCapabilities": self._client_capabilities(),
-                    "clientInfo": {"name": "mobaide", "title": "Mobaide", "version": __version__},
-                },
-                INITIALIZE_TIMEOUT,
-            )
+            init = await self._initialize(conn)
+            if isinstance(init, dict):
+                conn, init = await self._sign_in_with_key(conn, init)
             if not isinstance(init, dict):
                 raise AcpProcessError("The agent sent an invalid initialize reply")
             version = init.get("protocolVersion")
@@ -2317,25 +2385,26 @@ class ChatSession:
         async def refuse(method: str, params: Any) -> Any:
             raise AcpRpcError(ERR_METHOD_NOT_FOUND, f"{method} is not handled while forking")
 
-        conn = AcpConnection(
-            self._plan.argv,
-            cwd=self._plan.process_cwd or os.path.expanduser("~"),
-            env=self._plan.env,
-            on_notification=lambda method, params: None,
-            on_request=refuse,
-            on_exit=lambda returncode: None,
-            name=f"acp-fork-{self.session_id}",
-        )
-        self._fork_conn = conn
-        await conn.start()
-        await conn.request(
-            "initialize",
-            {
-                "protocolVersion": ACP_PROTOCOL_VERSION,
-                "clientCapabilities": self._client_capabilities(),
-                "clientInfo": {"name": "mobaide", "title": "Mobaide", "version": __version__},
-            },
-            INITIALIZE_TIMEOUT,
+        def make_conn(env: Mapping[str, str]) -> AcpConnection:
+            conn = AcpConnection(
+                self._plan.argv,
+                cwd=self._plan.process_cwd or os.path.expanduser("~"),
+                env=dict(env),
+                on_notification=lambda method, params: None,
+                on_request=refuse,
+                on_exit=lambda returncode: None,
+                name=f"acp-fork-{self.session_id}",
+            )
+            self._fork_conn = conn
+            return conn
+
+        conn, _init = await open_with_key(
+            make_conn,
+            self._process_env(),
+            self._initialize,
+            self._plan.authenticate,
+            in_env=self._key_in_env and self._plan.authenticate is not None,
+            allow_env=self._plan.key_env_fallback,
         )
         return await conn.request("session/fork", params, fk.FORK_LATE_TIMEOUT)
 

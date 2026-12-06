@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import ClassVar, Literal, get_args
 
 from mobaide.agent._env_writer import atomic_write
+from mobaide.core.antigravity_auth import GEMINI_KEY_ENV
 from mobaide.core.cli_launcher import (
     CliBinaryNotFoundError,
     prepend_path_dir,
@@ -93,6 +94,9 @@ _PROMPT_FILE = "cleanup-prompt.md"
 # backstop: the cleanup agent below has no tools to call.
 _ANTIGRAVITY_SETTINGS_FILE = "antigravity-settings.json"
 _ANTIGRAVITY_SETTINGS = '{"toolPermission": "strict"}\n'
+# The same, for a run on the Gemini API key (its ``voice_cleanup`` switch).
+_ANTIGRAVITY_KEY_SETTINGS_FILE = "antigravity-key-settings.json"
+_ANTIGRAVITY_KEY_SETTINGS = '{"toolPermission": "strict", "modelProvider": "gemini"}\n'
 # A project custom agent, found in the run's cwd. ``excludeDefaultComponents``
 # drops agy's coding-agent system prompt and built-in tools, so the rules are
 # the whole system prompt. Under the default agent, Gemini Flash sometimes
@@ -825,6 +829,7 @@ class AntigravityCleanup(CleanupCli):
     name = "Antigravity"
     files: ClassVar[Mapping[str, str]] = {
         _ANTIGRAVITY_SETTINGS_FILE: _ANTIGRAVITY_SETTINGS,
+        _ANTIGRAVITY_KEY_SETTINGS_FILE: _ANTIGRAVITY_KEY_SETTINGS,
         _ANTIGRAVITY_AGENT_FILE: _ANTIGRAVITY_AGENT_DEFINITION,
     }
 
@@ -832,13 +837,23 @@ class AntigravityCleanup(CleanupCli):
         self,
         resolve_binary: Callable[[], str],
         models: Callable[[], Sequence[str] | None],
+        api_key: Callable[[], str | None] = lambda: None,
     ) -> None:
+        """``api_key`` is the Gemini API key while its ``voice_cleanup``
+        switch is on (then ``models`` lists the key's catalog), else None."""
         super().__init__(resolve_binary)
         self._models = models
+        self._api_key = api_key
 
     async def command(self, source: str) -> CleanupCommand:
         binary = self.binary()
         model = antigravity_cleanup_model(self._models())
+        env = _cli_env(binary)
+        key = self._api_key()
+        settings = _ANTIGRAVITY_SETTINGS_FILE
+        if key is not None:
+            env[GEMINI_KEY_ENV] = key
+            settings = _ANTIGRAVITY_KEY_SETTINGS_FILE
         argv = shim_safe_argv(
             binary,
             "--agent", _ANTIGRAVITY_AGENT,
@@ -846,13 +861,13 @@ class AntigravityCleanup(CleanupCli):
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--disable-slash-commands",
-            "--settings", _ANTIGRAVITY_SETTINGS_FILE,
+            "--settings", settings,
         )
         # An empty answer is an error to ``agy``, which then asks the model
         # again without end; the prompt's fillers rule avoids one.
         message = {"event": "user", "message": {"content": _wrap(source)}}
         stdin = (json.dumps(message) + "\n").encode()
-        return CleanupCommand(argv=argv, env=_cli_env(binary), stdin=stdin, model=model)
+        return CleanupCommand(argv=argv, env=env, stdin=stdin, model=model)
 
     def parse(self, result: CmdResult, source: str) -> str:
         return parse_antigravity_result(result, source)

@@ -3,16 +3,21 @@ once, and announced with ``agent_settings.changed``."""
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from mobaide.agent._env_writer import atomic_write
+from mobaide.core.antigravity_auth import AntigravityKeyStore, GeminiKeyError
 
 from .keep_awake import KeepAwake, detect_backend
-from .models import AgentSettingsResponse, KeepAwakeStatus
+from .store import load_settings, save_setting
+from .models import (
+    AgentSettingsResponse,
+    AntigravityKeySaveResponse,
+    AntigravityKeyStatus,
+    KeepAwakeStatus,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,25 +36,6 @@ class AgentSettingsError(Exception):
         return {"code": self.code, "message": self.message}
 
 
-def load_settings(path: Path) -> dict[str, Any]:
-    """The stored settings; a missing or corrupt file means every default."""
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as exc:
-        logger.warning("agent_settings.unreadable path=%s: %s", path, exc)
-        return {}
-    return raw if isinstance(raw, dict) else {}
-
-
-def save_setting(path: Path, key: str, value: Any) -> None:
-    """Write one key and keep the others, including keys a newer agent wrote."""
-    settings = load_settings(path)
-    settings[key] = value
-    atomic_write(path, json.dumps(settings, indent=2) + "\n")
-
-
 class AgentSettingsService:
     def __init__(
         self,
@@ -57,11 +43,16 @@ class AgentSettingsService:
         *,
         publish: Callable[[str, dict[str, Any]], None] | None = None,
         keep_awake: KeepAwake | None = None,
+        antigravity_key: AntigravityKeyStore | None = None,
     ) -> None:
         self._file = settings_file
         self._publish = publish
         self._keep_awake = keep_awake if keep_awake is not None else KeepAwake(*detect_backend())
         self._keep_awake.on_change = self._announce
+        self._antigravity_key = antigravity_key
+        if antigravity_key is not None:
+            # A chat's sign-in card changes the key too.
+            antigravity_key.subscribe(self._announce)
         self._lock = asyncio.Lock()
         self._starting: asyncio.Task[None] | None = None
 
@@ -101,11 +92,61 @@ class AgentSettingsService:
 
     def status(self) -> AgentSettingsResponse:
         state, message = self._keep_awake.snapshot()
+        store = self._antigravity_key
         return AgentSettingsResponse(
             keep_awake=KeepAwakeStatus(
                 enabled=self._keep_awake.enabled, state=state, message=message
-            )
+            ),
+            antigravity=(
+                AntigravityKeyStatus(key_saved=store.key_saved, use_for=list(store.use_for()))
+                if store is not None
+                else None
+            ),
         )
+
+    def _key_store(self) -> AntigravityKeyStore:
+        if self._antigravity_key is None:
+            raise AgentSettingsError(
+                404, "not_supported", "This agent cannot keep a Gemini API key."
+            )
+        return self._antigravity_key
+
+    async def save_antigravity_key(self, api_key: str) -> AntigravityKeySaveResponse:
+        """Check the key with Google and save it; the switches stay as they are.
+        The key is never echoed back."""
+        store = self._key_store()
+        # Google is asked outside the lock: other settings never wait for it.
+        try:
+            checked = await store.check_key(api_key)
+        except GeminiKeyError as exc:
+            raise AgentSettingsError(400, "invalid_key", str(exc)) from None
+        async with self._lock:
+            try:
+                note = store.commit_key(checked)
+            except GeminiKeyError as exc:
+                raise AgentSettingsError(500, "storage_error", str(exc)) from None
+        return AntigravityKeySaveResponse(**self.status().model_dump(), note=note)
+
+    async def remove_antigravity_key(self) -> AgentSettingsResponse:
+        """Remove the key; every switch turns off."""
+        store = self._key_store()
+        async with self._lock:
+            try:
+                store.remove_key()
+            except GeminiKeyError as exc:
+                raise AgentSettingsError(500, "storage_error", str(exc)) from None
+        return self.status()
+
+    async def set_antigravity_use_for(self, use_for: list[str]) -> AgentSettingsResponse:
+        store = self._key_store()
+        async with self._lock:
+            if use_for and not store.key_saved:
+                raise AgentSettingsError(409, "no_key", "Save a Gemini API key first.")
+            try:
+                store.set_use_for(use_for)
+            except GeminiKeyError as exc:
+                raise AgentSettingsError(500, "storage_error", str(exc)) from None
+        return self.status()
 
     async def set_keep_awake(self, enabled: bool) -> AgentSettingsResponse:
         """Store the choice for every client and apply it now, without a

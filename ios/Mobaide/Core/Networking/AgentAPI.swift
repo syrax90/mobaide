@@ -469,6 +469,27 @@ struct AgentAPI: Sendable {
         )
     }
 
+    /// The agent checks the key with Google first (up to about 10 s).
+    func saveAntigravityKey(_ apiKey: String) async throws -> AntigravityKeySaveResponse {
+        try await execute(
+            method: "PUT",
+            url: "\(try await base())/api/agent/settings/antigravity_key",
+            body: AntigravityKeySaveRequest(api_key: apiKey)
+        )
+    }
+
+    func removeAntigravityKey() async throws -> AgentSettingsResponse {
+        try await execute(method: "DELETE", url: "\(try await base())/api/agent/settings/antigravity_key")
+    }
+
+    func setAntigravityUseFor(_ useFor: [String]) async throws -> AgentSettingsResponse {
+        try await execute(
+            method: "PUT",
+            url: "\(try await base())/api/agent/settings/antigravity_use_for",
+            body: AntigravityUseForRequest(use_for: useFor)
+        )
+    }
+
     func getAutoScanList() async throws -> AutoScanListResponse {
         try await execute(method: "GET", url: "\(try await base())/api/autoscan/list")
     }

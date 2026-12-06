@@ -16,12 +16,37 @@ export const keepAwakeStatusSchema = z.looseObject({
   message: optionalWireString(),
 });
 
+/** The switches of the Antigravity Gemini API key, in the order clients show them. */
+export const ANTIGRAVITY_KEY_USES = ['chat', 'terminal', 'auto_scan', 'voice_cleanup'] as const;
+export type AntigravityKeyUse = (typeof ANTIGRAVITY_KEY_USES)[number];
+
+/**
+ * `antigravity` (Delta 2026-12-05). `use_for` keeps every string, also one
+ * this client does not know: the UI ignores it, and a write sends it back, so
+ * a switch a newer agent added stays as it was.
+ */
+export const antigravityKeyStatusSchema = z.looseObject({
+  key_saved: z.boolean(),
+  use_for: z
+    .array(z.unknown())
+    .transform((values) => values.filter((value): value is string => typeof value === 'string')),
+});
+
 export const agentSettingsSchema = z.looseObject({
   keep_awake: keepAwakeStatusSchema,
+  /** Absent (an agent from before the delta) or null (no key store) both read as `undefined`. */
+  antigravity: antigravityKeyStatusSchema.nullish().transform((value) => value ?? undefined),
+});
+
+/** `PUT /api/agent/settings/antigravity_key`: the settings, plus a note when Google could not check the key. */
+export const antigravityKeySaveResponseSchema = agentSettingsSchema.extend({
+  note: optionalWireString(),
 });
 
 export type KeepAwakeStatus = z.infer<typeof keepAwakeStatusSchema>;
+export type AntigravityKeyStatus = z.infer<typeof antigravityKeyStatusSchema>;
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
+export type AntigravityKeySaveResponse = z.infer<typeof antigravityKeySaveResponseSchema>;
 
 export const KEEP_AWAKE_STATE = {
   off: 'off',

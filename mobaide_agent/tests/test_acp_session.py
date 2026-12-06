@@ -51,6 +51,7 @@ from mobaide.acp.agents import (
     PI_SIGN_IN_PROMPT,
     ChatLaunchPlan,
     ConfigIntent,
+    antigravity_sign_in_methods,
     claude_sign_in_methods,
     codex_sign_in_methods,
     copilot_sign_in_methods,
@@ -65,6 +66,7 @@ from mobaide.acp.presence import ConversationPresence
 from mobaide.acp.rpc import AcpConnection, AcpRpcError
 from mobaide.acp.session import ChatSession
 from mobaide.acp.wake import COPILOT_CLIENT_META, OPENCODE_CLIENT_META
+from mobaide.core.antigravity_auth import GEMINI_AUTH_METHOD, GEMINI_KEY_ENV, AcpKeyAuth
 from mobaide.core.attention_dedupe import SharedTurnDedupe, real_cwd
 from mobaide.core.attention_gate import AttentionGate, HookKind
 from mobaide.core.hook_settings import chat_hook_settings
@@ -4995,6 +4997,72 @@ class TestConversationPresence:
 
 def _sign_in(m: TimelineMirror) -> dict[str, Any] | None:
     return next((r for r in m.state.get("requests") or [] if r["kind"] == "sign_in"), None)
+
+
+class TestAntigravityKeyAuth:
+    """A signed-out Antigravity chat with a Gemini API key whose ``chat``
+    switch is on: the fake agent's Antigravity flavor signs a process in on
+    ``authenticate`` with ``_meta.apiKey``, or with ``GEMINI_API_KEY`` in its
+    env when ``MOBAIDE_FAKE_AGY_NO_META`` stands in for a build without
+    ``_meta`` support."""
+
+    KEY = "AIzaSyTestKey0123456789abcdefghijklmnop"
+
+    @pytest.fixture(autouse=True)
+    def signed_out(self, tmp_path, monkeypatch) -> None:
+        marker = tmp_path / "signed-out"
+        marker.write_text("", encoding="utf-8")
+        monkeypatch.setenv(FAKE_SIGNED_OUT_ENV, str(marker))
+        monkeypatch.delenv(GEMINI_KEY_ENV, raising=False)
+        monkeypatch.delenv("MOBAIDE_FAKE_AGY_NO_META", raising=False)
+
+    async def _open(self, open_chat, auth: AcpKeyAuth | None, **plan: Any) -> TimelineMirror:
+        return await open_chat(
+            argv=fake_agent_argv("antigravity"),
+            authenticate=lambda: auth,
+            sign_in=antigravity_sign_in_methods(None, os.environ, fake=True),
+            **plan,
+        )
+
+    async def test_the_key_signs_in_through_authenticate_and_stays_out_of_the_env(self, open_chat):
+        m = await self._open(open_chat, AcpKeyAuth(GEMINI_AUTH_METHOD, self.KEY, GEMINI_KEY_ENV))
+
+        assert m.status == "ready"
+        assert _sign_in(m) is None
+        assert m.session._key_in_env is False
+        assert GEMINI_KEY_ENV not in m.session._process_env()
+
+    async def test_an_agent_that_refuses_the_key_in_meta_gets_it_in_its_env(
+        self, open_chat, monkeypatch
+    ):
+        monkeypatch.setenv("MOBAIDE_FAKE_AGY_NO_META", "1")
+
+        m = await self._open(open_chat, AcpKeyAuth(GEMINI_AUTH_METHOD, self.KEY, GEMINI_KEY_ENV))
+
+        assert m.status == "ready"
+        assert _sign_in(m) is None
+        assert m.session._key_in_env is True
+        assert m.session._process_env()[GEMINI_KEY_ENV] == self.KEY
+
+    async def test_an_auto_scan_chat_never_puts_the_key_in_the_env(self, open_chat, monkeypatch):
+        monkeypatch.setenv("MOBAIDE_FAKE_AGY_NO_META", "1")
+
+        m = await self._open(
+            open_chat,
+            AcpKeyAuth(GEMINI_AUTH_METHOD, self.KEY, GEMINI_KEY_ENV),
+            key_env_fallback=False,
+            settle=False,
+        )
+        await m.until(lambda: m.status == "error")
+
+        assert m.session._key_in_env is False
+        assert GEMINI_KEY_ENV not in m.session._process_env()
+
+    async def test_with_the_switch_off_the_agent_asks_for_a_sign_in(self, open_chat):
+        m = await self._open(open_chat, None)
+        await m.until(lambda: _sign_in(m) is not None)
+
+        assert m.session._key_in_env is False
 
 
 class TestSignIn:

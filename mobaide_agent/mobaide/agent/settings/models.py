@@ -6,13 +6,16 @@ show ``message``.
 """
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
+
+from mobaide.core.antigravity_auth import AntigravityKeyUse
 
 # Advertised as ``capabilities.agent_settings`` on ``GET /api/version`` (both
 # transports): the settings this agent build stores and applies. Whether
 # this computer can actually stay awake is in ``keep_awake.state``.
 AGENT_SETTINGS_CAPABILITIES: dict[str, object] = {
     "keep_awake": True,
+    "antigravity_key": True,
 }
 
 
@@ -31,11 +34,44 @@ class KeepAwakeStatus(BaseModel):
     message: str | None
 
 
+class AntigravityKeyStatus(BaseModel):
+    """The optional Gemini API key for Antigravity. The key itself never
+    leaves the agent. ``use_for`` lists the switches that are on (``chat``,
+    ``terminal``, ``auto_scan``, ``voice_cleanup``); it is empty while no key
+    is saved, and empty by default."""
+
+    key_saved: bool
+    use_for: list[AntigravityKeyUse]
+
+
 class AgentSettingsResponse(BaseModel):
     """``GET /api/agent/settings``, every settings write, and the
-    ``agent_settings.changed`` event payload."""
+    ``agent_settings.changed`` event payload. ``antigravity`` is null on
+    an agent without the key store."""
 
     keep_awake: KeepAwakeStatus
+    antigravity: AntigravityKeyStatus | None = None
+
+
+class AntigravityKeyRequest(BaseModel):
+    """``PUT /api/agent/settings/antigravity_key``: save or replace the
+    Gemini API key. Google checks it first; the switches stay as they are."""
+
+    api_key: SecretStr = Field(min_length=1, max_length=512)
+
+
+class AntigravityUseForRequest(BaseModel):
+    """``PUT /api/agent/settings/antigravity_use_for``: the switches to turn
+    on; every other one turns off. A non-empty list needs a saved key."""
+
+    use_for: list[AntigravityKeyUse]
+
+
+class AntigravityKeySaveResponse(AgentSettingsResponse):
+    """The settings after a key was saved, and a note for the user (Google
+    could not check the key) or null."""
+
+    note: str | None = None
 
 
 class KeepAwakeSettingsRequest(BaseModel):

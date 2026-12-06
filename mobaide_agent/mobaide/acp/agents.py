@@ -23,6 +23,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from mobaide.agent._env_writer import atomic_write
+from mobaide.core.antigravity_auth import (
+    GEMINI_AUTH_METHOD,
+    AcpKeyAuth,
+    AntigravityKeyStore,
+    GeminiKeyError,
+)
 from mobaide.core.codex_auth import codex_login_with_api_key, sanitize_codex_output
 from mobaide.core.claude_launcher import CLAUDE_SESSION_PRESET_ENV
 from mobaide.core.hook_settings import HOOK_TOKEN_ENV
@@ -250,9 +256,16 @@ class ChatLaunchPlan:
     # What to tell the user when the agent needs a sign-in that the chat
     # cannot do; None gives the generic text.
     sign_in_hint: str | None = None
-    # What the sign-in card says while the user picks a method; None gives
-    # the generic text.
-    sign_in_prompt: str | None = None
+    # What the sign-in card says while the user picks a method (read each
+    # time the card shows); None gives the generic text.
+    sign_in_prompt: str | Callable[[], str | None] | None = None
+    # The ACP ``authenticate`` call to send after ``initialize``, read at
+    # each start: None keeps the agent's own login.
+    authenticate: Callable[[], AcpKeyAuth | None] | None = field(default=None, repr=False)
+    # An agent that refuses the key in ``_meta`` may start again with it in
+    # its env. False for unattended runs on issue text: their commands must
+    # not read the key.
+    key_env_fallback: bool = True
     # Accept each permission request without asking (the agent's own
     # "auto-approve" switch, for an agent whose ACP server has none).
     auto_approve: bool = False
@@ -384,6 +397,30 @@ AGY_SIGN_IN_TEXT = (
     "Open the sign-in page and sign in with Google. Then paste the code that the "
     "page shows, or the full address of the page you land on."
 )
+# The key switch a sign-in card changes, as the card names it.
+_AGY_KEY_USE_NAMES = {"chat": "Antigravity chats", "auto_scan": "Auto Scan"}
+AGY_KEY_TEXT = (
+    "Paste a Gemini API key. Mobaide keeps one key on your PC: a new key replaces "
+    "the saved one. {target} then use it. Every message is billed to the key's "
+    "Google Cloud project. With a free-tier key, Google may use your prompts and "
+    "code to improve its products."
+)
+AGY_KEY_AUTO_SCAN_TEXT = (
+    " Auto Scan runs without asking on issue text. In the terminal view, the "
+    "commands it runs can read the key."
+)
+# What the Antigravity sign-in card says while a key is saved, by whether the
+# switch is on.
+AGY_KEY_CHOOSE_TEXT = {
+    True: (
+        "{target} use your Gemini API key. Pick Google account to use your "
+        "Google login again, or enter another key."
+    ),
+    False: (
+        "{target} use your Google account. A Gemini API key is saved on this "
+        "PC: pick Gemini API key to use that key instead."
+    ),
+}
 COPILOT_SIGN_IN_TEXT = (
     "Open the sign-in page, sign in to GitHub and enter the code below. "
     "The chat continues when you are done."
@@ -494,14 +531,24 @@ def codex_sign_in_methods(
 
 
 def antigravity_sign_in_methods(
-    agy: str | None, env: Mapping[str, str], *, fake: bool = False
+    agy: str | None,
+    env: Mapping[str, str],
+    *,
+    fake: bool = False,
+    key_store: AntigravityKeyStore | None = None,
+    use: str = "chat",
 ) -> list[SignInMethod]:
     """``agy acp --login``, the terminal login ``agy acp`` itself offers:
-    it prints the Google sign-in page and reads the code that page shows."""
+    it prints the Google sign-in page and reads the code that page shows.
+
+    With ``key_store``, also a Gemini API key: Mobaide saves it and turns on
+    the key switch ``use`` (the one these chats follow), and the restarted
+    agent signs in with ACP ``authenticate``. A finished Google sign-in
+    turns that switch off again; the key stays."""
     if agy is None and not fake:
         return []
     argv = fake_login_argv("antigravity") if fake else shim_safe_argv(agy or "", "acp", "--login")
-    return [
+    methods = [
         SignInMethod(
             "google",
             "Google account",
@@ -512,8 +559,58 @@ def antigravity_sign_in_methods(
             cwd=os.path.expanduser("~"),
             reads_code=True,
             input_label="Code or address from the sign-in page",
+            on_success=(
+                functools.partial(key_store.turn_off, use) if key_store is not None else None
+            ),
         )
     ]
+    if key_store is not None:
+        methods.append(
+            SignInMethod(
+                "gemini-api-key",
+                "Gemini API key",
+                "Pay per token, billed to the key's Google Cloud project",
+                AGY_KEY_TEXT.format(target=_AGY_KEY_USE_NAMES.get(use, "These sessions"))
+                + (AGY_KEY_AUTO_SCAN_TEXT if use == "auto_scan" else ""),
+                input_label="Gemini API key",
+                submit_secret=functools.partial(_save_agy_key, key_store, use),
+                auth_method=GEMINI_AUTH_METHOD,
+                use_saved=functools.partial(_use_saved_agy_key, key_store, use),
+            )
+        )
+    return methods
+
+
+async def _save_agy_key(store: AntigravityKeyStore, use: str, value: str) -> tuple[bool, str]:
+    try:
+        await store.save_key(value, turn_on=(use,))
+    except GeminiKeyError as exc:
+        return False, str(exc)
+    return True, ""
+
+
+def _use_saved_agy_key(store: AntigravityKeyStore, use: str, key_sent: bool) -> bool:
+    """Sign in with a key saved earlier: turn on the switch ``use``. False when
+    no key is saved or this session already sent it (that key failed): ask
+    for one. Auto Scan always asks: the card text must show its warning first."""
+    if use == "auto_scan" or key_sent or not store.key_saved:
+        return False
+    if store.key_for(use) is not None:
+        return True
+    try:
+        store.set_use_for({*store.use_for(), use})
+    except GeminiKeyError:
+        return False
+    return True
+
+
+def antigravity_choose_text(store: AntigravityKeyStore, use: str) -> str | None:
+    """The sign-in card text while a key is saved: which login the chats use."""
+    if not store.key_saved:
+        return None
+    return AGY_KEY_CHOOSE_TEXT[store.key_for(use) is not None].format(
+        target=_AGY_KEY_USE_NAMES.get(use, "These sessions")
+    )
 
 
 def copilot_sign_in_methods(
@@ -1123,18 +1220,35 @@ class AntigravityChatSpec(_ChatSpecBase):
             raise ChatAgentUnavailableError(self.kind, AGY_HINT)
         return argv
 
+    @property
+    def _key_store(self) -> AntigravityKeyStore | None:
+        return getattr(self._launcher, "key_store", None)
+
+    def _authenticate(self, use: str) -> Callable[[], AcpKeyAuth | None] | None:
+        store = self._key_store
+        return functools.partial(store.acp_auth, use) if store is not None else None
+
     async def catalog_plan(self) -> ChatLaunchPlan:
         loop = asyncio.get_running_loop()
         argv = await loop.run_in_executor(PROBE_POOL, self._argv)
         home = os.path.expanduser("~")
-        return ChatLaunchPlan(argv=argv, env=dict(os.environ), cwd=home, process_cwd=home)
+        return ChatLaunchPlan(
+            argv=argv,
+            env=dict(os.environ),
+            cwd=home,
+            process_cwd=home,
+            authenticate=self._authenticate("chat"),
+        )
 
     async def prepare(self, target: LaunchTarget, options: AntigravityOptions) -> ChatLaunchPlan:
         loop = asyncio.get_running_loop()
         # Before the launcher can create a worktree.
         argv = await loop.run_in_executor(PROBE_POOL, self._argv)
         fake = argv == fake_agent_argv(self.fake_flavor)
-        spec = await self._launcher.build(target, options, session_id=None)
+        # The key reaches ``agy acp`` only in ``authenticate``, never in its env.
+        spec = await self._launcher.build(target, options, session_id=None, key_env=False)
+        use = "auto_scan" if options.auto_scan else "chat"
+        store = self._key_store
         if options.skip_permissions:
             argv.append("--dangerously-skip-permissions")
         if options.sandbox:
@@ -1162,8 +1276,17 @@ class AntigravityChatSpec(_ChatSpecBase):
             config_resolver=resolve_antigravity_config,
             presence=None if fake else self.presence,
             sign_in=antigravity_sign_in_methods(
-                None if fake else self._agy_identity_path(), spec.env, fake=fake
+                None if fake else self._agy_identity_path(),
+                spec.env,
+                fake=fake,
+                key_store=store,
+                use=use,
             ),
+            sign_in_prompt=(
+                functools.partial(antigravity_choose_text, store, use) if store is not None else None
+            ),
+            authenticate=self._authenticate(use),
+            key_env_fallback=use != "auto_scan",
             wakes_after_turn=True,
             steer_by_prompt=True,
         )

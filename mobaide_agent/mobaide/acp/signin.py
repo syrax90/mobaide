@@ -129,6 +129,14 @@ class SignInMethod:
     submit_secret: Callable[[str], Awaitable[tuple[bool, str]]] | None = field(
         default=None, compare=False
     )
+    # Offered only when the agent's ``initialize`` lists this ACP sign-in method.
+    auth_method: str | None = None
+    # Runs once this method signed the agent in.
+    on_success: Callable[[], None] | None = field(default=None, compare=False)
+    # Picking the method signs in with no input when this returns True (a
+    # key already saved); otherwise the card asks for the value.
+    # Gets whether this session already sent a saved key.
+    use_saved: Callable[[bool], bool] | None = field(default=None, compare=False)
 
 
 class SignInError(Exception):
@@ -328,8 +336,11 @@ class SignInFlow:
         on_change: Callable[[], None],
         on_signed_in: Callable[[], None],
         backend_factory: Callable[[], PtyBackend] = create_pty_backend,
-        choose_text: str | None = None,
+        choose_text: str | Callable[[], str | None] | None = None,
     ) -> None:
+        self._all_methods = list(methods)
+        # Set by the session at each start: it signed in with a saved key.
+        self.key_sent = False
         self._methods = {m.id: m for m in methods}
         self._agent_title = agent_title
         # Shown while the user picks a method; None gives the generic text.
@@ -355,6 +366,20 @@ class SignInFlow:
     @property
     def available(self) -> bool:
         return bool(self._methods)
+
+    def limit_to(self, auth_methods: set[str]) -> None:
+        """Keep the methods the agent can take: one that needs an ACP sign-in
+        method goes while ``initialize`` does not list it."""
+        methods = {
+            m.id: m
+            for m in self._all_methods
+            if m.auth_method is None or m.auth_method in auth_methods
+        }
+        if methods.keys() == self._methods.keys():
+            return
+        self._methods = methods
+        if self.public is not None and self.public["stage"] == "choose":
+            self._show("choose", error=self.public.get("error"))
 
     @property
     def running(self) -> bool:
@@ -388,6 +413,9 @@ class SignInFlow:
             raise SignInError("Unknown sign-in method")
         self._stop()
         self._method = method
+        if method.use_saved is not None and method.use_saved(self.key_sent):
+            self._succeed(method)
+            return
         if method.submit_secret is not None:
             self._show("waiting", text=method.instructions, input_secret=True)
             return
@@ -480,6 +508,7 @@ class SignInFlow:
         input_secret: bool = False,
     ) -> None:
         method = self._method
+        choose_text = self._choose_text() if callable(self._choose_text) else self._choose_text
         self.public = {
             "id": self._request_id,
             "kind": "sign_in",
@@ -487,7 +516,7 @@ class SignInFlow:
             "title": f"Sign in to {self._agent_title}",
             "text": text
             if text is not None
-            else self._choose_text
+            else choose_text
             or f"{self._agent_title} is not signed in on your PC. Sign in here to continue.",
             "stage": stage,
             "methods": [
@@ -573,7 +602,7 @@ class SignInFlow:
         method = self._method
         self._stop()
         if code == 0:
-            self._succeed()
+            self._succeed(method)
             return
         logger.info(
             "sign_in.failed method=%s code=%s", method.id if method else None, code
@@ -607,11 +636,16 @@ class SignInFlow:
         self._secret_task = None
         if ok:
             self._stop()
-            self._succeed()
+            self._succeed(method)
             return
         self._update(busy=False, error=detail or "The sign-in failed. Check the value and try again.")
 
-    def _succeed(self) -> None:
+    def _succeed(self, method: SignInMethod | None) -> None:
+        if method is not None and method.on_success is not None:
+            try:
+                method.on_success()
+            except Exception:
+                logger.exception("sign_in.on_success_failed method=%s", method.id)
         self.public = None
         self._on_change()
         self._on_signed_in()
