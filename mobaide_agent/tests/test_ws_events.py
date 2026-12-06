@@ -191,7 +191,10 @@ class TestWsEventsLiveForwarding:
 
             assert ws.receive_json() == {
                 "type": "agent_settings.changed",
-                "payload": {"keep_awake": {"enabled": True, "state": "active", "message": None}},
+                "payload": {
+                    "keep_awake": {"enabled": True, "state": "active", "message": None},
+                    "antigravity": None,
+                },
             }
 
     def test_unsubscribe_on_disconnect(self, test_client, auth_token, app):
