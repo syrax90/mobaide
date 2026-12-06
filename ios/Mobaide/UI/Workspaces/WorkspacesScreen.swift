@@ -30,7 +30,9 @@ private struct WorkspacesContent: View {
         self.container = container
         _model = State(initialValue: WorkspacesListModel(
             repository: container.workspacesRepository,
-            agentEventBus: container.agentEventBus
+            agentEventBus: container.agentEventBus,
+            agentRepository: container.agentRepository,
+            connectedAgentId: container.tokenStore.getAgentId()
         ))
     }
 
@@ -61,6 +63,7 @@ private struct WorkspacesContent: View {
             .task { await model.seed() }
             .task { await model.observeWorkspaces() }
             .task { await model.observeConnection() }
+            .task { await model.observeAgents() }
             .task {
                 autoScanAnyWorkspace = (try? await container.agentAPI.getAgentVersion())?.autoScanCapability != nil
             }
@@ -80,6 +83,16 @@ private struct WorkspacesContent: View {
                 // why. The list can still be pulled to try again.
                 ScrollView {
                     Color.clear.frame(height: 1)
+                }
+                .pixelScreenBackground()
+            } else if model.isOffline {
+                ScrollView {
+                    PixelEmptyState(
+                        "Computer offline",
+                        systemImage: "wifi.slash",
+                        description: "Its workspaces appear when it is back online."
+                    )
+                        .padding(16)
                 }
                 .pixelScreenBackground()
             } else if model.isReconnecting {

@@ -136,13 +136,26 @@ fun WorkspacesScreen(
                     )
                 } else if (state.workspaces.isEmpty()) {
                     // A blocked computer sends no list, and the notice above says why.
+                    // An empty list from a computer that is down says nothing about
+                    // its workspaces; they arrive with its snapshot when it is back.
                     if (LocalSecureChannelBlock.current == null) {
-                        Text(
-                            text = "No workspaces yet. Tap + to create one.",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.Center),
-                        )
+                        if (state.isReconnecting && !state.isOffline) {
+                            PixelBlinkCursor(
+                                modifier = Modifier.align(Alignment.Center),
+                                height = 24.dp,
+                            )
+                        } else {
+                            Text(
+                                text = if (state.isOffline) {
+                                    "This computer is offline."
+                                } else {
+                                    "No workspaces yet. Tap + to create one."
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
                     }
                 } else {
                     WorkspaceList(

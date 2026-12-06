@@ -9,7 +9,8 @@ final class WorkspacesListModelTests: XCTestCase {
     }
 
     private func makeStack(
-        sleeper: any Sleeper
+        sleeper: any Sleeper,
+        agentRepository: AgentRepository? = nil
     ) -> (WorkspacesListModel, WorkspacesRepository, AgentEventBus, FakeWebSocketTransportFactory) {
         let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
         let factory = FakeWebSocketTransportFactory()
@@ -26,7 +27,16 @@ final class WorkspacesListModelTests: XCTestCase {
         )
         let repo = WorkspacesRepository(agentAPI: agentAPI, agentEventBus: bus, sessionManager: harness.sessionManager)
         repo.start()
-        let model = WorkspacesListModel(repository: repo, agentEventBus: bus, sleeper: sleeper)
+        let model = WorkspacesListModel(
+            repository: repo,
+            agentEventBus: bus,
+            agentRepository: agentRepository ?? AgentRepository(
+                centralAPI: TerminalTestSupport.stubbedCentralAPI(),
+                userIdentityStore: harness.userIdentityStore
+            ),
+            connectedAgentId: "a1",
+            sleeper: sleeper
+        )
         return (model, repo, bus, factory)
     }
 
@@ -126,5 +136,40 @@ final class WorkspacesListModelTests: XCTestCase {
         await waitUntil { model.message != nil }
         XCTAssertEqual(model.message, "Workspace 'x' has an active auto-scan.")
         XCTAssertNil(model.undoToast, "a refused delete shows no undo snackbar")
+    }
+
+    func testOfflineFollowsTheListedFlagNotTheStreamAndTheSnapshotFillsTheListOnReturn() async throws {
+        let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
+        let agentRepository = AgentRepository(
+            centralAPI: TerminalTestSupport.stubbedCentralAPI(),
+            userIdentityStore: harness.userIdentityStore
+        )
+        StubURLProtocol.enqueue(status: 200, body: #"[{"agent_id":"a1","name":"desktop","online":false,"created_at":"t"}]"#)
+        try await agentRepository.refreshAgents()
+        let (model, _, bus, factory) = makeStack(sleeper: RecordingSleeper(), agentRepository: agentRepository)
+        startObserving(model)
+        let observeAgents = Task { await model.observeAgents() }
+        let observeConnection = Task { await model.observeConnection() }
+        defer {
+            observeAgents.cancel()
+            observeConnection.cancel()
+        }
+
+        XCTAssertTrue(model.isOffline, "the init seeds offline from the cached agent list")
+        XCTAssertTrue(model.workspaces.isEmpty)
+
+        // The relay accepts the stream of an offline computer, then closes it with 4012.
+        let connection = try await feedConnected(bus, factory)
+        await waitUntil { !model.isReconnecting }
+        XCTAssertTrue(model.isOffline, "a short open stream does not prove the computer is up")
+
+        // agent.status_changed patches the list.
+        await agentRepository.updateAgentOnline(agentId: "a1", online: true, protocolVersion: nil)
+        await waitUntil { !model.isOffline }
+        XCTAssertFalse(model.isOffline, "the computer listed online is no longer offline")
+
+        connection.emit(.text(workspacesChanged([("a", 0)])))
+        await waitUntil { model.workspaces.map(\.name) == ["a"] }
+        XCTAssertEqual(model.workspaces.map(\.name), ["a"], "the snapshot fills the list without leaving the page")
     }
 }

@@ -2,8 +2,11 @@ package com.mobaide.app.ui.workspaces
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.dto.WorkspaceInfo
+import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
 import com.mobaide.app.data.repository.MetadataResult
@@ -51,6 +54,9 @@ class WorkspacesViewModel @Inject constructor(
     private val autoScanRepository: AutoScanRepository,
     private val linearMetadataRepository: LinearMetadataRepository,
     pathSuggestionRepository: PathSuggestionRepository,
+    agentRepository: AgentRepository,
+    agentEventBus: AgentEventBus,
+    tokenStore: TokenStore,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(WorkspacesUiState())
@@ -78,6 +84,20 @@ class WorkspacesViewModel @Inject constructor(
     private val _pendingOrder = MutableStateFlow<List<String>?>(null)
 
     init {
+        // The relay accepts the event stream of an offline computer before it
+        // closes it with 4012, so a short "connected" proves nothing. The
+        // listed flag follows `agent.status_changed` pushes instead.
+        val connectedAgentId = tokenStore.getAgentId()
+        combine(agentRepository.observeAgents(), agentEventBus.connection) { agents, connection ->
+            val offline = agents.firstOrNull { it.agent_id == connectedAgentId }?.online == false
+            offline to (connection == AgentEventBus.ConnState.Connecting)
+        }
+            .distinctUntilChanged()
+            .onEach { (offline, reconnecting) ->
+                _uiState.update { it.copy(isOffline = offline, isReconnecting = reconnecting) }
+            }
+            .launchIn(viewModelScope)
+
         // `distinctUntilChanged` prevents UI flicker when scan status transitions churn.
         autoScanRepository.observeScans()
             .onEach { scans ->

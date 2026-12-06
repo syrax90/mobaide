@@ -2,7 +2,9 @@ package com.mobaide.app.ui.workspaces
 
 import app.cash.turbine.test
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.RestApi
+import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.FsDirsResponse
 import com.mobaide.app.data.network.dto.WorkspaceInfo
@@ -11,6 +13,7 @@ import com.mobaide.app.data.network.dto.WorkspaceWrite
 import com.mobaide.app.data.network.dto.LinearLabelDto
 import com.mobaide.app.data.network.dto.LinearStateDto
 import com.mobaide.app.data.network.dto.VersionInfoResponse
+import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
 import com.mobaide.app.data.repository.MetadataResult
@@ -78,7 +81,12 @@ class WorkspacesViewModelTest {
         val workspacesFlow: MutableStateFlow<List<WorkspaceInfo>>,
         val scansFlow: MutableStateFlow<List<AutoScanInstanceDto>>,
         val restApi: RestApi,
+        val agentsFlow: MutableStateFlow<List<AgentSummaryResponse>>,
+        val connectionFlow: MutableStateFlow<AgentEventBus.ConnState>,
     )
+
+    private fun agent(online: Boolean) =
+        AgentSummaryResponse(agent_id = "agent-1", name = "desktop", online = online, created_at = "t")
 
     private fun newFixture(
         initialWorkspaces: List<WorkspaceInfo> = listOf(
@@ -86,6 +94,8 @@ class WorkspacesViewModelTest {
             workspace("beta", order = 0),
         ),
         initialScans: List<AutoScanInstanceDto> = emptyList(),
+        agentOnline: Boolean = true,
+        initialConnection: AgentEventBus.ConnState = AgentEventBus.ConnState.Connected,
     ): Fixture {
         val workspacesRepo = mockk<WorkspacesRepository>(relaxed = true)
         val autoScanRepo = mockk<AutoScanRepository>(relaxed = true)
@@ -106,10 +116,20 @@ class WorkspacesViewModelTest {
         val restApi = mockk<RestApi>()
         val tokenStore = mockk<TokenStore>(relaxed = true)
         every { tokenStore.getAgentId() } returns "agent-1"
+        val agentsFlow = MutableStateFlow(listOf(agent(online = agentOnline)))
+        val agentRepository = mockk<AgentRepository>(relaxed = true)
+        every { agentRepository.observeAgents() } returns agentsFlow
+        val connectionFlow = MutableStateFlow(initialConnection)
+        val bus = mockk<AgentEventBus>(relaxed = true)
+        every { bus.connection } returns connectionFlow
         val vm = WorkspacesViewModel(
             workspacesRepo, autoScanRepo, metadataRepo, PathSuggestionRepository(restApi, tokenStore),
+            agentRepository, bus, tokenStore,
         )
-        return Fixture(vm, workspacesRepo, autoScanRepo, metadataRepo, workspacesFlow, scansFlow, restApi)
+        return Fixture(
+            vm, workspacesRepo, autoScanRepo, metadataRepo, workspacesFlow, scansFlow, restApi,
+            agentsFlow, connectionFlow,
+        )
     }
 
     // --- workspaces list / sort ---
@@ -1052,5 +1072,37 @@ class WorkspacesViewModelTest {
             expectNoEvents()
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun offline_followsTheListedFlag_notTheStream_andTheSnapshotFillsTheListOnReturn() = runTest {
+        val f = newFixture(
+            initialWorkspaces = emptyList(),
+            agentOnline = false,
+            initialConnection = AgentEventBus.ConnState.Disconnected,
+        )
+        advanceUntilIdle()
+        assertTrue(f.vm.uiState.value.isOffline)
+        assertFalse(f.vm.uiState.value.isReconnecting)
+
+        f.connectionFlow.value = AgentEventBus.ConnState.Connecting
+        advanceUntilIdle()
+        assertTrue("a retry alone does not prove the computer is up", f.vm.uiState.value.isOffline)
+        assertTrue(f.vm.uiState.value.isReconnecting)
+
+        // The relay accepts the stream of an offline computer, then closes it with 4012.
+        f.connectionFlow.value = AgentEventBus.ConnState.Connected
+        advanceUntilIdle()
+        assertTrue("a short open stream does not prove the computer is up", f.vm.uiState.value.isOffline)
+        assertFalse(f.vm.uiState.value.isReconnecting)
+
+        // agent.status_changed patches the list.
+        f.agentsFlow.value = listOf(agent(online = true))
+        advanceUntilIdle()
+        assertFalse(f.vm.uiState.value.isOffline)
+
+        f.workspacesFlow.value = listOf(workspace("alpha"))
+        advanceUntilIdle()
+        assertEquals(listOf("alpha"), f.vm.uiState.value.workspaces.map { it.name })
     }
 }

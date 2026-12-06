@@ -8,6 +8,10 @@ data class WorkspacesUiState(
     val form: WorkspaceFormState? = null,  // null = sheet closed
     val pendingDelete: WorkspaceInfo? = null,  // null = no pending confirmation
     val isLoading: Boolean = true,
+    /** The account's agent list says the connected computer is offline. */
+    val isOffline: Boolean = false,
+    /** The event stream to the connected computer is down and retrying. */
+    val isReconnecting: Boolean = false,
 )
 
 /** One-shot events emitted by [WorkspacesViewModel] for the screen layer. */
