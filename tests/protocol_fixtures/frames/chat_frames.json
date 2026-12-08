@@ -439,6 +439,39 @@
       }
     },
     {
+      "name": "events_retry",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 63,
+        "events": [
+          {
+            "type": "state",
+            "seq": 63,
+            "patch": {
+              "retry": {
+                "attempt": 2,
+                "retry_at": "2026-11-07T17:05:00+00:00",
+                "reason": "rate_limit",
+                "message": "Rate limit exceeded"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "events_retry_cleared",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 64,
+        "events": [
+          { "type": "state", "seq": 64, "patch": { "retry": null } }
+        ]
+      }
+    },
+    {
       "name": "result_fork",
       "frame": {
         "t": "result",

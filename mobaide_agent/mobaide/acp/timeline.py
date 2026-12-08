@@ -90,6 +90,9 @@ def default_state() -> dict[str, Any]:
         "background": None,
         # An automatic continue waits for a usage limit to reset.
         "limit_wait": None,
+        # The running turn waits to retry a failed model call
+        # (``{attempt, retry_at?, reason, message?}``).
+        "retry": None,
         # The agent takes the ``new_conversation`` command.
         "new_conversation": True,
         # The prompts the agent predicts the user sends next (``[{text}]``).

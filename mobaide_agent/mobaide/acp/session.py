@@ -150,6 +150,12 @@ WAKE_GRACE_SECONDS = 1.0
 # tools still runs (a dev server, a watcher) or Copilot sent no end: it must
 # not hold the queue for good.
 WAKE_MAX_SILENT_SECONDS = 600.0
+# A model-retry wait (``retry`` state) with no word from the agent clears
+# this long after its retry time: OpenCode keeps it after an interrupt.
+RETRY_STALE_SECONDS = 60.0
+# Longest retry wait the timers trust (OpenCode caps a provider's
+# ``retry-after`` at 15 minutes).
+RETRY_HOLD_MAX_SECONDS = 1800.0
 
 CLIENT_CAPABILITIES: dict[str, Any] = {
     "session": {
@@ -284,6 +290,8 @@ class ChatSession:
         # background work once that work ended and no woken turn followed.
         self._wake_timer: asyncio.TimerHandle | None = None
         self._wake_grace_until = 0.0
+        # Clears a model-retry wait the agent never cleared (see ``_set_retry``).
+        self._retry_timer: asyncio.TimerHandle | None = None
         # The last content update of the self turn that runs now.
         self._wake_last_update = 0.0
         # Copilot's ``assistant.turn_start`` opened the self turn that runs
@@ -577,6 +585,7 @@ class ChatSession:
         self._state = SessionState.STOPPING
         self._disarm_cancel_watchdog()
         self._cancel_wake_timer()
+        self._clear_retry()
         if self._plan.shared_host:
             await self._stop_own_turn()
         for task in (
@@ -1512,6 +1521,8 @@ class ChatSession:
                 self._resolve_all_requests_cancelled(keep_running_subagents=True)
                 self._foreground_idle = False
                 self._wake_grace_until = time.monotonic() + WAKE_GRACE_SECONDS
+                # The answer ends the wait, even one it still reports.
+                self._clear_retry()
         if superseded:
             # The same turn goes on under the steering prompt: its reply keeps
             # streaming, its requests stay open, and its end alerts once.
@@ -2700,6 +2711,9 @@ class ChatSession:
             if "title" in update:
                 title = update.get("title")
                 self._set_title(title if isinstance(title, str) and title.strip() else None)
+            present, retry = nz.retry_status(update, wk.OPENCODE_RETRY_META)
+            if present:
+                self._set_retry(retry)
         elif kind == "usage_update":
             usage = nz.usage(update)
             if usage is not None:
@@ -2804,7 +2818,9 @@ class ChatSession:
         """A content update while no turn runs: the agent woke by itself
         (a finished background task), so the chat shows a turn of its own,
         which the user can stop and which alerts at its end."""
-        if not self._wakes or update.get("sessionUpdate") not in wk.CONTENT_UPDATES:
+        if not self._wakes:
+            return
+        if update.get("sessionUpdate") not in wk.CONTENT_UPDATES and not _starts_retry(update):
             return
         if not self._in_self_turn():
             if time.monotonic() < self._wake_grace_until or not self._start_self_turn():
@@ -2868,6 +2884,8 @@ class ChatSession:
         if self._wake_turn_signalled and self._in_self_turn():
             # ``session.idle`` ends it: a long silent model turn stays open.
             delay = WAKE_MAX_SILENT_SECONDS
+        # A model-retry wait is no quiet: the turn goes on after the retry.
+        delay = max(delay, self._retry_left() + WAKE_QUIET_SECONDS)
         self._cancel_wake_timer()
         self._wake_timer = asyncio.get_running_loop().call_later(delay, self._on_wake_quiet)
 
@@ -2885,7 +2903,7 @@ class ChatSession:
             busy = self._wake_tool_running() or (
                 self._wake_turn_signalled and self._copilot_events
             )
-            if self._requests or (busy and not silent):
+            if self._requests or (busy and not silent) or self._timeline.state.get("retry") is not None:
                 self._arm_wake_timer()
             else:
                 self._end_self_turn()
@@ -2904,6 +2922,45 @@ class ChatSession:
             if item is not None and item.get("status") not in nz.TERMINAL_TOOL_STATUSES:
                 return True
         return False
+
+    def _set_retry(self, retry: dict[str, Any] | None) -> None:
+        """Show the agent's model-retry wait (``retry`` state) in place of
+        "Working", or clear it (``None``). Only inside a running turn: the
+        wait belongs to one."""
+        if retry is None or self._timeline.state.get("status") != "running":
+            self._clear_retry()
+            return
+        if self._retry_timer is not None:
+            self._retry_timer.cancel()
+        self._timeline.patch_state(retry=retry, urgent=True)
+        self._retry_timer = asyncio.get_running_loop().call_later(
+            self._retry_left() + RETRY_STALE_SECONDS, self._clear_retry
+        )
+        if self._in_self_turn():
+            # The agent still works on the turn it woke for.
+            self._wake_last_update = time.monotonic()
+            self._arm_wake_timer()
+
+    def _clear_retry(self) -> None:
+        if self._retry_timer is not None:
+            self._retry_timer.cancel()
+            self._retry_timer = None
+        if self._timeline.state.get("retry") is not None:
+            self._timeline.patch_state(retry=None, urgent=True)
+
+    def _retry_left(self) -> float:
+        """Seconds until the shown retry wait's next attempt (0 for none)."""
+        retry = self._timeline.state.get("retry")
+        if not isinstance(retry, dict):
+            return 0.0
+        retry_at = retry.get("retry_at")
+        if not isinstance(retry_at, str):
+            return 0.0
+        try:
+            left = datetime.fromisoformat(retry_at).timestamp() - time.time()
+        except ValueError:
+            return 0.0
+        return min(max(left, 0.0), RETRY_HOLD_MAX_SECONDS)
 
     def _reset_wake(self) -> None:
         """No agent process runs the conversation now (a restart, a new
@@ -3813,6 +3870,10 @@ class ChatSession:
                 self._gate.reset_turn()
             self._reset_wake()
             self._end_subagents()
+        if status != "running":
+            # The turn the wait belonged to ended (an answer, a Stop, an
+            # exit, a restart, a new conversation).
+            self._clear_retry()
         self._publish_activity()
 
     def _publish_activity(self) -> None:
@@ -4017,6 +4078,14 @@ def _release_acquired(future: asyncio.Future[PresenceHold | None]) -> None:
     hold = future.result()
     if hold is not None:
         hold.release()
+
+
+def _starts_retry(update: Mapping[str, Any]) -> bool:
+    """A model-retry wait: the agent works, even before its first content."""
+    if update.get("sessionUpdate") != "session_info_update":
+        return False
+    present, retry = nz.retry_status(update, wk.OPENCODE_RETRY_META)
+    return present and retry is not None
 
 
 def _now_iso() -> str:

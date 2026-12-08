@@ -685,6 +685,7 @@ enum ChatStatusLine {
         if model.state.cancelling { return ("Stopping…", nil) }
         switch model.phase {
         case .running:
+            if let retry = model.state.retry { return (ChatDates.retryText(retry), nil) }
             // The turn waits only on background work it started (a Copilot async shell).
             let label = model.state.background == .waiting ? "Background task" : "Working"
             guard let now, let started = model.state.turnStartedAt.flatMap(ChatDates.parse) else { return (label, nil) }
@@ -729,6 +730,20 @@ enum ChatDates {
             ? ""
             : date.formatted(.dateTime.month(.abbreviated).day()) + ", "
         return "Usage limit reached. Continues automatically at \(day)\(time)."
+    }
+
+    /// "Retry 2 at 5:30 PM · Rate limit": the model call failed and the agent
+    /// retries it then, in local time. The time comes first: a narrow header
+    /// cuts the end of the line.
+    static func retryText(_ retry: ChatRetry) -> String {
+        let reason = switch retry.reason {
+        case "rate_limit": "Rate limit"
+        case "overloaded": "Model overloaded"
+        // Not the agent's message: it can be long.
+        default: "Model error"
+        }
+        let at = retry.retryAt.flatMap(parse).map { " at \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
+        return "Retry \(retry.attempt)\(at) · \(reason)"
     }
 
     /// "Just now", "5 min ago", "3 h ago", "Yesterday", "4 days ago", then a date.

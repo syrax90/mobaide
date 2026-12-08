@@ -12,6 +12,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.core.net.toUri
 import com.mobaide.app.data.chat.ChatBackgroundWork
 import com.mobaide.app.data.chat.ChatCost
+import com.mobaide.app.data.chat.ChatRetry
 import com.mobaide.app.data.chat.ChatState
 import com.mobaide.app.data.chat.ChatStatus
 import com.mobaide.app.data.chat.ChatUsage
@@ -30,15 +31,29 @@ import kotlin.math.roundToInt
 
 enum class ChatStatusTone { Muted, Accent, Danger }
 
-data class ChatStatusLine(val text: String, val tone: ChatStatusTone)
+/** [spoken]: what screen readers announce; by default without the ticking elapsed time. */
+data class ChatStatusLine(
+    val text: String,
+    val tone: ChatStatusTone,
+    val spoken: String = text.substringBefore(" · "),
+)
 
-/** The top bar's second line: the first matching condition wins. */
-fun chatStatusLine(live: Boolean, state: ChatState, nowMs: Long): ChatStatusLine = when {
+/** The top bar's second line: the first matching condition wins. [clock] formats a local time of day. */
+fun chatStatusLine(
+    live: Boolean,
+    state: ChatState,
+    nowMs: Long,
+    clock: (Long) -> String,
+): ChatStatusLine = when {
     !live -> ChatStatusLine("Reconnecting…", ChatStatusTone.Muted)
     state.requests.isNotEmpty() -> ChatStatusLine("Waiting for you", ChatStatusTone.Accent)
     state.status == ChatStatus.STARTING -> ChatStatusLine("Starting…", ChatStatusTone.Muted)
     state.status == ChatStatus.LOADING -> ChatStatusLine("Opening the session…", ChatStatusTone.Muted)
     state.cancelling -> ChatStatusLine("Stopping…", ChatStatusTone.Muted)
+    state.status == ChatStatus.RUNNING && state.retry != null -> {
+        val text = retryStatusText(state.retry, clock)
+        ChatStatusLine(text, ChatStatusTone.Muted, spoken = text)
+    }
     state.status == ChatStatus.RUNNING -> {
         val elapsed = parseIsoMillis(state.turnStartedAt)?.let { formatElapsed(nowMs - it) }
         // The turn waits only on background work it started (a Copilot async shell).
@@ -52,6 +67,24 @@ fun chatStatusLine(live: Boolean, state: ChatState, nowMs: Long): ChatStatusLine
     state.background == ChatBackgroundWork.WAITING -> ChatStatusLine("Background task", ChatStatusTone.Muted)
     else -> ChatStatusLine("Ready", ChatStatusTone.Muted)
 }
+
+/**
+ * "Retry 2 at 14:05 · Rate limit": the model call failed and the agent retries it then.
+ * The time comes first: a narrow header cuts the end of the line.
+ */
+fun retryStatusText(retry: ChatRetry, clock: (Long) -> String): String {
+    val reason = when (retry.reason) {
+        ChatRetry.RATE_LIMIT -> "Rate limit"
+        ChatRetry.OVERLOADED -> "Model overloaded"
+        // Not the agent's message: it can be long.
+        else -> "Model error"
+    }
+    val at = parseIsoMillis(retry.retryAt)?.let { " at ${clock(it)}" }.orEmpty()
+    return "Retry ${retry.attempt}$at · $reason"
+}
+
+/** A time of day in local time, in the user's 12/24-hour setting. */
+fun localTimeOfDay(context: Context, epochMs: Long): String = DateFormat.getTimeFormat(context).format(Date(epochMs))
 
 /** "12s", "3m 05s", "1h 02m". */
 fun formatElapsed(ms: Long): String {
@@ -77,7 +110,7 @@ fun parseIsoMillis(iso: String?): Long? {
 fun limitWaitText(continuesAt: String?, nowMs: Long, context: Context): String {
     val at = parseIsoMillis(continuesAt)
         ?: return "Usage limit reached. Continues automatically when it resets."
-    val time = DateFormat.getTimeFormat(context).format(Date(at))
+    val time = localTimeOfDay(context, at)
     val zone = ZoneId.systemDefault()
     val sameDay = Instant.ofEpochMilli(at).atZone(zone).toLocalDate() ==
         Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()

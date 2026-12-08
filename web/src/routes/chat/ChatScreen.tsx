@@ -146,7 +146,7 @@ function HeaderStatus({ model, title }: { model: ChatSessionModel; title: string
       {/* Without the elapsed time: a region that changed every second would
           be read out every second. */}
       <span className="visually-hidden" role="status" aria-live="polite">
-        {line.text.split(' · ')[0]}
+        {line.spoken ?? line.text.split(' · ')[0]}
       </span>
     </>
   );

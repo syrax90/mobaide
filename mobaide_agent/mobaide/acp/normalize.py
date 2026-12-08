@@ -14,6 +14,7 @@ import shlex
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote
 
@@ -1170,3 +1171,70 @@ def thread_busy(update: Mapping[str, Any]) -> bool | None:
     if kind in ("idle", "notLoaded", "systemError"):
         return False
     return None
+
+
+RETRY_MESSAGE_MAX = 160
+
+
+def retry_status(update: Mapping[str, Any], key: str) -> tuple[bool, dict[str, Any] | None]:
+    """``(present, value)`` of a model-retry wait in ``session_info_update._meta[key]``.
+
+    OpenCode sends ``{attempt, nextRetryAt, error: {type, message, status?}}``
+    while it waits to retry a failed model call, and ``null`` when the next
+    attempt starts. Parsed as untrusted data: a missing key or an unknown
+    shape is not present (no change); an explicit ``null`` clears. The value
+    is the wire's agent-neutral ``retry`` state: ``{attempt, retry_at?,
+    reason, message?}``; the provider's raw response never leaves.
+    """
+    meta = update.get("_meta")
+    if not isinstance(meta, Mapping) or key not in meta:
+        return False, None
+    raw = meta[key]
+    if raw is None:
+        return True, None
+    if not isinstance(raw, Mapping):
+        return False, None
+    attempt = raw.get("attempt")
+    if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1:
+        return False, None
+    error = raw.get("error")
+    error = error if isinstance(error, Mapping) else {}
+    status = error.get("status")
+    if not isinstance(status, int) or isinstance(status, bool) or not 100 <= status <= 599:
+        status = None
+    kind = error.get("type")
+    kind = kind.lower() if isinstance(kind, str) else ""
+    if status == 429 or "rate" in kind:
+        reason = "rate_limit"
+    elif status in (503, 529) or "overload" in kind:
+        reason = "overloaded"
+    else:
+        reason = "error"
+    value: dict[str, Any] = {"attempt": attempt, "reason": reason}
+    retry_at = _utc_iso(raw.get("nextRetryAt"))
+    if retry_at is not None:
+        value["retry_at"] = retry_at
+    message = _retry_message(error.get("message"), RETRY_MESSAGE_MAX)
+    if message:
+        value["message"] = message
+    return True, value
+
+
+def _utc_iso(value: Any) -> str | None:
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00").replace("z", "+00:00"))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return moment.astimezone(UTC).isoformat(timespec="seconds")
+    except (ValueError, OverflowError):
+        return None
+
+
+def _retry_message(value: Any, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    # Bounded before the work: provider text can be long.
+    visible = "".join(_ALERT_CHAR.get(unicodedata.category(ch), ch) for ch in value[: limit * 8])
+    return _one_line(visible, limit) or None

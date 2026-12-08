@@ -57,6 +57,10 @@ prompt text picks the scenario:
   draft form (``subagent_spawned``, ``subagent_state_update``) and its
   prompt waits for the background subagent. Without the capability the
   subagent's tool calls come flat in the parent stream;
+* ``retry`` — the OpenCode flavor waits on two model retries after a rate
+  limit (``session_info_update._meta["opencode/retry"]``, attempts 1 and 2,
+  ``MOBAIDE_FAKE_ACP_RETRY_DELAY`` seconds apart, default 3), clears it with
+  ``null``, then answers;
 * ``fail`` — the turn fails with an error;
 * ``usagelimit [N]`` — the Claude flavor refuses this prompt and the next
   N-1 ones (default 1) for a usage limit that resets in
@@ -118,6 +122,8 @@ WAKE_DELAY = float(os.environ.get("MOBAIDE_FAKE_ACP_WAKE_DELAY") or 1.0)
 ASYNC_QUESTION_WORK = float(os.environ.get("MOBAIDE_FAKE_ACP_ASYNC_WORK") or 3.0)
 # How long the ``subagent`` scenario's background subagent runs.
 SUBAGENT_DELAY = float(os.environ.get("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY") or 3.0)
+# Seconds between two model retries of the OpenCode flavor's ``retry`` prompt.
+RETRY_DELAY = float(os.environ.get("MOBAIDE_FAKE_ACP_RETRY_DELAY") or 3.0)
 
 MODES = [
     {"value": "default", "name": "Ask first", "description": "Ask before edits and commands"},
@@ -1237,6 +1243,21 @@ class FakeAgent:
                           "content": [{"type": "content", "content": {"type": "text", "text": "All 12 tests passed."}}]})
         return await self.stream(sid, "The subagent finished: all 12 tests passed.")
 
+    async def opencode_retry(self, sid: str) -> bool:
+        """Rate-limited model calls: two retry waits, then the answer."""
+        for attempt in (1, 2):
+            at = datetime.fromtimestamp(time.time() + RETRY_DELAY, UTC).isoformat(timespec="milliseconds")
+            retry = {"attempt": attempt, "nextRetryAt": at.replace("+00:00", "Z"),
+                     "error": {"type": "APIError", "message": "Rate limit exceeded", "status": 429,
+                               "retryAfterMs": int(RETRY_DELAY * 1000), "response": {"body": "{\"error\":\"rate_limit\"}"}}}
+            self.update(sid, {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": retry}})
+            for _ in range(max(1, int(RETRY_DELAY / 0.05))):
+                if self.stopped(sid):
+                    return False
+                await asyncio.sleep(0.05)
+        self.update(sid, {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None}})
+        return await self.stream(sid, "The model answered after two retries.")
+
     async def copilot_background(self, sid: str) -> bool:
         """An async shell: the prompt stays open after the foreground settled."""
         run = self.tool_id("exec")
@@ -1285,6 +1306,8 @@ class FakeAgent:
             ok = await self.cursor_subagents(sid)
         elif "subagent" in lower:
             ok = await self.rfd_subagents(sid, ask="permission" in lower)
+        elif "retry" in lower and self.opencode:
+            ok = await self.opencode_retry(sid)
         elif "background" in lower and self.opencode:
             ok = await self.opencode_background(sid)
         elif "background" in lower and self.copilot:

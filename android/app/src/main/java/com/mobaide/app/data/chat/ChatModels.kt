@@ -83,6 +83,18 @@ data class ChatQueuedMessage(val id: String, val text: String, val images: Int)
 @Immutable
 data class ChatLimitWait(val queueId: String, val resetsAt: String?, val continuesAt: String, val limitType: String?)
 
+/**
+ * The running turn waits to retry a failed model call. [reason] is an open string:
+ * [RATE_LIMIT], [OVERLOADED], or anything else (read as a generic model error).
+ */
+@Immutable
+data class ChatRetry(val attempt: Int, val retryAt: String?, val reason: String, val message: String?) {
+    companion object {
+        const val RATE_LIMIT = "rate_limit"
+        const val OVERLOADED = "overloaded"
+    }
+}
+
 @Immutable
 data class ChatPermissionOption(val id: String, val name: String, val kind: String) {
     val isAllow: Boolean get() = kind.startsWith("allow")
@@ -314,6 +326,7 @@ data class ChatState(
     // A [ChatBackgroundWork] value while the turn has ended but its work still runs.
     val background: String? = null,
     val limitWait: ChatLimitWait? = null,
+    val retry: ChatRetry? = null,
     // The agent takes `new_conversation`; an older one leaves the key out.
     val newConversation: Boolean = false,
     // The prompts the agent predicts the user sends next, most likely first.
@@ -369,6 +382,15 @@ internal object ChatJson {
             val queueId = wait.str("queue_id") ?: return@let null
             val continuesAt = wait.str("continues_at") ?: return@let null
             ChatLimitWait(queueId, wait.str("resets_at"), continuesAt, wait.str("limit_type"))
+        },
+        retry = obj.obj("retry")?.let { retry ->
+            val attempt = retry.long("attempt")?.takeIf { it >= 1 }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt() ?: return@let null
+            ChatRetry(
+                attempt = attempt,
+                retryAt = retry.str("retry_at"),
+                reason = retry.str("reason").orEmpty(),
+                message = retry.str("message")?.takeIf { it.isNotBlank() },
+            )
         },
         newConversation = obj.bool("new_conversation") == true,
         promptSuggestions = obj.objects("prompt_suggestions").mapNotNull { suggestion ->

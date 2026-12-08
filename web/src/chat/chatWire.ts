@@ -353,6 +353,21 @@ const limitWaitSchema = z
   .catch(null);
 export type ChatLimitWait = NonNullable<z.infer<typeof limitWaitSchema>>;
 
+/**
+ * The running turn waits to retry a failed model call. `reason` is an open
+ * string: `rate_limit`, `overloaded`, or anything else (a generic model error).
+ */
+const retrySchema = z
+  .object({
+    attempt: z.number().int().min(1),
+    retry_at: nullableText,
+    reason: text,
+    message: nullableText,
+  })
+  .nullable()
+  .catch(null);
+export type ChatRetry = NonNullable<z.infer<typeof retrySchema>>;
+
 /** Which forks the agent takes; an older agent leaves the key out. */
 const forkSchema = z
   .object({ chat: flag, at_answer: flag })
@@ -387,6 +402,7 @@ const STATE_FIELDS = {
   steering: flag,
   background: oneOf(BACKGROUND_WORK, null),
   limit_wait: limitWaitSchema,
+  retry: retrySchema,
   /** The agent takes `new_conversation`; an older one leaves it out. */
   new_conversation: flag,
   /** Most likely first; `[]` when the agent predicts nothing. */
@@ -416,6 +432,7 @@ export const INITIAL_CHAT_STATE: ChatState = {
   steering: false,
   background: null,
   limit_wait: null,
+  retry: null,
   new_conversation: false,
   prompt_suggestions: [],
   fork: { chat: false, at_answer: false },
