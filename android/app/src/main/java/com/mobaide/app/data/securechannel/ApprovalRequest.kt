@@ -181,6 +181,15 @@ class ApprovalRequest(
         }
     }
 
+    /**
+     * The approval brought the key that the account has already pinned for
+     * [agentId], and the agent took the add order: earlier refusals of this
+     * device by that agent no longer hold.
+     */
+    suspend fun forgetFaults(pending: PendingApproval, agentId: String) = withContext(io) {
+        manager.forgetAgentFaults(agentId, pending.deviceKey)
+    }
+
     /** The approval of [agentId] waits in the queue of [approverName]. */
     fun markWaiting(pending: PendingApproval, agentId: String, approverName: String) =
         manager.markApprovalPending(agentId, approverName, pending.deviceKey)

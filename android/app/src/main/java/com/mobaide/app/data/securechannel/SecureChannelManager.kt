@@ -231,14 +231,44 @@ class SecureChannelManager(
                 keys.pins + (agentId to agentKey.copyOf()),
                 keys.pinnedByAnyAccount + agentId,
             )
-            handshakeFailures.remove(agentId)
-            removed = removed - agentId
-            keyChanged = keyChanged - agentId
-            browsersRefused = browsersRefused - agentId
-            publish()
+            clearFaults(agentId)
             listeners.toList()
         }
         notify.forEach { it(agentId) }
+    }
+
+    /**
+     * An approval brought the key that the account of [devicePublicKey] has
+     * already pinned for [agentId], and the agent took the add order: what
+     * the earlier open results and handshakes said about this device is out
+     * of date. The pin does not change.
+     */
+    fun forgetAgentFaults(agentId: String, devicePublicKey: ByteArray) {
+        val notify = synchronized(lock) {
+            if (!isValidAgentId(agentId)) return
+            val keys = try {
+                readKeys()
+            } catch (e: SecureChannelBlockedException) {
+                return
+            }
+            if (keys.deviceKey?.publicKey?.contentEquals(devicePublicKey) != true) return
+            if (agentId !in keys.pins) return
+            // No fault to forget: healthy connections must not reconnect.
+            val hadFault = agentId in removed || agentId in keyChanged ||
+                agentId in browsersRefused || handshakeFailures.containsKey(agentId)
+            if (!hadFault) return
+            clearFaults(agentId)
+            listeners.toList()
+        }
+        notify.forEach { it(agentId) }
+    }
+
+    private fun clearFaults(agentId: String) {
+        handshakeFailures.remove(agentId)
+        removed = removed - agentId
+        keyChanged = keyChanged - agentId
+        browsersRefused = browsersRefused - agentId
+        publish()
     }
 
     /**

@@ -186,6 +186,7 @@ class GetApprovalViewModel @Inject constructor(
                         request.markWaiting(link, agent.agentId, linked.approvedByName)
                         waiting++
                     } else {
+                        if (result == ApprovalPin.Same) request.forgetFaults(link, agent.agentId)
                         computers++
                     }
                 }
