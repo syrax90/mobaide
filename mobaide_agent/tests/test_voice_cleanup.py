@@ -604,6 +604,12 @@ AGY_MODELS = (
     "gemini-3.8-flash-low\tGemini 3.8 Flash (Low)",
     "claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)",
 )
+AGY_HYDROGEN_MODELS = (
+    "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)",
+    "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)",
+    "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)",
+    "claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)",
+)
 CODEX_MODELS = ("gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna")
 
 
@@ -1097,12 +1103,45 @@ class TestCheapestModel:
     def test_codex_without_a_cheap_model_listed_uses_the_default(self, models):
         assert codex_cleanup_model(models) == CODEX_CLEANUP_MODEL
 
-    def test_antigravity_takes_the_slug_of_the_first_flash_on_low(self):
-        assert antigravity_cleanup_model(AGY_MODELS) == "gemini-3.8-flash-low"
+    def test_antigravity_takes_the_display_name_of_the_first_flash_on_low(self):
+        assert antigravity_cleanup_model(AGY_MODELS) == "Gemini 3.8 Flash (Low)"
 
     @pytest.mark.parametrize("models", [None, (), ("claude-sonnet-4-6\tClaude Sonnet 4.6",)])
-    def test_antigravity_without_flash_listed_uses_the_default(self, models):
+    def test_antigravity_without_a_gemini_listed_uses_the_default(self, models):
         assert antigravity_cleanup_model(models) == ANTIGRAVITY_CLEANUP_MODEL
+
+    @pytest.mark.parametrize(
+        ("models", "expected"),
+        [
+            # agy 1.5.26 lists only Gemini 4 Hydrogen next to Claude.
+            (AGY_HYDROGEN_MODELS, "Gemini 4 Hydrogen (Low)"),
+            # Enterprise catalogs list Flash and Hydrogen.
+            (AGY_MODELS + AGY_HYDROGEN_MODELS, "Gemini 4 Hydrogen (Low)"),
+            (AGY_MODELS, "Gemini 3.8 Flash (Low)"),
+            (("Gemini 4 Neon (High)", "Gemini 4 Neon (Low)", "Claude Haiku 4.5 (Low)"), "Gemini 4 Neon (Low)"),
+            # A cheap family on a higher thinking level beats a pricier one on low.
+            (("Gemini 4 Neon (Low)", "Gemini 3.8 Flash (High)", "Gemini 3.8 Flash (Medium)"), "Gemini 3.8 Flash (Medium)"),
+            (("Gemini 4 Carbon Flash (Low)", "Gemini 4 Hydrogen (Medium)"), "Gemini 4 Hydrogen (Medium)"),
+        ],
+        ids=["hydrogen-only", "flash-and-hydrogen", "flash-only", "neon-only", "cheap-family-first", "pricier-family-named-flash"],
+    )
+    def test_antigravity_takes_a_listed_gemini_on_the_lowest_thinking_of_the_cheapest_family(
+        self, models, expected
+    ):
+        assert antigravity_cleanup_model(models) == expected
+
+    @pytest.mark.parametrize(
+        "models",
+        [
+            None,
+            (),
+            ("claude-sonnet-4-6\tClaude Sonnet 4.6 (Low)", "claude-opus-4-6\tClaude Opus 4.6 (Thinking)"),
+            ("Gemini Orchestrator Flash (Low)", "--dangerously-skip-permissions --model gemini-flash-low", "Claude Gemini Hydrogen (Low)"),
+        ],
+        ids=["no-list", "empty-list", "claude-only", "orchestrator-flag-and-claude"],
+    )
+    def test_antigravity_never_picks_claude_orchestrator_or_a_flag_and_falls_back_to_hydrogen_low(self, models):
+        assert antigravity_cleanup_model(models) == "gemini-4-hydrogen-low"
 
 
 class _Auth:
@@ -1185,6 +1224,33 @@ class TestCodexCommand:
         assert not cleaner.busy()
 
 
+AGY_HYDROGEN_NAMES = tuple(line.split("\t")[1] for line in AGY_HYDROGEN_MODELS)
+
+
+def _agy_unknown_model(model: str, listed: tuple[str, ...]) -> CmdResult:
+    """What agy prints when it rejects ``--model`` before it calls a model."""
+    error = f'model "{model}" is not recognized as a known model\nAvailable models:\n' + "".join(
+        f"  {name}\n" for name in listed
+    )
+    return _jsonl({"event": "result", "result": {"status": "ERROR", "response": "", "error": error}}, rc=1)
+
+
+def _model_of(argv: list[str]) -> str:
+    return argv[argv.index("--model") + 1]
+
+
+class _Replies(_Claude):
+    """Answers each call with the next reply."""
+
+    def __init__(self, *replies: CmdResult) -> None:
+        super().__init__()
+        self.replies = list(replies)
+
+    def __call__(self, argv, **kwargs) -> CmdResult:
+        self.reply = self.replies.pop(0)
+        return super().__call__(argv, **kwargs)
+
+
 class TestAntigravityCommand:
     @pytest.fixture
     def agy_binary(self, tmp_path) -> str:
@@ -1204,7 +1270,7 @@ class TestAntigravityCommand:
         assert call["argv"] == [
             agy_binary,
             "--agent", "mobaide-voice-cleanup",
-            "--model", "gemini-3.8-flash-low",
+            "--model", "Gemini 3.8 Flash (Low)",
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--disable-slash-commands",
@@ -1263,6 +1329,65 @@ class TestAntigravityCommand:
         assert message["event"] == "user"
         assert message["message"]["content"] == "<transcript>\nпереименуй  ридми\n</transcript>"
         assert all("ридми" not in arg for arg in run.calls[0]["argv"])
+
+    async def test_an_unknown_model_is_retried_once_on_a_pick_from_the_error_s_list(
+        self, work_dir, agy_binary, caplog
+    ):
+        # A cached Flash list gone stale: agy 1.5.26 knows only Hydrogen.
+        run = _Replies(_agy_unknown_model("Gemini 3.8 Flash (Low)", AGY_HYDROGEN_NAMES), _agy_answer("Fix the bug."))
+
+        with caplog.at_level(logging.DEBUG, logger="mobaide.voice.cleanup"):
+            cleaned = await self._cleaner(run, work_dir, agy_binary).clean("um fix the bug", "antigravity")
+
+        assert cleaned == "Fix the bug."
+        first, second = run.calls
+        assert _model_of(first["argv"]) == "Gemini 3.8 Flash (Low)"
+        assert _model_of(second["argv"]) == "Gemini 4 Hydrogen (Low)"
+        assert [arg for arg in second["argv"] if arg != "Gemini 4 Hydrogen (Low)"] == [
+            arg for arg in first["argv"] if arg != "Gemini 3.8 Flash (Low)"
+        ]
+        assert second["stdin"] == first["stdin"]
+        # One budget for both runs.
+        assert 0 < second["timeout"] <= first["timeout"] <= CLEANUP_TIMEOUT_SECONDS
+        (message,) = [r.getMessage() for r in caplog.records]
+        assert message.startswith("voice.cleanup_done kind=antigravity model=Gemini 4 Hydrogen (Low) ")
+
+    @pytest.mark.parametrize(
+        ("models", "listed"),
+        [
+            (AGY_HYDROGEN_MODELS, AGY_HYDROGEN_NAMES),
+            (None, ("Claude Sonnet 4.6 (Thinking)",)),
+        ],
+        ids=["same-pick", "nothing-usable-listed"],
+    )
+    async def test_an_unknown_model_with_no_other_pick_listed_is_not_retried(
+        self, work_dir, agy_binary, models, listed
+    ):
+        run = _Replies(_agy_unknown_model("whatever", listed), _agy_answer("Fix the bug."))
+        cleaner = self._cleaner(run, work_dir, agy_binary, models=models)
+
+        with pytest.raises(VoiceError) as excinfo:
+            await cleaner.clean("um fix the bug", "antigravity")
+
+        assert excinfo.value.code == "cleanup_failed"
+        assert len(run.calls) == 1
+        assert not cleaner.busy()
+
+    @pytest.mark.parametrize(
+        "first",
+        [
+            _jsonl({"event": "result", "result": {"status": "ERROR", "response": "", "error": "authentication required"}}, rc=1),
+            CmdResult(rc=-9, stdout=_agy_unknown_model("x", AGY_HYDROGEN_NAMES).stdout, stderr=b"", timed_out=True),
+        ],
+        ids=["other-error", "timed-out"],
+    )
+    async def test_other_failures_are_not_retried(self, work_dir, agy_binary, first):
+        run = _Replies(first, _agy_answer("Fix the bug."))
+
+        with pytest.raises(VoiceError):
+            await self._cleaner(run, work_dir, agy_binary).clean("um fix the bug", "antigravity")
+
+        assert len(run.calls) == 1
 
 
 class TestOpenCodeCommand:

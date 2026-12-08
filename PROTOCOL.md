@@ -1573,14 +1573,19 @@ Additive delta within proto-v7 (2026-11-03, voice transcript cleanup — web, An
       on stdin. ``codex login status`` runs first, inside the same 20 s
       budget: signed out is ``cleanup_failed`` at once. Only a run that
       exits 0 after ``turn.completed`` counts as a cleanup.
-    * ``antigravity``: ``agy --model <first Gemini Flash on low thinking
-      in the cached list, else gemini-3.8-flash-low> --input-format
+    * ``antigravity``: ``agy --model <first Gemini Hydrogen on low
+      thinking in the cached list, else the first Gemini Flash on low, else
+      the Hydrogen or Flash on the lowest thinking listed, else any other
+      Gemini on low, else gemini-4-hydrogen-low> --input-format
       stream-json --output-format stream-json --disable-slash-commands
       --settings antigravity-settings.json``. The settings file sets
       ``toolPermission: strict``, so headless ``agy`` denies every tool.
       The rules and the transcript go in one stream-json user message on
       stdin (``agy`` has no system-prompt option). Antigravity keeps the
-      run in its own local conversation history.
+      run in its own local conversation history. When ``agy`` rejects the
+      model as unknown, the cleanup runs once more, inside the same 20 s
+      budget, with a pick from the ``Available models:`` list in that
+      error.
   * Errors keep their codes; ``message`` names the CLI.
     ``cleanup_outdated`` also covers a Codex that rejects a flag or
     ignores ``model_instructions_file``, and an ``agy`` that rejects a
