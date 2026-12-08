@@ -26,6 +26,8 @@ OPENCODE_CHILD_UPDATES = "opencode/child-session-updates"
 OPENCODE_CHILD_UPDATE = "opencode/session/child_update"
 OPENCODE_CHILD_META = "opencode/child-session"
 OPENCODE_CLIENT_META: Mapping[str, Any] = {OPENCODE_CHILD_UPDATES: True}
+# ``session_info_update._meta`` key of a model-retry wait (see ``normalize.retry_status``).
+OPENCODE_RETRY_META = "opencode/retry"
 
 COPILOT_META = "github.com/copilot"
 COPILOT_SESSION_EVENT = "github.com/copilot/sessionEvent"

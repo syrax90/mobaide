@@ -458,6 +458,31 @@ final class ChatFrameFixtureTests: XCTestCase {
         XCTAssertNil(ChatForkResult(data: .object(fields)))
     }
 
+    func testRetryStaysUntilAPatchClearsIt() throws {
+        var timeline = try loaded()
+        for name in [
+            "events_batch", "events_remove", "events_sign_in", "events_background_cleared",
+            "events_limit_wait", "events_limit_wait_cleared", "events_subagent_running", "events_subagent_done",
+            "events_prompt_suggestions", "events_fork",
+        ] {
+            _ = timeline.apply(try server(name))
+        }
+
+        let result = timeline.apply(try server("events_retry"))
+
+        XCTAssertNil(result.sync)
+        XCTAssertEqual(timeline.seq, 63)
+        XCTAssertEqual(
+            timeline.state.retry,
+            ChatRetry(attempt: 2, retryAt: "2026-11-07T17:05:00+00:00", reason: "rate_limit", message: "Rate limit exceeded")
+        )
+
+        _ = timeline.apply(try server("events_retry_cleared"))
+
+        XCTAssertEqual(timeline.seq, 64)
+        XCTAssertNil(timeline.state.retry)
+    }
+
     func testResultsDecode() throws {
         guard case .result(let ok) = try server("result_ok") else { return XCTFail("result_ok is not a result") }
         XCTAssertEqual(ok, ChatResultFrame(

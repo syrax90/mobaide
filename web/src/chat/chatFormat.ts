@@ -1,4 +1,4 @@
-import type { BackgroundWork, ChatState } from './chatWire';
+import type { BackgroundWork, ChatRetry, ChatState } from './chatWire';
 
 /** "12s", "3m 05s", "1h 02m". */
 export function formatElapsed(ms: number): string {
@@ -70,6 +70,8 @@ export type StatusTone = 'muted' | 'accent' | 'danger';
 export interface StatusLine {
   text: string;
   tone: StatusTone;
+  /** What screen readers announce; by default the text without the ticking elapsed time. */
+  spoken?: string;
 }
 
 /** The top bar's second line, first match wins. */
@@ -86,6 +88,10 @@ export function chatStatusLine(
   if (state.status === 'loading') return { text: 'Opening the session…', tone: 'muted' };
   if (state.cancelling) return { text: 'Stopping…', tone: 'muted' };
   if (state.status === 'running') {
+    if (state.retry !== null) {
+      const text = retryStatusText(state.retry);
+      return { text, tone: 'muted', spoken: text };
+    }
     const started = state.turn_started_at === null ? Number.NaN : Date.parse(state.turn_started_at);
     // The turn waits only on background work it started (a Copilot async shell).
     const label = state.background === 'waiting' ? BACKGROUND_TEXT.waiting : 'Working';
@@ -97,6 +103,25 @@ export function chatStatusLine(
   if (state.status === 'error') return { text: 'Stopped', tone: 'danger' };
   if (state.background !== null) return { text: BACKGROUND_TEXT[state.background], tone: 'muted' };
   return { text: 'Ready', tone: 'muted' };
+}
+
+/**
+ * "Retry 2 at 5:30 PM · Rate limit": the model call failed and the agent retries it then.
+ * The time comes first: a narrow header cuts the end of the line.
+ */
+export function retryStatusText(retry: ChatRetry): string {
+  const reason =
+    retry.reason === 'rate_limit'
+      ? 'Rate limit'
+      : retry.reason === 'overloaded'
+        ? 'Model overloaded'
+        : // Not the agent's message: it can be long.
+          'Model error';
+  const at = retry.retry_at === null ? Number.NaN : Date.parse(retry.retry_at);
+  const time = Number.isNaN(at)
+    ? ''
+    : ` at ${new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+  return `Retry ${String(retry.attempt)}${time} · ${reason}`;
 }
 
 /** The turn ended but left work running; the composer still takes a message. */

@@ -59,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -249,13 +250,14 @@ fun ChatScreen(
             value = System.currentTimeMillis()
         }
     }
+    val context = LocalContext.current
     val statusLine = remember(ui.live, ui.state, ui.sessionClosed, ui.forking, now) {
         if (ui.sessionClosed) {
             ChatStatusLine("Session closed", ChatStatusTone.Muted)
         } else if (ui.forking && ui.live) {
             ChatStatusLine("Forking the chat…", ChatStatusTone.Muted)
         } else {
-            chatStatusLine(ui.live, ui.state, now)
+            chatStatusLine(ui.live, ui.state, now) { localTimeOfDay(context, it) }
         }
     }
 
@@ -821,7 +823,7 @@ private fun ChatTopBar(
                         overflow = TextOverflow.Ellipsis,
                         // Announces state changes only, not every tick of the elapsed time.
                         modifier = Modifier.semantics {
-                            contentDescription = statusLine.text.substringBefore(" · ")
+                            contentDescription = statusLine.spoken
                             liveRegion = LiveRegionMode.Polite
                         },
                     )

@@ -104,6 +104,7 @@ In a Claude chat, a turn can end while work it started still runs. The chat head
 OpenCode, GitHub Copilot and Antigravity chats follow background work too, from each agent's own signal:
 
 - **OpenCode 2.3+.** While a background subagent runs, the header shows "Working in background". Its tool calls show in the chat, with the subagent's name before the title.
+- **OpenCode (model retries).** When a model call fails with a retryable error (a rate limit, an overloaded provider), OpenCode waits and tries again. The header then shows the wait in place of "Working", for example "Retry 2 at 14:05 · Rate limit" in your local time. "Working" comes back when the next attempt starts. Wire details: the chat state key `retry` in PROTOCOL.md.
 - **GitHub Copilot.** While the reply is done but an attached background shell still holds the prompt, the header shows "Background task" with the elapsed time. Messages you send wait in the queue until the prompt ends.
 - **All three.** When finished background work (a subagent, a shell) wakes the agent after its answer, the chat shows that turn as running. You can stop it, and messages you send wait for it. Copilot reports the end of such a turn. For OpenCode and Antigravity, the turn ends after 20 s with no new output and no tool still running. After 10 minutes with no new output it ends even with a tool still running.
 

@@ -7372,3 +7372,201 @@ class TestMentions:
         assert user["text"] == text
         assert _file_chips(user) == _file_chips(live.of_type("user")[0])
         assert _file_chips(user) == ["src/config.json", "src/my notes.md", "docs/"]
+
+
+
+# OpenCode-like agent that waits on model retries, paced by files next to
+# argv[1]. The prompt text picks the scenario: ``answer`` (answers while a
+# retry shows), ``stale`` (a retry whose time has passed), ``wake`` (works on
+# by itself after the answer, waits on a retry, clears it on ".done").
+RETRY_AGENT = r"""
+import json, os, sys, time
+from datetime import datetime, timedelta, timezone
+base = sys.argv[1]
+
+def send(message):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+    sys.stdout.flush()
+
+def update(body):
+    send({"method": "session/update", "params": {"sessionId": "retry", "update": body}})
+
+def text(value):
+    update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": value}})
+
+def retry(attempt, seconds):
+    at = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+    update({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None if attempt is None else {
+        "attempt": attempt, "nextRetryAt": at, "error": {"message": "Rate limit exceeded", "status": 429}}}})
+
+def wait_for(path):
+    while not os.path.exists(path):
+        time.sleep(0.02)
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg or "method" not in msg:
+        continue
+    method = msg["method"]
+    if method == "initialize":
+        send({"id": msg["id"], "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"id": msg["id"], "result": {"sessionId": "retry"}})
+    elif method == "session/prompt":
+        prompt = " ".join(block.get("text", "") for block in msg["params"]["prompt"])
+        if prompt == "answer":
+            retry(1, 600)
+            text("Answered")
+            send({"id": msg["id"], "result": {"stopReason": "end_turn"}})
+            wait_for(base + ".late")
+            retry(2, 600)
+            update({"sessionUpdate": "session_info_update", "title": "Late"})
+        elif prompt == "stale":
+            retry(1, -600)
+            wait_for(base + ".answer")
+            text("Answered")
+            send({"id": msg["id"], "result": {"stopReason": "end_turn"}})
+        elif prompt == "wake":
+            text("Started")
+            send({"id": msg["id"], "result": {"stopReason": "end_turn"}})
+            wait_for(base + ".wake")
+            text("Woke")
+            retry(1, 600)
+            wait_for(base + ".done")
+            retry(None, 0)
+            text("Done")
+        elif prompt == "wake-retry":
+            text("Started")
+            send({"id": msg["id"], "result": {"stopReason": "end_turn"}})
+            wait_for(base + ".wake")
+            retry(1, 600)
+            wait_for(base + ".done")
+            retry(None, 0)
+            text("Done")
+    else:
+        send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+"""
+
+
+def _retry_patches(m: TimelineMirror) -> list[dict[str, Any] | None]:
+    """Every ``retry`` value the session sent, in order."""
+    return [
+        ev["patch"]["retry"]
+        for frame in m.frames
+        if frame["t"] == "events"
+        for ev in frame["events"]
+        if ev["type"] == "state" and "retry" in ev["patch"]
+    ]
+
+
+class TestModelRetry:
+    """OpenCode's wait to retry a failed model call shows as the ``retry``
+    state of the running turn, and goes when that turn's wait ends."""
+
+    async def test_opencodes_retries_show_in_order_then_clear_without_the_provider_response(
+        self, open_chat, monkeypatch
+    ):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_RETRY_DELAY", "0.2")
+        m = await open_chat(argv=fake_agent_argv("opencode"))
+        assert m.state["retry"] is None
+
+        await m.command("prompt", text="retry")
+        await m.until(_turn_done(m, "The model answered after two retries."))
+
+        shown = _retry_patches(m)
+        assert [r and (r["attempt"], r["reason"], r["message"]) for r in shown] == [
+            (1, "rate_limit", "Rate limit exceeded"),
+            (2, "rate_limit", "Rate limit exceeded"),
+            None,
+        ]
+        assert all(r is None or r["retry_at"].endswith("+00:00") for r in shown)
+        assert m.state["retry"] is None
+        sent = orjson.dumps(m.frames)
+        assert b"retryAfterMs" not in sent and b"rate_limit\\\"" not in sent
+
+    async def test_the_answer_ends_the_wait_and_a_retry_after_the_turn_shows_nothing(
+        self, open_chat, tmp_path
+    ):
+        base = tmp_path / "agent"
+        m = await open_chat(argv=[sys.executable, "-c", RETRY_AGENT, str(base)])
+
+        await m.command("prompt", text="answer")
+        await m.until(_turn_done(m, "Answered"))
+        assert m.state["retry"] is None
+        (tmp_path / "agent.late").touch()
+        await m.until(lambda: m.state.get("title") == "Late")
+
+        assert [r and r["attempt"] for r in _retry_patches(m)] == [1, None]
+        assert m.state["retry"] is None
+
+    async def test_stop_clears_the_wait(self, open_chat, monkeypatch):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_RETRY_DELAY", "30")
+        m = await open_chat(argv=fake_agent_argv("opencode"))
+        await m.command("prompt", text="retry")
+        await m.until(lambda: m.state.get("retry") is not None)
+
+        await m.command("cancel")
+        await m.until(lambda: m.status == "ready")
+
+        assert m.state["retry"] is None
+
+    async def test_a_wait_the_agent_never_clears_goes_after_its_retry_time(
+        self, open_chat, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(session_mod, "RETRY_STALE_SECONDS", 0.0)
+        base = tmp_path / "agent"
+        m = await open_chat(argv=[sys.executable, "-c", RETRY_AGENT, str(base)])
+
+        await m.command("prompt", text="stale")
+        await m.until(lambda: len(_retry_patches(m)) == 2)
+
+        assert [r and r["attempt"] for r in _retry_patches(m)] == [1, None]
+        assert m.status == "running"
+        (tmp_path / "agent.answer").touch()
+        await m.until(_turn_done(m, "Answered"))
+
+    async def test_a_retry_wait_keeps_a_turn_the_agent_woke_for_open(
+        self, open_chat, wake_windows, tmp_path
+    ):
+        base = tmp_path / "agent"
+        m = await open_chat(
+            argv=[sys.executable, "-c", RETRY_AGENT, str(base)],
+            wakes_after_turn=True,
+            client_meta=OPENCODE_CLIENT_META,
+        )
+        await m.command("prompt", text="wake")
+        await m.until(_turn_done(m, "Started"))
+        (tmp_path / "agent.wake").touch()
+        await m.until(lambda: m.status == "running" and m.state.get("retry") is not None)
+
+        assert wake_windows.elapse() == 1
+
+        assert m.status == "running"
+        assert wake_windows.pending == 1
+        (tmp_path / "agent.done").touch()
+        await m.until(lambda: _says(m, "Done") and m.state.get("retry") is None)
+        assert wake_windows.elapse() == 1
+        await m.until(lambda: m.status == "ready")
+        assert m.session.to_info().attention == "turn_finished"
+
+    async def test_a_retry_that_comes_first_after_the_answer_starts_a_turn_of_its_own(
+        self, open_chat, wake_windows, tmp_path
+    ):
+        base = tmp_path / "agent"
+        m = await open_chat(
+            argv=[sys.executable, "-c", RETRY_AGENT, str(base)],
+            wakes_after_turn=True,
+            client_meta=OPENCODE_CLIENT_META,
+        )
+        await m.command("prompt", text="wake-retry")
+        await m.until(_turn_done(m, "Started"))
+        assert m.state["retry"] is None
+
+        (tmp_path / "agent.wake").touch()
+        await m.until(lambda: m.status == "running" and m.state.get("retry") is not None)
+
+        assert m.state["retry"]["attempt"] == 1
+        (tmp_path / "agent.done").touch()
+        await m.until(lambda: _says(m, "Done") and m.state.get("retry") is None)
+        assert wake_windows.elapse() == 1
+        await m.until(lambda: m.status == "ready")

@@ -861,6 +861,19 @@ Additive delta within proto-v7 (2026-11-21): **one route, one response field. No
 * Claude Code and Codex have no presence signal, so a session open in their terminal app cannot be blocked. Delete of an active session is implementation-defined in ACP. The confirm text asks the user to close it there first.
 * On the relay it runs aside from the tunnel reader, like the list: its first call can start the agent process.
 
+### Delta 2026-12-08: chat retry status
+
+Additive delta within proto-v7 (2026-12-08): **one chat state key. No version bump; `central_server` is untouched.**
+
+| Where | Change |
+|-------|--------|
+| State key `retry` | `{attempt, retry_at?, reason, message?}` or `null` (default). Set while the running turn waits to retry a failed model call. `attempt` is an integer ≥ 1. `retry_at` is ISO 8601 UTC, left out when the agent sent no valid time. `reason` is an open string: `rate_limit`, `overloaded`, or `error`; clients read any other value as `error`. `message` is the agent's error text on one line, at most 160 characters, left out when empty. |
+
+* Source: OpenCode's `session_info_update` with `_meta["opencode/retry"]` (`{attempt, nextRetryAt, error: {type, message, status?}}`) on the root session, or `null` when the next attempt starts. `reason` is `rate_limit` for HTTP status 429 or an error type that contains "rate", `overloaded` for 503, 529 or an error type that contains "overload", else `error`. An unknown shape changes nothing. The provider's raw response body and `retryAfterMs` are never forwarded. Subagent (child session) retries are not shown. Other agents send no such signal today; the key is agent-neutral so they can fill it later.
+* The agent sets `retry` only while `status` is `running`. It clears it when the `session/prompt` answer arrives (also when the answer still carries a retry), and whenever `status` leaves `running` (Stop, end of a self or external turn, `new_conversation`, `restart`, an agent exit). With no clear from the agent, it clears 60 s after `retry_at` (OpenCode keeps the wait after an interrupt).
+* A self turn (OpenCode woken by a subagent) does not end on the 20 s quiet timer while a retry waits: it ends no earlier than 20 s after `retry_at`. A retry wait that comes first, before any content of a turn OpenCode starts by itself, starts that self turn.
+* Clients show it in the chat header in place of "Working" (also in place of "Background task"): "Retry 2 at <local time> · Rate limit", "Retry 2 at <local time> · Model overloaded", or "Retry 2 at <local time> · Model error" for any other `reason`. The time comes first, because a narrow header cuts the end of the line. Clients do not show `message` in the header: a long one would push out the retry time. Without `retry_at` the " at <local time>" part is left out. No push alert; the session row's `activity` stays `working`. Older clients ignore the key and show "Working".
+
 ### Delta 2026-11-21: Claude chat continues after a usage limit
 
 Additive delta within proto-v7 (2026-11-21): **one chat state key. No version bump; `central_server` is untouched.**
@@ -1456,7 +1469,7 @@ Chat sessions use the same `/ws/session/{id}` and `CH_SESSION_IO` channel. Two f
 | `events` | `epoch`, `seq`, `events[]` with own `seq` | Apply in order: `item` (upsert by `id`), `append` (add `text` to an item), `remove` (drop the item with that `id`; an unknown `id` is a no-op), `state` (shallow-merge `patch`). Skip an unknown event type but count its `seq`. On a gap or another epoch, send `sync`. |
 | `result` | `id`, `ok`, `data?`, `error?` | Resolve the command with that `id`; ignore others. |
 
-* State keys: `status`, `error`, `agent`, `title`, `cwd`, `acp_session_id`, `config`, `commands`, `usage`, `plan`, `requests`, `queue`, `prompt_caps`, `turn_started_at`, `cancelling`, `steering` (Delta 2026-11-08), `background` (Delta 2026-11-16), `new_conversation` (Delta 2026-11-18), `limit_wait` (Delta 2026-11-21), `prompt_suggestions` (Delta 2026-11-27), `fork` (Delta 2026-11-27 "fork a chat").
+* State keys: `status`, `error`, `agent`, `title`, `cwd`, `acp_session_id`, `config`, `commands`, `usage`, `plan`, `requests`, `queue`, `prompt_caps`, `turn_started_at`, `cancelling`, `steering` (Delta 2026-11-08), `background` (Delta 2026-11-16), `new_conversation` (Delta 2026-11-18), `limit_wait` (Delta 2026-11-21), `prompt_suggestions` (Delta 2026-11-27), `fork` (Delta 2026-11-27 "fork a chat"), `retry` (Delta 2026-12-08 "chat retry status").
 * Item types: `user`, `agent` (`fork_point`: Delta 2026-11-27 "fork a chat"), `thought`, `tool`, `notice`, `compaction`, `turn_end`, `error`, `subagent` (Delta 2026-11-25). Tool content parts: `text`, `diff` (a unified diff the agent computes), `image`, `link`, `resource`, `terminal`.
 * Bounds: text parts 32 KB, message texts 256 KB, diffs 48 KB / 1 200 lines, a snapshot ~2 MB (`truncated` marks dropped older items).
 * Attention works as for terminal sessions: a pending request raises `awaiting_permission`, a finished turn `turn_finished`, an agent exit `ended` (`exit_reason: process_exited`). A Claude chat raises `turn_finished` from Claude Code hooks (Delta 2026-11-15). An RPC error on the user's own prompt raises `turn_failed` (not after Stop, not on process death, not when a queued prompt starts next, not when a usage-limit wait is armed (Delta 2026-11-21)).
