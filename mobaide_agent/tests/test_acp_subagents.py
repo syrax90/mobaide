@@ -199,15 +199,41 @@ class TestMessages:
         assert nested.result == "Two tests fail."
         assert parent.task is None
 
-    def test_a_new_task_for_a_reused_child_drops_its_earlier_answer(self):
+    def test_a_follow_up_to_a_running_child_keeps_its_task_checklist_and_answer(self):
         subs = Subagents()
         child = _announced(subs)
         subs.message(_message(ROOT, "c1", "Find the handler."))
+        child.plan = [{"content": "Find the handler", "status": "in_progress"}]
+        subs.message(_message("c1", ROOT, "Reading login.py now."))
+
+        assert subs.message(_message(ROOT, "c1", "Also check the logout handler.")) is None
+
+        assert (child.task, child.result) == ("Find the handler.", "Reading login.py now.")
+        assert child.plan == [{"content": "Find the handler", "status": "in_progress"}]
+
+    @pytest.mark.parametrize("running_first", [False, True], ids=["task-then-running", "running-then-task"])
+    def test_a_new_task_for_a_reused_idle_child_drops_its_earlier_answer_and_checklist(
+        self, running_first
+    ):
+        subs = Subagents()
+        child = _announced(subs)
+        subs.message(_message(ROOT, "c1", "Find the handler."))
+        child.plan = [{"content": "Find the handler", "status": "completed"}]
         subs.message(_message("c1", ROOT, "It is in login.py."))
+        subs.lifecycle(ROOT, ROOT, _update(state={"state": "idle", "stopReason": "end_turn"}), replay=False)
 
+        running = _update(state={"state": "running"})
+        if running_first:
+            subs.lifecycle(ROOT, ROOT, running, replay=False)
         subs.message(_message(ROOT, "c1", "Now fix it."))
+        if not running_first:
+            subs.lifecycle(ROOT, ROOT, running, replay=False)
 
-        assert (child.task, child.result) == ("Now fix it.", None)
+        assert (child.task, child.result, child.plan) == ("Now fix it.", None, [])
+        # The new run's own follow-up is not a new task.
+        child.plan = [{"content": "Fix it", "status": "in_progress"}]
+        assert subs.message(_message(ROOT, "c1", "Keep the old name.")) is None
+        assert (child.task, child.plan) == ("Now fix it.", [{"content": "Fix it", "status": "in_progress"}])
 
 
 class TestAnswerFromTheLastMessage:
