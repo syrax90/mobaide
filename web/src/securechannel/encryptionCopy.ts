@@ -125,6 +125,8 @@ export const REMOVE_COPY = {
   notSaved: 'Not saved: too many orders wait. Remove it in the devices of this computer later.',
   refused: 'Not removed. The computer refused the order.',
   olderAgent: 'Not removed. Update Mobaide on this computer.',
+  /** Neither the agent list nor the saved keys could be read: no order was sent or saved. */
+  failed: 'The remove orders could not be saved. Remove it in the devices of each computer.',
   done: 'Done',
 } as const;
 

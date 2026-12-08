@@ -1,7 +1,7 @@
 import { QueryObserver, hashKey, type QueryClient } from '@tanstack/react-query';
 import { listAgents, type Agent } from '../api/agentRepository';
 import { queryKeys } from '../lib/queryKeys';
-import { anyOrdersWait, flushOrders, ordersWaitFor } from './orders';
+import { anyOrdersWait, flushOrders, onOrderKept, ordersWaitFor } from './orders';
 
 /** While an agent stays online and orders still wait for it, try again this often. */
 export const RETRY_AFTER_MS = 30_000;
@@ -80,6 +80,13 @@ export function watchAgentListForOrders(client: QueryClient): () => void {
   };
 
   run();
+  // An order that went into the queue now, for an agent that the list shows
+  // online (no answer, a 5xx, a 429): it was just tried, so again in 30 s.
+  const stopKept = onOrderKept((agentId) => {
+    if (stopped || !onlineNow(agentId)) return;
+    lastEnded.set(agentId, Date.now());
+    scheduleRetry(agentId, RETRY_AFTER_MS);
+  });
   const stopListening = client.getQueryCache().subscribe((event) => {
     if (event.type === 'updated' && event.action.type === 'success' && event.query.queryHash === hash) {
       run();
@@ -88,6 +95,7 @@ export function watchAgentListForOrders(client: QueryClient): () => void {
 
   return () => {
     stopped = true;
+    stopKept();
     stopListening();
     stopKeeping();
     for (const agentId of [...retries.keys()]) clearRetry(agentId);

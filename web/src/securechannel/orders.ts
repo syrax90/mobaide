@@ -43,9 +43,26 @@ export function endsOrder(response: AgentResponse): boolean {
   );
 }
 
+const keptListeners = new Set<(agentId: string) => void>();
+
+/**
+ * Called with the agent ID each time an order goes into the queue. The watcher
+ * uses it to try again later when the agent stays online.
+ */
+export function onOrderKept(listener: (agentId: string) => void): () => void {
+  keptListeners.add(listener);
+  return () => {
+    keptListeners.delete(listener);
+  };
+}
+
 /** `false` when the queue is full or missing: the order was not saved. */
 function keep(userId: string, order: QueuedOrder): boolean {
-  return queue !== null && queue.append(userId, order);
+  const saved = queue !== null && queue.append(userId, order);
+  if (saved) {
+    for (const listener of [...keptListeners]) listener(order.agent_id);
+  }
+  return saved;
 }
 
 function flushKey(userId: string, agentId: string): string {

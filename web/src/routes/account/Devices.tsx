@@ -13,6 +13,7 @@ import { ErrorState } from '../../components/ErrorState';
 import { Modal } from '../../components/Modal';
 import { queryKeys } from '../../lib/queryKeys';
 import {
+  accountPinnedAgentIds,
   orderAccountDeviceRemoval,
   orderedAtNow,
   type ComputerRemoval,
@@ -35,8 +36,16 @@ function removalText(outcome: RemoveOutcome): string {
   }
 }
 
-/** The remove orders of an account device removal: sending, or one result for each computer. */
-type Removal = { kind: 'sending' } | { kind: 'done'; results: ComputerRemoval<Agent>[] };
+type RemovalComputer = Pick<Agent, 'agentId' | 'name' | 'online'>;
+
+/**
+ * The remove orders of an account device removal: sending, one result for
+ * each computer, or failed (no order could be sent or saved).
+ */
+type Removal =
+  | { kind: 'sending' }
+  | { kind: 'done'; results: ComputerRemoval<RemovalComputer>[] }
+  | { kind: 'failed' };
 
 export function Devices() {
   const queryClient = useQueryClient();
@@ -62,6 +71,37 @@ export function Devices() {
     queryFn: listDevices,
   });
 
+  // Each encrypted computer gets a remove order, now or from the queue. Without
+  // the agent list, every pinned computer gets one in the queue, named by its ID.
+  const removeFromComputers = async (
+    deviceId: string,
+    orderedAt: number,
+  ): Promise<Removal | null> => {
+    let computers: readonly RemovalComputer[];
+    try {
+      computers = await queryClient.fetchQuery({
+        queryKey: queryKeys.agents(),
+        queryFn: listAgents,
+        staleTime: 0,
+      });
+    } catch {
+      const pinned = await accountPinnedAgentIds();
+      if (pinned === null) return { kind: 'failed' };
+      computers = pinned.map((agentId) => ({ agentId, name: agentId, online: false }));
+    }
+    try {
+      const results = await orderAccountDeviceRemoval(
+        deviceId,
+        currentDeviceId,
+        computers,
+        orderedAt,
+      );
+      return results.length === 0 ? null : { kind: 'done', results };
+    } catch {
+      return { kind: 'failed' };
+    }
+  };
+
   const revoke = useMutation({
     mutationFn: ({ deviceId }: { deviceId: string; orderedAt: number }) => revokeDevice(deviceId),
     // Refetch rather than removing the row locally: revoking is idempotent
@@ -73,17 +113,9 @@ export function Devices() {
       // remove order, from the queue when it is offline, and shows its result.
       if (deviceId !== currentDeviceId) {
         setRemoval({ kind: 'sending' });
-        void queryClient
-          .fetchQuery({ queryKey: queryKeys.agents(), queryFn: listAgents, staleTime: 0 })
-          .then((agents) => orderAccountDeviceRemoval(deviceId, currentDeviceId, agents, orderedAt))
-          .then(
-            (results) => {
-              setRemoval(results.length === 0 ? null : { kind: 'done', results });
-            },
-            () => {
-              setRemoval(null);
-            },
-          );
+        void removeFromComputers(deviceId, orderedAt).then(setRemoval, () => {
+          setRemoval({ kind: 'failed' });
+        });
       }
       await queryClient.invalidateQueries({ queryKey: queryKeys.devices() });
     },
@@ -138,7 +170,8 @@ export function Devices() {
           <h2 id="account-removal-title" ref={removalTitleRef} tabIndex={-1}>
             {removal.kind === 'sending'
               ? REMOVE_COPY.sendingTitle
-              : removal.results.every(({ outcome }) => outcome.kind === 'sent')
+              : removal.kind === 'done' &&
+                  removal.results.every(({ outcome }) => outcome.kind === 'sent')
                 ? REMOVE_COPY.resultTitleAll
                 : REMOVE_COPY.resultTitleNotAll}
           </h2>
@@ -148,24 +181,30 @@ export function Devices() {
             </p>
           ) : (
             <>
-              <ul className="approval-results" role="status">
-                {removal.results.map(({ computer, outcome }) => (
-                  <li key={computer.agentId}>
-                    <span className="approval-result-name">{computer.name}</span>
-                    <span
-                      className={
-                        outcome.kind === 'sent'
-                          ? 'approval-result-ok'
-                          : outcome.kind === 'queued'
-                            ? 'approval-result-waiting'
-                            : 'approval-result-refused'
-                      }
-                    >
-                      {removalText(outcome)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              {removal.kind === 'failed' ? (
+                <p className="approval-result-refused" role="status">
+                  {REMOVE_COPY.failed}
+                </p>
+              ) : (
+                <ul className="approval-results" role="status">
+                  {removal.results.map(({ computer, outcome }) => (
+                    <li key={computer.agentId}>
+                      <span className="approval-result-name">{computer.name}</span>
+                      <span
+                        className={
+                          outcome.kind === 'sent'
+                            ? 'approval-result-ok'
+                            : outcome.kind === 'queued'
+                              ? 'approval-result-waiting'
+                              : 'approval-result-refused'
+                        }
+                      >
+                        {removalText(outcome)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <div className="button-row">
                 <button
                   type="button"

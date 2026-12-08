@@ -139,7 +139,14 @@ class SecureOrders(
                 val waiting = withContext(io) { liveOrders(userId) }.mapTo(HashSet()) { it.agent_id }
                 for (agent in agents) {
                     if (!agent.online || agent.agent_id !in waiting) continue
-                    if (nowMs() - (lastDrainMs[agent.agent_id] ?: 0L) < RETRY_AFTER_MS) continue
+                    // A running pass schedules its own retry when it ends.
+                    if (drainLocks[agent.agent_id]?.isLocked == true) continue
+                    // A pass ran a short time ago: the next one comes when the gap is over.
+                    val sinceLastDrain = nowMs() - (lastDrainMs[agent.agent_id] ?: 0L)
+                    if (sinceLastDrain < RETRY_AFTER_MS) {
+                        scheduleRetry(agent.agent_id, (RETRY_AFTER_MS - sinceLastDrain).coerceAtMost(RETRY_AFTER_MS))
+                        continue
+                    }
                     scope.launch { drain(agent.agent_id) }
                 }
             }
@@ -265,8 +272,12 @@ class SecureOrders(
     suspend fun drain(agentId: String) {
         val lock = drainLocks.getOrPut(agentId) { Mutex() }
         lock.withLock {
-            lastDrainMs[agentId] = nowMs()
-            sendQueued(agentId)
+            // The gap to the next pass counts from the end of this one, as on web and iOS.
+            try {
+                sendQueued(agentId)
+            } finally {
+                lastDrainMs[agentId] = nowMs()
+            }
         }
         if (isOnline(agentId) && hasOrders(agentId)) scheduleRetry(agentId)
     }
@@ -282,13 +293,14 @@ class SecureOrders(
         }
     }
 
-    /** One more pass for [agentId] after [RETRY_AFTER_MS], unless one already waits. */
-    private fun scheduleRetry(agentId: String) {
+    /** One more pass for [agentId] after [delayMs], unless one already waits. */
+    private fun scheduleRetry(agentId: String, delayMs: Long = RETRY_AFTER_MS) {
         if (retryJobs.containsKey(agentId)) return
         val userId = validUserId() ?: return
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            delay(RETRY_AFTER_MS)
+            delay(delayMs)
             retryJobs.remove(agentId, coroutineContext.job)
+            if (drainLocks[agentId]?.isLocked == true) return@launch
             if (validUserId() == userId && isOnline(agentId) && hasOrders(agentId)) drain(agentId)
         }
         if (retryJobs.putIfAbsent(agentId, job) == null) job.start() else job.cancel()

@@ -180,6 +180,20 @@ export async function setRefuseBrowsers(agentId: string, refuse: boolean): Promi
   return body?.refuse_browsers === true;
 }
 
+/**
+ * The agents that this device has a pinned key for under the signed-in
+ * account, or `null` when the key store cannot be read.
+ */
+export async function accountPinnedAgentIds(): Promise<string[] | null> {
+  const keys = await accountDeviceKey();
+  if (keys.kind === 'unavailable') return null;
+  try {
+    return [...(await keys.store.pinnedAgentKeys(keys.userId)).keys()];
+  } catch {
+    return null;
+  }
+}
+
 export interface ComputerRemoval<T> {
   computer: T;
   outcome: RemoveOutcome;
@@ -200,14 +214,9 @@ export async function orderAccountDeviceRemoval<T extends { agentId: string; onl
 ): Promise<ComputerRemoval<T>[]> {
   const target = deviceId.toLowerCase();
   if (target === ownDeviceId.toLowerCase() || !isValidDeviceId(target)) return [];
-  const keys = await accountDeviceKey();
-  if (keys.kind === 'unavailable') return [];
-  let pinned: ReadonlySet<string>;
-  try {
-    pinned = new Set((await keys.store.pinnedAgentKeys(keys.userId)).keys());
-  } catch {
-    return [];
-  }
+  const pinnedIds = await accountPinnedAgentIds();
+  if (pinnedIds === null) return [];
+  const pinned = new Set(pinnedIds);
   const once = new Map<string, T>();
   for (const computer of computers) {
     if (pinned.has(computer.agentId) && !once.has(computer.agentId)) {

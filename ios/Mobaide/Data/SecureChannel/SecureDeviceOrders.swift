@@ -60,6 +60,8 @@ actor SecureDeviceOrders {
     private var flushAfterOpenPending: Set<String> = []
     /// When the last flush of each agent ended.
     private var lastFlushEnded: [String: Date] = [:]
+    /// The number of the newest pass of each agent: only that pass clears its tail.
+    private var flushGenerations: [String: Int] = [:]
     /// The last agent list, for the retry while an agent stays online.
     private var lastAgents: [AgentSummaryResponse] = []
     private var retryTask: Task<Void, Never>?
@@ -134,6 +136,9 @@ actor SecureDeviceOrders {
         if let answer = await flush(agentId: agentId)[entry.request_id] {
             return (entry.request_id, .answered(answer))
         }
+        // An online computer kept the order (no answer, or an answer that
+        // keeps it): try again later, also when the agent list stays the same.
+        scheduleRetry(after: Self.retryAfter)
         return (entry.request_id, .queued)
     }
 
@@ -244,6 +249,11 @@ actor SecureDeviceOrders {
 
     private func enqueueFlush(agentId: String, afterOpen: Bool) -> Task<[String: AgentChannelResponse], Never> {
         let previous = flushTails[agentId]
+        let generation = flushGenerations[agentId, default: 0] + 1
+        flushGenerations[agentId] = generation
+        // The body runs on this actor, after this method returns: `flushTails`
+        // holds the task by then. The last pass clears it before it returns its
+        // answers, so a caller that awaited it never sees a stale tail.
         let task = Task {
             _ = await previous?.value
             if afterOpen {
@@ -251,15 +261,12 @@ actor SecureDeviceOrders {
             }
             let answers = await self.sendEntries(agentId: agentId)
             self.lastFlushEnded[agentId] = self.now()
+            if self.flushGenerations[agentId] == generation {
+                self.flushTails[agentId] = nil
+            }
             return answers
         }
         flushTails[agentId] = task
-        Task {
-            _ = await task.value
-            if self.flushTails[agentId] == task {
-                self.flushTails[agentId] = nil
-            }
-        }
         return task
     }
 
