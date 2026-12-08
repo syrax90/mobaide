@@ -101,12 +101,21 @@ struct SecureChannelKeyStore: Sendable {
         }
     }
 
-    /// Deletes the device key and every pinned agent key of one account.
+    /// Deletes the device key and every pinned agent key of one account, and
+    /// with them its order queue and its marks of approvals on the way.
     func deleteAccount(userId: String) {
         Self.lock.withLock {
             keychain.removeValue(forKey: Self.deviceKeyName(userId))
             keychain.removeValue(forKey: Self.agentKeysName(userId))
+            keychain.removeValue(forKey: SecureOrderQueue.queueItem(userId))
+            keychain.removeValue(forKey: SecureOrderQueue.marksItem(userId))
         }
+    }
+
+    /// True when no item of the account's order state is left.
+    func orderStateDeleted(userId: String) -> Bool {
+        keychain.read(forKey: SecureOrderQueue.queueItem(userId)) == .notFound
+            && keychain.read(forKey: SecureOrderQueue.marksItem(userId)) == .notFound
     }
 
     private func checkPublicKey(_ publicKey: Data) throws {

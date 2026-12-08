@@ -67,6 +67,13 @@ final class AgentListModel {
     /// before its scanner.
     private(set) var secureIntro: AgentSummaryResponse?
 
+    /// The pairing sheet shows the approval of another device: a scanned or
+    /// pasted approval code.
+    private(set) var deviceApproval: DeviceApprovalModel?
+    /// The pairing sheet shows this device's own approval code, from
+    /// "Approve from another device".
+    private(set) var deviceLink: DeviceLinkModel?
+
     /// The agent key and the one-time secret of a scanned version 2 code. In
     /// memory only, and only until the flow that scanned it ends.
     private struct PendingSecret {
@@ -92,6 +99,8 @@ final class AgentListModel {
     private let router: Router
     private let secureEnrolment: SecureEnrolment?
     private let secureChannelStatus: SecureChannelStatus?
+    private let makeDeviceApproval: (@MainActor () -> DeviceApprovalModel)?
+    private let makeDeviceLink: (@MainActor () -> DeviceLinkModel)?
     private let relayServerURL: String
     private let sleeper: any Sleeper
     private let now: @Sendable () -> Date
@@ -105,12 +114,16 @@ final class AgentListModel {
         router: Router,
         secureEnrolment: SecureEnrolment? = nil,
         secureChannelStatus: SecureChannelStatus? = nil,
+        makeDeviceApproval: (@MainActor () -> DeviceApprovalModel)? = nil,
+        makeDeviceLink: (@MainActor () -> DeviceLinkModel)? = nil,
         relayServerURL: String = AppConfig.centralServerURL,
         sleeper: any Sleeper = ContinuousSleeper(),
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.secureEnrolment = secureEnrolment
         self.secureChannelStatus = secureChannelStatus
+        self.makeDeviceApproval = makeDeviceApproval
+        self.makeDeviceLink = makeDeviceLink
         self.relayServerURL = relayServerURL
         self.agentRepository = agentRepository
         self.authRepository = authRepository
@@ -298,10 +311,38 @@ final class AgentListModel {
         secureIntro = nil
     }
 
-    /// Scanner delivered a raw QR string: a version 1 or version 2 code, or a
-    /// pairing link. Parse → expiry → TOFU → confirm. The pairing sheet stays
-    /// open; only its content swaps.
+    var canApproveFromDevice: Bool { makeDeviceLink != nil }
+
+    /// "Approve from another device": this device's approval code in the
+    /// same sheet, in place of the steps.
+    func startDeviceLink() {
+        guard let makeDeviceLink else { return }
+        secureIntro = nil
+        let link = makeDeviceLink()
+        deviceLink = link
+        link.start()
+    }
+
+    /// The flows that must not close by a swipe.
+    var isPairingBusy: Bool {
+        qrPairing.isClaiming || deviceApproval?.isBusy == true || deviceLink?.isBusy == true
+    }
+
+    /// Scanner or paste box delivered a raw string: a version 1 or version 2
+    /// code, a pairing link, or an approval code of another device. Parse →
+    /// expiry → TOFU → confirm. The pairing sheet stays open; only its
+    /// content swaps.
     func onScanResult(_ raw: String) {
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(DeviceLink.codeTag + "|") {
+            guard let makeDeviceApproval else {
+                qrPairing = .error("This code needs a newer Mobaide app.")
+                return
+            }
+            let approval = makeDeviceApproval()
+            approval.onCode(raw)
+            deviceApproval = approval
+            return
+        }
         switch PairingPayload.parse(raw) {
         case nil:
             qrPairing = .error("Scanned QR is not a Mobaide pairing code.")
@@ -721,6 +762,9 @@ final class AgentListModel {
         secureIntro = nil
         pendingSecret = nil
         qrPairing = .idle
+        deviceApproval = nil
+        deviceLink?.cancel()
+        deviceLink = nil
     }
 
     // MARK: - 60 s waiting-for-online watcher

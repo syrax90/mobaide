@@ -30,6 +30,7 @@ from mobaide.secure_channel.connections import (
     SecureConnection,
     parse_json_object,
 )
+from mobaide.secure_channel.orders import is_secure_api_path, run_order
 from mobaide.secure_channel.store import DeviceRecord
 
 if TYPE_CHECKING:
@@ -86,6 +87,13 @@ class RequestIdMemory:
             return "full"
         seen[request_id] = now
         return "new"
+
+    def release(self, device_key: str, request_id: str) -> None:
+        """Forget the ID of a request that changed nothing, so that its repeat
+        runs instead of getting "duplicate"."""
+        seen = self._seen.get(device_key)
+        if seen is not None:
+            seen.pop(request_id, None)
 
 
 def record_device_enrolled(record: DeviceRecord) -> None:
@@ -538,6 +546,25 @@ class _RequestsHandler:
                     platform=conn.platform,
                 )
             await self._respond(request_id, status, response_body)
+
+        secure = client._secure
+        if is_secure_api_path(path):
+            # An order that fails changes nothing. A device keeps it in its
+            # queue and sends it again with the same ID; "duplicate" would
+            # make the device drop an order that never ran.
+            if secure is None:
+                client._request_ids.release(conn.device_key, request_id)
+                await reply(503, {"detail": "Agent is reconnecting"})
+                return
+            try:
+                status, response_body = run_order(secure, conn, method, path, body)
+            except Exception:
+                client._request_ids.release(conn.device_key, request_id)
+                raise
+            if status >= 500:
+                client._request_ids.release(conn.device_key, request_id)
+            await reply(status, response_body)
+            return
 
         ctrl: dict[str, Any] = {
             "type": "proxy_request",

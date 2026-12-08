@@ -99,7 +99,7 @@ fun AgentSecurityAction(
     modifier: Modifier = Modifier,
 ) {
     when (state) {
-        is AgentSecurityState.Encrypted, AgentSecurityState.UpdateComputer -> Unit
+        is AgentSecurityState.Encrypted, AgentSecurityState.UpdateComputer, is AgentSecurityState.BrowsersRefused -> Unit
         AgentSecurityState.KeysUnreadable -> PixelTextButton(
             onClick = onRetryKeys,
             modifier = modifier.testTag("agent_security_retry"),
@@ -107,6 +107,7 @@ fun AgentSecurityAction(
         AgentSecurityState.NotEncrypted,
         AgentSecurityState.OtherAccount,
         is AgentSecurityState.DeviceRemoved,
+        is AgentSecurityState.ApprovalPending,
         is AgentSecurityState.KeyChanged,
         -> PixelTextButton(
             onClick = onSecure,
@@ -115,18 +116,26 @@ fun AgentSecurityAction(
     }
 }
 
+/**
+ * The steps of "Secure this computer": scan an enrolment code, or, when
+ * [onGetApproval] is set, get the keys from another device of the account.
+ * A changed key needs a pairing at the computer, so it offers only the scan.
+ */
 @Composable
 fun SecureStepsDialog(
     state: AgentSecurityState,
     onScan: () -> Unit,
     onDismiss: () -> Unit,
+    onGetApproval: (() -> Unit)? = null,
 ) {
+    val offerApproval = onGetApproval != null && state !is AgentSecurityState.KeyChanged
     PixelAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
                 when (state) {
                     is AgentSecurityState.DeviceRemoved -> SecureChannelCopy.DEVICE_REMOVED
+                    is AgentSecurityState.ApprovalPending -> SecureChannelCopy.APPROVAL_PENDING
                     is AgentSecurityState.KeyChanged -> SecureChannelCopy.KEY_CHANGED
                     AgentSecurityState.OtherAccount -> SecureChannelCopy.OTHER_ACCOUNT
                     else -> SecureChannelCopy.SECURE_ACTION
@@ -134,12 +143,25 @@ fun SecureStepsDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (state is AgentSecurityState.ApprovalPending) {
+                    Text(SecureChannelCopy.approvalPendingDetail(state.approverName))
+                }
                 if (state is AgentSecurityState.KeyChanged) {
                     Text(SecureChannelCopy.KEY_CHANGED_STEPS)
                 } else {
                     Text(SecureChannelCopy.STEP_RUN)
                     Text(SecureChannelCopy.STEP_SCAN)
+                }
+                if (offerApproval) {
+                    Text(SecureChannelCopy.GET_APPROVAL_HINT)
+                    PixelTextButton(
+                        onClick = { onGetApproval?.invoke() },
+                        modifier = Modifier.testTag("secure_steps_get_approval"),
+                    ) { Text(SecureChannelCopy.GET_APPROVAL_ACTION) }
                 }
             }
         },
@@ -284,12 +306,21 @@ fun AgentSecuritySection(
                 Note(SecureChannelCopy.STEP_RUN)
                 Note(SecureChannelCopy.STEP_SCAN)
             }
+            // An approval that never arrives must not leave the user without a path: the pairing steps stay.
+            is AgentSecurityState.ApprovalPending -> {
+                Note(SecureChannelCopy.approvalPendingDetail(state.approverName))
+                Note(SecureChannelCopy.STEP_RUN)
+                Note(SecureChannelCopy.STEP_SCAN)
+            }
+            is AgentSecurityState.BrowsersRefused -> Note(SecureChannelCopy.BROWSERS_REFUSED_STEPS)
             is AgentSecurityState.KeyChanged -> Note(SecureChannelCopy.KEY_CHANGED_STEPS)
             AgentSecurityState.UpdateComputer, AgentSecurityState.KeysUnreadable -> Unit
         }
         val fingerprint = when (state) {
             is AgentSecurityState.Encrypted -> state.fingerprint
             is AgentSecurityState.DeviceRemoved -> state.fingerprint
+            is AgentSecurityState.ApprovalPending -> state.fingerprint
+            is AgentSecurityState.BrowsersRefused -> state.fingerprint
             is AgentSecurityState.KeyChanged -> state.fingerprint
             else -> null
         }
@@ -381,6 +412,18 @@ fun SecureChannelNotice(
             color = MaterialTheme.colorScheme.onErrorContainer,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
+        val detail = when (state) {
+            is AgentSecurityState.ApprovalPending -> SecureChannelCopy.approvalPendingDetail(state.approverName)
+            is AgentSecurityState.BrowsersRefused -> SecureChannelCopy.BROWSERS_REFUSED_STEPS
+            else -> null
+        }
+        if (detail != null) {
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        }
         AgentSecurityAction(
             state = state,
             onSecure = onSecure,
@@ -398,6 +441,7 @@ fun SecureChannelNotice(
 @Composable
 fun SecureChannelNoticeSection(
     modifier: Modifier = Modifier,
+    onGetApproval: (() -> Unit)? = null,
     viewModel: AgentSecurityViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -407,6 +451,7 @@ fun SecureChannelNoticeSection(
         onScanResult = viewModel::onScanResult,
         onConfirmReplace = viewModel::confirmReplace,
         onDismissEnrol = viewModel::dismissEnrol,
+        onGetApproval = onGetApproval,
     ) { onSecure ->
         SecureChannelNotice(
             state = uiState.security,
@@ -430,6 +475,7 @@ fun AgentSecurityHost(
     onScanResult: (Result<ParsedQrPairingPayload>) -> Unit,
     onConfirmReplace: () -> Unit,
     onDismissEnrol: () -> Unit,
+    onGetApproval: (() -> Unit)? = null,
     content: @Composable (onSecure: () -> Unit) -> Unit,
 ) {
     val scanner = if (canScan) rememberQrPairingScanner() else null
@@ -450,6 +496,12 @@ fun AgentSecurityHost(
                 scanner?.launch(onScanResult)
             },
             onDismiss = { showSteps = false },
+            onGetApproval = onGetApproval?.let { open ->
+                {
+                    showSteps = false
+                    open()
+                }
+            },
         )
     }
     EnrolmentDialogs(

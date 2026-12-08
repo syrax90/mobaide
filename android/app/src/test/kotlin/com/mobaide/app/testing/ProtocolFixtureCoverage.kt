@@ -6,6 +6,7 @@ import com.mobaide.app.data.network.RelayMappingFixtureTest
 import com.mobaide.app.data.network.TerminalFramesFixtureTest
 import com.mobaide.app.data.network.dto.DtoFixtureRegistry
 import com.mobaide.app.data.network.dto.DtoFixtureRoundTripTest
+import com.mobaide.app.data.securechannel.DeviceLinkVectorTest
 import com.mobaide.app.data.securechannel.SecureChannelVectorTest
 import com.mobaide.app.data.voice.Pcm16GoldenTest
 import com.mobaide.app.ui.agents.QrPayloadFixtureTest
@@ -35,7 +36,10 @@ internal object ProtocolFixtureCoverage {
         "pairing/qr_payload_v2.json" to QrPayloadV2FixtureTest::class.java.name,
         "relay/relay_mapping.json" to RelayMappingFixtureTest::class.java.name,
         "voice/pcm16_chunks.json" to Pcm16GoldenTest::class.java.name,
-        "secure_channel/" to SecureChannelVectorTest::class.java.name,
+        "secure_channel/device_link.json" to DeviceLinkVectorTest::class.java.name,
+        "secure_channel/handshake.json" to SecureChannelVectorTest::class.java.name,
+        "secure_channel/noise_ik_public.json" to SecureChannelVectorTest::class.java.name,
+        "secure_channel/records.json" to SecureChannelVectorTest::class.java.name,
     )
 
     /** Fixture path to the reason no Android test reads it. */

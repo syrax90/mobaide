@@ -8,8 +8,11 @@ import SwiftUI
 /// when VisionKit is unsupported (pre-A12 / no Neural Engine). Emits the raw QR
 /// string once; parsing/validation happens in `AgentListModel`.
 struct QrScannerView: View {
+    var title = "Scan pairing QR"
     let onScan: (String) -> Void
     let onCancel: () -> Void
+    /// The paste box under the camera. A pasted code takes the same path as a scan.
+    var showsPasteBox = true
 
     @State private var status = AVCaptureDevice.authorizationStatus(for: .video)
 
@@ -18,7 +21,12 @@ struct QrScannerView: View {
     var body: some View {
         NavigationStack {
             content
-                .navigationTitle("Scan pairing QR")
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if showsPasteBox {
+                        CodePasteBox(onSubmit: onScan)
+                    }
+                }
+                .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -59,7 +67,7 @@ struct QrScannerView: View {
             Text("Camera access needed")
                 .font(MobaideTypography.dialogTitle)
                 .foregroundStyle(colors.accent)
-            Text("Mobaide uses the camera only to read the pairing QR rendered on your agent host. The code is never uploaded.")
+            Text("Mobaide uses the camera only to read a QR code: the pairing code on your computer, or the approval code of your new device. The code is never uploaded.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(colors.textMuted)
             Button("Continue") {
@@ -84,7 +92,7 @@ struct QrScannerView: View {
             Text("Camera access is off")
                 .font(MobaideTypography.dialogTitle)
                 .foregroundStyle(colors.accent)
-            Text("Enable camera access for Mobaide in Settings to scan a pairing QR.")
+            Text("Enable camera access for Mobaide in Settings to scan a QR code.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(colors.textMuted)
             if let url = URL(string: UIApplication.openSettingsURLString) {

@@ -7,12 +7,16 @@
  */
 import { setAgentTransport } from '../api/clients';
 import { useSessionStore } from '../auth/sessionStore';
+import { approvalMarksStore } from './approvalMarks';
 import { SecureChannelKeyStore } from './keyStore';
-import { removedAgentsStore } from './removedAgents';
+import { orderQueueStore } from './orderQueue';
+import { installOrderQueue } from './orders';
+import { BROWSERS_REFUSED_AGENTS_KEY, removedAgentsStore } from './removedAgents';
 import { resetRequestChannels, secureAgentTransport, watchRequestChannels } from './requestTransport';
 import {
   activateAccount,
   installSecureChannelRuntime,
+  type ApprovalMarksStore,
   type BroadcastLike,
   type DeletionMarkers,
   type RemovedAgentsStore,
@@ -47,9 +51,25 @@ const deletionMarkers: DeletionMarkers = {
   },
 };
 
-function openRemovedAgents(): RemovedAgentsStore | null {
+function openRemovedAgents(key?: string): RemovedAgentsStore | null {
   try {
-    return removedAgentsStore(localStorage);
+    return removedAgentsStore(localStorage, key);
+  } catch {
+    return null;
+  }
+}
+
+function openApprovalMarks(): ApprovalMarksStore | null {
+  try {
+    return approvalMarksStore(localStorage);
+  } catch {
+    return null;
+  }
+}
+
+function openLocalStorage(): Storage | null {
+  try {
+    return localStorage;
   } catch {
     return null;
   }
@@ -96,6 +116,8 @@ function openBroadcast(): BroadcastLike | null {
 }
 
 export function installSecureChannel(): void {
+  const orderQueue = orderQueueStore(openLocalStorage());
+  installOrderQueue(orderQueue);
   installSecureChannelRuntime({
     keyStore: openKeyStore(),
     userId: () => useSessionStore.getState().session?.userId ?? null,
@@ -104,6 +126,9 @@ export function installSecureChannel(): void {
     deletionMarkers,
     persistStorage,
     removedAgents: openRemovedAgents(),
+    browsersRefusedAgents: openRemovedAgents(BROWSERS_REFUSED_AGENTS_KEY),
+    approvalMarks: openApprovalMarks(),
+    orderQueue,
   });
   setAgentTransport(secureAgentTransport);
   watchRequestChannels();

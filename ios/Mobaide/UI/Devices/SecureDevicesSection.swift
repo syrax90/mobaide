@@ -1,0 +1,151 @@
+import SwiftUI
+
+/// The devices of the connected computer, in its settings next to the
+/// encryption section: who can use it, the browser setting, and the entry to
+/// approve a new device. Shown only while the computer is encrypted.
+struct SecureDevicesSection: View {
+    let container: AppContainer
+
+    @State private var model: SecureDevicesModel
+    @State private var approval: DeviceApprovalModel?
+    @Environment(\.mobaideColors) private var colors
+
+    init(container: AppContainer) {
+        self.container = container
+        _model = State(initialValue: SecureDevicesModel(container: container))
+    }
+
+    private var isOnline: Bool {
+        model.agentId.flatMap { container.agentRepository.agent(id: $0)?.online } ?? false
+    }
+
+    var body: some View {
+        if model.isSecured {
+            Section {
+                content
+            } header: {
+                PixelSectionHeader(SecureDevicesCopy.header)
+            }
+            .pixelFormSection()
+            .task(id: isOnline) { await model.load() }
+            .task { await model.observeChanges(container.agentEventBus.events()) }
+            .alert(
+                SecureDevicesCopy.removeTitle,
+                isPresented: Binding(
+                    get: { model.removeTarget != nil },
+                    set: { if !$0 { model.removeTarget = nil } }
+                ),
+                presenting: model.removeTarget
+            ) { device in
+                Button(SecureDevicesCopy.remove, role: .destructive) { model.confirmRemove(device) }
+                Button(SecureChannelCopy.cancel, role: .cancel) { model.removeTarget = nil }
+            } message: { device in
+                Text(SecureDevicesCopy.removeMessage(device: device.name, computer: model.agentName))
+            }
+            .alert(SecureDevicesCopy.browserOffTitle, isPresented: $model.confirmBrowsersOff) {
+                Button(SecureDevicesCopy.turnOff, role: .destructive) { model.turnBrowsersOffConfirmed() }
+                Button(SecureChannelCopy.cancel, role: .cancel) {}
+            } message: {
+                Text(SecureDevicesCopy.browserOffSelf)
+            }
+            .sheet(
+                isPresented: Binding(get: { approval != nil }, set: { if !$0 { approval = nil } }),
+                onDismiss: { Task { await model.load() } }
+            ) {
+                if let approval {
+                    DeviceApprovalSheet(model: approval) { self.approval = nil }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch model.availability {
+        case .notSecured:
+            EmptyView()
+        case .offline:
+            note(SecureDevicesCopy.offline)
+        case .loading:
+            note(SecureDevicesCopy.loading)
+        case .outdated:
+            note(SecureDevicesCopy.outdated)
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 8) {
+                note(message, error: true)
+                Button(SecureDevicesCopy.tryAgain) { Task { await model.load() } }
+                    .buttonStyle(.pixelSmall)
+            }
+            .padding(.vertical, 4)
+        case .loaded:
+            ForEach(model.devices, id: \.device_key) { device in
+                row(device)
+            }
+            browsersRow
+            if let message = model.message {
+                note(message, error: true)
+                    .onTapGesture { model.clearMessage() }
+            } else if let notice = model.notice {
+                note(notice)
+                    .onTapGesture { model.clearMessage() }
+            }
+            Button(SecureDevicesCopy.approveNew) { approval = container.makeDeviceApprovalModel() }
+                .buttonStyle(.pixelSmall)
+                .padding(.vertical, 4)
+                .accessibilityIdentifier("secure_devices_approve")
+        }
+    }
+
+    private func row(_ device: SecureDeviceRecord) -> some View {
+        let isThis = model.isThisDevice(device)
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(device.name)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(colors.text)
+                    if isThis {
+                        PixelChip(SecureDevicesCopy.thisDevice, .filled)
+                    }
+                }
+                Text("\(DeviceApprovalCopy.platformName(device.platform)) · \(model.origin(of: device))")
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+                Text(SecureDevicesModel.displayTime(device.last_seen_at).map(SecureDevicesCopy.lastSeen) ?? SecureDevicesCopy.notSeen)
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+            }
+            Spacer(minLength: 0)
+            if !isThis {
+                Button(SecureDevicesCopy.remove, role: .destructive) { model.removeTarget = device }
+                    .buttonStyle(.pixelSmallDanger)
+                    .disabled(model.removing.contains(device.device_key))
+                    .accessibilityIdentifier("secure_devices_remove")
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var browsersRow: some View {
+        Toggle(isOn: Binding(
+            get: { !(model.savingRefuseBrowsers ?? model.refuseBrowsers) },
+            set: { model.setAllowBrowsers($0) }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(SecureDevicesCopy.allowBrowsers)
+                Text(SecureDevicesCopy.allowBrowsersHint)
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+            }
+        }
+        .disabled(model.savingRefuseBrowsers != nil)
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("secure_devices_allow_browsers")
+    }
+
+    private func note(_ text: String, error: Bool = false) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(error ? colors.danger : colors.textMuted)
+    }
+}

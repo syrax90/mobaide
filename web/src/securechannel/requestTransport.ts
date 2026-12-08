@@ -9,10 +9,13 @@ import { agentApiPath } from '../protocol/ids';
 import { buildSecureWebSocketUrl } from '../protocol/relayUrls';
 import { closePolicyFor } from '../realtime/closePolicy';
 import type { WebSocketLike } from '../realtime/webSocketChannel';
+import { isValidAgentId } from '../protocol/ids';
 import {
   AGENT_OFFLINE_DETAIL,
   AgentRequestChannel,
+  RequestChannelUnreachableError,
   type AgentRequest,
+  type AgentResponse,
   type RequestSocketHooks,
   type RequestSocketResult,
 } from './requestChannel';
@@ -33,6 +36,12 @@ export { BLOCKED_DETAIL };
 
 /** The request is not exactly a call to this agent's API: nothing is sent. */
 export const ROUTE_REFUSED_DETAIL = 'The request is not a valid agent API call.';
+
+/** An order went to an agent that this device has no pinned key for: it never goes out. */
+export const NOT_PINNED_DETAIL = 'This computer is not encrypted on this device.';
+
+/** The relay was not reached: the order got no answer. */
+export const UNREACHABLE_DETAIL = 'Could not reach the server.';
 
 /** Failures to reach the relay in a row before the agent token is made again. */
 const UNREACHABLE_BEFORE_REMINT = 3;
@@ -107,6 +116,19 @@ function connectFailed(agentId: string, code: number, reason: string, opened: bo
   }
 }
 
+const openListeners = new Set<(agentId: string) => void>();
+
+/**
+ * Called each time a `requests` connection to an agent opens. The order
+ * queue sends what waits for that agent then.
+ */
+export function onRequestChannelOpen(listener: (agentId: string) => void): () => void {
+  openListeners.add(listener);
+  return () => {
+    openListeners.delete(listener);
+  };
+}
+
 function requestChannelFor(agentId: string): AgentRequestChannel {
   let channel = channels.get(agentId);
   if (channel === undefined) {
@@ -114,6 +136,9 @@ function requestChannelFor(agentId: string): AgentRequestChannel {
       openSocket: (hooks) => openRequestSocket(agentId, hooks),
       onConnectFailed: (code, reason, opened) => {
         connectFailed(agentId, code, reason, opened);
+      },
+      onOpen: () => {
+        for (const listener of [...openListeners]) listener(agentId);
       },
     });
     channels.set(agentId, channel);
@@ -195,4 +220,33 @@ export async function secureAgentTransport(agentId: string, request: Request): P
   }
   const response = await requestChannelFor(agentId).request(await toAgentRequest(request, path));
   return jsonResponse(response.status, response.body);
+}
+
+/**
+ * A call that exists only on the request channel: the device list and the
+ * orders of PROTOCOL.md "Secure channel device management". It never takes
+ * the proxy route. An agent with no pinned key, or keys that cannot be used,
+ * get nothing, and the answer is a `503` with the reason. A relay that was not
+ * reached is a `503` too: the order got no answer.
+ */
+export async function sendAgentRequest(
+  agentId: string,
+  request: AgentRequest,
+): Promise<AgentResponse> {
+  if (!isValidAgentId(agentId)) {
+    return { status: 503, body: { detail: BLOCKED_DETAIL.invalidAgent } };
+  }
+  const security = await resolveAgentSecurity(agentId);
+  if (security.mode === 'blocked') {
+    return { status: 503, body: { detail: BLOCKED_DETAIL[security.reason] } };
+  }
+  if (security.mode === 'plaintext') return { status: 503, body: { detail: NOT_PINNED_DETAIL } };
+  try {
+    return await requestChannelFor(agentId).request(request);
+  } catch (error) {
+    if (error instanceof RequestChannelUnreachableError) {
+      return { status: 503, body: { detail: UNREACHABLE_DETAIL } };
+    }
+    throw error;
+  }
 }

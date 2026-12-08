@@ -44,6 +44,14 @@ export interface SecureChannelState {
   pinnedElsewhere: ReadonlySet<string>;
   /** Agents whose open result said `device_not_enrolled`. */
   notEnrolled: ReadonlySet<string>;
+  /** Agents whose open result said `browsers_refused`. */
+  browsersRefused: ReadonlySet<string>;
+  /**
+   * Agents that a device approval gave with the order `queued`, with the name
+   * of the approving device. Until the first open result `ok`, a
+   * `device_not_enrolled` means that the order has not arrived yet.
+   */
+  approvalPending: ReadonlyMap<string, string>;
   /** Handshakes that failed in a row, by agent ID. */
   handshakeFailures: ReadonlyMap<string, number>;
 }
@@ -53,6 +61,8 @@ const EMPTY_STATE: SecureChannelState = {
   pinned: new Map(),
   pinnedElsewhere: new Set(),
   notEnrolled: new Set(),
+  browsersRefused: new Set(),
+  approvalPending: new Map(),
   handshakeFailures: new Map(),
 };
 
@@ -79,6 +89,17 @@ export interface RemovedAgentsStore {
   write(userId: string, agentIds: string[]): void;
 }
 
+/** The approvals on the way, by account: agent ID and the name of the approving device. */
+export interface ApprovalMarksStore {
+  read(userId: string): [string, string][];
+  write(userId: string, marks: [string, string][]): void;
+}
+
+/** The orders that wait for their agents, by account. */
+export interface AccountOrderQueue {
+  clear(userId: string): void;
+}
+
 export interface SecureChannelRuntime {
   /** `null` when the browser has no usable IndexedDB: the keys cannot be read. */
   keyStore: SecureChannelKeyStore | null;
@@ -92,6 +113,12 @@ export interface SecureChannelRuntime {
   persistStorage?: () => void;
   /** Absent: "removed" lives in memory, for this page only. */
   removedAgents?: RemovedAgentsStore | null;
+  /** Absent: "does not accept browsers" lives in memory, for this page only. */
+  browsersRefusedAgents?: RemovedAgentsStore | null;
+  /** Absent: the approvals on the way live in memory, for this page only. */
+  approvalMarks?: ApprovalMarksStore | null;
+  /** Deleted together with the keys of an account. */
+  orderQueue?: AccountOrderQueue | null;
 }
 
 export interface BroadcastLike {
@@ -299,34 +326,105 @@ async function showPins(userId: string, pins: readonly DevicePin[], keys: KeysSt
   });
 }
 
+function restoreAgentIds(
+  store: RemovedAgentsStore | null,
+  userId: string,
+  pinnedHere: (agentId: string) => boolean,
+): Set<string> {
+  if (store === null) return new Set();
+  const stored = store.read(userId);
+  const kept = stored.filter(pinnedHere);
+  if (kept.length !== stored.length) store.write(userId, kept);
+  return new Set(kept);
+}
+
 /**
- * Show again what an open result said before this page loaded. Only an agent
- * that this account still pins can be "removed".
+ * Show again what open results said before this page loaded, and the
+ * approvals on the way. Each holds only for an agent that this account still
+ * pins.
  */
-function restoreRemoved(
+function restoreAgentFacts(
   active: SecureChannelRuntime,
   userId: string,
   pins: readonly DevicePin[],
 ): void {
-  const removed = active.removedAgents ?? null;
-  if (removed === null || account?.userId !== userId) return;
-  const stored = removed.read(userId);
-  const kept = stored.filter((agentId) =>
-    pins.some((pin) => pin.userId === userId && pin.agentId === agentId),
+  if (account?.userId !== userId) return;
+  const pinnedHere = (agentId: string): boolean =>
+    pins.some((pin) => pin.userId === userId && pin.agentId === agentId);
+  const notEnrolled = restoreAgentIds(active.removedAgents ?? null, userId, pinnedHere);
+  const browsersRefused = restoreAgentIds(
+    active.browsersRefusedAgents ?? null,
+    userId,
+    pinnedHere,
   );
-  if (kept.length !== stored.length) removed.write(userId, kept);
-  useSecureChannelStore.setState({ notEnrolled: new Set(kept) });
+  const marks = active.approvalMarks ?? null;
+  const storedMarks = marks?.read(userId) ?? [];
+  const keptMarks = storedMarks.filter(([agentId]) => pinnedHere(agentId));
+  if (keptMarks.length !== storedMarks.length) marks?.write(userId, keptMarks);
+  useSecureChannelStore.setState({
+    notEnrolled,
+    browsersRefused,
+    approvalPending: new Map(keptMarks),
+  });
+}
+
+/** Set or clear one fact from an open result, and keep it over a page load. */
+function setAgentFact(
+  field: 'notEnrolled' | 'browsersRefused',
+  store: RemovedAgentsStore | null | undefined,
+  agentId: string,
+  on: boolean,
+): void {
+  const current = useSecureChannelStore.getState()[field];
+  if (current.has(agentId) === on) return;
+  const next = new Set(current);
+  if (on) next.add(agentId);
+  else next.delete(agentId);
+  useSecureChannelStore.setState(
+    field === 'notEnrolled' ? { notEnrolled: next } : { browsersRefused: next },
+  );
+  if (account !== null) store?.write(account.userId, [...next]);
 }
 
 /** Set or clear "this device was removed from this computer", and keep it over a page load. */
 function setRemoved(agentId: string, removed: boolean): void {
-  const state = useSecureChannelStore.getState();
-  if (state.notEnrolled.has(agentId) === removed) return;
-  const notEnrolled = new Set(state.notEnrolled);
-  if (removed) notEnrolled.add(agentId);
-  else notEnrolled.delete(agentId);
-  useSecureChannelStore.setState({ notEnrolled });
-  if (account !== null) runtime?.removedAgents?.write(account.userId, [...notEnrolled]);
+  setAgentFact('notEnrolled', runtime?.removedAgents, agentId, removed);
+}
+
+/** Set or clear "this computer does not accept browsers", and keep it over a page load. */
+function setBrowsersRefused(agentId: string, refused: boolean): void {
+  setAgentFact('browsersRefused', runtime?.browsersRefusedAgents, agentId, refused);
+}
+
+function writeApprovalMarks(marks: ReadonlyMap<string, string>): void {
+  useSecureChannelStore.setState({ approvalPending: marks });
+  if (account !== null) runtime?.approvalMarks?.write(account.userId, [...marks]);
+}
+
+/**
+ * A device approval gave this agent with the order `queued`: the agent may not
+ * list this device yet. Kept until the first open result `ok` from it.
+ */
+export function markApprovalPending(agentId: string, approverName: string): void {
+  if (runtime === null || account === null || !isValidAgentId(agentId)) return;
+  const marks = new Map(useSecureChannelStore.getState().approvalPending);
+  marks.set(agentId, approverName);
+  writeApprovalMarks(marks);
+}
+
+function clearApprovalPending(agentId: string): void {
+  const current = useSecureChannelStore.getState().approvalPending;
+  if (!current.has(agentId)) return;
+  const marks = new Map(current);
+  marks.delete(agentId);
+  writeApprovalMarks(marks);
+}
+
+/** The signed-in account whose keys this page uses, or `null`. */
+export function signedInUserId(): string | null {
+  const active = runtime;
+  if (active === null || account === null || active.userId() !== account.userId) return null;
+  return account.userId;
 }
 
 async function loadAccountKeys(active: SecureChannelRuntime, userId: string): Promise<AccountKeys> {
@@ -370,7 +468,7 @@ async function loadAccountKeys(active: SecureChannelRuntime, userId: string): Pr
     if (deviceKey !== null) seenDeviceKeys.add(userId);
     if (newest()) {
       await showPins(userId, pins, deviceKey === null ? 'unsupported' : 'ready');
-      if (newest()) restoreRemoved(active, userId, pins);
+      if (newest()) restoreAgentFacts(active, userId, pins);
     }
     return deviceKey === null ? { kind: 'unsupported' } : { kind: 'ready', deviceKey };
   });
@@ -425,6 +523,9 @@ export function deleteAccountKeys(userId: string): void {
   deletionEpochs.set(userId, deletionEpoch(userId) + 1);
   forgetAccount(userId);
   active.removedAgents?.write(userId, []);
+  active.browsersRefusedAgents?.write(userId, []);
+  active.approvalMarks?.write(userId, []);
+  active.orderQueue?.clear(userId);
   writeMarkers(active, [...new Set([...readMarkers(active), userId])]);
   void queued(() => finishDeletion(active, userId));
   post(active, { kind: 'deleted', userId });
@@ -605,8 +706,19 @@ export async function pinEnrolledAgent(
   return 'pinned';
 }
 
+/**
+ * A device approval just gave this agent with the order `sent`: what an older
+ * open result said about this device is out of date.
+ */
+export function forgetAgentFaults(agentId: string): void {
+  if (runtime === null || account === null || !isValidAgentId(agentId)) return;
+  clearAgentFaults(agentId);
+  announce(agentId);
+}
+
 function clearAgentFaults(agentId: string): void {
   setRemoved(agentId, false);
+  setBrowsersRefused(agentId, false);
   const state = useSecureChannelStore.getState();
   if (state.handshakeFailures.has(agentId)) {
     const handshakeFailures = new Map(state.handshakeFailures);
@@ -639,10 +751,19 @@ export function noteSecureOutcome(agentId: string, outcome: SecureSocketOutcome)
     // "Removed" is a fact from an open result, so it is kept over a page
     // load. A failed handshake is only a hint: it lives in memory alone.
     case 'refused':
-      if (outcome.error === 'device_not_enrolled') setRemoved(agentId, true);
+      if (outcome.error === 'device_not_enrolled') {
+        setRemoved(agentId, true);
+        setBrowsersRefused(agentId, false);
+      } else if (outcome.error === 'browsers_refused') {
+        setBrowsersRefused(agentId, true);
+        setRemoved(agentId, false);
+      }
       break;
     case 'opened':
+      // The agent lists this device: an approval on the way has arrived.
       setRemoved(agentId, false);
+      setBrowsersRefused(agentId, false);
+      clearApprovalPending(agentId);
       break;
   }
 }

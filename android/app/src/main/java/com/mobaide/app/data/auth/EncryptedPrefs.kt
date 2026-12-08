@@ -20,8 +20,9 @@ object EncryptedPrefsFiles {
     const val CONNECTIONS = "mobaide_connections"
     const val USER_IDENTITY = "mobaide_user_identity"
     const val SECURE_CHANNEL = "mobaide_secure_channel"
+    const val SECURE_CHANNEL_STATE = "mobaide_secure_channel_state"
 
-    val ALL = listOf(AUTH, CONNECTIONS, USER_IDENTITY, SECURE_CHANNEL)
+    val ALL = listOf(AUTH, CONNECTIONS, USER_IDENTITY, SECURE_CHANNEL, SECURE_CHANNEL_STATE)
 }
 
 private const val TAG = "EncryptedPrefs"

@@ -1,0 +1,167 @@
+import Foundation
+
+/// The texts of device approval and of a computer's device list. Android and
+/// the web show the same texts for the same cases.
+enum DeviceApprovalCopy {
+    static let title = "Approve a new device"
+    static let scanTitle = "Scan approval code"
+    static let invalidCode = "This approval code is not valid. On the new device, make a new code and try again."
+    static let notApprovalCode = "This is not an approval code. On the new device, choose "
+        + "\"Approve from another device\" to show one."
+    static let expired = "This approval code expired. On the new device, make a new code."
+    static let ownKey = "This is the approval code of this device. Scan it on another phone that already uses your computers."
+    static let confirmTitle = "Approve this device?"
+    static let confirmDetail = "It can then use the encrypted computers of your account. Approve only a device that you use."
+    static let browserWarningTitle = "This is a browser"
+    static let browserWarning = "The Mobaide server sends the code of the web client. So a person who controls "
+        + "that server could use this browser to reach your computers. Approve only a browser that you use."
+    static let continueAction = "Continue"
+    static let approve = "Approve"
+    static let approving = "Approving…"
+    static let resultsTitle = "Approval sent"
+    static let approved = "Approved"
+    static let waiting = "Waits until this computer is online"
+    static let noComputers = "This device has no encrypted computer in your account, so it cannot approve "
+        + "another device. Secure a computer on this device first."
+    static let notDelivered = "The new device did not get the approval. On the new device, make a new code and try again."
+    static let linkGone = "The code on the new device expired or was cancelled. Make a new code and try again."
+    static let linkUsed = "This code was used already. On the new device, make a new code."
+    static let scanAgain = "Scan again"
+    static let close = "Close"
+    static let done = "Done"
+    static let devicesHint = "Encrypted computers accept only the devices they know. A phone that uses them can approve a new device."
+    static let nameLabel = "Name"
+    static let platformLabel = "Platform"
+
+    static func couldNotLoadComputers(_ reason: String) -> String {
+        "Could not load your computers: \(reason)"
+    }
+
+    static func refused(_ refusal: SecureDeviceApproval.ComputerResult.Refusal) -> String {
+        switch refusal {
+        case .browsersRefused: "Not approved: this computer does not accept browsers."
+        case .outdated: "Not approved: update Mobaide on this computer."
+        case .queueFull: "Not approved: the order was not saved. Too many orders wait for your computers."
+        case .browsersCannotApprove: "Not approved: this computer knows this device as a browser, and a browser cannot approve."
+        case .orderOutOfDate: "Not approved: the order is out of date. Check the clock of this device and of the computer."
+        case .removedLater: "Not approved: this computer removed the device at or after the time of this approval. Try again."
+        case .notEnrolledHere: "Not approved: this device cannot reach this computer."
+        case .other("device_list_full"): "Not approved: the device list of this computer is full."
+        case .other: "Not approved: the computer refused the order."
+        }
+    }
+
+    static func platformName(_ platform: String) -> String {
+        switch platform {
+        case "android": "Android"
+        case "ios": "iOS"
+        case "web": "Browser"
+        default: platform
+        }
+    }
+}
+
+enum DeviceLinkCopy {
+    static let title = SecureChannelCopy.approveFromDevice
+    static let introAlternative = "Or let a phone of your account that already uses this computer approve this device."
+    static let instructions = "On a phone that already uses your computers, open My devices or a computer's "
+        + "settings, choose \"Approve a new device\", and scan this code or paste its text."
+    static let codeLabel = "Approval code"
+    static let starting = "Getting a code…"
+    static let waiting = "Waiting for the approval…"
+    static let expired = "This code expired."
+    static let newCode = "Make a new code"
+    static let applying = "Checking the approval…"
+    static let cannotCheck = "The approval could not be checked. Make a new code and try again."
+    static let tooManyLinks = "Too many approval codes wait. Cancel one, or wait 10 minutes."
+    static let noDeviceKey = "This device has no key for your account. Sign in again, then make a new code."
+    static let noRandom = "This device could not make a secret for the code. Try again."
+    static let relayAnswerInvalid = "The server sent an answer that is not valid. Try again."
+    static let doneTitle = "Device approved"
+
+    static func expiresIn(_ seconds: Int) -> String {
+        let left = max(0, seconds)
+        return String(format: "Expires in %d:%02d", left / 60, left % 60)
+    }
+
+    static let allQueued = "Approval sent. This device can use your computers when they are online."
+
+    /// The approval has not reached these computers yet: they are offline, or did not answer.
+    static func stillToReach(_ count: Int) -> String {
+        count == 1
+            ? "The approval still has to reach 1 computer. It arrives when that computer is online."
+            : "The approval still has to reach \(count) computers. It arrives when they are online."
+    }
+
+    static func canUse(_ count: Int) -> String {
+        count == 1 ? "This device can now use 1 computer." : "This device can now use \(count) computers."
+    }
+
+    static func noComputers(_ approvedBy: String) -> String {
+        "\(approvedBy) shared no encrypted computer with this device."
+    }
+
+    static func waitingNote(_ names: [String], approvedBy: String) -> String {
+        "\(names.joined(separator: ", ")): the approval arrives when \(approvedBy) next connects to the computer "
+            + "while it is online."
+    }
+
+    static func pinFailed(_ names: [String]) -> String {
+        "The key of \(names.joined(separator: ", ")) could not be saved on this device."
+    }
+}
+
+enum SecureDevicesCopy {
+    static let header = "Devices"
+    static let thisDevice = "This device"
+    static let addedByPairing = "Added by pairing"
+    static let approvedByUnknown = "Approved by another device"
+    static let notSeen = "Not seen yet"
+    static let remove = "Remove"
+    static let removeTitle = "Remove this device?"
+    static let allowBrowsers = "Allow browsers"
+    static let allowBrowsersHint = "Browsers of your account can use this computer."
+    static let browserOffTitle = "Turn off browsers?"
+    static let browserOffSelf = "This browser loses access to this computer."
+    static let turnOff = "Turn off"
+    static let approveNew = DeviceApprovalCopy.title
+    static let outdated = "Update Mobaide on this computer to manage its devices here."
+    static let offline = "This computer is offline."
+    static let loading = "Loading devices…"
+    static let tryAgain = SecureChannelCopy.tryAgain
+
+    static func approvedBy(_ name: String) -> String { "Approved by \(name)" }
+    static func lastSeen(_ when: String) -> String { "Last seen \(when)" }
+    static func loadFailed(_ reason: String) -> String { "Could not load the devices: \(reason)" }
+    static func removeFailed(_ reason: String) -> String { "Could not remove the device: \(reason)" }
+    static let refusedReason = "the computer refused the order."
+    static let notSavedReason = "this device could not save the order."
+    static let orderNotSaved = "The order was not saved. Too many orders wait for your computers."
+
+    static let removalTitle = "Removed from your computers"
+    static let removalPartialTitle = "Not removed from every computer yet"
+    static let removalSending = "Sending the remove order…"
+    static let removalRemoved = "Removed"
+    static let removalWaiting = "Waits until this computer is online"
+    static let removalNotSaved = "Not saved: too many orders wait for your computers."
+    static let removalNotSent = "Not sent: this device could not save the order."
+    static let removalOutdated = "Not removed: update Mobaide on this computer."
+    static let removalRefused = "Not removed: the computer refused the order."
+
+    static func removalDetail(_ device: String) -> String {
+        "Your encrypted computers were told to forget \(device)."
+    }
+
+    static func removalPendingDetail(_ device: String) -> String {
+        "Each computer forgets \(device) when the order reaches it."
+    }
+
+    static func removeQueued(_ device: String) -> String {
+        "The computer did not answer. \(device) will be removed when the computer is back."
+    }
+    static func settingFailed(_ reason: String) -> String { "Could not change the setting: \(reason)" }
+
+    static func removeMessage(device: String, computer: String) -> String {
+        "\(device) can no longer use \(computer). To use it again, it needs a new approval or a new pairing."
+    }
+}

@@ -171,6 +171,9 @@ data class AgentListUiState(
     val enrol: EnrolDialogState = EnrolDialogState.Hidden,
 )
 
+/** A scanned or pasted text that is no code of Mobaide. */
+internal const val NOT_A_CODE = "This is not a Mobaide pairing code."
+
 @HiltViewModel
 class AgentListViewModel @Inject constructor(
     private val agentRepository: AgentRepository,
@@ -214,6 +217,11 @@ class AgentListViewModel @Inject constructor(
 
     private val _scanRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val scanRequests: SharedFlow<Unit> = _scanRequests.asSharedFlow()
+
+    private val _approvalCodes = Channel<String>(Channel.BUFFERED)
+
+    /** Approval codes that were scanned or pasted here, for the approval flow. Memory only. */
+    val approvalCodes: Flow<String> = _approvalCodes.receiveAsFlow()
 
     /**
      * Watcher job for the [QrPairingState.WaitingForOnline] phase. Held on
@@ -702,6 +710,27 @@ class AgentListViewModel @Inject constructor(
     private fun cancelWaitForOnlineWatcher() {
         waitForOnlineJob?.cancel()
         waitForOnlineJob = null
+    }
+
+    /**
+     * A scanned or pasted text (decision D10): a pairing code, an enrolment
+     * code or a pairing link takes the path of a scan, and an approval code
+     * goes to [approvalCodes].
+     */
+    fun onCodeText(result: Result<String>) {
+        val raw = result.getOrElse { error ->
+            onScanResult(Result.failure(error))
+            return
+        }.trim()
+        if (isApprovalCodeText(raw)) {
+            _uiState.update { it.copy(isScannerLaunching = false, qrPairing = QrPairingState.Idle) }
+            _approvalCodes.trySend(raw)
+            return
+        }
+        val parsed = parsePairingCode(raw)
+        onScanResult(
+            if (parsed != null) Result.success(parsed) else Result.failure(IllegalArgumentException(NOT_A_CODE)),
+        )
     }
 
     /**

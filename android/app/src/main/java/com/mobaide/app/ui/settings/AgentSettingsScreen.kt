@@ -28,6 +28,13 @@ import com.mobaide.app.ui.common.pixel.PixelTopBar
 import com.mobaide.app.ui.securechannel.AgentSecurityHost
 import com.mobaide.app.ui.securechannel.AgentSecuritySection
 import com.mobaide.app.ui.securechannel.AgentSecurityViewModel
+import com.mobaide.app.ui.securechannel.DeviceApprovalHost
+import com.mobaide.app.ui.securechannel.DeviceApprovalViewModel
+import com.mobaide.app.ui.common.pixel.PixelSnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.hilt.navigation.compose.hiltViewModel
 import com.mobaide.app.ui.voice.DEFAULT_AGENT_NAME
 import com.mobaide.app.ui.voice.VoiceSettingsSection
 import com.mobaide.app.ui.voice.VoiceViewModel
@@ -45,17 +52,26 @@ fun AgentSettingsScreen(
     antigravityKeyViewModel: AntigravityKeyViewModel,
     securityViewModel: AgentSecurityViewModel,
     onBack: () -> Unit,
+    devicesViewModel: ComputerDevicesViewModel = hiltViewModel(),
+    approvalViewModel: DeviceApprovalViewModel = hiltViewModel(),
+    onGetApproval: () -> Unit = {},
 ) {
     val voiceState by voiceViewModel.uiState.collectAsStateWithLifecycle()
     val keepAwakeState by keepAwakeViewModel.uiState.collectAsStateWithLifecycle()
     val securityState by securityViewModel.uiState.collectAsStateWithLifecycle()
     val antigravityState by antigravityKeyViewModel.uiState.collectAsStateWithLifecycle()
+    val devicesState by devicesViewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(devicesViewModel) {
+        devicesViewModel.messages.collect { snackbarHostState.showSnackbar(it) }
+    }
     // Voice input is drawn from the cached cloud status: read it again each
     // time this screen comes on screen (opened, returned to, app foregrounded).
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         voiceViewModel.refreshCloudIfStale()
         keepAwakeViewModel.refresh()
         antigravityKeyViewModel.refresh()
+        devicesViewModel.refresh()
     }
     val agentName = keepAwakeState.agentName
 
@@ -79,6 +95,7 @@ fun AgentSettingsScreen(
                 },
             )
         },
+        snackbarHost = { PixelSnackbarHost(snackbarHostState) },
     ) { padding ->
         Column(
             modifier = Modifier
@@ -94,6 +111,7 @@ fun AgentSettingsScreen(
                 onScanResult = securityViewModel::onScanResult,
                 onConfirmReplace = securityViewModel::confirmReplace,
                 onDismissEnrol = securityViewModel::dismissEnrol,
+                onGetApproval = onGetApproval,
             ) { onSecure ->
                 if (securityState.security != null) {
                     AgentSecuritySection(
@@ -103,6 +121,19 @@ fun AgentSettingsScreen(
                     )
                     HorizontalDivider(thickness = 2.dp)
                 }
+            }
+
+            if (devicesState.visible && devicesState.content != ComputerDevicesContent.NotEncrypted) {
+                ComputerDevicesSection(
+                    state = devicesState,
+                    onRetry = devicesViewModel::refresh,
+                    onAskRemove = devicesViewModel::askRemove,
+                    onConfirmRemove = devicesViewModel::confirmRemove,
+                    onDismissRemove = devicesViewModel::dismissRemove,
+                    onAllowBrowsersChange = devicesViewModel::setAllowBrowsers,
+                    onApprove = approvalViewModel::open,
+                )
+                HorizontalDivider(thickness = 2.dp)
             }
 
             VoiceSettingsSection(
@@ -143,4 +174,5 @@ fun AgentSettingsScreen(
             Spacer(modifier = Modifier.height(24.dp))
         }
     }
+    DeviceApprovalHost(approvalViewModel)
 }

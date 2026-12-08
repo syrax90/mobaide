@@ -266,7 +266,8 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
         store.deleteAccount(userId: userId)
         do {
             guard try store.deviceKey(userId: userId) == nil,
-                  try store.pinnedAgentKeys(userId: userId).isEmpty
+                  try store.pinnedAgentKeys(userId: userId).isEmpty,
+                  store.orderStateDeleted(userId: userId)
             else { return false }
             let owners = try pinOwners()
             let remaining = owners.mapValues { $0.filter { $0 != userId } }.filter { !$0.value.isEmpty }

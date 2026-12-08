@@ -22,6 +22,7 @@ import { useToastStore } from '../../stores/toastStore';
 import { AddAgentDialog } from './AddAgentDialog';
 import { AgentCard } from './AgentCard';
 import { AgentCredentialsPanel } from './AgentCredentialsPanel';
+import { AgentDevicesDialog } from './AgentDevicesDialog';
 import { AgentSettingsDialog } from './AgentSettingsDialog';
 import { AgentsEmptyState } from './AgentsEmptyState';
 import { InstallCommandsPanel } from './InstallCommandsPanel';
@@ -36,7 +37,8 @@ type Panel =
   | { kind: 'confirmReregister'; agent: Agent }
   | { kind: 'confirmDelete'; agent: Agent; uninstall: boolean }
   | { kind: 'voice'; agent: Agent }
-  | { kind: 'settings'; agent: Agent };
+  | { kind: 'settings'; agent: Agent }
+  | { kind: 'devices'; agent: Agent };
 
 /**
  * Everything an account can do to its agents, minus pairing itself (`/pair`).
@@ -179,6 +181,9 @@ export function Agents() {
             onSettings={(target) => {
               setPanel({ kind: 'settings', agent: target });
             }}
+            onDevices={(target) => {
+              setPanel({ kind: 'devices', agent: target });
+            }}
           />
         ))}
       </ul>
@@ -240,6 +245,15 @@ export function Agents() {
 
       {panel.kind === 'settings' && (
         <AgentSettingsDialog
+          agent={agents.data?.find((row) => row.agentId === panel.agent.agentId) ?? panel.agent}
+          onClose={() => {
+            setPanel({ kind: 'none' });
+          }}
+        />
+      )}
+
+      {panel.kind === 'devices' && (
+        <AgentDevicesDialog
           agent={agents.data?.find((row) => row.agentId === panel.agent.agentId) ?? panel.agent}
           onClose={() => {
             setPanel({ kind: 'none' });

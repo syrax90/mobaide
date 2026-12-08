@@ -53,6 +53,14 @@ data class SecureChannelSnapshot(
     val otherAccount: Set<String> = emptySet(),
     val removed: Set<String> = emptySet(),
     val keyChanged: Set<String> = emptySet(),
+    /** The agents whose open result was `browsers_refused`. */
+    val browsersRefused: Set<String> = emptySet(),
+    /**
+     * Agent ID → the name of the device that approved this device while the
+     * agent was offline. Until the agent's first open result `ok`, a
+     * `device_not_enrolled` means that the order has not reached it yet.
+     */
+    val approvalPending: Map<String, String> = emptyMap(),
 )
 
 class PinsOnDevice(val own: ByteArray?, val others: List<ByteArray>) {
@@ -105,6 +113,8 @@ class SecureChannelManager(
     private val currentUserId: () -> String?,
     private val handshakeFailureLimit: Int = 3,
     private val pendingDeletes: PendingKeyDeletes = InMemoryPendingKeyDeletes(),
+    /** The order queue and the approval marks of each account: deleted with its keys. */
+    private val accountState: SecureChannelAccountStore? = null,
 ) : SecureChannelMonitor {
 
     private class Loaded(
@@ -122,6 +132,8 @@ class SecureChannelManager(
     private val handshakeFailures = HashMap<String, Int>()
     private var removed = emptySet<String>()
     private var keyChanged = emptySet<String>()
+    private var browsersRefused = emptySet<String>()
+    private var approvalPending = emptyMap<String, String>()
     private val listeners = ArrayList<(String?) -> Unit>()
 
     private val _snapshot = MutableStateFlow(SecureChannelSnapshot())
@@ -192,11 +204,19 @@ class SecureChannelManager(
      * has a different key now, or none (a sign-out came in between), the pin
      * is refused.
      */
-    fun pin(agentId: String, agentKey: ByteArray, replace: Boolean, enrolledWith: X25519KeyPair) {
+    fun pin(agentId: String, agentKey: ByteArray, replace: Boolean, enrolledWith: X25519KeyPair) =
+        pinForDevice(agentId, agentKey, replace, enrolledWith.publicKey)
+
+    /**
+     * [pin] for the account whose device key is [devicePublicKey]: an
+     * approval pins under the account that showed its code, never under an
+     * account that signed in since.
+     */
+    fun pinForDevice(agentId: String, agentKey: ByteArray, replace: Boolean, devicePublicKey: ByteArray) {
         val notify = synchronized(lock) {
             if (!isValidAgentId(agentId)) throw SecureChannelBlockedException(BlockReason.InvalidAgentId)
             val keys = readKeys()
-            if (keys.deviceKey?.publicKey?.contentEquals(enrolledWith.publicKey) != true) {
+            if (keys.deviceKey?.publicKey?.contentEquals(devicePublicKey) != true) {
                 throw SecureChannelBlockedException(BlockReason.NoDeviceKey)
             }
             val store = checkNotNull(keyStore)
@@ -214,10 +234,41 @@ class SecureChannelManager(
             handshakeFailures.remove(agentId)
             removed = removed - agentId
             keyChanged = keyChanged - agentId
+            browsersRefused = browsersRefused - agentId
             publish()
             listeners.toList()
         }
         notify.forEach { it(agentId) }
+    }
+
+    /**
+     * The IDs of the agents that the signed-in account has a pinned key for.
+     * Empty when the keys cannot be read: then nothing goes to any agent.
+     */
+    fun pinnedAgentIds(): Set<String> = synchronized(lock) {
+        if (!isValidUserId(currentUserId())) return emptySet()
+        keys(create = false)?.pins?.keys?.toSet().orEmpty()
+    }
+
+    /**
+     * An approval reached this device, but its add order waits in the queue
+     * of the approving device ([approverName]) for [agentId]. Kept for the
+     * account until the agent's first open result `ok`.
+     */
+    fun markApprovalPending(agentId: String, approverName: String, devicePublicKey: ByteArray) {
+        synchronized(lock) {
+            if (!isValidAgentId(agentId)) return
+            val keys = try {
+                readKeys()
+            } catch (e: SecureChannelBlockedException) {
+                return
+            }
+            // Only for the account that showed the approval code.
+            if (keys.deviceKey?.publicKey?.contentEquals(devicePublicKey) != true) return
+            approvalPending = approvalPending + (agentId to approverName)
+            saveApprovalMarks(keys.userId)
+            publish()
+        }
     }
 
     /**
@@ -241,11 +292,19 @@ class SecureChannelManager(
             Log.w(TAG, "Cannot delete the keys of the account now (${e.javaClass.name})")
             false
         }
+        // Not a key: a state that cannot be deleted now does not block the sign-out.
+        try {
+            accountState?.deleteAccount(userId)
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot delete the secure channel state of the account now (${e.javaClass.name})")
+        }
         if (deleted) pendingDeletes.remove(userId)
         loaded = null
         handshakeFailures.clear()
         removed = emptySet()
         keyChanged = emptySet()
+        browsersRefused = emptySet()
+        approvalPending = emptyMap()
         publish()
         deleted || marked
     }
@@ -297,17 +356,43 @@ class SecureChannelManager(
     }
 
     override fun opened(agentId: String) = synchronized(lock) {
-        if (agentId in removed) {
+        if (agentId in removed || agentId in browsersRefused || agentId in approvalPending) {
             removed = removed - agentId
+            browsersRefused = browsersRefused - agentId
+            if (agentId in approvalPending) {
+                approvalPending = approvalPending - agentId
+                currentUserId()?.takeIf(::isValidUserId)?.let(::saveApprovalMarks)
+            }
             publish()
         }
     }
 
     override fun refused(agentId: String, error: String) = synchronized(lock) {
-        if (error == OpenRefusal.DEVICE_NOT_ENROLLED && agentId !in removed) {
-            removed = removed + agentId
-            publish()
+        when {
+            error == OpenRefusal.DEVICE_NOT_ENROLLED && agentId !in removed -> {
+                removed = removed + agentId
+                publish()
+            }
+            error == OpenRefusal.BROWSERS_REFUSED && agentId !in browsersRefused -> {
+                browsersRefused = browsersRefused + agentId
+                publish()
+            }
         }
+    }
+
+    private fun saveApprovalMarks(userId: String) {
+        try {
+            accountState?.saveApprovalMarks(userId, approvalPending)
+        } catch (e: Exception) {
+            Log.w(TAG, "Cannot save the approval marks (${e.javaClass.name})")
+        }
+    }
+
+    private fun loadApprovalMarks(userId: String): Map<String, String> = try {
+        accountState?.approvalMarks(userId).orEmpty().filterKeys(::isValidAgentId)
+    } catch (e: Exception) {
+        Log.w(TAG, "Cannot read the approval marks (${e.javaClass.name})")
+        emptyMap()
     }
 
     private fun readKeys(): Loaded {
@@ -339,6 +424,7 @@ class SecureChannelManager(
                 throw SecureChannelKeyStoreException("pinned keys with no device key")
             }
             val deviceKey = stored ?: if (create) store.getOrCreateDeviceKey(userId) else null
+            approvalPending = loadApprovalMarks(userId)
             Loaded(userId, deviceKey, pins, store.agentIdsPinnedByAnyAccount())
         } catch (e: Exception) {
             Log.w(TAG, "Cannot read the secure channel keys (${e.javaClass.name})")
@@ -352,7 +438,15 @@ class SecureChannelManager(
     // A sign-out whose delete did not finish: its keys go before any key is made or read.
     private fun finishPendingDeletes(store: SecureChannelKeyStore) {
         for (userId in pendingDeletes.pending()) {
-            if (isValidUserId(userId)) store.deleteAccount(userId)
+            if (isValidUserId(userId)) {
+                store.deleteAccount(userId)
+                // Not a key: a state file that cannot be written does not block the keys.
+                try {
+                    accountState?.deleteAccount(userId)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Cannot delete the secure channel state of an account (${e.javaClass.name})")
+                }
+            }
             if (!pendingDeletes.remove(userId)) {
                 throw SecureChannelKeyStoreException("a key deletion could not be completed")
             }
@@ -364,6 +458,8 @@ class SecureChannelManager(
         handshakeFailures.clear()
         removed = emptySet()
         keyChanged = emptySet()
+        browsersRefused = emptySet()
+        approvalPending = emptyMap()
         publish()
     }
 
@@ -377,6 +473,8 @@ class SecureChannelManager(
             otherAccount = keys?.let { it.pinnedByAnyAccount - it.pins.keys }.orEmpty(),
             removed = removed,
             keyChanged = keyChanged,
+            browsersRefused = browsersRefused,
+            approvalPending = if (keys != null) approvalPending else emptyMap(),
         )
     }
 

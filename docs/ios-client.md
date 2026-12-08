@@ -552,7 +552,7 @@ The client half of the secure channel in compatible mode. PROTOCOL.md "proto-v8"
 | `Data/SecureChannel/SecureChannelStatus.swift`, `UI/Agents/SecureChannelViews.swift` | The state line of each computer ("Encrypted", "Not encrypted", removed, key changed). |
 | `Core/Protocol/WireID.swift` | Checks agent, session and user IDs where they enter. |
 
-The QR scanner reads `MOBA1` and `MOBA2`; see [qr-pairing.md](qr-pairing.md#version-2-code-moba2). iOS has no paste box for a code yet.
+The QR scanner reads `MOBA1` and `MOBA2`; see [qr-pairing.md](qr-pairing.md#version-2-code-moba2). A paste box (`UI/Common/CodePasteBox.swift`) takes a code or link as well. The device approval flows live in `Data/SecureChannel/SecureDeviceApproval.swift`, `SecureDeviceLinking.swift`, `SecureDeviceOrders.swift` and `SecureOrderQueue.swift`, with screens in `UI/Devices/`; the QR is drawn with CoreImage. See [qr-pairing.md](qr-pairing.md#approval-code-mobad).
 
 After a failed open, the request channel holds new connections, as PROTOCOL.md "Secure channel client rules" says: 30 s after `device_not_enrolled` (4022), and 1 s doubling to 30 s after failed handshakes (4020). During the hold each call gets the offline 503 without connecting. An open connection, a new pin or `close()` ends the hold. When the auth state leaves fully connected (a computer switch or a disconnect), `SessionRepository`, `WorkspacesRepository` and `AutoScanRepository` empty their caches, so an offline or blocked computer shows none of the previous computer's data. A pull-to-refresh only reconnects the bus and keeps the lists. The Workspaces page shows the secure-channel banner instead of "No workspaces".
 
@@ -1195,8 +1195,8 @@ to satisfy every arm that reads it.
   the Kotlin.
 - `relay/relay_mapping.json` — relay path rewrites, WS URL construction, and REST
   base derivation tables.
-- `secure_channel/{noise_ik_public,handshake,records}.json` — vectors for the
-  proto-v8 secure channel. `handshake.json` and `records.json` are
+- `secure_channel/{noise_ik_public,handshake,records,device_link}.json` — vectors for the
+  proto-v8 secure channel. `handshake.json`, `records.json` and `device_link.json` are
   built by `mobaide_agent/tests/secure_channel_vectors.py`. All keys are test-only.
 
 ### Adding a DTO type

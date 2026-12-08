@@ -15,6 +15,9 @@ import com.mobaide.app.data.network.dto.DeleteAccountRequest
 import com.mobaide.app.data.network.dto.DeviceCodeConfirmRequest
 import com.mobaide.app.data.network.dto.DeviceCodeMintResponse
 import com.mobaide.app.data.network.dto.DeviceCodeStatusResponse
+import com.mobaide.app.data.network.dto.DeviceLinkCreatedResponse
+import com.mobaide.app.data.network.dto.DeviceLinkSealRequest
+import com.mobaide.app.data.network.dto.DeviceLinkStateResponse
 import com.mobaide.app.data.network.dto.DeviceResponse
 import com.mobaide.app.data.network.dto.ForgotPasswordRequest
 import com.mobaide.app.data.network.dto.ForgotPasswordResponse
@@ -57,6 +60,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+
+private val DEVICE_LINK_ID = Regex("[0-9a-f]{32}")
 
 /**
  * HTTP client for **central server** user-auth endpoints (register, login,
@@ -277,6 +282,53 @@ class CentralApi(
             .header("Authorization", "Bearer $userToken")
             .build()
         executeNoContent(request)
+    }
+
+    /**
+     * Device approval links (PROTOCOL.md, "Secure channel device approval").
+     * The relay only carries the sealed agent keys: it cannot open them. No
+     * link ID that is not 32 lowercase hex characters goes into a path.
+     */
+    suspend fun createDeviceLink(userToken: String): DeviceLinkCreatedResponse {
+        val request = Request.Builder()
+            .url("${baseUrl()}/api/device-links")
+            .post(ByteArray(0).toRequestBody(jsonMediaType))
+            .header("Authorization", "Bearer $userToken")
+            .build()
+        return execute(request)
+    }
+
+    suspend fun getDeviceLink(userToken: String, linkId: String): DeviceLinkStateResponse {
+        val request = Request.Builder()
+            .url(deviceLinkUrl(linkId))
+            .get()
+            .header("Authorization", "Bearer $userToken")
+            .build()
+        return execute(request)
+    }
+
+    suspend fun sealDeviceLink(userToken: String, linkId: String, sealed: String) {
+        val payload = json.encodeToString(DeviceLinkSealRequest(sealed)).toRequestBody(jsonMediaType)
+        val request = Request.Builder()
+            .url(deviceLinkUrl(linkId))
+            .put(payload)
+            .header("Authorization", "Bearer $userToken")
+            .build()
+        executeNoContent(request)
+    }
+
+    suspend fun deleteDeviceLink(userToken: String, linkId: String) {
+        val request = Request.Builder()
+            .url(deviceLinkUrl(linkId))
+            .delete()
+            .header("Authorization", "Bearer $userToken")
+            .build()
+        executeNoContent(request)
+    }
+
+    private fun deviceLinkUrl(linkId: String): String {
+        require(DEVICE_LINK_ID.matches(linkId)) { "the link ID is not valid" }
+        return "${baseUrl()}/api/device-links/$linkId"
     }
 
     /**

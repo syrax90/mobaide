@@ -177,6 +177,7 @@ class AgentEventBus @Inject constructor(
                 "voice.changed" -> AgentEvent.VoiceChanged(
                     json.decodeFromJsonElement(VoiceStatusResponse.serializer(), payload)
                 )
+                "secure_devices.changed" -> AgentEvent.SecureDevicesChanged
                 "agent_settings.changed" -> AgentEvent.AgentSettingsChanged(
                     json.decodeFromJsonElement(AgentSettingsResponse.serializer(), payload)
                 )

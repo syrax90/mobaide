@@ -62,6 +62,7 @@ const REFUSAL_CLOSE_CODE: Readonly<Record<string, number>> = {
   device_not_enrolled: WS_CLOSE.secureChannelDeviceNotEnrolled,
   pairing_refused: WS_CLOSE.secureChannelPairingRefused,
   open_refused: WS_CLOSE.secureChannelOpenRefused,
+  browsers_refused: WS_CLOSE.secureChannelOpenRefused,
 };
 
 export interface OpenRequest {

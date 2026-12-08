@@ -20,6 +20,9 @@ final class AppContainer {
     let secureChannelStatus: SecureChannelStatus
     let secureEnrolment: SecureEnrolment
     let secureRequests: SecureRequestRouter
+    let secureTransports: SecureTransportFactory
+    let secureOrderQueue: SecureOrderQueue
+    let secureDeviceOrders: SecureDeviceOrders
     let sessionManager: SessionManager
     let agentTokenProvider: SessionAgentTokenProvider
     let userTokenProvider: SessionUserTokenProvider
@@ -115,6 +118,7 @@ final class AppContainer {
             reporter: secureChannelReporter
         )
         let secureRequests = SecureRequestRouter(keyring: secureChannelKeyring, transports: secureTransports)
+        let secureOrderQueue = SecureOrderQueue()
 
         let agentTokenProvider = SessionAgentTokenProvider(
             tokenStore: tokenStore,
@@ -210,10 +214,30 @@ final class AppContainer {
         self.secureChannelKeyring = secureChannelKeyring
         self.secureChannelReports = secureChannelReporter.reports
         self.secureRequests = secureRequests
+        self.secureTransports = secureTransports
+        self.secureOrderQueue = secureOrderQueue
         self.secureChannelStatus = SecureChannelStatus(
             keyring: secureChannelKeyring,
+            orderQueue: secureOrderQueue,
             isAgentOnline: { [agentRepository] agentId in agentRepository.agent(id: agentId)?.online == true }
         )
+        // A token for a computer that is not the connected one: the enrolment
+        // connection, and the order connections of device management.
+        let mintAgentToken: @Sendable (String, String) async throws -> String = {
+            [centralAPI, deviceIdentityStore] userToken, agentId in
+            try await centralAPI.getMobileTokens(
+                userToken: userToken,
+                agentId: agentId,
+                request: MobileTokenRequest(
+                    mobile_device_id: deviceIdentityStore.getOrCreateDeviceId(),
+                    mobile_device_name: deviceIdentityStore.getDeviceName(),
+                    platform: "ios"
+                )
+            ).access_token
+        }
+        let secureRelayURL: @Sendable () -> String = { [tokenStore] in
+            tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL
+        }
         self.secureEnrolment = SecureEnrolment(
             keyring: secureChannelKeyring,
             transports: secureTransports,
@@ -222,19 +246,25 @@ final class AppContainer {
             userIdentityStore: userIdentityStore,
             tokenStore: tokenStore,
             agentTokens: agentTokenProvider,
-            mintToken: { [centralAPI, deviceIdentityStore] userToken, agentId in
-                try await centralAPI.getMobileTokens(
-                    userToken: userToken,
-                    agentId: agentId,
-                    request: MobileTokenRequest(
-                        mobile_device_id: deviceIdentityStore.getOrCreateDeviceId(),
-                        mobile_device_name: deviceIdentityStore.getDeviceName(),
-                        platform: "ios"
-                    )
-                ).access_token
-            },
-            relayServerURL: { [tokenStore] in tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL }
+            mintToken: mintAgentToken,
+            relayServerURL: secureRelayURL
         )
+        let secureDeviceOrders = SecureDeviceOrders(
+            keyring: secureChannelKeyring,
+            requests: secureRequests,
+            queue: secureOrderQueue,
+            tokenStore: tokenStore,
+            agentTokens: agentTokenProvider,
+            userToken: { [userIdentityStore] in userIdentityStore.getUserAccessToken() },
+            mintToken: mintAgentToken,
+            relayServerURL: secureRelayURL
+        )
+        self.secureDeviceOrders = secureDeviceOrders
+        // Each requests connection that opens to an agent sends the orders
+        // that wait for it (PROTOCOL.md, "Secure channel order queue").
+        secureRequests.onRequestsConnectionOpened { [secureDeviceOrders] agentId, _, token in
+            secureDeviceOrders.requestsConnectionOpened(agentId: agentId, token: token)
+        }
         self.sessionManager = sessionManager
         self.agentTokenProvider = agentTokenProvider
         self.userTokenProvider = userTokenProvider
@@ -450,6 +480,42 @@ final class AppContainer {
         UNUserNotificationCenter.current().delegate = notificationService
     }
 
+    /// The approving side of a device approval, for one sheet.
+    func makeDeviceApprovalModel() -> DeviceApprovalModel {
+        DeviceApprovalModel(approval: SecureDeviceApproval(
+            keyring: secureChannelKeyring,
+            orders: secureDeviceOrders,
+            centralAPI: centralAPI,
+            userIdentityStore: userIdentityStore,
+            deviceName: { [deviceIdentityStore] in deviceIdentityStore.getDeviceName() },
+            loadAgents: { [agentRepository] in
+                try await agentRepository.refreshAgents()
+                return await agentRepository.currentAgents
+            },
+            secureState: { [secureChannelStatus] agent in secureChannelStatus.state(of: agent) }
+        ))
+    }
+
+    /// The new device's side of a device approval, for one sheet.
+    func makeDeviceLinkModel() -> DeviceLinkModel {
+        DeviceLinkModel(
+            linking: SecureDeviceLinking(
+                keyring: secureChannelKeyring,
+                centralAPI: centralAPI,
+                userIdentityStore: userIdentityStore,
+                sessionManager: sessionManager,
+                orderQueue: secureOrderQueue,
+                transports: secureTransports,
+                requests: secureRequests,
+                deviceId: { [deviceIdentityStore] in deviceIdentityStore.getOrCreateDeviceId() },
+                deviceName: { [deviceIdentityStore] in deviceIdentityStore.getDeviceName() }
+            ),
+            secureChannelStatus: secureChannelStatus,
+            agentName: { [agentRepository] agentId in agentRepository.agent(id: agentId)?.name },
+            refreshAgents: { [agentRepository] in try? await agentRepository.refreshAgents() }
+        )
+    }
+
     /// Hands the APNs token callbacks to the registration coordinator. Called
     /// from the app entry point (the adaptor-backed delegate lives there);
     /// the delegate replays a token that arrived before this wiring.
@@ -470,9 +536,16 @@ final class AppContainer {
         // The device key of an account that signed in before this version.
         await sessionManager.prepareSecureChannelKeys()
         secureChannelStatus.start(reports: secureChannelReports, authStates: sessionManager.authStates())
-        Task { [sessionManager, secureRequests] in
+        Task { [sessionManager, secureRequests, secureDeviceOrders] in
             for await state in sessionManager.authStateChanges() where state == .unauthenticated {
+                await secureDeviceOrders.forgetTokens()
                 await secureRequests.closeAll()
+            }
+        }
+        // An agent that the list shows online gets the orders that wait for it.
+        Task { [agentRepository, secureDeviceOrders] in
+            for await agents in agentRepository.agents() {
+                await secureDeviceOrders.flushOnline(agents)
             }
         }
         // Launch-time version gate (pre-WebSocket, Android `onResume` parity):

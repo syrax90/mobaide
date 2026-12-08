@@ -212,6 +212,7 @@ from mobaide.acp.wire import (
 
 from mobaide import __version__
 from mobaide.secure_channel.connections import CLOSE_OPEN_REFUSED, SecureConnections
+from mobaide.secure_channel.orders import is_secure_api_path
 from mobaide.secure_channel.state import SecureChannelState
 from .config import RelayConfig
 from .secure_handlers import (
@@ -688,6 +689,7 @@ class RelayClient:
                 request_close=self._request_secure_close,
                 open_handler=lambda conn: open_secure_handler(self, conn),
                 on_enrolled=record_device_enrolled,
+                settings=secure_channel.settings,
             )
 
     async def start(self) -> None:
@@ -1188,6 +1190,22 @@ class RelayClient:
         the device connection.
         """
         path = str(ctrl.get("path", ""))
+        if is_secure_api_path(path):
+            # The device orders exist only on the request channel, which
+            # answers them before this point. A plaintext request for them
+            # comes from the relay, never from an enrolled device.
+            logger.warning("relay.secure_api_refused method=%s", ctrl.get("method"))
+            await self._deliver_proxy_response(
+                ctrl,
+                {
+                    "type": "proxy_response",
+                    "request_id": ctrl.get("request_id", ""),
+                    "status": 404,
+                    "body": {"detail": "Not Found"},
+                },
+                ws,
+            )
+            return
         if path.startswith(_VOICE_PATH_PREFIX):
             self._spawn_voice_proxy(ctrl)
         elif path == _AGENT_SETTINGS_PATH or path.startswith(_AGENT_SETTINGS_PATH + "/"):

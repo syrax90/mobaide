@@ -31,6 +31,7 @@ private struct AgentSettingsContent: View {
     var body: some View {
         List {
             SecureChannelSection(container: container)
+            SecureDevicesSection(container: container)
             VoiceSettingsSection(voice: voice)
             KeepAwakeSection(model: keepAwake)
             AntigravityKeySection(model: antigravity)

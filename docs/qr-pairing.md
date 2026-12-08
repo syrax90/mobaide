@@ -131,7 +131,11 @@ proto-v8 adds a second code version for the secure channel. It appends the agent
 - `devices add` prints the QR, the text line and the `/pair#` link, as above. An enrolment code lives 10 minutes.
 - Under a `MOBA2` code, the agent also prints: "If the app says this is not a Mobaide pairing code, update the app." An app from before proto-v8 says "Scanned QR is not a Mobaide pairing code".
 - A `MOBA2` code holds a secret. The agent service never writes it to its log: the log says that a code is ready, and `mobaide-agent show-qr` shows it.
-- Android and iOS read a code by scanning. The web client reads it from the paste box or the link.
+- Android and iOS read a code by scanning, or from a paste box. The web client reads it from the paste box or the link.
+
+### Approval code (`MOBAD`)
+
+A device that has lost its key, or has none, can ask a phone that already works with the computer to approve it. The new device shows a `MOBAD` code (QR and text). The code names a short-lived link on the relay (`/api/device-links`, 10 minutes). The approving phone scans or pastes the code, sends add orders to the account's computers, and seals the result with the link secret. A browser cannot approve. The web `/pair?secure` page offers "Approve this browser from your phone" first. The wire rules are in [PROTOCOL.md, "Secure channel device approval"](../PROTOCOL.md).
 
 ### Pairing WS URL is agent-derived
 

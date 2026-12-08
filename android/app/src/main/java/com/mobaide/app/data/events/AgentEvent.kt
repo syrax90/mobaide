@@ -105,6 +105,11 @@ sealed class AgentEvent {
      *  or loses its lock by itself, and on every connect. */
     data class AgentSettingsChanged(val settings: AgentSettingsResponse) : AgentEvent()
 
+    /** The agent's device list or browser setting changed (proto-v8, secure
+     *  `events` connections only). Only a trigger: the list is read again on
+     *  the request channel, never taken from this event. */
+    data object SecureDevicesChanged : AgentEvent()
+
     /** Pushed by the server's user-scoped channel when any of the user's
      *  agents transitions between online and offline. */
     data class AgentStatusChanged(

@@ -12,6 +12,11 @@ enum SecureChannelState: Equatable, Sendable {
     case deviceRemoved(fingerprint: String)
     /// The handshake failed three times in a row while the computer was online.
     case keyChanged(fingerprint: String)
+    /// The open result said `browsers_refused`. The pin stays.
+    case browsersRefused(fingerprint: String)
+    /// The open result said `device_not_enrolled`, and another device of the
+    /// account approved this one: its add order has not reached the computer.
+    case approvalPending(fingerprint: String, approvedBy: String)
     /// Another account on this device has a pinned key for this computer. The
     /// signed-in account has none, and plaintext is not allowed.
     case securedByOtherAccount
@@ -20,7 +25,9 @@ enum SecureChannelState: Equatable, Sendable {
     /// The device opens no usable connection to this computer in this state.
     var isBlocking: Bool {
         switch self {
-        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable: true
+        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused,
+             .approvalPending:
+            true
         case .encrypted, .notEncrypted, .updateComputer: false
         }
     }
@@ -28,14 +35,15 @@ enum SecureChannelState: Equatable, Sendable {
     /// The user can fix this state with a code from `mobaide-agent devices add`.
     var offersEnrolment: Bool {
         switch self {
-        case .notEncrypted, .deviceRemoved, .keyChanged, .securedByOtherAccount: true
-        case .encrypted, .updateComputer, .keysUnreadable: false
+        case .notEncrypted, .deviceRemoved, .keyChanged, .securedByOtherAccount, .approvalPending: true
+        case .encrypted, .updateComputer, .keysUnreadable, .browsersRefused: false
         }
     }
 
     var fingerprint: String? {
         switch self {
-        case .encrypted(let fingerprint), .deviceRemoved(let fingerprint), .keyChanged(let fingerprint):
+        case .encrypted(let fingerprint), .deviceRemoved(let fingerprint), .keyChanged(let fingerprint),
+             .browsersRefused(let fingerprint), .approvalPending(let fingerprint, _):
             fingerprint
         case .notEncrypted, .updateComputer, .securedByOtherAccount, .keysUnreadable:
             nil
@@ -66,6 +74,16 @@ enum SecureChannelCopy {
     static let replaceDetail = "Only continue if you ran the command on your own computer."
     static let replaceConfirm = "Replace key"
     static let cancel = "Cancel"
+    static let browsersRefused = "This computer does not accept browsers."
+    static let browsersRefusedDetail = "To allow them, turn on Allow browsers in this computer's device list "
+        + "on an enrolled phone, or run on the computer: mobaide-agent devices browsers allow"
+    static let approvalPending = "Waiting for the approval to reach this computer."
+    static let approveFromDevice = "Approve from another device"
+
+    static func approvalPendingDetail(_ approvedBy: String) -> String {
+        "\(approvedBy) approved this device. The approval arrives when \(approvedBy) next connects to "
+            + "this computer while the computer is online."
+    }
 
     static let minProtocolVersion = 8
 
@@ -82,6 +100,8 @@ enum SecureChannelCopy {
         case .keyChanged: keyChanged
         case .securedByOtherAccount: securedByOtherAccount
         case .keysUnreadable: keysUnreadable
+        case .browsersRefused: browsersRefused
+        case .approvalPending: approvalPending
         }
     }
 
@@ -91,6 +111,8 @@ enum SecureChannelCopy {
         case .encrypted: encryptedDetail
         case .keyChanged: keyChangedDetail
         case .notEncrypted, .deviceRemoved, .securedByOtherAccount: stepRun + "\n" + stepScan
+        case .browsersRefused: browsersRefusedDetail
+        case .approvalPending(_, let approvedBy): approvalPendingDetail(approvedBy)
         case .updateComputer, .keysUnreadable: nil
         }
     }
@@ -123,6 +145,7 @@ final class SecureChannelStatus {
     private enum Issue: Equatable {
         case deviceRemoved
         case keyChanged
+        case browsersRefused
     }
 
     private(set) var keysUnreadable = false
@@ -130,6 +153,8 @@ final class SecureChannelStatus {
     private(set) var fingerprints: [String: String] = [:]
     /// The agents that only another account on this device has pinned.
     private(set) var pinnedByOtherAccounts: Set<String> = []
+    /// Agent ID to the name of the device whose approval is on the way to it.
+    private(set) var approvalMarks: [String: String] = [:]
     private var issues: [String: Issue] = [:]
     /// Set when a screen asks for the scanner of the agents list. A new value
     /// for each request, so the same computer can be asked for twice.
@@ -142,13 +167,19 @@ final class SecureChannelStatus {
 
     @ObservationIgnored private var handshakeFailures: [String: Int] = [:]
     @ObservationIgnored private let keyring: SecureChannelKeyring
+    @ObservationIgnored private let orderQueue: SecureOrderQueue?
     @ObservationIgnored private let isAgentOnline: @MainActor (String) -> Bool
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     /// Runs after "Try again" read the keys: the connections open again.
     @ObservationIgnored var onRetry: @MainActor () -> Void = {}
 
-    init(keyring: SecureChannelKeyring, isAgentOnline: @escaping @MainActor (String) -> Bool) {
+    init(
+        keyring: SecureChannelKeyring,
+        orderQueue: SecureOrderQueue? = nil,
+        isAgentOnline: @escaping @MainActor (String) -> Bool
+    ) {
         self.keyring = keyring
+        self.orderQueue = orderQueue
         self.isAgentOnline = isAgentOnline
     }
 
@@ -177,8 +208,13 @@ final class SecureChannelStatus {
             return (protocolVersion ?? 0) >= SecureChannelCopy.minProtocolVersion ? .notEncrypted : .updateComputer
         }
         switch issues[agentId] {
-        case .deviceRemoved: return .deviceRemoved(fingerprint: fingerprint)
+        case .deviceRemoved:
+            if let approvedBy = approvalMarks[agentId] {
+                return .approvalPending(fingerprint: fingerprint, approvedBy: approvedBy)
+            }
+            return .deviceRemoved(fingerprint: fingerprint)
         case .keyChanged: return .keyChanged(fingerprint: fingerprint)
+        case .browsersRefused: return .browsersRefused(fingerprint: fingerprint)
         case nil: return .encrypted(fingerprint: fingerprint)
         }
     }
@@ -193,6 +229,7 @@ final class SecureChannelStatus {
             fingerprints = try keyring.pinnedAgentKeys().mapValues(SecureChannelKeyring.fingerprint(of:))
             pinnedByOtherAccounts = try keyring.agentsPinnedByOtherAccounts()
             keysUnreadable = false
+            approvalMarks = keyring.userId.flatMap { try? orderQueue?.approvalMarks(userId: $0) } ?? [:]
         } catch {
             keysUnreadable = true
         }
@@ -218,6 +255,7 @@ final class SecureChannelStatus {
     private func forgetAccount() {
         issues = [:]
         handshakeFailures = [:]
+        approvalMarks = [:]
     }
 
     private func apply(_ report: SecureChannelReport) {
@@ -238,12 +276,21 @@ final class SecureChannelStatus {
             if issues[agentId] != nil {
                 issues[agentId] = nil
             }
+            // The approval reached the computer: the mark has done its work.
+            if approvalMarks[agentId] != nil {
+                approvalMarks[agentId] = nil
+                if let userId = keyring.userId {
+                    try? orderQueue?.clearApprovalMark(agentId: agentId, userId: userId)
+                }
+            }
             if keysUnreadable {
                 refresh()
             }
         case .refused(let agentId, let refusal):
-            if refusal == .deviceNotEnrolled {
-                issues[agentId] = .deviceRemoved
+            switch refusal {
+            case .deviceNotEnrolled: issues[agentId] = .deviceRemoved
+            case .browsersRefused: issues[agentId] = .browsersRefused
+            case .pairingRefused, .openRefused: break
             }
         case .keysUnreadable:
             if !keysUnreadable {

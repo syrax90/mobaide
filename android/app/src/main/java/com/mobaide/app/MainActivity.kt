@@ -36,6 +36,7 @@ import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.data.repository.VersionGateRepository
 import com.mobaide.app.data.review.ReviewPromptCoordinator
 import com.mobaide.app.data.securechannel.SecureChannelLifecycle
+import com.mobaide.app.data.securechannel.SecureOrders
 import com.mobaide.app.data.securechannel.isValidSessionId
 import com.mobaide.app.notifications.SessionEventService
 import com.mobaide.app.ui.common.AppNotices
@@ -98,6 +99,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var secureChannelLifecycle: SecureChannelLifecycle
 
+    @Inject
+    lateinit var secureOrders: SecureOrders
+
     /** When the review card was last launched, on the monotonic clock; 0 before the first one. */
     private var reviewLaunchedAtMs = 0L
 
@@ -114,6 +118,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         secureChannelLifecycle.start()
+        secureOrders.start()
         agentEventBus.start()
         userEventBus.start()
         // Arm the conversion window at launch, before any sign-in, so a

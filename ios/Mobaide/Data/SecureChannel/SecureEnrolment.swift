@@ -26,6 +26,8 @@ struct SecureEnrolment: Sendable {
         case invalidCode
         /// The open result: the secret is wrong, used or expired.
         case pairingRefused
+        /// The open result: the computer refuses browsers.
+        case browsersRefused
         case refused
         /// The handshake failed: the key of the code is not the key of this agent.
         case keyMismatch
@@ -52,6 +54,8 @@ struct SecureEnrolment: Sendable {
             case .pairingRefused:
                 "The computer refused the code. On the computer, run mobaide-agent devices add again "
                     + "and scan the new code."
+            case .browsersRefused:
+                SecureChannelCopy.browsersRefused + " " + SecureChannelCopy.browsersRefusedDetail
             case .refused:
                 "The computer refused the connection. Try again."
             case .keyMismatch:
@@ -211,6 +215,7 @@ struct SecureEnrolment: Sendable {
     private func failure(closeCode: UInt16, refusal: SecureOpenRefusal?) -> Failure {
         switch refusal {
         case .pairingRefused: return .pairingRefused
+        case .browsersRefused: return .browsersRefused
         case .deviceNotEnrolled, .openRefused: return .refused
         case nil: break
         }

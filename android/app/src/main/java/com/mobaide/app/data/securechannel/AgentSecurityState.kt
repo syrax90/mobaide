@@ -12,6 +12,15 @@ sealed interface AgentSecurityState {
     /** An open result said `device_not_enrolled`. The pin stays, and nothing goes in plaintext. */
     data class DeviceRemoved(val fingerprint: String) : AgentSecurityState
 
+    /**
+     * Like [DeviceRemoved], but another device ([approverName]) approved this
+     * device and its order has not reached the computer yet.
+     */
+    data class ApprovalPending(val fingerprint: String, val approverName: String) : AgentSecurityState
+
+    /** An open result said `browsers_refused`. The pin stays, and nothing goes in plaintext. */
+    data class BrowsersRefused(val fingerprint: String) : AgentSecurityState
+
     /** The handshake failed three times in a row while the computer was online. The pin stays. */
     data class KeyChanged(val fingerprint: String) : AgentSecurityState
 
@@ -25,7 +34,8 @@ sealed interface AgentSecurityState {
     data object OtherAccount : AgentSecurityState
 
     val isBlocking: Boolean
-        get() = this is DeviceRemoved || this is KeyChanged || this is KeysUnreadable || this is OtherAccount
+        get() = this is DeviceRemoved || this is ApprovalPending || this is BrowsersRefused ||
+            this is KeyChanged || this is KeysUnreadable || this is OtherAccount
 }
 
 /**
@@ -40,7 +50,10 @@ fun SecureChannelSnapshot.stateOf(
     val fingerprint = pins[agentId]
     return when {
         keysUnreadable -> AgentSecurityState.KeysUnreadable
-        fingerprint != null && agentId in removed -> AgentSecurityState.DeviceRemoved(fingerprint)
+        fingerprint != null && agentId in removed -> approvalPending[agentId]
+            ?.let { AgentSecurityState.ApprovalPending(fingerprint, it) }
+            ?: AgentSecurityState.DeviceRemoved(fingerprint)
+        fingerprint != null && agentId in browsersRefused -> AgentSecurityState.BrowsersRefused(fingerprint)
         // A computer that is offline proves nothing about its key.
         fingerprint != null && agentId in keyChanged && online -> AgentSecurityState.KeyChanged(fingerprint)
         fingerprint != null -> AgentSecurityState.Encrypted(fingerprint)

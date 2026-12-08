@@ -1,0 +1,204 @@
+package com.mobaide.app.data.securechannel
+
+import android.content.Context
+import com.mobaide.app.data.network.dto.AgentSummaryResponse
+import com.mobaide.app.data.network.dto.MobileTokenResponse
+import com.mobaide.app.data.repository.AgentRepository
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * The order queue of PROTOCOL.md "Secure channel order queue": what stays in
+ * the stored queue after each answer, and what a full queue does. The store is
+ * real (plain prefs under Robolectric); the request channel answers each
+ * request ID with a set status.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class SecureOrdersTest {
+
+    private lateinit var store: SecureChannelAccountStore
+    private val answers = HashMap<String, Int>()
+
+    /** A whole response for a request ID, in place of the status in [answers]. */
+    private val replies = HashMap<String, SecureResponse>()
+    private val sent = ArrayList<String>()
+    private val agents = MutableStateFlow(listOf(agent(online = true)))
+
+    @Before
+    fun setUp() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        context.deleteSharedPreferences(PREFS)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        store = SecureChannelAccountStore { prefs }
+    }
+
+    private fun TestScope.orders(): SecureOrders {
+        val channels = mockk<SecureRequestChannels>()
+        coEvery { channels.execute(AGENT, any(), any(), any(), any()) } answers {
+            val requestId = arg<String?>(4).orEmpty()
+            sent += requestId
+            replies[requestId] ?: SecureResponse(answers[requestId] ?: 503, null, fromAgent = true)
+        }
+        val dialer = mockk<SecureDialer>()
+        every { dialer.paramsFor(AGENT, Purpose.REQUESTS, any()) } returns SecureConnectionParams(
+            purpose = Purpose.REQUESTS,
+            agentId = AGENT,
+            sessionId = "",
+            deviceKey = X25519KeyPair.generate(),
+            agentKey = ByteArray(32),
+            hello = DeviceHello("Pixel 9"),
+            deviceId = DEVICE_ID,
+        )
+        val agentRepository = mockk<AgentRepository>()
+        every { agentRepository.observeAgents() } returns agents
+        coEvery { agentRepository.getMobileTokensForAgent(AGENT, any(), any()) } returns
+            MobileTokenResponse(access_token = "agent-token", refresh_token = "refresh-token")
+        var next = 0
+        return SecureOrders(
+            channels = channels,
+            dialer = dialer,
+            manager = mockk(),
+            agentRepository = agentRepository,
+            deviceIdentityStore = mockk(relaxed = true),
+            store = store,
+            currentUserId = { USER },
+            scope = backgroundScope,
+            relayUrl = "https://relay.test",
+            nowMs = { NOW },
+            randomBytes = { size -> ByteArray(size) { (++next).toByte() } },
+            io = StandardTestDispatcher(testScheduler),
+        )
+    }
+
+    private fun entry(requestId: String, agentId: String = AGENT) = QueuedOrder(
+        agent_id = agentId,
+        path = SecureOrderPaths.DEVICES,
+        body = buildJsonObject { put("device_key", "ab".repeat(32)) },
+        request_id = requestId,
+        created_at = NOW,
+    )
+
+    private fun queued(): List<String> = store.orders(USER).map { it.request_id }
+
+    @Test
+    fun drain_dropsAnOrderAfter2xx400403404Or409_andKeepsItAfterAnyOtherAnswer() = runTest {
+        val orders = orders()
+        for (status in ENDS + KEEPS) {
+            store.saveOrders(USER, listOf(entry("r-1")))
+            answers["r-1"] = status
+
+            orders.drain(AGENT)
+
+            assertEquals("$status", if (status in ENDS) emptyList() else listOf("r-1"), queued())
+        }
+    }
+
+    @Test
+    fun drain_sendsTheOrdersOfOneAgentInOrder_andStopsAtTheFirstThatStays() = runTest {
+        val orders = orders()
+        store.saveOrders(USER, listOf(entry("r-1"), entry("r-2"), entry("r-3"), entry("r-4", OTHER_AGENT)))
+        answers["r-1"] = 409
+        answers["r-2"] = 503
+
+        orders.drain(AGENT)
+        val afterFirstRun = queued()
+        answers["r-2"] = 201
+        answers["r-3"] = 201
+        orders.drain(AGENT)
+
+        assertEquals(listOf("r-2", "r-3", "r-4"), afterFirstRun)
+        assertEquals(listOf("r-1", "r-2", "r-2", "r-3"), sent)
+        assertEquals(listOf("r-4"), queued())
+    }
+
+    @Test
+    fun drain_keepsAnOrderAfterA403ThatThisAppMade_andDropsItAfterA403FromTheAgent() = runTest {
+        val orders = orders()
+        store.saveOrders(USER, listOf(entry("r-1").copy(path = SecureOrderPaths.REMOVE)))
+
+        // What the request channel answers itself when the relay closes with 4003.
+        replies["r-1"] = SecureResponse.detail(403, "Token not valid for this agent")
+        orders.drain(AGENT)
+        val afterTheClose = queued()
+        replies["r-1"] = SecureResponse(
+            403,
+            buildJsonObject { put("detail", "browsers_cannot_approve") },
+            fromAgent = true,
+        )
+        orders.drain(AGENT)
+
+        assertEquals(listOf("r-1"), afterTheClose)
+        assertEquals(listOf("r-1", "r-1"), sent)
+        assertEquals(emptyList<String>(), queued())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun drain_triesAnAgentThatStaysOnlineAgainAfter30Seconds_withoutANewAgentList() = runTest {
+        val orders = orders()
+        store.saveOrders(USER, listOf(entry("r-1")))
+        answers["r-1"] = 503
+
+        orders.drain(AGENT)
+        advanceTimeBy(RETRY_MS - 1)
+        runCurrent()
+        val beforeTheRetry = sent.toList()
+        answers["r-1"] = 201
+        advanceTimeBy(1)
+        runCurrent()
+
+        assertEquals(listOf("r-1"), beforeTheRetry)
+        assertEquals(listOf("r-1", "r-1"), sent)
+        assertEquals(emptyList<String>(), queued())
+    }
+
+    @Test
+    fun sendOrQueue_keepsAnOrderForAnOfflineAgent_butNoNewOneInAFullQueue() = runTest {
+        agents.value = listOf(agent(online = false))
+        val orders = orders()
+        val body = buildJsonObject { put("device_id", DEVICE_ID) }
+
+        val waiting = orders.sendOrQueue(AGENT, SecureOrderPaths.REMOVE, body)
+        val full = List(SecureOrders.MAX_QUEUED_ORDERS) { entry("old-$it") }
+        store.saveOrders(USER, full)
+        val refused = orders.sendOrQueue(AGENT, SecureOrderPaths.REMOVE, body)
+
+        assertEquals(OrderResult.Queued, waiting)
+        assertEquals(SecureOrders.QUEUE_FULL_DETAIL, (refused as OrderResult.NotSent).detail)
+        assertEquals(full.map { it.request_id }, queued())
+        assertEquals(emptyList<String>(), sent)
+    }
+
+    private companion object {
+        const val USER = "user-1"
+        const val AGENT = "agent-1"
+        const val OTHER_AGENT = "agent-2"
+        const val DEVICE_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        const val NOW = 1_700_000_000_000L
+        const val PREFS = "secure-orders-test"
+        const val RETRY_MS = 30_000L
+        val ENDS = listOf(200, 201, 400, 403, 404, 409)
+        val KEEPS = listOf(401, 405, 408, 422, 429, 500, 503, 504)
+
+        fun agent(online: Boolean) =
+            AgentSummaryResponse(agent_id = AGENT, name = "Mac", online = online, created_at = "2026-12-01T00:00:00Z")
+    }
+}

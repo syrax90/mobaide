@@ -38,4 +38,161 @@ export const ENCRYPTION_COPY = {
   pairedNotEncrypted: 'is paired, but its traffic is NOT encrypted',
   replaceKeyConfirm: 'Replace key',
   cancel: 'Cancel',
+  browsersRefused: 'This computer does not accept browsers.',
+  browsersRefusedStepPhone:
+    "On a phone that you use with this computer, open the computer's devices and turn on Allow browsers.",
+  browsersRefusedStepComputer: 'Or run on the computer:',
+  browsersAllowCommand: 'mobaide-agent devices browsers allow',
+  approvalPending: 'Waiting for the approval to reach this computer.',
+  approveFromOtherDevice: 'Approve from another device',
+  /** The first option of "Secure this computer" in a browser. */
+  approveThisBrowser: 'Approve this browser from your phone',
+  approveThisBrowserHint:
+    'A browser can lose its keys, for example Safari after 7 days without a visit. Then it needs a new approval.',
+  secureWithCodeTitle: 'Or use a code from the computer',
 } as const;
+
+/** Under "Waiting for the approval to reach this computer". */
+export function approvalPendingDetail(approverName: string): string {
+  return `It arrives when ${approverName} next connects to this computer while the computer is online.`;
+}
+
+/** The device list of one computer (PROTOCOL.md "Secure channel device management"). */
+export const DEVICE_LIST_COPY = {
+  button: 'Devices',
+  thisDevice: 'This device',
+  platformLabel: 'Platform',
+  addedLabel: 'Added',
+  addedByLabel: 'Added by',
+  lastSeenLabel: 'Last seen',
+  never: 'Never',
+  addedByPairing: 'Pairing',
+  approvedByUnknown: 'Approved by a device that was removed',
+  remove: 'Remove',
+  removeTitle: 'Remove this device?',
+  allowBrowsers: 'Allow browsers',
+  allowBrowsersHint:
+    'The Mobaide server sends the code of the web client. Turn this off to let only the phone apps connect to this computer.',
+  browsersOffTitle: 'Turn off browsers?',
+  browsersOffConfirm: 'Turn off',
+  olderAgent: 'Update Mobaide on this computer to manage its devices here.',
+  loading: 'Loading devices…',
+  saveFailed: 'The computer did not take the change. Try again.',
+} as const;
+
+export function approvedByLabel(approverName: string): string {
+  return `Approved by ${approverName}`;
+}
+
+export function deviceListTitle(computerName: string): string {
+  return `Devices · ${computerName}`;
+}
+
+export function deviceListOffline(computerName: string): string {
+  return `${computerName} is offline. Its devices show when it is online.`;
+}
+
+export function deviceListLoadFailed(computerName: string): string {
+  return `Could not read the devices of ${computerName}.`;
+}
+
+/** The browser setting is never queued: on a failure it goes back, with the reason. */
+export function browsersSaveFailed(computerName: string, reached: boolean): string {
+  return reached
+    ? `${computerName} refused the change. The setting did not change.`
+    : `Could not reach ${computerName}. The setting did not change.`;
+}
+
+export function removeDeviceBody(deviceName: string, computerName: string): string {
+  return `${deviceName} can no longer connect to ${computerName}. To use it there again, approve it again or pair it at the computer.`;
+}
+
+export function browsersOffBody(computerName: string): string {
+  return `This browser loses access to ${computerName}. To undo it, turn browsers on from a phone, or run mobaide-agent devices browsers allow on the computer.`;
+}
+
+/** What a remove order did on each computer (PROTOCOL.md "Secure channel order queue"). */
+export const REMOVE_COPY = {
+  /** The title when every computer removed the device. */
+  resultTitleAll: 'Removed from your computers',
+  /** The title while any computer has not removed it (queued, not saved, refused, or still sending). */
+  resultTitleNotAll: 'Not removed from every computer yet',
+  /** The title while the remove orders go out. */
+  sendingTitle: 'Removing from your computers…',
+  sending: 'Sending the remove order…',
+  sent: 'Removed',
+  queued: 'Waits until the computer is online',
+  notSaved: 'Not saved: too many orders wait. Remove it in the devices of this computer later.',
+  refused: 'Not removed. The computer refused the order.',
+  olderAgent: 'Not removed. Update Mobaide on this computer.',
+  done: 'Done',
+} as const;
+
+/** A remove from a computer's device list that waits in the queue. */
+export function removeQueuedLine(deviceName: string, computerName: string): string {
+  return `${deviceName} will be removed when ${computerName} is back online.`;
+}
+
+/** The encryption entries of the account's devices screen. */
+export const ACCOUNT_DEVICES_COPY = {
+  title: 'Encrypted computers',
+  body: 'To use your encrypted computers in this browser, approve it from a phone where they are set up.',
+  approveThis: 'Approve from another device',
+} as const;
+
+/**
+ * An approval code pasted in a browser. A browser cannot approve devices
+ * (PROTOCOL.md "Secure channel device management").
+ */
+export const BROWSER_CANNOT_APPROVE =
+  'A browser cannot approve devices. Open Mobaide on a phone where this computer is already set up, and scan the code there.';
+
+/** The new device (PROTOCOL.md "Secure channel device approval"). */
+export const GET_APPROVAL_COPY = {
+  title: 'Approve from another device',
+  stepOpen:
+    '1. On a phone that already connects to your encrypted computers, choose "Approve a new device".',
+  stepScan: '2. Scan this code there, or copy the code line and paste it there.',
+  secretNote: 'The code works once. Show it only to your own devices.',
+  showCode: 'Show the approval code',
+  codeLabel: 'Approval code',
+  qrLabel: 'Approval code as a QR code',
+  waiting: 'Waiting for the approval…',
+  expired: 'This code expired.',
+  newCode: 'Make a new code',
+  checkFailed: 'The approval could not be checked. Make a new code and try again.',
+  tooMany: 'Too many approval codes wait. Cancel them on your other screens, or wait 10 minutes.',
+  startFailed: 'Could not make a code. Check your connection, then try again.',
+  cancel: 'Cancel',
+  done: 'Done',
+  keptKey: 'Saved key kept',
+  pinFailed: 'Could not save the key',
+  ready: 'Ready',
+  checking: 'Checking the approval…',
+  signedOut: 'Sign in again, then try again.',
+  allQueued: 'Approval sent. This device can use your computers when they are online.',
+} as const;
+
+export function expiresInLabel(secondsLeft: number): string {
+  const left = Math.max(0, secondsLeft);
+  const minutes = Math.floor(left / 60);
+  const seconds = String(left % 60).padStart(2, '0');
+  return `Expires in ${String(minutes)}:${seconds}`;
+}
+
+export function approvedComputersLine(count: number): string {
+  return count === 1
+    ? 'This device can now use 1 computer.'
+    : `This device can now use ${String(count)} computers.`;
+}
+
+/** The approval has not reached these computers yet: they are offline, or did not answer. */
+export function waitingComputersLine(count: number): string {
+  return count === 1
+    ? 'The approval still has to reach 1 computer. It arrives when that computer is online.'
+    : `The approval still has to reach ${String(count)} computers. It arrives when they are online.`;
+}
+
+export function noComputerApprovedLine(approverName: string): string {
+  return `${approverName} could not add this device to any computer. ${approverName} shows the reason for each computer.`;
+}

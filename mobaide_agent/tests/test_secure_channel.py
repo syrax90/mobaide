@@ -34,7 +34,7 @@ from mobaide.secure_channel.noise import (
 )
 from tests.secure_channel_vectors import FIXTURE_DIR, build_vectors, pattern_bytes, render
 
-_BUILT_FILES = ("handshake.json", "records.json")
+_BUILT_FILES = ("handshake.json", "records.json", "device_link.json")
 
 
 def _read(name: str) -> dict:
@@ -44,6 +44,7 @@ def _read(name: str) -> dict:
 _PUBLIC = _read("noise_ik_public.json")
 _HANDSHAKE = _read("handshake.json")
 _RECORDS = _read("records.json")
+_DEVICE_LINK = _read("device_link.json")
 _KEYS = _HANDSHAKE["keys"]
 _RECORD_KEY = bytes.fromhex(_RECORDS["key_hex"])
 
@@ -97,7 +98,9 @@ def test_committed_vectors_equal_what_the_builder_makes(name: str):
     )
 
 
-@pytest.mark.parametrize("doc", [_PUBLIC, _HANDSHAKE, _RECORDS], ids=["public", *_BUILT_FILES])
+@pytest.mark.parametrize(
+    "doc", [_PUBLIC, _HANDSHAKE, _RECORDS, _DEVICE_LINK], ids=["public", *_BUILT_FILES]
+)
 def test_every_vector_file_is_marked_test_only(doc: dict):
     assert doc["test_only"].startswith("TEST-ONLY")
 
