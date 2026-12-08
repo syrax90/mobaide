@@ -49,6 +49,13 @@ sealed interface OrderResult {
 
     /** Not sent and not kept. */
     class NotSent(val detail: String) : OrderResult
+
+    /**
+     * The agent list says that this computer cannot read orders
+     * (`supports_device_orders: false`): nothing was sent and nothing was
+     * queued. The user must update Mobaide on that computer.
+     */
+    data object UpdateComputer : OrderResult
 }
 
 enum class RemovalStatus {
@@ -194,15 +201,20 @@ class SecureOrders(
     /**
      * Puts an add or remove order in the queue of the signed-in account and
      * sends the queue of [agentId] when the agent is online. [OrderResult.Queued]
-     * when the order is still in the queue after that.
+     * when the order is still in the queue after that. [checkCapability] is
+     * false only for a remove from the device list that the agent served
+     * itself: that agent takes orders.
      */
     suspend fun sendOrQueue(
         agentId: String,
         path: String,
         body: JsonElement,
         requestId: String = newRequestId(),
+        checkCapability: Boolean = true,
     ): OrderResult {
         val userId = validUserId() ?: return OrderResult.NotSent(SecureRequestInterceptor.NO_ACCOUNT_DETAIL)
+        // Such an agent cannot read the order, now or later. An agent with no entry in the list counts as before.
+        if (checkCapability && cannotReadOrdersAfterRefresh(agentId)) return OrderResult.UpdateComputer
         val entry = QueuedOrder(agentId, path, body, requestId, nowMs())
         val answer = CompletableDeferred<SecureResponse>()
         answers[entry.request_id] = answer
@@ -254,6 +266,8 @@ class SecureOrders(
 
     private fun removalOf(agentId: String, agentName: String, result: OrderResult): ComputerRemoval = when (result) {
         OrderResult.Queued -> ComputerRemoval(agentId, agentName, RemovalStatus.QUEUED)
+        OrderResult.UpdateComputer ->
+            ComputerRemoval(agentId, agentName, RemovalStatus.REFUSED, UPDATE_COMPUTER_DETAIL)
         is OrderResult.NotSent -> ComputerRemoval(agentId, agentName, RemovalStatus.NOT_SAVED, result.detail)
         is OrderResult.Answered -> when (result.response.status) {
             in 200..299 -> ComputerRemoval(agentId, agentName, RemovalStatus.SENT)
@@ -366,6 +380,25 @@ class SecureOrders(
         }
         tokens[key] = minted to nowMs()
         return minted
+    }
+
+    private fun cannotReadOrders(agentId: String): Boolean =
+        agentRepository.observeAgents().value.firstOrNull { it.agent_id == agentId }?.supports_device_orders == false
+
+    /**
+     * The online event does not carry the capability, so the list can be
+     * stale just after the user updated the computer: read it again once.
+     */
+    private suspend fun cannotReadOrdersAfterRefresh(agentId: String): Boolean {
+        if (!cannotReadOrders(agentId)) return false
+        try {
+            agentRepository.refreshAgents()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The cached entry stands.
+        }
+        return cannotReadOrders(agentId)
     }
 
     private fun isOnline(agentId: String): Boolean =

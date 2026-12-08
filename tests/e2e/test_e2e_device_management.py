@@ -194,6 +194,14 @@ def test_the_relay_cannot_add_a_device_or_change_the_setting(e2e_stack):
     assert refused.value.error == "device_not_enrolled"
 
 
+def test_the_agent_list_says_that_the_agent_takes_device_orders(e2e_stack):
+    """Clients send and queue no order to an agent whose list entry lacks
+    this flag (PROTOCOL.md, "Secure channel device management", Capability)."""
+    listed = {a["agent_id"]: a for a in e2e_stack.client.list_agents()}
+
+    assert listed[e2e_stack.agent_id]["supports_device_orders"] is True
+
+
 def test_an_add_order_for_an_offline_agent_is_accepted_at_the_next_connection(
     e2e_stack, spawn_agent
 ):

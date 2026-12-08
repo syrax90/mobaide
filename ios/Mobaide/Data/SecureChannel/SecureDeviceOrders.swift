@@ -40,6 +40,9 @@ actor SecureDeviceOrders {
         case notSent
         /// Neither sent nor stored: the queue holds 200 entries already.
         case queueFull
+        /// Neither sent nor stored: the agent list says that this computer
+        /// takes no device orders. The user updates Mobaide on it.
+        case agentOutdated
     }
 
     private let keyring: SecureChannelKeyring
@@ -106,15 +109,25 @@ actor SecureDeviceOrders {
 
     /// Stores the order, then sends the agent's entries in order when it is
     /// online. An offline agent gets it from the queue later.
-    func order(agentId: String, path: String, body: Data, online: Bool) async -> OrderOutcome {
-        await placeOrder(agentId: agentId, path: path, body: body, online: online).outcome
+    func order(
+        agentId: String, path: String, body: Data, online: Bool, supportsDeviceOrders: Bool? = nil
+    ) async -> OrderOutcome {
+        await placeOrder(
+            agentId: agentId, path: path, body: body, online: online, supportsDeviceOrders: supportsDeviceOrders
+        ).outcome
     }
 
     /// `order`, with the request ID of the entry that it stored: a caller
     /// can take a `queued` order back with `withdraw`.
+    ///
+    /// `supportsDeviceOrders` is `supports_device_orders` of the agent's
+    /// entry in the agent list, or nil when the list has no entry for it.
+    /// False: no order goes out and none is queued (PROTOCOL.md, "Secure
+    /// channel device management", Capability).
     func placeOrder(
-        agentId: String, path: String, body: Data, online: Bool
+        agentId: String, path: String, body: Data, online: Bool, supportsDeviceOrders: Bool? = nil
     ) async -> (requestId: String?, outcome: OrderOutcome) {
+        if supportsDeviceOrders == false { return (nil, .agentOutdated) }
         guard let userId = keyring.userId, case .channel = requests.route(agentId: agentId) else {
             return (nil, .notSent)
         }
@@ -164,12 +177,19 @@ actor SecureDeviceOrders {
               let pins = try? keyring.pinnedAgentKeys()
         else { return [] }
         let online = Dictionary(agents.map { ($0.agent_id, $0.online) }, uniquingKeysWith: { $0 || $1 })
+        let supports = Dictionary(
+            agents.map { ($0.agent_id, $0.supports_device_orders) }, uniquingKeysWith: { $0 || $1 }
+        )
         let targets = agents.isEmpty ? Array(pins.keys) : pins.keys.filter { online[$0] != nil }
         return await withTaskGroup(of: AgentOrderResult.self) { group in
             for agentId in targets {
                 group.addTask {
                     let outcome = await self.order(
-                        agentId: agentId, path: Self.removePath, body: body, online: online[agentId] ?? false
+                        agentId: agentId,
+                        path: Self.removePath,
+                        body: body,
+                        online: online[agentId] ?? false,
+                        supportsDeviceOrders: supports[agentId]
                     )
                     return AgentOrderResult(agentId: agentId, outcome: outcome)
                 }

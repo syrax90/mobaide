@@ -36,7 +36,9 @@ function removalText(outcome: RemoveOutcome): string {
   }
 }
 
-type RemovalComputer = Pick<Agent, 'agentId' | 'name' | 'online'>;
+// `supportsDeviceOrders` is missing when the agent list could not be read.
+type RemovalComputer = Pick<Agent, 'agentId' | 'name' | 'online'> &
+  Partial<Pick<Agent, 'supportsDeviceOrders'>>;
 
 /**
  * The remove orders of an account device removal: sending, one result for

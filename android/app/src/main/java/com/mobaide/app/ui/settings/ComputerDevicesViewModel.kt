@@ -140,6 +140,7 @@ class ComputerDevicesViewModel @Inject constructor(
                 }
                 // Kept in the queue: the order goes out when the computer is back.
                 OrderResult.Queued -> DeviceApprovalCopy.REMOVE_WAITING
+                OrderResult.UpdateComputer -> DeviceApprovalCopy.UPDATE_COMPUTER
                 is OrderResult.NotSent -> result.detail
             }
             local.update { it.copy(busy = false) }

@@ -190,6 +190,11 @@
             "title": "Online",
             "type": "boolean"
           },
+          "supports_device_orders": {
+            "default": false,
+            "title": "Supports Device Orders",
+            "type": "boolean"
+          },
           "supports_uninstall": {
             "default": false,
             "title": "Supports Uninstall",

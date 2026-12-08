@@ -74,15 +74,7 @@ final class AgentRepository: AgentStatusApplying {
         let version = protocolVersion ?? existing.agent_protocol_version
         guard existing.online != online || existing.agent_protocol_version != version else { return }
         var list = currentAgents
-        list[index] = AgentSummaryResponse(
-            agent_id: existing.agent_id,
-            name: existing.name,
-            online: online,
-            created_at: existing.created_at,
-            last_seen_at: existing.last_seen_at,
-            supports_uninstall: existing.supports_uninstall,
-            agent_protocol_version: version
-        )
+        list[index] = existing.with(online: online, agentProtocolVersion: version)
         setAgents(list)
     }
 

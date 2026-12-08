@@ -298,14 +298,16 @@ class TestRequestIdMemory:
 
 
 class TestTunnelAuth:
-    async def test_the_agent_says_that_it_serves_secure_connections(self, agent):
+    async def test_the_agent_says_that_it_serves_secure_connections_and_takes_device_orders(
+        self, agent
+    ):
         ws = AsyncMock()
         ws.recv = AsyncMock(return_value=json.dumps({"type": "auth_ok"}))
 
         await agent.client._authenticate(ws)
 
         sent = json.loads(ws.send.call_args[0][0])
-        assert sent["capabilities"] == {"secure_channel": True}
+        assert sent["capabilities"] == {"secure_channel": True, "device_orders": True}
 
     async def test_an_agent_without_a_key_store_does_not_and_refuses_a_connection(
         self, relay_config, mock_session_manager, mock_event_bus,

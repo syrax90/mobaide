@@ -1302,6 +1302,11 @@ export interface components {
             /** Online */
             online: boolean;
             /**
+             * Supports Device Orders
+             * @default false
+             */
+            supports_device_orders: boolean;
+            /**
              * Supports Uninstall
              * @default false
              */

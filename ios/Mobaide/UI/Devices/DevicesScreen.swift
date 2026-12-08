@@ -25,7 +25,8 @@ private struct DevicesContent: View {
             deviceRepository: container.deviceRepository,
             deviceIdentityStore: container.deviceIdentityStore,
             secureOrders: container.secureDeviceOrders,
-            agentList: { [agentRepository = container.agentRepository] in agentRepository.currentAgents }
+            agentList: { [agentRepository = container.agentRepository] in agentRepository.currentAgents },
+            refreshAgents: { [agentRepository = container.agentRepository] in try? await agentRepository.refreshAgents() }
         ))
     }
 
@@ -232,7 +233,7 @@ private struct RemovalReportSheet: View {
         case .waiting: ("clock", colors.warning, SecureDevicesCopy.removalWaiting)
         case .notSaved: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalNotSaved)
         case .notSent: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalNotSent)
-        case .refused(404): ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalOutdated)
+        case .outdated: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalOutdated)
         case .refused: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalRefused)
         }
         return HStack(alignment: .firstTextBaseline, spacing: 10) {

@@ -67,7 +67,8 @@ class SecureDeviceRepository(
             put("device_key", deviceKey)
             put("ordered_at", nowSeconds())
         }
-        val result = orders.sendOrQueue(agentId, SecureOrderPaths.REMOVE, body)
+        // This agent served the device list, so it takes orders.
+        val result = orders.sendOrQueue(agentId, SecureOrderPaths.REMOVE, body, checkCapability = false)
         if (result is OrderResult.Answered) refresh(agentId)
         return result
     }

@@ -122,6 +122,8 @@ function removeOutcome(result: OrderResult): RemoveOutcome {
       return { kind: 'queued' };
     case 'notSaved':
       return { kind: 'notSaved' };
+    case 'updateComputer':
+      return { kind: 'refused', olderAgent: true, detail: null };
     case 'answered': {
       const { response } = result;
       if (response.status >= 200 && response.status < 300) return { kind: 'sent' };
@@ -139,7 +141,8 @@ function removeOutcome(result: OrderResult): RemoveOutcome {
 
 /**
  * Remove one device key from this agent's list. Like every remove order, it
- * waits in the queue when it gets no answer, or an answer that keeps it.
+ * waits in the queue when it gets no answer, or an answer that keeps it. No
+ * capability gate here: the agent served this list, so it takes orders.
  */
 export async function removeSecureDevice(
   agentId: string,
@@ -206,7 +209,9 @@ export interface ComputerRemoval<T> {
  * once, also when the relay's list names it twice. Not for this device's own
  * ID: the order would cut this device off when the queue sends it later.
  */
-export async function orderAccountDeviceRemoval<T extends { agentId: string; online: boolean }>(
+export async function orderAccountDeviceRemoval<
+  T extends { agentId: string; online: boolean; supportsDeviceOrders?: boolean },
+>(
   deviceId: string,
   ownDeviceId: string,
   computers: readonly T[],
@@ -231,6 +236,7 @@ export async function orderAccountDeviceRemoval<T extends { agentId: string; onl
           ORDER_PATHS.remove,
           { device_id: target, ordered_at: orderedAt },
           computer.online,
+          computer.supportsDeviceOrders,
         );
         return { computer, outcome: removeOutcome(result) };
       } catch {

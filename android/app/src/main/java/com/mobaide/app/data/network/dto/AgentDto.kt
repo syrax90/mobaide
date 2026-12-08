@@ -13,6 +13,11 @@ data class AgentSummaryResponse(
     /** The build that last connected can uninstall itself when removed. */
     val supports_uninstall: Boolean = false,
     /**
+     * The build that last connected takes add and remove orders. False: an
+     * approval or an account device removal sends and queues none for it.
+     */
+    val supports_device_orders: Boolean = false,
+    /**
      * The wire protocol of the build that last connected, or null when the
      * relay does not know it. A hint only: 8 or higher selects the "Secure
      * this computer" text. It never selects plaintext for a pinned agent.

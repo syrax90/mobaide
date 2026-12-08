@@ -360,3 +360,35 @@ class TestAgentUninstallHandshake:
             assert json.loads(ws.receive_text())["type"] == "auth_ok"
 
         assert (await db.get_agent(agent_id))["supports_uninstall"] == expected
+
+
+class TestAgentDeviceOrdersHandshake:
+    """Clients send and queue no device order to an agent whose list entry
+    lacks ``supports_device_orders`` (PROTOCOL.md, "Secure channel device
+    management", Capability), so the flag must follow the build that last
+    connected."""
+
+    async def test_capability_reaches_the_agent_list_and_a_reconnect_without_it_clears_it(
+        self, app, registered_agent, client, api_auth_headers,
+    ):
+        agent_id, raw_token = registered_agent
+        relay = TestClient(app)
+        listed = []
+        for capabilities in (
+            {"secure_channel": True, "device_orders": True},
+            {"secure_channel": True},
+        ):
+            with relay.websocket_connect("/ws/agent-tunnel") as ws:
+                ws.send_text(json.dumps({
+                    "type": "auth",
+                    "agent_id": agent_id,
+                    "token": raw_token,
+                    "protocol_version": PROTOCOL_VERSION,
+                    "capabilities": capabilities,
+                }))
+                assert json.loads(ws.receive_text())["type"] == "auth_ok"
+            resp = await client.get("/api/agents", headers=api_auth_headers)
+            by_id = {a["agent_id"]: a for a in resp.json()}
+            listed.append(by_id[agent_id]["supports_device_orders"])
+
+        assert listed == [True, False]

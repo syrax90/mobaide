@@ -176,7 +176,7 @@ object DeviceApprovalCopy {
     const val STARTING = "Making a code…"
     const val CHECKING = "Checking the approval…"
     fun doneTitle(count: Int) = if (count == 1) "This device can now use 1 computer" else "This device can now use $count computers"
-    fun doneNone(approverName: String) = "$approverName had no encrypted computer to share."
+    fun doneNone(approverName: String) = "$approverName shared no encrypted computer with this device."
     const val DONE_ALL_QUEUED = "Approval sent. This device can use your computers when they are online."
     fun doneWaiting(count: Int) = if (count == 1) {
         "The approval still has to reach 1 computer. It arrives when that computer is online."

@@ -135,7 +135,7 @@ proto-v8 adds a second code version for the secure channel. It appends the agent
 
 ### Approval code (`MOBAD`)
 
-A device that has lost its key, or has none, can ask a phone that already works with the computer to approve it. The new device shows a `MOBAD` code (QR and text). The code names a short-lived link on the relay (`/api/device-links`, 10 minutes). The approving phone scans or pastes the code, sends add orders to the account's computers, and seals the result with the link secret. A browser cannot approve. The web `/pair?secure` page offers "Approve this browser from your phone" first. The wire rules are in [PROTOCOL.md, "Secure channel device approval"](../PROTOCOL.md).
+A device that has lost its key, or has none, can ask a phone that already works with the computer to approve it. The new device shows a `MOBAD` code (QR and text). The code names a short-lived link on the relay (`/api/device-links`, 10 minutes). The approving phone scans or pastes the code, sends add orders to the account's computers (it skips a computer whose agent is too old to read them and says "Update Mobaide on this computer"), and seals the result with the link secret. A browser cannot approve. The web `/pair?secure` page offers "Approve this browser from your phone" first. The wire rules are in [PROTOCOL.md, "Secure channel device approval"](../PROTOCOL.md).
 
 ### Pairing WS URL is agent-derived
 

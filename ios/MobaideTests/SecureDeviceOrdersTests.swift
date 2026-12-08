@@ -263,6 +263,30 @@ final class SecureDeviceOrdersTests: XCTestCase {
         XCTAssertTrue(plain.connections.isEmpty, "an order went out to an offline agent")
     }
 
+    /// PROTOCOL.md "Secure channel device management", Capability: a computer
+    /// whose list entry takes no device orders gets none, now or from the
+    /// queue. A computer with no list entry still gets one.
+    func testAComputerThatTakesNoDeviceOrdersGetsNoneAndAnUnlistedOneStillGetsOne() async throws {
+        startAgent()
+        let deviceId = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+        let outdated = [
+            AgentSummaryResponse(
+                agent_id: agentId, name: "Desk", online: true, created_at: "2026-01-01T00:00:00Z",
+                last_seen_at: nil, supports_device_orders: false
+            ),
+        ]
+
+        let refused = await orders.removeEverywhere(deviceId: deviceId, agents: outdated, orderedAt: clock.now)
+        let afterTheRefusal = try queued()
+        let unlisted = await orders.removeEverywhere(deviceId: deviceId, agents: [], orderedAt: clock.now)
+
+        XCTAssertEqual(refused, [SecureDeviceOrders.AgentOrderResult(agentId: agentId, outcome: .agentOutdated)])
+        XCTAssertEqual(afterTheRefusal, [])
+        XCTAssertEqual(answering.seen, [])
+        XCTAssertEqual(unlisted, [SecureDeviceOrders.AgentOrderResult(agentId: agentId, outcome: .queued)])
+        XCTAssertEqual(try queued().count, 1)
+    }
+
     /// PROTOCOL.md "Secure channel device approval", approving device: a
     /// waiting add order to a computer that removed this device would never
     /// arrive, so the new device must not pin that computer's key.
@@ -297,11 +321,11 @@ final class SecureDeviceOrdersTests: XCTestCase {
                 [
                     AgentSummaryResponse(
                         agent_id: removedHere, name: "Desk", online: false, created_at: "2026-01-01T00:00:00Z",
-                        last_seen_at: nil
+                        last_seen_at: nil, supports_device_orders: true
                     ),
                     AgentSummaryResponse(
                         agent_id: "A2", name: "Laptop", online: false, created_at: "2026-01-01T00:00:00Z",
-                        last_seen_at: nil
+                        last_seen_at: nil, supports_device_orders: true
                     ),
                 ]
             },

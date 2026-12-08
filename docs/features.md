@@ -441,6 +441,7 @@ On the secure channel (PROTOCOL.md, "Secure channel device management"), each co
 - **Allow browsers.** A switch per computer. When it is off, the computer refuses web clients and closes the ones that are open. The CLI equivalent is `mobaide-agent devices browsers [allow|refuse]`; `mobaide-agent devices` shows an "approved by" column.
 - **Approve a new device.** A phone that already works with a computer approves a new device. The new device shows an approval code (`MOBAD`) as a QR and as text. On the phone, scan it (Android, iOS) or paste it. The phone sends an add order to every computer of the account. A browser cannot approve, and a refused-browser computer shows "browsers refused".
 - **Offline computers.** Add and remove orders for an offline computer wait in a queue on the device (200 entries, 30 days) and run when the computer is reachable.
+- **Old agents.** A computer whose agent cannot read device orders does not get them. The relay stores this as `supports_device_orders` and returns it in `GET /api/agents`. The phone refuses to send or queue an order and shows "Update Mobaide on this computer". The per-computer device list is not gated.
 - **Account removal.** Removing a device from your account also sends remove orders to your computers. The result lists each computer.
 
 ## Session Notifications

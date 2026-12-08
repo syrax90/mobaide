@@ -1011,6 +1011,7 @@ class RelayClient:
             capabilities["uninstall"] = True
         if self._secure is not None:
             capabilities["secure_channel"] = True
+            capabilities["device_orders"] = True
         return capabilities
 
     async def _send_secure_frame(self, connection_id: str, data: bytes) -> None:

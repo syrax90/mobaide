@@ -187,6 +187,21 @@ class SecureOrdersTest {
         assertEquals(emptyList<String>(), sent)
     }
 
+    @Test
+    fun sendOrQueue_sendsAndKeepsNoOrderForAnAgentThatTakesNone_butKeepsOneForAnAgentNotInTheList() = runTest {
+        agents.value = listOf(agent(online = true).copy(supports_device_orders = false))
+        val orders = orders()
+        val body = buildJsonObject { put("device_id", DEVICE_ID) }
+
+        val outdated = orders.sendOrQueue(AGENT, SecureOrderPaths.REMOVE, body)
+        val unlisted = orders.sendOrQueue(OTHER_AGENT, SecureOrderPaths.REMOVE, body)
+
+        assertEquals(OrderResult.UpdateComputer, outdated)
+        assertEquals(OrderResult.Queued, unlisted)
+        assertEquals(emptyList<String>(), sent)
+        assertEquals(listOf(OTHER_AGENT), store.orders(USER).map { it.agent_id })
+    }
+
     private companion object {
         const val USER = "user-1"
         const val AGENT = "agent-1"
@@ -199,6 +214,12 @@ class SecureOrdersTest {
         val KEEPS = listOf(401, 405, 408, 422, 429, 500, 503, 504)
 
         fun agent(online: Boolean) =
-            AgentSummaryResponse(agent_id = AGENT, name = "Mac", online = online, created_at = "2026-12-01T00:00:00Z")
+            AgentSummaryResponse(
+                agent_id = AGENT,
+                name = "Mac",
+                online = online,
+                created_at = "2026-12-01T00:00:00Z",
+                supports_device_orders = true,
+            )
     }
 }

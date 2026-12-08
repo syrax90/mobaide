@@ -187,9 +187,14 @@ async def agent_tunnel(websocket: WebSocket) -> None:
     supports_uninstall = (
         isinstance(capabilities, dict) and capabilities.get("uninstall") is True
     )
+    supports_device_orders = (
+        isinstance(capabilities, dict)
+        and capabilities.get("device_orders") is True
+    )
     await db.update_agent_handshake_info(
         agent_id, reported_version, client_protocol_version,
         supports_uninstall=supports_uninstall,
+        supports_device_orders=supports_device_orders,
     )
 
     manifest_record = _read_manifest(websocket.app)

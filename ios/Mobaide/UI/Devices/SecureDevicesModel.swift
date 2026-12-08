@@ -146,7 +146,10 @@ final class SecureDevicesModel {
         Task {
             defer { self.removing.remove(device.device_key) }
             let outcome = await orders.order(
-                agentId: agentId, path: SecureDeviceOrders.removePath, body: body, online: online
+                agentId: agentId,
+                path: SecureDeviceOrders.removePath,
+                body: body,
+                online: online
             )
             switch outcome {
             case .answered(let response) where (200...299).contains(response.status):
@@ -161,6 +164,8 @@ final class SecureDevicesModel {
                 message = SecureDevicesCopy.orderNotSaved
             case .notSent:
                 message = SecureDevicesCopy.removeFailed(SecureDevicesCopy.notSavedReason)
+            case .agentOutdated:
+                message = SecureDevicesCopy.outdated
             }
             await load()
         }

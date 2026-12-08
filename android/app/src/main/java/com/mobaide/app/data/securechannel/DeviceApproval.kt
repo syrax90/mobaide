@@ -178,6 +178,7 @@ class DeviceApproval(
 
     private fun statusOf(result: OrderResult): Pair<ComputerApprovalStatus, String?> = when (result) {
         OrderResult.Queued -> ComputerApprovalStatus.WAITING to null
+        OrderResult.UpdateComputer -> ComputerApprovalStatus.UPDATE_COMPUTER to null
         is OrderResult.NotSent -> ComputerApprovalStatus.FAILED to result.detail
         is OrderResult.Answered -> {
             val status = result.response.status

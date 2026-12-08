@@ -130,7 +130,11 @@ struct SecureDeviceApproval: Sendable {
             for agent in reachable {
                 group.addTask {
                     let (requestId, outcome) = await orders.placeOrder(
-                        agentId: agent.agent_id, path: SecureDeviceOrders.devicesPath, body: addOrder, online: agent.online
+                        agentId: agent.agent_id,
+                        path: SecureDeviceOrders.devicesPath,
+                        body: addOrder,
+                        online: agent.online,
+                        supportsDeviceOrders: agent.supports_device_orders
                     )
                     let result = ComputerResult(agentId: agent.agent_id, name: agent.name, outcome: Self.outcome(of: outcome))
                     return (agent, requestId, result)
@@ -202,6 +206,8 @@ struct SecureDeviceApproval: Sendable {
             return .refused(.other(nil))
         case .queueFull:
             return .refused(.queueFull)
+        case .agentOutdated:
+            return .refused(.outdated)
         case .answered(let response):
             switch response.status {
             case 200, 201:

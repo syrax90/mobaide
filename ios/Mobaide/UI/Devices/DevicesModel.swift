@@ -25,6 +25,9 @@ final class DevicesModel {
             case waiting
             /// The queue is full: the order was not saved.
             case notSaved
+            /// The computer runs a Mobaide that takes no device orders: the agent
+            /// list says so, or the computer answered `404`.
+            case outdated
             /// The computer answered with another status.
             case refused(status: Int)
             /// No pin or a store that cannot be read: nothing was sent.
@@ -48,17 +51,20 @@ final class DevicesModel {
     private let deviceRepository: DeviceRepository
     private let secureOrders: SecureDeviceOrders?
     private let agentList: @MainActor () -> [AgentSummaryResponse]
+    private let refreshAgents: @MainActor () async -> Void
 
     init(
         deviceRepository: DeviceRepository,
         deviceIdentityStore: DeviceIdentityStore,
         secureOrders: SecureDeviceOrders? = nil,
-        agentList: @escaping @MainActor () -> [AgentSummaryResponse] = { [] }
+        agentList: @escaping @MainActor () -> [AgentSummaryResponse] = { [] },
+        refreshAgents: @escaping @MainActor () async -> Void = {}
     ) {
         self.deviceRepository = deviceRepository
         self.currentDeviceId = deviceIdentityStore.getOrCreateDeviceId()
         self.secureOrders = secureOrders
         self.agentList = agentList
+        self.refreshAgents = refreshAgents
     }
 
     var isEmpty: Bool { devices.isEmpty && !isLoading }
@@ -93,8 +99,11 @@ final class DevicesModel {
                 // The encrypted computers of the account forget the device too.
                 // An offline computer gets the order from the queue.
                 if let secureOrders = self.secureOrders, !self.isCurrent(device) {
-                    let agents = self.agentList()
                     self.removalSending = true
+                    // A fresh list: a computer updated since the last read
+                    // takes the order and is not refused as outdated.
+                    await self.refreshAgents()
+                    let agents = self.agentList()
                     let results = await secureOrders.removeEverywhere(
                         deviceId: device.device_id, agents: agents, orderedAt: orderedAt
                     )
@@ -126,10 +135,12 @@ final class DevicesModel {
         let computers = results.map { result in
             let status: ComputerRemoval.Status = switch result.outcome {
             case .answered(let response) where (200...299).contains(response.status): .removed
+            case .answered(let response) where response.status == 404: .outdated
             case .answered(let response): .refused(status: response.status)
             case .queued: .waiting
             case .queueFull: .notSaved
             case .notSent: .notSent
+            case .agentOutdated: .outdated
             }
             return ComputerRemoval(agentId: result.agentId, name: names[result.agentId] ?? result.agentId, status: status)
         }

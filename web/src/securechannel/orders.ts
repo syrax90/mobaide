@@ -74,19 +74,27 @@ export type OrderResult =
   /** The order waits in the queue. `response` is what came back now, if anything. */
   | { kind: 'queued'; response?: AgentResponse }
   /** The order had to wait, but the queue is full: it was not saved. */
-  | { kind: 'notSaved'; response?: AgentResponse };
+  | { kind: 'notSaved'; response?: AgentResponse }
+  /** The agent list says that this agent takes no orders: none was sent or queued. */
+  | { kind: 'updateComputer' };
 
 /**
  * Send one order now, or keep it for later: at once when the agent list shows
  * the agent offline, and after an answer that keeps a queued entry (see
  * `endsOrder`). An order that is not kept has its answer in the result.
+ *
+ * `supportsDeviceOrders` is the agent's entry in the agent list; leave it out
+ * when the list has no entry for the agent. `false`: that agent cannot read the
+ * order, now or later, so none is sent or queued.
  */
 export async function sendOrder(
   agentId: string,
   path: OrderPath,
   body: Record<string, unknown>,
   online: boolean,
+  supportsDeviceOrders?: boolean,
 ): Promise<OrderResult> {
+  if (supportsDeviceOrders === false) return { kind: 'updateComputer' };
   const userId = signedInUserId();
   const order: QueuedOrder = {
     agent_id: agentId,

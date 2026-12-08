@@ -168,6 +168,18 @@ describe('order queue', () => {
     expect(unanswered).toEqual({ kind: 'notSaved', response: { status: 503 } });
     expect(queued()).toEqual(full.map((entry) => entry.request_id));
   });
+
+  it('sends and keeps no order for an agent whose list entry takes none, and keeps one for an unlisted agent', async () => {
+    const body = { device_id: 'x' };
+
+    const outdated = await sendOrder('agent-1', ORDER_PATHS.remove, body, true, false);
+    const unlisted = await sendOrder('agent-2', ORDER_PATHS.remove, body, false);
+
+    expect(outdated).toEqual({ kind: 'updateComputer' });
+    expect(unlisted).toEqual({ kind: 'queued' });
+    expect(agent.sent).toEqual([]);
+    expect(store.read(USER).map((entry) => entry.agent_id)).toEqual(['agent-2']);
+  });
 });
 
 describe('order queue watcher', () => {
@@ -189,6 +201,7 @@ describe('order queue watcher', () => {
       agentVersion: null,
       agentProtocolVersion: null,
       supportsUninstall: false,
+      supportsDeviceOrders: false,
     },
   ];
 
