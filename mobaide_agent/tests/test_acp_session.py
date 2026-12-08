@@ -3014,6 +3014,26 @@ class TestCodexAsyncQuestion:
         late = await m.command("respond", request_id=request_id, action="decline")
         assert late["error"] == "This request was already answered"
 
+    async def test_a_decline_while_the_turn_runs_goes_back_at_once_and_the_turn_ends(
+        self, open_chat, monkeypatch
+    ):
+        """codex-acp 2.13.0 passes a decline into the running turn."""
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_ASYNC_WORK", "30")
+        m = await open_chat(argv=fake_agent_argv("codex"))
+        await m.command("prompt", text="async question")
+        await m.until(lambda: bool(m.state.get("requests")))
+        (request,) = m.state["requests"]
+        # The title the agent sends at the start of the turn shows before its end.
+        assert (m.status, m.state.get("title")) == ("running", "async question")
+
+        ok = await m.command("respond", request_id=request["id"], action="decline")
+
+        assert ok["ok"] is True
+        assert m.state["requests"] == []
+        await m.until(lambda: m.status == "ready" and _says(m, "No answer, so I used Staging."))
+        assert not _says(m, "No answer came")
+        assert m.session.to_info().attention != "awaiting_permission"
+
 
 def _sent_items(m: TimelineMirror, item_id: str) -> list[dict[str, Any]]:
     """Each full copy of the item the session sent, in order."""
@@ -6784,6 +6804,7 @@ class TestSubagents:
         self, open_chat, monkeypatch
     ):
         monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "30")
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_CODEX_LAST_MESSAGE", "1")
         m = await open_chat(argv=fake_agent_argv("codex"), subagents=True)
 
         await self._run(m)
@@ -6800,6 +6821,31 @@ class TestSubagents:
         await m.until(lambda: m.state.get("background") is None)
         assert self._card(m, self.BACKGROUND)["state"] == "idle"
         assert m.session.to_info().activity == "idle"
+
+    async def test_codex_2_13_messages_keep_the_task_through_a_follow_up_and_answer_with_the_final_reply(
+        self, open_chat, monkeypatch
+    ):
+        """codex-acp 2.13.0 sends the delegation, a follow-up and the child's
+        progress and final replies as ``session_message``, plus a link with
+        no content."""
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "30")
+        m = await open_chat(argv=fake_agent_argv("codex"), subagents=True)
+
+        await self._run(m)
+
+        card = self._card(m, self.FOREGROUND)
+        assert card["task"] == "Find where the login handler checks the user."
+        assert card["result"] == self.ANSWER
+        assert [(e["content"], e["status"]) for e in card["plan"]] == [
+            ("Find the handler", "completed"),
+            ("Check the user test", "completed"),
+        ]
+        # The follow-up never cleared the checklist or replaced the task.
+        sent = _sent_items(m, card["id"])
+        first_plan = next(i for i, item in enumerate(sent) if item["plan"])
+        assert all(item["plan"] for item in sent[first_plan:])
+        assert {item["task"] for item in sent if item["task"]} == {card["task"]}
+        assert not _says(m, "Also check the logout handler.")
 
     async def test_cursor_s_draft_subagent_is_a_card_tied_to_the_tool_call_that_launched_it(
         self, open_chat, monkeypatch

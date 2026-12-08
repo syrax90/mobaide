@@ -77,6 +77,10 @@ class Subagent:
     message_id: str | None = None
     # The parent's tool call that launched it (Cursor's draft names it).
     launch_tool_id: str | None = None
+    # How often a reused child ran again, and the run its ``task`` is for: a
+    # second message within one run is a follow-up, not a new task.
+    runs: int = 0
+    task_run: int = 0
 
     @property
     def item_id(self) -> str:
@@ -210,6 +214,7 @@ class Subagents:
                 state = raw.get("state")
                 if was_idle and state in RUNNING_STATES:
                     # A reused child works again: its earlier answer is stale.
+                    child.runs += 1
                     child.result = None
                     child.plan = []
                     child.message_text = ""
@@ -309,11 +314,18 @@ class Subagents:
             if task == recipient.task:
                 # The other view of the same message.
                 return None
+            idle = recipient.state == "idle"
+            if recipient.task is not None and not idle and recipient.task_run == recipient.runs:
+                # A follow-up to a child that works on its task (codex-acp
+                # ``sendInput``): the card keeps its task, checklist and answer.
+                return None
             if recipient.task is not None:
                 # A new delegation to a reused child: its earlier answer is stale.
                 recipient.result = None
                 recipient.plan = []
             recipient.task = task
+            # Sent while idle, the task is for the run that starts next.
+            recipient.task_run = recipient.runs + 1 if idle else recipient.runs
             recipient.message_text = ""
             recipient.message_id = None
             return recipient

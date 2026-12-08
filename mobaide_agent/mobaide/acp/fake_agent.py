@@ -50,8 +50,12 @@ prompt text picks the scenario:
   subagent with a tool call and a checklist answers, then a background one
   runs a command for ``MOBAIDE_FAKE_ACP_SUBAGENT_DELAY`` seconds after the
   prompt's answer (default 3); ``session/cancel`` with its id stops it. The
-  Claude flavor sends the foreground answer as a ``session_message``; the
-  Codex flavor only as the subagent's own message, and grants ``cancel``
+  Claude flavor sends the foreground answer as a ``session_message``. The
+  Codex flavor does too, as codex-acp 2.13.0: it also links the two views of
+  the task with a message that has no ``content``, sends a follow-up to the
+  running subagent and a progress message before the answer. With
+  ``MOBAIDE_FAKE_ACP_CODEX_LAST_MESSAGE=1`` it answers only with the
+  subagent's own last message, as earlier codex-acp. It grants ``cancel``
   only while a subagent runs. With ``permission`` in the prompt the
   foreground subagent asks to run a command first. The Cursor flavor uses the
   draft form (``subagent_spawned``, ``subagent_state_update``) and its
@@ -124,6 +128,9 @@ ASYNC_QUESTION_WORK = float(os.environ.get("MOBAIDE_FAKE_ACP_ASYNC_WORK") or 3.0
 SUBAGENT_DELAY = float(os.environ.get("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY") or 3.0)
 # Seconds between two model retries of the OpenCode flavor's ``retry`` prompt.
 RETRY_DELAY = float(os.environ.get("MOBAIDE_FAKE_ACP_RETRY_DELAY") or 3.0)
+# The Codex flavor's subagents answer as codex-acp before 2.13.0 did: only
+# with the child's own last message.
+CODEX_LAST_MESSAGE_ANSWER = os.environ.get("MOBAIDE_FAKE_ACP_CODEX_LAST_MESSAGE") == "1"
 
 MODES = [
     {"value": "default", "name": "Ask first", "description": "Ask before edits and commands"},
@@ -1106,8 +1113,8 @@ class FakeAgent:
         self.update(sid, {"sessionUpdate": "subagent_update", "sessionId": child, "state": state, **extra})
 
     def subagent_task(self, sid: str, child: str, message_id: str, text: str) -> None:
-        """A task as claude-agent-acp sends it: the parent's outgoing view and
-        the child's incoming one, linked."""
+        """A task as claude-agent-acp and codex-acp 2.13.0 send it: the
+        parent's outgoing view and the child's incoming one, linked."""
         content = [{"type": "text", "text": text}]
         self.update(sid, {"sessionUpdate": "session_message", "messageId": message_id, "senderSessionId": sid,
                           "recipientSessionId": child, "recipientMessageId": message_id, "content": content})
@@ -1135,6 +1142,11 @@ class FakeAgent:
         self.update(sid, {"sessionUpdate": "subagent_update", "sessionId": child, "title": "Find the login code",
                           "description": "Explore", "capabilities": {"cancel": {}}, "state": {"state": "running"}})
         self.subagent_task(sid, child, launch, "Find where the login handler checks the user.")
+        codex_messages = self.codex and not CODEX_LAST_MESSAGE_ANSWER
+        if codex_messages:
+            # codex-acp 2.13.0 links the two views of a message with no content.
+            self.update(sid, {"sessionUpdate": "session_message", "messageId": launch, "senderSessionId": sid,
+                              "recipientSessionId": child, "recipientMessageId": launch})
         read = self.tool_id("read")
         self.update(child, {"sessionUpdate": "tool_call", "toolCallId": read, "title": "Read login.py", "kind": "read",
                             "status": "in_progress"})
@@ -1142,6 +1154,11 @@ class FakeAgent:
         self.update(child, {"sessionUpdate": "plan", "entries": [
             {"content": step, "priority": "medium", "status": "in_progress" if i == 0 else "pending"}
             for i, step in enumerate(steps)]})
+        if codex_messages:
+            self.subagent_task(sid, child, self.tool_id("followup"), "Also check the logout handler.")
+            self.update(sid, {"sessionUpdate": "session_message", "messageId": self.tool_id("progress"),
+                              "senderSessionId": child, "recipientSessionId": sid,
+                              "content": [{"type": "text", "text": "Reading login.py now."}]})
         if ask:
             perm = self.tool_id("perm")
             self.update(child, {"sessionUpdate": "tool_call", "toolCallId": perm, "title": "rm -rf build/",
@@ -1179,8 +1196,8 @@ class FakeAgent:
         answer = "The login handler checks the user in login.py, line 12."
         self.update(child, {"sessionUpdate": "agent_message_chunk", "messageId": str(uuid.uuid4()),
                             "content": {"type": "text", "text": answer}})
-        if not self.codex:
-            # claude-agent-acp: the launch's result as the child's message to the parent.
+        if not self.codex or codex_messages:
+            # The launch's result (Codex: its final answer) as the child's message to the parent.
             self.update(sid, {"sessionUpdate": "session_message", "messageId": f"{launch}:reply",
                               "senderSessionId": child, "recipientSessionId": sid,
                               "content": [{"type": "text", "text": answer}]})
