@@ -482,7 +482,7 @@
       <li><span class="px-bullet"></span><strong>Mobaide Cloud:</strong> the recording goes over TLS through the Mobaide server to Mobaide's own speech service. Both hold the audio only until the text is ready and never store it.</li>
       <li><span class="px-bullet"></span>The speech service keeps the recognised text for up to 14 days with your account's internal ID, only to find and stop abuse, and then deletes it. It is not used for advertising or to train models.</li>
       <li><span class="px-bullet"></span>No third-party speech service is involved, whichever you choose.</li>
-      <li><span class="px-bullet"></span>Transcript cleanup is for on-computer voice. It is optional and off until you turn it on. When it is on, your agent hands each transcript to the session's own AI agent on your computer, which cleans it up with its cheapest model under your own account — Claude Code uses Claude Haiku, Codex uses GPT Luna, Antigravity uses Gemini Flash and Junie uses Junie Lite; OpenCode, GitHub Copilot, Cursor and Pi use their default model. The text then goes to that agent's provider, like the prompts you send, and counts toward your usage. Mobaide still stores none of it.</li>
+      <li><span class="px-bullet"></span>Transcript cleanup is for on-computer voice. It is optional and off until you turn it on. When it is on, your agent hands each transcript to the session's own AI agent on your computer, which cleans it up with its cheapest model under your own account — Claude Code uses Claude Haiku, Codex uses GPT Luna, Antigravity uses a Gemini model on low thinking and Junie uses Junie Lite; OpenCode, GitHub Copilot, Cursor and Pi use their default model. The text then goes to that agent's provider, like the prompts you send, and counts toward your usage. Mobaide still stores none of it.</li>
     </ul>
     <p class="fineprint">
       The <a href="/privacy.html">privacy policy</a> describes voice input in
@@ -522,7 +522,7 @@
           filler words and false starts and fixes punctuation and technical
           terms before the text appears. It uses your own AI agent with its
           cheapest model — Claude Haiku in Claude Code, GPT Luna in Codex,
-          Gemini Flash in Antigravity, Junie Lite in Junie; OpenCode, GitHub
+          a Gemini model on low thinking in Antigravity, Junie Lite in Junie; OpenCode, GitHub
           Copilot, Cursor and Pi use their default model — under your account, so the text goes to
           that agent's provider and counts toward your usage. The app tells you
           this before you turn it on. If a cleanup fails, you get the text as
