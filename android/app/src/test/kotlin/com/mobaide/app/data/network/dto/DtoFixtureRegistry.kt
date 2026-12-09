@@ -37,8 +37,6 @@ internal object DtoFixtureRegistry {
         "CopilotOptionsModel" to CopilotOptionsModel.serializer(),
         "CreateSessionRequest" to CreateSessionRequest.serializer(),
         "CursorOptionsModel" to CursorOptionsModel.serializer(),
-        "CustomAgentTypeImportRequest" to CustomAgentTypeImportRequest.serializer(),
-        "CustomAgentTypeImportResponse" to CustomAgentTypeImportResponse.serializer(),
         "CustomAgentTypesResponse" to CustomAgentTypesResponse.serializer(),
         "ForceUpdateResponse" to ForceUpdateResponse.serializer(),
         "FsDirsResponse" to FsDirsResponse.serializer(),

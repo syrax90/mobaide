@@ -13,7 +13,6 @@
  * key, the proxy route otherwise. The launch request is the same
  * `cli: "custom_<id>"` on both axes.
  */
-import type { components } from './generated/agent';
 import { createAgentClient, relayClient } from './clients';
 import { toApiError } from './errors';
 import {
@@ -21,8 +20,6 @@ import {
   codePointLength,
   createCustomAgentTypeRequestSchema,
   CUSTOM_TYPE_ID_PATTERN,
-  customAgentTypeImportRequestSchema,
-  customAgentTypeImportResponseSchema,
   MAX_TYPE_COMMAND_LENGTH,
   MAX_TYPE_NAME_LENGTH,
 } from '../protocol/dto/customAgentTypes';
@@ -114,8 +111,6 @@ export async function deleteCustomAgentType(typeId: string): Promise<void> {
 /** The computer's own list, as `GET /api/custom-agent-types` and its event carry it. */
 export interface AgentCustomAgentTypes {
   types: CustomAgentType[];
-  /** The one-time import from the account list was answered on this computer. */
-  importDone: boolean;
 }
 
 function fromWire(type: {
@@ -137,10 +132,8 @@ function fromWire(type: {
 /** Decode the computer's list. Throws on a shape that is not the contract's. */
 export function decodeAgentCustomAgentTypes(payload: unknown): AgentCustomAgentTypes {
   const decoded = agentCustomAgentTypesSchema.parse(payload);
-  return { types: decoded.types.map(fromWire), importDone: decoded.import_done };
+  return { types: decoded.types.map(fromWire) };
 }
-
-type ImportCustomAgentTypesBody = components['schemas']['ImportCustomAgentTypesRequest'];
 
 /** The ID becomes a path segment: only the contract's form goes out. */
 function checkedTypeId(typeId: string): string {
@@ -186,36 +179,4 @@ export async function deleteAgentCustomAgentType(agentId: string, typeId: string
   if (error !== undefined && response.status !== 404) {
     throw toApiError(response, error);
   }
-}
-
-export interface CustomAgentTypeImportResult extends AgentCustomAgentTypes {
-  imported: string[];
-  skipped: { id: string; reason: string }[];
-}
-
-/**
- * The one-time import of account types into one computer. An empty list is the
- * user's skip: the computer then sets `import_done` too.
- */
-export async function importCustomAgentTypes(
-  agentId: string,
-  types: readonly Pick<CustomAgentType, 'id' | 'name' | 'command'>[],
-): Promise<CustomAgentTypeImportResult> {
-  const body: ImportCustomAgentTypesBody = customAgentTypeImportRequestSchema.parse({
-    types: types.map(({ id, name, command }) => ({ id, name, command })),
-  });
-  const { data, error, response } = await createAgentClient(agentId).POST(
-    '/api/custom-agent-types/import',
-    { body },
-  );
-  if (error !== undefined || data === undefined) {
-    throw toApiError(response, error);
-  }
-  const decoded = customAgentTypeImportResponseSchema.parse(data);
-  return {
-    types: decoded.types.map(fromWire),
-    importDone: decoded.import_done,
-    imported: decoded.imported,
-    skipped: decoded.skipped.map(({ id, reason }) => ({ id, reason })),
-  };
 }

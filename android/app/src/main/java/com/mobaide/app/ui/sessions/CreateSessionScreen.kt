@@ -45,7 +45,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -300,7 +299,6 @@ fun CreateSessionScreen(
                     onAddCustomType = { viewModel.openTypeEditor(null) },
                     onEditCustomType = viewModel::openTypeEditor,
                     onDeleteCustomType = viewModel::requestDeleteType,
-                    onImportCustomTypes = viewModel::openTypeImport,
                     onReorder = viewModel::reorderModes,
                     onMove = viewModel::moveMode,
                 )
@@ -490,15 +488,6 @@ fun CreateSessionScreen(
             onDismiss = viewModel::dismissDeleteType,
         )
     }
-
-    CustomAgentTypeImportDialog(
-        state = state.typeImport,
-        computerName = state.computerName,
-        onToggle = viewModel::toggleImportType,
-        onImport = viewModel::confirmTypeImport,
-        onSkip = viewModel::skipTypeImport,
-        onDismiss = viewModel::dismissTypeImport,
-    )
 }
 
 /**
@@ -1043,7 +1032,6 @@ private fun ModePickerStep(
     onAddCustomType: () -> Unit,
     onEditCustomType: (CustomAgentTypeDto) -> Unit,
     onDeleteCustomType: (CustomAgentTypeDto) -> Unit,
-    onImportCustomTypes: () -> Unit,
     onReorder: (List<String>) -> Unit,
     onMove: (Int, Int) -> Unit,
 ) {
@@ -1184,33 +1172,6 @@ private fun ModePickerStep(
                         },
                         colors = listColorsFor(true),
                     )
-                }
-            }
-        }
-        // The account types that a computer with its own list lacks can be copied to it.
-        if (state.canImportTypes) {
-            item(key = "import_custom_types") {
-                HandleRow(handle = null, reserveHandle = true) {
-                    Card(
-                        onClick = onImportCustomTypes,
-                        enabled = !submitting,
-                        border = BorderStroke(2.dp, MaterialTheme.pixel.surface2),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("import_custom_types_card"),
-                    ) {
-                        ListItem(
-                            headlineContent = { Text(CustomAgentTypesCopy.IMPORT_ACTION) },
-                            supportingContent = { Text(CustomAgentTypesCopy.IMPORT_ACTION_HINT) },
-                            leadingContent = {
-                                Icon(
-                                    imageVector = Icons.Filled.Download,
-                                    contentDescription = null,
-                                )
-                            },
-                            colors = listColorsFor(true),
-                        )
-                    }
                 }
             }
         }

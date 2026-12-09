@@ -19,16 +19,7 @@ from pathlib import Path
 
 from mobaide.agent._env_writer import atomic_write, restrict_perms
 
-from .models import (
-    MAX_TYPE_COMMAND,
-    MAX_TYPE_NAME,
-    MAX_TYPES,
-    SKIP_EXISTS,
-    SKIP_INVALID,
-    SKIP_LIMIT,
-    SKIP_NAME_TAKEN,
-    clean_field,
-)
+from .models import MAX_TYPE_COMMAND, MAX_TYPE_NAME, MAX_TYPES, clean_field
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +71,6 @@ class CustomAgentTypesStore:
         self._path = Path(path)
         self._lock = threading.Lock()
         self._types: list[dict[str, str]] | None = None
-        self._import_done = False
         self._backup_before_write = False
         self._unread: list[object] = []
         self._extra_keys: dict[str, dict[str, object]] = {}
@@ -106,7 +96,6 @@ class CustomAgentTypesStore:
             self._backup_before_write = True
             raw = None
         if isinstance(raw, dict):
-            self._import_done = raw.get("import_done") is True
             items = raw.get("types")
             for item in items if isinstance(items, list) else []:
                 row = _valid_row(item)
@@ -121,7 +110,7 @@ class CustomAgentTypesStore:
         self._types = types
         return types
 
-    def _write_unlocked(self, types: list[dict[str, str]], import_done: bool) -> None:
+    def _write_unlocked(self, types: list[dict[str, str]]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         if self._backup_before_write:
             try:
@@ -130,22 +119,16 @@ class CustomAgentTypesStore:
                 pass
             self._backup_before_write = False
         stored = [{**self._extra_keys.get(t["id"], {}), **t} for t in types]
-        data = {
-            "version": _FILE_VERSION,
-            "import_done": import_done,
-            "types": stored + self._unread,
-        }
+        data = {"version": _FILE_VERSION, "types": stored + self._unread}
         atomic_write(self._path, json.dumps(data, indent=2) + "\n", mode=0o600)
         if os.name == "nt":
             restrict_perms(self._path)
         self._types = types
-        self._import_done = import_done
 
-    def snapshot(self) -> tuple[list[dict[str, str]], bool]:
-        """The types in the order of ``created_at``, then ID, and the import flag."""
+    def snapshot(self) -> list[dict[str, str]]:
+        """The types in the order of ``created_at``, then ID."""
         with self._lock:
-            types = self._load_unlocked()
-            return _sorted(types), self._import_done
+            return _sorted(self._load_unlocked())
 
     def get(self, type_id: str) -> dict[str, str] | None:
         with self._lock:
@@ -171,7 +154,7 @@ class CustomAgentTypesStore:
                 "id": type_id, "name": name, "command": command,
                 "created_at": now, "updated_at": now,
             }
-            self._write_unlocked(types + [row], self._import_done)
+            self._write_unlocked(types + [row])
             return dict(row)
 
     def update(self, type_id: str, *, name: str | None, command: str | None) -> dict[str, str]:
@@ -189,7 +172,7 @@ class CustomAgentTypesStore:
                 row["command"] = command
             row["updated_at"] = _now()
             types[index] = row
-            self._write_unlocked(types, self._import_done)
+            self._write_unlocked(types)
             return dict(row)
 
     def delete(self, type_id: str) -> None:
@@ -199,57 +182,7 @@ class CustomAgentTypesStore:
             if len(kept) == len(types):
                 raise CustomTypeNotFound(type_id)
             self._extra_keys.pop(type_id, None)
-            self._write_unlocked(kept, self._import_done)
-
-    def import_types(self, items: list[dict[str, object]]) -> tuple[list[str], list[dict[str, str]]]:
-        """Add the types of the account list, keeping their IDs.
-
-        Returns the imported IDs and the skipped items with their reason. Sets
-        the import flag, also for an empty list (the user skipped).
-        """
-        imported: list[str] = []
-        skipped: list[dict[str, str]] = []
-        with self._lock:
-            types = list(self._load_unlocked())
-            now = _now()
-            for item in items:
-                raw_id = item.get("id")
-                shown_id = raw_id if isinstance(raw_id, str) and len(raw_id) <= 64 else ""
-                row = _import_row(item, now)
-                if row is None:
-                    skipped.append({"id": shown_id, "reason": SKIP_INVALID})
-                    continue
-                if any(t["id"] == row["id"] for t in types):
-                    skipped.append({"id": row["id"], "reason": SKIP_EXISTS})
-                    continue
-                if any(_name_key(t["name"]) == _name_key(row["name"]) for t in types):
-                    skipped.append({"id": row["id"], "reason": SKIP_NAME_TAKEN})
-                    continue
-                if len(types) >= MAX_TYPES:
-                    skipped.append({"id": row["id"], "reason": SKIP_LIMIT})
-                    continue
-                types.append(row)
-                imported.append(row["id"])
-            self._write_unlocked(types, True)
-        return imported, skipped
-
-
-def _import_row(item: dict[str, object], now: str) -> dict[str, str] | None:
-    type_id, name, command = item.get("id"), item.get("name"), item.get("command")
-    if not (isinstance(type_id, str) and isinstance(name, str) and isinstance(command, str)):
-        return None
-    if TYPE_ID_PATTERN.match(type_id) is None:
-        return None
-    if len(name) > MAX_TYPE_NAME or len(command) > MAX_TYPE_COMMAND:
-        return None
-    try:
-        name, command = clean_field(name), clean_field(command)
-    except ValueError:
-        return None
-    return {
-        "id": type_id, "name": name, "command": command,
-        "created_at": now, "updated_at": now,
-    }
+            self._write_unlocked(kept)
 
 
 def _check_name_free(types: list[dict[str, str]], name: str, own_id: str | None) -> None:

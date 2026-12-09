@@ -97,7 +97,7 @@ type Dialog =
   | { kind: 'none' }
   | { kind: 'remove'; device: SecureDevice }
   | { kind: 'browsersOff' }
-  | { kind: 'strictOn' };
+  | { kind: 'strictOn'; refuseBrowsers: boolean };
 
 /**
  * The devices that one encrypted computer lets connect (PROTOCOL.md "Secure
@@ -137,12 +137,16 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
   });
 
   // The mode: an order on the request channel, never queued, like the browser
-  // setting. A browser can turn it on, but not off.
+  // setting. A browser can turn it on, but not off. The same order can refuse
+  // browsers too.
   const strict = useMutation({
-    mutationFn: (on: boolean) => setStrictMode(agent.agentId, on),
-    onSuccess: (on) => {
+    mutationFn: ({ on, refuseBrowsers }: { on: boolean; refuseBrowsers: boolean }) =>
+      setStrictMode(agent.agentId, on, { refuseBrowsers }),
+    onSuccess: (settings) => {
       queryClient.setQueryData<SecureDeviceList>(key, (current) =>
-        current === undefined ? current : { ...current, strictMode: on },
+        current === undefined
+          ? current
+          : { ...current, strictMode: settings.strictMode, refuseBrowsers: settings.refuseBrowsers },
       );
     },
     onSettled: async () => {
@@ -158,6 +162,9 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
     enabled: dialog.kind === 'strictOn',
     meta: { silent: true },
   });
+
+  // Only while this computer allows browsers.
+  const offerRefuseBrowsers = list.data?.refuseBrowsers === false;
 
   const browsers = useMutation({
     mutationFn: (refuse: boolean) => setRefuseBrowsers(agent.agentId, refuse),
@@ -212,8 +219,10 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
       remove.data === undefined
         ? null
         : removeNote(remove.data, remove.variables.device.name, agent.name);
-    const allowBrowsers = browsers.isPending ? !(browsers.variables ?? data.refuseBrowsers) : !data.refuseBrowsers;
-    const strictOn = strict.isPending ? (strict.variables ?? data.strictMode) : data.strictMode;
+    const allowBrowsers = browsers.isPending
+      ? !(browsers.variables ?? data.refuseBrowsers)
+      : !data.refuseBrowsers && !(strict.isPending && strict.variables?.refuseBrowsers === true);
+    const strictOn = strict.isPending ? (strict.variables?.on ?? data.strictMode) : data.strictMode;
     body = (
       <>
         <ul className="device-list secure-device-list">
@@ -286,7 +295,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
             // A browser cannot turn it off: the agent answers 403.
             disabled={strict.isPending || strictOn}
             onChange={(on) => {
-              if (on) setDialog({ kind: 'strictOn' });
+              if (on) setDialog({ kind: 'strictOn', refuseBrowsers: true });
             }}
           />
         )}
@@ -447,13 +456,27 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
           <p>
             {DEVICE_LIST_COPY.strictOnBrowser} {DEVICE_LIST_COPY.strictModeOffWeb}
           </p>
+          {offerRefuseBrowsers && (
+            <CheckboxField
+              label={DEVICE_LIST_COPY.strictOnRefuseBrowsers}
+              hint={DEVICE_LIST_COPY.strictOnRefuseBrowsersHint}
+              checked={dialog.refuseBrowsers}
+              disabled={strict.isPending}
+              onChange={(refuse) => {
+                setDialog({ kind: 'strictOn', refuseBrowsers: refuse });
+              }}
+            />
+          )}
           <div className="button-row">
             <button
               type="button"
               className="button button-danger"
               disabled={strict.isPending || accountDevices.isPending}
               onClick={() => {
-                strict.mutate(true);
+                strict.mutate({
+                  on: true,
+                  refuseBrowsers: offerRefuseBrowsers && dialog.refuseBrowsers,
+                });
               }}
             >
               {DEVICE_LIST_COPY.strictOnConfirm}

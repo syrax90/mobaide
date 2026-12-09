@@ -6,12 +6,8 @@ import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
-import com.mobaide.app.data.network.dto.CustomAgentTypeImportItem
-import com.mobaide.app.data.network.dto.CustomAgentTypeImportRequest
-import com.mobaide.app.data.network.dto.CustomAgentTypeImportResponse
 import com.mobaide.app.data.network.dto.CustomAgentTypesResponse
 import com.mobaide.app.data.network.dto.UpdateCustomAgentTypeRequest
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,13 +33,8 @@ class ComputerCustomTypesRepository(
     /** Bumped by every `custom_agent_types.changed`, so an older REST answer never overwrites it. */
     private val events = AtomicLong()
 
-    /** Computers whose import was offered in this app run, so the offer comes at most once. */
-    private val importOffered = ConcurrentHashMap.newKeySet<String>()
-
     /** The list of the connected computer, or null while it uses the account list. */
     val state: StateFlow<ComputerCustomTypes?> = customTypes.observeComputerTypes()
-
-    val accountTypes: StateFlow<List<CustomAgentTypeDto>> = customTypes.observeAccountTypes()
 
     init {
         scope.launch {
@@ -97,22 +88,6 @@ class ComputerCustomTypesRepository(
         applyIfCurrent(agentId, before) { it?.copy(types = it.types.filterNot { type -> type.id == typeId }) }
     }
 
-    /** Copies [types] of the account list to the computer. An empty list skips the import. */
-    suspend fun import(types: List<CustomAgentTypeDto>): CustomAgentTypeImportResponse {
-        val agentId = tokenStore.getAgentId()
-        val before = events.get()
-        val answer = restApi.importCustomAgentTypes(
-            CustomAgentTypeImportRequest(types.map { CustomAgentTypeImportItem(it.id, it.name, it.command) }),
-        )
-        if (agentId != null) {
-            applyIfCurrent(agentId, before) { ComputerCustomTypes(agentId, answer.types, answer.import_done) }
-        }
-        return answer
-    }
-
-    /** True the first time it is asked for [agentId] in this app run. */
-    fun claimImportOffer(agentId: String): Boolean = importOffered.add(agentId)
-
     private inline fun applyIfCurrent(
         agentId: String?,
         before: Long,
@@ -123,7 +98,7 @@ class ComputerCustomTypesRepository(
         next(current)?.let(customTypes::setComputerTypes)
     }
 
-    private fun CustomAgentTypesResponse.toState(agentId: String) = ComputerCustomTypes(agentId, types, import_done)
+    private fun CustomAgentTypesResponse.toState(agentId: String) = ComputerCustomTypes(agentId, types)
 
     private fun List<CustomAgentTypeDto>.upsert(type: CustomAgentTypeDto): List<CustomAgentTypeDto> {
         val index = indexOfFirst { it.id == type.id }

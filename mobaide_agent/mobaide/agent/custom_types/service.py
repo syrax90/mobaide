@@ -14,7 +14,6 @@ from ..logging import audit_event, get_logger
 from .models import (
     CUSTOM_AGENT_TYPES_EVENT,
     CreateCustomAgentTypeRequest,
-    ImportCustomAgentTypesRequest,
     UpdateCustomAgentTypeRequest,
 )
 from .store import CustomAgentTypesStore, CustomTypeConflict, CustomTypeNotFound
@@ -25,8 +24,7 @@ NOT_FOUND_DETAIL = "Custom agent type not found"
 
 
 def list_payload(store: CustomAgentTypesStore) -> dict[str, Any]:
-    types, import_done = store.snapshot()
-    return {"types": types, "import_done": import_done}
+    return {"types": store.snapshot()}
 
 
 def _publish(store: CustomAgentTypesStore, event_bus: Any | None) -> None:
@@ -77,26 +75,6 @@ def delete_type(
     _publish(store, event_bus)
 
 
-def import_types(
-    store: CustomAgentTypesStore,
-    body: ImportCustomAgentTypesRequest,
-    *,
-    event_bus: Any | None,
-    actor: str | None,
-) -> dict[str, Any]:
-    imported, skipped = store.import_types(
-        [item.model_dump() for item in body.types]
-    )
-    audit_event(
-        "custom_type.imported",
-        actor=actor,
-        imported=len(imported),
-        skipped=len(skipped),
-    )
-    _publish(store, event_bus)
-    return {**list_payload(store), "imported": imported, "skipped": skipped}
-
-
 def resolve_launch(
     store: CustomAgentTypesStore | None,
     cli: object,
@@ -134,7 +112,6 @@ __all__ = [
     "CustomTypeNotFound",
     "create_type",
     "delete_type",
-    "import_types",
     "list_payload",
     "resolve_launch",
     "update_type",

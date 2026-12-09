@@ -24,7 +24,6 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
     private struct AgentList {
         let agentId: String
         var types: [CustomAgentTypeDto]?
-        var importDone = false
     }
 
     private let centralAPI: CentralAPI
@@ -41,8 +40,6 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
     /// Counts the `custom_agent_types.changed` events. A REST answer read
     /// before an event is older than that event and is not applied.
     private var agentListEvents = 0
-    /// The agents whose import this run already offered by itself.
-    private var importOffered: Set<String> = []
     private var subscriptions: [Task<Void, Never>] = []
 
     private let modeOrderBroadcaster = Broadcaster<[String]>.stateFlow()
@@ -96,13 +93,6 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
         return agentList.agentId == agentId
     }
 
-    /// The list of the connected computer has arrived, and its one-time
-    /// import has not run.
-    var agentImportPending: Bool {
-        guard isAgentLocal, let agentList, agentList.types != nil else { return false }
-        return !agentList.importDone
-    }
-
     private func publish() {
         let list = isAgentLocal ? (agentList?.types ?? []) : accountTypes
         currentTypes = list
@@ -139,7 +129,6 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
     func clear() async {
         accountTypes = []
         agentList = nil
-        importOffered = []
         publish()
         serverModeOrder = .empty
         pendingModeOrder = nil
@@ -198,7 +187,7 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
 
     private func applyAgentList(_ list: CustomAgentTypesResponse) {
         guard let agentId = connectedAgentId() else { return }
-        agentList = AgentList(agentId: agentId, types: list.types, importDone: list.import_done)
+        agentList = AgentList(agentId: agentId, types: list.types)
         publish()
     }
 
@@ -206,42 +195,6 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
         guard agentList != nil else { return }
         agentList = nil
         publish()
-    }
-
-    /// The account types whose ID is not on the list of the connected
-    /// computer: the types that an import can still copy to it.
-    var missingAccountTypes: [CustomAgentTypeDto] {
-        guard isAgentLocal, let types = agentList?.types else { return [] }
-        let present = Set(types.map(\.id))
-        return accountTypes.filter { !present.contains($0.id) }
-    }
-
-    /// True once for each computer in this run of the app: the list of the
-    /// connected computer has arrived, its import has not run, and the
-    /// account list has types that the computer does not have.
-    func claimImportOffer() -> Bool {
-        guard agentImportPending, !missingAccountTypes.isEmpty, let agentId = connectedAgentId(),
-              !importOffered.contains(agentId)
-        else { return false }
-        importOffered.insert(agentId)
-        return true
-    }
-
-    /// Copies the chosen types of the account list to the connected agent. An
-    /// empty list skips the import. Either way the agent sets `import_done`.
-    func importTypes(_ types: [CustomAgentTypeDto]) async throws -> CustomAgentTypeImportResponse {
-        guard let agentAPI, isAgentLocal, let agentId = connectedAgentId() else {
-            throw APIError(code: -1, errorBody: "This computer does not keep its own custom agent types")
-        }
-        let request = CustomAgentTypeImportRequest(
-            types: types.map { CustomAgentTypeImportItem(id: $0.id, name: $0.name, command: $0.command) }
-        )
-        let before = agentListEvents
-        let answer = try await agentAPI.importCustomAgentTypes(request)
-        if isCurrent(agentId: agentId, events: before) {
-            applyAgentList(CustomAgentTypesResponse(types: answer.types, import_done: answer.import_done))
-        }
-        return answer
     }
 
     // MARK: - Mode-picker order

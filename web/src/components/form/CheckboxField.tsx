@@ -7,8 +7,6 @@ interface CheckboxFieldProps {
   disabled?: boolean;
   /** Caption under the label — used for the wizard's off-state warnings. */
   hint?: string;
-  /** An extra class for the caption, such as `device-id` for a command. */
-  hintClassName?: string;
 }
 
 export function CheckboxField({
@@ -17,7 +15,6 @@ export function CheckboxField({
   onChange,
   disabled,
   hint,
-  hintClassName,
 }: CheckboxFieldProps) {
   const id = useId();
   const hintId = `${id}-hint`;
@@ -37,10 +34,7 @@ export function CheckboxField({
       <div className="check-row-text">
         <label htmlFor={id}>{label}</label>
         {hint !== undefined && (
-          <p
-            className={hintClassName === undefined ? 'check-row-hint' : `check-row-hint ${hintClassName}`}
-            id={hintId}
-          >
+          <p className="check-row-hint" id={hintId}>
             {hint}
           </p>
         )}

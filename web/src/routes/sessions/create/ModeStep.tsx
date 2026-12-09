@@ -16,8 +16,6 @@ interface ModeStepProps {
   onBack: () => void;
   /** The computer keeps its own custom agent types, not the account list. */
   localCustomTypes?: boolean;
-  /** Present while the account list has types to import into this computer. */
-  onImportCustomTypes?: () => void;
 }
 
 /**
@@ -35,7 +33,6 @@ export function ModeStep({
   onMoveCard,
   onBack,
   localCustomTypes = false,
-  onImportCustomTypes,
 }: ModeStepProps) {
   const reasonIdPrefix = useId();
   const sortable = useDragReorder({
@@ -109,15 +106,6 @@ export function ModeStep({
             </span>
           </button>
         </li>
-        {onImportCustomTypes !== undefined && (
-          <li className="mode-item">
-            <span className="drag-handle-spacer" aria-hidden="true" />
-            <button type="button" className="mode-card" onClick={onImportCustomTypes}>
-              <span className="mode-title">{CUSTOM_TYPES_COPY.importAction}</span>
-              <span className="mode-subtitle">{CUSTOM_TYPES_COPY.importActionCaption}</span>
-            </button>
-          </li>
-        )}
       </ul>
 
       <div className="wizard-actions">

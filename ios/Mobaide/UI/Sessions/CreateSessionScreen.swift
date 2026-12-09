@@ -170,15 +170,6 @@ private struct CreateSessionContent: View {
                 savedOn: model.typesAreLocal ? computerName : nil
             )
         }
-        .sheet(isPresented: $model.importSheetShown) {
-            CustomAgentTypeImportSheet(
-                model: CustomAgentTypeImportModel(candidates: model.importCandidates) { types in
-                    try await model.importTypes(types)
-                },
-                computerName: computerName,
-                onClose: { model.importSheetShown = false }
-            )
-        }
         // The pick runs after the sheet is gone, so the push it may cause
         // never races the dismissal.
         .sheet(isPresented: $showContinueSession, onDismiss: {
@@ -406,20 +397,6 @@ private struct CreateSessionContent: View {
                         .font(.caption)
                         .foregroundStyle(colors.textMuted)
                 }
-            }
-            if model.canImportTypes {
-                Button {
-                    model.startImport()
-                } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Label(CustomAgentTypesCopy.importAction, systemImage: "square.and.arrow.down")
-                            .foregroundStyle(colors.accent)
-                        Text(CustomAgentTypesCopy.importActionHint)
-                            .font(.caption)
-                            .foregroundStyle(colors.textMuted)
-                    }
-                }
-                .accessibilityIdentifier("custom_types_import")
             }
         } header: {
             PixelSectionHeader("Mode")

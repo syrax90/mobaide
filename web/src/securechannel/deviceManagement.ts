@@ -180,7 +180,7 @@ export async function removeSecureDevice(
  */
 async function putSecureSettings(
   agentId: string,
-  settings: { refuse_browsers: boolean } | { strict_mode: boolean },
+  settings: { refuse_browsers: boolean } | { strict_mode: boolean; refuse_browsers?: true },
 ): Promise<{ refuse_browsers?: unknown; strict_mode?: unknown } | null | undefined> {
   const response = await sendAgentRequest(agentId, {
     method: 'PUT',
@@ -201,15 +201,31 @@ export async function setRefuseBrowsers(agentId: string, refuse: boolean): Promi
   return body?.refuse_browsers === true;
 }
 
+/** The two settings, as the agent keeps them after an order. */
+export interface SecureSettings {
+  refuseBrowsers: boolean;
+  strictMode: boolean;
+}
+
 /**
  * The mode (PROTOCOL.md "Secure channel strict mode"). Only for an agent whose
  * device list has `strict_mode`: an older agent refuses a body without
  * `refuse_browsers`. A browser that turns it off gets `403`
- * `browsers_cannot_weaken`. Answers with the value that the agent keeps.
+ * `browsers_cannot_weaken`. `refuseBrowsers` adds `"refuse_browsers": true`
+ * to the same order. Answers with the values that the agent keeps.
  */
-export async function setStrictMode(agentId: string, strict: boolean): Promise<boolean> {
-  const body = await putSecureSettings(agentId, { strict_mode: strict });
-  return body?.strict_mode === true;
+export async function setStrictMode(
+  agentId: string,
+  strict: boolean,
+  options: { refuseBrowsers?: boolean } = {},
+): Promise<SecureSettings> {
+  const body = await putSecureSettings(
+    agentId,
+    options.refuseBrowsers === true
+      ? { strict_mode: strict, refuse_browsers: true }
+      : { strict_mode: strict },
+  );
+  return { refuseBrowsers: body?.refuse_browsers === true, strictMode: body?.strict_mode === true };
 }
 
 /** The agent refused to turn strict mode off for this browser. */

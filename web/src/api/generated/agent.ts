@@ -430,23 +430,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/custom-agent-types/import": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Import Custom Agent Types */
-        post: operations["import_custom_agent_types_api_custom_agent_types_import_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/custom-agent-types/{type_id}": {
         parameters: {
             query?: never;
@@ -2274,8 +2257,6 @@ export interface components {
         };
         /** CustomAgentTypesResponse */
         CustomAgentTypesResponse: {
-            /** Import Done */
-            import_done: boolean;
             /** Types */
             types: components["schemas"]["CustomAgentType"][];
         };
@@ -3200,42 +3181,6 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
-        };
-        /**
-         * ImportCustomAgentTypeItem
-         * @description One type of the account list. Each item is checked on its own, so a
-         *     bad item is skipped and does not refuse the others.
-         */
-        ImportCustomAgentTypeItem: {
-            /** Command */
-            command?: unknown;
-            /** Id */
-            id?: unknown;
-            /** Name */
-            name?: unknown;
-        };
-        /** ImportCustomAgentTypesRequest */
-        ImportCustomAgentTypesRequest: {
-            /** Types */
-            types: components["schemas"]["ImportCustomAgentTypeItem"][];
-        };
-        /** ImportCustomAgentTypesResponse */
-        ImportCustomAgentTypesResponse: {
-            /** Import Done */
-            import_done: boolean;
-            /** Imported */
-            imported: string[];
-            /** Skipped */
-            skipped: components["schemas"]["ImportSkip"][];
-            /** Types */
-            types: components["schemas"]["CustomAgentType"][];
-        };
-        /** ImportSkip */
-        ImportSkip: {
-            /** Id */
-            id: string;
-            /** Reason */
-            reason: string;
         };
         /**
          * JunieOptionsModel
@@ -4692,39 +4637,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CustomAgentType"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    import_custom_agent_types_api_custom_agent_types_import_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ImportCustomAgentTypesRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ImportCustomAgentTypesResponse"];
                 };
             };
             /** @description Validation Error */

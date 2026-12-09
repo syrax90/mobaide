@@ -68,10 +68,10 @@ class TestProxyRoutes:
 
         assert created["status"] == 201
         row = created["body"]
-        assert listed == {"status": 200, "body": {"types": [row], "import_done": False}}
+        assert listed == {"status": 200, "body": {"types": [row]}}
         event = events.get_nowait()
         assert (event.type, event.payload) == (
-            CUSTOM_AGENT_TYPES_EVENT, {"types": [row], "import_done": False},
+            CUSTOM_AGENT_TYPES_EVENT, {"types": [row]},
         )
 
     async def test_each_failure_has_the_status_of_the_local_route(self, client, store):
@@ -85,32 +85,23 @@ class TestProxyRoutes:
             await _proxy(client, "PATCH", "/api/custom-agent-types/aaaaaaaaaaaa", {"name": "X"}),
             await _proxy(client, "DELETE", "/api/custom-agent-types/aaaaaaaaaaaa"),
             await _proxy(client, "PUT", path, {"name": "X"}),
+            # The import is gone: like the local route, the path is a type ID
+            # without a POST.
+            await _proxy(client, "POST", "/api/custom-agent-types/import", {"types": [
+                {"id": "aaaaaaaaaaaa", "name": "Imported", "command": "imported"},
+            ]}),
         ]
 
-        assert [a["status"] for a in answers] == [409, 422, 422, 404, 404, 405]
+        assert [a["status"] for a in answers] == [409, 422, 422, 404, 404, 405, 405]
         assert answers[3]["body"] == {"detail": NOT_FOUND}
-        assert store.snapshot()[0] == [row]
-
-    async def test_the_import_keeps_the_ids_and_sets_import_done(self, client, store):
-        store.create("Local", "local")
-
-        answer = await _proxy(client, "POST", "/api/custom-agent-types/import", {"types": [
-            {"id": "aaaaaaaaaaaa", "name": "Aider", "command": "aider"},
-            {"id": "bbbbbbbbbbbb", "name": "local", "command": "other"},
-        ]})
-
-        assert answer["status"] == 200
-        assert answer["body"]["imported"] == ["aaaaaaaaaaaa"]
-        assert answer["body"]["skipped"] == [{"id": "bbbbbbbbbbbb", "reason": "name_taken"}]
-        assert answer["body"]["import_done"] is True
-        assert store.get("aaaaaaaaaaaa")["command"] == "aider"
+        assert store.snapshot() == [row]
 
     async def test_the_events_snapshot_of_a_new_events_client_holds_the_list(self, client, store):
         row = store.create("Aider", "aider")
 
         snapshot = dict(client._events_snapshot([]))
 
-        assert snapshot[CUSTOM_AGENT_TYPES_EVENT] == {"types": [row], "import_done": False}
+        assert snapshot[CUSTOM_AGENT_TYPES_EVENT] == {"types": [row]}
 
 
 def _captured_create(mock_session_manager) -> list[SessionConfig]:

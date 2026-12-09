@@ -41,7 +41,7 @@ class TestStore:
 
         row = store.create("Aider", "aider --model x")
 
-        assert _store(tmp_path).snapshot() == ([row], False)
+        assert _store(tmp_path).snapshot() == [row]
         if os.name != "nt":
             assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
 
@@ -64,7 +64,7 @@ class TestStore:
 
         with pytest.raises(CustomTypeConflict):
             store.create("One more", "run")
-        assert len(store.snapshot()[0]) == MAX_TYPES
+        assert len(store.snapshot()) == MAX_TYPES
 
     def test_an_unknown_id_cannot_be_changed_or_deleted(self, tmp_path):
         store = _store(tmp_path)
@@ -81,7 +81,7 @@ class TestStore:
         path.write_text("{not json", encoding="utf-8")
         store = CustomAgentTypesStore(path)
 
-        assert store.snapshot() == ([], False)
+        assert store.snapshot() == []
         store.create("Aider", "aider")
 
         assert (tmp_path / "custom_agent_types.json.bak").read_text(encoding="utf-8") == "{not json"
@@ -92,7 +92,6 @@ class TestStore:
         path = tmp_path / "custom_agent_types.json"
         path.write_text(json.dumps({
             "version": 1,
-            "import_done": True,
             "types": [
                 good,
                 {**good, "id": "NOT-AN-ID"},
@@ -102,8 +101,19 @@ class TestStore:
             ],
         }), encoding="utf-8")
 
-        assert CustomAgentTypesStore(path).snapshot() == ([good], True)
+        assert CustomAgentTypesStore(path).snapshot() == [good]
 
+    def test_a_file_with_the_old_import_flag_loads_and_the_next_write_drops_the_flag(self, tmp_path):
+        stamp = "2026-12-01T10:00:00Z"
+        known = {**_item(), "created_at": stamp, "updated_at": stamp}
+        path = tmp_path / "custom_agent_types.json"
+        path.write_text(json.dumps({"version": 1, "import_done": True, "types": [known]}), encoding="utf-8")
+        store = CustomAgentTypesStore(path)
+
+        assert store.snapshot() == [known]
+        store.create("Goose", "goose")
+
+        assert set(json.loads(path.read_text(encoding="utf-8"))) == {"version", "types"}
 
     def test_a_write_keeps_the_entries_and_the_keys_that_this_agent_cannot_read(self, tmp_path):
         # An older agent must not erase what a newer one stored.
@@ -114,7 +124,7 @@ class TestStore:
             "created_at": stamp, "updated_at": stamp,
         }
         path = tmp_path / "custom_agent_types.json"
-        path.write_text(json.dumps({"version": 1, "import_done": True, "types": [known, newer]}), encoding="utf-8")
+        path.write_text(json.dumps({"version": 1, "types": [known, newer]}), encoding="utf-8")
         store = CustomAgentTypesStore(path)
 
         renamed = store.update(TYPE_ID, name="Aider 2", command=None)
@@ -123,69 +133,6 @@ class TestStore:
             {**renamed, "icon": "robot"},
             newer,
         ]
-
-
-class TestImport:
-    def test_the_account_types_keep_their_ids_and_the_import_is_done(self, tmp_path):
-        store = _store(tmp_path)
-
-        imported, skipped = store.import_types([_item()])
-
-        assert (imported, skipped) == ([TYPE_ID], [])
-        types, import_done = _store(tmp_path).snapshot()
-        assert [(t["id"], t["name"], t["command"]) for t in types] == [
-            (TYPE_ID, "Aider", "aider --model x"),
-        ]
-        assert import_done is True
-
-    def test_an_empty_import_is_the_users_skip_and_sets_import_done(self, tmp_path):
-        store = _store(tmp_path)
-
-        assert store.import_types([]) == ([], [])
-
-        assert _store(tmp_path).snapshot() == ([], True)
-
-    def test_each_item_that_cannot_be_imported_is_skipped_with_its_reason(self, tmp_path):
-        store = _store(tmp_path)
-        store.import_types([_item("aaaaaaaaaaaa", "Goose", "goose")])
-        store.create("Local", "local-agent")
-
-        imported, skipped = store.import_types([
-            _item("aaaaaaaaaaaa", "Goose again", "goose"),
-            _item("bbbbbbbbbbbb", "LOCAL", "other"),
-            _item("NOT-AN-ID", "Bad ID", "run"),
-            _item("cccccccccccc", "   ", "run"),
-            _item("dddddddddddd", "With NUL", "run\x00me"),
-            {"id": "eeeeeeeeeeee", "name": "No command"},
-            _item("ffffffffffff", "Fine", "fine"),
-            _item("111111111111", "fine", "same name in this import"),
-        ])
-
-        assert imported == ["ffffffffffff"]
-        assert skipped == [
-            {"id": "aaaaaaaaaaaa", "reason": "exists"},
-            {"id": "bbbbbbbbbbbb", "reason": "name_taken"},
-            {"id": "NOT-AN-ID", "reason": "invalid"},
-            {"id": "cccccccccccc", "reason": "invalid"},
-            {"id": "dddddddddddd", "reason": "invalid"},
-            {"id": "eeeeeeeeeeee", "reason": "invalid"},
-            {"id": "111111111111", "reason": "name_taken"},
-        ]
-        names = {t["name"] for t in store.snapshot()[0]}
-        assert names == {"Goose", "Local", "Fine"}
-
-    def test_types_over_the_limit_are_skipped(self, tmp_path):
-        store = _store(tmp_path)
-        for index in range(MAX_TYPES - 1):
-            store.create(f"Type {index}", "run")
-
-        imported, skipped = store.import_types([
-            _item("aaaaaaaaaaaa", "Last one", "run"),
-            _item("bbbbbbbbbbbb", "Too many", "run"),
-        ])
-
-        assert imported == ["aaaaaaaaaaaa"]
-        assert skipped == [{"id": "bbbbbbbbbbbb", "reason": "limit"}]
 
 
 class TestResolveLaunch:
@@ -232,15 +179,15 @@ _TYPES = "/api/custom-agent-types"
 
 
 class TestRoutes:
-    async def test_the_list_is_empty_and_not_imported_on_a_new_computer(self, client, auth_headers):
+    async def test_the_list_is_empty_on_a_new_computer(self, client, auth_headers):
         resp = await client.get(_TYPES, headers=auth_headers)
 
         assert resp.status_code == 200
-        assert resp.json() == {"types": [], "import_done": False}
+        assert resp.json() == {"types": []}
 
     async def test_the_routes_need_a_sign_in(self, client):
         assert (await client.get(_TYPES)).status_code == 401
-        assert (await client.post(f"{_TYPES}/import", json={"types": []})).status_code == 401
+        assert (await client.post(_TYPES, json={"name": "Aider", "command": "aider"})).status_code == 401
 
     async def test_a_change_is_saved_next_to_the_workspaces_and_published(
         self, app, client, auth_headers, test_mode_agent_config
@@ -261,7 +208,7 @@ class TestRoutes:
         assert [t["id"] for t in stored["types"]] == [row["id"]]
         event = events.get_nowait()
         assert event.type == CUSTOM_AGENT_TYPES_EVENT
-        assert event.payload == {"types": [row], "import_done": False}
+        assert event.payload == {"types": [row]}
 
     async def test_a_name_that_is_taken_answers_409(self, client, auth_headers):
         await client.post(_TYPES, headers=auth_headers, json={"name": "Aider", "command": "a"})
@@ -308,27 +255,11 @@ class TestRoutes:
         assert (patched.status_code, patched.json()) == (404, NOT_FOUND)
         assert (await client.get(_TYPES, headers=auth_headers)).json()["types"] == []
 
-    async def test_the_import_answers_the_list_with_what_it_took_and_skipped(
-        self, client, auth_headers
-    ):
-        await client.post(_TYPES, headers=auth_headers, json={"name": "Local", "command": "local"})
+    async def test_the_import_route_is_gone_and_adds_nothing(self, client, auth_headers):
+        resp = await client.post(f"{_TYPES}/import", headers=auth_headers, json={"types": [_item()]})
 
-        resp = await client.post(f"{_TYPES}/import", headers=auth_headers, json={"types": [
-            _item(),
-            _item("bbbbbbbbbbbb", "local", "other"),
-            {"id": 7, "name": "Bad", "command": "run"},
-        ]})
-
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["imported"] == [TYPE_ID]
-        assert body["skipped"] == [
-            {"id": "bbbbbbbbbbbb", "reason": "name_taken"},
-            {"id": "", "reason": "invalid"},
-        ]
-        assert body["import_done"] is True
-        assert {t["id"] for t in body["types"]} >= {TYPE_ID}
-        assert (await client.get(_TYPES, headers=auth_headers)).json()["import_done"] is True
+        assert resp.status_code == 405
+        assert (await client.get(_TYPES, headers=auth_headers)).json() == {"types": []}
 
     async def test_the_version_says_that_the_computer_keeps_its_own_types(self, client, auth_headers):
         resp = await client.get("/api/version", headers=auth_headers)

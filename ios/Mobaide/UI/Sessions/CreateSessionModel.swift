@@ -159,9 +159,6 @@ final class CreateSessionModel {
     /// The connected computer keeps its own custom agent types: the cards,
     /// the editor and the launch use its list, not the account list.
     private(set) var typesAreLocal = false
-    /// The account list has types that the user can copy to this computer.
-    private(set) var canImportTypes = false
-    var importSheetShown = false
 
     private(set) var claudeAvailable: Bool?
     private(set) var codexAvailable: Bool?
@@ -424,7 +421,6 @@ final class CreateSessionModel {
         self.autoScanTipsHidden = preferencesStore.isAutoScanTipsHidden()
         self.customTypes = customAgentTypesRepository.currentTypes
         self.typesAreLocal = customAgentTypesRepository.isAgentLocal
-        self.canImportTypes = typesAreLocal && !customAgentTypesRepository.missingAccountTypes.isEmpty
         self.modeOrder = customAgentTypesRepository.currentModeOrder
         self.activeScans = autoScanRepository.currentScans
         applyPrefill()
@@ -890,8 +886,7 @@ final class CreateSessionModel {
         autoScanSetup.applyProbe(version)
         Task { [weak self, customAgentTypesRepository] in
             await customAgentTypesRepository.applyAgentCapability(version)
-            self?.updateImportState()
-            self?.offerImportIfNeeded()
+            self?.typesAreLocal = customAgentTypesRepository.isAgentLocal
         }
         worktreeBaseSupported = version.gitCapability("worktree_base")
         claudeAvailable = version.cliAvailable("claude")
@@ -975,50 +970,19 @@ final class CreateSessionModel {
     func observeCustomTypes() async {
         for await types in customAgentTypesRepository.types() {
             customTypes = types
-            updateImportState()
-            offerImportIfNeeded()
+            typesAreLocal = customAgentTypesRepository.isAgentLocal
         }
     }
 
     /// Best-effort cold-start seed (the bus reconcile owns steady-state): the
-    /// account list, and the list of a computer that keeps its own.
+    /// list of a computer that keeps its own, else the account list.
     func refreshCustomTypes() async {
-        try? await customAgentTypesRepository.refreshCustomTypes()
-        try? await customAgentTypesRepository.refreshAgentTypes()
-        updateImportState()
-        offerImportIfNeeded()
-    }
-
-    /// The stream of types skips a list equal to the last one, so a change
-    /// of the account list alone does not reach `observeCustomTypes`.
-    private func updateImportState() {
+        if customAgentTypesRepository.isAgentLocal {
+            try? await customAgentTypesRepository.refreshAgentTypes()
+        } else {
+            try? await customAgentTypesRepository.refreshCustomTypes()
+        }
         typesAreLocal = customAgentTypesRepository.isAgentLocal
-        canImportTypes = typesAreLocal && !customAgentTypesRepository.missingAccountTypes.isEmpty
-    }
-
-    // MARK: - Import to the computer
-
-    /// The account types that the connected computer does not have yet.
-    var importCandidates: [CustomAgentTypeDto] { customAgentTypesRepository.missingAccountTypes }
-
-    /// Opens the import once for each computer in this run of the app, on the
-    /// mode step, while its import has not run (PROTOCOL.md, "Custom agent
-    /// types on the agent", Import).
-    func offerImportIfNeeded() {
-        guard step == .modePick, typeEditorTarget == nil, !importSheetShown,
-              customAgentTypesRepository.claimImportOffer()
-        else { return }
-        importSheetShown = true
-    }
-
-    /// The import as an action of the user, also after it ran.
-    func startImport() {
-        guard canImportTypes else { return }
-        importSheetShown = true
-    }
-
-    func importTypes(_ types: [CustomAgentTypeDto]) async throws -> CustomAgentTypeImportResponse {
-        try await customAgentTypesRepository.importTypes(types)
     }
 
     // MARK: - Reorder

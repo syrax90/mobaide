@@ -49,11 +49,16 @@ struct SecureDevicesSection: View {
                     set: { if !$0 { model.strictConfirmation = nil } }
                 ),
                 presenting: model.strictConfirmation
-            ) { _ in
-                Button(SecureDevicesCopy.turnOn, role: .destructive) { model.turnStrictModeOnConfirmed() }
+            ) { confirmation in
+                Button(SecureDevicesCopy.turnOn, role: .destructive) {
+                    model.turnStrictModeOnConfirmed(refuseBrowsers: confirmation.offersRefuseBrowsers)
+                }
+                if confirmation.offersRefuseBrowsers {
+                    Button(SecureDevicesCopy.turnOnKeepBrowsers) { model.turnStrictModeOnConfirmed() }
+                }
                 Button(SecureChannelCopy.cancel, role: .cancel) { model.strictConfirmation = nil }
             } message: { confirmation in
-                Text(SecureDevicesCopy.strictOnMessage(outsiders: confirmation.outsiders, computer: model.agentName))
+                Text(strictOnMessage(confirmation))
             }
             .alert(SecureDevicesCopy.browserOffTitle, isPresented: $model.confirmBrowsersOff) {
                 Button(SecureDevicesCopy.turnOff, role: .destructive) { model.turnBrowsersOffConfirmed() }
@@ -174,6 +179,12 @@ struct SecureDevicesSection: View {
         .disabled(model.savingStrictMode != nil || model.checkingAccountDevices)
         .padding(.vertical, 4)
         .accessibilityIdentifier("secure_devices_strict_mode")
+    }
+
+    private func strictOnMessage(_ confirmation: SecureDevicesModel.StrictConfirmation) -> String {
+        let message = SecureDevicesCopy.strictOnMessage(outsiders: confirmation.outsiders, computer: model.agentName)
+        guard confirmation.offersRefuseBrowsers else { return message }
+        return message + " " + SecureDevicesCopy.strictOnBrowsers(enrolled: confirmation.browsersEnrolled)
     }
 
     private func note(_ text: String, error: Bool = false) -> some View {

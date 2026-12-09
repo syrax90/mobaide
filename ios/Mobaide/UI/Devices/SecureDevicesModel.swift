@@ -45,6 +45,11 @@ final class SecureDevicesModel {
         /// The names of the account's devices that are not on this computer's
         /// list. nil: the account's list could not be read.
         let outsiders: [String]?
+        /// The computer allows browsers: the question offers to refuse them in
+        /// the same order.
+        let offersRefuseBrowsers: Bool
+        /// This computer's list has a browser.
+        let browsersEnrolled: Bool
     }
 
     let agentId: String?
@@ -220,7 +225,8 @@ final class SecureDevicesModel {
     }
 
     /// Turning strict mode on always asks first, with the devices of the
-    /// account that lose access. Turning it off needs no question.
+    /// account that lose access, and while browsers are allowed, whether to
+    /// refuse them too. Turning it off needs no question and keeps browsers.
     func setStrictMode(_ on: Bool) {
         guard savingStrictMode == nil, !checkingAccountDevices, on != strictMode else { return }
         guard on else {
@@ -236,13 +242,17 @@ final class SecureDevicesModel {
                 outsiders = nil
             }
             checkingAccountDevices = false
-            strictConfirmation = StrictConfirmation(outsiders: outsiders)
+            strictConfirmation = StrictConfirmation(
+                outsiders: outsiders,
+                offersRefuseBrowsers: !(savingRefuseBrowsers ?? refuseBrowsers),
+                browsersEnrolled: devices.contains { $0.platform == "web" }
+            )
         }
     }
 
-    func turnStrictModeOnConfirmed() {
+    func turnStrictModeOnConfirmed(refuseBrowsers refuse: Bool = false) {
         strictConfirmation = nil
-        save(strictMode: true)
+        save(strictMode: true, refuseBrowsers: refuse)
     }
 
     /// The names of the account's devices whose `device_id` is not on the
@@ -260,17 +270,21 @@ final class SecureDevicesModel {
     }
 
     /// Like the browser setting, the order is not queued: on a failure the
-    /// switch goes back and the reason shows.
-    private func save(strictMode on: Bool) {
+    /// switches go back and the reason shows.
+    private func save(strictMode on: Bool, refuseBrowsers refuse: Bool = false) {
         guard let agentId else { return }
         savingStrictMode = on
+        if refuse { savingRefuseBrowsers = true }
         Task {
             do {
-                strictMode = try await orders.setStrictMode(agentId: agentId, on)
+                let answer = try await orders.setStrictMode(agentId: agentId, on, refuseBrowsers: refuse)
+                strictMode = answer.strictMode
+                if let refused = answer.refuseBrowsers { refuseBrowsers = refused }
             } catch {
                 message = SecureDevicesCopy.settingFailed(Self.reason(error))
             }
             savingStrictMode = nil
+            if refuse { savingRefuseBrowsers = nil }
         }
     }
 

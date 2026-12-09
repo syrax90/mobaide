@@ -272,6 +272,10 @@ def _strict(prefix: Path) -> bool:
     return SecureSettings(secure_channel_dir(prefix)).strict_mode
 
 
+def _refuses_browsers(prefix: Path) -> bool:
+    return SecureSettings(secure_channel_dir(prefix)).refuse_browsers
+
+
 class TestMode:
     def test_the_command_turns_strict_mode_on_and_off(self, tmp_path):
         with pytest.raises(SystemExit) as on:
@@ -336,3 +340,48 @@ class TestMode:
         assert _run(tmp_path, "mode", "strict") == 0
 
         assert _strict(tmp_path) is True
+
+    @pytest.mark.parametrize(
+        ("flags", "terminal", "answer", "refused", "asked"),
+        [
+            (["--yes"], True, "n", True, False),
+            ([], False, None, True, False),
+            ([], True, "", True, True),
+            ([], True, "n", False, True),
+            (["--keep-browsers"], True, "", False, False),
+        ],
+        ids=["--yes", "not a terminal", "enter", "no", "--keep-browsers"],
+    )
+    def test_turning_strict_mode_on_also_refuses_browsers_unless_the_user_says_no(
+        self, tmp_path, monkeypatch, flags, terminal, answer, refused, asked
+    ):
+        _enrol(tmp_path, "Phone")
+        DeviceList(secure_channel_dir(tmp_path)).enrol(
+            device_key=KeyPair.generate().public_key.hex(),
+            name="Firefox",
+            platform="web",
+            device_id="9b2d7c41-0000-4000-8000-000000000001",
+        )
+        questions: list[str] = []
+        monkeypatch.setattr("sys.stdin.isatty", lambda: terminal)
+        monkeypatch.setattr("builtins.input", lambda question: questions.append(question) or answer)
+
+        assert _run(tmp_path, "mode", "strict", *flags) == 0
+
+        assert (_strict(tmp_path), _refuses_browsers(tmp_path)) == (True, refused)
+        assert len(questions) == (1 if asked else 0)
+        # The question counts the browsers that lose access, not the phone.
+        assert all("[Y/n]" in q and "1 enrolled browser " in q for q in questions)
+
+    def test_strict_mode_asks_nothing_about_browsers_that_are_refused_already(
+        self, tmp_path, monkeypatch
+    ):
+        _enrol(tmp_path, "Phone")
+        SecureSettings(secure_channel_dir(tmp_path)).set_refuse_browsers(True)
+        questions: list[str] = []
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda question: questions.append(question) or "n")
+
+        assert _run(tmp_path, "mode", "strict") == 0
+
+        assert (_strict(tmp_path), _refuses_browsers(tmp_path), questions) == (True, True, [])

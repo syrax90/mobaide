@@ -219,7 +219,6 @@ from mobaide.agent.custom_types.models import (
     CUSTOM_AGENT_TYPES_CAPABILITIES,
     CUSTOM_AGENT_TYPES_EVENT,
     CreateCustomAgentTypeRequest,
-    ImportCustomAgentTypesRequest,
     UpdateCustomAgentTypeRequest,
 )
 from mobaide.agent.custom_types.store import CustomAgentTypesStore
@@ -229,7 +228,6 @@ from mobaide.agent.custom_types.service import (
     CustomTypeNotFound,
     create_type as create_custom_type,
     delete_type as delete_custom_type,
-    import_types as import_custom_types,
     list_payload as custom_types_payload,
     resolve_launch as resolve_custom_launch,
     update_type as update_custom_type,
@@ -2800,15 +2798,6 @@ class RelayClient:
                     return invalid(exc)
                 row = create_custom_type(store, create, event_bus=event_bus, actor=None)
                 return {"status": 201, "body": row}
-            if rest == "/import" and method == "POST":
-                try:
-                    batch = ImportCustomAgentTypesRequest.model_validate(body or {})
-                except ValidationError as exc:
-                    return invalid(exc)
-                return {
-                    "status": 200,
-                    "body": import_custom_types(store, batch, event_bus=event_bus, actor=None),
-                }
             m = re.fullmatch(r"/([^/]+)", rest)
             if m and method == "PATCH":
                 try:

@@ -2,8 +2,7 @@
  * Custom-agent-type wire shapes, pinned by
  * `tests/protocol_fixtures/dto/central/CreateCustomAgentTypeRequest.json` and
  * the agent's own list (PROTOCOL.md "Custom agent types on the agent"):
- * `dto/agent/CustomAgentTypesResponse.json`, `CustomAgentTypeImportRequest.json`
- * and `CustomAgentTypeImportResponse.json`.
+ * `dto/agent/CustomAgentTypesResponse.json`.
  *
  * `z.strictObject` for the same reason as `./sessionCreate`: requests, so an
  * unexpected key is a bug on this side rather than a newer server. The answers
@@ -46,57 +45,15 @@ export type CreateCustomAgentTypeRequestWire = z.infer<
   typeof createCustomAgentTypeRequestSchema
 >;
 
-/** The most types one computer keeps, and so the most one import carries. */
-export const MAX_TYPES_PER_COMPUTER = 20;
-
 /** 12 lowercase hex characters; the session kind of the type is `custom_` + this ID. */
 export const CUSTOM_TYPE_ID_PATTERN = /^[0-9a-f]{12}$/;
 
 /**
  * `GET /api/custom-agent-types` on the agent, and the payload of its
- * `custom_agent_types.changed` event. `import_done`: the one-time import from
- * the account list was answered (imported or skipped) on this computer.
+ * `custom_agent_types.changed` event.
  */
 export const agentCustomAgentTypesSchema = z.looseObject({
   types: z.array(customAgentTypeSchema),
-  import_done: z.boolean(),
 });
 
 export type AgentCustomAgentTypesWire = z.infer<typeof agentCustomAgentTypesSchema>;
-
-/**
- * `POST /api/custom-agent-types/import`. The types of the account list that the
- * user selected, with their IDs; an empty list is a skip.
- */
-export const customAgentTypeImportRequestSchema = z.strictObject({
-  types: z
-    .array(
-      z.strictObject({
-        id: z.string().regex(CUSTOM_TYPE_ID_PATTERN),
-        name: z.string(),
-        command: z.string(),
-      }),
-    )
-    .max(MAX_TYPES_PER_COMPUTER),
-});
-
-export type CustomAgentTypeImportRequestWire = z.infer<typeof customAgentTypeImportRequestSchema>;
-
-/**
- * The import's answer: the computer's whole list after the import, the IDs it
- * took, and each one it skipped with the reason (`exists`, `name_taken`,
- * `limit`, `invalid`, or a reason a newer agent added).
- */
-export const customAgentTypeImportResponseSchema = z.looseObject({
-  types: z.array(customAgentTypeSchema),
-  import_done: z.boolean(),
-  imported: z.array(z.string()),
-  skipped: z.array(
-    z.looseObject({
-      id: z.string(),
-      reason: z.string(),
-    }),
-  ),
-});
-
-export type CustomAgentTypeImportResponseWire = z.infer<typeof customAgentTypeImportResponseSchema>;

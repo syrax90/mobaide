@@ -363,7 +363,10 @@ def test_the_mode_command_at_the_computer_reaches_the_running_agent_and_the_rela
 
     async def mode(choice: str) -> tuple[dict, float]:
         since = tap.mark()
-        result = await asyncio.to_thread(e2e_stack.agent_cli, prefix, "mode", choice, "--yes")
+        extra = ["--keep-browsers"] if choice == "strict" else []
+        result = await asyncio.to_thread(
+            e2e_stack.agent_cli, prefix, "mode", choice, "--yes", *extra
+        )
         assert result.returncode == 0, result.stderr
         done = time.monotonic()
         notice = await tap.await_control(

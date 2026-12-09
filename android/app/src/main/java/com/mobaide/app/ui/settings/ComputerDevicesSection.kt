@@ -3,9 +3,11 @@ package com.mobaide.app.ui.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +30,7 @@ import com.mobaide.app.ui.common.pixel.PixelAlertDialog
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
+import com.mobaide.app.ui.common.pixel.PixelCheckbox
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.pixelSwitchColors
 import com.mobaide.app.ui.securechannel.DeviceApprovalCopy
@@ -47,6 +50,7 @@ fun ComputerDevicesSection(
     onAllowBrowsersChange: (Boolean) -> Unit,
     onApprove: () -> Unit,
     onStrictModeChange: (Boolean) -> Unit,
+    onStrictRefuseBrowsersChange: (Boolean) -> Unit,
     onConfirmStrictMode: () -> Unit,
     onDismissStrictMode: () -> Unit,
     modifier: Modifier = Modifier,
@@ -129,12 +133,22 @@ fun ComputerDevicesSection(
         )
     }
     state.strictConfirm?.let { confirm ->
-        StrictModeDialog(confirm = confirm, onConfirm = onConfirmStrictMode, onDismiss = onDismissStrictMode)
+        StrictModeDialog(
+            confirm = confirm,
+            onRefuseBrowsersChange = onStrictRefuseBrowsersChange,
+            onConfirm = onConfirmStrictMode,
+            onDismiss = onDismissStrictMode,
+        )
     }
 }
 
 @Composable
-private fun StrictModeDialog(confirm: StrictModeConfirm, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+private fun StrictModeDialog(
+    confirm: StrictModeConfirm,
+    onRefuseBrowsersChange: (Boolean) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     PixelAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(DeviceApprovalCopy.STRICT_CONFIRM_TITLE) },
@@ -169,6 +183,15 @@ private fun StrictModeDialog(confirm: StrictModeConfirm, onConfirm: () -> Unit, 
                     }
                 }
                 Text(DeviceApprovalCopy.STRICT_OLD_APPS)
+                if (confirm is StrictModeConfirm.Ready) {
+                    confirm.refuseBrowsers?.let { refuse ->
+                        RefuseBrowsersRow(
+                            checked = refuse,
+                            browsersEnrolled = confirm.browsersEnrolled,
+                            onCheckedChange = onRefuseBrowsersChange,
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -184,6 +207,33 @@ private fun StrictModeDialog(confirm: StrictModeConfirm, onConfirm: () -> Unit, 
             PixelTextButton(onClick = onDismiss) { Text(DeviceApprovalCopy.CANCEL) }
         },
     )
+}
+
+@Composable
+private fun RefuseBrowsersRow(checked: Boolean, browsersEnrolled: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .testTag("computer_devices_strict_refuse_browsers"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PixelCheckbox(checked = checked, onCheckedChange = null)
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(DeviceApprovalCopy.STRICT_REFUSE_BROWSERS, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = if (browsersEnrolled) {
+                    "${DeviceApprovalCopy.STRICT_REFUSE_BROWSERS_HINT} ${DeviceApprovalCopy.STRICT_BROWSERS_LOSE_ACCESS}"
+                } else {
+                    DeviceApprovalCopy.STRICT_REFUSE_BROWSERS_HINT
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable
@@ -286,7 +336,15 @@ private fun ComputerDevicesPreviewLight() {
 @Composable
 private fun ComputerDevicesPreviewDark() {
     MobaideTheme(darkTheme = true) {
-        PreviewSection(previewState.copy(strictConfirm = StrictModeConfirm.Ready(listOf("Pixel 6", "Chrome on Mac"))))
+        PreviewSection(
+            previewState.copy(
+                strictConfirm = StrictModeConfirm.Ready(
+                    devices = listOf("Pixel 6", "Chrome on Mac"),
+                    refuseBrowsers = true,
+                    browsersEnrolled = true,
+                ),
+            ),
+        )
     }
 }
 
@@ -301,6 +359,7 @@ private fun PreviewSection(state: ComputerDevicesUiState) {
         onAllowBrowsersChange = {},
         onApprove = {},
         onStrictModeChange = {},
+        onStrictRefuseBrowsersChange = {},
         onConfirmStrictMode = {},
         onDismissStrictMode = {},
     )

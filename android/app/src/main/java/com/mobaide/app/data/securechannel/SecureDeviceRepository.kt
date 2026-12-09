@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -75,27 +76,34 @@ class SecureDeviceRepository(
 
     /** Changes the browser setting. Not queued: the user sees the answer at once. Null when it worked. */
     suspend fun setRefuseBrowsers(agentId: String, refuse: Boolean): String? =
-        putSetting(agentId, "refuse_browsers", refuse) { it.copy(refuse_browsers = refuse) }
+        putSettings(agentId, buildJsonObject { put("refuse_browsers", refuse) }) { it.copy(refuse_browsers = refuse) }
 
     /**
-     * Turns strict mode on or off. Not queued, like the browser setting. Null
-     * when it worked. Send it only to an agent whose list has `strict_mode`:
-     * an older agent refuses a body without `refuse_browsers`.
+     * Turns strict mode on or off, and with [refuseBrowsers] refuses browsers
+     * in the same order. Not queued, like the browser setting. Null when it
+     * worked. Send it only to an agent whose list has `strict_mode`: an older
+     * agent refuses a body without `refuse_browsers`.
      */
-    suspend fun setStrictMode(agentId: String, strict: Boolean): String? =
-        putSetting(agentId, "strict_mode", strict) { it.copy(strict_mode = strict) }
+    suspend fun setStrictMode(agentId: String, strict: Boolean, refuseBrowsers: Boolean = false): String? {
+        val body = buildJsonObject {
+            put("strict_mode", strict)
+            if (refuseBrowsers) put("refuse_browsers", true)
+        }
+        return putSettings(agentId, body) {
+            it.copy(strict_mode = strict, refuse_browsers = refuseBrowsers || it.refuse_browsers)
+        }
+    }
 
-    private suspend fun putSetting(
+    private suspend fun putSettings(
         agentId: String,
-        key: String,
-        value: Boolean,
+        body: JsonObject,
         applied: (SecureDeviceListResponse) -> SecureDeviceListResponse,
     ): String? {
         val response = orders.call(
             agentId,
             SecureOrders.methodFor(SecureOrderPaths.SETTINGS),
             SecureOrderPaths.SETTINGS,
-            buildJsonObject { put(key, value) },
+            body,
         )
         return when (response.status) {
             200 -> {

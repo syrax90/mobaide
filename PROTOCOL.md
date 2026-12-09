@@ -479,7 +479,7 @@ A person at the computer is the root of trust. These commands change the files t
 | ``mobaide-agent devices remove <number or key start>`` | Removes a device. The running agent closes its connections within a few seconds. |
 | ``mobaide-agent devices browsers [allow\|refuse]`` | Shows or changes the [browser setting](#secure-channel-browser-setting). |
 | ``mobaide-agent key`` | Prints the fingerprint of the agent key. |
-| ``mobaide-agent mode [strict\|compatible]`` | Shows or changes the [mode](#secure-channel-strict-mode). It asks before it turns strict mode on while no device is enrolled. |
+| ``mobaide-agent mode [strict\|compatible]`` | Shows or changes the [mode](#secure-channel-strict-mode). It asks before it turns strict mode on while no device is enrolled. While browsers are allowed, it also offers to refuse them; ``--keep-browsers`` keeps them allowed. |
 | ``mobaide-agent key replace`` | Makes a new agent key, removes every device, and restarts the agent. The running agent uses the new key within a few seconds, also with ``--no-restart``. Each device shows "This computer's key changed" and must pair again. |
 | ``mobaide-agent pair-qr``, ``show-qr``, ``re-pair`` | Show a pairing code, as before. The code is ``MOBA2``, or ``MOBA1`` with the version 1 setting. |
 
@@ -689,8 +689,8 @@ Introduced: 2026-12-09, no version change. Strict mode is off by default. The us
 
 **The setting.** The key ``mode`` in ``<prefix>/secure_channel/settings.json`` is ``compatible`` (the default) or ``strict``. A file that cannot be read counts as ``strict``. Only these two things change the value:
 
-* The command at the computer: ``mobaide-agent mode strict`` or ``mobaide-agent mode compatible``. ``mobaide-agent mode`` shows the value. Before it turns strict mode on while no device is enrolled, the command asks for a confirmation (or takes ``--yes``), because no device can then reach the computer.
-* An order from an enrolled device: ``PUT /api/secure/settings`` with ``"strict_mode": true`` or ``false`` (see [Secure channel device management](#secure-channel-device-management)).
+* The command at the computer: ``mobaide-agent mode strict`` or ``mobaide-agent mode compatible``. ``mobaide-agent mode`` shows the value. Before it turns strict mode on while no device is enrolled, the command asks for a confirmation (or takes ``--yes``), because no device can then reach the computer. While browsers are allowed, it also offers to refuse them (see **Browsers** below). The answer is yes unless the user says no: ``--yes`` and a run outside a terminal take it, and ``--keep-browsers`` keeps browsers allowed.
+* An order from an enrolled device: ``PUT /api/secure/settings`` with ``"strict_mode": true`` or ``false``, and ``"refuse_browsers": true`` in the same body when the user also refuses browsers (see [Secure channel device management](#secure-channel-device-management)).
 
 The running agent applies a change within a few seconds, also when the command at the computer made it in another process.
 
@@ -724,7 +724,7 @@ These answers of the relay are only hints. The agent refuses by itself in each c
 
 * **A device that is not enrolled.** A device without a pinned key for the agent that gets ``4026`` on a plaintext connection, or ``403`` ``secure_channel_required`` from the proxy route, shows "This computer accepts only encrypted devices" with two ways in: approve this device from an enrolled phone, or scan a code from ``mobaide-agent devices add`` at the computer. It tries a plaintext connection to that agent again at most once in 30 seconds.
 * **The switch.** An enrolled device shows the setting on the device list of the computer when the answer of ``GET /api/secure/devices`` has the key ``strict_mode``. An older agent does not send the key, and the client then shows no switch.
-* **The warning.** Before the client turns strict mode on, it lists the devices of the account (``GET /api/devices``) whose ``device_id`` is not on the device list of the computer. It says that these devices lose access to this computer until they are enrolled, and that apps from before the secure channel cannot reach it. The user confirms. With no such device, the client still asks for a confirmation.
+* **The warning.** Before the client turns strict mode on, it lists the devices of the account (``GET /api/devices``) whose ``device_id`` is not on the device list of the computer. It says that these devices lose access to this computer until they are enrolled, and that apps from before the secure channel cannot reach it. The user confirms. With no such device, the client still asks for a confirmation. While the agent allows browsers, the same question offers to refuse them too, and this choice starts on. A browser says that it then loses its own access. When the user keeps the choice, the client sends ``"refuse_browsers": true`` and ``"strict_mode": true`` in one order.
 * **A failed order.** When the order fails, the switch goes back, and the client says why.
 * **Browsers.** A browser can turn strict mode on but not off. The agent answers an order that turns it off from a device whose record has the platform ``web`` with ``403`` and ``{"detail": "browsers_cannot_weaken"}``. The operator serves the code of the web client, and a weaker mode would outlive the browser setting. This rule and the rule for add orders are defence in depth only: an enrolled browser can start sessions on the computer, so it can reach everything that the computer can. The web client shows the switch as on and says how to turn it off: from an enrolled phone, or with ``mobaide-agent mode compatible`` at the computer.
 
@@ -771,30 +771,23 @@ Introduced: 2026-12-09, no version change. Each agent keeps its own custom agent
 
 | Route | Body | Answer |
 |-------|------|--------|
-| ``GET /api/custom-agent-types`` | None | ``200`` ``{"types": [<type>, …], "import_done": <bool>}``. The types are in the order of ``created_at``, then ``id``. |
+| ``GET /api/custom-agent-types`` | None | ``200`` ``{"types": [<type>, …]}``. The types are in the order of ``created_at``, then ``id``. |
 | ``POST /api/custom-agent-types`` | ``{"name", "command"}`` | ``201`` ``<type>``. |
 | ``PATCH /api/custom-agent-types/{id}`` | ``{"name"?, "command"?}`` | ``200`` ``<type>``. At least one field. |
 | ``DELETE /api/custom-agent-types/{id}`` | None | ``204``. |
-| ``POST /api/custom-agent-types/import`` | ``{"types": [{"id", "name", "command"}, …]}`` with 0 to 20 items | ``200`` ``{"types": [<type>, …], "import_done": true, "imported": ["<id>", …], "skipped": [{"id": "<id>", "reason": "<reason>"}, …]}`` |
 
 * ``<type>`` is ``{"id", "name", "command", "created_at", "updated_at"}``, the row shape of the account list. ``id`` has 12 lowercase hex characters, and the session kind of the type is ``custom_<id>``. The times are ISO 8601, UTC.
 * The rules are those of the account list: ``name`` has 1 to 60 characters after trimming, and is unique on the computer with ASCII case folding. ``command`` has 1 to 1000 characters after trimming. No field holds a NUL character. A computer has at most 20 types.
 * Errors: ``404`` ``{"detail": "Custom agent type not found"}`` for an unknown ID; ``409`` for the limit or a name that is taken, each with its own ``detail``; ``422`` for a body that breaks a rule, an empty ``PATCH`` body and a blank field.
 
-**Import.** One time for each computer, a client offers to copy the types of the account list to the agent.
-
-* The client offers it when the agent has the capability, ``import_done`` is ``false``, and the account list of the relay is not empty.
-* The screen shows each type with its name and its full command, because the relay stored these commands and could have changed them. The user selects the types and confirms, or skips. Both answers call the import route. A skip sends an empty list.
-* The agent keeps the ``id`` of each imported type. So saved shortcuts and the new-session order of that kind follow it with no change.
-* The agent skips a type with one of these reasons: ``exists`` (the ID is on the computer already), ``name_taken``, ``limit``, or ``invalid`` (a field breaks a rule). Then it sets ``import_done`` to ``true``.
-* After that, no client offers the import by itself for this computer. A client can offer it again as an action that the user starts.
+**No import.** The types of the account list do not move to the agent. The relay stored their commands, so they are not trusted on the computer. The user adds a type again on each computer that has the capability. The new type gets a new ID, so the saved shortcuts of the old kind do not apply to it.
 
 **Event.** After each change the agent sends ``custom_agent_types.changed`` on its events stream, with the payload of ``GET /api/custom-agent-types``. The snapshot of a new events connection holds this event too.
 
 **Session create.** For ``cli: "custom_<id>"`` (``POST /api/sessions`` on every path, and the legacy ``create_session`` message), the agent takes the command and the name (``kind_label``) from its own list.
 
 * The agent uses its own list first. So a command that the relay adds to a session create cannot replace the command of a type that the computer has. In compatible mode the relay can still send its own requests, including changes to the list (see the limits of [compatible mode](#secure-channel-in-compatible-mode)). Strict mode does not undo such changes.
-* When its list has no such ID, a ``resolved_command`` that the relay added still starts the session, but only on a plaintext path in compatible mode. This serves apps from before this step and types that are not imported.
+* When its list has no such ID, a ``resolved_command`` that the relay added still starts the session, but only on a plaintext path in compatible mode. This serves apps from before this step.
 * Else the answer is ``404`` ``{"detail": "Custom agent type not found"}``, or ``session_create_failed`` on the control path.
 * The request channel removes ``resolved_command`` and ``resolved_name`` from every body, as before.
 

@@ -101,7 +101,7 @@ def test_a_type_of_the_agent_starts_on_the_request_channel_with_its_own_command(
     assert (created["name"], created["command"]) == (name, "echo agent-command")
     assert {"created_at", "updated_at"} <= set(created)
     assert {t["id"]: t for t in got["changed"]["payload"]["types"]}[created["id"]] == created
-    assert got["changed"]["payload"]["import_done"] == got["listed"].body["import_done"]
+    assert set(got["changed"]["payload"]) == set(got["listed"].body) == {"types"}
     assert got["session"].status == 201
     assert (session["kind"], session["kind_label"]) == (f"custom_{created['id']}", name)
     assert session["command"][-1] == "echo agent-command"
@@ -167,73 +167,3 @@ def test_a_relay_command_cannot_replace_the_command_of_a_type_that_the_agent_has
         403,
         {"detail": "secure_channel_required"},
     )
-
-
-def test_the_import_keeps_ids_reports_skips_and_sets_import_done(e2e_stack, tapped_agent):
-    client, device = e2e_stack.client, tapped_agent.device
-    agent_id, token = tapped_agent.agent_id, tapped_agent.token
-    first = client.create_account_type(_name("account-one"), "echo account-one")
-    second = client.create_account_type(_name("account-two"), "echo account-two")
-    old_app_token = client.mint_mobile_token(agent_id)
-    batch = [
-        first,
-        second,
-        {"id": "not-an-id", "name": _name("bad-id"), "command": "echo bad"},
-        {**first, "name": _name("same-id")},
-    ]
-
-    async def scenario() -> dict:
-        got: dict = {}
-        async with (
-            await client.secure_connect(device, agent_id, "events", token) as events,
-            await client.secure_connect(device, agent_id, "requests", token) as requests,
-        ):
-            got["before"] = await requests.request("GET", TYPES)
-            # The computer has a type with the name of the second one already.
-            local = await requests.request("POST", TYPES, {"name": second["name"], "command": "echo local"})
-            got["imported"] = await requests.request(
-                "POST",
-                f"{TYPES}/import",
-                {"types": [{k: t[k] for k in ("id", "name", "command")} for t in batch]},
-            )
-            got["changed"] = await _event(
-                events, CHANGED, lambda e: e["payload"]["import_done"] is True
-            )
-            # The relay changes the command that it stored, after the import.
-            client.update_account_type(first["id"], command="echo account-changed")
-            got["launched"] = await asyncio.to_thread(
-                client.proxy_request,
-                agent_id,
-                old_app_token,
-                "POST",
-                "/api/sessions",
-                {"cli": f"custom_{first['id']}"},
-            )
-            await requests.request("DELETE", f"/api/sessions/{got['launched'].json()['session_id']}")
-            for type_id in (first["id"], local.body["id"]):
-                await requests.request("DELETE", f"{TYPES}/{type_id}")
-        return got
-
-    try:
-        got = asyncio.run(scenario())
-    finally:
-        for row in (first, second):
-            client.delete_account_type(row["id"])
-
-    imported = got["imported"].body
-    assert got["before"].body["import_done"] is False
-    assert got["imported"].status == 200
-    assert imported["imported"] == [first["id"]]
-    assert imported["skipped"] == [
-        {"id": second["id"], "reason": "name_taken"},
-        {"id": "not-an-id", "reason": "invalid"},
-        {"id": first["id"], "reason": "exists"},
-    ]
-    assert imported["import_done"] is True
-    kept = {t["id"]: t for t in imported["types"]}[first["id"]]
-    assert (kept["name"], kept["command"]) == (first["name"], "echo account-one")
-    assert first["id"] in _type_ids(got["changed"])
-    launched = got["launched"].json()
-    assert got["launched"].status_code == 201
-    assert (launched["kind"], launched["kind_label"]) == (f"custom_{first['id']}", first["name"])
-    assert launched["command"][-1] == "echo account-one"

@@ -1,5 +1,20 @@
 import SwiftUI
 
+/// The texts of custom agent types that a computer keeps itself. Android and
+/// the web show the same editor and delete texts.
+enum CustomAgentTypesCopy {
+    static let addHintAccount = "Name + launch command, synced to your account"
+    static let addHintLocal = "Name + launch command, saved on this computer"
+
+    static func savedOn(_ computer: String) -> String {
+        "Saved on \(computer). Other computers have their own list."
+    }
+
+    static func deleteLocal(_ name: String, computer: String) -> String {
+        "Delete \"\(name)\" from \(computer)? Saved shortcuts stay. Running sessions are not affected."
+    }
+}
+
 /// Create/edit a custom agent type of the account, or of a computer that keeps
 /// its own list (Android `CustomAgentTypeEditorSheet`). While a save is in flight, Save/Cancel and
 /// interactive dismissal are blocked; the model clears `typeEditorTarget`

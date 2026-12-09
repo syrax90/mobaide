@@ -16,8 +16,6 @@ import com.mobaide.app.data.network.dto.CodexLoginResponse
 import com.mobaide.app.data.network.dto.CreateCustomAgentTypeRequest
 import com.mobaide.app.data.network.dto.CreateSessionRequest
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
-import com.mobaide.app.data.network.dto.CustomAgentTypeImportRequest
-import com.mobaide.app.data.network.dto.CustomAgentTypeImportResponse
 import com.mobaide.app.data.network.dto.CustomAgentTypesResponse
 import com.mobaide.app.data.network.dto.UpdateCustomAgentTypeRequest
 import com.mobaide.app.data.network.dto.ForceUpdateResponse
@@ -669,15 +667,6 @@ class RestApi(
 
     suspend fun deleteCustomAgentType(typeId: String) =
         executeRaw(Request.Builder().url(customAgentTypesUrl(customTypeSegment(typeId)).build()).delete().build())
-
-    /** The one-time copy of account types to this computer. An empty list skips it. */
-    suspend fun importCustomAgentTypes(body: CustomAgentTypeImportRequest): CustomAgentTypeImportResponse =
-        execute(
-            Request.Builder()
-                .url(customAgentTypesUrl("import").build())
-                .post(json.encodeToString(body).toRequestBody(jsonMediaType))
-                .build(),
-        )
 
     private fun customAgentTypesUrl(vararg segments: String): HttpUrl.Builder =
         baseUrl().toHttpUrl().newBuilder()

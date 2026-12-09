@@ -206,40 +206,22 @@ final class CustomAgentTypesRepositoryTests: XCTestCase {
     func testAnEventDuringARefreshOfTheComputerListWins() async throws {
         let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
         let repo = makeLocalRepo(events: events)
-        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [], import_done: true)))
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [])))
         await waitUntil("the computer list") { repo.isAgentLocal }
         StubURLProtocol.enqueue(
-            status: 200, body: #"{"types":[\#(typeJSON(id: "aaaaaaaaaaaa", name: "Old"))],"import_done":true}"#
+            status: 200, body: #"{"types":[\#(typeJSON(id: "aaaaaaaaaaaa", name: "Old"))]}"#
         )
         StubURLProtocol.hold = { _ in true }
 
         let refresh = Task { try await repo.refreshAgentTypes() }
         await waitUntil("the GET") { StubURLProtocol.requests.count == 1 }
-        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()], import_done: true)))
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()])))
         await waitUntil("the event") { repo.currentTypes.map(\.id) == ["ab12cd34ef56"] }
         StubURLProtocol.releaseHeld()
         try await refresh.value
 
         XCTAssertEqual(repo.currentTypes.map(\.id), ["ab12cd34ef56"])
         XCTAssertEqual(StubURLProtocol.requests.first?.url?.path, "/api/custom-agent-types")
-    }
-
-    func testTheImportOffersOnlyTheAccountTypesThatTheComputerDoesNotHave() async {
-        let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
-        let repo = makeLocalRepo(events: events)
-        let shared = makeCustomAgentType(id: "aaaaaaaaaaaa", name: "Shared")
-        await repo.applyUpserted(shared)
-        await repo.applyUpserted(makeCustomAgentType())
-        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [shared], import_done: false)))
-        await waitUntil("the computer list") { repo.isAgentLocal }
-
-        XCTAssertEqual(repo.missingAccountTypes.map(\.id), ["ab12cd34ef56"])
-        XCTAssertTrue(repo.claimImportOffer())
-        XCTAssertFalse(repo.claimImportOffer(), "offered by itself once per computer in a run")
-
-        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [shared, makeCustomAgentType()], import_done: false)))
-        await waitUntil("the second list") { repo.currentTypes.count == 2 }
-        XCTAssertTrue(repo.missingAccountTypes.isEmpty, "nothing left to import: no row and no offer")
     }
 
     // MARK: - Push-driven cache mutations

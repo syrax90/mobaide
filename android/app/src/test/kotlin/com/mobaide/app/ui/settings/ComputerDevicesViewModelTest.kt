@@ -48,11 +48,14 @@ class ComputerDevicesViewModelTest {
     private val deviceRepository = mockk<DeviceRepository>()
     private val messages = ArrayList<String>()
 
-    private fun showList(strict: Boolean) {
+    private fun showList(strict: Boolean, refuseBrowsers: Boolean = false, browserEnrolled: Boolean = false) {
+        val phone = SecureDeviceRecord(device_key = "a".repeat(64), name = "Pixel", platform = "android", device_id = PHONE)
+        val browser = SecureDeviceRecord(device_key = "b".repeat(64), name = "Firefox", platform = "web", device_id = BROWSER)
         deviceLists.value = mapOf(
             AGENT to SecureDeviceListState.Loaded(
                 SecureDeviceListResponse(
-                    devices = listOf(SecureDeviceRecord(device_key = "a".repeat(64), name = "Pixel", device_id = PHONE)),
+                    devices = if (browserEnrolled) listOf(phone, browser) else listOf(phone),
+                    refuse_browsers = refuseBrowsers,
                     strict_mode = strict,
                     this_device = "a".repeat(64),
                 ),
@@ -80,11 +83,23 @@ class ComputerDevicesViewModelTest {
     private fun ComputerDevicesViewModel.strictSwitch(): Boolean? =
         (uiState.value.content as ComputerDevicesContent.Loaded).strictMode
 
+    private fun ComputerDevicesViewModel.browserSwitch(): Boolean =
+        (uiState.value.content as ComputerDevicesContent.Loaded).allowBrowsers
+
+    private fun TestScope.askedToTurnStrictModeOn(): ComputerDevicesViewModel {
+        coEvery { deviceRepository.listDevices() } returns emptyList()
+        val vm = viewModel()
+        advanceUntilIdle()
+        vm.setStrictMode(true)
+        advanceUntilIdle()
+        return vm
+    }
+
     @Test
     fun turningStrictModeOff_showsAtOnce_andShowsTheComputersValueAgainWhenTheOrderFails() = runTest {
         showList(strict = true)
         val answer = CompletableDeferred<String?>()
-        coEvery { repository.setStrictMode(AGENT, false) } coAnswers { answer.await() }
+        coEvery { repository.setStrictMode(AGENT, false, false) } coAnswers { answer.await() }
         val vm = viewModel()
         advanceUntilIdle()
 
@@ -111,8 +126,8 @@ class ComputerDevicesViewModelTest {
             // A blank ID matches no record: it is left out, not listed.
             DeviceResponse(device_id = " ", name = "Ghost", created_at = "2026-12-01T10:00:00Z"),
         )
-        coEvery { repository.setStrictMode(AGENT, true) } coAnswers {
-            showList(strict = true)
+        coEvery { repository.setStrictMode(AGENT, true, true) } coAnswers {
+            showList(strict = true, refuseBrowsers = true)
             null
         }
         val vm = viewModel()
@@ -122,11 +137,11 @@ class ComputerDevicesViewModelTest {
         advanceUntilIdle()
 
         assertEquals(
-            StrictModeConfirm.Ready(listOf("iPad", DeviceApprovalCopy.UNNAMED_DEVICE)),
+            StrictModeConfirm.Ready(listOf("iPad", DeviceApprovalCopy.UNNAMED_DEVICE), refuseBrowsers = true),
             vm.uiState.value.strictConfirm,
         )
         assertEquals(false, vm.strictSwitch())
-        coVerify(exactly = 0) { repository.setStrictMode(any(), any()) }
+        coVerify(exactly = 0) { repository.setStrictMode(any(), any(), any()) }
 
         vm.confirmStrictMode()
         advanceUntilIdle()
@@ -145,18 +160,74 @@ class ComputerDevicesViewModelTest {
 
         vm.setStrictMode(true)
         advanceUntilIdle()
-        assertEquals(StrictModeConfirm.Ready(null), vm.uiState.value.strictConfirm)
+        assertEquals(StrictModeConfirm.Ready(null, refuseBrowsers = true), vm.uiState.value.strictConfirm)
 
         vm.dismissStrictMode()
         advanceUntilIdle()
 
         assertNull(vm.uiState.value.strictConfirm)
         assertEquals(false, vm.strictSwitch())
-        coVerify(exactly = 0) { repository.setStrictMode(any(), any()) }
+        coVerify(exactly = 0) { repository.setStrictMode(any(), any(), any()) }
+    }
+
+    @Test
+    fun confirmingWithBrowsersRefusedToo_showsBothSwitchesAtOnce_andBothGoBackWhenTheOrderFails() = runTest {
+        showList(strict = false, browserEnrolled = true)
+        val answer = CompletableDeferred<String?>()
+        coEvery { repository.setStrictMode(AGENT, true, true) } coAnswers { answer.await() }
+        val vm = askedToTurnStrictModeOn()
+        assertEquals(
+            StrictModeConfirm.Ready(emptyList(), refuseBrowsers = true, browsersEnrolled = true),
+            vm.uiState.value.strictConfirm,
+        )
+
+        vm.confirmStrictMode()
+        runCurrent()
+        assertEquals(true to false, vm.strictSwitch() to vm.browserSwitch())
+
+        answer.complete(SecureDeviceRepository.CHANGE_FAILED)
+        advanceUntilIdle()
+
+        assertEquals(false to true, vm.strictSwitch() to vm.browserSwitch())
+        assertEquals(listOf(SecureDeviceRepository.CHANGE_FAILED), messages)
+    }
+
+    @Test
+    fun keepingBrowsers_sendsStrictModeAlone_andTheBrowserSwitchStays() = runTest {
+        showList(strict = false)
+        val answer = CompletableDeferred<String?>()
+        coEvery { repository.setStrictMode(AGENT, true, false) } coAnswers { answer.await() }
+        val vm = askedToTurnStrictModeOn()
+
+        vm.setStrictRefuseBrowsers(false)
+        vm.confirmStrictMode()
+        runCurrent()
+
+        assertEquals(true to true, vm.strictSwitch() to vm.browserSwitch())
+        coVerify(exactly = 0) { repository.setStrictMode(any(), any(), true) }
+        answer.complete(null)
+        advanceUntilIdle()
+        coVerify(exactly = 1) { repository.setStrictMode(AGENT, true, false) }
+    }
+
+    @Test
+    fun browsersThatAreRefusedAlready_getNoChoice_andTheOrderCarriesOnlyStrictMode() = runTest {
+        showList(strict = false, refuseBrowsers = true)
+        val vm = askedToTurnStrictModeOn()
+        assertEquals(StrictModeConfirm.Ready(emptyList(), refuseBrowsers = null), vm.uiState.value.strictConfirm)
+
+        vm.setStrictRefuseBrowsers(true)
+        assertEquals(StrictModeConfirm.Ready(emptyList(), refuseBrowsers = null), vm.uiState.value.strictConfirm)
+        vm.confirmStrictMode()
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { repository.setStrictMode(AGENT, true, false) }
+        coVerify(exactly = 0) { repository.setStrictMode(any(), any(), true) }
     }
 
     private companion object {
         const val AGENT = "agent-1"
         const val PHONE = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        const val BROWSER = "9b2d7c41-0000-4000-8000-000000000003"
     }
 }

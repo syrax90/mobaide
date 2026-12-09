@@ -125,6 +125,10 @@ object DeviceApprovalCopy {
     const val STRICT_DEVICES_FAILED = "Could not read the devices of your account. A device that is not " +
         "on this list loses access to this computer until it is enrolled."
     const val STRICT_OLD_APPS = "Mobaide apps from before encryption cannot reach this computer."
+    const val STRICT_REFUSE_BROWSERS = "Also refuse browsers"
+    const val STRICT_REFUSE_BROWSERS_HINT =
+        "A browser runs code that the Mobaide server sends, so \"Encrypted devices only\" cannot protect it."
+    const val STRICT_BROWSERS_LOSE_ACCESS = "Enrolled browsers lose access to this computer."
     const val STRICT_CONFIRM = "Turn on"
     const val UNNAMED_DEVICE = "Unnamed device"
     const val REMOVE = "Remove"

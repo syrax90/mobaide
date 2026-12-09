@@ -107,7 +107,17 @@ def add_parsers(sub) -> None:
         help="Leave out to show the current mode.",
     )
     mode.add_argument("--prefix", help=_PREFIX_HELP)
-    mode.add_argument("--yes", action="store_true", help="Do not ask for confirmation.")
+    mode.add_argument(
+        "--yes", action="store_true",
+        help="Do not ask for confirmation, and take the default answers.",
+    )
+    mode.add_argument(
+        "--keep-browsers", action="store_true",
+        help=(
+            "With 'strict': keep allowing browsers. Without it, turning strict "
+            "mode on also refuses browsers, unless you answer no."
+        ),
+    )
 
     key = sub.add_parser(
         "key",
@@ -244,6 +254,12 @@ def _mode(args: argparse.Namespace) -> int:
             args.yes,
         ):
             return EXIT_USAGE
+        if (
+            not getattr(args, "keep_browsers", False)
+            and not settings.refuse_browsers
+            and _confirm_default_yes(_refuse_browsers_question(directory), args.yes)
+        ):
+            settings.set_refuse_browsers(True)
         recovered = settings.set_strict_mode(True)
     elif args.choice == "compatible" and settings.strict_mode:
         recovered = settings.set_strict_mode(False)
@@ -260,6 +276,14 @@ def _mode(args: argparse.Namespace) -> int:
             "the secure channel, cannot reach it."
         )
         _out("Run 'mobaide-agent mode compatible' to also accept connections that are not encrypted.")
+        if settings.refuse_browsers:
+            _out("Browsers are refused. Run 'mobaide-agent devices browsers allow' to allow them.")
+        else:
+            _out(
+                "Browsers are allowed. A browser runs the web client that the "
+                "Mobaide server sends, so strict mode does not protect a browser "
+                "connection. Run 'mobaide-agent devices browsers refuse' to refuse them."
+            )
     else:
         _out(
             "[mobaide-agent] Compatible mode: this computer also accepts "
@@ -281,6 +305,30 @@ def _find_device(records: list[DeviceRecord], wanted: str) -> DeviceRecord | Non
         return None
     matches = [r for r in records if r.device_key.startswith(wanted)]
     return matches[0] if len(matches) == 1 else None
+
+
+def _refuse_browsers_question(directory: Path) -> str:
+    browsers = sum(1 for r in DeviceList(directory).all() if r.platform == "web")
+    lose = (
+        f" The {browsers} enrolled {'browser loses' if browsers == 1 else 'browsers lose'} access."
+        if browsers
+        else ""
+    )
+    return (
+        "Also refuse browsers? A browser runs the web client that the Mobaide "
+        f"server sends, so strict mode does not protect a browser connection.{lose}"
+    )
+
+
+def _confirm_default_yes(question: str, assume_yes: bool) -> bool:
+    """Yes unless the user says no. Outside a terminal the default applies."""
+    if assume_yes or not sys.stdin.isatty():
+        return True
+    try:
+        answer = input(f"{question} [Y/n] ")
+    except EOFError:
+        return True
+    return answer.strip().lower() not in ("n", "no")
 
 
 def _confirm(question: str, assume_yes: bool) -> bool:

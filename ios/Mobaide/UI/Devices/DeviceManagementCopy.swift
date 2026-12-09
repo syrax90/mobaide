@@ -167,6 +167,7 @@ enum SecureDevicesCopy {
     /// The name of an account device without one, as on the Devices screen.
     static let unnamedDevice = "Unnamed device"
     static let turnOn = "Turn on"
+    static let turnOnKeepBrowsers = "Turn on, keep browsers"
     static let checkingDevices = "Checking the devices of your account…"
 
     /// The question before strict mode turns on: who loses access, and that
@@ -182,6 +183,14 @@ enum SecureDevicesCopy {
         }
         return "These devices of your account are not on this list: \(outsiders.joined(separator: ", ")). "
             + "They lose access to \(computer) until they are enrolled. \(oldApps)"
+    }
+
+    /// Added to the question while the computer allows browsers: "Turn on"
+    /// refuses them too.
+    static func strictOnBrowsers(enrolled: Bool) -> String {
+        "Browsers are refused too. A browser runs code that the Mobaide server sends, "
+            + "so \"Encrypted devices only\" cannot protect it."
+            + (enrolled ? " Enrolled browsers lose access to this computer." : "")
     }
 
     static func removeMessage(device: String, computer: String) -> String {

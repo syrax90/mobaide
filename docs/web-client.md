@@ -485,7 +485,7 @@ purge asks peers one final time before running.
 ### Custom agent types and Auto Scan launch
 
 Custom agent types are listed, launched, created and deleted here; editing
-is CLA-231. Types are read from the agent (`/api/custom-agent-types`, `custom_agent_types.changed`), and a one-time import screen copies the account types missing on the computer. A launch sends only `cli: "custom_<id>"` — the agent resolves the
+is CLA-231. Types are read from the agent (`/api/custom-agent-types`, `custom_agent_types.changed`). A launch sends only `cli: "custom_<id>"` — the agent resolves the
 command from its own list. The Auto Scan branch posts to `/api/autoscan/start` and
 returns to the list; its monitor screen is WEB-10. Agents with `capabilities.autoscan` get the source-and-agent wizard step described in [features.md](features.md#auto-scan-mode). Older agents keep the Linear + Claude panel.
 

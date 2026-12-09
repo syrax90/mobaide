@@ -1944,7 +1944,7 @@ final class CreateSessionModelTests: XCTestCase {
         )
         let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
         repo.start(agentEvents: events, authStates: AsyncStream.makeStream(of: AuthState.self).stream)
-        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()], import_done: true)))
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()])))
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while !repo.isAgentLocal, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(2))

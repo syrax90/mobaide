@@ -38,6 +38,17 @@ import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.ui.theme.MobaideTheme
 
+/** The texts of custom agent types; the same words on iOS and the web. */
+object CustomAgentTypesCopy {
+    const val ADD_HINT_ACCOUNT = "Name + launch command, synced to your account"
+    const val ADD_HINT_LOCAL = "Name + launch command, saved on this computer"
+
+    fun savedOn(computer: String) = "Saved on $computer. Other computers have their own list."
+
+    fun deleteLocal(name: String, computer: String) =
+        "Delete \"$name\" from $computer? Saved shortcuts stay. Running sessions are not affected."
+}
+
 /**
  * Bottom-sheet editor for a custom AI agent type of the account, or of the
  * connected computer when it keeps its own list ([ownerNote]). A null

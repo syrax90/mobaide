@@ -61,7 +61,6 @@ import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AutoScanRejectedException
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.AutoScanTemplateException
-import com.mobaide.app.data.repository.ComputerCustomTypes
 import com.mobaide.app.data.repository.ComputerCustomTypesRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.GitRepository
@@ -410,26 +409,7 @@ data class CreateSessionUiState(
     // is its list, and the editor and the delete act on it, not on the account.
     val computerTypes: Boolean = false,
     val computerName: String = "",
-    // Such a computer can copy the account types that it does not have yet.
-    val canImportTypes: Boolean = false,
-    val typeImport: TypeImportState = TypeImportState.Hidden,
 )
-
-/** The copy of the account's custom agent types to a computer that keeps its own list. */
-sealed interface TypeImportState {
-    data object Hidden : TypeImportState
-
-    /** The account types with their full commands; [selected] holds the IDs to copy. */
-    data class Offer(
-        val types: List<CustomAgentTypeDto>,
-        val selected: Set<String>,
-        val sending: Boolean = false,
-        val error: String? = null,
-    ) : TypeImportState
-
-    /** [skipped]: one line for each type that the computer did not take, with the reason. */
-    data class Done(val imported: Int, val skipped: List<String>) : TypeImportState
-}
 
 /** The mode-picker cards, built-in and custom, in the account's order. */
 val CreateSessionUiState.orderedModes: List<CreateSessionMode>
@@ -1128,17 +1108,9 @@ class CreateSessionViewModel @Inject constructor(
                 agents.firstOrNull { it.agent_id == tokenStore.getAgentId() }?.name?.takeIf { it.isNotBlank() }
                     ?: DEFAULT_AGENT_NAME
             }
-            combine(computerCustomTypes.state, computerCustomTypes.accountTypes, agentName, ::Triple).collect {
-                    (computer, account, name) ->
+            combine(computerCustomTypes.state, agentName, ::Pair).collect { (computer, name) ->
                 val onComputer = computer != null && computer.agentId == tokenStore.getAgentId()
-                _uiState.update {
-                    it.copy(
-                        computerTypes = onComputer,
-                        computerName = name,
-                        canImportTypes = onComputer && missingOnComputer(computer, account).isNotEmpty(),
-                    )
-                }
-                maybeOfferImport()
+                _uiState.update { it.copy(computerTypes = onComputer, computerName = name) }
             }
         }
 
@@ -3206,7 +3178,7 @@ class CreateSessionViewModel @Inject constructor(
         }
     }
 
-    /** Reads the list of a computer that keeps its own types, then offers the import if it is due. */
+    /** Reads the list of a computer that keeps its own types. */
     private fun refreshComputerTypes() {
         viewModelScope.launch {
             try {
@@ -3215,83 +3187,6 @@ class CreateSessionViewModel @Inject constructor(
                 throw e
             } catch (_: Exception) {
                 // The list stays as the last event left it.
-            }
-            maybeOfferImport()
-        }
-    }
-
-    /**
-     * Offers the import by itself, at most once per computer in an app run:
-     * on the mode picker of a computer that keeps its own list, has not done
-     * the import, while the account list is not empty.
-     */
-    private fun maybeOfferImport() {
-        val state = _uiState.value
-        if (state.step != CreateSessionStep.ModePick || state.typeImport != TypeImportState.Hidden) return
-        val computer = computerCustomTypes.state.value ?: return
-        if (computer.importDone || computer.agentId != tokenStore.getAgentId()) return
-        if (missingOnComputer(computer, computerCustomTypes.accountTypes.value).isEmpty()) return
-        if (!computerCustomTypes.claimImportOffer(computer.agentId)) return
-        openTypeImport()
-    }
-
-    /** The user's own "Import" action: the account types that the computer does not have, all selected. */
-    fun openTypeImport() {
-        if (!_uiState.value.computerTypes) return
-        val missing = missingOnComputer(computerCustomTypes.state.value, computerCustomTypes.accountTypes.value)
-        if (missing.isEmpty()) return
-        _uiState.update {
-            it.copy(typeImport = TypeImportState.Offer(types = missing, selected = missing.mapTo(HashSet()) { t -> t.id }))
-        }
-    }
-
-    fun toggleImportType(typeId: String) = _uiState.update { state ->
-        val offer = state.typeImport as? TypeImportState.Offer ?: return@update state
-        if (offer.sending) return@update state
-        val selected = if (typeId in offer.selected) offer.selected - typeId else offer.selected + typeId
-        state.copy(typeImport = offer.copy(selected = selected))
-    }
-
-    fun confirmTypeImport() = sendTypeImport(skip = false)
-
-    /** Skip also tells the computer, so it does not offer the import again by itself. */
-    fun skipTypeImport() = sendTypeImport(skip = true)
-
-    fun dismissTypeImport() = _uiState.update { state ->
-        if ((state.typeImport as? TypeImportState.Offer)?.sending == true) state
-        else state.copy(typeImport = TypeImportState.Hidden)
-    }
-
-    private fun sendTypeImport(skip: Boolean) {
-        val offer = _uiState.value.typeImport as? TypeImportState.Offer ?: return
-        if (offer.sending) return
-        val chosen = if (skip) emptyList() else offer.types.filter { it.id in offer.selected }
-        _uiState.update { it.copy(typeImport = offer.copy(sending = true, error = null)) }
-        viewModelScope.launch {
-            try {
-                val answer = computerCustomTypes.import(chosen)
-                val names = offer.types.associate { it.id to it.name }
-                _uiState.update {
-                    it.copy(
-                        typeImport = if (skip) {
-                            TypeImportState.Hidden
-                        } else {
-                            TypeImportState.Done(
-                                imported = answer.imported.size,
-                                skipped = answer.skipped.map { s ->
-                                    CustomAgentTypesCopy.skipped(names[s.id] ?: s.id, s.reason)
-                                },
-                            )
-                        },
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val reason = (e as? ApiException)?.let { extractDetail(it.errorBody) } ?: CustomAgentTypesCopy.NO_REASON
-                _uiState.update {
-                    it.copy(typeImport = offer.copy(sending = false, error = CustomAgentTypesCopy.importFailed(reason)))
-                }
             }
         }
     }
@@ -3503,13 +3398,6 @@ class CreateSessionViewModel @Inject constructor(
         // client-side too so the editor errors without a round trip.
         const val MAX_TYPE_NAME_LENGTH = 60
         const val MAX_TYPE_COMMAND_LENGTH = 1000
-
-        /** The account types whose IDs are not on the list of [computer]: the ones an import can still copy. */
-        fun missingOnComputer(computer: ComputerCustomTypes?, account: List<CustomAgentTypeDto>): List<CustomAgentTypeDto> {
-            if (computer == null) return emptyList()
-            val onComputer = computer.types.mapTo(HashSet()) { it.id }
-            return account.filter { it.id !in onComputer }
-        }
 
         // Delayed re-probes after a models_pending answer: the interval is
         // long enough for the agent's warm task to finish its typical probe,

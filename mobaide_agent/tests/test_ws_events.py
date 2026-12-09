@@ -186,7 +186,7 @@ class TestWsEventsLiveForwarding:
             ]
             assert frames[4]["payload"]["keep_awake"]["state"] == "off"
             # The computer keeps its own types: the list comes with the rest.
-            assert frames[5]["payload"] == {"types": [], "import_done": False}
+            assert frames[5]["payload"] == {"types": []}
 
             # A lost change would leave nothing queued: the marker keeps the
             # next read from blocking forever.

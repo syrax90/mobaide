@@ -7,6 +7,7 @@ import com.mobaide.app.data.network.dto.DeviceResponse
 import com.mobaide.app.data.network.dto.SecureDeviceListResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.DeviceRepository
+import com.mobaide.app.data.securechannel.DeviceHello
 import com.mobaide.app.data.securechannel.OrderResult
 import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureDeviceListState
@@ -70,8 +71,15 @@ sealed interface StrictModeConfirm {
     /**
      * [devices] are the names of the account devices that are not on the
      * device list of this computer; null when the account list could not be read.
+     * [refuseBrowsers] is the "Also refuse browsers" choice, null while the
+     * computer refuses browsers already. [browsersEnrolled]: a browser is on
+     * the device list of this computer.
      */
-    data class Ready(val devices: List<String>?) : StrictModeConfirm
+    data class Ready(
+        val devices: List<String>?,
+        val refuseBrowsers: Boolean? = null,
+        val browsersEnrolled: Boolean = false,
+    ) : StrictModeConfirm
 }
 
 data class ComputerDevicesUiState(
@@ -187,7 +195,8 @@ class ComputerDevicesViewModel @Inject constructor(
 
     /**
      * Strict mode goes on only after a question that names the account
-     * devices this computer will refuse; it goes off at once.
+     * devices this computer will refuse, and offers to refuse browsers too
+     * while the computer allows them; it goes off at once.
      */
     fun setStrictMode(strict: Boolean) {
         if (!strict) {
@@ -196,6 +205,8 @@ class ComputerDevicesViewModel @Inject constructor(
         }
         val id = agentId ?: return
         val list = (repository.lists.value[id] as? SecureDeviceListState.Loaded)?.list ?: return
+        val refuseBrowsers = if (list.refuse_browsers) null else true
+        val browsersEnrolled = list.devices.any { it.platform == DeviceHello.PLATFORM_WEB }
         local.update { it.copy(strictConfirm = StrictModeConfirm.Checking) }
         strictCheckJob?.cancel()
         strictCheckJob = viewModelScope.launch {
@@ -207,15 +218,28 @@ class ComputerDevicesViewModel @Inject constructor(
                 null
             }
             local.update { state ->
-                if (state.strictConfirm == null) state else state.copy(strictConfirm = StrictModeConfirm.Ready(devices))
+                if (state.strictConfirm == null) {
+                    state
+                } else {
+                    state.copy(strictConfirm = StrictModeConfirm.Ready(devices, refuseBrowsers, browsersEnrolled))
+                }
             }
         }
     }
 
+    fun setStrictRefuseBrowsers(refuse: Boolean) = local.update { state ->
+        val ready = state.strictConfirm as? StrictModeConfirm.Ready
+        if (ready == null || ready.refuseBrowsers == null) {
+            state
+        } else {
+            state.copy(strictConfirm = ready.copy(refuseBrowsers = refuse))
+        }
+    }
+
     fun confirmStrictMode() {
-        if (local.value.strictConfirm !is StrictModeConfirm.Ready) return
+        val ready = local.value.strictConfirm as? StrictModeConfirm.Ready ?: return
         local.update { it.copy(strictConfirm = null) }
-        sendStrictMode(true)
+        sendStrictMode(true, refuseBrowsers = ready.refuseBrowsers == true)
     }
 
     fun dismissStrictMode() {
@@ -223,13 +247,20 @@ class ComputerDevicesViewModel @Inject constructor(
         local.update { it.copy(strictConfirm = null) }
     }
 
-    /** Like the browser setting: the switch shows the new value at once, and goes back when the order fails. */
-    private fun sendStrictMode(strict: Boolean) {
+    /**
+     * Like the browser setting: the switches show the new values at once, and
+     * go back when the order fails. [refuseBrowsers] goes in the same order.
+     */
+    private fun sendStrictMode(strict: Boolean, refuseBrowsers: Boolean = false) {
         val id = agentId ?: return
-        local.update { it.copy(strictMode = strict, busy = true) }
+        local.update {
+            it.copy(strictMode = strict, allowBrowsers = if (refuseBrowsers) false else it.allowBrowsers, busy = true)
+        }
         viewModelScope.launch {
-            val error = repository.setStrictMode(id, strict)
-            local.update { it.copy(strictMode = null, busy = false) }
+            val error = repository.setStrictMode(id, strict, refuseBrowsers)
+            local.update {
+                it.copy(strictMode = null, allowBrowsers = if (refuseBrowsers) null else it.allowBrowsers, busy = false)
+            }
             error?.let { _messages.send(it) }
         }
     }

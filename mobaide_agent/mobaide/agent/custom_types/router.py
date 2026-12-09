@@ -12,8 +12,6 @@ from .models import (
     CreateCustomAgentTypeRequest,
     CustomAgentType,
     CustomAgentTypesResponse,
-    ImportCustomAgentTypesRequest,
-    ImportCustomAgentTypesResponse,
     UpdateCustomAgentTypeRequest,
 )
 from .service import (
@@ -22,7 +20,6 @@ from .service import (
     CustomTypeNotFound,
     create_type,
     delete_type,
-    import_types,
     list_payload,
     update_type,
 )
@@ -68,15 +65,6 @@ async def create_custom_agent_type(
         )
     except CustomTypeConflict as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-
-
-@router.post("/import", response_model=ImportCustomAgentTypesResponse)
-async def import_custom_agent_types(
-    body: ImportCustomAgentTypesRequest, request: Request
-) -> dict:
-    return import_types(
-        _store(request), body, event_bus=_event_bus(request), actor=_actor(request)
-    )
 
 
 @router.patch("/{type_id}", response_model=CustomAgentType)

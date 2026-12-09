@@ -1910,10 +1910,6 @@
       },
       "CustomAgentTypesResponse": {
         "properties": {
-          "import_done": {
-            "title": "Import Done",
-            "type": "boolean"
-          },
           "types": {
             "items": {
               "$ref": "#/components/schemas/CustomAgentType"
@@ -1923,8 +1919,7 @@
           }
         },
         "required": [
-          "types",
-          "import_done"
+          "types"
         ],
         "title": "CustomAgentTypesResponse",
         "type": "object"
@@ -3899,94 +3894,6 @@
           }
         },
         "title": "HTTPValidationError",
-        "type": "object"
-      },
-      "ImportCustomAgentTypeItem": {
-        "description": "One type of the account list. Each item is checked on its own, so a\nbad item is skipped and does not refuse the others.",
-        "properties": {
-          "command": {
-            "title": "Command"
-          },
-          "id": {
-            "title": "Id"
-          },
-          "name": {
-            "title": "Name"
-          }
-        },
-        "title": "ImportCustomAgentTypeItem",
-        "type": "object"
-      },
-      "ImportCustomAgentTypesRequest": {
-        "properties": {
-          "types": {
-            "items": {
-              "$ref": "#/components/schemas/ImportCustomAgentTypeItem"
-            },
-            "maxItems": 20,
-            "title": "Types",
-            "type": "array"
-          }
-        },
-        "required": [
-          "types"
-        ],
-        "title": "ImportCustomAgentTypesRequest",
-        "type": "object"
-      },
-      "ImportCustomAgentTypesResponse": {
-        "properties": {
-          "import_done": {
-            "title": "Import Done",
-            "type": "boolean"
-          },
-          "imported": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Imported",
-            "type": "array"
-          },
-          "skipped": {
-            "items": {
-              "$ref": "#/components/schemas/ImportSkip"
-            },
-            "title": "Skipped",
-            "type": "array"
-          },
-          "types": {
-            "items": {
-              "$ref": "#/components/schemas/CustomAgentType"
-            },
-            "title": "Types",
-            "type": "array"
-          }
-        },
-        "required": [
-          "types",
-          "import_done",
-          "imported",
-          "skipped"
-        ],
-        "title": "ImportCustomAgentTypesResponse",
-        "type": "object"
-      },
-      "ImportSkip": {
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "reason": {
-            "title": "Reason",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "reason"
-        ],
-        "title": "ImportSkip",
         "type": "object"
       },
       "JunieOptionsModel": {
@@ -6631,47 +6538,6 @@
           }
         },
         "summary": "Create Custom Agent Type",
-        "tags": [
-          "custom-agent-types"
-        ]
-      }
-    },
-    "/api/custom-agent-types/import": {
-      "post": {
-        "operationId": "import_custom_agent_types_api_custom_agent_types_import_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ImportCustomAgentTypesRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ImportCustomAgentTypesResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Import Custom Agent Types",
         "tags": [
           "custom-agent-types"
         ]

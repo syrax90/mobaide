@@ -29,8 +29,6 @@ export interface CustomTypesView {
   scope: CustomTypesScope;
   /** `undefined` while the list of the scope is not loaded, and while the scope is unknown. */
   types: readonly CustomAgentType[] | undefined;
-  /** Scope `agent` only: whether the one-time import was answered on this computer. */
-  importDone: boolean | undefined;
 }
 
 const CAPABILITIES_STALE_MS = 5 * 60_000;
@@ -114,14 +112,10 @@ export function useCustomAgentTypes(
 
   switch (scope) {
     case 'agent':
-      return {
-        scope,
-        types: agentTypes.data?.types,
-        importDone: agentTypes.data?.importDone,
-      };
+      return { scope, types: agentTypes.data?.types };
     case 'account':
-      return { scope, types: accountTypes.data, importDone: undefined };
+      return { scope, types: accountTypes.data };
     case 'unknown':
-      return { scope, types: undefined, importDone: undefined };
+      return { scope, types: undefined };
   }
 }

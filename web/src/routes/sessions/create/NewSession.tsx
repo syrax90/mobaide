@@ -19,10 +19,6 @@ import {
   createCustomAgentType,
   deleteAgentCustomAgentType,
   deleteCustomAgentType,
-  importCustomAgentTypes,
-  listCustomAgentTypes,
-  type AgentCustomAgentTypes,
-  type CustomAgentType,
 } from '../../../api/customAgentTypeRepository';
 import {
   listWorkspaces,
@@ -65,12 +61,7 @@ import { moveAnnouncement, moveItem, reconcileOrder } from '../../workspaces/reo
 import { terminalPath } from '../terminalPath';
 import { CodexLoginDialog } from './CodexLoginDialog';
 import { ConfigStep, type WorktreeBasesView } from './ConfigStep';
-import {
-  CreateCustomTypeDialog,
-  DeleteCustomTypeDialog,
-  ImportCustomTypesDialog,
-} from './CustomTypeDialogs';
-import { claimImportOffer } from './customTypeImport';
+import { CreateCustomTypeDialog, DeleteCustomTypeDialog } from './CustomTypeDialogs';
 import { useCustomAgentTypes, type CustomTypesScope } from '../useCustomAgentTypes';
 import { ModeStep } from './ModeStep';
 import { WorkspaceStep } from './WorkspaceStep';
@@ -308,21 +299,6 @@ export function NewSession() {
   const computerName = useAgentName(resolvedAgentId);
   // The name of the computer that keeps the types, for the editor's note.
   const typesComputer = customTypes.scope === 'agent' ? computerName : null;
-  // The account list, only to offer its types to a computer that keeps its own.
-  const accountTypes = useQuery({
-    queryKey: queryKeys.customAgentTypes(),
-    queryFn: listCustomAgentTypes,
-    enabled: customTypes.scope === 'agent',
-    ...wsBackedQueryOptions,
-  });
-  // Only the account's types whose ID the computer does not have yet.
-  const importable = useMemo((): readonly CustomAgentType[] => {
-    if (customTypes.scope !== 'agent' || customTypes.types === undefined) return [];
-    const onComputer = new Set(customTypes.types.map((type) => type.id));
-    return (accountTypes.data ?? []).filter((type) => !onComputer.has(type.id));
-  }, [customTypes.scope, customTypes.types, accountTypes.data]);
-  // The agent the import dialog is open for; it closes when the route moves on.
-  const [importFor, setImportFor] = useState<string | null>(null);
 
   const location = useMemo(() => parseWizardLocation(searchParams), [searchParams]);
 
@@ -854,36 +830,6 @@ export function NewSession() {
     },
   });
 
-  // Import and Skip both answer the computer, which then sets `import_done`.
-  const importTypes = useMutation({
-    mutationFn: ({ agentId, types }: { agentId: string; types: CustomAgentType[] }) =>
-      importCustomAgentTypes(agentId, types),
-    onSuccess: (result, { agentId, types }) => {
-      queryClient.setQueryData<AgentCustomAgentTypes>(queryKeys.agentCustomAgentTypes(agentId), {
-        types: result.types,
-        importDone: result.importDone,
-      });
-      // A skip has nothing to report.
-      if (types.length === 0) setImportFor(null);
-    },
-  });
-
-  // Offered by itself once per computer in this app run, where the custom
-  // types are listed: the mode step of a computer that keeps its own list,
-  // has not answered the import yet, and the account list has types.
-  const offerImport =
-    location.step === 'mode' &&
-    customTypes.scope === 'agent' &&
-    customTypes.importDone === false &&
-    importable.length > 0;
-  const { reset: resetImport } = importTypes;
-  useEffect(() => {
-    if (offerImport && claimImportOffer(resolvedAgentId)) {
-      resetImport();
-      setImportFor(resolvedAgentId);
-    }
-  }, [offerImport, resolvedAgentId, resetImport]);
-
   const submit = () => {
     if (location.mode === null) return;
     setError(null);
@@ -1124,14 +1070,6 @@ export function NewSession() {
             go({ step: 'workspace', mode: null });
           }}
           localCustomTypes={customTypes.scope === 'agent'}
-          onImportCustomTypes={
-            importable.length > 0
-              ? () => {
-                  resetImport();
-                  setImportFor(resolvedAgentId);
-                }
-              : undefined
-          }
         />
       ) : location.mode !== null ? (
         <ConfigStep
@@ -1251,32 +1189,6 @@ export function NewSession() {
       )}
 
       {approval.dialog}
-
-      {importFor === resolvedAgentId &&
-        (importable.length > 0 || importTypes.isPending || importTypes.data !== undefined) && (
-        <ImportCustomTypesDialog
-          // A new list starts with every type selected again.
-          key={resolvedAgentId}
-          computerName={computerName}
-          types={importable}
-          busy={importTypes.isPending}
-          error={importTypes.isError ? customTypeErrorMessage(importTypes.error) : null}
-          result={
-            importTypes.data !== undefined && importTypes.variables.agentId === resolvedAgentId
-              ? importTypes.data
-              : null
-          }
-          onImport={(selected) => {
-            importTypes.mutate({ agentId: resolvedAgentId, types: selected });
-          }}
-          onSkip={() => {
-            importTypes.mutate({ agentId: resolvedAgentId, types: [] });
-          }}
-          onClose={() => {
-            setImportFor(null);
-          }}
-        />
-      )}
     </section>
   );
 }

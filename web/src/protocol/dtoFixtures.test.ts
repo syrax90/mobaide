@@ -14,8 +14,6 @@ import { cloudVoiceChangedSchema, cloudVoiceSchema } from './dto/cloudVoice';
 import {
   agentCustomAgentTypesSchema,
   createCustomAgentTypeRequestSchema,
-  customAgentTypeImportRequestSchema,
-  customAgentTypeImportResponseSchema,
 } from './dto/customAgentTypes';
 import { busyByResponseSchema, busyHolderSchema } from './dto/gitConflict';
 import { gitJobSchema } from './dto/gitJob';
@@ -62,8 +60,6 @@ const REGISTRY: Readonly<Record<string, z.ZodType>> = {
   VersionInfoResponse: agentVersionSchema,
   CreateCustomAgentTypeRequest: createCustomAgentTypeRequestSchema,
   CustomAgentTypesResponse: agentCustomAgentTypesSchema,
-  CustomAgentTypeImportRequest: customAgentTypeImportRequestSchema,
-  CustomAgentTypeImportResponse: customAgentTypeImportResponseSchema,
   ProjectInfo: workspaceInfoSchema,
   AutoScanFilterDto: autoScanFilterSchema,
   AutoScanInstanceDto: autoScanInstanceSchema,

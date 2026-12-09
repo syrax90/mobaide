@@ -21,7 +21,6 @@ import kotlinx.coroutines.sync.withLock
 data class ComputerCustomTypes(
     val agentId: String,
     val types: List<CustomAgentTypeDto>,
-    val importDone: Boolean,
 )
 
 /**
@@ -31,8 +30,7 @@ data class ComputerCustomTypes(
  *
  * [observeTypes] is the list for the connected computer: the computer's own
  * list when it keeps one ([ComputerCustomTypesRepository] writes it with
- * [setComputerTypes]), else the account list. [observeAccountTypes] is
- * always the account list.
+ * [setComputerTypes]), else the account list.
  *
  * Cache mutations come from two paths: explicit REST calls made by the UI
  * (`createType`, `updateType`, ...) and inbound `custom_type.*` events
@@ -69,8 +67,6 @@ class CustomAgentTypesRepository(
     private val _modeOrder = MutableStateFlow<List<String>>(emptyList())
 
     fun observeTypes(): StateFlow<List<CustomAgentTypeDto>> = _types.asStateFlow()
-
-    fun observeAccountTypes(): StateFlow<List<CustomAgentTypeDto>> = _accountTypes.asStateFlow()
 
     fun observeComputerTypes(): StateFlow<ComputerCustomTypes?> = _computerTypes.asStateFlow()
 

@@ -2607,12 +2607,6 @@ body.sortable-dragging * {
   color: var(--text-muted);
 }
 
-/* A command as a checkbox caption (the custom type import): its line breaks
-   show, and a long line wraps. */
-.check-row-hint.device-id {
-  white-space: pre-wrap;
-}
-
 .field-select {
   width: auto;
   min-width: 12rem;

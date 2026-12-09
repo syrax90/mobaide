@@ -133,6 +133,7 @@ fun AgentSettingsScreen(
                     onAllowBrowsersChange = devicesViewModel::setAllowBrowsers,
                     onApprove = approvalViewModel::open,
                     onStrictModeChange = devicesViewModel::setStrictMode,
+                    onStrictRefuseBrowsersChange = devicesViewModel::setStrictRefuseBrowsers,
                     onConfirmStrictMode = devicesViewModel::confirmStrictMode,
                     onDismissStrictMode = devicesViewModel::dismissStrictMode,
                 )

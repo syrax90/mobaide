@@ -27,7 +27,7 @@ vi.mock('../../api/customAgentTypeRepository', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/customAgentTypeRepository')>()),
   listAgentCustomAgentTypes: (agentId: string): Promise<AgentCustomAgentTypes> => {
     api.agentReads.push(agentId);
-    return Promise.resolve({ types: [ON_COMPUTER], importDone: false });
+    return Promise.resolve({ types: [ON_COMPUTER] });
   },
   listCustomAgentTypes: (): Promise<CustomAgentType[]> => {
     api.accountReads += 1;
@@ -72,7 +72,7 @@ describe('useCustomAgentTypes', () => {
     await waitFor(() => {
       expect(hook.result.current.types).toEqual([ON_COMPUTER]);
     });
-    expect(hook.result.current).toMatchObject({ scope: 'agent', importDone: false });
+    expect(hook.result.current.scope).toBe('agent');
     expect(api.agentReads).toEqual(['agent-1']);
     expect(api.accountReads).toBe(0);
   });
@@ -97,7 +97,7 @@ describe('useCustomAgentTypes', () => {
       { wrapper },
     );
 
-    expect(hook.result.current).toEqual({ scope: 'unknown', types: undefined, importDone: undefined });
+    expect(hook.result.current).toEqual({ scope: 'unknown', types: undefined });
     expect(api.agentReads).toEqual([]);
     expect(api.accountReads).toBe(0);
   });

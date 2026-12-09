@@ -36,42 +36,11 @@ data class UpdateCustomAgentTypeRequest(
 /**
  * The custom agent types that one computer keeps itself: the answer of the
  * agent's `GET /api/custom-agent-types` and the payload of its
- * `custom_agent_types.changed` event. [import_done] is true after the
- * one-time import of the account list ran or was skipped.
+ * `custom_agent_types.changed` event.
  */
 @Serializable
 data class CustomAgentTypesResponse(
     val types: List<CustomAgentTypeDto> = emptyList(),
-    val import_done: Boolean = false,
-)
-
-/** One type of the account list that the user chose to copy to a computer. */
-@Serializable
-data class CustomAgentTypeImportItem(
-    val id: String,
-    val name: String,
-    val command: String,
-)
-
-/** `POST /api/custom-agent-types/import` on the agent. An empty list skips the import. */
-@Serializable
-data class CustomAgentTypeImportRequest(
-    val types: List<CustomAgentTypeImportItem>,
-)
-
-/** A type that the agent did not import: `exists`, `name_taken`, `limit` or `invalid`. */
-@Serializable
-data class CustomAgentTypeImportSkip(
-    val id: String,
-    val reason: String,
-)
-
-@Serializable
-data class CustomAgentTypeImportResponse(
-    val types: List<CustomAgentTypeDto> = emptyList(),
-    val import_done: Boolean = true,
-    val imported: List<String> = emptyList(),
-    val skipped: List<CustomAgentTypeImportSkip> = emptyList(),
 )
 
 /** Payload of `custom_type.deleted` — the key is `id`, not `type_id`. */

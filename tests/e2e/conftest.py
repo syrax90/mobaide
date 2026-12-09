@@ -653,7 +653,8 @@ class TappedAgent:
         if self.is_strict() == strict:
             return None
         since = self.tap.mark()
-        result = run_agent_cli(self.agent.prefix, "mode", mode, "--yes")
+        keep = ["--keep-browsers"] if strict else []
+        result = run_agent_cli(self.agent.prefix, "mode", mode, "--yes", *keep)
         assert result.returncode == 0, result.stderr
         return self.tap.wait_control(since=since, type="secure_mode", strict=strict)
 

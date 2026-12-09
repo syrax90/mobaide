@@ -102,6 +102,9 @@ export const DEVICE_LIST_COPY = {
   strictOnDevicesLoading: 'Loading the devices of your account…',
   strictOnDevicesFailed: 'Could not read the devices of your account.',
   strictOnBrowser: 'This browser cannot turn it off again.',
+  strictOnRefuseBrowsers: 'Also refuse browsers',
+  strictOnRefuseBrowsersHint:
+    'A browser runs code that the Mobaide server sends, so "Encrypted devices only" cannot protect it. This browser loses access too.',
   unnamedDevice: 'Unnamed device',
 } as const;
 

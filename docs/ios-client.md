@@ -378,8 +378,7 @@ reference CLA-154).
   account-generation-guarded `CustomAgentTypesRepository`, wired to the
   `UserEventBus` (`custom_type.created/updated/deleted`). For an agent with the
   capability `custom_agent_types`, the app reads and writes the types on the
-  agent instead (`custom_agent_types.changed`), and `CustomAgentTypeImportSheet`
-  offers a one-time import of the account types missing on the computer. A deletion also purges
+  agent instead (`custom_agent_types.changed`). A deletion also purges
   that kind's saved shortcuts locally, mirroring the server-side cascade.
 - The same repository holds the per-account mode order
   (`GET/PUT /api/session-mode-order`). It keeps the higher `version` and

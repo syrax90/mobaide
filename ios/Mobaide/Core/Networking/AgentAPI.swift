@@ -574,11 +574,6 @@ struct AgentAPI: Sendable {
         return typeId
     }
 
-    /// The one-time copy of the account list to this computer. An empty list skips it.
-    func importCustomAgentTypes(_ request: CustomAgentTypeImportRequest) async throws -> CustomAgentTypeImportResponse {
-        try await execute(method: "POST", url: "\(try await base())/api/custom-agent-types/import", body: request)
-    }
-
     // MARK: - Plumbing
 
     /// Java `URLEncoder.encode(name, "UTF-8").replace("+", "%20")` parity:

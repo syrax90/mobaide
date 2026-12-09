@@ -5271,7 +5271,6 @@ class CreateSessionViewModelTest {
 /** A computer without its own custom agent types: the account list applies. */
 private fun accountListOnly(): ComputerCustomTypesRepository = mockk(relaxed = true) {
     every { state } returns MutableStateFlow(null)
-    every { accountTypes } returns MutableStateFlow(emptyList())
 }
 
 /** An empty agent list: the computer name falls back to the default. */

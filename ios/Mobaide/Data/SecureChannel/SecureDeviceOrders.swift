@@ -106,12 +106,18 @@ actor SecureDeviceOrders {
     }
 
     /// Strict mode on or off (PROTOCOL.md, "Secure channel strict mode"). Only
-    /// for an agent whose device list has the key `strict_mode`. The agent's
-    /// answer: its mode after the change.
-    func setStrictMode(agentId: String, _ on: Bool) async throws -> Bool {
-        let answer = try await putSettings(agentId: agentId, SecureSettingsBody(strict_mode: on))
-        guard let strictMode = answer.strict_mode else { throw Self.settingMissing }
-        return strictMode
+    /// for an agent whose device list has the key `strict_mode`.
+    /// `refuseBrowsers` also refuses browsers in the same order. The agent's
+    /// answer: its settings after the change.
+    func setStrictMode(
+        agentId: String, _ on: Bool, refuseBrowsers: Bool = false
+    ) async throws -> (strictMode: Bool, refuseBrowsers: Bool?) {
+        let body = SecureSettingsBody(refuse_browsers: refuseBrowsers ? true : nil, strict_mode: on)
+        let answer = try await putSettings(agentId: agentId, body)
+        guard let strictMode = answer.strict_mode, !refuseBrowsers || answer.refuse_browsers != nil else {
+            throw Self.settingMissing
+        }
+        return (strictMode, answer.refuse_browsers)
     }
 
     private static let settingMissing = APIError(code: -1, errorBody: "The computer did not confirm the setting.")

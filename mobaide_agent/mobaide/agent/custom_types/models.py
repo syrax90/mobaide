@@ -14,11 +14,6 @@ MAX_TYPES = 20
 CUSTOM_AGENT_TYPES_EVENT = "custom_agent_types.changed"
 CUSTOM_AGENT_TYPES_CAPABILITIES: dict[str, object] = {"local": True}
 
-SKIP_EXISTS = "exists"
-SKIP_NAME_TAKEN = "name_taken"
-SKIP_LIMIT = "limit"
-SKIP_INVALID = "invalid"
-
 
 def clean_field(value: str) -> str:
     """The stored form of a name or a command: trimmed, never blank.
@@ -43,7 +38,6 @@ class CustomAgentType(BaseModel):
 
 class CustomAgentTypesResponse(BaseModel):
     types: list[CustomAgentType]
-    import_done: bool
 
 
 class CreateCustomAgentTypeRequest(BaseModel):
@@ -72,26 +66,3 @@ class UpdateCustomAgentTypeRequest(BaseModel):
         if self.name is None and self.command is None:
             raise ValueError("at least one of name/command must be provided")
         return self
-
-
-class ImportCustomAgentTypeItem(BaseModel):
-    """One type of the account list. Each item is checked on its own, so a
-    bad item is skipped and does not refuse the others."""
-
-    id: object = None
-    name: object = None
-    command: object = None
-
-
-class ImportCustomAgentTypesRequest(BaseModel):
-    types: list[ImportCustomAgentTypeItem] = Field(max_length=MAX_TYPES)
-
-
-class ImportSkip(BaseModel):
-    id: str
-    reason: str
-
-
-class ImportCustomAgentTypesResponse(CustomAgentTypesResponse):
-    imported: list[str]
-    skipped: list[ImportSkip]
