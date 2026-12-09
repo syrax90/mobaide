@@ -4,6 +4,7 @@ import logging
 import ntpath
 import os
 import queue
+import shutil
 import subprocess
 import sys
 from typing import Protocol
@@ -101,12 +102,16 @@ class WindowsPtyBackend:
 
         spawn_env = _terminal_env(env)
 
-        self._process = PtyProcess.spawn(
-            cmd,
-            cwd=cwd,
-            env=spawn_env,
-            dimensions=(rows, cols),
-        )
+        arguments = _cmd_line_arguments(cmd)
+        if arguments is None:
+            self._process = PtyProcess.spawn(
+                cmd,
+                cwd=cwd,
+                env=spawn_env,
+                dimensions=(rows, cols),
+            )
+        else:
+            self._process = _spawn_as_written(cmd[0], arguments, cwd, spawn_env, rows, cols)
         self._cmd_prompt = _runs_cmd_prompt(cmd)
         logger.info("Windows PTY spawned pid=%s cmd=%s", self.get_pid(), cmd)
 
@@ -449,6 +454,43 @@ class FakePtyBackend:
         self._alive = False
         self._closed = True
         self._queue.put(_FAKE_PTY_EOF)
+
+
+def _cmd_line_arguments(cmd: list[str]) -> str | None:
+    """cmd.exe's arguments for ``[cmd, "/c", line]``, with ``line`` as typed.
+
+    pywinpty quotes each argument for the C runtime and writes ``"`` as
+    ``\\"``, which cmd.exe keeps: a custom agent command such as
+    ``"C:\\Program Files\\Tool\\tool.exe" --flag`` did not start. With ``/s``,
+    cmd.exe drops only the outer pair of quotes.
+    """
+    if (
+        len(cmd) == 3
+        and ntpath.basename(cmd[0]).lower() in _CMD_NAMES
+        and cmd[1].lower() == "/c"
+    ):
+        return f'/s /c "{cmd[2]}"'
+    return None
+
+
+def _spawn_as_written(
+    program: str, arguments: str, cwd: str | None, env: dict[str, str], rows: int, cols: int,
+) -> object:
+    """``PtyProcess.spawn`` without its quoting of ``arguments``."""
+    from winpty import PTY, PtyProcess  # type: ignore[import-untyped]
+
+    path = shutil.which(program, path=env.get("PATH"))
+    if path is None:
+        raise FileNotFoundError(f"The command was not found: {program}")
+    backend = os.environ.get("PYWINPTY_BACKEND")
+    pty = PTY(cols, rows, backend=int(backend) if backend is not None else None)
+    pty.spawn(
+        path,
+        cmdline=" " + arguments,
+        cwd=cwd or os.getcwd(),
+        env="\0".join(f"{key}={value}" for key, value in env.items()) + "\0",
+    )
+    return PtyProcess(pty)
 
 
 def _runs_cmd_prompt(cmd: list[str]) -> bool:

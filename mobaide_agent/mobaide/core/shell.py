@@ -53,8 +53,7 @@ def build_custom_argv(command: str) -> list[str]:
 
     The command is always passed as exactly ONE argv element — no string
     interpolation, no quoting layer between the registry and the shell.
-    On Windows ``cmd /c`` applies its own command-line parsing rules, so
-    commands containing quotes may behave differently than under POSIX.
+    On Windows the PTY hands it to cmd.exe as typed (``cmd /s /c "<command>"``).
     """
     if _is_windows():
         return ["cmd.exe", "/c", command]
