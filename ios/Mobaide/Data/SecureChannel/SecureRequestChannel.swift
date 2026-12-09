@@ -118,6 +118,8 @@ enum SecureRequestCodec {
 /// A connection that opens, or `close()`, ends the hold.
 actor SecureRequestChannel {
     typealias Connect = @Sendable (_ token: String) -> (any WebSocketTransportConnection)?
+    /// Runs each time a connection opens, with the token that opened it.
+    typealias Opened = @Sendable (_ token: String) -> Void
 
     static let timeoutBody = #"{"detail":"Agent did not respond in time"}"#
     static let closedBody = #"{"detail":"Agent is offline"}"#
@@ -132,6 +134,7 @@ actor SecureRequestChannel {
     }
 
     private let connect: Connect
+    private let onOpened: Opened?
     private let sleeper: any Sleeper
     private let now: @Sendable () -> ContinuousClock.Instant
     private let responseLimit: Duration
@@ -140,6 +143,7 @@ actor SecureRequestChannel {
     private let firstHandshakeHold: Duration
 
     private var connection: (any WebSocketTransportConnection)?
+    private var connectionToken: String?
     private var isOpen = false
     // Events of an older connection carry an older number and are dropped.
     private var generation = 0
@@ -156,6 +160,7 @@ actor SecureRequestChannel {
 
     init(
         connect: @escaping Connect,
+        onOpened: Opened? = nil,
         sleeper: any Sleeper = ContinuousSleeper(),
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         responseLimit: Duration = .seconds(30),
@@ -164,6 +169,7 @@ actor SecureRequestChannel {
         firstHandshakeHold: Duration = .seconds(1)
     ) {
         self.connect = connect
+        self.onOpened = onOpened
         self.sleeper = sleeper
         self.now = now
         self.responseLimit = responseLimit
@@ -242,6 +248,7 @@ actor SecureRequestChannel {
             generation += 1
             let mine = generation
             connection = fresh
+            connectionToken = token
             isOpen = false
             let events = fresh.events
             Task {
@@ -263,6 +270,9 @@ actor SecureRequestChannel {
             holdUntil = nil
             handshakeFailures = 0
             settleOpen(.opened)
+            if let connectionToken {
+                onOpened?(connectionToken)
+            }
         case .text(let text):
             guard let (id, response) = SecureRequestCodec.decodeResponse(text) else {
                 connection?.close(code: SecureChannelCloseCode.recordInvalid, reason: "")
@@ -308,6 +318,7 @@ actor SecureRequestChannel {
     private func tearDown(_ outcome: OpenOutcome) {
         generation += 1
         connection = nil
+        connectionToken = nil
         isOpen = false
         idleTimer?.cancel()
         idleTimer = nil
@@ -346,6 +357,10 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
     private let now: @Sendable () -> ContinuousClock.Instant
     private let randomBytes: @Sendable (Int) -> [UInt8]
     private let channels = OSAllocatedUnfairLock(initialState: [String: SecureRequestChannel]())
+    private let openedHandler = OSAllocatedUnfairLock<OpenedHandler?>(initialState: nil)
+
+    /// Agent ID, relay URL, and the token of a `requests` connection that opened.
+    typealias OpenedHandler = @Sendable (_ agentId: String, _ relayServerURL: String, _ token: String) -> Void
 
     init(
         keyring: SecureChannelKeyring,
@@ -399,6 +414,12 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
         }
     }
 
+    /// Set once at start: the order queue sends its entries for an agent on
+    /// each `requests` connection that opens to it.
+    func onRequestsConnectionOpened(_ handler: @escaping OpenedHandler) {
+        openedHandler.withLock { $0 = handler }
+    }
+
     func closeAll() async {
         let closing = channels.withLock { Array($0.values) }
         for channel in closing {
@@ -415,6 +436,9 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
                     transports.makeRequestsConnection(
                         agentId: agentId, relayServerURL: relayServerURL, token: token
                     )
+                },
+                onOpened: { [openedHandler] token in
+                    openedHandler.withLock { $0 }?(agentId, relayServerURL, token)
                 },
                 sleeper: sleeper,
                 now: now

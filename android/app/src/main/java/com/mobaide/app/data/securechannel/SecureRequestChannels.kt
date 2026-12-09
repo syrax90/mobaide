@@ -33,8 +33,13 @@ class SecureRequest(
     val body: JsonElement? = null,
 )
 
-/** The answer to a [SecureRequest]: the HTTP status and body that the proxy route gives for the same call. */
-class SecureResponse(val status: Int, val body: JsonElement?) {
+/**
+ * The answer to a [SecureRequest]: the HTTP status and body that the proxy
+ * route gives for the same call. [fromAgent] is true only for an answer that
+ * the agent sent inside the secure channel; a close, an open result, a time
+ * limit and every other answer that this app makes itself have it false.
+ */
+class SecureResponse(val status: Int, val body: JsonElement?, val fromAgent: Boolean = false) {
     companion object {
         fun detail(status: Int, detail: String) =
             SecureResponse(status, buildJsonObject { put("detail", detail) })
@@ -82,7 +87,19 @@ class SecureRequestChannels(
      * until then a call gets the same answer as for an agent that is offline.
      */
     private val keyChanged: (agentId: String) -> Boolean = { false },
+    /** The answer text after `device_not_enrolled`: an approval on the way has its own. */
+    private val removedDetail: (agentId: String) -> String = { DEVICE_REMOVED_DETAIL },
 ) {
+    private val openListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+
+    /**
+     * Called with the agent ID each time a request channel opens (open result
+     * `ok`): the order queue sends what waits for that agent.
+     */
+    fun addOpenListener(listener: (agentId: String) -> Unit) {
+        openListeners += listener
+    }
+
     private sealed interface Opening {
         data object Open : Opening
         class Failed(val response: SecureResponse, val outcome: EnrolOutcome) : Opening
@@ -183,6 +200,7 @@ class SecureRequestChannels(
             }
             opening.complete(Opening.Open)
             restartIdleTimer()
+            if (report) openListeners.forEach { it(agentId) }
         }
 
         override fun onMessage(message: ByteArray) {
@@ -197,7 +215,7 @@ class SecureRequestChannels(
                 connection.rejectMessage()
                 return
             }
-            pending.remove(requestId)?.complete(SecureResponse(status, response["body"]))
+            pending.remove(requestId)?.complete(SecureResponse(status, response["body"], fromAgent = true))
         }
 
         override fun onEnd(end: SecureEnd) {
@@ -212,8 +230,12 @@ class SecureRequestChannels(
                 }
                 is SecureEnd.Refused -> {
                     if (report) monitor.refused(agentId, end.error)
-                    val detail =
-                        if (end.error == OpenRefusal.DEVICE_NOT_ENROLLED) DEVICE_REMOVED_DETAIL else OFFLINE_DETAIL
+                    // An unknown error is a refusal too: no plaintext, the generic text.
+                    val detail = when (end.error) {
+                        OpenRefusal.DEVICE_NOT_ENROLLED -> removedDetail(agentId)
+                        OpenRefusal.BROWSERS_REFUSED -> BROWSERS_REFUSED_DETAIL
+                        else -> OFFLINE_DETAIL
+                    }
                     finish(unavailable(detail), EnrolOutcome.Refused(end.error))
                 }
                 else -> finish(unavailable(OFFLINE_DETAIL), EnrolOutcome.Unreachable())
@@ -269,12 +291,15 @@ class SecureRequestChannels(
      * [params] are used only when a new connection must open. The answer is
      * always a response: 504 after the 30-second limit, 503 when the
      * connection closed or cannot open, 401 when the relay refused the token.
+     * [requestId] is for a queued order that goes out again: every other call
+     * gets a new one.
      */
     suspend fun execute(
         agentId: String,
         url: String,
         params: SecureConnectionParams,
         request: SecureRequest,
+        requestId: String? = null,
     ): SecureResponse {
         recentFailures[agentId]?.let { failure ->
             if (nowMs() - failure.atMs < failure.holdMs) return failure.response
@@ -292,16 +317,16 @@ class SecureRequestChannels(
                 }
                 Opening.Open -> Unit
             }
-            val requestId = randomBytes(REQUEST_ID_BYTES).toByteString().hex()
+            val id = requestId ?: randomBytes(REQUEST_ID_BYTES).toByteString().hex()
             val reply = CompletableDeferred<SecureResponse>()
-            link.pending[requestId] = reply
+            link.pending[id] = reply
             try {
-                if (link.gone || !link.connection.send(encode(requestId, request))) {
+                if (link.gone || !link.connection.send(encode(id, request))) {
                     return@withTimeoutOrNull unavailable(OFFLINE_DETAIL)
                 }
                 reply.await()
             } finally {
-                link.pending.remove(requestId)
+                link.pending.remove(id)
                 link.restartIdleTimer()
             }
         }
@@ -350,7 +375,9 @@ class SecureRequestChannels(
      * each one, up to [refusalHoldMs]. Anything else: [reopenDelayMs].
      */
     private fun holdAfter(agentId: String, outcome: EnrolOutcome): Long = when {
-        outcome is EnrolOutcome.Refused && outcome.error == OpenRefusal.DEVICE_NOT_ENROLLED -> refusalHoldMs
+        outcome is EnrolOutcome.Refused &&
+            (outcome.error == OpenRefusal.DEVICE_NOT_ENROLLED || outcome.error == OpenRefusal.BROWSERS_REFUSED) ->
+            refusalHoldMs
         outcome is EnrolOutcome.HandshakeFailed -> {
             val doublings = ((handshakeFailures[agentId] ?: 1) - 1).coerceIn(0, MAX_HOLD_DOUBLINGS)
             minOf(refusalHoldMs, reopenDelayMs shl doublings)
@@ -396,6 +423,8 @@ class SecureRequestChannels(
     companion object {
         const val DEVICE_REMOVED_DETAIL = "This device was removed from this computer."
         const val KEY_CHANGED_DETAIL = "This computer's key changed."
+        const val BROWSERS_REFUSED_DETAIL = "This computer does not accept browsers."
+        const val APPROVAL_PENDING_DETAIL = "Waiting for the approval to reach this computer."
 
         // The relay's proxy route answers with the same two texts.
         private const val OFFLINE_DETAIL = "Agent is offline"

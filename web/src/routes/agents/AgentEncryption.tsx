@@ -1,8 +1,9 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { listAgents, type Agent } from '../../api/agentRepository';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
-import { ENCRYPTION_COPY } from '../../securechannel/encryptionCopy';
+import { ENCRYPTION_COPY, approvalPendingDetail } from '../../securechannel/encryptionCopy';
 import {
   isBlockingEncryption,
   useAgentEncryption,
@@ -11,6 +12,7 @@ import {
 } from '../../securechannel/encryptionState';
 import { reloadAccountKeys } from '../../securechannel/runtime';
 import { SECURE_PATH } from '../pair/pairPaths';
+import { RequestApprovalDialog } from '../pair/RequestApproval';
 
 /** The one line that names the state, the same words on every client. */
 export function encryptionLine(state: AgentEncryption): string | null {
@@ -25,6 +27,10 @@ export function encryptionLine(state: AgentEncryption): string | null {
       return ENCRYPTION_COPY.updateComputer;
     case 'removed':
       return ENCRYPTION_COPY.removed;
+    case 'approvalPending':
+      return ENCRYPTION_COPY.approvalPending;
+    case 'browsersRefused':
+      return ENCRYPTION_COPY.browsersRefused;
     case 'otherAccount':
       return ENCRYPTION_COPY.otherAccount;
     case 'keyChanged':
@@ -89,13 +95,56 @@ function SecureAction({ primary = false }: { primary?: boolean }) {
   );
 }
 
-/** The states whose next step is a new code from `mobaide-agent devices add`. */
+/**
+ * The states whose next step is a new code from `mobaide-agent devices add`,
+ * or an approval from another device. While an approval is on the way, both
+ * stay open, for an approving device that does not come back.
+ */
 function needsSecureAction(state: AgentEncryption): boolean {
   return (
     state.kind === 'canSecure' ||
     state.kind === 'removed' ||
+    state.kind === 'approvalPending' ||
     state.kind === 'otherAccount' ||
     state.kind === 'keyChanged'
+  );
+}
+
+/** The two ways to let a browser back in that a computer refuses. */
+export function BrowsersRefusedSteps() {
+  return (
+    <ol className="encryption-steps">
+      <li>{ENCRYPTION_COPY.browsersRefusedStepPhone}</li>
+      <li>
+        {ENCRYPTION_COPY.browsersRefusedStepComputer}{' '}
+        <code>{ENCRYPTION_COPY.browsersAllowCommand}</code>
+      </li>
+    </ol>
+  );
+}
+
+/** "Approve from another device", next to "Secure this computer". */
+function ApproveFromOtherDeviceAction() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        className="button"
+        onClick={() => {
+          setOpen(true);
+        }}
+      >
+        {ENCRYPTION_COPY.approveFromOtherDevice}
+      </button>
+      {open && (
+        <RequestApprovalDialog
+          onClose={() => {
+            setOpen(false);
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -157,6 +206,8 @@ export function AgentEncryptionDetails({ agent }: { agent: EncryptionSubject }) 
       </p>
       {state.kind === 'encrypted' && <p>{ENCRYPTION_COPY.encryptedDetail}</p>}
       {state.kind === 'keyChanged' && <p>{ENCRYPTION_COPY.keyChangedDetailWeb}</p>}
+      {state.kind === 'approvalPending' && <p>{approvalPendingDetail(state.approverName)}</p>}
+      {state.kind === 'browsersRefused' && <BrowsersRefusedSteps />}
       {(state.kind === 'canSecure' || state.kind === 'removed' || state.kind === 'otherAccount') && (
         <SecureSteps />
       )}
@@ -172,6 +223,7 @@ export function AgentEncryptionDetails({ agent }: { agent: EncryptionSubject }) 
       {needsSecureAction(state) && (
         <div className="button-row">
           <SecureAction primary={state.kind === 'canSecure'} />
+          <ApproveFromOtherDeviceAction />
         </div>
       )}
       {state.kind === 'keysUnreadable' && (
@@ -214,6 +266,10 @@ export interface AgentBlock {
   message: string;
   /** The next step is a new code from `mobaide-agent devices add`. */
   needsCode: boolean;
+  /** A line under the message. */
+  detail?: string;
+  /** The computer refuses browsers: show the two ways to allow them. */
+  browsersRefused?: boolean;
   /** Present when trying again can help without a step at the computer. */
   retry?: () => void;
 }
@@ -249,6 +305,10 @@ export function useAgentBlock(agentId: string): AgentBlock | null {
       },
     };
   }
+  if (state.kind === 'browsersRefused') return { message, needsCode: false, browsersRefused: true };
+  if (state.kind === 'approvalPending') {
+    return { message, needsCode: true, detail: approvalPendingDetail(state.approverName) };
+  }
   return { message, needsCode: needsSecureAction(state) };
 }
 
@@ -261,6 +321,8 @@ export function AgentBlockNotice({ block }: { block: AgentBlock }) {
   return (
     <div className="page-error" role="alert">
       <p>{block.message}</p>
+      {block.detail !== undefined && <p>{block.detail}</p>}
+      {block.browsersRefused === true && <BrowsersRefusedSteps />}
       {block.needsCode && (
         <Link className="button" to={SECURE_PATH}>
           {ENCRYPTION_COPY.secureAction}

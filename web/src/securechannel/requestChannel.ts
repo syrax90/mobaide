@@ -10,7 +10,11 @@
  */
 import { realScheduler, type Scheduler } from '../realtime/webSocketChannel';
 import { elapsedNow } from './clock';
-import { DEVICE_REMOVED_DETAIL, KEY_NOT_PROVED_DETAIL } from './refusals';
+import {
+  BROWSERS_REFUSED_DETAIL,
+  DEVICE_REMOVED_DETAIL,
+  KEY_NOT_PROVED_DETAIL,
+} from './refusals';
 import type { SecureSocketOutcome } from './secureSocket';
 
 export const REQUEST_TIMEOUT_MS = 30_000;
@@ -90,6 +94,8 @@ export interface RequestChannelOptions {
   openSocket: (hooks: RequestSocketHooks) => Promise<RequestSocketResult>;
   /** The connection closed before the open result, with this close code. */
   onConnectFailed?: (code: number, reason: string, transportOpened: boolean) => void;
+  /** A connection opened: the open result was `ok`. */
+  onOpen?: () => void;
   now?: () => number;
   scheduler?: Scheduler;
   /** At least 128 random bits from `[A-Za-z0-9._:-]`, at most 64 characters. */
@@ -99,6 +105,19 @@ export interface RequestChannelOptions {
 export function randomRequestId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// The answers that came from the agent, inside the secure channel. Every other
+// response (a timeout, a closed connection, a refusal, a duplicate that this
+// channel caught itself) is one that the client made.
+const agentAnswers = new WeakSet<AgentResponse>();
+
+/**
+ * Whether the agent itself sent this answer in the secure channel. PROTOCOL.md
+ * "Secure channel order queue": only such an answer can end a queued order.
+ */
+export function isAgentAnswer(response: AgentResponse): boolean {
+  return agentAnswers.has(response);
 }
 
 export function isDuplicateRequest(response: AgentResponse): boolean {
@@ -354,6 +373,7 @@ export class AgentRequestChannel {
         };
         resolve({ kind: 'open', socket });
         this.closeWhenIdle();
+        this.options.onOpen?.();
       };
       socket.onclose = (event) => {
         this.options.onConnectFailed?.(event.code, event.reason, transportOpened);
@@ -362,6 +382,12 @@ export class AgentRequestChannel {
           // goes out in plaintext.
           this.refusal = { detail: DEVICE_REMOVED_DETAIL, until: this.now() + REFUSAL_HOLD_MS };
           resolve({ kind: 'closed', detail: DEVICE_REMOVED_DETAIL });
+          return;
+        }
+        if (refused === 'browsers_refused') {
+          // The same kind of fact: the pin stays and nothing goes out in plaintext.
+          this.refusal = { detail: BROWSERS_REFUSED_DETAIL, until: this.now() + REFUSAL_HOLD_MS };
+          resolve({ kind: 'closed', detail: BROWSERS_REFUSED_DETAIL });
           return;
         }
         if (handshakeFailed) {
@@ -403,10 +429,9 @@ export class AgentRequestChannel {
     if (typeof requestId !== 'string' || typeof status !== 'number') return;
     const entry = this.waiting.get(requestId);
     if (entry === undefined) return;
-    entry.settle({
-      kind: 'response',
-      response: body === undefined ? { status } : { status, body },
-    });
+    const answer: AgentResponse = body === undefined ? { status } : { status, body };
+    agentAnswers.add(answer);
+    entry.settle({ kind: 'response', response: answer });
   }
 
   private failWaiting(text: string): void {

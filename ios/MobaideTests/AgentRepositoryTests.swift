@@ -49,6 +49,23 @@ final class AgentRepositoryTests: XCTestCase {
         XCTAssertEqual(repo.currentAgents.first?.agent_protocol_version, 8)
     }
 
+    func testUpdateAgentOnlineKeepsTheCapabilityFlags() async throws {
+        // A status event must not reset the flags: a reset to false would stop
+        // the device orders to an updated computer.
+        let repo = makeRepo()
+        StubURLProtocol.enqueue(
+            status: 200,
+            body: #"[{"agent_id":"a1","name":"Agent","online":false,"created_at":"t","supports_uninstall":true,"supports_device_orders":true}]"#
+        )
+        try await repo.refreshAgents()
+
+        await repo.updateAgentOnline(agentId: "a1", online: true, protocolVersion: 8)
+
+        XCTAssertEqual(repo.currentAgents.first?.online, true)
+        XCTAssertEqual(repo.currentAgents.first?.supports_uninstall, true)
+        XCTAssertEqual(repo.currentAgents.first?.supports_device_orders, true)
+    }
+
     func testCreateRefreshesAfter() async throws {
         let repo = makeRepo()
         StubURLProtocol.enqueue(status: 200, body: #"{"agent_id":"a1","name":"A","token":"tok"}"#)

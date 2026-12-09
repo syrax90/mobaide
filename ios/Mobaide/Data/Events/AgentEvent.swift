@@ -31,6 +31,10 @@ enum AgentEvent: Equatable, Sendable {
     case templateUpdated(TemplateDto)
     case templateDeleted(templateId: String)
     case agentOutdated
+    /// The agent's device list or browser setting changed. It comes only on a
+    /// secure events connection; the receiver reads the list again on the
+    /// request channel.
+    case secureDevicesChanged
     case unknownEnvelopeType(type: String, raw: String)
 }
 
@@ -116,6 +120,8 @@ enum AgentEnvelopeDemux {
             return decode(AutoScanListResponse.self, from: envelope).map { .autoScanListChanged($0) }
         case "autoscan.event":
             return demuxAutoScanEvent(envelope)
+        case "secure_devices.changed":
+            return .secureDevicesChanged
         default:
             return .unknownEnvelopeType(type: envelope.type, raw: text)
         }

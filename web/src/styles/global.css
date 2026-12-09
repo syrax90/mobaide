@@ -4684,6 +4684,90 @@ body:has(dialog[open]) {
   margin-top: 0.4rem;
 }
 
+/* Device approval: the code of a new device, and what each computer said. */
+.approval-code {
+  display: flex;
+  justify-content: center;
+  margin: 0.5rem 0;
+}
+
+/* Dark on white in every theme, with its quiet zone: scanners need both. */
+.qr-code {
+  display: block;
+  width: min(100%, 240px);
+  height: auto;
+  image-rendering: pixelated;
+}
+
+.approval-results {
+  margin: 0.5rem 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.approval-results li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+}
+
+.approval-result-name {
+  font-family: var(--font-chrome);
+  color: var(--text);
+}
+
+.approval-result-ok {
+  color: var(--ok);
+}
+
+/* Queued: it waits until the computer is online. */
+.approval-result-waiting {
+  color: var(--warning);
+}
+
+.approval-result-refused {
+  color: var(--danger);
+}
+
+/* "Secure this computer" in a browser: two options, the approval first. */
+.secure-option {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding-bottom: 1rem;
+  margin-bottom: 1rem;
+  border-bottom: 2px solid var(--rule);
+}
+
+.secure-option h2,
+.secure-option-title {
+  margin: 0;
+}
+
+.secure-option-title {
+  margin-bottom: 0.5rem;
+}
+
+.account-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  /* Clear of the sticky app header when scrolled into view. */
+  scroll-margin-top: 5rem;
+}
+
+.account-approval h2 {
+  margin: 0;
+}
+
+.secure-device-list {
+  margin-bottom: 0.5rem;
+}
+
 /* The review's mic sits at the start of the footer, apart from Discard/Insert. */
 .voice-dialog-footer .voice-dictate-more {
   display: inline-flex;

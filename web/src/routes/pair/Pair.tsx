@@ -4,11 +4,11 @@ import { Link, useLocation, useNavigate } from 'react-router';
 import { claimPairing, fetchTrustPin, listAgents } from '../../api/agentRepository';
 import { isAuthenticated } from '../../auth/authState';
 import { useSessionStore } from '../../auth/sessionStore';
-import { Modal } from '../../components/Modal';
 import { TextAreaField } from '../../components/form/TextAreaField';
 import { queryKeys } from '../../lib/queryKeys';
 import { decodePairingFragment, type ParsedPairingPayload } from '../../protocol/pairingPayload';
-import { ENCRYPTION_COPY } from '../../securechannel/encryptionCopy';
+import { readApprovalInput } from '../../securechannel/deviceLink';
+import { BROWSER_CANNOT_APPROVE, ENCRYPTION_COPY } from '../../securechannel/encryptionCopy';
 import { enrolDevice, type EnrolResult } from '../../securechannel/enrol';
 import { holdAgentConnections } from '../../securechannel/runtime';
 import { useSelectedAgentStore } from '../../stores/selectedAgentStore';
@@ -31,6 +31,8 @@ import {
 } from './pairingHandoff';
 import { evaluatePairingInput, type EnrolSecret, type PairState } from './pairMachine';
 import { PAIR_PATH, SECURE_PATH, isSecureSearch } from './pairPaths';
+import { ReplaceKeyDialog, type ReplaceKeyPrompt } from './ReplaceKeyDialog';
+import { RequestApprovalFlow } from './RequestApproval';
 import { useWaitForOnline } from './useWaitForOnline';
 import { WaitTimedOutPanel } from './WaitTimedOutPanel';
 
@@ -57,13 +59,6 @@ interface EnrolInput extends EnrolSecret {
   trust?: { relayUrl: string; trustKeyFp: string };
 }
 
-interface ReplaceKeyPrompt {
-  friendlyName: string;
-  pinnedFingerprint: string;
-  newFingerprint: string;
-  answer: (replace: boolean) => void;
-}
-
 /**
  * Pair an agent from a link, or from a pasted code.
  *
@@ -83,6 +78,11 @@ export function Pair() {
   const authenticated = useSessionStore((state) => isAuthenticated(state.authState));
   const [state, setState] = useState<PairState>({ kind: 'idle' });
   const [pasted, setPasted] = useState('');
+  // A browser cannot approve devices: an approval code in the paste box only
+  // gets this note, and the code is not kept.
+  const [pasteError, setPasteError] = useState<string | null>(null);
+  // Bumped to put "Approve this browser" back to its first step.
+  const [requestKey, setRequestKey] = useState(0);
 
   // The stash's in-memory arm. The scrub below takes the fragment away whether
   // or not the `sessionStorage` write landed, so where storage is denied — a
@@ -158,7 +158,6 @@ export function Pair() {
   }, [authenticated, state.kind, arrivals]);
 
   const [replacePrompt, setReplacePrompt] = useState<ReplaceKeyPrompt | null>(null);
-  const keepKeyRef = useRef<HTMLButtonElement>(null);
   // A page that goes away answers the question with "keep the saved key", so
   // the enrolment settles and nothing waits for an answer that cannot come.
   const replaceAnswerRef = useRef<((replace: boolean) => void) | null>(null);
@@ -368,7 +367,29 @@ export function Pair() {
       {state.kind === 'idle' && (
         <>
           {secureMode ? (
-            <SecureSteps />
+            <>
+              {/*
+                First: a browser that lost its keys (Safari deletes the storage
+                of a site after 7 days without a visit) gets them back from a
+                phone, with no step at each computer.
+              */}
+              <section className="secure-option" aria-labelledby="secure-approve-title">
+                <h2 id="secure-approve-title">{ENCRYPTION_COPY.approveThisBrowser}</h2>
+                <p className="page-note">{ENCRYPTION_COPY.approveThisBrowserHint}</p>
+                <RequestApprovalFlow
+                  key={requestKey}
+                  untitled
+                  onDone={() => {
+                    setRequestKey((current) => current + 1);
+                  }}
+                  onFinished={() => {
+                    void navigate('/agents');
+                  }}
+                />
+              </section>
+              <h2 className="secure-option-title">{ENCRYPTION_COPY.secureWithCodeTitle}</h2>
+              <SecureSteps />
+            </>
           ) : (
             <p className="auth-subtitle">
               Run <code>mobaide-agent show-qr</code> on the machine you want to work on,
@@ -379,13 +400,22 @@ export function Pair() {
           <form
             onSubmit={(event) => {
               event.preventDefault();
+              if (readApprovalInput(pasted) !== null) {
+                setPasted('');
+                setPasteError(BROWSER_CANNOT_APPROVE);
+                return;
+              }
               setState(evaluatePairingInput(pasted, nowSeconds(), checkTrustPin));
             }}
           >
             <TextAreaField
               label={secureMode ? 'Code' : 'Pairing code'}
               value={pasted}
-              onChange={setPasted}
+              onChange={(value) => {
+                setPasted(value);
+                setPasteError(null);
+              }}
+              error={pasteError ?? undefined}
               placeholder="MOBA2|https://…"
               hint="Line breaks from a wrapped terminal are fine — they are stripped before the code is read."
               className="pair-input"
@@ -535,49 +565,7 @@ export function Pair() {
         </p>
       )}
 
-      {replacePrompt !== null && (
-        <Modal
-          role="alertdialog"
-          labelledBy="pair-replace-key-title"
-          initialFocus={keepKeyRef}
-          onClose={() => {
-            replacePrompt.answer(false);
-          }}
-        >
-          <h2 id="pair-replace-key-title">{ENCRYPTION_COPY.replaceKeyTitle}</h2>
-          <p className="replace-key-name">{replacePrompt.friendlyName}</p>
-          <p>
-            {ENCRYPTION_COPY.savedKeyLabel}:{' '}
-            <code className="device-id">{replacePrompt.pinnedFingerprint}</code>
-          </p>
-          <p>
-            {ENCRYPTION_COPY.newKeyLabel}:{' '}
-            <code className="device-id">{replacePrompt.newFingerprint}</code>
-          </p>
-          <p>{ENCRYPTION_COPY.replaceKeyBody}</p>
-          <div className="button-row">
-            <button
-              type="button"
-              className="button button-danger"
-              onClick={() => {
-                replacePrompt.answer(true);
-              }}
-            >
-              {ENCRYPTION_COPY.replaceKeyConfirm}
-            </button>
-            <button
-              type="button"
-              ref={keepKeyRef}
-              className="button"
-              onClick={() => {
-                replacePrompt.answer(false);
-              }}
-            >
-              {ENCRYPTION_COPY.cancel}
-            </button>
-          </div>
-        </Modal>
-      )}
+      {replacePrompt !== null && <ReplaceKeyDialog prompt={replacePrompt} />}
 
       {state.kind === 'claiming' && (
         <p className="page-note" role="status" aria-live="polite">

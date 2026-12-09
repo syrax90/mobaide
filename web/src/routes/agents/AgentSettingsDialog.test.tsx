@@ -50,6 +50,7 @@ const AGENT: Agent = {
   agentVersion: null,
   agentProtocolVersion: null,
   supportsUninstall: false,
+  supportsDeviceOrders: false,
 };
 
 const WITH_KEEP_AWAKE = agentVersionSchema.parse({

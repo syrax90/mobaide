@@ -46,6 +46,7 @@ import com.mobaide.app.ui.register.RegisterScreen
 import com.mobaide.app.ui.register.VerifyEmailScreen
 import com.mobaide.app.ui.sessions.CreateSessionScreen
 import com.mobaide.app.ui.sessions.SessionListScreen
+import com.mobaide.app.ui.securechannel.GetApprovalScreen
 import com.mobaide.app.ui.securechannel.SecureChannelNoticeSection
 import com.mobaide.app.ui.settings.AgentSettingsScreen
 import com.mobaide.app.ui.settings.SettingsScreen
@@ -140,6 +141,10 @@ fun AppNavigation(
             launchSingleTop = true
         }
         agentSwitchCoordinator.consumePendingDestination()
+    }
+
+    val openGetApproval: () -> Unit = {
+        navController.navigate(Routes.GET_APPROVAL) { launchSingleTop = true }
     }
 
     NavHost(navController = navController, startDestination = startDestination) {
@@ -246,6 +251,7 @@ fun AppNavigation(
                         launchSingleTop = true
                     }
                 },
+                onGetApproval = openGetApproval,
             )
         }
 
@@ -255,6 +261,14 @@ fun AppNavigation(
                 keepAwakeViewModel = hiltViewModel(),
                 antigravityKeyViewModel = hiltViewModel(),
                 securityViewModel = hiltViewModel(),
+                onBack = { navController.popBackStack() },
+                onGetApproval = openGetApproval,
+            )
+        }
+
+        composable(Routes.GET_APPROVAL) {
+            GetApprovalScreen(
+                viewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
             )
         }
@@ -280,7 +294,7 @@ fun AppNavigation(
                     navController.navigate(Routes.autoScanDetail(workspaceName))
                 },
                 onBack = { navController.popBackStack() },
-                connectionNotice = { SecureChannelNoticeSection() },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -291,7 +305,7 @@ fun AppNavigation(
                 onOpenGit = { name ->
                     navController.navigate(Routes.gitManagement(name))
                 },
-                connectionNotice = { SecureChannelNoticeSection() },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -547,6 +561,7 @@ fun AppNavigation(
             DevicesScreen(
                 viewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
+                onGetApproval = openGetApproval,
             )
         }
 

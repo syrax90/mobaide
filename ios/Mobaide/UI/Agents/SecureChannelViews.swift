@@ -21,15 +21,16 @@ struct SecureChannelStateLine: View {
         switch state {
         case .encrypted: "lock.fill"
         case .notEncrypted, .updateComputer: "lock.open"
-        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable: "lock.slash"
+        case .approvalPending: "hourglass"
+        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused: "lock.slash"
         }
     }
 
     private var color: Color {
         switch state {
         case .encrypted: colors.ok
-        case .notEncrypted, .updateComputer: colors.warning
-        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable: colors.danger
+        case .notEncrypted, .updateComputer, .approvalPending: colors.warning
+        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused: colors.danger
         }
     }
 }
@@ -59,7 +60,7 @@ struct SecureChannelDetail: View {
         switch state {
         case .notEncrypted, .deviceRemoved, .securedByOtherAccount:
             SecureChannelSteps()
-        case .encrypted, .keyChanged:
+        case .encrypted, .keyChanged, .browsersRefused, .approvalPending:
             if let detail = SecureChannelCopy.detail(state) {
                 Text(detail)
                     .font(.footnote)
@@ -91,10 +92,11 @@ struct SecureChannelActionButton: View {
 }
 
 /// The first content of the pairing sheet when the user chose "Secure this
-/// computer": the steps, then the scanner.
+/// computer": the steps, then the scanner; or an approval from another device.
 struct SecureChannelIntroView: View {
     let agentName: String
     let onScan: () -> Void
+    var onApproveFromDevice: (() -> Void)?
     let onCancel: () -> Void
 
     @Environment(\.mobaideColors) private var colors
@@ -118,7 +120,76 @@ struct SecureChannelIntroView: View {
                     .buttonStyle(.pixelPrimary)
             }
             .padding(.top, 4)
+            if let onApproveFromDevice {
+                VStack(spacing: 8) {
+                    Text(DeviceLinkCopy.introAlternative)
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(colors.textMuted)
+                    Button(SecureChannelCopy.approveFromDevice, action: onApproveFromDevice)
+                        .buttonStyle(.pixel)
+                        .accessibilityIdentifier("secure_channel_approve_from_device")
+                }
+                .padding(.top, 8)
+            }
         }
+    }
+}
+
+/// The question before a new key replaces the pinned key of a computer: both
+/// fingerprints, then Cancel or Replace. Shared by pairing and device approval.
+struct SecureKeyReplacementView: View {
+    let name: String
+    let savedFingerprint: String
+    let newFingerprint: String
+    let onCancel: () -> Void
+    let onReplace: () -> Void
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 32))
+                .foregroundStyle(colors.warning)
+            Text(SecureChannelCopy.replaceTitle)
+                .font(MobaideTypography.dialogTitle)
+                .foregroundStyle(colors.accent)
+                .multilineTextAlignment(.center)
+            Text(name)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(colors.text)
+            VStack(alignment: .leading, spacing: 8) {
+                fingerprintRow(SecureChannelCopy.savedKeyLabel, savedFingerprint)
+                fingerprintRow(SecureChannelCopy.newKeyLabel, newFingerprint)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(SecureChannelCopy.replaceDetail)
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(colors.textMuted)
+            HStack(spacing: 12) {
+                Button(SecureChannelCopy.cancel, role: .cancel, action: onCancel)
+                    .buttonStyle(.pixel)
+                Button(SecureChannelCopy.replaceConfirm, action: onReplace)
+                    .buttonStyle(.pixelDanger)
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func fingerprintRow(_ label: String, _ fingerprint: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(colors.textMuted)
+            Text(fingerprint)
+                .font(MobaideTypography.code)
+                .foregroundStyle(colors.text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

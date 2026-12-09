@@ -20,12 +20,16 @@ export const BLOCKED_DETAIL: Readonly<Record<BlockedReason, string>> = {
 
 export const DEVICE_REMOVED_DETAIL = 'This device was removed from this computer.';
 
+/** The open result `browsers_refused`: the agent refuses browsers. */
+export const BROWSERS_REFUSED_DETAIL = 'This computer does not accept browsers.';
+
 /** The handshake failed: the agent is there, but it did not prove the pinned key. */
 export const KEY_NOT_PROVED_DETAIL = 'This computer did not prove its key.';
 
 const REFUSAL_DETAILS: ReadonlySet<string> = new Set([
   ...Object.values(BLOCKED_DETAIL),
   DEVICE_REMOVED_DETAIL,
+  BROWSERS_REFUSED_DETAIL,
   KEY_NOT_PROVED_DETAIL,
 ]);
 

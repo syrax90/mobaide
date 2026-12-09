@@ -40,6 +40,7 @@ object OpenRefusal {
     const val DEVICE_NOT_ENROLLED = "device_not_enrolled"
     const val PAIRING_REFUSED = "pairing_refused"
     const val OPEN_REFUSED = "open_refused"
+    const val BROWSERS_REFUSED = "browsers_refused"
 }
 
 val Purpose.routeName: String get() = name.lowercase()

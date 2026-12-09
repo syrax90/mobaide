@@ -16,17 +16,21 @@ enum SecureChannelCloseCode {
     static let rerouted: UInt16 = 1012
 }
 
-/// The `error` of an open result. It arrives inside the channel, so it is a fact.
+/// The `error` of an open result. It arrives inside the channel, so it is a
+/// fact. An error that this client does not know reads as `openRefused`:
+/// a refusal, never a reason to open anything else.
 enum SecureOpenRefusal: String, Sendable, Equatable {
     case deviceNotEnrolled = "device_not_enrolled"
     case pairingRefused = "pairing_refused"
+    /// The agent refuses browsers, and its record of this device says browser.
+    case browsersRefused = "browsers_refused"
     case openRefused = "open_refused"
 
     var closeCode: UInt16 {
         switch self {
         case .deviceNotEnrolled: SecureChannelCloseCode.deviceNotEnrolled
         case .pairingRefused: SecureChannelCloseCode.pairingRefused
-        case .openRefused: SecureChannelCloseCode.openRefused
+        case .browsersRefused, .openRefused: SecureChannelCloseCode.openRefused
         }
     }
 }

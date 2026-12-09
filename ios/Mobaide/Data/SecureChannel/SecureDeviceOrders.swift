@@ -1,0 +1,437 @@
+import Foundation
+
+/// The device management paths of PROTOCOL.md, "Secure channel device
+/// management": reads and orders that exist only on the request channel of an
+/// agent whose key the signed-in account has pinned. Nothing here ever goes to
+/// the proxy route: an agent with no pin gets no order.
+///
+/// It works for any computer of the account, not only the connected one: the
+/// token of a connection to another computer is minted for that computer and
+/// kept in memory only.
+///
+/// Orders that must reach their agent (an add order of an approval, a remove
+/// order after an account device removal) go through the order queue: the
+/// entry is stored first, then the entries of the agent are sent in order,
+/// each with its stored request ID. A connection that opens to an agent, and
+/// an agent that the list shows online, send its entries again
+/// (PROTOCOL.md, "Secure channel order queue").
+actor SecureDeviceOrders {
+    static let devicesPath = "/api/secure/devices"
+    static let removePath = "/api/secure/devices/remove"
+    static let settingsPath = "/api/secure/settings"
+    /// A minted token is used until this long before it expires.
+    private static let tokenLeeway: TimeInterval = 60
+    private static let unknownExpiryLifetime: TimeInterval = 5 * 60
+
+    enum CallError: Error, Equatable {
+        /// The signed-in account has no pinned key for this agent, or the keys
+        /// cannot be read. Nothing was sent.
+        case notSecured
+        case signedOut
+    }
+
+    /// What became of one order.
+    enum OrderOutcome: Equatable, Sendable {
+        /// The agent answered. The entry left the queue.
+        case answered(AgentChannelResponse)
+        /// The order waits in the queue for the agent.
+        case queued
+        /// Neither sent nor stored: no pin, or a store that cannot be read.
+        case notSent
+        /// Neither sent nor stored: the queue holds 200 entries already.
+        case queueFull
+        /// Neither sent nor stored: the agent list says that this computer
+        /// takes no device orders. The user updates Mobaide on it.
+        case agentOutdated
+    }
+
+    private let keyring: SecureChannelKeyring
+    private let requests: SecureRequestRouter
+    private let queue: SecureOrderQueue
+    private let tokenStore: TokenStore
+    private let agentTokens: any AgentTokenProviding
+    private let userToken: @Sendable () -> String?
+    private let mintToken: @Sendable (_ userToken: String, _ agentId: String) async throws -> String
+    private let relayServerURL: @Sendable () -> String
+    private let now: @Sendable () -> Date
+
+    private var mintedTokens: [String: (token: String, until: Date)] = [:]
+    /// The last flush of each agent. Each new flush waits for it, so the
+    /// entries of one agent go out one pass at a time and in order.
+    private var flushTails: [String: Task<[String: AgentChannelResponse], Never>] = [:]
+    /// Agents with a flush that a new connection asked for and that has not started.
+    private var flushAfterOpenPending: Set<String> = []
+    /// When the last flush of each agent ended.
+    private var lastFlushEnded: [String: Date] = [:]
+    /// The number of the newest pass of each agent: only that pass clears its tail.
+    private var flushGenerations: [String: Int] = [:]
+    /// The last agent list, for the retry while an agent stays online.
+    private var lastAgents: [AgentSummaryResponse] = []
+    private var retryTask: Task<Void, Never>?
+
+    init(
+        keyring: SecureChannelKeyring,
+        requests: SecureRequestRouter,
+        queue: SecureOrderQueue,
+        tokenStore: TokenStore,
+        agentTokens: any AgentTokenProviding,
+        userToken: @escaping @Sendable () -> String?,
+        mintToken: @escaping @Sendable (_ userToken: String, _ agentId: String) async throws -> String,
+        relayServerURL: @escaping @Sendable () -> String,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.keyring = keyring
+        self.requests = requests
+        self.queue = queue
+        self.tokenStore = tokenStore
+        self.agentTokens = agentTokens
+        self.userToken = userToken
+        self.mintToken = mintToken
+        self.relayServerURL = relayServerURL
+        self.now = now
+    }
+
+    // MARK: - Reads and direct orders
+
+    func deviceList(agentId: String) async throws -> SecureDeviceListResponse {
+        let response = try checked(await call(agentId: agentId, method: "GET", path: Self.devicesPath))
+        return try WireJSON.decoder().decode(SecureDeviceListResponse.self, from: response.body)
+    }
+
+    /// The agent's answer: its setting after the change.
+    func setRefuseBrowsers(agentId: String, _ refuse: Bool) async throws -> Bool {
+        let body = try Self.encode(SecureSettingsBody(refuse_browsers: refuse))
+        let response = try checked(await call(agentId: agentId, method: "PUT", path: Self.settingsPath, body: body))
+        return try WireJSON.decoder().decode(SecureSettingsBody.self, from: response.body).refuse_browsers
+    }
+
+    // MARK: - Queued orders
+
+    /// Stores the order, then sends the agent's entries in order when it is
+    /// online. An offline agent gets it from the queue later.
+    func order(
+        agentId: String, path: String, body: Data, online: Bool, supportsDeviceOrders: Bool? = nil
+    ) async -> OrderOutcome {
+        await placeOrder(
+            agentId: agentId, path: path, body: body, online: online, supportsDeviceOrders: supportsDeviceOrders
+        ).outcome
+    }
+
+    /// `order`, with the request ID of the entry that it stored: a caller
+    /// can take a `queued` order back with `withdraw`.
+    ///
+    /// `supportsDeviceOrders` is `supports_device_orders` of the agent's
+    /// entry in the agent list, or nil when the list has no entry for it.
+    /// False: no order goes out and none is queued (PROTOCOL.md, "Secure
+    /// channel device management", Capability).
+    func placeOrder(
+        agentId: String, path: String, body: Data, online: Bool, supportsDeviceOrders: Bool? = nil
+    ) async -> (requestId: String?, outcome: OrderOutcome) {
+        if supportsDeviceOrders == false { return (nil, .agentOutdated) }
+        guard let userId = keyring.userId, case .channel = requests.route(agentId: agentId) else {
+            return (nil, .notSent)
+        }
+        let entry = SecureQueuedOrder(
+            agent_id: agentId,
+            path: path,
+            body: body,
+            request_id: requests.newRequestId(),
+            created_at: now()
+        )
+        do {
+            try queue.append(entry, userId: userId)
+        } catch is SecureOrderQueue.Full {
+            return (nil, .queueFull)
+        } catch {
+            return (nil, .notSent)
+        }
+        guard online else { return (entry.request_id, .queued) }
+        if let answer = await flush(agentId: agentId)[entry.request_id] {
+            return (entry.request_id, .answered(answer))
+        }
+        // An online computer kept the order (no answer, or an answer that
+        // keeps it): try again later, also when the agent list stays the same.
+        scheduleRetry(after: Self.retryAfter)
+        return (entry.request_id, .queued)
+    }
+
+    /// Takes a queued order back out of the queue of the signed-in account.
+    func withdraw(requestId: String) {
+        guard let userId = keyring.userId else { return }
+        try? queue.remove(requestId: requestId, userId: userId)
+    }
+
+    /// What became of the order to one agent.
+    struct AgentOrderResult: Equatable, Sendable {
+        let agentId: String
+        let outcome: OrderOutcome
+    }
+
+    /// A remove order for a relay device ID to each agent that the signed-in
+    /// account has pinned. `agents` is the account's list; when it is empty,
+    /// every pinned agent gets the order through the queue. Each agent gets
+    /// one order, also when the list names it twice.
+    func removeEverywhere(deviceId: String, agents: [AgentSummaryResponse], orderedAt: Date) async -> [AgentOrderResult] {
+        guard DeviceLink.isDeviceId(deviceId),
+              let body = try? Self.removeOrderBody(deviceId: deviceId, orderedAt: orderedAt),
+              let pins = try? keyring.pinnedAgentKeys()
+        else { return [] }
+        let online = Dictionary(agents.map { ($0.agent_id, $0.online) }, uniquingKeysWith: { $0 || $1 })
+        let supports = Dictionary(
+            agents.map { ($0.agent_id, $0.supports_device_orders) }, uniquingKeysWith: { $0 || $1 }
+        )
+        let targets = agents.isEmpty ? Array(pins.keys) : pins.keys.filter { online[$0] != nil }
+        return await withTaskGroup(of: AgentOrderResult.self) { group in
+            for agentId in targets {
+                group.addTask {
+                    let outcome = await self.order(
+                        agentId: agentId,
+                        path: Self.removePath,
+                        body: body,
+                        online: online[agentId] ?? false,
+                        supportsDeviceOrders: supports[agentId]
+                    )
+                    return AgentOrderResult(agentId: agentId, outcome: outcome)
+                }
+            }
+            var results: [AgentOrderResult] = []
+            for await result in group {
+                results.append(result)
+            }
+            return results
+        }
+    }
+
+    /// The agent list can show an agent online for a long time, and an order
+    /// can get no answer from it: one more try this long after the last one.
+    static let retryAfter: TimeInterval = 30
+
+    /// The agents of the list that are online and have entries: their
+    /// `requests` connection opens now for them. An agent whose flush runs,
+    /// or whose last flush ended less than `retryAfter` ago, waits. While
+    /// such an agent stays online, this runs again without a new list.
+    func flushOnline(_ agents: [AgentSummaryResponse]) {
+        lastAgents = agents
+        guard let userId = keyring.userId,
+              let waiting = try? queue.agentsWithEntries(userId: userId), !waiting.isEmpty
+        else { return }
+        let current = now()
+        var retryIn = TimeInterval.infinity
+        for agent in agents where agent.online && waiting.contains(agent.agent_id) {
+            let agentId = agent.agent_id
+            let sinceLast = current.timeIntervalSince(lastFlushEnded[agentId] ?? .distantPast)
+            if flushTails[agentId] != nil {
+                retryIn = min(retryIn, Self.retryAfter)
+            } else if sinceLast < Self.retryAfter {
+                retryIn = min(retryIn, Self.retryAfter - sinceLast)
+            } else {
+                retryIn = min(retryIn, Self.retryAfter)
+                _ = enqueueFlush(agentId: agentId, afterOpen: false)
+            }
+        }
+        if retryIn.isFinite {
+            scheduleRetry(after: max(retryIn, 1))
+        }
+    }
+
+    private func scheduleRetry(after delay: TimeInterval) {
+        guard retryTask == nil else { return }
+        retryTask = Task {
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self.retryTask = nil
+            self.flushOnline(self.lastAgents)
+        }
+    }
+
+    /// A `requests` connection opened to an agent: its entries go out on it.
+    nonisolated func requestsConnectionOpened(agentId: String, token: String) {
+        Task { await self.flushAfterOpen(agentId: agentId, token: token) }
+    }
+
+    private func flushAfterOpen(agentId: String, token: String) async {
+        guard !flushAfterOpenPending.contains(agentId),
+              let userId = keyring.userId,
+              (try? queue.agentsWithEntries(userId: userId))?.contains(agentId) == true
+        else { return }
+        if tokenStore.getAgentId() != agentId, mintedTokens[agentId] == nil {
+            remember(token, agentId: agentId)
+        }
+        flushAfterOpenPending.insert(agentId)
+        _ = await enqueueFlush(agentId: agentId, afterOpen: true).value
+    }
+
+    /// Sends the stored entries of one agent, oldest first. The answers of
+    /// this pass by request ID; an entry without one is still in the queue.
+    func flush(agentId: String) async -> [String: AgentChannelResponse] {
+        await enqueueFlush(agentId: agentId, afterOpen: false).value
+    }
+
+    private func enqueueFlush(agentId: String, afterOpen: Bool) -> Task<[String: AgentChannelResponse], Never> {
+        let previous = flushTails[agentId]
+        let generation = flushGenerations[agentId, default: 0] + 1
+        flushGenerations[agentId] = generation
+        // The body runs on this actor, after this method returns: `flushTails`
+        // holds the task by then. The last pass clears it before it returns its
+        // answers, so a caller that awaited it never sees a stale tail.
+        let task = Task {
+            _ = await previous?.value
+            if afterOpen {
+                self.flushAfterOpenPending.remove(agentId)
+            }
+            let answers = await self.sendEntries(agentId: agentId)
+            self.lastFlushEnded[agentId] = self.now()
+            if self.flushGenerations[agentId] == generation {
+                self.flushTails[agentId] = nil
+            }
+            return answers
+        }
+        flushTails[agentId] = task
+        return task
+    }
+
+    /// Stops at the first entry that stays: the entries after it wait too,
+    /// so that the agent gets them in order.
+    private func sendEntries(agentId: String) async -> [String: AgentChannelResponse] {
+        guard let userId = keyring.userId,
+              let entries = try? queue.entries(userId: userId, agentId: agentId)
+        else { return [:] }
+        var answers: [String: AgentChannelResponse] = [:]
+        for entry in entries {
+            guard keyring.userId == userId else { break }
+            let response: AgentChannelResponse
+            do {
+                response = try await call(
+                    agentId: agentId,
+                    method: Self.method(of: entry.path),
+                    path: entry.path,
+                    body: entry.body,
+                    requestId: entry.request_id
+                )
+            } catch {
+                break
+            }
+            guard Self.answerEndsEntry(response.status) else { break }
+            try? queue.remove(requestId: entry.request_id, userId: userId)
+            answers[entry.request_id] = response
+        }
+        return answers
+    }
+
+    /// An entry goes away after `2xx`, `400`, `403`, `404` or `409`. Every
+    /// other answer keeps it, like no answer: the contract names `503`, `504`
+    /// and other `5xx`, and a `429` or any other status is read the same way.
+    static func answerEndsEntry(_ status: Int) -> Bool {
+        (200...299).contains(status) || [400, 403, 404, 409].contains(status)
+    }
+
+    private static func method(of path: String) -> String {
+        path == settingsPath ? "PUT" : "POST"
+    }
+
+    // MARK: - The request channel
+
+    /// One call on the agent's request channel. A token that the relay
+    /// refused is replaced once; the call did not run, so it keeps its ID.
+    private func call(
+        agentId: String,
+        method: String,
+        path: String,
+        body: Data? = nil,
+        requestId: String? = nil
+    ) async throws -> AgentChannelResponse {
+        guard keyring.userId != nil else { throw CallError.signedOut }
+        guard case .channel = requests.route(agentId: agentId) else { throw CallError.notSecured }
+        let request = AgentChannelRequest(
+            requestId: requestId ?? requests.newRequestId(),
+            method: method,
+            path: path,
+            body: body
+        )
+        let relay = relayServerURL()
+        do {
+            let token = try await accessToken(agentId: agentId, renew: false)
+            return try await requests.send(request, agentId: agentId, relayServerURL: relay, token: token)
+        } catch SecureRequestError.tokenRejected {
+            let token = try await accessToken(agentId: agentId, renew: true)
+            do {
+                return try await requests.send(request, agentId: agentId, relayServerURL: relay, token: token)
+            } catch SecureRequestError.tokenRejected {
+                throw APIError(code: 401, errorBody: #"{"detail":"Session expired"}"#)
+            }
+        }
+    }
+
+    private func checked(_ response: AgentChannelResponse) throws -> AgentChannelResponse {
+        guard (200...299).contains(response.status) else {
+            throw APIError(code: response.status, errorBody: String(decoding: response.body, as: UTF8.self))
+        }
+        return response
+    }
+
+    /// The token of the connected computer, or one minted for this computer
+    /// alone. A minted token stays in memory until it expires.
+    private func accessToken(agentId: String, renew: Bool) async throws -> String {
+        if tokenStore.getAgentId() == agentId {
+            let token = renew ? await agentTokens.refreshedToken() : await agentTokens.validToken()?.value
+            guard let token else { throw APIError(code: 401, errorBody: #"{"detail":"Session expired"}"#) }
+            return token
+        }
+        if !renew, let cached = mintedTokens[agentId], cached.until > now() {
+            return cached.token
+        }
+        mintedTokens[agentId] = nil
+        guard let user = userToken() else { throw CallError.signedOut }
+        let minted = try await mintToken(user, agentId)
+        remember(minted, agentId: agentId)
+        return minted
+    }
+
+    private func remember(_ token: String, agentId: String) {
+        let until: Date
+        if let exp = try? JWT.expirationSeconds(of: token) {
+            until = Date(timeIntervalSince1970: TimeInterval(exp) - Self.tokenLeeway)
+        } else {
+            until = now().addingTimeInterval(Self.unknownExpiryLifetime)
+        }
+        mintedTokens[agentId] = (token, until)
+    }
+
+    /// Forgets the minted tokens and the retry, for example at sign-out.
+    func forgetTokens() {
+        mintedTokens = [:]
+        retryTask?.cancel()
+        retryTask = nil
+        lastAgents = []
+        lastFlushEnded = [:]
+    }
+
+    private static func encode<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(value)
+    }
+
+    /// Integer Unix seconds of the device clock, for `ordered_at`.
+    static func unixSeconds(_ date: Date) -> Int64 {
+        Int64(date.timeIntervalSince1970.rounded(.down))
+    }
+
+    static func addOrderBody(for code: ApprovalCode, orderedAt: Date) throws -> Data {
+        try encode(SecureDeviceAddOrder(
+            device_key: code.deviceKey,
+            name: code.name,
+            platform: code.platform,
+            device_id: code.deviceId,
+            ordered_at: unixSeconds(orderedAt)
+        ))
+    }
+
+    static func removeOrderBody(deviceKey: String, orderedAt: Date) throws -> Data {
+        try encode(SecureDeviceRemoveOrder(device_key: deviceKey, device_id: nil, ordered_at: unixSeconds(orderedAt)))
+    }
+
+    static func removeOrderBody(deviceId: String, orderedAt: Date) throws -> Data {
+        try encode(SecureDeviceRemoveOrder(device_key: nil, device_id: deviceId, ordered_at: unixSeconds(orderedAt)))
+    }
+}

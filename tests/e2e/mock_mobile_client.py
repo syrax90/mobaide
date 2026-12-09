@@ -53,6 +53,15 @@ from mobaide.secure_channel.connections import (
     PURPOSE_NAMES,
     Timings,
 )
+from mobaide.secure_channel.device_link import (
+    ApprovalCode,
+    LinkedAgent,
+    LinkedAgents,
+    new_link_secret,
+    open_linked_agents,
+    parse_approval_code,
+    seal_linked_agents,
+)
 from mobaide.secure_channel.noise import KeyPair, NoiseError
 
 __all__ = [
@@ -699,6 +708,88 @@ class MockMobileClient:
             device, agent_id, purpose, mobile_token
         ) as conn:
             return [json.loads(await conn.recv(timeout)) for _ in range(count)]
+
+    # Device approval (PROTOCOL.md, "Secure channel device approval"). The
+    # link routes take the account token; the sealed value is made and opened
+    # on the devices only, with ``mobaide.secure_channel.device_link``.
+
+    def request_approval(self, device: MockDevice) -> ApprovalCode:
+        """The new device starts a link and makes the approval code it shows."""
+        resp = self._http.post("/api/device-links", headers=self._bearer())
+        resp.raise_for_status()
+        created = resp.json()
+        return ApprovalCode(
+            link_id=created["link_id"],
+            exp_unix=created["expires_at"],
+            device_key=device.key.public_key.hex(),
+            link_secret=new_link_secret().hex(),
+            device_id=device.device_id,
+            platform=device.platform,
+            name=device.name,
+        )
+
+    @staticmethod
+    def add_order(code_text: str) -> dict:
+        """The body of the add order for a scanned approval code."""
+        code = parse_approval_code(code_text)
+        if code is None:
+            raise ValueError("not an approval code")
+        return {
+            "device_key": code.device_key,
+            "name": code.name,
+            "platform": code.platform,
+            "device_id": code.device_id,
+            "ordered_at": int(time.time()),
+        }
+
+    @staticmethod
+    def seal_for(code_text: str, approver: MockDevice, orders: dict[str, str]) -> str:
+        """The approving device seals its pinned key of each agent in ``orders``
+        (agent ID to ``sent`` or ``queued``) for the device of the code."""
+        code = parse_approval_code(code_text)
+        if code is None:
+            raise ValueError("not an approval code")
+        linked = LinkedAgents(
+            approved_by_name=approver.name,
+            approved_by_platform=approver.platform,
+            agents=tuple(
+                LinkedAgent(agent_id, approver.pinned[agent_id].hex(), order)
+                for agent_id, order in orders.items()
+            ),
+        )
+        return seal_linked_agents(
+            linked,
+            link_secret=bytes.fromhex(code.link_secret),
+            link_id=code.link_id,
+            device_key=bytes.fromhex(code.device_key),
+        )
+
+    def put_sealed(self, link_id: str, sealed: str) -> httpx.Response:
+        return self._http.put(
+            f"/api/device-links/{link_id}", json={"sealed": sealed}, headers=self._bearer()
+        )
+
+    def receive_approval(self, device: MockDevice, code: ApprovalCode) -> LinkedAgents:
+        """The new device opens the sealed value and pins each agent key in it.
+
+        A value that does not open raises ``DeviceLinkError``, and the device
+        pins nothing.
+        """
+        resp = self._http.get(f"/api/device-links/{code.link_id}", headers=self._bearer())
+        resp.raise_for_status()
+        state = resp.json()
+        if state["status"] != "ready":
+            raise RuntimeError("the link holds no sealed value yet")
+        linked = open_linked_agents(
+            state["sealed"],
+            link_secret=bytes.fromhex(code.link_secret),
+            link_id=code.link_id,
+            device_key=device.key.public_key,
+        )
+        for agent in linked.agents:
+            device.pinned[agent.agent_id] = bytes.fromhex(agent.agent_key)
+        self._http.delete(f"/api/device-links/{code.link_id}", headers=self._bearer())
+        return linked
 
     def _session_ws_url(self, agent_id: str, session_id: str, mobile_token: str) -> str:
         return (

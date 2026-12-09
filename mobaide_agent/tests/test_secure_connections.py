@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import defaultdict
 
 import pytest
@@ -27,6 +28,7 @@ from mobaide.secure_channel.noise import KeyPair
 from mobaide.secure_channel.store import (
     DEVICES_FILE,
     DeviceList,
+    SecureSettings,
     consume_pairing_secret,
     new_pairing_secret,
     replace_agent_key,
@@ -105,11 +107,11 @@ class _Agent:
     async def close_request(self) -> tuple[str, int]:
         return await asyncio.wait_for(self.closes.get(), _WAIT)
 
-    def enrol(self, key: KeyPair) -> None:
+    def enrol(self, key: KeyPair, platform: str = "android") -> None:
         self.devices.enrol(
             device_key=key.public_key.hex(),
             name="Pixel 8",
-            platform="android",
+            platform=platform,
             device_id=DEVICE_ID.lower(),
         )
 
@@ -124,12 +126,14 @@ class _Device:
         purpose: Purpose = Purpose.REQUESTS,
         session_id: str = "",
         key: KeyPair | None = None,
+        platform: str = "android",
     ) -> None:
         self.agent = agent
         self.connection_id = connection_id
         self.purpose = purpose
         self.session_id = session_id
         self.key = key or KeyPair.generate()
+        self.platform = platform
         self.channel = None
         self.sent_bytes = 0
         self.taken: list[bytes] = []
@@ -152,7 +156,7 @@ class _Device:
             agent_public_key=self.agent.agent_key.public_key,
             prologue=build_prologue(self.purpose, AGENT_ID, self.session_id),
         )
-        return handshake, handshake.start(DeviceHello(name="Pixel 8", platform="android"))
+        return handshake, handshake.start(DeviceHello(name="Pixel 8", platform=self.platform))
 
     async def handshake(self, **notice_changes) -> None:
         self.agent.connections.handle_open(self.notice(**notice_changes))
@@ -828,3 +832,131 @@ class TestClose:
         agent.enrol(again.key)
         await again.connect()
         assert agent.opened["c2"].closed is False
+
+
+class TestBrowserSetting:
+    """PROTOCOL.md, "Secure channel browser setting"."""
+
+    async def test_a_browser_pairing_secret_is_refused_and_stays_unused_while_browsers_are_refused(
+        self, agent
+    ):
+        agent = agent()
+        SecureSettings(agent.directory).set_refuse_browsers(True)
+        secret = new_pairing_secret(agent.directory, expires_at_unix=2**40).hex()
+        browser = _Device(agent, "c1", platform="web")
+
+        await browser.handshake()
+
+        assert await browser.open(pairing_secret=secret) == {
+            "ok": False,
+            "error": "browsers_refused",
+        }
+        assert await agent.close_request() == ("c1", 4024)
+        assert agent.devices.all() == []
+        assert agent.enrolled == []
+        # Once browsers are allowed, the user scans the same code again.
+        assert consume_pairing_secret(agent.directory, secret) is True
+
+    async def test_the_stored_platform_decides_and_not_the_hello(self, agent):
+        agent = agent()
+        SecureSettings(agent.directory).set_refuse_browsers(True)
+        browser = _Device(agent, "c1", platform="android")
+        phone = _Device(agent, "c2", platform="web")
+        agent.enrol(browser.key, platform="web")
+        agent.enrol(phone.key, platform="android")
+
+        await browser.handshake()
+        await phone.handshake()
+
+        assert await browser.open() == {"ok": False, "error": "browsers_refused"}
+        assert await agent.close_request() == ("c1", 4024)
+        assert await phone.open() == {"ok": True}
+        assert agent.handlers.keys() == {"c2"}
+
+    async def test_a_browser_that_pairs_again_with_a_phone_hello_stays_a_browser(self, agent):
+        agent = agent()
+        key = KeyPair.generate()
+        agent.enrol(key, platform="web")
+        secret = new_pairing_secret(agent.directory, expires_at_unix=2**40).hex()
+        paired_again = _Device(agent, "c1", key=key, platform="android")
+
+        await paired_again.handshake()
+        assert await paired_again.open(pairing_secret=secret) == {"ok": True}
+        (record,) = DeviceList(agent.directory).all()
+        SecureSettings(agent.directory).set_refuse_browsers(True)
+        later = _Device(agent, "c2", key=key, platform="android")
+        await later.handshake()
+
+        assert record.platform == "web"
+        assert await later.open() == {"ok": False, "error": "browsers_refused"}
+
+    async def test_a_browser_that_pairs_again_while_browsers_are_refused_is_refused(
+        self, agent
+    ):
+        # The device is on the list, so its record decides and not its hello.
+        agent = agent()
+        key = KeyPair.generate()
+        agent.enrol(key, platform="web")
+        SecureSettings(agent.directory).set_refuse_browsers(True)
+        secret = new_pairing_secret(agent.directory, expires_at_unix=2**40).hex()
+        paired_again = _Device(agent, "c1", key=key, platform="android")
+
+        await paired_again.handshake()
+
+        assert await paired_again.open(pairing_secret=secret) == {
+            "ok": False,
+            "error": "browsers_refused",
+        }
+        assert await agent.close_request() == ("c1", 4024)
+        assert agent.handlers == {}
+        assert consume_pairing_secret(agent.directory, secret) is True
+
+
+class TestDeviceListNotice:
+    async def test_a_change_of_the_list_or_the_setting_goes_to_events_connections_only(
+        self, agent, monkeypatch
+    ):
+        agent = agent(Timings(device_watch_interval=0.01))
+        looks: list[int] = []
+        read_list = agent.devices.all
+        monkeypatch.setattr(agent.devices, "all", lambda: looks.append(1) or read_list())
+
+        async def next_look() -> None:
+            """Until the watch has read the files once more."""
+            seen = len(looks)
+            while len(looks) == seen:
+                await asyncio.sleep(0.01)
+
+        events = _Device(agent, "c1", Purpose.EVENTS)
+        requests = _Device(agent, "c2", Purpose.REQUESTS)
+        agent.enrol(events.key)
+        agent.enrol(requests.key)
+        await events.connect()
+        await requests.connect()
+        await next_look()
+        newcomer = KeyPair.generate().public_key.hex()
+
+        DeviceList(agent.directory).approve(
+            device_key=newcomer, name="Pixel 9", platform="android",
+            device_id=DEVICE_ID.lower(), approved_by=events.key.public_key.hex(),
+            ordered_at=int(time.time()),
+        )
+        added = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+        # A time of use is no news; the browser setting is.
+        DeviceList(agent.directory).touch(events.key.public_key.hex(), device_id=DEVICE_ID.lower())
+        await next_look()
+        await next_look()
+        SecureSettings(agent.directory).set_refuse_browsers(True)
+        refused = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+
+        assert added["type"] == "secure_devices.changed"
+        assert added["payload"]["refuse_browsers"] is False
+        listed = {d["device_key"]: d for d in added["payload"]["devices"]}
+        assert listed.keys() == {events.key.public_key.hex(), requests.key.public_key.hex(), newcomer}
+        assert (listed[newcomer]["added_by"], listed[newcomer]["approved_by"]) == (
+            "approval", events.key.public_key.hex(),
+        )
+        assert refused["type"] == "secure_devices.changed"
+        assert refused["payload"]["refuse_browsers"] is True
+        assert agent.frames["c2"].empty()
+        assert agent.closes.empty()

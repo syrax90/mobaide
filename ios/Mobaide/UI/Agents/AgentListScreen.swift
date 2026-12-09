@@ -34,7 +34,9 @@ private struct AgentListContent: View {
             tokenStore: container.tokenStore,
             router: container.router,
             secureEnrolment: container.secureEnrolment,
-            secureChannelStatus: container.secureChannelStatus
+            secureChannelStatus: container.secureChannelStatus,
+            makeDeviceApproval: { [container] in container.makeDeviceApprovalModel() },
+            makeDeviceLink: { [container] in container.makeDeviceLinkModel() }
         ))
     }
 
@@ -443,6 +445,20 @@ private struct PairingSheet: View {
 
     var body: some View {
         Group {
+            if let approval = model.deviceApproval {
+                DeviceApprovalSheet(model: approval) { model.dismissPairing() }
+            } else if let link = model.deviceLink {
+                DeviceLinkSheet(model: link) { model.dismissPairing() }
+            } else {
+                flow
+            }
+        }
+        .interactiveDismissDisabled(model.isPairingBusy)
+    }
+
+    @ViewBuilder
+    private var flow: some View {
+        Group {
             switch model.qrPairing {
             case .idle where model.secureIntro == nil:
                 QrScannerView(
@@ -468,7 +484,6 @@ private struct PairingSheet: View {
                 .presentationDetents(needsFullHeight ? [.large] : [.medium])
             }
         }
-        .interactiveDismissDisabled(model.qrPairing.isClaiming)
     }
 }
 
@@ -490,7 +505,13 @@ private struct PairingFlowView: View {
         case .securing(let name):
             progress(name.map { "Securing the connection to ‘\($0)’…" } ?? "Securing the connection…")
         case .confirmingKeyReplacement(_, let name, let savedFingerprint, let newFingerprint):
-            confirmingKeyReplacement(name: name, savedFingerprint: savedFingerprint, newFingerprint: newFingerprint)
+            SecureKeyReplacementView(
+                name: name,
+                savedFingerprint: savedFingerprint,
+                newFingerprint: newFingerprint,
+                onCancel: { model.dismissPairing() },
+                onReplace: { model.confirmKeyReplacement() }
+            )
         case .success(_, let name):
             success(name: name)
         case .secured(let name):
@@ -504,57 +525,11 @@ private struct PairingFlowView: View {
                 SecureChannelIntroView(
                     agentName: agent.name,
                     onScan: { model.continueToScanner() },
+                    onApproveFromDevice: model.canApproveFromDevice ? { model.startDeviceLink() } : nil,
                     onCancel: { model.dismissPairing() }
                 )
             }
         }
-    }
-
-    private func confirmingKeyReplacement(
-        name: String, savedFingerprint: String, newFingerprint: String
-    ) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 32))
-                .foregroundStyle(colors.warning)
-            Text(SecureChannelCopy.replaceTitle)
-                .font(MobaideTypography.dialogTitle)
-                .foregroundStyle(colors.accent)
-                .multilineTextAlignment(.center)
-            Text(name)
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(colors.text)
-            VStack(alignment: .leading, spacing: 8) {
-                fingerprintRow(SecureChannelCopy.savedKeyLabel, savedFingerprint)
-                fingerprintRow(SecureChannelCopy.newKeyLabel, newFingerprint)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(SecureChannelCopy.replaceDetail)
-                .font(.callout)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(colors.textMuted)
-            HStack(spacing: 12) {
-                Button(SecureChannelCopy.cancel, role: .cancel) { model.dismissPairing() }
-                    .buttonStyle(.pixel)
-                Button(SecureChannelCopy.replaceConfirm) { model.confirmKeyReplacement() }
-                    .buttonStyle(.pixelDanger)
-            }
-            .padding(.top, 4)
-        }
-    }
-
-    private func fingerprintRow(_ label: String, _ fingerprint: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(colors.textMuted)
-            Text(fingerprint)
-                .font(MobaideTypography.code)
-                .foregroundStyle(colors.text)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .accessibilityElement(children: .combine)
     }
 
     private func secured(name: String) -> some View {

@@ -14,6 +14,11 @@ export interface Agent {
   agentProtocolVersion: number | null;
   /** The build that last connected can uninstall itself when removed. */
   supportsUninstall: boolean;
+  /**
+   * The build that last connected takes add and remove orders (PROTOCOL.md
+   * "Secure channel device management", Capability). `false`: send and queue none.
+   */
+  supportsDeviceOrders: boolean;
 }
 
 /**
@@ -46,6 +51,7 @@ export async function listAgents(): Promise<Agent[]> {
       agentVersion: agent.agent_version ?? null,
       agentProtocolVersion: agent.agent_protocol_version ?? null,
       supportsUninstall: agent.supports_uninstall ?? false,
+      supportsDeviceOrders: agent.supports_device_orders ?? false,
     }))
     .sort(byOnlineThenName);
 }

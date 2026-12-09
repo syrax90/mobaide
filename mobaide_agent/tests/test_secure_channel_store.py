@@ -17,7 +17,9 @@ from mobaide.secure_channel.store import (
     AGENT_KEY_FILE,
     DEVICES_FILE,
     PAIRING_SECRETS_FILE,
+    SETTINGS_FILE,
     DeviceList,
+    SecureSettings,
     SecureStoreError,
     consume_pairing_secret,
     load_agent_key,
@@ -269,3 +271,40 @@ class TestPairingSecrets:
         assert consume_pairing_secret(tmp_path, "b2" * 32) is False
         secret = new_pairing_secret(tmp_path, expires_at_unix=_far_future())
         assert consume_pairing_secret(tmp_path, secret.hex()) is True
+
+
+class TestSecureSettings:
+    @pytest.mark.parametrize(
+        ("content", "refuse_browsers", "strict"),
+        [
+            (None, False, False),
+            ('{"refuse_browsers": false, "mode": "compatible"}', False, False),
+            ("{not json", True, True),
+            ("[]", True, True),
+            ('{"refuse_browsers": "no", "mode": "lenient"}', True, True),
+        ],
+        ids=["no file", "compatible", "not json", "not an object", "unknown values"],
+    )
+    def test_a_settings_file_that_cannot_be_read_refuses_browsers_and_is_strict(
+        self, tmp_path, content, refuse_browsers, strict
+    ):
+        if content is not None:
+            (tmp_path / SETTINGS_FILE).write_text(content, encoding="utf-8")
+
+        settings = SecureSettings(tmp_path)
+
+        assert (settings.refuse_browsers, settings.strict_mode) == (refuse_browsers, strict)
+
+    def test_a_change_by_another_process_is_seen_and_keeps_the_mode(self, tmp_path):
+        (tmp_path / SETTINGS_FILE).write_text('{"mode": "strict"}', encoding="utf-8")
+        running_agent = SecureSettings(tmp_path)
+        assert running_agent.refuse_browsers is False
+
+        SecureSettings(tmp_path).set_refuse_browsers(True)
+
+        assert running_agent.refuse_browsers is True
+        assert running_agent.strict_mode is True
+        assert json.loads((tmp_path / SETTINGS_FILE).read_text(encoding="utf-8")) == {
+            "mode": "strict",
+            "refuse_browsers": True,
+        }

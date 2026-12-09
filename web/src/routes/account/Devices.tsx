@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import {
@@ -7,30 +7,118 @@ import {
   revokeDevice,
   type Device,
 } from '../../api/deviceRepository';
+import { listAgents, type Agent } from '../../api/agentRepository';
 import { getDeviceId } from '../../auth/deviceIdentity';
 import { ErrorState } from '../../components/ErrorState';
 import { Modal } from '../../components/Modal';
 import { queryKeys } from '../../lib/queryKeys';
+import {
+  accountPinnedAgentIds,
+  orderAccountDeviceRemoval,
+  orderedAtNow,
+  type ComputerRemoval,
+  type RemoveOutcome,
+} from '../../securechannel/deviceManagement';
+import { ACCOUNT_DEVICES_COPY, REMOVE_COPY } from '../../securechannel/encryptionCopy';
 import { useToastStore } from '../../stores/toastStore';
+import { RequestApprovalDialog } from '../pair/RequestApproval';
+
+function removalText(outcome: RemoveOutcome): string {
+  switch (outcome.kind) {
+    case 'sent':
+      return REMOVE_COPY.sent;
+    case 'queued':
+      return REMOVE_COPY.queued;
+    case 'notSaved':
+      return REMOVE_COPY.notSaved;
+    case 'refused':
+      return outcome.olderAgent ? REMOVE_COPY.olderAgent : REMOVE_COPY.refused;
+  }
+}
+
+// `supportsDeviceOrders` is missing when the agent list could not be read.
+type RemovalComputer = Pick<Agent, 'agentId' | 'name' | 'online'> &
+  Partial<Pick<Agent, 'supportsDeviceOrders'>>;
+
+/**
+ * The remove orders of an account device removal: sending, one result for
+ * each computer, or failed (no order could be sent or saved).
+ */
+type Removal =
+  | { kind: 'sending' }
+  | { kind: 'done'; results: ComputerRemoval<RemovalComputer>[] }
+  | { kind: 'failed' };
 
 export function Devices() {
   const queryClient = useQueryClient();
   const currentDeviceId = getDeviceId();
   const [target, setTarget] = useState<Device | null>(null);
+  const [approval, setApproval] = useState(false);
+  const [removal, setRemoval] = useState<Removal | null>(null);
   const revokeCancelRef = useRef<HTMLButtonElement>(null);
+  const removalRef = useRef<HTMLElement>(null);
+  const removalTitleRef = useRef<HTMLHeadingElement>(null);
+  const removalKind = removal?.kind;
+
+  // The removal result shows above the list, maybe out of view of the row
+  // that was revoked: bring it into view and move focus to its title.
+  useEffect(() => {
+    if (removalKind === undefined) return;
+    removalRef.current?.scrollIntoView({ block: 'start' });
+    removalTitleRef.current?.focus({ preventScroll: true });
+  }, [removalKind]);
 
   const devices = useQuery({
     queryKey: queryKeys.devices(),
     queryFn: listDevices,
   });
 
+  // Each encrypted computer gets a remove order, now or from the queue. Without
+  // the agent list, every pinned computer gets one in the queue, named by its ID.
+  const removeFromComputers = async (
+    deviceId: string,
+    orderedAt: number,
+  ): Promise<Removal | null> => {
+    let computers: readonly RemovalComputer[];
+    try {
+      computers = await queryClient.fetchQuery({
+        queryKey: queryKeys.agents(),
+        queryFn: listAgents,
+        staleTime: 0,
+      });
+    } catch {
+      const pinned = await accountPinnedAgentIds();
+      if (pinned === null) return { kind: 'failed' };
+      computers = pinned.map((agentId) => ({ agentId, name: agentId, online: false }));
+    }
+    try {
+      const results = await orderAccountDeviceRemoval(
+        deviceId,
+        currentDeviceId,
+        computers,
+        orderedAt,
+      );
+      return results.length === 0 ? null : { kind: 'done', results };
+    } catch {
+      return { kind: 'failed' };
+    }
+  };
+
   const revoke = useMutation({
-    mutationFn: revokeDevice,
+    mutationFn: ({ deviceId }: { deviceId: string; orderedAt: number }) => revokeDevice(deviceId),
     // Refetch rather than removing the row locally: revoking is idempotent
     // server-side (a second attempt 404s), so the list is the only honest
     // source of what is still active.
-    onSuccess: async () => {
+    onSuccess: async (_result, { deviceId, orderedAt }) => {
       setTarget(null);
+      // The encrypted computers keep their own device lists: each gets a
+      // remove order, from the queue when it is offline, and shows its result.
+      if (deviceId !== currentDeviceId) {
+        setRemoval({ kind: 'sending' });
+        void removeFromComputers(deviceId, orderedAt).then(setRemoval, () => {
+          setRemoval({ kind: 'failed' });
+        });
+      }
       await queryClient.invalidateQueries({ queryKey: queryKeys.devices() });
     },
     onError: () => {
@@ -50,6 +138,90 @@ export function Devices() {
         Revoking a device signs out every agent paired with it — that device
         stops working right away, while your other devices stay signed in.
       </p>
+
+      <section className="account-approval" aria-labelledby="account-approval-title">
+        <h2 id="account-approval-title">{ACCOUNT_DEVICES_COPY.title}</h2>
+        <p className="page-note">{ACCOUNT_DEVICES_COPY.body}</p>
+        <div className="button-row">
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setApproval(true);
+            }}
+          >
+            {ACCOUNT_DEVICES_COPY.approveThis}
+          </button>
+        </div>
+      </section>
+
+      {approval && (
+        <RequestApprovalDialog
+          onClose={() => {
+            setApproval(false);
+          }}
+        />
+      )}
+
+      {removal !== null && (
+        <section
+          ref={removalRef}
+          className="account-approval"
+          aria-labelledby="account-removal-title"
+        >
+          <h2 id="account-removal-title" ref={removalTitleRef} tabIndex={-1}>
+            {removal.kind === 'sending'
+              ? REMOVE_COPY.sendingTitle
+              : removal.kind === 'done' &&
+                  removal.results.every(({ outcome }) => outcome.kind === 'sent')
+                ? REMOVE_COPY.resultTitleAll
+                : REMOVE_COPY.resultTitleNotAll}
+          </h2>
+          {removal.kind === 'sending' ? (
+            <p className="page-note" role="status" aria-live="polite">
+              {REMOVE_COPY.sending}
+            </p>
+          ) : (
+            <>
+              {removal.kind === 'failed' ? (
+                <p className="approval-result-refused" role="status">
+                  {REMOVE_COPY.failed}
+                </p>
+              ) : (
+                <ul className="approval-results" role="status">
+                  {removal.results.map(({ computer, outcome }) => (
+                    <li key={computer.agentId}>
+                      <span className="approval-result-name">{computer.name}</span>
+                      <span
+                        className={
+                          outcome.kind === 'sent'
+                            ? 'approval-result-ok'
+                            : outcome.kind === 'queued'
+                              ? 'approval-result-waiting'
+                              : 'approval-result-refused'
+                        }
+                      >
+                        {removalText(outcome)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    setRemoval(null);
+                  }}
+                >
+                  {REMOVE_COPY.done}
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      )}
 
       {devices.isPending && <p className="page-note state-loading">Loading devices…</p>}
       {devices.isError && (
@@ -128,7 +300,7 @@ export function Devices() {
               className="button button-danger"
               disabled={revoke.isPending}
               onClick={() => {
-                revoke.mutate(target.deviceId);
+                revoke.mutate({ deviceId: target.deviceId, orderedAt: orderedAtNow() });
               }}
             >
               Revoke

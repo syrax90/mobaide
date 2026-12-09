@@ -190,6 +190,11 @@
             "title": "Online",
             "type": "boolean"
           },
+          "supports_device_orders": {
+            "default": false,
+            "title": "Supports Device Orders",
+            "type": "boolean"
+          },
           "supports_uninstall": {
             "default": false,
             "title": "Supports Uninstall",
@@ -1092,6 +1097,68 @@
           "expires_at"
         ],
         "title": "DeviceCodeStatusResponse",
+        "type": "object"
+      },
+      "DeviceLinkCreated": {
+        "properties": {
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "link_id": {
+            "title": "Link Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "link_id",
+          "expires_at"
+        ],
+        "title": "DeviceLinkCreated",
+        "type": "object"
+      },
+      "DeviceLinkSealRequest": {
+        "properties": {
+          "sealed": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Sealed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sealed"
+        ],
+        "title": "DeviceLinkSealRequest",
+        "type": "object"
+      },
+      "DeviceLinkState": {
+        "properties": {
+          "sealed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sealed"
+          },
+          "status": {
+            "enum": [
+              "waiting",
+              "ready"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "DeviceLinkState",
         "type": "object"
       },
       "DeviceResponse": {
@@ -3184,6 +3251,149 @@
         "summary": "Update Custom Agent Type",
         "tags": [
           "custom-agent-types"
+        ]
+      }
+    },
+    "/api/device-links": {
+      "post": {
+        "description": "Start a link for a new device of this account.",
+        "operationId": "create_link_api_device_links_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLinkCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Create Link",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/device-links/{link_id}": {
+      "delete": {
+        "description": "The new device is done with the link, or the user cancelled.",
+        "operationId": "delete_link_api_device_links__link_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "title": "Link Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Link",
+        "tags": [
+          "devices"
+        ]
+      },
+      "get": {
+        "description": "The new device asks whether the approving device left the sealed keys.",
+        "operationId": "read_link_api_device_links__link_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "title": "Link Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLinkState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read Link",
+        "tags": [
+          "devices"
+        ]
+      },
+      "put": {
+        "description": "The approving device leaves the sealed agent keys, once.",
+        "operationId": "seal_link_api_device_links__link_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "title": "Link Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceLinkSealRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Seal Link",
+        "tags": [
+          "devices"
         ]
       }
     },

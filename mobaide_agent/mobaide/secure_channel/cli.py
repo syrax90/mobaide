@@ -13,8 +13,10 @@ import time
 from pathlib import Path
 
 from .store import (
+    ADDED_BY_APPROVAL,
     DeviceList,
     DeviceRecord,
+    SecureSettings,
     SecureStoreError,
     key_fingerprint,
     load_agent_key,
@@ -77,6 +79,18 @@ def add_parsers(sub) -> None:
     )
     _add_action_prefix(remove)
     remove.add_argument("--yes", action="store_true", help="Do not ask for confirmation.")
+    browsers = devices_sub.add_parser(
+        "browsers",
+        help=(
+            "Show whether browsers may use this computer through the secure "
+            "channel; allow or refuse them."
+        ),
+    )
+    browsers.add_argument(
+        "choice", nargs="?", choices=("allow", "refuse"),
+        help="Leave out to show the current setting.",
+    )
+    _add_action_prefix(browsers)
 
     key = sub.add_parser(
         "key",
@@ -120,6 +134,8 @@ def run(args: argparse.Namespace, *, restart_service=None) -> int:
                 return _devices_add(args)
             if action == "remove":
                 return _devices_remove(args)
+            if action == "browsers":
+                return _devices_browsers(args)
             return _devices_list(args)
         action = getattr(args, "key_command", None) or "show"
         if action == "replace":
@@ -138,11 +154,15 @@ def _sorted_devices(directory: Path) -> list[DeviceRecord]:
     return sorted(DeviceList(directory).all(), key=lambda r: (r.added_at, r.device_key))
 
 
-def _describe(record: DeviceRecord) -> str:
+def _describe(record: DeviceRecord, names: dict[str, str] | None = None) -> str:
     seen = record.last_seen_at or "never"
+    how = ""
+    if record.added_by == ADDED_BY_APPROVAL:
+        approver = (names or {}).get(record.approved_by or "", "a removed device")
+        how = f"  approved by {approver}"
     return (
         f"{record.name} ({record.platform})  key {record.device_key[:12]}…  "
-        f"added {record.added_at}  last seen {seen}"
+        f"added {record.added_at}{how}  last seen {seen}"
     )
 
 
@@ -154,9 +174,32 @@ def _devices_list(args: argparse.Namespace) -> int:
             "Run 'mobaide-agent devices add' and scan the code with the Mobaide app."
         )
         return EXIT_OK
+    names = {r.device_key: r.name for r in records}
     _out("[mobaide-agent] Devices enrolled for the secure channel:")
     for number, record in enumerate(records, start=1):
-        _out(f"  {number}. {_describe(record)}")
+        _out(f"  {number}. {_describe(record, names)}")
+    if SecureSettings(directory_for(args)).refuse_browsers:
+        _out("Browsers are refused. Run 'mobaide-agent devices browsers allow' to allow them.")
+    return EXIT_OK
+
+
+def _devices_browsers(args: argparse.Namespace) -> int:
+    settings = SecureSettings(directory_for(args))
+    if args.choice is not None:
+        settings.set_refuse_browsers(args.choice == "refuse")
+    if settings.refuse_browsers:
+        _out(
+            "[mobaide-agent] Browsers are refused: no browser can open a secure "
+            "connection to this computer or be enrolled. The running agent "
+            "closes the connections of browsers within a few seconds."
+        )
+    else:
+        _out(
+            "[mobaide-agent] Browsers are allowed. A browser runs the web client "
+            "that the Mobaide server sends, so a person who controls that server "
+            "could use an enrolled browser to reach this computer. Run "
+            "'mobaide-agent devices browsers refuse' to refuse them."
+        )
     return EXIT_OK
 
 
@@ -282,6 +325,11 @@ def _devices_add(args: argparse.Namespace) -> int:
         f"{ENROLMENT_QR_TTL_SECONDS // 60} minutes. Do not share it: it lets "
         "its holder use this computer."
     )
+    if SecureSettings(directory).refuse_browsers:
+        _out(
+            "[mobaide-agent] Browsers are refused on this computer: only the "
+            "Android and iOS apps can use this code."
+        )
     if args.no_wait:
         return EXIT_OK
 

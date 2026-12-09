@@ -490,6 +490,8 @@ describe('refresh on connect', () => {
       ['agent', 'a1', 'git'],
       ['agent', 'a1', 'session-git'],
       ['agent', 'a1', 'autoscan'],
+      // secure_devices.changed is not in the snapshot, so reconnect reloads it.
+      ['agent', 'a1', 'secure-devices'],
     ]);
   });
 });

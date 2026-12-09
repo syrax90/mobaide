@@ -141,6 +141,11 @@ export const queryKeys = {
    */
   agentSettings: (agentId: string) => ['agent', agentId, 'settings'] as const,
   /**
+   * The devices that one agent lets connect (`GET /api/secure/devices`, request
+   * channel only). `secure_devices.changed` is a pointer to it: invalidated.
+   */
+  secureDevices: (agentId: string) => ['agent', agentId, 'secure-devices'] as const,
+  /**
    * `capabilities.fs.dirs` for the path fields. Its own key rather than an
    * observer of `agentCapabilities`, whose wizard observer deliberately keeps
    * `gcTime: 0` — a second observer would stretch that entry's lifetime.

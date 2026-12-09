@@ -15,16 +15,43 @@ struct DevicesScreen: View {
 private struct DevicesContent: View {
     @State private var model: DevicesModel
     @State private var toast: ToastMessage?
+    @State private var approval: DeviceApprovalModel?
+    @State private var link: DeviceLinkModel?
+    private let container: AppContainer
 
     init(container: AppContainer) {
+        self.container = container
         _model = State(initialValue: DevicesModel(
             deviceRepository: container.deviceRepository,
-            deviceIdentityStore: container.deviceIdentityStore
+            deviceIdentityStore: container.deviceIdentityStore,
+            secureOrders: container.secureDeviceOrders,
+            agentList: { [agentRepository = container.agentRepository] in agentRepository.currentAgents },
+            refreshAgents: { [agentRepository = container.agentRepository] in try? await agentRepository.refreshAgents() }
         ))
     }
 
     var body: some View {
         content
+            .sheet(isPresented: Binding(get: { approval != nil }, set: { if !$0 { approval = nil } })) {
+                if let approval {
+                    DeviceApprovalSheet(model: approval) { self.approval = nil }
+                }
+            }
+            .sheet(isPresented: Binding(get: { link != nil }, set: { if !$0 { closeLink() } })) {
+                if let link {
+                    DeviceLinkSheet(model: link) { closeLink() }
+                }
+            }
+            .sheet(
+                isPresented: Binding(
+                    get: { model.removalReport != nil },
+                    set: { if !$0 { model.removalReport = nil } }
+                )
+            ) {
+                if let report = model.removalReport {
+                    RemovalReportSheet(report: report) { model.removalReport = nil }
+                }
+            }
             .navigationTitle("My devices")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await model.refresh() }
@@ -55,6 +82,21 @@ private struct DevicesContent: View {
             }
     }
 
+    private func startApproval() {
+        approval = container.makeDeviceApprovalModel()
+    }
+
+    private func startLink() {
+        let link = container.makeDeviceLinkModel()
+        self.link = link
+        link.start()
+    }
+
+    private func closeLink() {
+        link?.cancel()
+        link = nil
+    }
+
     @ViewBuilder
     private var content: some View {
         if model.isEmpty {
@@ -63,13 +105,29 @@ private struct DevicesContent: View {
                     .pixelScreenBackground()
             } else {
                 ScrollView {
-                    PixelEmptyState("No devices yet", systemImage: "iphone", description: "Pair an agent to register this device.")
-                        .padding(16)
+                    VStack(spacing: 16) {
+                        PixelEmptyState("No devices yet", systemImage: "iphone", description: "Pair an agent to register this device.")
+                        if model.removalSending {
+                            RemovalSendingRow()
+                                .pixelCard()
+                        }
+                        DeviceApprovalEntries(onApprove: startApproval, onGetApproval: startLink)
+                            .pixelCard()
+                    }
+                    .padding(16)
                 }
                 .pixelScreenBackground()
             }
         } else {
             List {
+                if model.removalSending {
+                    RemovalSendingRow()
+                        .pixelCard()
+                        .pixelListRow()
+                }
+                DeviceApprovalEntries(onApprove: startApproval, onGetApproval: startLink)
+                    .pixelCard()
+                    .pixelListRow()
                 ForEach(model.devices, id: \.device_id) { device in
                     DeviceRow(device: device, isCurrent: model.isCurrent(device)) {
                         model.revokeTarget = device
@@ -80,6 +138,117 @@ private struct DevicesContent: View {
             }
             .pixelList()
         }
+    }
+}
+
+/// The two sides of a device approval: this device approves a new one, or
+/// another device approves this one.
+private struct DeviceApprovalEntries: View {
+    let onApprove: () -> Void
+    let onGetApproval: () -> Void
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(DeviceApprovalCopy.devicesHint)
+                .font(.caption)
+                .foregroundStyle(colors.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button(DeviceApprovalCopy.title, action: onApprove)
+                    .buttonStyle(.pixelSmall)
+                    .accessibilityIdentifier("devices_approve_new")
+                Button(DeviceLinkCopy.title, action: onGetApproval)
+                    .buttonStyle(.pixelSmall)
+                    .accessibilityIdentifier("devices_get_approval")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Shown while the remove orders of a revoke go to the encrypted computers.
+private struct RemovalSendingRow: View {
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        HStack(spacing: 10) {
+            PixelLoadingBlock()
+            Text(SecureDevicesCopy.removalSending)
+                .font(.callout)
+                .foregroundStyle(colors.textMuted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The remove order to each encrypted computer after a revoke: removed,
+/// waiting, not saved, or refused.
+private struct RemovalReportSheet: View {
+    let report: DevicesModel.RemovalReport
+    let onClose: () -> Void
+
+    @Environment(\.mobaideColors) private var colors
+
+    private var allRemoved: Bool { report.computers.allSatisfy { $0.status == .removed } }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Text(allRemoved ? SecureDevicesCopy.removalTitle : SecureDevicesCopy.removalPartialTitle)
+                        .multilineTextAlignment(.center)
+                        .font(MobaideTypography.dialogTitle)
+                        .foregroundStyle(colors.accent)
+                    Text(
+                        allRemoved
+                            ? SecureDevicesCopy.removalDetail(report.deviceName)
+                            : SecureDevicesCopy.removalPendingDetail(report.deviceName)
+                    )
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(colors.textMuted)
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(report.computers) { computer in
+                            row(computer)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(DeviceApprovalCopy.done, action: onClose)
+                        .buttonStyle(.pixelPrimary)
+                }
+                .padding()
+            }
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .pixelSheet()
+        .presentationDetents([.medium, .large])
+    }
+
+    private func row(_ computer: DevicesModel.ComputerRemoval) -> some View {
+        let (icon, tone, text): (String, Color, String) = switch computer.status {
+        case .removed: ("checkmark.square.fill", colors.ok, SecureDevicesCopy.removalRemoved)
+        case .waiting: ("clock", colors.warning, SecureDevicesCopy.removalWaiting)
+        case .notSaved: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalNotSaved)
+        case .notSent: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalNotSent)
+        case .outdated: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalOutdated)
+        case .refused: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalRefused)
+        }
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: icon)
+                .foregroundStyle(tone)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(computer.name)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(colors.text)
+                Text(text)
+                    .font(.footnote)
+                    .foregroundStyle(colors.textMuted)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

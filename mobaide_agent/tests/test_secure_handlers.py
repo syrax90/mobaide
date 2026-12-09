@@ -3,8 +3,10 @@ the per-device streams, driven through a ``RelayClient`` with a fake tunnel."""
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
+import time
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import replace
@@ -36,7 +38,12 @@ from mobaide.secure_channel.channel import (
 from mobaide.secure_channel.connections import PURPOSE_NAMES
 from mobaide.secure_channel.noise import KeyPair
 from mobaide.secure_channel.state import load_secure_channel_state
-from mobaide.secure_channel.store import AGENT_KEY_FILE, DeviceList, replace_agent_key
+from mobaide.secure_channel.store import (
+    AGENT_KEY_FILE,
+    DeviceList,
+    SecureStoreError,
+    replace_agent_key,
+)
 
 DEVICE_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 _PURPOSE_NAMES = {purpose: name for name, purpose in PURPOSE_NAMES.items()}
@@ -74,6 +81,7 @@ class _Device:
         purpose: Purpose = Purpose.REQUESTS,
         session_id: str = "",
         key: KeyPair | None = None,
+        device_id: str = DEVICE_ID,
     ) -> None:
         self.client = client
         self.tunnel = tunnel
@@ -82,6 +90,7 @@ class _Device:
         self.purpose = purpose
         self.session_id = session_id
         self.key = key or KeyPair.generate()
+        self.device_id = device_id
         self.channel = None
 
     async def _frame(self, data: bytes) -> None:
@@ -122,7 +131,7 @@ class _Device:
         self.channel = handshake.finish(
             await asyncio.wait_for(self.tunnel.secure[self.connection_id].get(), _WAIT)
         )
-        await self.send(json.dumps({"device_id": DEVICE_ID}).encode())
+        await self.send(json.dumps({"device_id": self.device_id}).encode())
         return json.loads(await self.receive())
 
     async def request(self, **request) -> dict:
@@ -289,14 +298,16 @@ class TestRequestIdMemory:
 
 
 class TestTunnelAuth:
-    async def test_the_agent_says_that_it_serves_secure_connections(self, agent):
+    async def test_the_agent_says_that_it_serves_secure_connections_and_takes_device_orders(
+        self, agent
+    ):
         ws = AsyncMock()
         ws.recv = AsyncMock(return_value=json.dumps({"type": "auth_ok"}))
 
         await agent.client._authenticate(ws)
 
         sent = json.loads(ws.send.call_args[0][0])
-        assert sent["capabilities"] == {"secure_channel": True}
+        assert sent["capabilities"] == {"secure_channel": True, "device_orders": True}
 
     async def test_an_agent_without_a_key_store_does_not_and_refuses_a_connection(
         self, relay_config, mock_session_manager, mock_event_bus,
@@ -861,3 +872,273 @@ class TestStreams:
         # Only the frames that were on their way before the limit: no replay.
         on_their_way = [FRAME_CHAT + b'{"n":1}', FRAME_CHAT + b'{"n":2}']
         assert received == on_their_way[: len(received)]
+
+
+NEW_DEVICE_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+_DEVICES = "/api/secure/devices"
+_REMOVE = "/api/secure/devices/remove"
+_SETTINGS = "/api/secure/settings"
+_DAY = 24 * 3600
+
+
+def _add_order(device: _Device, platform: str = "android", name: str = "Pixel 9") -> dict:
+    return {
+        "device_key": device.key.public_key.hex(),
+        "name": name,
+        "platform": platform,
+        "device_id": NEW_DEVICE_ID,
+        "ordered_at": int(time.time()),
+    }
+
+
+class TestOrders:
+    """PROTOCOL.md, "Secure channel device management". The orders exist only
+    on the request channel: the relay cannot make a record of it, so only an
+    enrolled device changes the list."""
+
+    async def test_an_add_order_enrols_the_device_once_and_names_the_approving_device(
+        self, agent
+    ):
+        approver = await agent.enrolled_device("c1")
+        newcomer = agent.device("c2", device_id=NEW_DEVICE_ID)
+        order = {**_add_order(newcomer), "device_id": NEW_DEVICE_ID.upper()}
+
+        first = await approver.request(request_id="r1", method="POST", path=_DEVICES, body=order)
+        # The same order again, as from the queue of another device.
+        again = await approver.request(
+            request_id="r2", method="POST", path=_DEVICES, body={**order, "name": "Renamed"}
+        )
+
+        assert first["status"] == 201
+        record = first["body"]["device"]
+        assert (record["device_key"], record["name"], record["platform"], record["device_id"]) == (
+            newcomer.key.public_key.hex(), "Pixel 9", "android", NEW_DEVICE_ID,
+        )
+        assert (record["added_by"], record["approved_by"]) == (
+            "approval", approver.key.public_key.hex(),
+        )
+        assert (again["status"], again["body"]) == (200, first["body"])
+        assert len(DeviceList(agent.state.directory).all()) == 2
+        assert await newcomer.open() == {"ok": True}
+
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [("GET", _DEVICES), ("POST", _DEVICES), ("POST", _REMOVE), ("PUT", _SETTINGS)],
+        ids=["list", "add", "remove", "settings"],
+    )
+    async def test_the_relay_cannot_send_an_order_on_the_plaintext_path(
+        self, agent, method, path
+    ):
+        enrolled, stranger = agent.device("c1"), agent.device("c2")
+        agent.enrol(enrolled)
+        bodies = {
+            _DEVICES: _add_order(stranger),
+            _REMOVE: {"device_key": enrolled.key.public_key.hex()},
+            _SETTINGS: {"refuse_browsers": True},
+        }
+        notice = {
+            "type": "proxy_request",
+            "request_id": "p1",
+            "method": method,
+            "path": path,
+            "body": None if method == "GET" else bodies[path],
+        }
+
+        await agent.client._handle_control(json.dumps(notice).encode(), agent.tunnel)
+
+        response = await agent.tunnel.control()
+        assert (response["type"], response["request_id"], response["status"]) == (
+            "proxy_response", "p1", 404,
+        )
+        assert response["body"] == {"detail": "Not Found"}
+        assert DeviceList(agent.state.directory).keys() == {enrolled.key.public_key.hex()}
+        assert agent.state.settings.refuse_browsers is False
+
+    async def test_a_remove_order_by_device_id_removes_every_key_of_that_device_and_closes_it(
+        self, agent
+    ):
+        approver = await agent.enrolled_device("c1")
+        reinstalled = agent.device("c2", device_id=NEW_DEVICE_ID)
+        old_key = KeyPair.generate().public_key.hex()
+        for device_key in (old_key, reinstalled.key.public_key.hex()):
+            agent.state.devices.enrol(
+                device_key=device_key, name="iPhone", platform="ios", device_id=NEW_DEVICE_ID
+            )
+        assert await reinstalled.open() == {"ok": True}
+
+        # The account's device list can show the relay device ID in upper case.
+        removed = await approver.request(
+            request_id="r1", method="POST", path=_REMOVE,
+            body={"device_id": NEW_DEVICE_ID.upper(), "ordered_at": int(time.time())},
+        )
+
+        assert removed == {"request_id": "r1", "status": 200, "body": {"removed": 2}}
+        assert await agent.tunnel.control() == {
+            "type": "secure_close",
+            "connection_id": "c2",
+            "code": 4022,
+        }
+        assert DeviceList(agent.state.directory).keys() == {approver.key.public_key.hex()}
+
+    async def test_once_browsers_are_refused_no_browser_is_added_or_served(
+        self, agent, mock_session_manager
+    ):
+        approver = await agent.enrolled_device("c1")
+        browser = agent.device("c2")
+        # The stored record decides: this browser's hello says android.
+        agent.state.devices.enrol(
+            device_key=browser.key.public_key.hex(), name="Chrome", platform="web",
+            device_id=DEVICE_ID,
+        )
+        assert await browser.open() == {"ok": True}
+        new_browser = agent.device("c3")
+
+        changed = await approver.request(
+            request_id="r1", method="PUT", path=_SETTINGS, body={"refuse_browsers": True}
+        )
+        added = await approver.request(
+            request_id="r2", method="POST", path=_DEVICES,
+            body=_add_order(new_browser, platform="web", name="Firefox"),
+        )
+        await browser.send(json.dumps(
+            {"request_id": "r3", "method": "GET", "path": "/api/sessions"}
+        ).encode())
+
+        assert (changed["status"], changed["body"]) == (200, {"refuse_browsers": True})
+        assert (added["status"], added["body"]) == (403, {"detail": "browsers_refused"})
+        assert await agent.tunnel.control() == {
+            "type": "secure_close",
+            "connection_id": "c2",
+            "code": 4024,
+        }
+        assert agent.tunnel.secure["c2"].empty()
+        mock_session_manager.list_sessions.assert_not_called()
+        assert new_browser.key.public_key.hex() not in DeviceList(agent.state.directory).keys()
+
+    @pytest.mark.parametrize(
+        ("removal", "on_the_list"),
+        [("device_key", False), ("device_id", False), ("device_key", True), ("device_id", True)],
+        ids=["key that matched nothing", "device id that matched nothing", "key", "device id"],
+    )
+    async def test_an_add_order_given_before_a_removal_of_the_device_enrols_nothing(
+        self, agent, removal, on_the_list
+    ):
+        # The queue race: an add order waits in the queue of one device while
+        # another device removes the new one, maybe before it was even added.
+        approver = await agent.enrolled_device("c1")
+        newcomer = agent.device("c2", device_id=NEW_DEVICE_ID)
+        if on_the_list:
+            agent.state.devices.enrol(
+                device_key=newcomer.key.public_key.hex(), name="Pixel 9",
+                platform="android", device_id=NEW_DEVICE_ID,
+            )
+        removed_at = int(time.time()) - 60
+        named = newcomer.key.public_key.hex() if removal == "device_key" else NEW_DEVICE_ID
+
+        removed = await approver.request(
+            request_id="r1", method="POST", path=_REMOVE,
+            body={removal: named, "ordered_at": removed_at},
+        )
+        late = [
+            await approver.request(
+                request_id=f"late-{ordered_at}", method="POST", path=_DEVICES,
+                body={**_add_order(newcomer), "ordered_at": ordered_at},
+            )
+            for ordered_at in (removed_at, removed_at - 1)
+        ]
+        refused = await newcomer.open()
+        # The user approves the device again after the removal.
+        again = await approver.request(
+            request_id="r2", method="POST", path=_DEVICES,
+            body={**_add_order(newcomer), "ordered_at": removed_at + 1},
+        )
+
+        assert (removed["status"], removed["body"]) == (200, {"removed": int(on_the_list)})
+        assert [(r["status"], r["body"]) for r in late] == [
+            (409, {"detail": "device_removed_later"}),
+        ] * 2
+        assert refused == {"ok": False, "error": "device_not_enrolled"}
+        assert again["status"] == 201
+        returned = agent.device("c3", key=newcomer.key, device_id=NEW_DEVICE_ID)
+        assert await returned.open() == {"ok": True}
+
+    @pytest.mark.parametrize(
+        ("age_seconds", "status"),
+        [
+            (30 * _DAY + 3600, 409),
+            (30 * _DAY - 3600, 201),
+            (-(_DAY + 3600), 409),
+            (-(_DAY - 3600), 201),
+        ],
+        ids=["over 30 days old", "under 30 days old", "over a day ahead", "under a day ahead"],
+    )
+    async def test_an_add_order_counts_only_inside_its_time_window(
+        self, agent, age_seconds, status
+    ):
+        approver = await agent.enrolled_device("c1")
+        newcomer = agent.device("c2", device_id=NEW_DEVICE_ID)
+
+        added = await approver.request(
+            request_id="r1", method="POST", path=_DEVICES,
+            body={**_add_order(newcomer), "ordered_at": int(time.time()) - age_seconds},
+        )
+
+        assert added["status"] == status
+        if status == 409:
+            assert added["body"] == {"detail": "order_out_of_date"}
+        enrolled = newcomer.key.public_key.hex() in DeviceList(agent.state.directory).keys()
+        assert enrolled is (status == 201)
+
+    async def test_a_browser_cannot_add_a_device_also_when_its_hello_says_phone(self, agent):
+        browser = agent.device("c1")
+        # The stored record decides: this browser's hello says android.
+        agent.state.devices.enrol(
+            device_key=browser.key.public_key.hex(), name="Chrome", platform="web",
+            device_id=DEVICE_ID,
+        )
+        assert await browser.open() == {"ok": True}
+        newcomer = agent.device("c2", device_id=NEW_DEVICE_ID)
+
+        added = await browser.request(
+            request_id="r1", method="POST", path=_DEVICES,
+            body={**_add_order(newcomer), "ordered_at": int(time.time())},
+        )
+
+        assert (added["status"], added["body"]) == (403, {"detail": "browsers_cannot_approve"})
+        assert DeviceList(agent.state.directory).keys() == {browser.key.public_key.hex()}
+
+    @pytest.mark.parametrize(
+        ("fault", "status"),
+        [
+            (SecureStoreError("devices.json is damaged"), 503),
+            (OSError(errno.ENOSPC, "No space left on device"), 500),
+        ],
+        ids=["store error", "disk full"],
+    )
+    async def test_an_order_that_failed_runs_again_with_the_same_request_id(
+        self, agent, monkeypatch, fault, status
+    ):
+        # A device keeps a failed order in its queue and sends it again with
+        # the same ID. "duplicate" would make it drop an order that never ran.
+        approver = await agent.enrolled_device("c1")
+        newcomer = agent.device("c2", device_id=NEW_DEVICE_ID)
+        order = {**_add_order(newcomer), "ordered_at": int(time.time())}
+        approve, faults = DeviceList.approve, [fault]
+
+        def approve_after_one_fault(devices, **kwargs):
+            if faults:
+                raise faults.pop()
+            return approve(devices, **kwargs)
+
+        monkeypatch.setattr(DeviceList, "approve", approve_after_one_fault)
+
+        failed, ran, repeat = [
+            await approver.request(request_id="r1", method="POST", path=_DEVICES, body=order)
+            for _ in range(3)
+        ]
+
+        assert failed["status"] == status
+        assert ran["status"] == 201
+        # An order that ran keeps its ID: the repeat learns that it ran.
+        assert (repeat["status"], repeat["body"]) == (409, {"detail": "duplicate_request"})
+        assert newcomer.key.public_key.hex() in DeviceList(agent.state.directory).keys()

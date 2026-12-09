@@ -129,6 +129,34 @@ struct CentralAPI: Sendable {
         try await executeNoContent(method: "DELETE", path: "/api/devices/\(deviceId)", bearer: userToken)
     }
 
+    // MARK: - Device approval links
+
+    /// `429 too_many_links` when the account has 5 links that wait.
+    func createDeviceLink(userToken: String) async throws -> DeviceLinkCreateResponse {
+        try await execute(method: "POST", path: "/api/device-links", rawBody: nil, bearer: userToken)
+    }
+
+    /// `404 link_not_found` for a link that expired or that the relay does not know.
+    func getDeviceLink(userToken: String, linkId: String) async throws -> DeviceLinkStatusResponse {
+        try await execute(method: "GET", path: "/api/device-links/\(AgentAPI.encodePathSegment(linkId))", bearer: userToken)
+    }
+
+    /// `409 link_used` when the link has a sealed value already.
+    func putDeviceLink(userToken: String, linkId: String, request: DeviceLinkSealRequest) async throws {
+        try await executeNoContent(
+            method: "PUT",
+            path: "/api/device-links/\(AgentAPI.encodePathSegment(linkId))",
+            body: request,
+            bearer: userToken
+        )
+    }
+
+    func deleteDeviceLink(userToken: String, linkId: String) async throws {
+        try await executeNoContent(
+            method: "DELETE", path: "/api/device-links/\(AgentAPI.encodePathSegment(linkId))", bearer: userToken
+        )
+    }
+
     func registerPushToken(userToken: String, deviceId: String, request: RegisterPushTokenRequest) async throws {
         try await executeNoContent(method: "POST", path: "/api/devices/\(deviceId)/push-token", body: request, bearer: userToken)
     }

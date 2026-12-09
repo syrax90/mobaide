@@ -68,6 +68,8 @@ channel, `devices remove`, and an agent restart. Its tamper, replay and reroute
 cases put `tests/e2e/hostile_relay.py`, a WebSocket proxy that changes, repeats,
 drops or reroutes frames, between the device and the relay.
 
+`tests/e2e/test_e2e_device_management.py` covers proto-v8 device management: the device list, add and remove orders, the browser setting, the `MOBAD` approval through the relay, and the order rules. The mock client (`mock_mobile_client.py`) has the approving-device and new-device helpers.
+
 ## Prerequisites
 
 - Python 3.12+, with **both** packages installed editable from the repo root:

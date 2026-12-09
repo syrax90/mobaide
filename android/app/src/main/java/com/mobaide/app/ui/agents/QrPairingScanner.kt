@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.mobaide.app.data.securechannel.APPROVAL_CODE_TAG
 import com.mobaide.app.data.securechannel.isValidAgentId
 import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -116,6 +117,9 @@ fun parsePairingCode(raw: String): ParsedQrPairingPayload? {
     return parseMoba1(text) ?: parseMoba2(text)
 }
 
+/** True for the text of a device approval code (`MOBAD`): it goes to the approval flow, not to a pairing. */
+fun isApprovalCodeText(raw: String): Boolean = raw.trim().startsWith(APPROVAL_CODE_TAG + "|")
+
 class QrScanLauncher internal constructor(
     private val scanner: GmsBarcodeScanner,
     private val moduleInstaller: () -> Unit,
@@ -126,6 +130,27 @@ class QrScanLauncher internal constructor(
      * scanner still works on first scan, just with a brief UX delay.
      */
     fun warmUp() = moduleInstaller()
+
+    /** A scan that gives the text as it is, for a caller that also takes an approval code. */
+    fun launchText(onResult: (Result<String>) -> Unit) {
+        scanner.startScan()
+            .addOnSuccessListener { barcode ->
+                val raw = barcode.rawValue
+                onResult(
+                    if (raw == null) {
+                        Result.failure(IllegalStateException("scanner returned no payload"))
+                    } else {
+                        Result.success(raw)
+                    },
+                )
+            }
+            .addOnCanceledListener {
+                onResult(Result.failure(CancellationException("scan cancelled")))
+            }
+            .addOnFailureListener { exc ->
+                onResult(Result.failure(exc))
+            }
+    }
 
     fun launch(onResult: (Result<ParsedQrPairingPayload>) -> Unit) {
         scanner.startScan()

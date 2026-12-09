@@ -12,6 +12,13 @@ export type AgentEncryption =
   | { kind: 'browserUnsupported'; fingerprint: string }
   /** The open result said that the agent no longer lists this device. */
   | { kind: 'removed'; fingerprint: string }
+  /**
+   * The agent does not list this device yet, and a device approval sent it
+   * the add order through the queue of the approving device.
+   */
+  | { kind: 'approvalPending'; fingerprint: string; approverName: string }
+  /** The open result said that the agent refuses browsers. */
+  | { kind: 'browsersRefused'; fingerprint: string }
   | { kind: 'keyChanged'; fingerprint: string }
   | { kind: 'encrypted'; fingerprint: string }
   /** Another account of this device pinned a key for this agent: no plaintext. */
@@ -34,6 +41,9 @@ export interface EncryptionFacts {
   /** Agents that only another account of this device pinned. */
   pinnedElsewhere?: ReadonlySet<string>;
   notEnrolled: ReadonlySet<string>;
+  browsersRefused?: ReadonlySet<string>;
+  /** Agent ID to the name of the device whose approval is on the way. */
+  approvalPending?: ReadonlyMap<string, string>;
   handshakeFailures: ReadonlyMap<string, number>;
 }
 
@@ -50,7 +60,15 @@ export function agentEncryption(agent: EncryptionSubject, facts: EncryptionFacts
       : { kind: 'updateComputer' };
   }
   if (facts.keys === 'unsupported') return { kind: 'browserUnsupported', fingerprint };
-  if (facts.notEnrolled.has(agent.agentId)) return { kind: 'removed', fingerprint };
+  if (facts.notEnrolled.has(agent.agentId)) {
+    const approverName = facts.approvalPending?.get(agent.agentId);
+    return approverName === undefined
+      ? { kind: 'removed', fingerprint }
+      : { kind: 'approvalPending', fingerprint, approverName };
+  }
+  if (facts.browsersRefused?.has(agent.agentId) === true) {
+    return { kind: 'browsersRefused', fingerprint };
+  }
   const failures = facts.handshakeFailures.get(agent.agentId) ?? 0;
   if (failures >= KEY_CHANGED_AFTER_FAILURES && agent.online) {
     return { kind: 'keyChanged', fingerprint };
@@ -65,6 +83,8 @@ export function isBlockingEncryption(state: AgentEncryption): boolean {
     state.kind === 'browserUnsupported' ||
     state.kind === 'otherAccount' ||
     state.kind === 'removed' ||
+    state.kind === 'approvalPending' ||
+    state.kind === 'browsersRefused' ||
     state.kind === 'keyChanged'
   );
 }
@@ -74,6 +94,16 @@ export function useAgentEncryption(agent: EncryptionSubject): AgentEncryption {
   const pinned = useSecureChannelStore((state) => state.pinned);
   const pinnedElsewhere = useSecureChannelStore((state) => state.pinnedElsewhere);
   const notEnrolled = useSecureChannelStore((state) => state.notEnrolled);
+  const browsersRefused = useSecureChannelStore((state) => state.browsersRefused);
+  const approvalPending = useSecureChannelStore((state) => state.approvalPending);
   const handshakeFailures = useSecureChannelStore((state) => state.handshakeFailures);
-  return agentEncryption(agent, { keys, pinned, pinnedElsewhere, notEnrolled, handshakeFailures });
+  return agentEncryption(agent, {
+    keys,
+    pinned,
+    pinnedElsewhere,
+    notEnrolled,
+    browsersRefused,
+    approvalPending,
+    handshakeFailures,
+  });
 }
