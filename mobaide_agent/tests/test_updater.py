@@ -48,6 +48,7 @@ from mobaide.agent.updater import (
     _version_tuple,
     _wheel_basename_from_url,
 )
+from mobaide.launcher import __main__ as launcher
 from mobaide.manifest_signing import canonical_json
 
 # Stands in for the hash-pinned lock at the tarball root. The stubbed
@@ -870,6 +871,81 @@ async def test_failed_pointer_swap_also_starts_the_wait(
     assert (first, again) == ("signature_failed", "signature_failed")
     assert install.attempts == 1
     assert not layout.current_version_file.exists()
+
+
+def _counting_updater(
+    layout, public_key_b64: str, exits: list[int] | None = None,
+) -> tuple[StagedBinaryUpdater, list[Path]]:
+    builds: list[Path] = []
+
+    def counting_builder(venv_dir: Path, python: Path) -> None:
+        builds.append(venv_dir)
+        _fake_venv_builder(venv_dir, python)
+
+    updater = StagedBinaryUpdater(
+        layout=layout,
+        public_key_b64=public_key_b64,
+        session_manager=None,
+        current_version="0.1.0",
+        venv_builder=counting_builder,
+        finalizer=_fake_finalizer,
+        exit_func=(exits if exits is not None else []).append,
+    )
+    return updater, builds
+
+
+async def test_automatic_paths_do_not_reinstall_the_release_rolled_back_from(
+    layout,
+) -> None:
+    """Regression: after a rollback from a crash-looping 0.2.0 the next manifest
+    delivery installed it again. The record must stop every automatic path
+    (including the forced check) with no download or build; "Install now"
+    still installs it and clears the record."""
+    public_key_b64, body, signature_b64 = _signed_manifest(layout.prefix / "tmp")
+    launcher._write_rolled_back_from(layout.prefix, "0.2.0")
+    exits: list[int] = []
+    updater, builds = _counting_updater(layout, public_key_b64, exits)
+
+    relayed = await updater.consider_manifest(body, signature_b64, "0.2.0")
+    again = await updater.consider_manifest(body, signature_b64, "0.2.0")
+    forced = await updater.consider_manifest(
+        body, signature_b64, "0.2.0", force=True, exit_after_stage=False,
+    )
+
+    assert (relayed, again, forced) == ("no_change", "no_change", "no_change")
+    assert builds == []
+    assert exits == []
+    assert not (layout.releases_dir / "0.2.0").exists()
+    assert not layout.current_version_file.exists()
+    assert layout.rolled_back_from_file.read_text(encoding="utf-8").strip() == "0.2.0"
+
+    install_now = await updater.force_update_now(
+        body, signature_b64, "0.2.0", exit_after_stage=False,
+    )
+
+    assert install_now == "staged"
+    assert len(builds) == 1
+    assert layout.current_version_file.read_text().strip() == "0.2.0"
+    assert not layout.rolled_back_from_file.exists()
+
+
+async def test_a_newer_release_installs_over_the_rollback_record_and_clears_it(
+    layout,
+) -> None:
+    public_key_b64, body, signature_b64 = _signed_manifest(
+        layout.prefix / "tmp", version="0.3.0",
+    )
+    launcher._write_rolled_back_from(layout.prefix, "0.2.0")
+    exits: list[int] = []
+    updater, builds = _counting_updater(layout, public_key_b64, exits)
+
+    outcome = await updater.consider_manifest(body, signature_b64, "0.3.0")
+
+    assert outcome == "staged"
+    assert len(builds) == 1
+    assert exits == [75]
+    assert layout.current_version_file.read_text().strip() == "0.3.0"
+    assert not layout.rolled_back_from_file.exists()
 
 
 class _IdleTicks:
@@ -2339,6 +2415,21 @@ def test_update_command_does_not_wait_after_a_failed_install(
 
     assert install.attempts == 2
     assert layout.current_version_file.read_text().strip() == "0.2.0"
+
+
+def test_update_command_installs_the_release_rolled_back_from(
+    layout, monkeypatch
+) -> None:
+    """``mobaide-agent update`` is a request of the person at the computer:
+    it installs the release the launcher rolled back from, which the
+    automatic paths refuse."""
+    run = _update_command(layout, monkeypatch, installed="0.1.0", flags=[])
+    launcher._write_rolled_back_from(layout.prefix, "0.2.0")
+
+    assert run() == 75
+
+    assert layout.current_version_file.read_text().strip() == "0.2.0"
+    assert not layout.rolled_back_from_file.exists()
 
 
 # The agent's own CPython (python-build-standalone) under <prefix>/python.

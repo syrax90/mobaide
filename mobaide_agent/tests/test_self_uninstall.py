@@ -29,6 +29,7 @@ from mobaide.agent.self_uninstall import (
     remove_voice_files,
     uninstall,
 )
+from mobaide.launcher import __main__ as launcher
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -151,6 +152,25 @@ class TestRemovePrefixEntries:
                 target.rmdir()
             else:
                 target.unlink()
+
+        remove_prefix_entries(prefix)
+
+        assert not prefix.exists()
+
+    def test_rollback_record_does_not_keep_the_prefix_alive(self, prefix):
+        """A crash-loop rollback leaves the launcher's record, and an
+        interrupted write its temp file; neither may survive uninstall."""
+        for name in _FOREIGN:
+            target = prefix / name
+            if target.is_dir():
+                (target / "keep.tar").unlink()
+                target.rmdir()
+            else:
+                target.unlink()
+        launcher._write_rolled_back_from(prefix, "0.9.0")
+        (prefix / (launcher.ROLLED_BACK_FROM_NAME + ".tmp")).write_text(
+            "0.9.1", encoding="utf-8"
+        )
 
         remove_prefix_entries(prefix)
 

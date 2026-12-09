@@ -266,6 +266,62 @@ def test_main_no_rollback_target_falls_through(tmp_path, monkeypatch):
     assert str(failing_release) in exec_path
 
 
+@pytest.mark.parametrize("record_writable", [True, False], ids=["recorded", "unwritable"])
+def test_main_records_the_release_it_rolled_back_from(
+    tmp_path, monkeypatch, capsys, record_writable: bool
+):
+    """The updater reads this record to stop re-installing the crash-looping
+    release. A record that cannot be written must not block the rollback."""
+    prefix = tmp_path
+    make_release(prefix, "0.1.0")
+    make_release(prefix, "0.2.0")
+    _set_current_version(prefix, "0.2.0")
+    import time as _time
+
+    now = _time.time()
+    _seed_journal(prefix, [(now - 30, "0.2.0"), (now - 10, "0.2.0")])
+    if not record_writable:
+        def unwritable(prefix: Path, version: str) -> None:
+            raise PermissionError("prefix is read-only")
+
+        monkeypatch.setattr(launcher, "_write_rolled_back_from", unwritable)
+
+    monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(prefix))
+    captured: dict[str, list] = {"argv": []}
+    _install_fake_run_release(monkeypatch, captured)
+    monkeypatch.setattr(sys, "argv", ["launcher"])
+
+    with pytest.raises(SystemExit):
+        launcher.main()
+
+    assert (prefix / "current_version").read_text(encoding="utf-8").strip() == "0.1.0"
+    exec_path, _ = captured["argv"][-1]
+    assert "0.1.0" in exec_path
+    record = prefix / launcher.ROLLED_BACK_FROM_NAME
+    if record_writable:
+        assert record.read_text(encoding="utf-8").strip() == "0.2.0"
+    else:
+        assert not record.exists()
+        assert "cannot record the rollback from 0.2.0" in capsys.readouterr().err
+
+
+def test_main_writes_no_rollback_record_on_a_normal_boot(tmp_path, monkeypatch):
+    prefix = tmp_path
+    make_release(prefix, "0.1.0")
+    make_release(prefix, "0.2.0")
+    _set_current_version(prefix, "0.2.0")
+
+    monkeypatch.setenv("MOBAIDE_AGENT_PREFIX", str(prefix))
+    captured: dict[str, list] = {"argv": []}
+    _install_fake_run_release(monkeypatch, captured)
+    monkeypatch.setattr(sys, "argv", ["launcher"])
+
+    with pytest.raises(SystemExit):
+        launcher.main()
+
+    assert not (prefix / launcher.ROLLED_BACK_FROM_NAME).exists()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows-only code path")
 def test_run_release_routes_through_spawn_and_wait_on_windows(monkeypatch):
     """``_run_release`` must hand off to ``_spawn_and_wait_windows`` on
