@@ -156,7 +156,9 @@ final class AppContainer {
         )
         let customAgentTypesRepository = CustomAgentTypesRepository(
             centralAPI: centralAPI,
-            userIdentityStore: userIdentityStore
+            userIdentityStore: userIdentityStore,
+            agentAPI: agentAPI,
+            connectedAgentId: { [tokenStore] in tokenStore.getAgentId() }
         )
         let cloudVoiceRepository = CloudVoiceRepository(
             centralAPI: centralAPI,
@@ -536,8 +538,9 @@ final class AppContainer {
         // The device key of an account that signed in before this version.
         await sessionManager.prepareSecureChannelKeys()
         secureChannelStatus.start(reports: secureChannelReports, authStates: sessionManager.authStates())
-        Task { [sessionManager, secureRequests, secureDeviceOrders] in
+        Task { [sessionManager, secureRequests, secureDeviceOrders, secureTransports] in
             for await state in sessionManager.authStateChanges() where state == .unauthenticated {
+                secureTransports.strictMode.forgetAll()
                 await secureDeviceOrders.forgetTokens()
                 await secureRequests.closeAll()
             }
@@ -558,6 +561,10 @@ final class AppContainer {
         voiceRepository.start()
         agentSettingsRepository.start()
         autoScanRepository.start()
+        customAgentTypesRepository.start(
+            agentEvents: agentEventBus.events(),
+            authStates: sessionManager.authStates()
+        )
         attentionCoordinator.start()
         deepLinkCoordinator.start()
         pushRegistrationCoordinator.start()

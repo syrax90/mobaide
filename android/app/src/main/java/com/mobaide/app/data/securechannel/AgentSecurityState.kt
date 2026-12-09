@@ -33,9 +33,16 @@ sealed interface AgentSecurityState {
      */
     data object OtherAccount : AgentSecurityState
 
+    /**
+     * No account on this device has a pinned key for the computer, and it
+     * refused a plaintext connection: it is in strict mode. The user enrols
+     * this device at the computer or gets the approval of an enrolled phone.
+     */
+    data object StrictMode : AgentSecurityState
+
     val isBlocking: Boolean
         get() = this is DeviceRemoved || this is ApprovalPending || this is BrowsersRefused ||
-            this is KeyChanged || this is KeysUnreadable || this is OtherAccount
+            this is KeyChanged || this is KeysUnreadable || this is OtherAccount || this is StrictMode
 }
 
 /**
@@ -58,6 +65,7 @@ fun SecureChannelSnapshot.stateOf(
         fingerprint != null && agentId in keyChanged && online -> AgentSecurityState.KeyChanged(fingerprint)
         fingerprint != null -> AgentSecurityState.Encrypted(fingerprint)
         agentId in otherAccount -> AgentSecurityState.OtherAccount
+        agentId in strictMode -> AgentSecurityState.StrictMode
         (agentProtocolVersion ?: 0) >= SECURE_CHANNEL_MIN_AGENT_PROTOCOL -> AgentSecurityState.NotEncrypted
         else -> AgentSecurityState.UpdateComputer
     }

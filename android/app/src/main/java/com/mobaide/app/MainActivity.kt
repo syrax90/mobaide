@@ -31,6 +31,7 @@ import com.mobaide.app.data.events.UserEventBus
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.local.ThemeMode
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
+import com.mobaide.app.data.repository.ComputerCustomTypesRepository
 import com.mobaide.app.data.repository.ServerCompatibility
 import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.data.repository.VersionGateRepository
@@ -68,6 +69,11 @@ class MainActivity : ComponentActivity() {
     // sessions.changed snapshot and shows an empty list until the next change.
     @Inject
     lateinit var sessionRepository: SessionRepository
+
+    // Same reason: a computer that keeps its own custom agent types sends
+    // them in the connect-time snapshot, and the labels of its sessions need them.
+    @Inject
+    lateinit var computerCustomTypes: ComputerCustomTypesRepository
 
     @Inject
     lateinit var userEventBus: UserEventBus

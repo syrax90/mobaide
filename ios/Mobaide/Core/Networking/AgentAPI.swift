@@ -539,6 +539,46 @@ struct AgentAPI: Sendable {
         try await execute(method: "POST", url: "\(try await base())/api/autoscan/run-now", body: RunNowRequest(workspace_name: workspaceName))
     }
 
+    // MARK: - Custom agent types on the agent
+
+    /// The types of this computer, on an agent with
+    /// `capabilities.custom_agent_types.local`. Every other agent keeps them
+    /// in the account list of the relay (`CentralAPI`).
+    func listCustomAgentTypes() async throws -> CustomAgentTypesResponse {
+        try await execute(method: "GET", url: "\(try await base())/api/custom-agent-types")
+    }
+
+    func createCustomAgentType(_ request: CreateCustomAgentTypeRequest) async throws -> CustomAgentTypeDto {
+        try await execute(method: "POST", url: "\(try await base())/api/custom-agent-types", body: request)
+    }
+
+    func updateCustomAgentType(typeId: String, update: UpdateCustomAgentTypeRequest) async throws -> CustomAgentTypeDto {
+        let segment = try Self.customTypeSegment(typeId)
+        return try await execute(method: "PATCH", url: "\(try await base())/api/custom-agent-types/\(segment)", body: update)
+    }
+
+    func deleteCustomAgentType(typeId: String) async throws {
+        let segment = try Self.customTypeSegment(typeId)
+        try await executeRaw(method: "DELETE", url: "\(try await base())/api/custom-agent-types/\(segment)")
+    }
+
+    /// A type ID is 12 lowercase hex digits. Another ID never goes into the
+    /// path: it gets the answer for a type that the computer does not have.
+    private static func customTypeSegment(_ typeId: String) throws -> String {
+        let isTypeId = typeId.utf8.count == 12 && typeId.utf8.allSatisfy { byte in
+            (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains(byte)
+        }
+        guard isTypeId else {
+            throw APIError(code: 404, errorBody: #"{"detail":"Custom agent type not found"}"#)
+        }
+        return typeId
+    }
+
+    /// The one-time copy of the account list to this computer. An empty list skips it.
+    func importCustomAgentTypes(_ request: CustomAgentTypeImportRequest) async throws -> CustomAgentTypeImportResponse {
+        try await execute(method: "POST", url: "\(try await base())/api/custom-agent-types/import", body: request)
+    }
+
     // MARK: - Plumbing
 
     /// Java `URLEncoder.encode(name, "UTF-8").replace("+", "%20")` parity:
@@ -612,20 +652,44 @@ struct AgentAPI: Sendable {
             }
             switch secure.route(agentId: target.agentId) {
             case .proxy:
-                break
+                // An agent in strict mode refused the proxy route: one
+                // plaintext attempt in 30 s, the others get the same answer
+                // here. Both answers carry the text for the user.
+                guard secure.claimPlaintextAttempt(agentId: target.agentId) else {
+                    throw StrictModeGate.refusedError
+                }
+                let (data, response) = try await authorizedSend(Self.request(method: method, url: requestURL, body: body))
+                let refused = StrictModeGate.isRefusal(
+                    status: response.statusCode, body: String(decoding: data, as: UTF8.self)
+                )
+                if refused || (200...299).contains(response.statusCode) {
+                    secure.notePlaintextAnswer(agentId: target.agentId, refused: refused)
+                }
+                if refused {
+                    throw StrictModeGate.refusedError
+                }
+                return try Self.checked(data, response)
             case .blocked:
                 throw APIError(code: 503, errorBody: SecureRequestChannel.unavailableBody)
             case .channel:
                 return try await secureSend(method: method, url: requestURL, target: target, body: body, over: secure)
             }
         }
-        var request = URLRequest(url: requestURL)
+        let (data, response) = try await authorizedSend(Self.request(method: method, url: requestURL, body: body))
+        return try Self.checked(data, response)
+    }
+
+    private static func request(method: String, url: URL, body: Data?) -> URLRequest {
+        var request = URLRequest(url: url)
         request.httpMethod = method
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await authorizedSend(request)
+        return request
+    }
+
+    private static func checked(_ data: Data, _ response: HTTPURLResponse) throws -> (Data, HTTPURLResponse) {
         guard (200...299).contains(response.statusCode) else {
             throw APIError(code: response.statusCode, errorBody: String(decoding: data, as: UTF8.self))
         }

@@ -22,7 +22,7 @@ import { stripControls } from '../../terminal/terminalPaste';
 import { CollapseIcon, ExpandIcon } from '../chat/ChatIcons';
 import { TemplateEditorDialog } from '../templates/TemplateEditorDialog';
 import { useSaveTemplate } from '../templates/useSaveTemplate';
-import { useAgentBlock } from '../agents/AgentEncryption';
+import { AgentBlockNotice, useAgentBlock, useApprovalDialog } from '../agents/AgentEncryption';
 import { ConnectionOverlay, overlayMessage } from './ConnectionOverlay';
 import { useSessionGitMenu } from './git/useSessionGitMenu';
 import { JumpToBottom } from './JumpToBottom';
@@ -157,8 +157,18 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
   const running = isSessionRunning(view.status);
   // While the socket is down, a blocking state of the secure channel says why.
   const block = useAgentBlock(model.agentId);
+  // Outside the notice: an approval pins the computer and the notice goes.
+  const approval = useApprovalDialog();
   const socketDown = view.channelStopped || (!view.suspended && view.connection === 'connecting');
-  const overlay = socketDown && block !== null ? block.message : overlayMessage(view);
+  // A computer in strict mode lets in only enrolled devices: the full notice
+  // with its two ways in, as above the session list, instead of the chip.
+  const strictBlock = socketDown && block?.strictRequired === true ? block : null;
+  const overlay =
+    strictBlock !== null
+      ? null
+      : socketDown && block !== null
+        ? block.message
+        : overlayMessage(view);
   // `replayPainting` mirrors the model's own `pendingReplayWrites` term: after
   // `'e'` the connection flips live synchronously while the parser is still
   // consuming replayed history, so without it the screen would offer an enabled
@@ -311,6 +321,11 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
             </MenuButton>
           )}
         </header>
+
+        {strictBlock !== null && (
+          <AgentBlockNotice block={strictBlock} onApproveFromOtherDevice={approval.open} />
+        )}
+        {approval.dialog}
 
         <div className="terminal-stage">
           <TerminalSurface model={model} id={surfaceId} />

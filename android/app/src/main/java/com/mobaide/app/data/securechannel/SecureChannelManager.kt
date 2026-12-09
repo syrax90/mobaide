@@ -55,6 +55,8 @@ data class SecureChannelSnapshot(
     val keyChanged: Set<String> = emptySet(),
     /** The agents whose open result was `browsers_refused`. */
     val browsersRefused: Set<String> = emptySet(),
+    /** The agents with no pin that refused a plaintext connection of this device: they are in strict mode. */
+    val strictMode: Set<String> = emptySet(),
     /**
      * Agent ID → the name of the device that approved this device while the
      * agent was offline. Until the agent's first open result `ok`, a
@@ -115,7 +117,8 @@ class SecureChannelManager(
     private val pendingDeletes: PendingKeyDeletes = InMemoryPendingKeyDeletes(),
     /** The order queue and the approval marks of each account: deleted with its keys. */
     private val accountState: SecureChannelAccountStore? = null,
-) : SecureChannelMonitor {
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) : SecureChannelMonitor, StrictModeGate {
 
     private class Loaded(
         val userId: String,
@@ -134,6 +137,10 @@ class SecureChannelManager(
     private var keyChanged = emptySet<String>()
     private var browsersRefused = emptySet<String>()
     private var approvalPending = emptyMap<String, String>()
+    private var strictMode = emptySet<String>()
+
+    // Agent ID → when the last plaintext try to that agent in strict mode started.
+    private val strictTries = HashMap<String, Long>()
     private val listeners = ArrayList<(String?) -> Unit>()
 
     private val _snapshot = MutableStateFlow(SecureChannelSnapshot())
@@ -268,6 +275,8 @@ class SecureChannelManager(
         removed = removed - agentId
         keyChanged = keyChanged - agentId
         browsersRefused = browsersRefused - agentId
+        strictMode = strictMode - agentId
+        strictTries.remove(agentId)
         publish()
     }
 
@@ -335,6 +344,7 @@ class SecureChannelManager(
         keyChanged = emptySet()
         browsersRefused = emptySet()
         approvalPending = emptyMap()
+        clearStrictMode()
         publish()
         deleted || marked
     }
@@ -408,6 +418,37 @@ class SecureChannelManager(
                 publish()
             }
         }
+    }
+
+    override fun secureChannelRequired(agentId: String) {
+        if (!isValidAgentId(agentId)) return
+        synchronized(lock) {
+            strictTries[agentId] = nowMs()
+            if (agentId !in strictMode) {
+                strictMode = strictMode + agentId
+                publish()
+            }
+        }
+    }
+
+    override fun plaintextServed(agentId: String) {
+        synchronized(lock) {
+            strictTries.remove(agentId)
+            if (agentId in strictMode) {
+                strictMode = strictMode - agentId
+                publish()
+            }
+        }
+    }
+
+    override fun claimPlaintextTry(agentId: String): Long = synchronized(lock) {
+        val last = strictTries[agentId] ?: return 0L
+        val now = nowMs()
+        val wait = last + StrictModeGate.STRICT_RETRY_MS - now
+        // A clock that moved back must not hold the agent for longer than one window.
+        if (wait in 1..StrictModeGate.STRICT_RETRY_MS) return wait
+        strictTries[agentId] = now
+        0L
     }
 
     private fun saveApprovalMarks(userId: String) {
@@ -490,7 +531,13 @@ class SecureChannelManager(
         keyChanged = emptySet()
         browsersRefused = emptySet()
         approvalPending = emptyMap()
+        clearStrictMode()
         publish()
+    }
+
+    private fun clearStrictMode() {
+        strictMode = emptySet()
+        strictTries.clear()
     }
 
     private fun publish() {
@@ -505,6 +552,7 @@ class SecureChannelManager(
             keyChanged = keyChanged,
             browsersRefused = browsersRefused,
             approvalPending = if (keys != null) approvalPending else emptyMap(),
+            strictMode = strictMode,
         )
     }
 

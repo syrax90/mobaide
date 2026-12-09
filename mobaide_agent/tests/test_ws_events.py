@@ -175,15 +175,18 @@ class TestWsEventsLiveForwarding:
         with test_client.websocket_connect(
             f"/ws/events?token={auth_token}",
         ) as ws:
-            frames = [ws.receive_json() for _ in range(5)]
+            frames = [ws.receive_json() for _ in range(6)]
             assert [f["type"] for f in frames] == [
                 "sessions.changed",
                 "projects.changed",
                 "autoscan.list.changed",
                 "voice.changed",
                 "agent_settings.changed",
+                "custom_agent_types.changed",
             ]
-            assert frames[-1]["payload"]["keep_awake"]["state"] == "off"
+            assert frames[4]["payload"]["keep_awake"]["state"] == "off"
+            # The computer keeps its own types: the list comes with the rest.
+            assert frames[5]["payload"] == {"types": [], "import_done": False}
 
             # A lost change would leave nothing queued: the marker keeps the
             # next read from blocking forever.

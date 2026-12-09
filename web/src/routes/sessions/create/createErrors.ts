@@ -76,20 +76,25 @@ function describe(error: unknown): string {
 export function classifyCreateError(
   error: unknown,
   request: { cli?: string | null },
-  /** `encrypted`: this device has a pinned key for the computer. */
-  computer: { encrypted?: boolean } = {},
+  /**
+   * `encrypted`: this device has a pinned key for the computer.
+   * `localCustomTypes`: the computer keeps its own custom agent types.
+   */
+  computer: { encrypted?: boolean; localCustomTypes?: boolean } = {},
 ): CreateFailure {
   const body = isApiError(error) ? error.body : undefined;
 
   if (
     computer.encrypted === true &&
+    computer.localCustomTypes !== true &&
     isApiError(error) &&
     error.status === 400 &&
     request.cli?.startsWith('custom_') === true
   ) {
-    // By contract, not a fault: the launch command of a custom type comes from
-    // the relay, and the relay cannot write into the secure channel. The agent
-    // answers 400 until the command can come from the computer itself.
+    // By contract, not a fault: an agent that does not keep its own custom
+    // agent types takes the command from the relay, and the relay cannot write
+    // into the secure channel. Such an agent answers 400; a newer one finds
+    // the command itself.
     return { kind: 'customTypeOnEncrypted', message: ENCRYPTION_COPY.customTypeOnEncrypted };
   }
 

@@ -412,6 +412,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/custom-agent-types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Custom Agent Types */
+        get: operations["list_custom_agent_types_api_custom_agent_types_get"];
+        put?: never;
+        /** Create Custom Agent Type */
+        post: operations["create_custom_agent_type_api_custom_agent_types_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/custom-agent-types/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Custom Agent Types */
+        post: operations["import_custom_agent_types_api_custom_agent_types_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/custom-agent-types/{type_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Custom Agent Type */
+        delete: operations["delete_custom_agent_type_api_custom_agent_types__type_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Custom Agent Type */
+        patch: operations["update_custom_agent_type_api_custom_agent_types__type_id__patch"];
+        trace?: never;
+    };
     "/api/fs/dirs": {
         parameters: {
             query?: never;
@@ -2115,6 +2168,13 @@ export interface components {
              */
             allow_all: boolean;
         };
+        /** CreateCustomAgentTypeRequest */
+        CreateCustomAgentTypeRequest: {
+            /** Command */
+            command: string;
+            /** Name */
+            name: string;
+        };
         /** CreateSessionRequest */
         CreateSessionRequest: {
             antigravity_options?: components["schemas"]["AntigravityOptionsModel"] | null;
@@ -2198,6 +2258,26 @@ export interface components {
              * @default false
              */
             force: boolean;
+        };
+        /** CustomAgentType */
+        CustomAgentType: {
+            /** Command */
+            command: string;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** CustomAgentTypesResponse */
+        CustomAgentTypesResponse: {
+            /** Import Done */
+            import_done: boolean;
+            /** Types */
+            types: components["schemas"]["CustomAgentType"][];
         };
         /**
          * FsDirsResponse
@@ -3122,6 +3202,42 @@ export interface components {
             detail?: components["schemas"]["ValidationError"][];
         };
         /**
+         * ImportCustomAgentTypeItem
+         * @description One type of the account list. Each item is checked on its own, so a
+         *     bad item is skipped and does not refuse the others.
+         */
+        ImportCustomAgentTypeItem: {
+            /** Command */
+            command?: unknown;
+            /** Id */
+            id?: unknown;
+            /** Name */
+            name?: unknown;
+        };
+        /** ImportCustomAgentTypesRequest */
+        ImportCustomAgentTypesRequest: {
+            /** Types */
+            types: components["schemas"]["ImportCustomAgentTypeItem"][];
+        };
+        /** ImportCustomAgentTypesResponse */
+        ImportCustomAgentTypesResponse: {
+            /** Import Done */
+            import_done: boolean;
+            /** Imported */
+            imported: string[];
+            /** Skipped */
+            skipped: components["schemas"]["ImportSkip"][];
+            /** Types */
+            types: components["schemas"]["CustomAgentType"][];
+        };
+        /** ImportSkip */
+        ImportSkip: {
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
          * JunieOptionsModel
          * @description Wire DTO for Junie CLI launch options (see :class:`JunieOptions`).
          */
@@ -3494,6 +3610,16 @@ export interface components {
              * @default bearer
              */
             token_type: string;
+        };
+        /**
+         * UpdateCustomAgentTypeRequest
+         * @description Omitted or null fields stay as they are; a blank field is an error.
+         */
+        UpdateCustomAgentTypeRequest: {
+            /** Command */
+            command?: string | null;
+            /** Name */
+            name?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -4513,6 +4639,156 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CodexLoginResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_custom_agent_types_api_custom_agent_types_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentTypesResponse"];
+                };
+            };
+        };
+    };
+    create_custom_agent_type_api_custom_agent_types_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCustomAgentTypeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentType"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_custom_agent_types_api_custom_agent_types_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportCustomAgentTypesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportCustomAgentTypesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_custom_agent_type_api_custom_agent_types__type_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                type_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_custom_agent_type_api_custom_agent_types__type_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                type_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCustomAgentTypeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentType"];
                 };
             };
             /** @description Validation Error */

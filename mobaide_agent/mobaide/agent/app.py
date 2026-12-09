@@ -72,7 +72,7 @@ from mobaide.voice.models import VOICE_CAPABILITIES
 from mobaide.voice.router import router as voice_router
 from mobaide.voice.service import VoiceService
 from mobaide.secure_channel.state import load_secure_channel_state
-from mobaide.secure_channel.store import secure_channel_dir
+from mobaide.secure_channel.store import SecureSettings, secure_channel_dir
 
 from .auth.jwt_service import JwtService
 from .auth.router import router as auth_router
@@ -80,6 +80,10 @@ from .auth.user_store import UserStore
 from .autoscan.router import router as autoscan_router
 from .autoscan.router import ws_router as autoscan_ws_router
 from .codex.router import router as codex_router
+from .custom_types.models import CUSTOM_AGENT_TYPES_CAPABILITIES
+from .custom_types.router import router as custom_agent_types_router
+from .custom_types.store import FILE_NAME as CUSTOM_AGENT_TYPES_FILE_NAME
+from .custom_types.store import CustomAgentTypesStore
 from .config import AgentConfig, migrate_stored_host
 from .git.changes_jobs import job_registry
 from .git.delete_jobs import delete_job_registry
@@ -342,6 +346,7 @@ async def _start_relay_in_process(
         app_state=app.state,
         allow_insecure_ws=allow_insecure_ws,
         secure_channel=getattr(app.state, "secure_channel", None),
+        secure_settings=getattr(app.state, "secure_settings", None),
     )
     if updater is not None:
         relay_client.set_manifest_update_callback(updater.consider_manifest)
@@ -507,6 +512,11 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         # the authority on which device may open a secure channel.
         app.state.secure_channel = await asyncio.to_thread(
             load_secure_channel_state, state_prefix(test_mode=config.is_test_mode)
+        )
+        app.state.secure_settings = (
+            app.state.secure_channel.settings
+            if app.state.secure_channel is not None
+            else SecureSettings(secure_channel_dir(state_prefix(test_mode=config.is_test_mode)))
         )
         app.state.pairing_task = None
         if relay_cfg is not None and not pairing_pending:
@@ -842,6 +852,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     app.state.autoscan_templates = AutoScanTemplatesStore(
         Path(config.projects_store_path).with_name(TEMPLATES_FILE_NAME)
     )
+    app.state.custom_agent_types = CustomAgentTypesStore(
+        Path(config.projects_store_path).with_name(CUSTOM_AGENT_TYPES_FILE_NAME)
+    )
 
     # Worktree manager is always wired so Standard-mode sessions can create
     # worktrees regardless of whether auto-scan is configured. The worktree
@@ -1078,6 +1091,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     app.include_router(codex_router)
     app.include_router(hooks_router)
     app.include_router(workspaces_router)
+    app.include_router(custom_agent_types_router)
     app.include_router(fs_router)
     app.include_router(session_files_router)
     app.include_router(git_router)
@@ -1145,6 +1159,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                     build_chat_capabilities, app.state.chat_agents
                 ),
                 "agent_settings": AGENT_SETTINGS_CAPABILITIES,
+                "custom_agent_types": CUSTOM_AGENT_TYPES_CAPABILITIES,
             },
             "latest_agent_version": newer_version(
                 (manifest or {}).get("version"), __version__

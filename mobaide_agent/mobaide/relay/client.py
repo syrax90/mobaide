@@ -214,8 +214,29 @@ from mobaide import __version__
 from mobaide.secure_channel.connections import CLOSE_OPEN_REFUSED, SecureConnections
 from mobaide.secure_channel.orders import is_secure_api_path
 from mobaide.secure_channel.state import SecureChannelState
+from mobaide.secure_channel.store import SecureSettings
+from mobaide.agent.custom_types.models import (
+    CUSTOM_AGENT_TYPES_CAPABILITIES,
+    CUSTOM_AGENT_TYPES_EVENT,
+    CreateCustomAgentTypeRequest,
+    ImportCustomAgentTypesRequest,
+    UpdateCustomAgentTypeRequest,
+)
+from mobaide.agent.custom_types.store import CustomAgentTypesStore
+from mobaide.agent.custom_types.service import (
+    NOT_FOUND_DETAIL as CUSTOM_TYPE_NOT_FOUND,
+    CustomTypeConflict,
+    CustomTypeNotFound,
+    create_type as create_custom_type,
+    delete_type as delete_custom_type,
+    import_types as import_custom_types,
+    list_payload as custom_types_payload,
+    resolve_launch as resolve_custom_launch,
+    update_type as update_custom_type,
+)
 from .config import RelayConfig
 from .secure_handlers import (
+    SECURE_STREAM_PREFIX,
     RequestIdMemory,
     open_secure_handler,
     record_device_enrolled,
@@ -408,6 +429,17 @@ _STATE_MAP = {
 
 MAX_AUTOSCAN_STREAMS = 10
 
+# The answer of an agent in strict mode to a plaintext request of the relay.
+SECURE_CHANNEL_REQUIRED = "secure_channel_required"
+# How often a tunnel reads the mode, so a change at the computer applies soon.
+MODE_WATCH_SECONDS = 2.0
+
+
+class _RelayInput(bytes):
+    """Session input that the relay sent in plaintext. Secure input shares the
+    session's input queue; strict mode drops only this kind, also when it was
+    queued before the mode changed."""
+
 UNKNOWN_SESSION_NOTIFY_CAP = 256
 
 
@@ -511,14 +543,17 @@ async def session_event_frame(
     return None
 
 
-def _attention_user_event(payload: object) -> dict[str, object] | None:
-    """Build the CH_CONTROL ``user_event`` message for a ``session.attention``
-    bus event, or ``None`` when the bus payload is malformed.
+def _attention_user_event(
+    payload: object, *, plaintext_copy: bool = True
+) -> dict[str, object] | None:
+    """Build the CH_CONTROL ``user_event`` wake notice for a
+    ``session.attention`` bus event, or ``None`` when the bus payload is
+    malformed.
 
-    CH_EVENTS stays server-opaque; this slim duplicate on the control channel
-    is what lets the central server broadcast the attention as a user-scoped
-    event and fall back to an APNs push when no user socket is live. The
-    server stamps ``agent_id`` itself, so it is deliberately absent here.
+    The full alert goes to devices inside the secure channel; this notice only
+    lets the relay wake a device. ``plaintext_copy`` adds the title and the
+    workspace for apps from before the secure channel; strict mode leaves them
+    out. The server stamps ``agent_id`` itself, so it is absent here.
     """
     if not isinstance(payload, dict):
         return None
@@ -532,10 +567,11 @@ def _attention_user_event(payload: object) -> dict[str, object] | None:
     if not isinstance(reason, str) or not reason:
         return None
     slim: dict[str, object] = {"session_id": session_id, "reason": reason}
-    for key in ("title", "project_name", "exit_reason", "kind", "kind_label"):
-        value = session.get(key)
-        if value is not None:
-            slim[key] = value
+    if plaintext_copy:
+        for key in ("title", "project_name", "exit_reason", "kind", "kind_label"):
+            value = session.get(key)
+            if value is not None:
+                slim[key] = value
     # Never the request's title: it can hold the command itself, and an APNs
     # alert built from this payload passes through Apple.
     request = session.get("attention_request")
@@ -571,6 +607,7 @@ class RelayClient:
         app_state: Any,  # FastAPI app.state (for fanout access)
         allow_insecure_ws: bool = False,
         secure_channel: SecureChannelState | None = None,
+        secure_settings: SecureSettings | None = None,
     ) -> None:
         self._config = config
         self._session_manager = session_manager
@@ -679,6 +716,14 @@ class RelayClient:
         # half-run request with a claimed ID would answer a repeat with a
         # false "it ran". Only stop() cancels them.
         self._secure_request_tasks: set[asyncio.Task] = set()
+        # The mode is read also when the key store is unusable: strict mode
+        # then refuses everything, which is the safe side.
+        self._secure_settings = (
+            secure_channel.settings if secure_channel is not None else secure_settings
+        )
+        self._strict = self._read_strict_mode()
+        self._mode_watch_task: asyncio.Task | None = None
+        self._mode_notice_tasks: set[asyncio.Task] = set()
         if secure_channel is not None:
             self._secure = SecureConnections(
                 agent_id=lambda: self._config.agent_id,
@@ -722,6 +767,7 @@ class RelayClient:
             *self._version_proxy_tasks,
             *self._session_create_tasks,
             *self._secure_request_tasks,
+            *self._mode_notice_tasks,
         ]:
             task.cancel()
         if self._task and not self._task.done():
@@ -839,6 +885,9 @@ class RelayClient:
             )
             self._session_watch_task = asyncio.create_task(
                 self._watch_session_changes(ws), name="relay-session-watch"
+            )
+            self._mode_watch_task = asyncio.create_task(
+                self._watch_mode(), name="relay-mode-watch"
             )
 
             await self._bridge_existing_sessions(ws)
@@ -961,7 +1010,11 @@ class RelayClient:
         list_listeners_before = self._plaintext_sessions_list
         self._plaintext_events = count(ctrl.get("events"))
         self._plaintext_sessions_list = count(ctrl.get("sessions_list"))
-        if not list_listeners_before and self._plaintext_sessions_list:
+        if (
+            not list_listeners_before
+            and self._plaintext_sessions_list
+            and not self.check_strict_mode()
+        ):
             # A list client that stayed connected through a new tunnel has
             # no other way to get the current list.
             self._spawn_plaintext_session_list()
@@ -997,22 +1050,97 @@ class RelayClient:
         task.add_done_callback(self._plaintext_list_tasks.discard)
 
     def _plaintext_session_wanted(self, session_id: str) -> bool:
+        if self._strict:
+            return False
         return not self._plaintext_demand or session_id in self._plaintext_sessions
 
     def _plaintext_events_wanted(self) -> bool:
+        if self._strict:
+            return False
         return not self._plaintext_demand or self._plaintext_events > 0
 
     def _plaintext_sessions_list_wanted(self) -> bool:
+        if self._strict:
+            return False
         return not self._plaintext_demand or self._plaintext_sessions_list > 0
 
     def _handshake_capabilities(self) -> dict[str, bool]:
-        capabilities: dict[str, bool] = {}
+        capabilities: dict[str, bool] = {"custom_agent_types": True}
         if self._on_uninstall_requested:
             capabilities["uninstall"] = True
         if self._secure is not None:
             capabilities["secure_channel"] = True
             capabilities["device_orders"] = True
+        self._strict = self._read_strict_mode()
+        if self._strict:
+            capabilities["strict_mode"] = True
         return capabilities
+
+    def _read_strict_mode(self) -> bool:
+        settings = self._secure_settings
+        if not isinstance(settings, SecureSettings):
+            return False
+        try:
+            return settings.strict_mode
+        except Exception:
+            logger.exception("relay.secure_mode_read_failed — treating as strict")
+            return True
+
+    def check_strict_mode(self) -> bool:
+        """Read the mode now, act on a change, and return it."""
+        strict = self._read_strict_mode()
+        if strict == self._strict:
+            return strict
+        self._strict = strict
+        logger.info("relay.secure_mode strict=%s", strict)
+        notices: list[dict] = [{"type": "secure_mode", "strict": strict}]
+        if strict:
+            notices.extend(self._stop_plaintext_inputs())
+        ws = self._ws
+        if ws is not None:
+            task = asyncio.create_task(
+                self._send_controls_live(notices, ws), name="relay-secure-mode-notice"
+            )
+            self._mode_notice_tasks.add(task)
+            task.add_done_callback(self._mode_notice_tasks.discard)
+        return strict
+
+    def _stop_plaintext_inputs(self) -> list[dict]:
+        """Stop the plaintext Auto Scan streams and return the
+        ``close_autoscan`` notices for the relay. Secure streams (keys
+        ``secure:…``) keep running. Queued plaintext session input is
+        dropped by the input pump (``_RelayInput``)."""
+        notices: list[dict] = []
+        # Only plaintext subscriptions have an inbox here.
+        for subscription_id in list(self._autoscan_inboxes):
+            task = self._autoscan_streams.get(subscription_id)
+            if task is not None and not task.done():
+                task.cancel()
+            notices.append({
+                "type": "close_autoscan",
+                "subscription_id": subscription_id,
+                "reason": SECURE_CHANNEL_REQUIRED,
+            })
+        return notices
+
+    async def _send_controls_live(self, messages: list[dict], ws: ClientConnection) -> None:
+        for message in messages:
+            await self._send_control_live(message, ws)
+
+    def _strict_refuses(self, what: str) -> bool:
+        """True when strict mode refuses this plaintext message of the relay."""
+        if not self.check_strict_mode():
+            return False
+        logger.info("relay.strict_mode_refused type=%s", what)
+        return True
+
+    async def _watch_mode(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(MODE_WATCH_SECONDS)
+                self.check_strict_mode()
+        except asyncio.CancelledError:
+            pass
 
     async def _send_secure_frame(self, connection_id: str, data: bytes) -> None:
         """Put one handshake message or one record of a secure connection on the tunnel."""
@@ -1064,9 +1192,12 @@ class RelayClient:
             return
 
         if channel == CH_SESSION_IO:
-            self._enqueue_session_input(session_id, payload, ws)
+            # A fresh read (one stat): relay input is a command sink.
+            if not self.check_strict_mode():
+                self._enqueue_session_input(session_id, _RelayInput(payload), ws)
         elif channel == CH_AUTOSCAN:
-            self._deliver_autoscan_inbound(session_id, payload)
+            if not self.check_strict_mode():
+                self._deliver_autoscan_inbound(session_id, payload)
         elif channel == CH_SECURE:
             if self._secure is not None:
                 self._secure.handle_frame(session_id, payload)
@@ -1121,15 +1252,37 @@ class RelayClient:
             await self._send_heartbeat(ws)
 
         elif msg_type == "create_session":
-            self._spawn_legacy_session_create(ctrl, ws)
+            if self._strict_refuses(msg_type):
+                await self._send_control_live({
+                    "type": "session_create_failed",
+                    "session_id": ctrl.get("session_id", ""),
+                    "error": SECURE_CHANNEL_REQUIRED,
+                }, ws)
+            else:
+                self._spawn_legacy_session_create(ctrl, ws)
 
         elif msg_type == "stop_session":
-            await self._handle_stop_session(ctrl, ws)
+            if self._strict_refuses(msg_type):
+                await self._send_control_live({
+                    "type": "session_stop_failed",
+                    "session_id": ctrl.get("session_id", ""),
+                    "error": SECURE_CHANNEL_REQUIRED,
+                }, ws)
+            else:
+                await self._handle_stop_session(ctrl, ws)
 
         elif msg_type == "proxy_request":
             # Only the request channel sets a reply target; the relay cannot.
             ctrl.pop("_reply", None)
-            await self._route_proxy_request(ctrl, ws)
+            if self._strict_refuses(msg_type):
+                await self._deliver_proxy_response(ctrl, {
+                    "type": "proxy_response",
+                    "request_id": ctrl.get("request_id", ""),
+                    "status": 403,
+                    "body": {"detail": SECURE_CHANNEL_REQUIRED},
+                }, ws)
+            else:
+                await self._route_proxy_request(ctrl, ws)
 
         elif msg_type == "plaintext_streams":
             self._handle_plaintext_streams(ctrl)
@@ -1149,19 +1302,27 @@ class RelayClient:
                 self._secure.handle_close(ctrl)
 
         elif msg_type == "open_autoscan":
-            await self._handle_open_autoscan(ctrl, ws)
+            subscription_id = ctrl.get("subscription_id")
+            if not self._strict_refuses(msg_type):
+                await self._handle_open_autoscan(ctrl, ws)
+            elif isinstance(subscription_id, str) and subscription_id:
+                await self._send_autoscan_close(
+                    ws, subscription_id, reason=SECURE_CHANNEL_REQUIRED
+                )
 
         elif msg_type == "close_autoscan":
             self._handle_close_autoscan(ctrl)
 
         elif msg_type == "mobile_session_attach":
-            await self._handle_mobile_attach(ctrl, ws)
+            if not self._strict_refuses(msg_type):
+                await self._handle_mobile_attach(ctrl, ws)
 
         elif msg_type == "mobile_session_detach":
             self._handle_mobile_detach(ctrl)
 
         elif msg_type == "request_events_snapshot":
-            await self._handle_request_events_snapshot(ws)
+            if not self._strict_refuses(msg_type):
+                await self._handle_request_events_snapshot(ws)
 
         elif msg_type == "agent_manifest_update":
             manifest = {
@@ -1364,6 +1525,15 @@ class RelayClient:
                 )
             except Exception:
                 logger.exception("relay.events_snapshot.agent_settings_failed")
+
+        custom_types = getattr(self._app_state, "custom_agent_types", None)
+        if isinstance(custom_types, CustomAgentTypesStore):
+            try:
+                events.append(
+                    (CUSTOM_AGENT_TYPES_EVENT, custom_types_payload(custom_types))
+                )
+            except Exception:
+                logger.exception("relay.events_snapshot.custom_agent_types_failed")
         return events
 
     def _handle_mobile_detach(self, ctrl: dict) -> None:
@@ -1392,8 +1562,13 @@ class RelayClient:
         per-subscription inbox.
         """
         subscription_id = ctrl.get("subscription_id")
-        if not subscription_id:
+        if not isinstance(subscription_id, str) or not subscription_id:
             logger.warning("relay.autoscan.open_missing_subscription_id")
+            return
+        if subscription_id.startswith(SECURE_STREAM_PREFIX):
+            # That key space belongs to the secure streams of enrolled devices.
+            logger.warning("relay.autoscan.open_reserved_subscription_id")
+            await self._send_autoscan_close(ws, subscription_id, reason="invalid_subscription")
             return
         if subscription_id in self._autoscan_streams:
             logger.warning(
@@ -1433,6 +1608,8 @@ class RelayClient:
         header = bytes([CH_AUTOSCAN, len(sid_bytes)]) + sid_bytes
 
         async def send_text(text: str) -> None:
+            if self._strict:
+                return
             await ws.send(header + text.encode("utf-8"))
 
         async def receive_text() -> str:
@@ -1492,7 +1669,11 @@ class RelayClient:
     def _handle_close_autoscan(self, ctrl: dict) -> None:
         """Cancel the stream task for a subscription id; best-effort cleanup."""
         subscription_id = ctrl.get("subscription_id")
-        if not subscription_id:
+        if not isinstance(subscription_id, str) or not subscription_id:
+            return
+        if subscription_id not in self._autoscan_inboxes:
+            # Only plaintext streams are the relay's to close; a secure stream
+            # (key ``secure:…``) ends with its device connection.
             return
         task = self._autoscan_streams.get(subscription_id)
         if task is not None and not task.done():
@@ -1664,6 +1845,21 @@ class RelayClient:
                 await self._send_control_live(resp, ws)
                 return
 
+        try:
+            custom_command, custom_label = resolve_custom_launch(
+                getattr(self._app_state, "custom_agent_types", None),
+                ctrl.get("cli"),
+                ctrl.get("resolved_command"),
+                ctrl.get("resolved_name"),
+            )
+        except CustomTypeNotFound:
+            await self._send_control_live({
+                "type": "session_create_failed",
+                "session_id": session_id,
+                "error": CUSTOM_TYPE_NOT_FOUND,
+            }, ws)
+            return
+
         ctrl_cwd = ctrl.get("cwd")
         ctrl_workspace_name = ctrl.get("project_name")
         if ctrl_workspace_name is None and ctrl_cwd is not None:
@@ -1701,7 +1897,7 @@ class RelayClient:
                 ctrl.get("command"),
                 ctrl.get("env"),
                 resolve_default_shell(),
-                resolved_command=ctrl.get("resolved_command"),
+                resolved_command=custom_command,
                 opencode_options=opencode_options,
                 copilot_options=copilot_options,
                 cursor_options=cursor_options,
@@ -1720,7 +1916,6 @@ class RelayClient:
             }
             await self._send_control_live(resp, ws)
             return
-        resolved_name = ctrl.get("resolved_name")
         raw_resume = ctrl.get("chat_resume_id")
         chat_resume_id = raw_resume if isinstance(raw_resume, str) else None
         chat_error = chat_request_error(
@@ -1758,11 +1953,7 @@ class RelayClient:
             branch_name=ctrl.get("branch_name"),
             base_branch=ctrl.get("base_branch"),
             kind=kind,
-            kind_label=(
-                resolved_name
-                if isinstance(kind, str) and isinstance(resolved_name, str)
-                else None
-            ),
+            kind_label=custom_label if isinstance(kind, str) else None,
             ui="chat" if ctrl.get("ui") == "chat" else "terminal",
             chat_resume_id=chat_resume_id,
         )
@@ -1980,6 +2171,14 @@ class RelayClient:
         """The ``proxy_response`` message for a proxied request, with every
         error mapped to its status."""
         request_id = ctrl.get("request_id", "")
+        if not callable(ctrl.get("_reply")) and self._strict_refuses("proxy_request"):
+            # A relay request that waited in line while strict mode turned on.
+            return {
+                "type": "proxy_response",
+                "request_id": request_id,
+                "status": 403,
+                "body": {"detail": SECURE_CHANNEL_REQUIRED},
+            }
         method = ctrl.get("method", "GET").upper()
         path: str = ctrl.get("path", "")
         body: dict | None = ctrl.get("body")
@@ -2146,6 +2345,7 @@ class RelayClient:
                             getattr(self._app_state, "chat_agents", None) or {},
                         ),
                         "agent_settings": AGENT_SETTINGS_CAPABILITIES,
+                        "custom_agent_types": CUSTOM_AGENT_TYPES_CAPABILITIES,
                     },
                     "latest_agent_version": newer_version(
                         (manifest or {}).get("version"), __version__
@@ -2252,6 +2452,15 @@ class RelayClient:
                 else None
             )
             try:
+                custom_command, custom_label = resolve_custom_launch(
+                    getattr(self._app_state, "custom_agent_types", None),
+                    parsed.cli,
+                    parsed.resolved_command,
+                    parsed.resolved_name,
+                )
+            except CustomTypeNotFound:
+                return {"status": 404, "body": {"detail": CUSTOM_TYPE_NOT_FOUND}}
+            try:
                 (
                     kind,
                     spawn_command,
@@ -2272,7 +2481,7 @@ class RelayClient:
                     parsed.command,
                     parsed.env,
                     resolve_default_shell(),
-                    resolved_command=parsed.resolved_command,
+                    resolved_command=custom_command,
                     opencode_options=opencode_options,
                     copilot_options=copilot_options,
                     cursor_options=cursor_options,
@@ -2309,9 +2518,7 @@ class RelayClient:
                 branch_name=parsed.branch_name,
                 base_branch=parsed.base_branch,
                 kind=kind,
-                kind_label=(
-                    parsed.resolved_name if isinstance(kind, str) else None
-                ),
+                kind_label=custom_label if isinstance(kind, str) else None,
                 ui=parsed.ui or "terminal",
                 chat_resume_id=parsed.chat_resume_id,
             )
@@ -2388,6 +2595,10 @@ class RelayClient:
         workspaces_resp = await self._dispatch_workspaces(method, path, body)
         if workspaces_resp is not None:
             return workspaces_resp
+
+        custom_types_resp = self._dispatch_custom_agent_types(method, path, body)
+        if custom_types_resp is not None:
+            return custom_types_resp
 
         git_resp = await self._dispatch_git(method, path, body, query)
         if git_resp is not None:
@@ -2561,6 +2772,61 @@ class RelayClient:
             "status": 404,
             "body": {"detail": f"Unknown proxy route: {method} {path}"},
         }
+
+    def _dispatch_custom_agent_types(
+        self, method: str, path: str, body: dict | None
+    ) -> dict | None:
+        """Handle ``/api/custom-agent-types`` through the shared service, or
+        return ``None`` for another path."""
+        prefix = "/api/custom-agent-types"
+        if path != prefix and not path.startswith(prefix + "/"):
+            return None
+        store = getattr(self._app_state, "custom_agent_types", None)
+        if not isinstance(store, CustomAgentTypesStore):
+            return {"status": 500, "body": {"detail": "custom agent types store not configured"}}
+        event_bus = getattr(self._app_state, "event_bus", None)
+        rest = path[len(prefix):]
+
+        def invalid(exc: ValidationError) -> dict:
+            return {"status": 422, "body": {"detail": _scrub_validation_errors(exc)}}
+
+        try:
+            if rest == "" and method == "GET":
+                return {"status": 200, "body": custom_types_payload(store)}
+            if rest == "" and method == "POST":
+                try:
+                    create = CreateCustomAgentTypeRequest.model_validate(body or {})
+                except ValidationError as exc:
+                    return invalid(exc)
+                row = create_custom_type(store, create, event_bus=event_bus, actor=None)
+                return {"status": 201, "body": row}
+            if rest == "/import" and method == "POST":
+                try:
+                    batch = ImportCustomAgentTypesRequest.model_validate(body or {})
+                except ValidationError as exc:
+                    return invalid(exc)
+                return {
+                    "status": 200,
+                    "body": import_custom_types(store, batch, event_bus=event_bus, actor=None),
+                }
+            m = re.fullmatch(r"/([^/]+)", rest)
+            if m and method == "PATCH":
+                try:
+                    update = UpdateCustomAgentTypeRequest.model_validate(body or {})
+                except ValidationError as exc:
+                    return invalid(exc)
+                row = update_custom_type(
+                    store, m.group(1), update, event_bus=event_bus, actor=None
+                )
+                return {"status": 200, "body": row}
+            if m and method == "DELETE":
+                delete_custom_type(store, m.group(1), event_bus=event_bus, actor=None)
+                return {"status": 204, "body": None}
+        except CustomTypeNotFound:
+            return {"status": 404, "body": {"detail": CUSTOM_TYPE_NOT_FOUND}}
+        except CustomTypeConflict as exc:
+            return {"status": 409, "body": {"detail": str(exc)}}
+        return {"status": 405, "body": {"detail": "Method Not Allowed"}}
 
     async def _dispatch_workspaces(
         self,
@@ -3483,6 +3749,8 @@ class RelayClient:
         try:
             while True:
                 payload = await queue.get()
+                if isinstance(payload, _RelayInput) and self.check_strict_mode():
+                    continue
                 try:
                     await self._handle_session_input(session_id, payload, ws)
                 except Exception as exc:
@@ -3755,13 +4023,19 @@ class RelayClient:
         try:
             while True:
                 event = await q.get()
+                attention = event.type == "session.attention"
+                if attention:
+                    # Alerts carry titles: read the mode fresh, not the cache.
+                    self.check_strict_mode()
                 if self._plaintext_events_wanted():
                     payload = orjson.dumps(
                         {"type": event.type, "payload": event.payload}
                     )
                     await ws.send(encode(CH_EVENTS, "", payload))
-                if event.type == "session.attention":
-                    ctrl = _attention_user_event(event.payload)
+                if attention:
+                    ctrl = _attention_user_event(
+                        event.payload, plaintext_copy=not self._strict
+                    )
                     if ctrl is not None:
                         await ws.send(
                             encode(CH_CONTROL, "", orjson.dumps(ctrl))
@@ -3794,6 +4068,7 @@ class RelayClient:
             self._event_fwd_task,
             self._sesslist_fwd_task,
             self._session_watch_task,
+            self._mode_watch_task,
         ]:
             if t and not t.done():
                 t.cancel()

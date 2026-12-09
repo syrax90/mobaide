@@ -30,6 +30,8 @@ import com.mobaide.app.data.network.dto.WorktreeBaseRef
 import com.mobaide.app.data.network.dto.WorktreeBasesResponse
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.AutoScanTemplateException
+import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.data.repository.ComputerCustomTypesRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.GitRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
@@ -177,6 +179,8 @@ class CreateSessionViewModelTest {
             PathSuggestionRepository(restApi, tokenStore),
             gitRepo,
             mockk<LinearMetadataRepository>(relaxed = true),
+            accountListOnly(),
+            noAgents(),
         )
 
     // ---- Wizard step flow --------------------------------------------------
@@ -3126,7 +3130,7 @@ class CreateSessionViewModelTest {
         vm.selectCustomAgentMode("t1")
         advanceUntilIdle()
 
-        assertEquals("Custom agent types cannot start on an encrypted computer yet.", vm.uiState.value.error)
+        assertEquals("Update Mobaide on this computer to start custom agent types.", vm.uiState.value.error)
         assertFalse(vm.uiState.value.submitting)
         assertEquals(typesBefore, vm.uiState.value.customTypes)
     }
@@ -5262,4 +5266,15 @@ class CreateSessionViewModelTest {
         assertFalse(s.opencodeCodeMode)
         assertTrue(s.piCodeMode)
     }
+}
+
+/** A computer without its own custom agent types: the account list applies. */
+private fun accountListOnly(): ComputerCustomTypesRepository = mockk(relaxed = true) {
+    every { state } returns MutableStateFlow(null)
+    every { accountTypes } returns MutableStateFlow(emptyList())
+}
+
+/** An empty agent list: the computer name falls back to the default. */
+private fun noAgents(): AgentRepository = mockk {
+    every { observeAgents() } returns MutableStateFlow(emptyList())
 }

@@ -24,7 +24,11 @@ export const ENCRYPTION_COPY = {
   /** The same step where nothing can scan: a browser takes the text or the link. */
   keyChangedDetailWeb:
     'Pair again at the computer: run mobaide-agent devices add, then paste the code line here or open the link that the command prints.',
-  customTypeOnEncrypted: 'Custom agent types cannot start on an encrypted computer yet.',
+  /**
+   * An agent from before "Custom agent types on the agent" answers a custom
+   * session create on the request channel with 400.
+   */
+  customTypeOnEncrypted: 'Update Mobaide on this computer to start custom agent types.',
   keysUnreadable: 'Cannot read the encryption keys on this device.',
   tryAgain: 'Try again',
   updateBrowser: 'Update your browser to connect to this computer.',
@@ -50,6 +54,12 @@ export const ENCRYPTION_COPY = {
   approveThisBrowserHint:
     'A browser can lose its keys, for example Safari after 7 days without a visit. Then it needs a new approval.',
   secureWithCodeTitle: 'Or use a code from the computer',
+  /** PROTOCOL.md "Secure channel strict mode": a device without a pin for such an agent. */
+  strictRequired: 'This computer accepts only encrypted devices.',
+  strictRequiredStepApprove:
+    'Approve this browser from a phone that this computer already accepts.',
+  strictRequiredStepCode:
+    'Or run mobaide-agent devices add on the computer, then paste the code line here or open its link.',
 } as const;
 
 /** Under "Waiting for the approval to reach this computer". */
@@ -78,6 +88,21 @@ export const DEVICE_LIST_COPY = {
   olderAgent: 'Update Mobaide on this computer to manage its devices here.',
   loading: 'Loading devices…',
   saveFailed: 'The computer did not take the change. Try again.',
+  /** PROTOCOL.md "Secure channel strict mode". */
+  strictMode: 'Encrypted devices only',
+  strictModeHint: 'This computer refuses every connection that is not encrypted end to end.',
+  /** A browser can turn strict mode on, but not off. */
+  strictModeOffWeb:
+    'To turn it off, use a phone that this computer accepts, or run mobaide-agent mode compatible on the computer.',
+  browserCannotWeaken:
+    'A browser cannot turn this off. Use a phone that this computer accepts, or run mobaide-agent mode compatible on the computer.',
+  strictOnTitle: 'Turn on encrypted devices only?',
+  strictOnConfirm: 'Turn on',
+  strictOnNoOthers: 'Every device of your account is on this list.',
+  strictOnDevicesLoading: 'Loading the devices of your account…',
+  strictOnDevicesFailed: 'Could not read the devices of your account.',
+  strictOnBrowser: 'This browser cannot turn it off again.',
+  unnamedDevice: 'Unnamed device',
 } as const;
 
 export function approvedByLabel(approverName: string): string {
@@ -105,6 +130,15 @@ export function browsersSaveFailed(computerName: string, reached: boolean): stri
 
 export function removeDeviceBody(deviceName: string, computerName: string): string {
   return `${deviceName} can no longer connect to ${computerName}. To use it there again, approve it again or pair it at the computer.`;
+}
+
+export function strictOnBody(computerName: string): string {
+  return `${computerName} will refuse every connection that is not encrypted end to end. Apps from before the secure channel cannot reach it.`;
+}
+
+/** Above the account's devices that the computer does not list. */
+export function strictOnOthersIntro(computerName: string): string {
+  return `These devices of your account lose access to ${computerName} until you approve them or pair them at the computer:`;
 }
 
 export function browsersOffBody(computerName: string): string {

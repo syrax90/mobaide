@@ -106,6 +106,7 @@ fun AgentSecurityAction(
         ) { Text(SecureChannelCopy.TRY_AGAIN) }
         AgentSecurityState.NotEncrypted,
         AgentSecurityState.OtherAccount,
+        AgentSecurityState.StrictMode,
         is AgentSecurityState.DeviceRemoved,
         is AgentSecurityState.ApprovalPending,
         is AgentSecurityState.KeyChanged,
@@ -138,6 +139,7 @@ fun SecureStepsDialog(
                     is AgentSecurityState.ApprovalPending -> SecureChannelCopy.APPROVAL_PENDING
                     is AgentSecurityState.KeyChanged -> SecureChannelCopy.KEY_CHANGED
                     AgentSecurityState.OtherAccount -> SecureChannelCopy.OTHER_ACCOUNT
+                    AgentSecurityState.StrictMode -> SecureChannelCopy.STRICT_MODE
                     else -> SecureChannelCopy.SECURE_ACTION
                 },
             )
@@ -306,6 +308,7 @@ fun AgentSecuritySection(
                 Note(SecureChannelCopy.STEP_RUN)
                 Note(SecureChannelCopy.STEP_SCAN)
             }
+            AgentSecurityState.StrictMode -> Note(SecureChannelCopy.STRICT_MODE_STEPS)
             // An approval that never arrives must not leave the user without a path: the pairing steps stay.
             is AgentSecurityState.ApprovalPending -> {
                 Note(SecureChannelCopy.approvalPendingDetail(state.approverName))
@@ -415,6 +418,7 @@ fun SecureChannelNotice(
         val detail = when (state) {
             is AgentSecurityState.ApprovalPending -> SecureChannelCopy.approvalPendingDetail(state.approverName)
             is AgentSecurityState.BrowsersRefused -> SecureChannelCopy.BROWSERS_REFUSED_STEPS
+            AgentSecurityState.StrictMode -> SecureChannelCopy.STRICT_MODE_STEPS
             else -> null
         }
         if (detail != null) {
@@ -442,19 +446,22 @@ fun SecureChannelNotice(
 fun SecureChannelNoticeSection(
     modifier: Modifier = Modifier,
     onGetApproval: (() -> Unit)? = null,
+    /** The states that this place shows; the others show nothing here. */
+    shows: (AgentSecurityState) -> Boolean = { true },
     viewModel: AgentSecurityViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val security = uiState.security?.takeIf(shows)
     AgentSecurityHost(
         uiState = uiState,
-        canScan = uiState.security?.isBlocking == true,
+        canScan = security?.isBlocking == true,
         onScanResult = viewModel::onScanResult,
         onConfirmReplace = viewModel::confirmReplace,
         onDismissEnrol = viewModel::dismissEnrol,
         onGetApproval = onGetApproval,
     ) { onSecure ->
         SecureChannelNotice(
-            state = uiState.security,
+            state = security,
             onSecure = onSecure,
             onRetryKeys = viewModel::retryKeys,
             modifier = modifier,
@@ -522,6 +529,7 @@ private fun AgentSecurityPreviewContent() {
         AgentSecurityLine(AgentSecurityState.UpdateComputer)
         SecureChannelNotice(AgentSecurityState.KeyChanged(PREVIEW_FINGERPRINT), onSecure = {}, onRetryKeys = {})
         SecureChannelNotice(AgentSecurityState.KeysUnreadable, onSecure = {}, onRetryKeys = {})
+        SecureChannelNotice(AgentSecurityState.StrictMode, onSecure = {}, onRetryKeys = {})
         AgentSecuritySection(AgentSecurityState.Encrypted(PREVIEW_FINGERPRINT), onSecure = {}, onRetryKeys = {})
         AgentSecuritySection(AgentSecurityState.NotEncrypted, onSecure = {}, onRetryKeys = {})
     }

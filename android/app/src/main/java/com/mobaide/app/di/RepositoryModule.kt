@@ -20,6 +20,7 @@ import com.mobaide.app.data.repository.AgentVersionMonitor
 import com.mobaide.app.data.repository.AuthRepository
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.CloudVoiceRepository
+import com.mobaide.app.data.repository.ComputerCustomTypesRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.DeviceRepository
 import com.mobaide.app.data.repository.GitRepository
@@ -74,6 +75,7 @@ object RepositoryModule {
             userClient = userClient,
             secureDialer = secureDialer,
             secureSockets = secureSockets,
+            strictModeGate = secureChannelManager,
         ).also { manager ->
             // A new pin moves each live connection of that agent to the secure
             // route at once. The live connections are those of the connected agent.
@@ -248,6 +250,22 @@ object RepositoryModule {
     ): CustomAgentTypesRepository {
         return CustomAgentTypesRepository(centralApi, userIdentityStore)
     }
+
+    @Provides
+    @Singleton
+    fun provideComputerCustomTypesRepository(
+        restApi: RestApi,
+        customAgentTypesRepository: CustomAgentTypesRepository,
+        tokenStore: TokenStore,
+        eventBus: AgentEventBus,
+        sessionManager: SessionManager,
+    ): ComputerCustomTypesRepository = ComputerCustomTypesRepository(
+        restApi,
+        customAgentTypesRepository,
+        tokenStore,
+        eventBus,
+        sessionManager,
+    )
 
     @Provides
     @Singleton

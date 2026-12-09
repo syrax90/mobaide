@@ -1,0 +1,49 @@
+{
+  "type": "CustomAgentTypeImportResponse",
+  "cases": [
+    {
+      "name": "imported_and_skipped",
+      "wire": {
+        "types": [
+          {
+            "id": "ab12cd34ef56",
+            "name": "Aider",
+            "command": "aider --model sonnet",
+            "created_at": "2026-12-09T10:00:00Z",
+            "updated_at": "2026-12-09T10:00:00Z"
+          },
+          {
+            "id": "0123456789ab",
+            "name": "Goose",
+            "command": "goose session",
+            "created_at": "2026-12-09T10:05:00Z",
+            "updated_at": "2026-12-09T11:00:00Z"
+          }
+        ],
+        "import_done": true,
+        "imported": [
+          "0123456789ab"
+        ],
+        "skipped": [
+          {
+            "id": "ab12cd34ef56",
+            "reason": "exists"
+          },
+          {
+            "id": "fedcba987654",
+            "reason": "name_taken"
+          }
+        ]
+      }
+    },
+    {
+      "name": "skip",
+      "wire": {
+        "types": [],
+        "import_done": true,
+        "imported": [],
+        "skipped": []
+      }
+    }
+  ]
+}

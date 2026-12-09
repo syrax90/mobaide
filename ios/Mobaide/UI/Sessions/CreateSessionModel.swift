@@ -32,10 +32,11 @@ final class CreateSessionModel {
         case pi
         case autoScan
         case shell
-        /// An account-scoped custom agent type, identified by its 12-hex id
+        /// A custom agent type of the account, or of a computer that keeps its
+        /// own list, identified by its 12-hex id
         /// (the wire kind is `custom_<id>`). Holding only the id keeps the
         /// selection valid across renames and lets a remotely-deleted type
-        /// surface the relay 404 at launch instead of silently falling back
+        /// surface the 404 at launch instead of silently falling back
         /// to a plain Terminal (a known Android bug, deliberately not
         /// mirrored).
         case custom(String)
@@ -155,6 +156,12 @@ final class CreateSessionModel {
     /// a single boolean guard would silently drop that confirmed destructive
     /// action. A repeat confirm of the same type stays a no-op.
     private(set) var deletesInFlightTypeIds: Set<String> = []
+    /// The connected computer keeps its own custom agent types: the cards,
+    /// the editor and the launch use its list, not the account list.
+    private(set) var typesAreLocal = false
+    /// The account list has types that the user can copy to this computer.
+    private(set) var canImportTypes = false
+    var importSheetShown = false
 
     private(set) var claudeAvailable: Bool?
     private(set) var codexAvailable: Bool?
@@ -416,6 +423,8 @@ final class CreateSessionModel {
         self.autoScanSetup = AutoScanSetupModel(agentAPI: agentAPI)
         self.autoScanTipsHidden = preferencesStore.isAutoScanTipsHidden()
         self.customTypes = customAgentTypesRepository.currentTypes
+        self.typesAreLocal = customAgentTypesRepository.isAgentLocal
+        self.canImportTypes = typesAreLocal && !customAgentTypesRepository.missingAccountTypes.isEmpty
         self.modeOrder = customAgentTypesRepository.currentModeOrder
         self.activeScans = autoScanRepository.currentScans
         applyPrefill()
@@ -625,8 +634,9 @@ final class CreateSessionModel {
         // would refuse — tapping opens its monitor rather than the config step.
         case .autoScan: return autoScanEnabled || runningScan != nil
         case .shell: return true
-        // No CLI probe for custom types — the agent runs whatever command the
-        // relay resolves; a launch failure surfaces from the server instead.
+        // No CLI probe for custom types — the agent runs the command of its own
+        // list, or the one the relay resolves; a launch failure surfaces from
+        // the agent instead.
         case .custom: return true
         }
     }
@@ -878,6 +888,11 @@ final class CreateSessionModel {
             return
         }
         autoScanSetup.applyProbe(version)
+        Task { [weak self, customAgentTypesRepository] in
+            await customAgentTypesRepository.applyAgentCapability(version)
+            self?.updateImportState()
+            self?.offerImportIfNeeded()
+        }
         worktreeBaseSupported = version.gitCapability("worktree_base")
         claudeAvailable = version.cliAvailable("claude")
         chatCapability = version.chatCapability("claude")
@@ -960,12 +975,50 @@ final class CreateSessionModel {
     func observeCustomTypes() async {
         for await types in customAgentTypesRepository.types() {
             customTypes = types
+            updateImportState()
+            offerImportIfNeeded()
         }
     }
 
-    /// Best-effort cold-start seed (the bus reconcile owns steady-state).
+    /// Best-effort cold-start seed (the bus reconcile owns steady-state): the
+    /// account list, and the list of a computer that keeps its own.
     func refreshCustomTypes() async {
         try? await customAgentTypesRepository.refreshCustomTypes()
+        try? await customAgentTypesRepository.refreshAgentTypes()
+        updateImportState()
+        offerImportIfNeeded()
+    }
+
+    /// The stream of types skips a list equal to the last one, so a change
+    /// of the account list alone does not reach `observeCustomTypes`.
+    private func updateImportState() {
+        typesAreLocal = customAgentTypesRepository.isAgentLocal
+        canImportTypes = typesAreLocal && !customAgentTypesRepository.missingAccountTypes.isEmpty
+    }
+
+    // MARK: - Import to the computer
+
+    /// The account types that the connected computer does not have yet.
+    var importCandidates: [CustomAgentTypeDto] { customAgentTypesRepository.missingAccountTypes }
+
+    /// Opens the import once for each computer in this run of the app, on the
+    /// mode step, while its import has not run (PROTOCOL.md, "Custom agent
+    /// types on the agent", Import).
+    func offerImportIfNeeded() {
+        guard step == .modePick, typeEditorTarget == nil, !importSheetShown,
+              customAgentTypesRepository.claimImportOffer()
+        else { return }
+        importSheetShown = true
+    }
+
+    /// The import as an action of the user, also after it ran.
+    func startImport() {
+        guard canImportTypes else { return }
+        importSheetShown = true
+    }
+
+    func importTypes(_ types: [CustomAgentTypeDto]) async throws -> CustomAgentTypeImportResponse {
+        try await customAgentTypesRepository.importTypes(types)
     }
 
     // MARK: - Reorder
@@ -1374,13 +1427,14 @@ final class CreateSessionModel {
             // too old to launch custom agent types.
             submitting = false
             self.error = "Update your agent to launch custom agent types"
-        } catch let apiError as APIError where apiError.code == 400 && mode.isCustom
+        } catch let apiError as APIError where apiError.code == 400 && mode.isCustom && !typesAreLocal
             && launchScopeKey.map({ agentAPI.secure?.route(agentId: $0) == .channel }) == true {
             // On the secure channel the relay cannot add the launch command of
-            // a custom type, so the agent answers 400 by contract. The type
-            // stays in the list: it starts again when the contract allows it.
+            // a custom type. An agent without its own list answers 400 by
+            // contract; it starts the type after an update. An agent with its
+            // own list gives its real reason, which the generic text shows.
             submitting = false
-            self.error = Self.customTypeOnEncryptedComputerMessage
+            self.error = Self.customTypeNeedsAgentUpdateMessage
         } catch let apiError as APIError where apiError.code == 404 && mode.isCustom
             && ConflictDetail.string(from: apiError.errorBody) == "Custom agent type not found" {
             // The type was deleted between rendering the card and the launch —
@@ -1406,7 +1460,7 @@ final class CreateSessionModel {
         return object["agent_update_required"] as? Bool == true
     }
 
-    static let customTypeOnEncryptedComputerMessage = "Custom agent types cannot start on an encrypted computer yet."
+    static let customTypeNeedsAgentUpdateMessage = "Update Mobaide on this computer to start custom agent types."
 
     func submitCodexLogin() async {
         let key = codexApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1532,7 +1586,11 @@ final class CreateSessionModel {
         defer { deletesInFlightTypeIds.remove(type.id) }
         do {
             try await customAgentTypesRepository.deleteType(typeId: type.id)
-        } catch let apiError as APIError where apiError.code == 403 {
+        } catch let apiError as APIError where apiError.code == 403 && !typesAreLocal {
+            await refreshCustomTypes()
+        } catch let apiError as APIError where apiError.code == 404 && typesAreLocal
+            && ConflictDetail.stringOrNil(from: apiError.errorBody) == "Custom agent type not found" {
+            // Deleted on this computer already, from another device.
             await refreshCustomTypes()
         } catch {
             self.error = "Failed to delete agent type: \(String(describing: error))"
@@ -1829,8 +1887,9 @@ final class CreateSessionModel {
             )
         case .custom(let id):
             // Plain-terminal semantics plus the `cli` discriminator. Only the
-            // type id goes on the wire — the relay resolves the stored
-            // command server-side; the client never sends it.
+            // type id goes on the wire: the command comes from the computer's
+            // own list, or from the relay for an agent without one. The
+            // client never sends it.
             return CreateSessionRequest(
                 cwd: cwd,
                 workspace_name: workspaceName,

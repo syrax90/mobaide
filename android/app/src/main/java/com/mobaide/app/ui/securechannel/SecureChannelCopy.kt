@@ -15,6 +15,13 @@ val LocalSecureChannelBlock = compositionLocalOf<String?> { null }
 @Composable
 fun reconnectingText(fallback: String = "Reconnecting…"): String = LocalSecureChannelBlock.current ?: fallback
 
+/**
+ * True while strict mode on the connected computer refuses this device. A
+ * session screen then shows the full notice, and no chip that repeats its line.
+ */
+@Composable
+fun strictModeBlocks(): Boolean = LocalSecureChannelBlock.current == SecureChannelCopy.STRICT_MODE
+
 /** The secure channel texts. The iOS and web clients use the same words where they show the same state. */
 object SecureChannelCopy {
     const val SECTION_TITLE = "Encryption"
@@ -52,6 +59,10 @@ object SecureChannelCopy {
     const val KEYS_UNREADABLE = "Cannot read the encryption keys on this device."
 
     const val OTHER_ACCOUNT = "This computer is secured by another account on this device."
+
+    const val STRICT_MODE = "This computer accepts only encrypted devices."
+    const val STRICT_MODE_STEPS = "Approve this device from a phone that already uses this computer, " +
+        "or run mobaide-agent devices add on the computer and scan the code."
     const val TRY_AGAIN = "Try again"
 
     const val REPLACE_TITLE = "This computer has a new key. Replace the saved key?"
@@ -83,6 +94,7 @@ object SecureChannelCopy {
         is AgentSecurityState.KeyChanged -> KEY_CHANGED
         AgentSecurityState.KeysUnreadable -> KEYS_UNREADABLE
         AgentSecurityState.OtherAccount -> OTHER_ACCOUNT
+        AgentSecurityState.StrictMode -> STRICT_MODE
     }
 }
 
@@ -103,6 +115,18 @@ object DeviceApprovalCopy {
     const val LOADING = "Loading devices…"
     const val ALLOW_BROWSERS = "Allow browsers"
     const val ALLOW_BROWSERS_HINT = "When this is off, browsers cannot connect to this computer."
+    const val STRICT_MODE = "Encrypted devices only"
+    const val STRICT_MODE_HINT = "This computer refuses every connection that is not encrypted end to end."
+    const val STRICT_CONFIRM_TITLE = "Turn on encrypted devices only?"
+    const val STRICT_CHECKING = "Checking the devices of your account…"
+    const val STRICT_LOSE_ACCESS =
+        "These devices of your account lose access to this computer until they are enrolled:"
+    const val STRICT_ALL_ENROLLED = "Every device of your account is enrolled on this computer."
+    const val STRICT_DEVICES_FAILED = "Could not read the devices of your account. A device that is not " +
+        "on this list loses access to this computer until it is enrolled."
+    const val STRICT_OLD_APPS = "Mobaide apps from before encryption cannot reach this computer."
+    const val STRICT_CONFIRM = "Turn on"
+    const val UNNAMED_DEVICE = "Unnamed device"
     const val REMOVE = "Remove"
     const val REMOVE_TEXT = "This device can then no longer connect to this computer with encryption."
     const val REMOVE_WAITING = "The device will be removed when the computer is back online."

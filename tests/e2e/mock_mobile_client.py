@@ -162,6 +162,31 @@ class SecureConnection:
         the open result arrived, as the contract allows.
         """
         ws = await websockets.connect(url, open_timeout=timeout)
+        return await cls.open_on(
+            ws,
+            device=device,
+            agent_key=agent_key,
+            prologue=prologue,
+            pairing_secret=pairing_secret,
+            early_messages=early_messages,
+            timeout=timeout,
+        )
+
+    @classmethod
+    async def open_on(
+        cls,
+        ws,
+        *,
+        device: MockDevice,
+        agent_key: bytes,
+        prologue: bytes,
+        pairing_secret: str | None = None,
+        early_messages: tuple[bytes, ...] = (),
+        timeout: float = 15.0,
+    ) -> "SecureConnection":
+        """``open`` on a socket that is open already: one with the ``send``,
+        ``recv`` and ``close`` of a websocket, such as a connection that a
+        test relay hosts itself."""
         try:
             handshake = DeviceHandshake(
                 device_key=device.key, agent_public_key=agent_key, prologue=prologue
@@ -563,6 +588,30 @@ class MockMobileClient:
         )
         resp.raise_for_status()
         return resp.json()
+
+    # The account list of custom agent types at the relay ("Custom-type REST
+    # registry"); agents from before "Custom agent types on the agent" use it.
+
+    def create_account_type(self, name: str, command: str) -> dict:
+        resp = self._http.post(
+            "/api/custom-agent-types",
+            json={"name": name, "command": command},
+            headers=self._bearer(),
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def update_account_type(self, type_id: str, **fields: str) -> dict:
+        resp = self._http.patch(
+            f"/api/custom-agent-types/{type_id}", json=fields, headers=self._bearer()
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def delete_account_type(self, type_id: str) -> None:
+        self._http.delete(
+            f"/api/custom-agent-types/{type_id}", headers=self._bearer()
+        ).raise_for_status()
 
     def proxy_request(
         self,

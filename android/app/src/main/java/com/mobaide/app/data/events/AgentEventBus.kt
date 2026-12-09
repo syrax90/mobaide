@@ -8,6 +8,7 @@ import com.mobaide.app.data.network.WsEvent
 import com.mobaide.app.data.network.dto.AgentSettingsResponse
 import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.AutoScanListResponse
+import com.mobaide.app.data.network.dto.CustomAgentTypesResponse
 import com.mobaide.app.data.network.dto.GitJobResponse
 import com.mobaide.app.data.network.dto.VoiceStatusResponse
 import kotlinx.serialization.json.jsonPrimitive
@@ -178,6 +179,9 @@ class AgentEventBus @Inject constructor(
                     json.decodeFromJsonElement(VoiceStatusResponse.serializer(), payload)
                 )
                 "secure_devices.changed" -> AgentEvent.SecureDevicesChanged
+                "custom_agent_types.changed" -> AgentEvent.CustomAgentTypesChanged(
+                    json.decodeFromJsonElement(CustomAgentTypesResponse.serializer(), payload)
+                )
                 "agent_settings.changed" -> AgentEvent.AgentSettingsChanged(
                     json.decodeFromJsonElement(AgentSettingsResponse.serializer(), payload)
                 )

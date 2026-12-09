@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { useDragReorder } from '../../../lib/useDragReorder';
 import { RadarIcon, TerminalIcon } from '../../chat/ChatIcons';
+import { CUSTOM_TYPES_COPY } from './CustomTypeDialogs';
 import { DragHandle, REORDER_HINT } from './DragHandle';
 import type { ModeCard } from './modeCatalog';
 import type { WizardMode } from './wizardState';
@@ -13,6 +14,10 @@ interface ModeStepProps {
   /** Move a card; the container saves the account's mode order. */
   onMoveCard: (from: number, to: number) => void;
   onBack: () => void;
+  /** The computer keeps its own custom agent types, not the account list. */
+  localCustomTypes?: boolean;
+  /** Present while the account list has types to import into this computer. */
+  onImportCustomTypes?: () => void;
 }
 
 /**
@@ -29,6 +34,8 @@ export function ModeStep({
   onDeleteCustomType,
   onMoveCard,
   onBack,
+  localCustomTypes = false,
+  onImportCustomTypes,
 }: ModeStepProps) {
   const reasonIdPrefix = useId();
   const sortable = useDragReorder({
@@ -95,9 +102,22 @@ export function ModeStep({
           <span className="drag-handle-spacer" aria-hidden="true" />
           <button type="button" className="mode-card" onClick={onAddCustomType}>
             <span className="mode-title">Add custom agent…</span>
-            <span className="mode-subtitle">Name + launch command, synced to your account</span>
+            <span className="mode-subtitle">
+              {localCustomTypes
+                ? CUSTOM_TYPES_COPY.addHintLocal
+                : CUSTOM_TYPES_COPY.addHintAccount}
+            </span>
           </button>
         </li>
+        {onImportCustomTypes !== undefined && (
+          <li className="mode-item">
+            <span className="drag-handle-spacer" aria-hidden="true" />
+            <button type="button" className="mode-card" onClick={onImportCustomTypes}>
+              <span className="mode-title">{CUSTOM_TYPES_COPY.importAction}</span>
+              <span className="mode-subtitle">{CUSTOM_TYPES_COPY.importActionCaption}</span>
+            </button>
+          </li>
+        )}
       </ul>
 
       <div className="wizard-actions">

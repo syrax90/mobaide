@@ -19,11 +19,12 @@ from mobaide.acp.wire import (
     delete_chat_session,
     list_chat_sessions,
 )
-from mobaide.core.models import resolve_spawn_args
+from mobaide.core.models import CustomCommandUnresolvedError, resolve_spawn_args
 from mobaide.core.shell import resolve_default_shell
 from mobaide.linear.worktree import WorktreeCreationError
 
 from ..auth.dependencies import get_current_user
+from ..custom_types.service import NOT_FOUND_DETAIL, CustomTypeNotFound, resolve_launch
 from ..logging import audit_event, get_logger
 from .models import (
     ChatRespondRequest,
@@ -87,17 +88,16 @@ async def create_session(
     """Create a new PTY session."""
     manager = _get_manager(request)
     session_id = uuid.uuid4().hex[:12]
-    # Custom agent types need the relay's registry lookup to resolve the
-    # stored command — this direct REST layer has no registry access, so
-    # the kind is rejected outright (and the relay-only ``resolved_*``
-    # fields on the DTO are never read here).
-    if body.cli is not None and body.cli.startswith("custom_"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "Custom agent types can only be launched through the relay"
-            ),
+    # A custom kind launches only from this computer's own list: the
+    # relay-only ``resolved_*`` fields of the DTO are never read here.
+    try:
+        custom_command, custom_label = resolve_launch(
+            getattr(request.app.state, "custom_agent_types", None), body.cli
         )
+    except CustomTypeNotFound as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_DETAIL
+        ) from exc
     claude_options = (
         body.claude_options.to_options()
         if body.claude_options is not None
@@ -144,32 +144,38 @@ async def create_session(
     # stored workspace is named (server derives cwd from the workspace).
     if body.project_name is None and body.cwd is not None:
         _validate_adhoc_cwd(body.cwd)
-    (
-        kind,
-        spawn_command,
-        spawn_env,
-        claude_options,
-        codex_options,
-        antigravity_options,
-        opencode_options,
-        copilot_options,
-        cursor_options,
-        junie_options,
-        pi_options,
-    ) = resolve_spawn_args(
-        body.cli,
-        claude_options,
-        codex_options,
-        antigravity_options,
-        body.command,
-        body.env,
-        resolve_default_shell(),
-        opencode_options=opencode_options,
-        copilot_options=copilot_options,
-        cursor_options=cursor_options,
-        junie_options=junie_options,
-        pi_options=pi_options,
-    )
+    try:
+        (
+            kind,
+            spawn_command,
+            spawn_env,
+            claude_options,
+            codex_options,
+            antigravity_options,
+            opencode_options,
+            copilot_options,
+            cursor_options,
+            junie_options,
+            pi_options,
+        ) = resolve_spawn_args(
+            body.cli,
+            claude_options,
+            codex_options,
+            antigravity_options,
+            body.command,
+            body.env,
+            resolve_default_shell(),
+            resolved_command=custom_command,
+            opencode_options=opencode_options,
+            copilot_options=copilot_options,
+            cursor_options=cursor_options,
+            junie_options=junie_options,
+            pi_options=pi_options,
+        )
+    except CustomCommandUnresolvedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
     chat_error = chat_request_error(body.ui, kind, body.chat_resume_id, manager)
     if chat_error is not None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=chat_error)
@@ -193,6 +199,7 @@ async def create_session(
         branch_name=body.branch_name,
         base_branch=body.base_branch,
         kind=kind,
+        kind_label=custom_label if isinstance(kind, str) else None,
         ui=body.ui or "terminal",
         chat_resume_id=body.chat_resume_id,
     )

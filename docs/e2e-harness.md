@@ -70,6 +70,8 @@ drops or reroutes frames, between the device and the relay.
 
 `tests/e2e/test_e2e_device_management.py` covers proto-v8 device management: the device list, add and remove orders, the browser setting, the `MOBAD` approval through the relay, and the order rules. The mock client (`mock_mobile_client.py`) has the approving-device and new-device helpers.
 
+`tests/e2e/test_e2e_strict_mode.py`, `test_e2e_custom_agent_types.py` and `test_e2e_secure_alerts.py` cover strict mode (plaintext refusals, close code 4026, `mobaide-agent mode`), custom agent types kept on the agent, and wake-notice alerts. They use the `TunnelTap` helper and the `tapped_agent` fixture in `conftest.py`, which record what the relay sees on the agent tunnel.
+
 ## Prerequisites
 
 - Python 3.12+, with **both** packages installed editable from the repo root:

@@ -49,5 +49,7 @@ data class SecureDeviceRecord(
 data class SecureDeviceListResponse(
     val devices: List<SecureDeviceRecord> = emptyList(),
     val refuse_browsers: Boolean = false,
+    /** Null from an agent that is older than strict mode: the client then shows no switch. */
+    val strict_mode: Boolean? = null,
     val this_device: String? = null,
 )

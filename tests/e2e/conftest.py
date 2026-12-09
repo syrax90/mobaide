@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import os
 import secrets
 import shutil
@@ -35,9 +36,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from xprocess import ProcessStarter
 
 import mobaide
+from hostile_relay import TunnelTap
 from mobaide.agent._env_writer import env_path_for_prefix
 from mobaide.agent.updater import InstallLayout
 from mobaide.manifest_signing import canonical_json
+from mobaide.secure_channel.store import SecureSettings, secure_channel_dir
 from mock_mobile_client import MockDevice, MockMobileClient
 
 # The headless client uses the `websockets` asyncio client, which hangs under the
@@ -270,18 +273,19 @@ class SpawnedAgent:
     log_path: Path
     # The code that the agent showed, when a device paired it by QR.
     pairing_code: str = ""
-    _boot: Callable[[], Path] | None = field(default=None, repr=False)
+    _boot: Callable[..., Path] | None = field(default=None, repr=False)
     _stop: Callable[[], None] | None = field(default=None, repr=False)
 
     def log_text(self) -> str:
         return self.log_path.read_text(encoding="utf-8", errors="replace")
 
-    def restart(self) -> None:
+    def restart(self, extra_env: dict[str, str] | None = None) -> None:
         """Stop the process and start a new one on the same prefix; return
-        once the new process has its relay tunnel."""
+        once the new process has its relay tunnel. ``extra_env`` changes the
+        environment of the new process and of later starts."""
         assert self._boot is not None and self._stop is not None
         self._stop()
-        self.log_path = self._boot()
+        self.log_path = self._boot(extra_env)
         _wait_for_log(
             self.log_path,
             lambda text: "relay.authenticated" if "relay.authenticated" in text else None,
@@ -304,6 +308,8 @@ class Harness:
     device: MockDevice
     agent_prefix: Path
     trust: RelayTrust
+    # The relay's own log: the output of the server process.
+    server_log: Path | None = None
 
     def agent_cli(self, prefix: Path, *args: str):
         return run_agent_cli(prefix, *args)
@@ -454,7 +460,7 @@ def e2e_stack(request, xprocess):
         cwd=tmp,
         ready=_server_ready(server_port),
     )
-    xprocess.ensure(server_name, server_starter)
+    _server_pid, server_log = xprocess.ensure(server_name, server_starter)
 
     client = MockMobileClient(f"http://127.0.0.1:{server_port}")
     request.addfinalizer(client.close)
@@ -524,19 +530,12 @@ def e2e_stack(request, xprocess):
         device=device,
         agent_prefix=agent_dir,
         trust=trust,
+        server_log=Path(server_log),
     )
 
 
-@pytest.fixture
-def spawn_agent(request, xprocess, e2e_stack):
-    """Factory for a dedicated agent subprocess on the shared relay.
-
-    For tests that remove, restart or break their agent: the session-scoped
-    ``e2e_stack`` agent is shared by every other test and must stay online.
-
-    With ``claimed_by`` the agent boots unpaired and that device pairs it by
-    QR; else the harness registers it over REST and hands it its credentials.
-    """
+def _agent_spawner(request, xprocess, e2e_stack):
+    """The factory behind ``spawn_agent``. The agents stop when ``request`` ends."""
 
     def spawn(
         name: str,
@@ -575,9 +574,10 @@ def spawn_agent(request, xprocess, e2e_stack):
         }
         running: list[str] = []
 
-        def boot() -> Path:
+        def boot(overrides: dict[str, str] | None = None) -> Path:
             # A new port and a new process name for each start: the old port
             # can still be closing, and each process keeps its own log.
+            env.update(overrides or {})
             agent_port = _free_port()
             process_name = f"cla78_extra_agent_{agent_port}"
             request.addfinalizer(lambda: _terminate(xprocess, process_name))
@@ -614,3 +614,75 @@ def spawn_agent(request, xprocess, e2e_stack):
         return agent
 
     return spawn
+
+
+@pytest.fixture
+def spawn_agent(request, xprocess, e2e_stack):
+    """Factory for a dedicated agent subprocess on the shared relay.
+
+    For tests that remove, restart or break their agent: the session-scoped
+    ``e2e_stack`` agent is shared by every other test and must stay online.
+
+    With ``claimed_by`` the agent boots unpaired and that device pairs it by
+    QR; else the harness registers it over REST and hands it its credentials.
+    """
+    return _agent_spawner(request, xprocess, e2e_stack)
+
+
+@dataclass
+class TappedAgent:
+    """An agent whose relay tunnel passes through a ``TunnelTap``, and the
+    device that paired it with a version 2 code and is enrolled with it."""
+
+    agent: SpawnedAgent
+    tap: TunnelTap
+    device: MockDevice
+    token: str
+
+    @property
+    def agent_id(self) -> str:
+        return self.agent.agent_id
+
+    def is_strict(self) -> bool:
+        return SecureSettings(secure_channel_dir(self.agent.prefix)).strict_mode
+
+    def set_mode(self, mode: str) -> dict | None:
+        """Run ``mobaide-agent mode <mode>`` at the computer. Return the
+        ``secure_mode`` notice of the running agent, once it sent it."""
+        strict = mode == "strict"
+        if self.is_strict() == strict:
+            return None
+        since = self.tap.mark()
+        result = run_agent_cli(self.agent.prefix, "mode", mode, "--yes")
+        assert result.returncode == 0, result.stderr
+        return self.tap.wait_control(since=since, type="secure_mode", strict=strict)
+
+    @contextlib.contextmanager
+    def strict(self):
+        """Strict mode for the ``with`` block; compatible mode again after it."""
+        self.set_mode("strict")
+        try:
+            yield
+        finally:
+            self.set_mode("compatible")
+
+
+@pytest.fixture(scope="module")
+def tapped_agent(request, xprocess, e2e_stack):
+    """An agent of its own for the tests of one module, behind a
+    ``TunnelTap``. It starts in compatible mode; a test that turns strict mode
+    on turns it off again."""
+    client = e2e_stack.client
+    device = MockDevice(name="e2e-tapped-owner")
+    agent = _agent_spawner(request, xprocess, e2e_stack)(
+        "e2e-tapped-agent", claimed_by=device, qr_version=2
+    )
+    token = client.mint_mobile_token(agent.agent_id, device=device)
+    asyncio.run(
+        client.enrol(device, agent.pairing_code, agent_id=agent.agent_id, mobile_token=token)
+    )
+    tap = TunnelTap(f"ws://127.0.0.1:{e2e_stack.server_port}").start()
+    request.addfinalizer(tap.stop)
+    agent.restart({"RELAY_SERVER_URL": tap.ws_base})
+    client.wait_agent_online(agent.agent_id)
+    return TappedAgent(agent=agent, tap=tap, device=device, token=token)

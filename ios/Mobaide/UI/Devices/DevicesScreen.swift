@@ -263,7 +263,7 @@ private struct DeviceRow: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(device.name ?? "Unnamed device")
+                    Text(device.name ?? SecureDevicesCopy.unnamedDevice)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(colors.text)
                     if isCurrent {

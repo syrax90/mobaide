@@ -1,0 +1,28 @@
+{
+  "type": "CustomAgentTypeImportRequest",
+  "cases": [
+    {
+      "name": "two_types",
+      "wire": {
+        "types": [
+          {
+            "id": "ab12cd34ef56",
+            "name": "Aider",
+            "command": "aider --model sonnet"
+          },
+          {
+            "id": "0123456789ab",
+            "name": "Goose",
+            "command": "goose session"
+          }
+        ]
+      }
+    },
+    {
+      "name": "skip",
+      "wire": {
+        "types": []
+      }
+    }
+  ]
+}

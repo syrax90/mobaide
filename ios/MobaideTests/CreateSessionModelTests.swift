@@ -1,6 +1,26 @@
 import XCTest
 @testable import Mobaide
 
+/// The request channel of a pinned agent, with one answer for every call.
+private final class FixedAnswerChannel: AgentRequestSecuring {
+    let status: Int
+    let body: Data
+
+    init(status: Int, body: String) {
+        self.status = status
+        self.body = Data(body.utf8)
+    }
+
+    func route(agentId: String) -> AgentRequestRoute { .channel }
+    func newRequestId() -> String { "request-1" }
+
+    func send(
+        _ request: AgentChannelRequest, agentId: String, relayServerURL: String, token: String
+    ) async throws -> AgentChannelResponse {
+        AgentChannelResponse(status: status, body: body)
+    }
+}
+
 @MainActor
 final class CreateSessionModelTests: XCTestCase {
     private struct StubAgentTokens: AgentTokenProviding {
@@ -60,10 +80,12 @@ final class CreateSessionModelTests: XCTestCase {
         )
     }
 
+    /// `channel`: the agent calls go on this request channel instead of the network.
     private func stubbedModel(
         prefs: PreferencesStore? = nil,
         typesRepo: CustomAgentTypesRepository? = nil,
-        tokenStore: TokenStore? = nil
+        tokenStore: TokenStore? = nil,
+        channel: (any AgentRequestSecuring)? = nil
     ) -> CreateSessionModel {
         let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
         let bus = AgentEventBus(
@@ -72,7 +94,10 @@ final class CreateSessionModelTests: XCTestCase {
             tokenStore: harness.tokenStore
         )
         let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
-        let agentAPI = AgentAPI(baseURL: { "http://agent.example.com" }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client)
+        let base = channel == nil ? "http://agent.example.com" : "https://relay.test/proxy/A1"
+        let agentAPI = AgentAPI(
+            baseURL: { base }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client, secure: channel
+        )
         let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness), sessionManager: harness.sessionManager)
         return CreateSessionModel(
             agentAPI: agentAPI,
@@ -1907,5 +1932,43 @@ final class CreateSessionModelTests: XCTestCase {
 
         XCTAssertEqual(model.error, "This agent type was deleted")
         XCTAssertTrue(typesRepo.currentTypes.isEmpty, "the stale card disappears via the best-effort refresh")
+    }
+
+    /// A repository whose connected computer keeps its own list.
+    private func localTypesRepo() async -> CustomAgentTypesRepository {
+        let repo = CustomAgentTypesRepository(
+            centralAPI: TerminalTestSupport.stubbedCentralAPI(),
+            userIdentityStore: SessionHarness(userLoggedIn: true).userIdentityStore,
+            agentAPI: AgentAPI(baseURL: { nil }, tokens: StubAgentTokens()),
+            connectedAgentId: { "A1" }
+        )
+        let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
+        repo.start(agentEvents: events, authStates: AsyncStream.makeStream(of: AuthState.self).stream)
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()], import_done: true)))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !repo.isAgentLocal, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        XCTAssertTrue(repo.isAgentLocal)
+        return repo
+    }
+
+    /// On the request channel an agent without its own list answers 400 for a
+    /// custom type (PROTOCOL.md "Custom agent types on the agent"). An agent
+    /// with its own list gives its real reason, which must show.
+    func testCreateCustomModeOnTheRequestChannel400DependsOnWhoseListItIs() async {
+        let body = #"{"detail":"Command is not allowed"}"#
+        let accountModel = stubbedModel(channel: FixedAnswerChannel(status: 400, body: body))
+        let localModel = stubbedModel(typesRepo: await localTypesRepo(), channel: FixedAnswerChannel(status: 400, body: body))
+
+        for model in [accountModel, localModel] {
+            model.selection = .stored("a")
+            model.mode = .custom("ab12cd34ef56")
+            await model.create()
+            XCTAssertFalse(model.submitting)
+        }
+
+        XCTAssertEqual(accountModel.error, CreateSessionModel.customTypeNeedsAgentUpdateMessage)
+        XCTAssertEqual(localModel.error?.contains("Command is not allowed"), true, "got \(localModel.error ?? "nil")")
     }
 }

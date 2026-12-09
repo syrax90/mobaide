@@ -337,6 +337,49 @@ class SecureChannelManagerTest {
         assertFalse(AgentSecurityState.NotEncrypted.isBlocking)
     }
 
+
+    private fun managerAt(clock: () -> Long) = SecureChannelManager(
+        openKeyStore = { store() },
+        currentUserId = { userId },
+        pendingDeletes = pendingDeletes,
+        nowMs = clock,
+    )
+
+    @Test
+    fun afterAStrictModeRefusal_onePlaintextTryGoesInEachWindow_untilTheAgentServesPlaintext() {
+        var now = 1_000_000L
+        val manager = managerAt { now }
+        manager.load()
+        assertEquals(0L, manager.claimPlaintextTry(AGENT))
+
+        manager.secureChannelRequired(AGENT)
+        now += 1_000
+
+        assertEquals(setOf(AGENT), manager.snapshot.value.strictMode)
+        assertEquals(StrictModeGate.STRICT_RETRY_MS - 1_000, manager.claimPlaintextTry(AGENT))
+        assertEquals(0L, manager.claimPlaintextTry("agent-2"))
+        now += StrictModeGate.STRICT_RETRY_MS
+        // The first caller of the new window makes the try; the others wait for the next one.
+        assertEquals(0L, manager.claimPlaintextTry(AGENT))
+        assertEquals(StrictModeGate.STRICT_RETRY_MS, manager.claimPlaintextTry(AGENT))
+
+        manager.plaintextServed(AGENT)
+
+        assertEquals(0L, manager.claimPlaintextTry(AGENT))
+        assertEquals(emptySet<String>(), manager.snapshot.value.strictMode)
+    }
+
+    @Test
+    fun aClockThatMovedBack_holdsAStrictAgentForNoMoreThanOneWindow() {
+        var now = 1_000_000_000L
+        val manager = managerAt { now }
+        manager.load()
+        manager.secureChannelRequired(AGENT)
+
+        now -= 3_600_000L
+
+        assertEquals(0L, manager.claimPlaintextTry(AGENT))
+    }
     private companion object {
         const val ENCRYPTED_PREFS_FILE_CLASS = "com.mobaide.app.data.auth.EncryptedPrefsKt"
         const val USER = "user-1"

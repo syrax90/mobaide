@@ -55,10 +55,14 @@ import com.mobaide.app.data.network.dto.cliKnown
 import com.mobaide.app.data.network.dto.cliModelDetails
 import com.mobaide.app.data.network.dto.cliModels
 import com.mobaide.app.data.network.dto.cliModelsPending
+import com.mobaide.app.data.network.dto.customAgentTypesLocal
 import com.mobaide.app.data.network.dto.gitCapability
+import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AutoScanRejectedException
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.AutoScanTemplateException
+import com.mobaide.app.data.repository.ComputerCustomTypes
+import com.mobaide.app.data.repository.ComputerCustomTypesRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.GitRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
@@ -71,6 +75,7 @@ import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.ui.autoscan.autoScanAgentName
 import com.mobaide.app.ui.common.PathSuggestionsController
 import com.mobaide.app.ui.common.PathSuggestionsUi
+import com.mobaide.app.ui.voice.DEFAULT_AGENT_NAME
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -86,6 +91,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -399,7 +406,30 @@ data class CreateSessionUiState(
     val typeEditorSaving: Boolean = false,
     val deleteTypeTarget: CustomAgentTypeDto? = null,
     val deleteTypeInFlight: Boolean = false,
+    // The connected computer keeps its own custom agent types: [customTypes]
+    // is its list, and the editor and the delete act on it, not on the account.
+    val computerTypes: Boolean = false,
+    val computerName: String = "",
+    // Such a computer can copy the account types that it does not have yet.
+    val canImportTypes: Boolean = false,
+    val typeImport: TypeImportState = TypeImportState.Hidden,
 )
+
+/** The copy of the account's custom agent types to a computer that keeps its own list. */
+sealed interface TypeImportState {
+    data object Hidden : TypeImportState
+
+    /** The account types with their full commands; [selected] holds the IDs to copy. */
+    data class Offer(
+        val types: List<CustomAgentTypeDto>,
+        val selected: Set<String>,
+        val sending: Boolean = false,
+        val error: String? = null,
+    ) : TypeImportState
+
+    /** [skipped]: one line for each type that the computer did not take, with the reason. */
+    data class Done(val imported: Int, val skipped: List<String>) : TypeImportState
+}
 
 /** The mode-picker cards, built-in and custom, in the account's order. */
 val CreateSessionUiState.orderedModes: List<CreateSessionMode>
@@ -890,6 +920,8 @@ class CreateSessionViewModel @Inject constructor(
     pathSuggestionRepository: PathSuggestionRepository,
     private val gitRepository: GitRepository,
     private val linearMetadataRepository: LinearMetadataRepository,
+    private val computerCustomTypes: ComputerCustomTypesRepository,
+    agentRepository: AgentRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CreateSessionUiState())
@@ -1087,6 +1119,26 @@ class CreateSessionViewModel @Inject constructor(
                 ) {
                     loadBaseBranches(name, silent = true)
                 }
+            }
+        }
+
+        viewModelScope.launch {
+            // The agent list can load after the type lists, so the name follows it too.
+            val agentName = agentRepository.observeAgents().map { agents ->
+                agents.firstOrNull { it.agent_id == tokenStore.getAgentId() }?.name?.takeIf { it.isNotBlank() }
+                    ?: DEFAULT_AGENT_NAME
+            }
+            combine(computerCustomTypes.state, computerCustomTypes.accountTypes, agentName, ::Triple).collect {
+                    (computer, account, name) ->
+                val onComputer = computer != null && computer.agentId == tokenStore.getAgentId()
+                _uiState.update {
+                    it.copy(
+                        computerTypes = onComputer,
+                        computerName = name,
+                        canImportTypes = onComputer && missingOnComputer(computer, account).isNotEmpty(),
+                    )
+                }
+                maybeOfferImport()
             }
         }
 
@@ -1458,6 +1510,7 @@ class CreateSessionViewModel @Inject constructor(
                     )
                 }
                 ensureBaseBranches()
+                if (version.customAgentTypesLocal()) refreshComputerTypes()
                 // The step can open before the probe answers; its templates
                 // need the capability, so they load once it arrives.
                 val now = _uiState.value
@@ -2968,11 +3021,11 @@ class CreateSessionViewModel @Inject constructor(
     fun submitCustomShell() = submitPlainTerminal(cli = null)
 
     /**
-     * Launch a session of an account-scoped custom agent type — the same
-     * plain-terminal semantics as [submitCustomShell] including the worktree
-     * toggle, except the request carries `cli = "custom_<id>"`. Only the
-     * type id goes on the wire; the relay resolves the stored command
-     * server-side.
+     * Launch a session of a custom agent type — the same plain-terminal
+     * semantics as [submitCustomShell] including the worktree toggle, except
+     * the request carries `cli = "custom_<id>"`. Only the type id goes on the
+     * wire; the command comes from the computer's own list, or the relay's
+     * command for an agent without one.
      */
     private fun submitCustomAgent(typeId: String) =
         submitPlainTerminal(cli = "custom_$typeId")
@@ -3061,13 +3114,15 @@ class CreateSessionViewModel @Inject constructor(
             _uiState.update { it.copy(typeEditorSaving = true, typeEditorError = null) }
             try {
                 val target = editor.target
-                if (target == null) {
-                    customAgentTypesRepository.createType(trimmedName, trimmedCommand)
-                } else {
+                val onComputer = _uiState.value.computerTypes
+                when {
+                    target == null && onComputer -> computerCustomTypes.create(trimmedName, trimmedCommand)
+                    target == null -> customAgentTypesRepository.createType(trimmedName, trimmedCommand)
                     // Both fields are always sent: the server treats an
                     // unchanged value as fine, while `{}` is a 422 — this
                     // avoids dirty-tracking without hitting that edge.
-                    customAgentTypesRepository.updateType(target.id, trimmedName, trimmedCommand)
+                    onComputer -> computerCustomTypes.update(target.id, trimmedName, trimmedCommand)
+                    else -> customAgentTypesRepository.updateType(target.id, trimmedName, trimmedCommand)
                 }
                 // Completion is scoped to the editor this save started from:
                 // if the sheet was dismissed and reopened for another target
@@ -3107,20 +3162,30 @@ class CreateSessionViewModel @Inject constructor(
     fun dismissDeleteType() = _uiState.update { it.copy(deleteTypeTarget = null) }
 
     /**
-     * Pessimistic delete (destructive: the server cascades the type's saved
-     * shortcuts). A 403 means the type is already gone elsewhere — treat it
-     * as success and reconcile via refresh.
+     * Pessimistic delete. On the account list it is destructive (the server
+     * cascades the type's saved shortcuts), and a 403 means the type is
+     * already gone elsewhere. On a computer that keeps its own list only that
+     * computer loses the type, the shortcuts stay, and a 404 means it is gone.
+     * Both "gone" answers count as success and reconcile via refresh.
      */
     fun confirmDeleteType() {
         val target = _uiState.value.deleteTypeTarget ?: return
         if (_uiState.value.deleteTypeInFlight) return
+        val onComputer = _uiState.value.computerTypes
         viewModelScope.launch {
             _uiState.update { it.copy(deleteTypeInFlight = true) }
             try {
-                customAgentTypesRepository.deleteType(target.id)
+                if (onComputer) {
+                    computerCustomTypes.delete(target.id)
+                } else {
+                    customAgentTypesRepository.deleteType(target.id)
+                }
                 _uiState.update { it.copy(deleteTypeTarget = null, deleteTypeInFlight = false) }
             } catch (e: Exception) {
-                if (e is ApiException && e.code == 403) {
+                if (onComputer && e is ApiException && e.code == 404) {
+                    _uiState.update { it.copy(deleteTypeTarget = null, deleteTypeInFlight = false) }
+                    refreshComputerTypes()
+                } else if (e is ApiException && e.code == 403) {
                     _uiState.update { it.copy(deleteTypeTarget = null, deleteTypeInFlight = false) }
                     try {
                         customAgentTypesRepository.refreshTypes()
@@ -3136,6 +3201,96 @@ class CreateSessionViewModel @Inject constructor(
                             error = "Failed to delete agent type: ${e.message}",
                         )
                     }
+                }
+            }
+        }
+    }
+
+    /** Reads the list of a computer that keeps its own types, then offers the import if it is due. */
+    private fun refreshComputerTypes() {
+        viewModelScope.launch {
+            try {
+                computerCustomTypes.refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The list stays as the last event left it.
+            }
+            maybeOfferImport()
+        }
+    }
+
+    /**
+     * Offers the import by itself, at most once per computer in an app run:
+     * on the mode picker of a computer that keeps its own list, has not done
+     * the import, while the account list is not empty.
+     */
+    private fun maybeOfferImport() {
+        val state = _uiState.value
+        if (state.step != CreateSessionStep.ModePick || state.typeImport != TypeImportState.Hidden) return
+        val computer = computerCustomTypes.state.value ?: return
+        if (computer.importDone || computer.agentId != tokenStore.getAgentId()) return
+        if (missingOnComputer(computer, computerCustomTypes.accountTypes.value).isEmpty()) return
+        if (!computerCustomTypes.claimImportOffer(computer.agentId)) return
+        openTypeImport()
+    }
+
+    /** The user's own "Import" action: the account types that the computer does not have, all selected. */
+    fun openTypeImport() {
+        if (!_uiState.value.computerTypes) return
+        val missing = missingOnComputer(computerCustomTypes.state.value, computerCustomTypes.accountTypes.value)
+        if (missing.isEmpty()) return
+        _uiState.update {
+            it.copy(typeImport = TypeImportState.Offer(types = missing, selected = missing.mapTo(HashSet()) { t -> t.id }))
+        }
+    }
+
+    fun toggleImportType(typeId: String) = _uiState.update { state ->
+        val offer = state.typeImport as? TypeImportState.Offer ?: return@update state
+        if (offer.sending) return@update state
+        val selected = if (typeId in offer.selected) offer.selected - typeId else offer.selected + typeId
+        state.copy(typeImport = offer.copy(selected = selected))
+    }
+
+    fun confirmTypeImport() = sendTypeImport(skip = false)
+
+    /** Skip also tells the computer, so it does not offer the import again by itself. */
+    fun skipTypeImport() = sendTypeImport(skip = true)
+
+    fun dismissTypeImport() = _uiState.update { state ->
+        if ((state.typeImport as? TypeImportState.Offer)?.sending == true) state
+        else state.copy(typeImport = TypeImportState.Hidden)
+    }
+
+    private fun sendTypeImport(skip: Boolean) {
+        val offer = _uiState.value.typeImport as? TypeImportState.Offer ?: return
+        if (offer.sending) return
+        val chosen = if (skip) emptyList() else offer.types.filter { it.id in offer.selected }
+        _uiState.update { it.copy(typeImport = offer.copy(sending = true, error = null)) }
+        viewModelScope.launch {
+            try {
+                val answer = computerCustomTypes.import(chosen)
+                val names = offer.types.associate { it.id to it.name }
+                _uiState.update {
+                    it.copy(
+                        typeImport = if (skip) {
+                            TypeImportState.Hidden
+                        } else {
+                            TypeImportState.Done(
+                                imported = answer.imported.size,
+                                skipped = answer.skipped.map { s ->
+                                    CustomAgentTypesCopy.skipped(names[s.id] ?: s.id, s.reason)
+                                },
+                            )
+                        },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val reason = (e as? ApiException)?.let { extractDetail(it.errorBody) } ?: CustomAgentTypesCopy.NO_REASON
+                _uiState.update {
+                    it.copy(typeImport = offer.copy(sending = false, error = CustomAgentTypesCopy.importFailed(reason)))
                 }
             }
         }
@@ -3254,10 +3409,14 @@ class CreateSessionViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(submitting = false, error = "This agent type was deleted")
                     }
-                    try {
-                        customAgentTypesRepository.refreshTypes()
-                    } catch (_: Exception) {
-                        // Reconciled on the next user-events connect instead.
+                    if (_uiState.value.computerTypes) {
+                        refreshComputerTypes()
+                    } else {
+                        try {
+                            customAgentTypesRepository.refreshTypes()
+                        } catch (_: Exception) {
+                            // Reconciled on the next user-events connect instead.
+                        }
                     }
                 } else {
                     _uiState.update {
@@ -3344,6 +3503,13 @@ class CreateSessionViewModel @Inject constructor(
         // client-side too so the editor errors without a round trip.
         const val MAX_TYPE_NAME_LENGTH = 60
         const val MAX_TYPE_COMMAND_LENGTH = 1000
+
+        /** The account types whose IDs are not on the list of [computer]: the ones an import can still copy. */
+        fun missingOnComputer(computer: ComputerCustomTypes?, account: List<CustomAgentTypeDto>): List<CustomAgentTypeDto> {
+            if (computer == null) return emptyList()
+            val onComputer = computer.types.mapTo(HashSet()) { it.id }
+            return account.filter { it.id !in onComputer }
+        }
 
         // Delayed re-probes after a models_pending answer: the interval is
         // long enough for the agent's warm task to finish its typical probe,

@@ -3,6 +3,7 @@ package com.mobaide.app.data.events
 import com.mobaide.app.data.network.dto.AgentSettingsResponse
 import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.AutoScanListResponse
+import com.mobaide.app.data.network.dto.CustomAgentTypesResponse
 import com.mobaide.app.data.network.dto.GitJobResponse
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.network.dto.SessionResponse
@@ -109,6 +110,11 @@ sealed class AgentEvent {
      *  `events` connections only). Only a trigger: the list is read again on
      *  the request channel, never taken from this event. */
     data object SecureDevicesChanged : AgentEvent()
+
+    /** The custom agent types that the connected computer keeps itself, as a
+     *  whole list: after each change, and in the snapshot of each events
+     *  connection. An agent without the capability never sends it. */
+    data class CustomAgentTypesChanged(val list: CustomAgentTypesResponse) : AgentEvent()
 
     /** Pushed by the server's user-scoped channel when any of the user's
      *  agents transitions between online and offline. */

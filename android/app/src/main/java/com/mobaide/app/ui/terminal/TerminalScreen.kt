@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberDrawerState
 import com.mobaide.app.ui.securechannel.reconnectingText
+import com.mobaide.app.ui.securechannel.strictModeBlocks
 import com.mobaide.app.ui.theme.pixel
 import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
@@ -128,6 +130,8 @@ fun TerminalScreen(
     onOpenGitSync: () -> Unit = {},
     onOpenGitBranches: (workspaceName: String) -> Unit = {},
     onOpenGitRebase: () -> Unit = {},
+    /** Shown under the connection pill while the stream is not live: the steps of a computer that refuses this device. */
+    connectionNotice: @Composable () -> Unit = {},
 ) {
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
     val sessionCwd by viewModel.sessionCwd.collectAsStateWithLifecycle()
@@ -495,7 +499,7 @@ fun TerminalScreen(
                 // Stationary sibling of the panned Column: the reconnect/replay pill must
                 // hold its screen position (and stay un-clipped) while the keyboard pans
                 // the content underneath it.
-                ConnectionOverlay(state = connectionState)
+                ConnectionOverlay(state = connectionState, notice = connectionNotice)
             }
         }
     }
@@ -620,8 +624,10 @@ private fun JumpToBottomFab(
 }
 
 @Composable
-private fun ConnectionOverlay(state: ConnectionState) {
-    if (state == ConnectionState.Live) return
+private fun ConnectionOverlay(state: ConnectionState, notice: @Composable () -> Unit = {}) {
+    // Composed while live too: the dialogs of an enrolment that the notice
+    // started must outlive the reconnect that the new pin starts. The notice
+    // draws nothing then, and the pill is not drawn.
     val label = when (state) {
         ConnectionState.Reconnecting -> reconnectingText()
         ConnectionState.ReplayingBuffer -> "Replaying buffer\u2026"
@@ -630,28 +636,32 @@ private fun ConnectionOverlay(state: ConnectionState) {
         // the frame in between, and so the input gates read a suspend as "not
         // live" rather than as a dropped connection.
         ConnectionState.Suspended -> "Paused"
-        ConnectionState.Live -> return
+        ConnectionState.Live -> null
     }
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(12.dp),
-        contentAlignment = Alignment.TopCenter,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Floats over the always-dark terminal grid, so it hardcodes the dark
         // tokens instead of following the app theme.
-        Box(
-            modifier = Modifier
-                .background(PxDarkSurface)
-                .pixelFrame(PxDarkRule)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-        ) {
-            Text(
-                text = label.chromeCaps(),
-                color = PxDarkText,
-                style = MaterialTheme.typography.labelMedium,
-            )
+        if (label != null && !strictModeBlocks()) {
+            Box(
+                modifier = Modifier
+                    .background(PxDarkSurface)
+                    .pixelFrame(PxDarkRule)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = label.chromeCaps(),
+                    color = PxDarkText,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
         }
+        notice()
     }
 }
 

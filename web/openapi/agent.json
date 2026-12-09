@@ -1568,6 +1568,28 @@
         "title": "CopilotScanOptionsModel",
         "type": "object"
       },
+      "CreateCustomAgentTypeRequest": {
+        "properties": {
+          "command": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Command",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "command"
+        ],
+        "title": "CreateCustomAgentTypeRequest",
+        "type": "object"
+      },
       "CreateSessionRequest": {
         "properties": {
           "antigravity_options": {
@@ -1851,6 +1873,60 @@
           }
         },
         "title": "CursorScanOptionsModel",
+        "type": "object"
+      },
+      "CustomAgentType": {
+        "properties": {
+          "command": {
+            "title": "Command",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "command",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "CustomAgentType",
+        "type": "object"
+      },
+      "CustomAgentTypesResponse": {
+        "properties": {
+          "import_done": {
+            "title": "Import Done",
+            "type": "boolean"
+          },
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/CustomAgentType"
+            },
+            "title": "Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "types",
+          "import_done"
+        ],
+        "title": "CustomAgentTypesResponse",
         "type": "object"
       },
       "FsDirsResponse": {
@@ -3825,6 +3901,94 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "ImportCustomAgentTypeItem": {
+        "description": "One type of the account list. Each item is checked on its own, so a\nbad item is skipped and does not refuse the others.",
+        "properties": {
+          "command": {
+            "title": "Command"
+          },
+          "id": {
+            "title": "Id"
+          },
+          "name": {
+            "title": "Name"
+          }
+        },
+        "title": "ImportCustomAgentTypeItem",
+        "type": "object"
+      },
+      "ImportCustomAgentTypesRequest": {
+        "properties": {
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/ImportCustomAgentTypeItem"
+            },
+            "maxItems": 20,
+            "title": "Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "types"
+        ],
+        "title": "ImportCustomAgentTypesRequest",
+        "type": "object"
+      },
+      "ImportCustomAgentTypesResponse": {
+        "properties": {
+          "import_done": {
+            "title": "Import Done",
+            "type": "boolean"
+          },
+          "imported": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Imported",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/ImportSkip"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/CustomAgentType"
+            },
+            "title": "Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "types",
+          "import_done",
+          "imported",
+          "skipped"
+        ],
+        "title": "ImportCustomAgentTypesResponse",
+        "type": "object"
+      },
+      "ImportSkip": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "reason"
+        ],
+        "title": "ImportSkip",
+        "type": "object"
+      },
       "JunieOptionsModel": {
         "description": "Wire DTO for Junie CLI launch options (see :class:`JunieOptions`).",
         "properties": {
@@ -4665,6 +4829,37 @@
           "refresh_token"
         ],
         "title": "TokenResponse",
+        "type": "object"
+      },
+      "UpdateCustomAgentTypeRequest": {
+        "description": "Omitted or null fields stay as they are; a blank field is an error.",
+        "properties": {
+          "command": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "UpdateCustomAgentTypeRequest",
         "type": "object"
       },
       "ValidationError": {
@@ -6378,6 +6573,192 @@
         "summary": "Codex Login",
         "tags": [
           "codex"
+        ]
+      }
+    },
+    "/api/custom-agent-types": {
+      "get": {
+        "operationId": "list_custom_agent_types_api_custom_agent_types_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomAgentTypesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Custom Agent Types",
+        "tags": [
+          "custom-agent-types"
+        ]
+      },
+      "post": {
+        "operationId": "create_custom_agent_type_api_custom_agent_types_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomAgentTypeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomAgentType"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Custom Agent Type",
+        "tags": [
+          "custom-agent-types"
+        ]
+      }
+    },
+    "/api/custom-agent-types/import": {
+      "post": {
+        "operationId": "import_custom_agent_types_api_custom_agent_types_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportCustomAgentTypesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportCustomAgentTypesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Import Custom Agent Types",
+        "tags": [
+          "custom-agent-types"
+        ]
+      }
+    },
+    "/api/custom-agent-types/{type_id}": {
+      "delete": {
+        "operationId": "delete_custom_agent_type_api_custom_agent_types__type_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type_id",
+            "required": true,
+            "schema": {
+              "title": "Type Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Custom Agent Type",
+        "tags": [
+          "custom-agent-types"
+        ]
+      },
+      "patch": {
+        "operationId": "update_custom_agent_type_api_custom_agent_types__type_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type_id",
+            "required": true,
+            "schema": {
+              "title": "Type Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCustomAgentTypeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomAgentType"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Custom Agent Type",
+        "tags": [
+          "custom-agent-types"
         ]
       }
     },

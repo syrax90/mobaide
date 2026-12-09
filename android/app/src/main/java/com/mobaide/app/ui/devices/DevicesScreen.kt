@@ -326,7 +326,7 @@ private fun DeviceCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = device.name ?: "Unnamed device",
+                        text = device.name ?: DeviceApprovalCopy.UNNAMED_DEVICE,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )

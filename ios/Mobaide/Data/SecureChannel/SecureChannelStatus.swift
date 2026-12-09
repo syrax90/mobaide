@@ -20,13 +20,16 @@ enum SecureChannelState: Equatable, Sendable {
     /// Another account on this device has a pinned key for this computer. The
     /// signed-in account has none, and plaintext is not allowed.
     case securedByOtherAccount
+    /// No pinned key, and the computer is in strict mode: it refused a
+    /// plaintext connection (`4026`, or `403` `secure_channel_required`).
+    case encryptedOnly
     case keysUnreadable
 
     /// The device opens no usable connection to this computer in this state.
     var isBlocking: Bool {
         switch self {
         case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused,
-             .approvalPending:
+             .approvalPending, .encryptedOnly:
             true
         case .encrypted, .notEncrypted, .updateComputer: false
         }
@@ -35,7 +38,7 @@ enum SecureChannelState: Equatable, Sendable {
     /// The user can fix this state with a code from `mobaide-agent devices add`.
     var offersEnrolment: Bool {
         switch self {
-        case .notEncrypted, .deviceRemoved, .keyChanged, .securedByOtherAccount, .approvalPending: true
+        case .notEncrypted, .deviceRemoved, .keyChanged, .securedByOtherAccount, .approvalPending, .encryptedOnly: true
         case .encrypted, .updateComputer, .keysUnreadable, .browsersRefused: false
         }
     }
@@ -45,7 +48,7 @@ enum SecureChannelState: Equatable, Sendable {
         case .encrypted(let fingerprint), .deviceRemoved(let fingerprint), .keyChanged(let fingerprint),
              .browsersRefused(let fingerprint), .approvalPending(let fingerprint, _):
             fingerprint
-        case .notEncrypted, .updateComputer, .securedByOtherAccount, .keysUnreadable:
+        case .notEncrypted, .updateComputer, .securedByOtherAccount, .encryptedOnly, .keysUnreadable:
             nil
         }
     }
@@ -78,6 +81,9 @@ enum SecureChannelCopy {
     static let browsersRefusedDetail = "To allow them, turn on Allow browsers in this computer's device list "
         + "on an enrolled phone, or run on the computer: mobaide-agent devices browsers allow"
     static let approvalPending = "Waiting for the approval to reach this computer."
+    static let encryptedOnly = "This computer accepts only encrypted devices."
+    static let encryptedOnlyDetail = "To use it, approve this device from a phone that already uses this computer, "
+        + "or run mobaide-agent devices add on the computer and scan the code."
     static let approveFromDevice = "Approve from another device"
 
     static func approvalPendingDetail(_ approvedBy: String) -> String {
@@ -102,6 +108,7 @@ enum SecureChannelCopy {
         case .keysUnreadable: keysUnreadable
         case .browsersRefused: browsersRefused
         case .approvalPending: approvalPending
+        case .encryptedOnly: encryptedOnly
         }
     }
 
@@ -113,6 +120,7 @@ enum SecureChannelCopy {
         case .notEncrypted, .deviceRemoved, .securedByOtherAccount: stepRun + "\n" + stepScan
         case .browsersRefused: browsersRefusedDetail
         case .approvalPending(_, let approvedBy): approvalPendingDetail(approvedBy)
+        case .encryptedOnly: encryptedOnlyDetail
         case .updateComputer, .keysUnreadable: nil
         }
     }
@@ -155,6 +163,8 @@ final class SecureChannelStatus {
     private(set) var pinnedByOtherAccounts: Set<String> = []
     /// Agent ID to the name of the device whose approval is on the way to it.
     private(set) var approvalMarks: [String: String] = [:]
+    /// The agents with no pin that refused a plaintext connection: strict mode.
+    private(set) var encryptedOnlyAgents: Set<String> = []
     private var issues: [String: Issue] = [:]
     /// Set when a screen asks for the scanner of the agents list. A new value
     /// for each request, so the same computer can be asked for twice.
@@ -205,6 +215,7 @@ final class SecureChannelStatus {
         if keysUnreadable { return .keysUnreadable }
         guard let fingerprint = fingerprints[agentId] else {
             if pinnedByOtherAccounts.contains(agentId) { return .securedByOtherAccount }
+            if encryptedOnlyAgents.contains(agentId) { return .encryptedOnly }
             return (protocolVersion ?? 0) >= SecureChannelCopy.minProtocolVersion ? .notEncrypted : .updateComputer
         }
         switch issues[agentId] {
@@ -256,6 +267,7 @@ final class SecureChannelStatus {
         issues = [:]
         handshakeFailures = [:]
         approvalMarks = [:]
+        encryptedOnlyAgents = []
     }
 
     private func apply(_ report: SecureChannelReport) {
@@ -298,6 +310,14 @@ final class SecureChannelStatus {
             }
         case .keysReadable:
             refresh()
+        case .secureChannelRequired(let agentId):
+            if !encryptedOnlyAgents.contains(agentId) {
+                encryptedOnlyAgents.insert(agentId)
+            }
+        case .plaintextServed(let agentId):
+            if encryptedOnlyAgents.contains(agentId) {
+                encryptedOnlyAgents.remove(agentId)
+            }
         }
     }
 }

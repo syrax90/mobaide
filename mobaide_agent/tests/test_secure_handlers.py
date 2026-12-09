@@ -307,7 +307,9 @@ class TestTunnelAuth:
         await agent.client._authenticate(ws)
 
         sent = json.loads(ws.send.call_args[0][0])
-        assert sent["capabilities"] == {"secure_channel": True, "device_orders": True}
+        assert sent["capabilities"] == {
+            "secure_channel": True, "device_orders": True, "custom_agent_types": True,
+        }
 
     async def test_an_agent_without_a_key_store_does_not_and_refuses_a_connection(
         self, relay_config, mock_session_manager, mock_event_bus,
@@ -327,7 +329,7 @@ class TestTunnelAuth:
         await client._handle_control(json.dumps(notice).encode(), tunnel)
         await client._handle_binary(encode(CH_SECURE, "c1", b"message 1"), tunnel)
 
-        assert json.loads(ws.send.call_args[0][0])["capabilities"] == {}
+        assert json.loads(ws.send.call_args[0][0])["capabilities"] == {"custom_agent_types": True}
         assert await tunnel.control() == {
             "type": "secure_close",
             "connection_id": "c1",
@@ -1004,7 +1006,7 @@ class TestOrders:
             {"request_id": "r3", "method": "GET", "path": "/api/sessions"}
         ).encode())
 
-        assert (changed["status"], changed["body"]) == (200, {"refuse_browsers": True})
+        assert (changed["status"], changed["body"]) == (200, {"refuse_browsers": True, "strict_mode": False})
         assert (added["status"], added["body"]) == (403, {"detail": "browsers_refused"})
         assert await agent.tunnel.control() == {
             "type": "secure_close",

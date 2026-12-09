@@ -11,10 +11,14 @@
  *
  * An absent or unrecognised reason returns `null`, and every client treats that
  * as "post nothing" — a newer agent reason must not surface as an empty alert.
+ *
+ * The label (title, workspace, kind) and the request title come only from the
+ * agent's own session row. Without a row, `anonymousAttentionContent` gives the
+ * reason-only text.
  */
 
 /**
- * Used when a session has neither a title nor a workspace, and the event names no
+ * Used when a session row has neither a title nor a workspace, and names no
  * `kind` — an agent too old to send one only alerted for Claude sessions.
  */
 export const FALLBACK_LABEL = 'Claude session';
@@ -93,6 +97,31 @@ export function attentionLabel(source: AttentionSource): string {
     return source.project_name;
   }
   return fallbackLabel(source);
+}
+
+/**
+ * How the reason-only text names the session. It names nothing that the relay
+ * could read: PROTOCOL.md "Secure channel alerts".
+ */
+const ANONYMOUS_LABEL = 'A session';
+
+/**
+ * The alert for a session that this client has no row for (PROTOCOL.md
+ * "Secure channel alerts"): built from the reason and the tool kind only, with
+ * the table that the relay uses for the push text. A title, a workspace or a
+ * kind in the same payload is never read: the account-wide event passes the
+ * relay.
+ */
+export function anonymousAttentionContent(source: {
+  reason?: string;
+  request_tool_kind?: string;
+}): AttentionNotification | null {
+  if (source.reason === 'ended') return { title: 'Session ended', body: 'A session ended' };
+  return attentionContent({
+    reason: source.reason,
+    title: ANONYMOUS_LABEL,
+    request_tool_kind: source.request_tool_kind,
+  });
 }
 
 export function attentionContent(source: AttentionSource): AttentionNotification | null {

@@ -138,7 +138,7 @@ def test_an_approved_browser_is_closed_and_refused_once_browsers_are_refused(e2e
 
     setting, close_code, refused = asyncio.run(refuse_browsers_while_open())
 
-    assert (setting.status, setting.body) == (200, {"refuse_browsers": True})
+    assert (setting.status, setting.body) == (200, {"refuse_browsers": True, "strict_mode": False})
     assert close_code == OPEN_REFUSED
     assert (refused.error, refused.close_code) == ("browsers_refused", OPEN_REFUSED)
 

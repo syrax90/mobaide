@@ -4125,6 +4125,7 @@ class TestProxyVersionCapabilities:
         assert result["body"]["capabilities"] == {
             "cli": expected,
             "autoscan": AUTOSCAN_CAPABILITIES,
+            "custom_agent_types": {"local": True},
             "git": {
                 "changes": True,
                 "stage": True,
@@ -5077,8 +5078,8 @@ class TestProxyCreateSessionCustomKind:
             "POST", "/api/sessions", {"cli": CUSTOM_KIND}, None, ws,
         )
 
-        assert result["status"] == 400
-        assert "relay" in result["body"]["detail"].lower()
+        assert result["status"] == 404
+        assert result["body"]["detail"] == "Custom agent type not found"
         mock_session_manager.create_session.assert_not_awaited()
 
     async def test_malformed_custom_cli_returns_400(
@@ -5160,7 +5161,7 @@ class TestHandleCreateSessionCustomKind:
         resp = json.loads(decode(ws.send.call_args[0][0])[2])
         assert resp["type"] == "session_create_failed"
         assert resp["session_id"] == "sid-fail"
-        assert "relay" in resp["error"].lower()
+        assert "Custom agent type not found" in resp["error"]
         mock_session_manager.create_session.assert_not_awaited()
 
 

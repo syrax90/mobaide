@@ -40,13 +40,12 @@ class TestCreateSession:
         assert resp.status_code == 409
         assert "limit" in resp.json()["detail"].lower()
 
-    async def test_custom_cli_returns_400_even_with_resolved_command(
+    async def test_custom_cli_unknown_type_returns_404_even_with_resolved_command(
         self, client, auth_headers,
     ):
-        """The agent-direct REST layer has no registry access, so a custom
-        kind is rejected outright — a caller smuggling the relay-only
-        ``resolved_command``/``resolved_name`` fields must not be able to
-        spawn an arbitrary command through this path."""
+        """The agent-direct REST layer resolves custom kinds from the agent's
+        own list; a caller smuggling the relay-only ``resolved_command``
+        fields must not be able to spawn an arbitrary command."""
         resp = await client.post(
             "/api/sessions",
             headers=auth_headers,
@@ -56,8 +55,8 @@ class TestCreateSession:
                 "resolved_name": "Pwn",
             },
         )
-        assert resp.status_code == 400
-        assert "relay" in resp.json()["detail"].lower()
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Custom agent type not found"
 
 
 class TestCreateSessionWorkspacePathErrors:

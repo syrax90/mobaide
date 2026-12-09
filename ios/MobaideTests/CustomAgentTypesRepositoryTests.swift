@@ -171,6 +171,77 @@ final class CustomAgentTypesRepositoryTests: XCTestCase {
         )
     }
 
+    // MARK: - The list of a computer that keeps its own
+
+    /// A repository whose connected computer `A1` keeps its own list, fed by `events`.
+    private func makeLocalRepo(events: AsyncStream<AgentEvent>) -> CustomAgentTypesRepository {
+        let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+        let agentAPI = AgentAPI(
+            baseURL: { "http://agent.example.com" }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client
+        )
+        let repo = CustomAgentTypesRepository(
+            centralAPI: TerminalTestSupport.stubbedCentralAPI(),
+            userIdentityStore: SessionHarness(userLoggedIn: true).userIdentityStore,
+            agentAPI: agentAPI,
+            connectedAgentId: { "A1" }
+        )
+        repo.start(agentEvents: events, authStates: AsyncStream.makeStream(of: AuthState.self).stream)
+        return repo
+    }
+
+    private func waitUntil(
+        _ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
+    ) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                return XCTFail("timed out: \(what)", file: file, line: line)
+            }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    /// A `custom_agent_types.changed` that arrives while a GET is in flight
+    /// is newer than the GET's answer, which must not overwrite it.
+    func testAnEventDuringARefreshOfTheComputerListWins() async throws {
+        let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
+        let repo = makeLocalRepo(events: events)
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [], import_done: true)))
+        await waitUntil("the computer list") { repo.isAgentLocal }
+        StubURLProtocol.enqueue(
+            status: 200, body: #"{"types":[\#(typeJSON(id: "aaaaaaaaaaaa", name: "Old"))],"import_done":true}"#
+        )
+        StubURLProtocol.hold = { _ in true }
+
+        let refresh = Task { try await repo.refreshAgentTypes() }
+        await waitUntil("the GET") { StubURLProtocol.requests.count == 1 }
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()], import_done: true)))
+        await waitUntil("the event") { repo.currentTypes.map(\.id) == ["ab12cd34ef56"] }
+        StubURLProtocol.releaseHeld()
+        try await refresh.value
+
+        XCTAssertEqual(repo.currentTypes.map(\.id), ["ab12cd34ef56"])
+        XCTAssertEqual(StubURLProtocol.requests.first?.url?.path, "/api/custom-agent-types")
+    }
+
+    func testTheImportOffersOnlyTheAccountTypesThatTheComputerDoesNotHave() async {
+        let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
+        let repo = makeLocalRepo(events: events)
+        let shared = makeCustomAgentType(id: "aaaaaaaaaaaa", name: "Shared")
+        await repo.applyUpserted(shared)
+        await repo.applyUpserted(makeCustomAgentType())
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [shared], import_done: false)))
+        await waitUntil("the computer list") { repo.isAgentLocal }
+
+        XCTAssertEqual(repo.missingAccountTypes.map(\.id), ["ab12cd34ef56"])
+        XCTAssertTrue(repo.claimImportOffer())
+        XCTAssertFalse(repo.claimImportOffer(), "offered by itself once per computer in a run")
+
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [shared, makeCustomAgentType()], import_done: false)))
+        await waitUntil("the second list") { repo.currentTypes.count == 2 }
+        XCTAssertTrue(repo.missingAccountTypes.isEmpty, "nothing left to import: no row and no offer")
+    }
+
     // MARK: - Push-driven cache mutations
 
     func testApplyUpsertedAppendsThenReplacesInPlacePreservingOrder() async {

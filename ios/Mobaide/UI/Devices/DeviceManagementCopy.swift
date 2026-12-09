@@ -161,6 +161,29 @@ enum SecureDevicesCopy {
     }
     static func settingFailed(_ reason: String) -> String { "Could not change the setting: \(reason)" }
 
+    static let strictMode = "Encrypted devices only"
+    static let strictModeHint = "This computer refuses every connection that is not encrypted end to end."
+    static let strictOnTitle = "Turn on encrypted devices only?"
+    /// The name of an account device without one, as on the Devices screen.
+    static let unnamedDevice = "Unnamed device"
+    static let turnOn = "Turn on"
+    static let checkingDevices = "Checking the devices of your account…"
+
+    /// The question before strict mode turns on: who loses access, and that
+    /// apps from before the secure channel cannot reach the computer.
+    static func strictOnMessage(outsiders: [String]?, computer: String) -> String {
+        let oldApps = "Apps from before the secure channel cannot reach it."
+        guard let outsiders else {
+            return "Could not load the devices of your account. Devices that are not on this list lose access "
+                + "to \(computer) until they are enrolled. \(oldApps)"
+        }
+        guard !outsiders.isEmpty else {
+            return "Every device of your account is on this list. \(computer) then accepts only these devices. \(oldApps)"
+        }
+        return "These devices of your account are not on this list: \(outsiders.joined(separator: ", ")). "
+            + "They lose access to \(computer) until they are enrolled. \(oldApps)"
+    }
+
     static func removeMessage(device: String, computer: String) -> String {
         "\(device) can no longer use \(computer). To use it again, it needs a new approval or a new pairing."
     }

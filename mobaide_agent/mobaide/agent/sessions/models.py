@@ -325,11 +325,10 @@ class CreateSessionRequest(BaseModel):
     worktree: bool = False
     branch_name: str | None = None
     base_branch: str | None = None
-    # Server-only fields for custom agent types (``cli="custom_<12hex>"``):
-    # the relay strips any client-supplied values and injects the stored
-    # command + display name after its registry lookup, so on the relay
-    # proxy path a non-null value is always relay-authored. The agent-direct
-    # REST router never reads them (custom kinds are rejected there).
+    # Relay-only fields for custom agent types (``cli="custom_<12hex>"``):
+    # the relay strips client values and adds the account registry's command
+    # and name. The agent's own list wins over them; the request channel
+    # strips them, and strict mode and the local REST router never read them.
     resolved_command: str | None = None
     resolved_name: str | None = None
     # ``"chat"`` starts the session in the structured chat UI (the agent

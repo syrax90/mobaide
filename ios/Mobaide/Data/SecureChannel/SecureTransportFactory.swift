@@ -32,6 +32,8 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
     private let live = OSAllocatedUnfairLock(initialState: [String: [Live]]())
     private let secureLive = OSAllocatedUnfairLock(initialState: [SecureLive]())
     private let keysWereUnreadable = OSAllocatedUnfairLock(initialState: false)
+    /// Shared with the HTTP calls of `AgentAPI` through `SecureRequestRouter`.
+    let strictMode: StrictModeGate
 
     init(
         plain: any WebSocketTransportFactory = NWWebSocketTransportFactory(),
@@ -49,6 +51,7 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
         self.timing = timing
         self.sleeper = sleeper
         self.now = now
+        self.strictMode = StrictModeGate(reporter: reporter, now: now)
     }
 
     func makeConnection(url: URL) -> any WebSocketTransportConnection {
@@ -67,7 +70,12 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
         noteKeys(access)
         switch access {
         case .plaintext:
-            let connection = plain.makeConnection(url: url)
+            guard strictMode.claimAttempt(agentId: channel.agentId) else {
+                return RefusedTransportConnection(reason: "secure channel: this computer accepts only encrypted devices")
+            }
+            let connection = StrictModeWatchedConnection(
+                inner: plain.makeConnection(url: url), agentId: channel.agentId, gate: strictMode
+            )
             remember(connection, agentId: channel.agentId)
             return connection
         case .blocked(let block):

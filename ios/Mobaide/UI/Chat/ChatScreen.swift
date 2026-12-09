@@ -116,7 +116,12 @@ struct ChatScreen: View {
                 dock.layoutPriority(1)
             }
             if !model.isLive && !model.sessionClosed {
-                ChatOverlayChip(text: container.reconnectingText())
+                // As on the terminal: the full notice in place of the chip.
+                if container.connectedAgentSecureBlock == .encryptedOnly {
+                    SecureChannelBlockBanner(container: container, only: { $0 == .encryptedOnly })
+                } else {
+                    ChatOverlayChip(text: container.reconnectingText())
+                }
             }
             SideDrawer(isOpen: $drawerOpen, dragTranslation: drawerDrag) {
                 SessionsPanel(

@@ -591,7 +591,13 @@ private struct TerminalScreenContent: View {
         case .live:
             EmptyView()
         case .reconnecting:
-            overlayChip(appContainer?.reconnectingText() ?? "Reconnecting…")
+            // A computer that accepts only encrypted devices gets the full
+            // notice in place of the chip, whose text is its first line.
+            if let appContainer, appContainer.connectedAgentSecureBlock == .encryptedOnly {
+                SecureChannelBlockBanner(container: appContainer, only: { $0 == .encryptedOnly })
+            } else {
+                overlayChip(appContainer?.reconnectingText() ?? "Reconnecting…")
+            }
         case .replayingBuffer:
             overlayChip("Replaying buffer…", emphasised: true)
         case .closed:

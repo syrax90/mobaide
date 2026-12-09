@@ -33,6 +33,8 @@ const {
   setRequestSocketFactory,
 } = await import('./requestTransport');
 const { installSecureChannelRuntime } = await import('./runtime');
+const { forgetStrictRefusals } = await import('./strictMode');
+const { STRICT_REQUIRED_DETAIL } = await import('./refusals');
 const { Purpose } = await import('./secureChannel');
 
 const USER = 'user-1';
@@ -67,6 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetStrictRefusals(null);
   resetRequestChannels();
   setRequestSocketFactory(null);
   installSecureChannelRuntime(null);
@@ -86,6 +89,22 @@ describe('secureAgentTransport', () => {
     expect(await response.json()).toBe('from the proxy route');
     expect(fetched).toEqual([request]);
     expect(sockets).toEqual([]);
+  });
+
+  it('sends one plaintext call in 30 seconds to an agent in strict mode and answers the others itself', async () => {
+    vi.stubGlobal('fetch', (request: Request) => {
+      fetched.push(request);
+      return Promise.resolve(Response.json({ detail: 'secure_channel_required' }, { status: 403 }));
+    });
+
+    const first = await secureAgentTransport(AGENT, new Request(CALL));
+    const held = await secureAgentTransport(AGENT, new Request(CALL));
+
+    expect([first.status, held.status]).toEqual([403, 403]);
+    // Callers get the user text, not the relay's code, from both answers.
+    expect(await detailOf(first)).toBe(STRICT_REQUIRED_DETAIL);
+    expect(await detailOf(held)).toBe(STRICT_REQUIRED_DETAIL);
+    expect(fetched).toHaveLength(1);
   });
 
   it('sends a call to a pinned agent on the request channel and never on the proxy route', async () => {

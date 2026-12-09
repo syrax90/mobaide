@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -33,7 +35,7 @@ import com.mobaide.app.ui.theme.MobaideTheme
 
 /**
  * The devices of the connected computer: who can use it with encryption,
- * the browser setting, and "Approve a new device".
+ * the browser setting, strict mode, and "Approve a new device".
  */
 @Composable
 fun ComputerDevicesSection(
@@ -44,6 +46,9 @@ fun ComputerDevicesSection(
     onDismissRemove: () -> Unit,
     onAllowBrowsersChange: (Boolean) -> Unit,
     onApprove: () -> Unit,
+    onStrictModeChange: (Boolean) -> Unit,
+    onConfirmStrictMode: () -> Unit,
+    onDismissStrictMode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -78,11 +83,24 @@ fun ComputerDevicesSection(
                 content.devices.forEach { row ->
                     DeviceRow(row = row, enabled = !state.busy, onRemove = { onAskRemove(row) })
                 }
-                AllowBrowsersRow(
+                SettingSwitchRow(
+                    title = DeviceApprovalCopy.ALLOW_BROWSERS,
+                    hint = DeviceApprovalCopy.ALLOW_BROWSERS_HINT,
                     checked = content.allowBrowsers,
                     enabled = !state.busy,
                     onCheckedChange = onAllowBrowsersChange,
+                    modifier = Modifier.testTag("computer_devices_allow_browsers"),
                 )
+                content.strictMode?.let { strict ->
+                    SettingSwitchRow(
+                        title = DeviceApprovalCopy.STRICT_MODE,
+                        hint = DeviceApprovalCopy.STRICT_MODE_HINT,
+                        checked = strict,
+                        enabled = !state.busy,
+                        onCheckedChange = onStrictModeChange,
+                        modifier = Modifier.testTag("computer_devices_strict_mode"),
+                    )
+                }
                 PixelButton(
                     text = DeviceApprovalCopy.APPROVE_ACTION,
                     onClick = onApprove,
@@ -110,6 +128,62 @@ fun ComputerDevicesSection(
             },
         )
     }
+    state.strictConfirm?.let { confirm ->
+        StrictModeDialog(confirm = confirm, onConfirm = onConfirmStrictMode, onDismiss = onDismissStrictMode)
+    }
+}
+
+@Composable
+private fun StrictModeDialog(confirm: StrictModeConfirm, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    PixelAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(DeviceApprovalCopy.STRICT_CONFIRM_TITLE) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .testTag("computer_devices_strict_confirm"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (confirm) {
+                    StrictModeConfirm.Checking -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PixelBlinkCursor()
+                        Text(DeviceApprovalCopy.STRICT_CHECKING)
+                    }
+                    is StrictModeConfirm.Ready -> when {
+                        confirm.devices == null -> Text(DeviceApprovalCopy.STRICT_DEVICES_FAILED)
+                        confirm.devices.isEmpty() -> Text(DeviceApprovalCopy.STRICT_ALL_ENROLLED)
+                        else -> {
+                            Text(DeviceApprovalCopy.STRICT_LOSE_ACCESS)
+                            confirm.devices.forEach { name ->
+                                Text(
+                                    text = "• $name",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(DeviceApprovalCopy.STRICT_OLD_APPS)
+            }
+        },
+        confirmButton = {
+            PixelButton(
+                text = DeviceApprovalCopy.STRICT_CONFIRM,
+                onClick = onConfirm,
+                style = PixelButtonStyle.Danger,
+                enabled = confirm is StrictModeConfirm.Ready,
+                modifier = Modifier.testTag("computer_devices_strict_confirm_button"),
+            )
+        },
+        dismissButton = {
+            PixelTextButton(onClick = onDismiss) { Text(DeviceApprovalCopy.CANCEL) }
+        },
+    )
 }
 
 @Composable
@@ -163,19 +237,25 @@ private fun DeviceRow(row: ComputerDeviceRow, enabled: Boolean, onRemove: () -> 
 }
 
 @Composable
-private fun AllowBrowsersRow(checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun SettingSwitchRow(
+    title: String,
+    hint: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
-            .testTag("computer_devices_allow_browsers"),
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(DeviceApprovalCopy.ALLOW_BROWSERS, style = MaterialTheme.typography.bodyMedium)
+            Text(title, style = MaterialTheme.typography.bodyMedium)
             Text(
-                text = DeviceApprovalCopy.ALLOW_BROWSERS_HINT,
+                text = hint,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -192,17 +272,36 @@ private val previewState = ComputerDevicesUiState(
             ComputerDeviceRow("b", "Firefox", "Browser", DeviceApprovalCopy.approvedBy("Pixel 8"), "Last seen 3 h ago", false),
         ),
         allowBrowsers = true,
+        strictMode = false,
     ),
 )
 
 @Preview(name = "Computer devices light", showBackground = true)
 @Composable
 private fun ComputerDevicesPreviewLight() {
-    MobaideTheme(darkTheme = false) { ComputerDevicesSection(previewState, {}, {}, {}, {}, {}, {}) }
+    MobaideTheme(darkTheme = false) { PreviewSection(previewState) }
 }
 
 @Preview(name = "Computer devices dark", showBackground = true, backgroundColor = 0xFF121212)
 @Composable
 private fun ComputerDevicesPreviewDark() {
-    MobaideTheme(darkTheme = true) { ComputerDevicesSection(previewState, {}, {}, {}, {}, {}, {}) }
+    MobaideTheme(darkTheme = true) {
+        PreviewSection(previewState.copy(strictConfirm = StrictModeConfirm.Ready(listOf("Pixel 6", "Chrome on Mac"))))
+    }
+}
+
+@Composable
+private fun PreviewSection(state: ComputerDevicesUiState) {
+    ComputerDevicesSection(
+        state = state,
+        onRetry = {},
+        onAskRemove = {},
+        onConfirmRemove = {},
+        onDismissRemove = {},
+        onAllowBrowsersChange = {},
+        onApprove = {},
+        onStrictModeChange = {},
+        onConfirmStrictMode = {},
+        onDismissStrictMode = {},
+    )
 }

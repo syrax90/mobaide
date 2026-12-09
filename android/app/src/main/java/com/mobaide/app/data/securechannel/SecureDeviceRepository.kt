@@ -74,23 +74,40 @@ class SecureDeviceRepository(
     }
 
     /** Changes the browser setting. Not queued: the user sees the answer at once. Null when it worked. */
-    suspend fun setRefuseBrowsers(agentId: String, refuse: Boolean): String? {
+    suspend fun setRefuseBrowsers(agentId: String, refuse: Boolean): String? =
+        putSetting(agentId, "refuse_browsers", refuse) { it.copy(refuse_browsers = refuse) }
+
+    /**
+     * Turns strict mode on or off. Not queued, like the browser setting. Null
+     * when it worked. Send it only to an agent whose list has `strict_mode`:
+     * an older agent refuses a body without `refuse_browsers`.
+     */
+    suspend fun setStrictMode(agentId: String, strict: Boolean): String? =
+        putSetting(agentId, "strict_mode", strict) { it.copy(strict_mode = strict) }
+
+    private suspend fun putSetting(
+        agentId: String,
+        key: String,
+        value: Boolean,
+        applied: (SecureDeviceListResponse) -> SecureDeviceListResponse,
+    ): String? {
         val response = orders.call(
             agentId,
             SecureOrders.methodFor(SecureOrderPaths.SETTINGS),
             SecureOrderPaths.SETTINGS,
-            buildJsonObject { put("refuse_browsers", refuse) },
+            buildJsonObject { put(key, value) },
         )
         return when (response.status) {
             200 -> {
                 _lists.update { lists ->
                     val loaded = lists[agentId] as? SecureDeviceListState.Loaded ?: return@update lists
-                    lists + (agentId to loaded.copy(list = loaded.list.copy(refuse_browsers = refuse)))
+                    lists + (agentId to loaded.copy(list = applied(loaded.list)))
                 }
                 null
             }
             404 -> UPDATE_COMPUTER
-            else -> SecureOrders.detailOf(response) ?: CHANGE_FAILED
+            // A code such as `browsers_cannot_weaken` is not a text for the user.
+            else -> SecureOrders.detailOf(response)?.takeUnless(DETAIL_CODE::matches) ?: CHANGE_FAILED
         }
     }
 
@@ -112,5 +129,6 @@ class SecureDeviceRepository(
         const val UPDATE_COMPUTER = "Update Mobaide on this computer to manage its devices here."
         const val LOAD_FAILED = "Could not load the devices of this computer. Try again."
         const val CHANGE_FAILED = "The computer did not take the change. Try again."
+        private val DETAIL_CODE = Regex("^[a-z_]+$")
     }
 }

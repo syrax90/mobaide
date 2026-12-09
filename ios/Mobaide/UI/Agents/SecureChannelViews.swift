@@ -22,7 +22,8 @@ struct SecureChannelStateLine: View {
         case .encrypted: "lock.fill"
         case .notEncrypted, .updateComputer: "lock.open"
         case .approvalPending: "hourglass"
-        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused: "lock.slash"
+        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused, .encryptedOnly:
+            "lock.slash"
         }
     }
 
@@ -30,7 +31,8 @@ struct SecureChannelStateLine: View {
         switch state {
         case .encrypted: colors.ok
         case .notEncrypted, .updateComputer, .approvalPending: colors.warning
-        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused: colors.danger
+        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused, .encryptedOnly:
+            colors.danger
         }
     }
 }
@@ -60,7 +62,7 @@ struct SecureChannelDetail: View {
         switch state {
         case .notEncrypted, .deviceRemoved, .securedByOtherAccount:
             SecureChannelSteps()
-        case .encrypted, .keyChanged, .browsersRefused, .approvalPending:
+        case .encrypted, .keyChanged, .browsersRefused, .approvalPending, .encryptedOnly:
             if let detail = SecureChannelCopy.detail(state) {
                 Text(detail)
                     .font(.footnote)
@@ -84,7 +86,12 @@ struct SecureChannelActionButton: View {
             Button(SecureChannelCopy.tryAgain, action: onRetry)
                 .buttonStyle(.pixelSmall)
         } else if state.offersEnrolment {
-            Button(state == .notEncrypted ? SecureChannelCopy.secureAction : SecureChannelCopy.scanCode, action: onSecure)
+            // "Secure this computer" opens both ways in: a code, or an
+            // approval from another device.
+            Button(
+                state == .notEncrypted || state == .encryptedOnly ? SecureChannelCopy.secureAction : SecureChannelCopy.scanCode,
+                action: onSecure
+            )
                 .buttonStyle(.pixelSmall)
                 .accessibilityIdentifier("secure_channel_action")
         }
@@ -283,11 +290,13 @@ struct SecureChannelSection: View {
 /// secure channel state blocks it. Renders nothing in every other state.
 struct SecureChannelBlockBanner: View {
     let container: AppContainer
+    /// The blocking states that this place shows.
+    var only: (SecureChannelState) -> Bool = { _ in true }
 
     @Environment(Router.self) private var router
 
     var body: some View {
-        if let state = container.connectedAgentSecureBlock {
+        if let state = container.connectedAgentSecureBlock, only(state) {
             VStack(alignment: .leading, spacing: 8) {
                 SecureChannelStateLine(state: state)
                 SecureChannelDetail(state: state)

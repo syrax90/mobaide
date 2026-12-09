@@ -122,7 +122,7 @@ describe('classifyCreateError', () => {
 
     expect(classifyCreateError(refused, CUSTOM_CLI, encrypted)).toEqual({
       kind: 'customTypeOnEncrypted',
-      message: 'Custom agent types cannot start on an encrypted computer yet.',
+      message: 'Update Mobaide on this computer to start custom agent types.',
     });
     // Not encrypted, another status, or a built-in type: the usual message.
     expect(classifyCreateError(refused, CUSTOM_CLI).kind).toBe('generic');
