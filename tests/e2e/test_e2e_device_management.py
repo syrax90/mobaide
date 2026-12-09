@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import sys
 import time
 
 import pytest
@@ -28,6 +29,14 @@ from mock_mobile_client import MockDevice, SecureChannelClosed, SecureOpenRefuse
 pytestmark = pytest.mark.timeout(180)
 
 AGENT_OFFLINE_FOR_A_MOMENT = 4012
+# The relay's server shuts the socket right after its close frame. When the
+# device's first message is still unread there, the socket resets, and Windows
+# drops the close frame that the device had received: the device sees 1006.
+OFFLINE_CLOSE_CODES = (
+    {AGENT_OFFLINE_FOR_A_MOMENT, 1006}
+    if sys.platform == "win32"
+    else {AGENT_OFFLINE_FOR_A_MOMENT}
+)
 DEVICE_NOT_ENROLLED = 4022
 OPEN_REFUSED = 4024
 DEVICES = "/api/secure/devices"
@@ -249,7 +258,7 @@ def test_an_add_order_for_an_offline_agent_is_accepted_at_the_next_connection(
         client.secure_request(phone, agent.agent_id, phone_token, "GET", "/api/sessions")
     )
 
-    assert offline.value.code == AGENT_OFFLINE_FOR_A_MOMENT
+    assert offline.value.code in OFFLINE_CLOSE_CODES
     assert [(a.agent_id, a.order) for a in linked.agents] == [(agent.agent_id, "queued")]
     assert before_the_order.value.error == "device_not_enrolled"
     assert sent.status == 201
