@@ -16,6 +16,9 @@ from mobaide.voice import service as service_module
 from mobaide.voice.locking import FileLock
 from mobaide.voice.store import VoicePaths
 
+# Where installed_prefix() looks for the install of this machine.
+_DEFAULT_PREFIX = "mobaide.agent.install_paths.default_prefix"
+
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
@@ -78,7 +81,7 @@ class TestVoiceRoot:
         self, tmp_path, monkeypatch
     ):
         monkeypatch.setenv("MOBAIDE_VOICE_DIR", "my-voice")
-        monkeypatch.setattr(cli, "default_prefix", lambda: tmp_path / "not-installed")
+        monkeypatch.setattr(_DEFAULT_PREFIX, lambda: tmp_path / "not-installed")
         monkeypatch.setattr(cli, "state_prefix", lambda: tmp_path / "state")
 
         assert cli._voice_root(_ns(), write=True) == tmp_path / "state" / "my-voice"
@@ -108,7 +111,7 @@ class TestVoiceRoot:
         assert cli._voice_root(_ns(prefix=str(tmp_path)), write=True) == tmp_path / name
 
     def test_source_run_without_an_install_uses_the_agent_state_prefix(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(cli, "default_prefix", lambda: tmp_path / "not-installed")
+        monkeypatch.setattr(_DEFAULT_PREFIX, lambda: tmp_path / "not-installed")
         monkeypatch.setattr(cli, "state_prefix", lambda: tmp_path / "state")
 
         assert cli._voice_root(_ns(), write=True) == tmp_path / "state" / "voice"
@@ -117,7 +120,7 @@ class TestVoiceRoot:
         prefix = tmp_path / "mobaide"
         prefix.mkdir()
         (prefix / "current_version").write_text("0.3.14\n", encoding="utf-8")
-        monkeypatch.setattr(cli, "default_prefix", lambda: prefix)
+        monkeypatch.setattr(_DEFAULT_PREFIX, lambda: prefix)
         monkeypatch.setattr(cli, "state_prefix", lambda: tmp_path / "elsewhere")
 
         assert cli._voice_root(_ns(), write=True) == prefix / "voice"
@@ -126,7 +129,7 @@ class TestVoiceRoot:
         prefix = tmp_path / "mobaide"
         prefix.mkdir()
         (prefix / "current_version").write_text("0.3.14\n", encoding="utf-8")
-        monkeypatch.setattr(cli, "default_prefix", lambda: prefix)
+        monkeypatch.setattr(_DEFAULT_PREFIX, lambda: prefix)
         monkeypatch.setattr(cli, "_is_writable_dir", lambda _path: False)
 
         assert cli._voice_root(_ns(), write=False) == prefix / "voice"

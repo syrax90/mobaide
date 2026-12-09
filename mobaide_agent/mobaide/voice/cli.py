@@ -19,7 +19,7 @@ from pathlib import Path
 
 from mobaide.agent._env_writer import env_path_for_prefix, parse_env_file
 from mobaide.agent.config import _TRUTHY
-from mobaide.agent.install_paths import _is_writable_dir, default_prefix, state_prefix
+from mobaide.agent.install_paths import _is_writable_dir, installed_prefix, state_prefix
 
 from .dictation import MAX_CHUNK_BYTES, SAMPLE_RATE, STATE_DONE
 from .errors import VoiceError
@@ -69,9 +69,8 @@ def _voice_root(args: argparse.Namespace, *, write: bool) -> Path | None:
     # A relative MOBAIDE_VOICE_DIR is anchored under the state prefix, as the
     # agent's config anchors it.
     name = configured or ("voice-fake" if _fake(args) else "voice")
-    prefix = Path(args.prefix) if args.prefix else default_prefix()
-    installed = (prefix / "current_version").exists()
-    if not (args.prefix or os.environ.get("MOBAIDE_AGENT_PREFIX") or installed):
+    prefix = Path(args.prefix) if args.prefix else installed_prefix()
+    if prefix is None:
         return state_prefix() / name
     if write:
         if sys.platform != "win32" and os.geteuid() == 0:

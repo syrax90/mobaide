@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from mobaide.__main__ import _build_parser
+from mobaide.agent import install_paths
 from mobaide.agent.pairing_qr import ENROLMENT_QR_TTL_SECONDS, parse_qr_payload_v2
 from mobaide.secure_channel import cli, store
 from mobaide.secure_channel.cli import directory_for, run
@@ -20,6 +21,7 @@ from mobaide.secure_channel.noise import KeyPair
 from mobaide.secure_channel.store import (
     DeviceList,
     consume_pairing_secret,
+    key_fingerprint,
     load_agent_key,
     load_or_create_agent_key,
     secure_channel_dir,
@@ -44,6 +46,37 @@ def test_prefix_before_or_after_the_action_selects_the_same_install(tmp_path, ar
     args = _build_parser().parse_args([part.format(prefix=prefix) for part in argv])
 
     assert directory_for(args) == secure_channel_dir(Path(prefix))
+
+
+@pytest.fixture
+def unwritable_install(tmp_path, monkeypatch) -> Path:
+    """The install prefix of this computer as a terminal that may not write it
+    sees it: ``state_prefix()`` falls back to a folder of the user."""
+    install = tmp_path / "MobaideAgent"
+    install.mkdir()
+    for var in ("MOBAIDE_AGENT_PREFIX", "MOBAIDE_ENV"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(install_paths, "default_prefix", lambda: install)
+    monkeypatch.setattr(install_paths, "_is_writable_dir", lambda _path: False)
+    monkeypatch.setattr(install_paths, "user_data_dir", lambda: tmp_path / "user")
+    return install
+
+
+@pytest.mark.parametrize(
+    ("installed", "expected"),
+    [(True, "MobaideAgent"), (False, "user")],
+    ids=["an installed agent", "a source run"],
+)
+def test_without_a_prefix_an_installed_agent_keeps_its_own_folder(
+    tmp_path, unwritable_install, installed, expected
+):
+    """A terminal that could not write the install kept a second key and the
+    devices in the user's folder, which the running agent never reads."""
+    if installed:
+        (unwritable_install / "current_version").write_text("0.3.50\n", encoding="utf-8")
+    args = _build_parser().parse_args(["devices"])
+
+    assert directory_for(args) == secure_channel_dir(tmp_path / expected)
 
 
 DEVICE_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -265,3 +298,38 @@ class TestDevicesAdd:
         assert code.agent_key == load_agent_key(directory).public_key.hex()
         assert consume_pairing_secret(directory, code.pairing_secret) is True
         assert consume_pairing_secret(directory, code.pairing_secret) is False
+
+    def test_without_a_prefix_the_key_and_the_secret_come_from_the_install_that_names_the_agent(
+        self, tmp_path, unwritable_install, capsys
+    ):
+        """The code carried the agent ID of the install but a key and a secret
+        made in the user's folder, so every device failed the handshake."""
+        _pair(unwritable_install)
+        directory = secure_channel_dir(unwritable_install)
+        args = _build_parser().parse_args(["devices", "add", "--no-wait"])
+
+        assert run(args) == 0
+
+        shown = re.search(r"MOBA2\|\S+", capsys.readouterr().out)
+        assert shown is not None
+        code = parse_qr_payload_v2(shown.group(0))
+        assert code.agent_id == "agent-0123456789abcdef"
+        assert code.agent_key == load_agent_key(directory).public_key.hex()
+        assert consume_pairing_secret(directory, code.pairing_secret) is True
+        assert not (tmp_path / "user").exists()
+
+
+class TestKeyShow:
+    def test_without_a_prefix_an_install_with_only_the_agent_env_shows_the_agent_key(
+        self, tmp_path, unwritable_install, capsys
+    ):
+        """An install folder with the agent .env but no current_version: 'devices
+        add' used the key there, and 'key show', 'devices' and 'show-qr' a key
+        of the user's folder."""
+        _pair(unwritable_install)
+        agent_key = load_or_create_agent_key(secure_channel_dir(unwritable_install))
+
+        assert run(_build_parser().parse_args(["key"])) == 0
+
+        assert key_fingerprint(agent_key.public_key) in capsys.readouterr().out
+        assert not (tmp_path / "user").exists()

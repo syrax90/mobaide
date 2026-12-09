@@ -160,6 +160,26 @@ def state_prefix(test_mode: bool | None = None) -> Path:
     return user_data_dir()
 
 
+def installed_prefix() -> Path | None:
+    """Return the prefix of the agent installed on this machine, or ``None``.
+
+    ``MOBAIDE_AGENT_PREFIX``, or a ``current_version`` or agent ``.env`` at
+    :func:`default_prefix`, marks an install. Commands changing the running
+    agent's files must use it, never :func:`state_prefix`'s per-user fallback,
+    whose copy of the state the agent never reads.
+    """
+    from mobaide.agent._env_writer import env_path_for_prefix
+
+    prefix = default_prefix()
+    if (
+        os.environ.get("MOBAIDE_AGENT_PREFIX")
+        or (prefix / "current_version").exists()
+        or env_path_for_prefix(prefix).exists()
+    ):
+        return prefix
+    return None
+
+
 def read_trust_public_key(layout) -> str | None:
     """Return the base64-encoded Ed25519 manifest-signing public key.
 

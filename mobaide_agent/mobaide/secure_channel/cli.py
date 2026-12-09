@@ -107,9 +107,9 @@ def directory_for(args: argparse.Namespace) -> Path:
     prefix = getattr(args, "prefix", None)
     if prefix:
         return secure_channel_dir(Path(prefix))
-    from mobaide.agent.install_paths import state_prefix
+    from mobaide.agent.install_paths import installed_prefix, state_prefix
 
-    return secure_channel_dir(state_prefix())
+    return secure_channel_dir(installed_prefix() or state_prefix())
 
 
 def run(args: argparse.Namespace, *, restart_service=None) -> int:

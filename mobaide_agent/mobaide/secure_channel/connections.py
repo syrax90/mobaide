@@ -30,6 +30,7 @@ from .store import (
     SecureStoreError,
     agent_key_stamp,
     consume_pairing_secret,
+    key_fingerprint,
     load_agent_key,
 )
 
@@ -564,6 +565,13 @@ class SecureConnections:
             device_public_key, hello = handshake.receive(message_1)
             message_2, channel = handshake.respond()
         except (NoiseError, ValueError):
+            logger.warning(
+                "secure.handshake_failed connection=%s purpose=%s agent_key=%s: "
+                "the device's first message does not fit this agent key, as when "
+                "its code was made for another key",
+                conn.connection_id, conn.purpose.name.lower(),
+                key_fingerprint(agent_key.public_key),
+            )
             return CLOSE_HANDSHAKE_FAILED
         conn._channel = channel
         conn.device_key = device_public_key.hex()

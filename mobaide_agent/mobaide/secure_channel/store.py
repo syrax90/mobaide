@@ -65,6 +65,9 @@ DEVICE_ID_PATTERN = re.compile(
 )
 _LOCK_WAIT_SECONDS = 10.0
 
+# The folders whose lock file this process has already opened to the user.
+_lock_access_granted: set[Path] = set()
+
 
 class SecureStoreError(Exception):
     """A secure channel file exists but cannot be used."""
@@ -100,7 +103,8 @@ def _locked(directory: Path) -> Iterator[None]:
     elif created:
         # Before the first key file exists: no inherited access for other users.
         restrict_perms(directory)
-    lock = FileLock(directory / _LOCK_FILE)
+    lock_path = directory / _LOCK_FILE
+    lock = FileLock(lock_path)
     deadline = time.monotonic() + _LOCK_WAIT_SECONDS
     while not lock.try_acquire():
         if time.monotonic() >= deadline:
@@ -109,6 +113,13 @@ def _locked(directory: Path) -> Iterator[None]:
             )
         time.sleep(0.05)
     try:
+        if sys.platform == "win32" and directory not in _lock_access_granted:
+            # The elevated agent makes the lock file with the default DACL of
+            # its token, which lets the user's normal terminal only read it, so
+            # 'devices add' there cannot take the lock. Granting the user full
+            # access once per process also repairs a lock file of an older agent.
+            restrict_perms(lock_path)
+            _lock_access_granted.add(directory)
         yield
     finally:
         lock.release()

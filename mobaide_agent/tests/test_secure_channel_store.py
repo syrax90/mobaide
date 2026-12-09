@@ -2,9 +2,12 @@
 device list and the hashes of the one-time pairing secrets."""
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import stat
+import subprocess
 import time
 import uuid
 
@@ -26,7 +29,7 @@ from mobaide.secure_channel.store import (
     replace_agent_key,
     secure_channel_dir,
 )
-from tests.conftest import skip_if_not_linux
+from tests.conftest import skip_if_not_linux, skip_if_not_windows
 
 DEVICE_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
@@ -269,3 +272,41 @@ class TestPairingSecrets:
         assert consume_pairing_secret(tmp_path, "b2" * 32) is False
         secret = new_pairing_secret(tmp_path, expires_at_unix=_far_future())
         assert consume_pairing_secret(tmp_path, secret.hex()) is True
+
+
+def _user_sid() -> str:
+    out = subprocess.run(
+        ["whoami", "/user", "/fo", "csv", "/nh"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    return next(csv.reader(io.StringIO(out)))[1]
+
+
+def _sddl(path, saved) -> str:
+    subprocess.run(["icacls", str(path), "/save", str(saved)], check=True, capture_output=True)
+    return saved.read_bytes().decode("utf-16")
+
+
+class TestLock:
+    @skip_if_not_windows
+    def test_the_first_lock_gives_the_user_full_access_to_a_lock_file_made_before(
+        self, tmp_path
+    ):
+        """The elevated agent made the lock file with the default access of its
+        token, so 'devices add' from the user's normal terminal could not take
+        the lock. The agent opens it to the user at its first lock."""
+        directory = tmp_path / "secure_channel"
+        directory.mkdir()
+        lock_file = directory / store._LOCK_FILE
+        lock_file.touch()
+        user = _user_sid()
+        subprocess.run(
+            ["icacls", str(lock_file), "/inheritance:r", "/grant:r", f"*{user}:(M)"],
+            check=True, capture_output=True,
+        )
+        full_access = f"(A;;FA;;;{user})"
+        assert full_access not in _sddl(lock_file, tmp_path / "before.txt")
+
+        load_or_create_agent_key(directory)
+
+        assert full_access in _sddl(lock_file, tmp_path / "after.txt")
