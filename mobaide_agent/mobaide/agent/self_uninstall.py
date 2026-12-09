@@ -77,6 +77,8 @@ PREFIX_ENTRIES: tuple[str, ...] = (
     "current_version",
     "current_version.tmp",
     ".boot_journal",
+    "rolled_back_from",
+    "rolled_back_from.tmp",
     "agent.env",
     "agent.out.log",
     "agent.err.log",
