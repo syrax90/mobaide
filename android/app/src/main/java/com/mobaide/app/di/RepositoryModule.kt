@@ -35,6 +35,7 @@ import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureDialer
 import com.mobaide.app.data.securechannel.SecureSocketOpener
 import com.mobaide.app.data.security.TrustKeyPinning
+import com.mobaide.app.notifications.AttentionNotifier
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -270,6 +271,7 @@ object RepositoryModule {
         customAgentTypesRepository: CustomAgentTypesRepository,
         agentPairedConversion: AgentPairedConversion,
         cloudVoiceRepository: CloudVoiceRepository,
+        attentionNotifier: AttentionNotifier,
     ): UserEventBus {
         return UserEventBus(
             webSocketManager,
@@ -281,6 +283,7 @@ object RepositoryModule {
             customAgentTypesRepository,
             agentPairedConversion,
             cloudVoiceRepository,
+            attentionNotifier,
         )
     }
 

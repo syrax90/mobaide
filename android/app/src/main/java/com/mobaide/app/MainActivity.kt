@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -25,17 +26,22 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.mobaide.app.data.analytics.AgentPairedConversion
 import com.mobaide.app.data.auth.DevLoginHandoff
 import com.mobaide.app.data.auth.SessionManager
+import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.chat.ChatForkWatcher
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.events.UserEventBus
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.local.ThemeMode
+import com.mobaide.app.data.network.dto.AgentSummaryResponse
+import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
 import com.mobaide.app.data.repository.ServerCompatibility
 import com.mobaide.app.data.repository.SessionRepository
+import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.repository.VersionGateRepository
 import com.mobaide.app.data.review.ReviewPromptCoordinator
 import com.mobaide.app.data.securechannel.SecureChannelLifecycle
+import com.mobaide.app.data.securechannel.isValidAgentId
 import com.mobaide.app.data.securechannel.isValidSessionId
 import com.mobaide.app.notifications.SessionEventService
 import com.mobaide.app.ui.common.AppNotices
@@ -46,7 +52,10 @@ import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.update.InAppUpdateManager
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -87,6 +96,12 @@ class MainActivity : ComponentActivity() {
     lateinit var agentSwitchCoordinator: AgentSwitchCoordinator
 
     @Inject
+    lateinit var agentRepository: AgentRepository
+
+    @Inject
+    lateinit var tokenStore: TokenStore
+
+    @Inject
     lateinit var reviewPromptCoordinator: ReviewPromptCoordinator
 
     @Inject
@@ -125,19 +140,23 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch { reviewPromptCoordinator.recordLaunch() }
         }
         maybeRequestNotificationPermission()
-        consumeSessionExtra(intent)
+        // A restored activity, or one reopened from Recents, gets the intent
+        // of its first launch again: a tap it already handled.
+        val relaunched = savedInstanceState != null ||
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (!relaunched) consumeSessionExtra(intent)
         DevLoginHandoff.offer(intent)
 
         // Start the notification foreground service only while this activity is
         // at least STARTED (foreground), so the start is never a background FGS
         // start (disallowed on Android 12+). The service stops itself when
-        // auth drops below FullyConnected.
+        // the user signs out or has no computer left.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                sessionManager.authState.collect { state ->
-                    if (state == SessionManager.AuthState.FullyConnected) {
-                        SessionEventService.start(this@MainActivity)
-                    }
+                combine(sessionManager.authState, agentRepository.observeAgents()) { state, agents ->
+                    SessionEventService.shouldRun(state, agents.isNotEmpty())
+                }.distinctUntilChanged().collect { run ->
+                    if (run) SessionEventService.start(this@MainActivity)
                 }
             }
         }
@@ -263,13 +282,60 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun consumeSessionExtra(intent: Intent?) {
-        // The ID goes into routes: one that could change their shape is dropped here.
-        val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() && isValidSessionId(it) }
-        if (sessionId != null) {
-            deepLinkSessionId.value = sessionId
-            // Clear so a config-change / re-create doesn't re-navigate.
-            intent.removeExtra(EXTRA_SESSION_ID)
+        if (intent == null) return
+        // The IDs go into routes: one that could change their shape is dropped here.
+        val sessionId = intent.getStringExtra(EXTRA_SESSION_ID)?.takeIf { it.isNotBlank() && isValidSessionId(it) }
+        val agentId = intent.getStringExtra(EXTRA_AGENT_ID)
+        // Clear so a config-change / re-create doesn't re-navigate.
+        intent.removeExtra(EXTRA_SESSION_ID)
+        intent.removeExtra(EXTRA_AGENT_ID)
+        if (sessionId == null) return
+        when {
+            // The connected computer's alert, or one posted before alerts
+            // named their computer.
+            agentId == null || agentId == tokenStore.getAgentId() -> deepLinkSessionId.value = sessionId
+            isValidAgentId(agentId) -> lifecycleScope.launch { openOnComputer(agentId, sessionId) }
         }
+    }
+
+    /**
+     * A tapped alert of another paired computer: switch to it, then open the
+     * session. A computer no longer paired leaves the app open where it is.
+     */
+    private suspend fun openOnComputer(agentId: String, sessionId: String) {
+        if (!sessionManager.isUserAuthenticated()) return
+        val connectedAtTap = tokenStore.getAgentId()
+        val tappedAt = SystemClock.elapsedRealtime()
+        val agent = pairedComputer(agentId) ?: return
+        // On a slow network the list can come late. By then the user may work
+        // on this computer, or may have picked one: a late switch would take
+        // them away from it.
+        if (SystemClock.elapsedRealtime() - tappedAt > ALERT_TAP_SWITCH_WINDOW_MS) return
+        if (!sessionManager.isUserAuthenticated()) return
+        val connected = tokenStore.getAgentId()
+        if (connected == agentId) {
+            deepLinkSessionId.value = sessionId
+            return
+        }
+        if (connected != connectedAtTap || agentSwitchCoordinator.switchingAgentId.value != null) return
+        agentSwitchCoordinator.switchAndOpen(agent, SwitchDestination.Sessions, sessionId)
+    }
+
+    /**
+     * The computer from a fresh agent list: the cached one can name a computer
+     * removed elsewhere, and switching would drop the connection first.
+     */
+    private suspend fun pairedComputer(agentId: String): AgentSummaryResponse? {
+        try {
+            agentRepository.refreshAgents()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The switch could not get the new computer's tokens either.
+            Log.w(TAG, "Loading the computers for a tapped alert failed", e)
+            return null
+        }
+        return agentRepository.observeAgents().value.firstOrNull { it.agent_id == agentId }
     }
 
     /**
@@ -304,6 +370,12 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_SESSION_ID = "com.mobaide.app.EXTRA_SESSION_ID"
+        const val EXTRA_AGENT_ID = "com.mobaide.app.EXTRA_AGENT_ID"
+
+        private const val TAG = "MainActivity"
+
+        /** How long after a tap on another computer's alert the switch may still start. */
+        private const val ALERT_TAP_SWITCH_WINDOW_MS = 5_000L
 
         /** Normal reads finish in single-digit ms; far below the ~5s ANR bar. */
         private const val THEME_LOAD_TIMEOUT_MS = 500L

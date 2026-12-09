@@ -47,8 +47,8 @@ class PermissionActionReceiver : BroadcastReceiver() {
         val requestId: String,
         val title: String,
         val body: String,
-        // The agent connected when the alert was posted: the only one the
-        // answer can go to.
+        // The computer the alert is from, connected when it was posted: the
+        // only one the answer can go to. Also the alert's tag.
         val agentId: String?,
     )
 
@@ -69,18 +69,19 @@ class PermissionActionReceiver : BroadcastReceiver() {
         val notifier = deps.notifier()
         val connected = deps.tokenStore().getAgentId()
         if (connected == null) {
-            notifier.post(target.sessionId, FAILURE_TITLE, failureBody(401))
+            notifier.post(target.agentId, target.sessionId, FAILURE_TITLE, failureBody(401))
             return
         }
         if (target.agentId != connected) {
             // Mobaide switched to another computer since: the answer would
             // reach an agent that does not have this request.
-            notifier.post(target.sessionId, FAILURE_TITLE, OTHER_COMPUTER)
+            notifier.post(target.agentId, target.sessionId, FAILURE_TITLE, OTHER_COMPUTER)
             return
         }
         val locked = choice == ChatRespondRequest.ALLOW && isLocked(context)
         if (locked && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             notifier.post(
+                target.agentId,
                 target.sessionId,
                 target.title,
                 unlockFirst(target.body),
@@ -90,8 +91,8 @@ class PermissionActionReceiver : BroadcastReceiver() {
             return
         }
         // A newer request's alert (raised while the unlock went on) stays.
-        val shownNow = notifier.shownRequestId(target.sessionId)
-        if (shownNow == null || shownNow == target.requestId) notifier.cancel(target.sessionId)
+        val shownNow = notifier.shownRequestId(target.agentId, target.sessionId)
+        if (shownNow == null || shownNow == target.requestId) notifier.cancel(target.agentId, target.sessionId)
         val pending = goAsync()
         scope.launch {
             try {
@@ -99,9 +100,9 @@ class PermissionActionReceiver : BroadcastReceiver() {
                 // the keyguard is still going away.
                 val started = SystemClock.elapsedRealtime()
                 if (locked && !unlockedWithin(context, UNLOCK_WAIT_MS)) {
-                    val shown = notifier.shownRequestId(target.sessionId)
+                    val shown = notifier.shownRequestId(target.agentId, target.sessionId)
                     if (shown == null || shown == target.requestId) {
-                        notifier.post(target.sessionId, target.title, unlockFirst(target.body), target.requestId)
+                        notifier.post(target.agentId, target.sessionId, target.title, unlockFirst(target.body), target.requestId)
                     }
                     return@launch
                 }
@@ -109,9 +110,9 @@ class PermissionActionReceiver : BroadcastReceiver() {
                 val failure = answer(deps.restApi(), target, choice, left)
                 // The alert of the next request may already show; the one
                 // this tap cancelled can still be listed for a moment.
-                val shown = notifier.shownRequestId(target.sessionId)
+                val shown = notifier.shownRequestId(target.agentId, target.sessionId)
                 if (failure != null && (shown == null || shown == target.requestId)) {
-                    notifier.post(target.sessionId, FAILURE_TITLE, failure)
+                    notifier.post(target.agentId, target.sessionId, FAILURE_TITLE, failure)
                 }
             } finally {
                 pending.finish()
@@ -148,7 +149,7 @@ class PermissionActionReceiver : BroadcastReceiver() {
         private const val UNLOCK_FIRST = "Unlock your phone first, then tap Allow."
         private const val FAILURE_TITLE = "Could not answer"
         private const val OTHER_COMPUTER =
-            "This alert is from another computer. Switch to it in Mobaide to answer."
+            "This alert is from another computer. Tap to switch to it and answer."
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

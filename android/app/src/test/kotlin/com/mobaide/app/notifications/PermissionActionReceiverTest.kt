@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.ChatRespondRequest
+import com.mobaide.app.data.repository.AgentRepository
 import dagger.hilt.android.EntryPointAccessors
 import io.mockk.Runs
 import io.mockk.coEvery
@@ -15,6 +16,7 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -50,7 +52,9 @@ class PermissionActionReceiverTest {
         every { tokenStore.getAgentId() } returns AGENT
         val restApi = mockk<RestApi>()
         coEvery { restApi.respondToChatRequest(any(), any()) } just Runs
-        notifier = AttentionNotifier(application, tokenStore)
+        val agentRepository = mockk<AgentRepository>()
+        every { agentRepository.observeAgents() } returns MutableStateFlow(emptyList())
+        notifier = AttentionNotifier(application, tokenStore, agentRepository)
         val deps = object : PermissionActionReceiver.Dependencies {
             override fun restApi() = restApi
             override fun notifier() = notifier
@@ -77,7 +81,7 @@ class PermissionActionReceiverTest {
 
     private fun showAlertFor(requestId: String) {
         val alert = target(requestId)
-        notifier.post(alert.sessionId, alert.title, alert.body, alert.requestId)
+        notifier.post(alert.agentId, alert.sessionId, alert.title, alert.body, alert.requestId)
     }
 
     /** Delivers the action and waits until the receiver's answer ends. */
@@ -99,7 +103,7 @@ class PermissionActionReceiverTest {
 
         tap(OLDER, ChatRespondRequest.ALLOW)
 
-        assertEquals(NEWER, notifier.shownRequestId(SESSION))
+        assertEquals(NEWER, notifier.shownRequestId(AGENT, SESSION))
     }
 
     @Test
@@ -109,12 +113,25 @@ class PermissionActionReceiverTest {
 
         tap(OLDER, ChatRespondRequest.ALLOW)
 
-        assertNull(notifier.shownRequestId(SESSION))
+        assertNull(notifier.shownRequestId(AGENT, SESSION))
+    }
+
+    @Test
+    fun answer_keepsTheAlertOfTheSameSessionIdOnAnotherComputer() {
+        // Session IDs are unique only on one computer.
+        showAlertFor(OLDER)
+        notifier.post(OTHER_AGENT, SESSION, "Your move", "api refactor finished its turn — tap to continue")
+
+        tap(OLDER, ChatRespondRequest.ALLOW)
+
+        assertNull(notifier.shownRequestId(AGENT, SESSION))
+        assertEquals("", notifier.shownRequestId(OTHER_AGENT, SESSION))
     }
 
     private companion object {
         const val SESSION = "s1"
         const val AGENT = "agent-a"
+        const val OTHER_AGENT = "agent-b"
         const val OLDER = "r:1:aaaaaa"
         const val NEWER = "r:2:bbbbbb"
     }

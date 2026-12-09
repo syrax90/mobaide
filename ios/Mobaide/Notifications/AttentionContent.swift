@@ -1,7 +1,7 @@
 import Foundation
 
 /// Attention reason → notification copy (port of Android
-/// `AttentionNotifier.contentFor`). The label fallback and per-reason strings
+/// `AttentionNotifier.attentionContent`). The label fallback and per-reason strings
 /// mirror Android byte-for-byte so both platforms alert identically.
 enum AttentionContent {
     static let fallbackLabel = "Claude session"

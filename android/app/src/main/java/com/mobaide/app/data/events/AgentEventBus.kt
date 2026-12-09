@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -148,7 +147,8 @@ class AgentEventBus @Inject constructor(
         } catch (_: Exception) {
             return
         }
-        val payload = envelope.payload as? JsonObject ?: envelope.payload.jsonObject
+        // Thrown out of the collector, a non-object payload would crash the app.
+        val payload = envelope.payload as? JsonObject ?: return
         val typed: AgentEvent? = try {
             when (envelope.type) {
                 "sessions.changed" -> AgentEvent.SessionsChanged(

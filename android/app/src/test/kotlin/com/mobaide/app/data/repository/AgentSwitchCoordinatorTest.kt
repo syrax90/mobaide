@@ -278,4 +278,31 @@ class AgentSwitchCoordinatorTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    @Test
+    fun switchAndOpen_fromAnAlert_holdsItsSessionWithTheDestination_untilConsumed() = runTest {
+        val fx = newFixture()
+
+        fx.coordinator.switchAndOpen(agent("a-1"), SwitchDestination.Sessions, sessionId = "s-9")
+        advanceUntilIdle()
+
+        assertEquals(SwitchDestination.Sessions, fx.coordinator.pendingDestination.value)
+        assertEquals("s-9", fx.coordinator.pendingSessionId.value)
+
+        fx.coordinator.consumePendingDestination()
+        assertNull("the next switch must not reopen the alert's session", fx.coordinator.pendingSessionId.value)
+    }
+
+    @Test
+    fun switchAndOpen_fromAnAlert_onFailure_dropsItsSession() = runTest {
+        val fx = newFixture()
+        every { fx.sessionManager.isUserAuthenticated() } returns true
+        coEvery { fx.agentRepository.getMobileTokensForAgent("a-1", any(), any()) } throws
+            RuntimeException("token minting failed")
+
+        fx.coordinator.switchAndOpen(agent("a-1"), SwitchDestination.Sessions, sessionId = "s-9")
+        advanceUntilIdle()
+
+        assertNull("a failed switch must not open the alert's session later", fx.coordinator.pendingSessionId.value)
+    }
 }

@@ -113,11 +113,14 @@ fun AppNavigation(
 
     // A tapped attention notification deep-links to its session's terminal.
     // Wait until FullyConnected so the SESSION_DETAIL route is reachable, then
-    // consume so a recomposition / config-change doesn't re-navigate.
+    // consume so a recomposition / config-change doesn't re-navigate. It
+    // replaces a session screen that is open, as the sessions drawer does:
+    // `launchSingleTop` alone would keep that screen on its old session.
     LaunchedEffect(deepLink, authState) {
         val sessionId = deepLink ?: return@LaunchedEffect
         if (authState == SessionManager.AuthState.FullyConnected) {
             navController.navigate(Routes.sessionDetail(sessionId)) {
+                popUpTo(Routes.SESSION_DETAIL) { inclusive = true }
                 launchSingleTop = true
             }
             onDeepLinkConsumed()
@@ -138,6 +141,12 @@ fun AppNavigation(
         navController.navigate(route) {
             popUpTo(Routes.AGENT_LIST)
             launchSingleTop = true
+        }
+        // A tapped alert of this agent: its session goes on top of the list.
+        agentSwitchCoordinator.pendingSessionId.value?.let { sessionId ->
+            navController.navigate(Routes.sessionDetail(sessionId)) {
+                launchSingleTop = true
+            }
         }
         agentSwitchCoordinator.consumePendingDestination()
     }
