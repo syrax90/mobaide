@@ -8,7 +8,7 @@
  * after a quiet time. The socket, the clock, the timers and the request IDs
  * are injected.
  */
-import { realScheduler, type Scheduler } from '../realtime/webSocketChannel';
+import { CONNECT_TIMEOUT_MS, realScheduler, type Scheduler } from '../realtime/webSocketChannel';
 import { elapsedNow } from './clock';
 import { DEVICE_REMOVED_DETAIL, KEY_NOT_PROVED_DETAIL } from './refusals';
 import type { SecureSocketOutcome } from './secureSocket';
@@ -314,6 +314,11 @@ export class AgentRequestChannel {
     let transportOpened = false;
     let refused: string | null = null;
     let handshakeFailed = false;
+    let cancelConnectDeadline: (() => void) | null = null;
+    const clearConnectDeadline = (): void => {
+      cancelConnectDeadline?.();
+      cancelConnectDeadline = null;
+    };
     let result: RequestSocketResult;
     try {
       result = await this.options.openSocket({
@@ -323,6 +328,8 @@ export class AgentRequestChannel {
         },
         onTransportOpen: () => {
           transportOpened = true;
+          // The handshake after this has its own timers.
+          clearConnectDeadline();
         },
       });
     } catch {
@@ -335,7 +342,24 @@ export class AgentRequestChannel {
       return { kind: 'closed', detail: AGENT_OFFLINE_DETAIL };
     }
     return new Promise<Connected>((resolve) => {
+      // A stalled TLS handshake or upgrade would hold every call of this
+      // agent until the browser gives up, which is 240 s in Chrome.
+      if (!transportOpened) {
+        cancelConnectDeadline = this.scheduler.schedule(() => {
+          cancelConnectDeadline = null;
+          socket.onopen = null;
+          socket.onclose = null;
+          try {
+            socket.close();
+          } catch {
+            // Already closing or closed.
+          }
+          this.options.onConnectFailed?.(1006, '', false);
+          resolve({ kind: 'unreachable' });
+        }, CONNECT_TIMEOUT_MS);
+      }
       socket.onopen = () => {
+        clearConnectDeadline();
         if (this.closed || epoch !== this.epoch) {
           socket.onclose = null;
           socket.close();
@@ -356,6 +380,7 @@ export class AgentRequestChannel {
         this.closeWhenIdle();
       };
       socket.onclose = (event) => {
+        clearConnectDeadline();
         this.options.onConnectFailed?.(event.code, event.reason, transportOpened);
         if (refused === 'device_not_enrolled') {
           // A fact from inside the channel. The pin stays, and no request

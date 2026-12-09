@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeSocket, settle } from '../realtime/__testing__/fakeSocket';
+import { FakeSocket, fakeScheduler, settle } from '../realtime/__testing__/fakeSocket';
+import { CONNECT_TIMEOUT_MS } from '../realtime/webSocketChannel';
 import type { SecureSocketRequest } from './secureConnect';
 
 /**
@@ -59,6 +60,7 @@ const SECRET = 'b2'.repeat(32);
 let store: InstanceType<typeof SecureChannelKeyStore>;
 let urls: string[];
 let confirmations: [string, string][];
+let timers: ReturnType<typeof fakeScheduler>;
 
 beforeEach(() => {
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);
@@ -68,6 +70,7 @@ beforeEach(() => {
   connect.sockets.length = 0;
   urls = [];
   confirmations = [];
+  timers = fakeScheduler();
   store = new SecureChannelKeyStore(new IDBFactory());
   installSecureChannelRuntime({
     keyStore: store,
@@ -98,6 +101,7 @@ function enrol(agentKeyHex: string, replace = true) {
       urls.push(url);
       return new FakeSocket(url);
     },
+    scheduler: timers.scheduler,
   });
 }
 
@@ -181,6 +185,19 @@ describe('enrolDevice', () => {
     socket.onclose?.({ code, reason: '' });
 
     expect(await result).toEqual({ kind: 'failed', reason });
+    expect(await store.pinnedAgentKey(USER, AGENT)).toBeNull();
+  });
+
+  it('gives up as unreachable when the relay does not accept the connection in time', async () => {
+    // Without the deadline a stalled TLS handshake or HTTP upgrade keeps the
+    // pairing screen waiting 240 s in Chrome.
+    const result = enrol(bytesToHex(await newKey()));
+    const { socket } = await connection();
+
+    expect(timers.runNext()).toBe(CONNECT_TIMEOUT_MS);
+
+    expect(await result).toEqual({ kind: 'failed', reason: 'unreachable' });
+    expect(socket.closed).toBe(true);
     expect(await store.pinnedAgentKey(USER, AGENT)).toBeNull();
   });
 

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { fakeScheduler, settle } from '../realtime/__testing__/fakeSocket';
+import { CONNECT_TIMEOUT_MS } from '../realtime/webSocketChannel';
 import {
   AGENT_OFFLINE_DETAIL,
   AGENT_TIMEOUT_DETAIL,
@@ -91,7 +92,7 @@ function harness(openSocket?: () => Promise<RequestSocketResult>) {
     entry.fn();
   }
 
-  return { channel, sockets, hooks, connectFailures, clock, open, fire };
+  return { channel, sockets, hooks, connectFailures, clock, timers, open, fire };
 }
 
 const GET_SESSIONS = { method: 'GET', path: '/api/sessions' } as const;
@@ -289,6 +290,58 @@ describe('AgentRequestChannel', () => {
 
     await expect(pending).rejects.toBeInstanceOf(RequestChannelUnreachableError);
     expect(h.connectFailures).toEqual([{ code: 1006, transportOpened: false }]);
+  });
+
+  it('drops a connection the relay does not accept in time, so calls stop waiting on it', async () => {
+    // A stalled TLS handshake or HTTP upgrade sends no event at all; Chrome
+    // waits 240 s before it gives up on its own.
+    const h = harness();
+    const first = h.channel.request(GET_SESSIONS);
+    await settle();
+    const joined = h.channel.request(GET_SESSIONS);
+    await settle();
+    const stalled = h.sockets[0];
+    if (stalled === undefined) throw new Error('no socket was created');
+
+    // Every timer here is 30 s, so they fire in the order they were armed:
+    // the first call's own timeout, then the connect deadline.
+    h.timers.runNext();
+    expect(h.timers.runNext()).toBe(CONNECT_TIMEOUT_MS);
+
+    expect(await first).toEqual({ status: 504, body: { detail: AGENT_TIMEOUT_DETAIL } });
+    await expect(joined).rejects.toBeInstanceOf(RequestChannelUnreachableError);
+    expect(stalled.closed).toBe(true);
+    expect(h.connectFailures).toEqual([{ code: 1006, transportOpened: false }]);
+
+    // The stalled socket answering after all counts nothing a second time.
+    stalled.onopen?.();
+    stalled.drop(1006);
+    expect(h.connectFailures).toHaveLength(1);
+
+    void h.channel.request(GET_SESSIONS);
+    await settle();
+    expect(h.sockets).toHaveLength(2);
+  });
+
+  it('lets the handshake run past the connect deadline once the relay accepted the socket', async () => {
+    // The handshake has its own timers; the deadline only covers what a
+    // browser cannot bound itself.
+    const h = harness();
+    void h.channel.request(GET_SESSIONS);
+    await settle();
+    const socket = h.sockets[0];
+    if (socket === undefined) throw new Error('no socket was created');
+
+    h.hooks[0]?.onTransportOpen();
+    while (h.timers.pending.length > 0) h.timers.runNext();
+
+    expect(socket.closed).toBe(false);
+    expect(h.connectFailures).toEqual([]);
+    socket.onopen?.();
+    void h.channel.request(GET_SESSIONS);
+    await settle();
+    expect(h.sockets).toHaveLength(1);
+    expect(socket.sent).toEqual([{ request_id: 'id-2', method: 'GET', path: '/api/sessions' }]);
   });
 
   it('rejects as unreachable when no socket could be made', async () => {

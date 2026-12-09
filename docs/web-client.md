@@ -179,7 +179,14 @@ the relay would reject it.
 (1 s → 30 s), reset on open and on `forceReconnect()`. A generation counter,
 incremented only by `forceReconnect()`, drops events from a superseded socket.
 `buildUrl` is re-evaluated on every attempt so a rotated token is picked up,
-and resolving to `null` stops without burning the ladder.
+and resolving to `null` stops without burning the ladder. A socket that has
+not opened 30 s after it was created is closed and handled as a 1006 close
+(failed attempt, backoff reconnect); Chrome would otherwise wait up to 240 s
+for a stalled TLS handshake or HTTP upgrade. For a secure channel the clock
+stops when the raw socket opens, because the handshake has its own timers.
+The secure request channel and the enrolment socket use the same deadline:
+a request connection that does not open fails its calls as unreachable, and
+an enrolment fails with `unreachable`.
 
 **Deliberate divergence from mobile:** web adds 50–100 % jitter on top of
 the ladder, because a browser user commonly has several tabs and a relay
