@@ -17,8 +17,9 @@ import kotlinx.coroutines.launch
 
 /**
  * The custom agent types that the connected computer keeps itself
- * (`capabilities.custom_agent_types.local`), fed by the whole-list
- * `custom_agent_types.changed` event into [CustomAgentTypesRepository].
+ * (`capabilities.custom_agent_types.local`). The version probe sets or drops
+ * this scope ([applyCapability]), and the whole-list
+ * `custom_agent_types.changed` event feeds the list into [CustomAgentTypesRepository].
  * Leaving the connected state (sign-out, agent switch) clears the list.
  */
 class ComputerCustomTypesRepository(
@@ -54,6 +55,16 @@ class ComputerCustomTypesRepository(
                 }
             }
         }
+    }
+
+    /**
+     * Follows `custom_agent_types.local` of the connected computer. With it,
+     * the computer scope holds before the list loads, so no change goes to the
+     * account list. Without it (an older agent), the account list serves again.
+     */
+    fun applyCapability(local: Boolean) {
+        val agentId = tokenStore.getAgentId() ?: return
+        if (local) customTypes.seedComputerTypes(agentId) else customTypes.dropComputerTypes(agentId)
     }
 
     /** Reads the list of the connected computer. An event that arrived in the meantime is newer and wins. */

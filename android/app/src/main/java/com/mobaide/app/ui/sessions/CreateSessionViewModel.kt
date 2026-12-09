@@ -1482,7 +1482,9 @@ class CreateSessionViewModel @Inject constructor(
                     )
                 }
                 ensureBaseBranches()
-                if (version.customAgentTypesLocal()) refreshComputerTypes()
+                val typesLocal = version.customAgentTypesLocal()
+                computerCustomTypes.applyCapability(typesLocal)
+                if (typesLocal) refreshComputerTypes()
                 // The step can open before the probe answers; its templates
                 // need the capability, so they load once it arrives.
                 val now = _uiState.value

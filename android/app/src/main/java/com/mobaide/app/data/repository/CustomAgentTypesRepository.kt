@@ -29,8 +29,8 @@ data class ComputerCustomTypes(
  * [StateFlow].
  *
  * [observeTypes] is the list for the connected computer: the computer's own
- * list when it keeps one ([ComputerCustomTypesRepository] writes it with
- * [setComputerTypes]), else the account list.
+ * list when it keeps one ([ComputerCustomTypesRepository] sets the scope from
+ * the capability and writes the list), else the account list.
  *
  * Cache mutations come from two paths: explicit REST calls made by the UI
  * (`createType`, `updateType`, ...) and inbound `custom_type.*` events
@@ -73,6 +73,24 @@ class CustomAgentTypesRepository(
     /** The connected computer's own list, or null for a computer that uses the account list. */
     fun setComputerTypes(value: ComputerCustomTypes?) = synchronized(typesLock) {
         _computerTypes.value = value
+        publishTypesLocked()
+    }
+
+    /**
+     * The computer [agentId] keeps its own list: from now on the types and
+     * every change belong to it, with no types until its list arrives. A list
+     * it already has stays.
+     */
+    fun seedComputerTypes(agentId: String) = synchronized(typesLock) {
+        if (_computerTypes.value?.agentId == agentId) return@synchronized
+        _computerTypes.value = ComputerCustomTypes(agentId, emptyList())
+        publishTypesLocked()
+    }
+
+    /** The computer [agentId] does not keep its own list (any more): the account list serves again. */
+    fun dropComputerTypes(agentId: String) = synchronized(typesLock) {
+        if (_computerTypes.value?.agentId != agentId) return@synchronized
+        _computerTypes.value = null
         publishTypesLocked()
     }
 
