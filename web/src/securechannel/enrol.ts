@@ -11,7 +11,12 @@ import { ensureAgentToken } from '../auth/agentTokens';
 import { WS_CLOSE } from '../protocol/closeCodes';
 import { isValidAgentId } from '../protocol/ids';
 import { buildSecureWebSocketUrl } from '../protocol/relayUrls';
-import type { WebSocketLike } from '../realtime/webSocketChannel';
+import {
+  CONNECT_TIMEOUT_MS,
+  realScheduler,
+  type Scheduler,
+  type WebSocketLike,
+} from '../realtime/webSocketChannel';
 import { keyFingerprint, keyFromHex } from './keyFingerprint';
 import type { Bytes, X25519KeyPair } from './noiseIk';
 import { accountDeviceKey, holdAgentConnections, pinEnrolledAgent } from './runtime';
@@ -57,6 +62,7 @@ export interface EnrolRequest {
    */
   confirmReplace: (pinnedFingerprint: string, newFingerprint: string) => Promise<boolean>;
   socketFactory?: (url: string) => WebSocketLike;
+  scheduler?: Scheduler;
 }
 
 type ConnectionEnd =
@@ -132,6 +138,11 @@ async function connectAndPin(
     let handshakeFailed = false;
     let refusal: string | null = null;
     let transportOpened = false;
+    let cancelConnectDeadline: (() => void) | null = null;
+    const clearConnectDeadline = (): void => {
+      cancelConnectDeadline?.();
+      cancelConnectDeadline = null;
+    };
     const factory =
       request.socketFactory ?? ((url: string) => new WebSocket(url) as unknown as WebSocketLike);
     let socket: WebSocketLike;
@@ -159,13 +170,29 @@ async function connectAndPin(
         },
         onTransportOpen: () => {
           transportOpened = true;
+          // The handshake after this has its own timers.
+          clearConnectDeadline();
         },
       });
     } catch {
       resolve({ kind: 'failed', reason: 'unreachable' });
       return;
     }
+    // Without this a stalled TLS handshake or upgrade keeps the pairing
+    // screen waiting until the browser gives up, which is 240 s in Chrome.
+    cancelConnectDeadline = (request.scheduler ?? realScheduler).schedule(() => {
+      cancelConnectDeadline = null;
+      socket.onopen = null;
+      socket.onclose = null;
+      try {
+        socket.close();
+      } catch {
+        // Already closing or closed.
+      }
+      resolve({ kind: 'failed', reason: 'unreachable' });
+    }, CONNECT_TIMEOUT_MS);
     socket.onopen = () => {
+      clearConnectDeadline();
       socket.onclose = null;
       resolve({
         kind: 'opened',
@@ -175,6 +202,7 @@ async function connectAndPin(
       });
     };
     socket.onclose = (event) => {
+      clearConnectDeadline();
       let reason: EnrolFailure = 'unreachable';
       if (refusal === 'pairing_refused') reason = 'pairingRefused';
       else if (refusal !== null) reason = 'refused';

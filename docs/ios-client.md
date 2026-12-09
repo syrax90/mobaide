@@ -1115,6 +1115,15 @@ reviewable file by file:
   - `NWWebSocketConnection` pings every 30 s and fails the connection with
     `ETIMEDOUT` when the previous ping got no pong, so a half-open socket
     reconnects through the backoff (OkHttp `pingInterval` parity).
+  - `NWWebSocketConnection` also fails with `ETIMEDOUT` when the connection
+    is not `.ready` 30 s after `start()`. Network.framework has no deadline
+    for TLS or the HTTP upgrade, so a stalled one would stay in `.preparing`
+    with no event. OkHttp on Android gets the same bound from its 30 s read
+    timeout, which covers TLS and the upgrade answer. The deadline covers every
+    socket, the secure request and enrolment connections too. A `.ready` that
+    comes after the timeout, `close()` or `cancel()` opens nothing.
+  - `close()` before `.ready` cancels the `NWConnection` at once and sends
+    no close frame: only an open WebSocket can take one.
   - Terminal close codes 4001/4010/4002 (HTTP 401 at upgrade ≡ 4001).
   - 4011/4012 deliberately fall through to reconnect.
 - **RelayRouting** ports `mapToRelayPath` and the URL assembly, including the raw

@@ -8,6 +8,9 @@
  *   the mobile code rather than Android's KDoc — drops every event from a
  *   superseded socket, so a stale one cannot emit a phantom `disconnected` or
  *   trigger a reconnect.
+ * - A socket that does not open within `CONNECT_TIMEOUT_MS` is closed and
+ *   counts as a failed attempt. Browsers wait up to 240 s (Chrome) for a
+ *   stalled TLS handshake or HTTP upgrade; this is OkHttp's 30 s on Android.
  * - `buildUrl` is re-evaluated on every (re)connect attempt, so a rotated token
  *   is picked up without rebuilding the channel. Resolving to `null` means
  *   different things per axis: on the user axis it is "signed out" and stops,
@@ -121,6 +124,12 @@ export interface WebSocketChannelOptions {
 const WS_READY_OPEN = 1;
 
 /**
+ * How long a socket may take to open. A secure channel stops the clock when
+ * its raw socket opens: the handshake after that has its own timers.
+ */
+export const CONNECT_TIMEOUT_MS = 30_000;
+
+/**
  * Consecutive failures to even open before the agent credential is assumed
  * stale. Above one so a plain relay outage does not burn a good token, low
  * enough that recovery costs a few seconds of backoff rather than a reload.
@@ -155,6 +164,7 @@ export class WebSocketChannel {
 
   private socket: WebSocketLike | null = null;
   private cancelReconnect: (() => void) | null = null;
+  private cancelConnectDeadline: (() => void) | null = null;
   private shouldReconnect = false;
   private connecting = false;
   private generation = 0;
@@ -278,7 +288,13 @@ export class WebSocketChannel {
     if (myGeneration === this.generation) this.connecting = false;
   }
 
+  private clearConnectDeadline(): void {
+    this.cancelConnectDeadline?.();
+    this.cancelConnectDeadline = null;
+  }
+
   private closeSocket(reason: string): void {
+    this.clearConnectDeadline();
     const socket = this.socket;
     this.socket = null;
     if (socket === null) return;
@@ -350,7 +366,9 @@ export class WebSocketChannel {
         target.wrap === undefined
           ? raw
           : target.wrap(raw, () => {
-              if (myGeneration === this.generation) this.transportOpenedThisCycle = true;
+              if (myGeneration !== this.generation) return;
+              this.transportOpenedThisCycle = true;
+              if (this.socket === socket) this.clearConnectDeadline();
             });
       if (this.options.binary === true) socket.binaryType = 'arraybuffer';
     } catch (error) {
@@ -375,6 +393,7 @@ export class WebSocketChannel {
     const settle = (code: number, reason: string): void => {
       if (settled) return;
       settled = true;
+      this.clearConnectDeadline();
       // Detach before handling: a dead socket must not deliver a late frame
       // into the next connection cycle, which the generation counter alone
       // would not catch (it only advances on forceReconnect).
@@ -385,8 +404,19 @@ export class WebSocketChannel {
       this.handleClose(myGeneration, code, reason);
     };
 
+    // `closeSocket` detaches the handlers, so a late `open` or `close` of the
+    // stalled socket is ignored. An `open` already queued behind this timer
+    // wins.
+    this.cancelConnectDeadline = this.scheduler.schedule(() => {
+      this.cancelConnectDeadline = null;
+      if (settled || this.socket !== socket || socket.readyState === WS_READY_OPEN) return;
+      this.closeSocket('Connect timeout');
+      settle(1006, '');
+    }, CONNECT_TIMEOUT_MS);
+
     socket.onopen = () => {
       if (myGeneration !== this.generation) return;
+      this.clearConnectDeadline();
       this.openedThisCycle = true;
       this.preOpenFailures = 0;
       this.backoff.reset();
