@@ -124,6 +124,26 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
         XCTAssertEqual(harness.switchRequests, ["agent-2"], "the now-connected agent must not be re-switched")
     }
 
+    func testTapNamingAnAgentWithNoAgentConnectedSwitchesAtOnce() async {
+        // Other computers' alerts post while only the user is signed in, so the
+        // tap must not wait for `.fullyConnected` and hijack the next connect.
+        let harness = Harness(connectedAgentId: nil, initialAuthState: .userOnly)
+        harness.coordinator.start()
+        harness.coordinator.handleTap(sessionId: "s1", agentId: "agent-2")
+
+        await waitUntil { harness.switchRequests == ["agent-2"] }
+        XCTAssertEqual(harness.switchRequests, ["agent-2"], "no auth transition is needed to start the switch")
+        XCTAssertEqual(harness.router.path, [], "navigation still waits for the agent connection")
+        XCTAssertEqual(harness.coordinator.pendingSessionId, "s1")
+
+        harness.connectedAgentId = "agent-2"
+        harness.yield(.fullyConnected)
+        await waitUntil { harness.router.path == [.sessionDetail(sessionId: "s1")] }
+        XCTAssertEqual(harness.router.path, [.sessionDetail(sessionId: "s1")])
+        XCTAssertNil(harness.coordinator.pendingSessionId)
+        XCTAssertEqual(harness.switchRequests, ["agent-2"])
+    }
+
     func testAuthCycleDuringSwitchDoesNotStartASecondSwitch() async {
         let harness = Harness(connectedAgentId: "agent-1")
         harness.holdSwitch()

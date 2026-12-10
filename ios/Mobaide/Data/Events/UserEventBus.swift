@@ -31,6 +31,7 @@ actor UserEventBus {
     private let conversion: any FirstAgentPairedApplying
 
     private let connectionBroadcaster = Broadcaster<BusConnectionState>.stateFlow()
+    private let attentionBroadcaster = Broadcaster<SessionAttentionUserEvent>()
 
     private var core: WebSocketCore?
     private var consumeTask: Task<Void, Never>?
@@ -65,6 +66,12 @@ actor UserEventBus {
 
     nonisolated func connectionStates() -> AsyncStream<BusConnectionState> {
         connectionBroadcaster.subscribe()
+    }
+
+    /// Attention on any computer of the account, with valid IDs only. Not
+    /// replayed: an event that arrives while nothing listens is gone.
+    nonisolated func attentionEvents() -> AsyncStream<SessionAttentionUserEvent> {
+        attentionBroadcaster.subscribe()
     }
 
     /// Idempotent. Performs the initial connection attempt directly and
@@ -203,6 +210,8 @@ actor UserEventBus {
             await cloudVoiceSync.applyEnginesChanged(payload)
         case .firstAgentPaired(let agentId):
             await conversion.firstAgentPaired(agentId: agentId)
+        case .sessionAttention(let event):
+            attentionBroadcaster.emit(event)
         case .none:
             break
         }
@@ -255,6 +264,7 @@ enum UserEnvelopeDemux {
         case sessionModeOrderUpdated(SessionModeOrderDto)
         case cloudVoiceChanged(CloudVoiceChangedPayload)
         case firstAgentPaired(agentId: String)
+        case sessionAttention(SessionAttentionUserEvent)
         case none
     }
 
@@ -315,6 +325,16 @@ enum UserEnvelopeDemux {
                 return .none
             }
             return .firstAgentPaired(agentId: payload.agent_id)
+        case "session.attention":
+            guard let event = try? WireJSON.decoder().decode(SessionAttentionUserEvent.self, from: data) else {
+                return .none
+            }
+            // Both IDs go into the alert's tap and from there into routes and
+            // the agent switch.
+            guard WireID.isValidAgentId(event.agent_id), WireID.isValidSessionId(event.session_id) else {
+                return .none
+            }
+            return .sessionAttention(event)
         default:
             return .none
         }

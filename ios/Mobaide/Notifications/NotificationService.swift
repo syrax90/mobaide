@@ -11,7 +11,7 @@ import os
 /// `NSObject`, which is not `Sendable`. Every stored property is either
 /// immutable and `Sendable` (the tracker is thread-safe, the center is a
 /// thread-safe singleton, `onTap` is `@Sendable`) or lock-guarded
-/// (`authorizationRequest`, `teardownEpoch`, `onAction`), so there is no
+/// (`authorizationRequest`, `teardownEpoch`, `clearAllEpoch`, `onAction`), so there is no
 /// unsynchronised mutable state.
 final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDelegate, AttentionPresenting, @unchecked Sendable {
     /// Loud delivery: heads-up banner + sound, on the Lock Screen and while
@@ -40,10 +40,15 @@ final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDe
     /// `post` share one system prompt.
     private let authorizationRequest = OSAllocatedUnfairLock<Task<Bool, Never>?>(initialState: nil)
 
-    /// Bumped by every `removeAll()`. A `post` suspended across a teardown
-    /// compares the epoch it captured before suspending and drops the add,
-    /// keeping notifications agent-scoped.
+    /// Bumped by every `removeAll()` and `removeAlerts(ofAgent:)`. A `post`
+    /// of the connected agent suspended across a teardown compares the epoch
+    /// it captured before suspending and drops the add, keeping that agent's
+    /// notifications agent-scoped.
     private let teardownEpoch = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+    /// Bumped only by `removeAll()`. Guards another computer's `post`,
+    /// whose alert outlives an agent switch but not a sign-out.
+    private let clearAllEpoch = OSAllocatedUnfairLock<UInt64>(initialState: 0)
 
     /// Announces a grant to whoever can recover the alerts dropped while
     /// authorization was undecided. It hangs off the request itself rather than
@@ -88,7 +93,7 @@ final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDe
     }
 
     /// The Allow or Deny tapped on an alert, or nil for any other response.
-    /// A local alert carries no `agent_id`: it is the connected agent's.
+    /// An alert without `agent_id` is the connected agent's.
     static func permissionAction(
         actionIdentifier: String,
         userInfo: [AnyHashable: Any],
@@ -136,11 +141,9 @@ final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDe
     }
 
     /// Agent that raised the alert, or nil when the notification carries no
-    /// such claim. Only remote alerts do: the relay stamps `agent_id` from the
-    /// authenticated tunnel, while a locally-posted alert carries no `agent_id`
-    /// and is by construction the connected agent's. Blank counts as
-    /// no claim — the dispatcher sends `str(payload.get("agent_id", ""))`, so a
-    /// payload without one arrives as `""` rather than absent.
+    /// such claim. An older build's local alert carries none and is the
+    /// connected agent's. Blank counts as no claim: the dispatcher sends
+    /// `str(payload.get("agent_id", ""))`, so a missing one arrives as `""`.
     static func agentId(from userInfo: [AnyHashable: Any]) -> String? {
         (userInfo["agent_id"] as? String).flatMap { $0.isBlank ? nil : $0 }
     }
@@ -149,20 +152,79 @@ final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDe
     /// maps to no content. `identifier` and `threadIdentifier` are both the
     /// `session_id`, so a re-post replaces the previous alert in place (parity
     /// with Android's collapse-by-id) and a session's alerts group together.
-    static func makeRequest(for session: SessionResponse) -> UNNotificationRequest? {
+    static func makeRequest(for session: SessionResponse, agentId: String?) -> UNNotificationRequest? {
         guard let content = AttentionContent.content(for: session) else { return nil }
+        var requestId: String?
+        if session.attention == "awaiting_permission",
+           let request = session.attention_request,
+           request.isAnswerable {
+            requestId = request.id
+        }
+        return makeRequest(
+            sessionId: session.session_id,
+            agentId: agentId,
+            reason: session.attention,
+            exitReason: session.exit_reason,
+            requestId: requestId,
+            content: content
+        )
+    }
+
+    /// Another computer's alert, shaped like the server's APNs alert: same
+    /// identifier, thread, `session_id`/`agent_id`/`request_id` and category,
+    /// so the tap and Allow/Deny take the APNs paths and a later push for the
+    /// session replaces it instead of adding a second alert.
+    static func makeRequest(for event: SessionAttentionUserEvent) -> UNNotificationRequest? {
+        guard let content = AttentionContent.content(for: event) else { return nil }
+        return makeRequest(
+            sessionId: event.session_id,
+            agentId: event.agent_id,
+            reason: event.reason,
+            exitReason: event.exit_reason,
+            requestId: event.alertRequestId,
+            content: content
+        )
+    }
+
+    private static func makeRequest(
+        sessionId: String,
+        agentId: String?,
+        reason: String?,
+        exitReason: String?,
+        requestId: String?,
+        content: (title: String, body: String)
+    ) -> UNNotificationRequest {
         let notification = UNMutableNotificationContent()
         notification.title = content.title
         notification.body = content.body
         notification.sound = .default
-        notification.threadIdentifier = session.session_id
-        if session.attention == "awaiting_permission",
-           let request = session.attention_request,
-           request.isAnswerable {
+        notification.threadIdentifier = sessionId
+        var userInfo: [String: String] = ["session_id": sessionId]
+        if let agentId { userInfo["agent_id"] = agentId }
+        if let reason { userInfo["reason"] = reason }
+        if let exitReason { userInfo["exit_reason"] = exitReason }
+        if let requestId {
             notification.categoryIdentifier = permissionCategory
-            notification.userInfo = ["request_id": request.id]
+            userInfo["request_id"] = requestId
         }
-        return UNNotificationRequest(identifier: session.session_id, content: notification, trigger: nil)
+        notification.userInfo = userInfo
+        return UNNotificationRequest(identifier: sessionId, content: notification, trigger: nil)
+    }
+
+    /// What a delivered alert says about itself.
+    static func deliveredAlert(identifier: String, userInfo: [AnyHashable: Any]) -> DeliveredAlert {
+        DeliveredAlert(
+            sessionId: identifier,
+            agentId: agentId(from: userInfo),
+            reason: userInfo["reason"] as? String,
+            exitReason: userInfo["exit_reason"] as? String,
+            requestId: userInfo["request_id"] as? String
+        )
+    }
+
+    static func belongs(_ userInfo: [AnyHashable: Any], toAgent agentId: String?) -> Bool {
+        DeliveredAlert(sessionId: "", agentId: Self.agentId(from: userInfo), reason: nil, exitReason: nil, requestId: nil)
+            .belongs(toAgent: agentId)
     }
 
     func alertEpoch() -> UInt64 {
@@ -195,16 +257,26 @@ final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDe
     // MARK: - AttentionPresenting
 
     @discardableResult
-    func post(_ session: SessionResponse) async -> Bool {
-        guard let request = Self.makeRequest(for: session) else { return false }
-        // `isAuthorized()` can suspend for as long as the user takes to answer
-        // the permission prompt. An agent-scoped teardown (logout, agent
-        // switch/takeover) landing in that window runs `removeAll()`, but does
-        // not cancel this task — so re-check the epoch before adding, or the
-        // previous agent's alert reappears after the teardown cleared it.
-        let epoch = teardownEpoch.withLock { $0 }
+    func post(_ session: SessionResponse, agentId: String?) async -> Bool {
+        guard let request = Self.makeRequest(for: session, agentId: agentId) else { return false }
+        return await add(request, guardedBy: teardownEpoch)
+    }
+
+    /// Only a sign-out drops it: an agent switch keeps other computers' alerts.
+    @discardableResult
+    func post(_ event: SessionAttentionUserEvent) async -> Bool {
+        guard let request = Self.makeRequest(for: event) else { return false }
+        return await add(request, guardedBy: clearAllEpoch)
+    }
+
+    /// `isAuthorized()` can suspend for as long as the user takes to answer
+    /// the permission prompt. A teardown landing in that window removes alerts
+    /// but does not cancel this task — so re-check `epoch` before adding, or
+    /// an alert reappears after the teardown cleared it.
+    private func add(_ request: UNNotificationRequest, guardedBy epoch: OSAllocatedUnfairLock<UInt64>) async -> Bool {
+        let captured = epoch.withLock { $0 }
         guard await isAuthorized() else { return false }
-        guard teardownEpoch.withLock({ $0 }) == epoch else { return false }
+        guard epoch.withLock({ $0 }) == captured else { return false }
         do {
             try await center.add(request)
             return true
@@ -218,14 +290,34 @@ final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDe
         center.removePendingNotificationRequests(withIdentifiers: [sessionId])
     }
 
+    func removeAlerts(ofAgent agentId: String?) {
+        teardownEpoch.withLock { $0 &+= 1 }
+        // The epoch bump above already stops the agent's in-flight posts; the
+        // lookup is asynchronous, and an alert posted meanwhile for another
+        // agent is filtered out by its `agent_id`.
+        Task { [center] in
+            let delivered = await center.deliveredNotifications()
+                .filter { Self.belongs($0.request.content.userInfo, toAgent: agentId) }
+                .map(\.request.identifier)
+            center.removeDeliveredNotifications(withIdentifiers: delivered)
+            let pending = await center.pendingNotificationRequests()
+                .filter { Self.belongs($0.content.userInfo, toAgent: agentId) }
+                .map(\.identifier)
+            center.removePendingNotificationRequests(withIdentifiers: pending)
+        }
+    }
+
     func removeAll() {
         teardownEpoch.withLock { $0 &+= 1 }
+        clearAllEpoch.withLock { $0 &+= 1 }
         center.removeAllDeliveredNotifications()
         center.removeAllPendingNotificationRequests()
     }
 
-    func deliveredSessionIds() async -> Set<String> {
-        Set(await center.deliveredNotifications().map { $0.request.identifier })
+    func deliveredAlerts() async -> [DeliveredAlert] {
+        await center.deliveredNotifications().map {
+            Self.deliveredAlert(identifier: $0.request.identifier, userInfo: $0.request.content.userInfo)
+        }
     }
 
     func requestAuthorization() {

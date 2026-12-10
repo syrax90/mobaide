@@ -75,6 +75,52 @@ struct FirstAgentPairedPayload: Codable, Equatable, Sendable {
     let agent_id: String
 }
 
+/// `session.attention` on the user-events channel: the slim copy every paired
+/// computer sends. It never carries the request's title; the relay stamps
+/// `agent_id` from the agent's tunnel.
+struct SessionAttentionUserEvent: Codable, Equatable, Sendable {
+    let session_id: String
+    let reason: String
+    let agent_id: String
+    var title: String? = nil
+    var workspace_name: String? = nil
+    var exit_reason: String? = nil
+    var kind: SessionKind? = nil
+    var kind_label: String? = nil
+    var request_id: String? = nil
+    var request_tool_kind: String? = nil
+
+    /// The request its Allow and Deny answer: only a permission names one.
+    var alertRequestId: String? {
+        guard reason == "awaiting_permission" else { return nil }
+        return request_id.flatMap { $0.isBlank ? nil : $0 }
+    }
+
+    /// The alert this attention posts, as a delivered alert reads back.
+    var alert: DeliveredAlert {
+        DeliveredAlert(
+            sessionId: session_id,
+            agentId: agent_id,
+            reason: reason,
+            exitReason: exit_reason,
+            requestId: alertRequestId
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case session_id
+        case reason
+        case agent_id
+        case title
+        case workspace_name = "project_name"
+        case exit_reason
+        case kind
+        case kind_label
+        case request_id
+        case request_tool_kind
+    }
+}
+
 /// Demux for the agent-scoped `ws/events` channel (Android
 /// `AgentEventBus.parseAndEmit`). Pure so tests can drive the full fixture
 /// matrix without WebSocket plumbing.

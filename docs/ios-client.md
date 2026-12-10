@@ -77,6 +77,17 @@ are deferred (CLA-120).
   attention clears it.
 - `ForegroundSessionTracker` suppresses foreground alerts for the on-screen
   session.
+- Other computers: `AttentionCoordinator` also subscribes to
+  `UserEventBus.attentionEvents()` (the `session.attention` user event) and
+  posts an alert for every paired computer except the connected one. The alert
+  has no request title. It is shaped like the server's APNs alert (identifier
+  and thread = `session_id`, `CHAT_PERMISSION` when it names a request), so an
+  APNs push replaces it and Allow/Deny go through `PermissionAnswerSender`.
+  Duplicates within 5 s are skipped; a later one replaces the alert and
+  rings. The post is recorded in that computer's `AttentionSeenStore` bucket
+  once that bucket has a baseline. A tap resolves the agent from a fresh list before switching,
+  and switches at once when no agent is connected. An agent switch removes only
+  the old agent's alerts (`removeAlerts(ofAgent:)`); sign-out removes all.
 - A tapped alert deep-links to the session's terminal once `.fullyConnected`
   (`DeepLinkCoordinator` stashes a `pendingRoute` on a cold start).
 - A chat permission alert with an answerable `attention_request` gets the

@@ -179,6 +179,36 @@ final class UserEventBusTests: XCTestCase {
         )
     }
 
+    func testSessionAttentionDemuxReadsTheSlimEventAndRefusesBadIds() {
+        let action = UserEnvelopeDemux.demux(
+            #"{"type":"session.attention","payload":{"session_id":"s1","reason":"awaiting_permission","agent_id":"A1","project_name":"proj","kind":"codex","request_id":"r:3:a1","request_tool_kind":"execute"}}"#
+        )
+        XCTAssertEqual(
+            action,
+            .sessionAttention(SessionAttentionUserEvent(
+                session_id: "s1",
+                reason: "awaiting_permission",
+                agent_id: "A1",
+                workspace_name: "proj",
+                kind: .codex,
+                request_id: "r:3:a1",
+                request_tool_kind: "execute"
+            ))
+        )
+        // Both ids reach the alert's tap, then routes and the agent switch.
+        for payload in [
+            #"{"session_id":"s1","reason":"ended","agent_id":"../A1"}"#,
+            #"{"session_id":"a/b","reason":"ended","agent_id":"A1"}"#,
+            #"{"session_id":"s1","reason":"ended"}"#,
+        ] {
+            XCTAssertEqual(
+                UserEnvelopeDemux.demux(#"{"type":"session.attention","payload":\#(payload)}"#),
+                .none,
+                payload
+            )
+        }
+    }
+
     func testUnknownAndMalformedAreSilentlyIgnored() {
         XCTAssertEqual(UserEnvelopeDemux.demux(#"{"type":"totally.new","payload":{}}"#), .none)
         XCTAssertEqual(UserEnvelopeDemux.demux("not json"), .none)
@@ -314,6 +344,22 @@ final class UserEventBusTests: XCTestCase {
         }
         XCTAssertEqual(harness.conversion.reconcileCount, 1, "on-connect reconcile reaches the conversion")
         XCTAssertEqual(harness.conversion.paired, ["A1"])
+    }
+
+    func testSessionAttentionIsPublishedOnAttentionEvents() async throws {
+        let harness = BusHarness(session: SessionHarness(userLoggedIn: true))
+        let states = StreamCollector(harness.bus.connectionStates())
+        let attentions = StreamCollector(harness.bus.attentionEvents())
+
+        await harness.bus.start()
+        let connection = try await harness.transportFactory.connection(1)
+        connection.emit(.opened)
+        _ = try await states.next(where: { $0 == .connected })
+
+        connection.emit(.text(#"{"type":"session.attention","payload":{"session_id":"s1","reason":"turn_finished","agent_id":"A2"}}"#))
+
+        let event = try await attentions.next()
+        XCTAssertEqual(event, SessionAttentionUserEvent(session_id: "s1", reason: "turn_finished", agent_id: "A2"))
     }
 
     func testShortcutEventsRouteToHooksAndReconcileRefreshes() async throws {

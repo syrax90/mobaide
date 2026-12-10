@@ -64,6 +64,14 @@ final class AgentRepository: AgentStatusApplying {
         return agent(id: id)
     }
 
+    /// Resolve `id` from a fresh list, for a caller about to drop the current
+    /// connection on the answer: the cache keeps an agent removed on another
+    /// device until the next refresh.
+    func resolveFreshAgent(id: String) async throws -> AgentSummaryResponse? {
+        try await refreshAgents()
+        return agent(id: id)
+    }
+
     /// Patch one agent's `online` flag in place, and its protocol version when
     /// the event carries one: a computer that was just paired or updated is
     /// listed with no version or an old one. No-op when the agent is not cached
