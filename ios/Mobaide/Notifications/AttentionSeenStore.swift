@@ -38,7 +38,11 @@ final class AttentionSeenStore {
     /// a second time and that ending must still reach the user.
     static func key(for session: SessionResponse) -> String? {
         guard let attention = session.attention else { return nil }
-        return "\(attention)|\(session.exit_reason ?? "")"
+        return key(reason: attention, exitReason: session.exit_reason)
+    }
+
+    static func key(reason: String, exitReason: String?) -> String {
+        "\(reason)|\(exitReason ?? "")"
     }
 
     /// True once this device has surfaced this exact attention instance.
@@ -50,6 +54,18 @@ final class AttentionSeenStore {
     func record(_ session: SessionResponse) {
         guard let key = Self.key(for: session) else { return }
         mutate { $0.seen[session.session_id] = key }
+    }
+
+    /// Record an attention another computer raised and this device alerted,
+    /// in that computer's own bucket: a later switch to it must not post the
+    /// same attention again from its snapshot.
+    /// A bucket with no baseline yet is left alone: its first reconcile adopts
+    /// everything latched anyway, and only a reconcile prunes a bucket.
+    func record(agentId: String, sessionId: String, reason: String, exitReason: String?) {
+        var record = preferences.getAttentionSeen(agentKey: agentId)
+        guard record.baselined else { return }
+        record.seen[sessionId] = Self.key(reason: reason, exitReason: exitReason)
+        preferences.setAttentionSeen(agentKey: agentId, record: record)
     }
 
     /// Forget one session, re-arming it: the next attention it raises is

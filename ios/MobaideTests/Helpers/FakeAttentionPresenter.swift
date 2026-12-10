@@ -6,27 +6,46 @@ import Foundation
 final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
     private let lock = NSLock()
     private var postedStorage: [SessionResponse] = []
+    private var postedAgentIdsStorage: [String?] = []
+    private var postedOtherStorage: [SessionAttentionUserEvent] = []
     private var removedStorage: [String] = []
+    private var removedAgentsStorage: [String?] = []
     private var authRequestStorage = 0
     private var removeAllStorage = 0
-    private var deliveredStorage: Set<String>
+    private var deliveredStorage: [DeliveredAlert]
     private var postSucceedsFlag: Bool
+    private var deliveredGate: AsyncGate?
+    private var deliveredLookupStorage = 0
 
+    /// `delivered` ids name no agent: alerts of the connected agent.
     init(delivered: Set<String> = [], postSucceeds: Bool = true) {
-        deliveredStorage = delivered
+        deliveredStorage = Self.unclaimed(delivered)
         postSucceedsFlag = postSucceeds
     }
 
     var posted: [SessionResponse] { lock.withLock { postedStorage } }
     var postedIds: [String] { lock.withLock { postedStorage.map(\.session_id) } }
+    /// The `agentId` each connected-agent `post` named, in call order.
+    var postedAgentIds: [String?] { lock.withLock { postedAgentIdsStorage } }
+    /// Other computers' attention, in call order.
+    var postedOther: [SessionAttentionUserEvent] { lock.withLock { postedOtherStorage } }
     var removed: [String] { lock.withLock { removedStorage } }
+    /// The agent of each `removeAlerts(ofAgent:)`, in call order.
+    var removedAgents: [String?] { lock.withLock { removedAgentsStorage } }
     var authRequestCount: Int { lock.withLock { authRequestStorage } }
+    /// How many `deliveredAlerts()` calls have started, gated or not.
+    var deliveredLookupCount: Int { lock.withLock { deliveredLookupStorage } }
     var removeAllCount: Int { lock.withLock { removeAllStorage } }
 
     /// Overwrite the reported delivered set (used to simulate a live post
     /// interleaving during `reconcile()`'s snapshot await).
     func setDelivered(_ ids: Set<String>) {
-        lock.withLock { deliveredStorage = ids }
+        lock.withLock { deliveredStorage = Self.unclaimed(ids) }
+    }
+
+    /// Overwrite the reported delivered alerts, with their agent and reason.
+    func setDeliveredAlerts(_ alerts: [DeliveredAlert]) {
+        lock.withLock { deliveredStorage = alerts }
     }
 
     /// Report every subsequent `post` as dropped, mirroring the live
@@ -36,9 +55,23 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
         lock.withLock { postSucceedsFlag = succeeds }
     }
 
-    func post(_ session: SessionResponse) async -> Bool {
+    /// Hold every later `deliveredAlerts()` until `gate` opens, so a test
+    /// can change the auth state while the caller is suspended there.
+    func setDeliveredGate(_ gate: AsyncGate?) {
+        lock.withLock { deliveredGate = gate }
+    }
+
+    func post(_ session: SessionResponse, agentId: String?) async -> Bool {
         lock.withLock {
             postedStorage.append(session)
+            postedAgentIdsStorage.append(agentId)
+            return postSucceedsFlag
+        }
+    }
+
+    func post(_ event: SessionAttentionUserEvent) async -> Bool {
+        lock.withLock {
+            postedOtherStorage.append(event)
             return postSucceedsFlag
         }
     }
@@ -47,16 +80,31 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
         lock.withLock { removedStorage.append(sessionId) }
     }
 
-    func deliveredSessionIds() async -> Set<String> {
-        lock.withLock { deliveredStorage }
+    func deliveredAlerts() async -> [DeliveredAlert] {
+        let gate = lock.withLock { () -> AsyncGate? in
+            deliveredLookupStorage += 1
+            return deliveredGate
+        }
+        await gate?.wait()
+        return lock.withLock { deliveredStorage }
     }
 
     func requestAuthorization() {
         lock.withLock { authRequestStorage += 1 }
     }
 
+    func removeAlerts(ofAgent agentId: String?) {
+        lock.withLock { removedAgentsStorage.append(agentId) }
+    }
+
     func removeAll() {
         lock.withLock { removeAllStorage += 1 }
+    }
+
+    private static func unclaimed(_ ids: Set<String>) -> [DeliveredAlert] {
+        ids.sorted().map {
+            DeliveredAlert(sessionId: $0, agentId: nil, reason: nil, exitReason: nil, requestId: nil)
+        }
     }
 }
 
@@ -90,5 +138,22 @@ func makeSessionResponse(
         exit_reason: exitReason,
         activity: activity,
         attention_request: attentionRequest
+    )
+}
+
+/// Builds a `session.attention` user event of another computer.
+func makeOtherAttention(
+    agentId: String = "agent-2",
+    sessionId: String = "s9",
+    reason: String = "turn_finished",
+    exitReason: String? = nil,
+    requestId: String? = nil
+) -> SessionAttentionUserEvent {
+    SessionAttentionUserEvent(
+        session_id: sessionId,
+        reason: reason,
+        agent_id: agentId,
+        exit_reason: exitReason,
+        request_id: requestId
     )
 }

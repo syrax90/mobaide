@@ -9,15 +9,28 @@ enum AttentionContent {
     /// `title` (non-blank) → `project_name` (non-blank) → a label naming the
     /// session's kind ("Codex session", …).
     static func label(for session: SessionResponse) -> String {
-        if let title = session.title, !title.isBlank { return title }
-        if let workspaceName = session.workspace_name, !workspaceName.isBlank { return workspaceName }
-        return kindFallbackLabel(session)
+        label(
+            title: session.title,
+            workspaceName: session.workspace_name,
+            kind: session.kind,
+            kindLabel: session.kind_label
+        )
+    }
+
+    static func label(title: String?, workspaceName: String?, kind: SessionKind, kindLabel: String?) -> String {
+        if let title, !title.isBlank { return title }
+        if let workspaceName, !workspaceName.isBlank { return workspaceName }
+        return kindFallbackLabel(kind: kind, kindLabel: kindLabel)
     }
 
     /// An absent `kind` decodes as `.claude`, which is right: an agent too old
     /// to send it only alerted for Claude sessions.
     static func kindFallbackLabel(_ session: SessionResponse) -> String {
-        switch session.kind {
+        kindFallbackLabel(kind: session.kind, kindLabel: session.kind_label)
+    }
+
+    static func kindFallbackLabel(kind: SessionKind, kindLabel: String?) -> String {
+        switch kind {
         case .claude: return fallbackLabel
         case .codex: return "Codex session"
         case .antigravity: return "Antigravity session"
@@ -29,7 +42,7 @@ enum AttentionContent {
         case .autoScan: return "Auto Scan session"
         case .shell: return "Terminal session"
         case .custom:
-            if let name = session.kind_label, !name.isBlank { return "\(name) session" }
+            if let name = kindLabel, !name.isBlank { return "\(name) session" }
             return "Agent session"
         }
     }
@@ -38,10 +51,44 @@ enum AttentionContent {
     /// is absent/unrecognized — in which case no notification is posted
     /// (parity with `AttentionNotifier` returning null).
     static func content(for session: SessionResponse) -> (title: String, body: String)? {
-        let label = label(for: session)
-        switch session.attention {
+        content(
+            reason: session.attention,
+            label: label(for: session),
+            exitReason: session.exit_reason,
+            permissionBody: { permissionBody(label: $0, request: session.attention_request) }
+        )
+    }
+
+    /// Copy for another computer's attention, from the slim user event. It
+    /// never carries the request's title, so the body reads like the APNs
+    /// alert the server sends for the same attention.
+    static func content(for event: SessionAttentionUserEvent) -> (title: String, body: String)? {
+        content(
+            reason: event.reason,
+            label: label(
+                title: event.title,
+                workspaceName: event.workspace_name,
+                kind: event.kind ?? .claude,
+                kindLabel: event.kind_label
+            ),
+            exitReason: event.exit_reason,
+            permissionBody: { label in
+                let phrase = event.request_tool_kind.flatMap { permissionPhrases[$0] }
+                    ?? "is waiting for your approval"
+                return "\(label) \(phrase)"
+            }
+        )
+    }
+
+    private static func content(
+        reason: String?,
+        label: String,
+        exitReason: String?,
+        permissionBody: (String) -> String
+    ) -> (title: String, body: String)? {
+        switch reason {
         case "awaiting_permission":
-            return ("Permission needed", permissionBody(label: label, request: session.attention_request))
+            return ("Permission needed", permissionBody(label))
         case "awaiting_os_permission":
             return (
                 "Action needed on your Mac",
@@ -52,7 +99,7 @@ enum AttentionContent {
         case "turn_failed":
             return ("Turn failed", "\(label) hit an error — tap to see what happened")
         case "ended":
-            let suffix = session.exit_reason.flatMap { $0.isBlank ? nil : " (\($0))" } ?? ""
+            let suffix = exitReason.flatMap { $0.isBlank ? nil : " (\($0))" } ?? ""
             return ("Session ended\(suffix)", label)
         default:
             return nil

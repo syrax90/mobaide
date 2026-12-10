@@ -245,7 +245,7 @@ final class AttentionCoordinatorSeenTests: XCTestCase {
         continuation.yield(.fullyConnected)
         continuation.yield(.userOnly)
         continuation.finish()
-        await waitUntil { presenter.removeAllCount == 1 }
+        await waitUntil { presenter.removedAgents.count == 1 }
 
         XCTAssertTrue(seen.hasSurfaced(session))
         XCTAssertTrue(seen.isBaselined)

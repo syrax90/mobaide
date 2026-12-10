@@ -95,6 +95,21 @@ final class AttentionSeenStoreTests: XCTestCase {
         XCTAssertTrue(store.hasSurfaced(s2))
     }
 
+    func testRecordForAnotherAgentFillsOnlyABaselinedBucket() {
+        let other = makeStore(agentKey: "agent-2")
+        let session = makeSessionResponse(id: "s9", attention: "ended", exitReason: "exit 0")
+        let store = makeStore()
+
+        store.record(agentId: "agent-2", sessionId: "s9", reason: "ended", exitReason: "exit 0")
+        XCTAssertFalse(other.hasSurfaced(session), "no baseline yet: its first reconcile adopts it")
+        XCTAssertFalse(other.isBaselined)
+
+        other.adoptBaseline([])
+        store.record(agentId: "agent-2", sessionId: "s9", reason: "ended", exitReason: "exit 0")
+        XCTAssertTrue(other.hasSurfaced(session))
+        XCTAssertFalse(store.hasSurfaced(session), "the caller's own bucket is untouched")
+    }
+
     func testRecordSurvivesAcrossStoreInstances() {
         // The whole point of the store: a relaunch must not replay the alert.
         let session = makeSessionResponse(id: "s1", attention: "turn_finished")

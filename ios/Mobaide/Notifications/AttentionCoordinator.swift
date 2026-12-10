@@ -7,32 +7,59 @@ import Foundation
 /// missed while the app was suspended still surface exactly once — iOS has no
 /// foreground-service equivalent to keep the socket alive. Mirrors
 /// `SessionRepository`'s subscribe-before-the-bus-starts pattern.
+///
+/// Every other paired computer alerts from the user-events channel instead:
+/// while that socket is live the relay sends this device no APNs push, so the
+/// app must post those alerts itself. One source per computer, so nothing
+/// alerts twice.
 @MainActor
 final class AttentionCoordinator {
+    /// A second delivery of one attention within this window does not ring
+    /// again: two relay tunnels of one agent for a moment, or a duplicate
+    /// that lands before the first alert shows as delivered.
+    static let recentWindow: TimeInterval = 5
+    private static let recentCap = 128
+
     private let eventStream: @Sendable () -> AsyncStream<AgentEvent>
+    private let otherAttentions: @Sendable () -> AsyncStream<SessionAttentionUserEvent>
     private let authStates: @Sendable () -> AsyncStream<AuthState>
     private let presenter: any AttentionPresenting
     private let snapshot: @Sendable () async throws -> [SessionResponse]
     private let seen: AttentionSeenStore
+    private let connectedAgentId: () -> String?
+    private let now: () -> Date
 
     private var eventSubscription: Task<Void, Never>?
+    private var otherSubscription: Task<Void, Never>?
     private var authSubscription: Task<Void, Never>?
     private var reconcileTask: Task<Void, Never>?
     private var didRequestAuthorization = false
     private var latestAuthState: AuthState?
+    /// The agent of the last `.fullyConnected`: whose alerts an agent switch
+    /// removes, read before the switch rewrites the stored agent id.
+    private var lastConnectedAgentId: String?
+    private var recentOtherAlerts: [DeliveredAlert: Date] = [:]
 
     init(
         eventStream: @escaping @Sendable () -> AsyncStream<AgentEvent>,
+        otherAttentions: @escaping @Sendable () -> AsyncStream<SessionAttentionUserEvent> = {
+            AsyncStream { $0.finish() }
+        },
         authStates: @escaping @Sendable () -> AsyncStream<AuthState>,
         presenter: any AttentionPresenting,
         snapshot: @escaping @Sendable () async throws -> [SessionResponse],
-        seen: AttentionSeenStore
+        seen: AttentionSeenStore,
+        connectedAgentId: @escaping () -> String? = { nil },
+        now: @escaping () -> Date = Date.init
     ) {
         self.eventStream = eventStream
+        self.otherAttentions = otherAttentions
         self.authStates = authStates
         self.presenter = presenter
         self.snapshot = snapshot
         self.seen = seen
+        self.connectedAgentId = connectedAgentId
+        self.now = now
     }
 
     /// Idempotent. Subscribe before `AgentEventBus.start()` so the snapshot
@@ -43,6 +70,12 @@ final class AttentionCoordinator {
         eventSubscription = Task { [weak self] in
             for await event in events {
                 await self?.apply(event)
+            }
+        }
+        let others = otherAttentions()
+        otherSubscription = Task { [weak self] in
+            for await event in others {
+                await self?.applyOther(event)
             }
         }
         let states = authStates()
@@ -63,12 +96,56 @@ final class AttentionCoordinator {
             if let latest = latestAuthState, latest != .fullyConnected { return }
             // Remembering a live alert is what stops the next foreground
             // reconcile from re-posting it once the user dismisses it.
-            if await presenter.post(session) { seen.record(session) }
+            if await presenter.post(session, agentId: currentAgentId) { seen.record(session) }
         case .sessionUpdated(let session) where session.attention == nil:
             presenter.remove(sessionId: session.session_id)
             seen.forget(sessionId: session.session_id)
         default:
             break
+        }
+    }
+
+    /// The connected agent, as the last `.fullyConnected` saw it.
+    private var currentAgentId: String? {
+        lastConnectedAgentId ?? connectedAgentId()
+    }
+
+    /// Another computer's attention from the user-events channel. The
+    /// connected agent's own attention is skipped: `AgentEventBus` covers it,
+    /// with the request title.
+    private func applyOther(_ event: SessionAttentionUserEvent) async {
+        guard shouldPostOther(event) else { return }
+        let key = event.alert
+        let time = now()
+        recentOtherAlerts = recentOtherAlerts.filter { time.timeIntervalSince($0.value) < Self.recentWindow }
+        if recentOtherAlerts[key] != nil { return }
+        // An identical alert still showing: posting again would only ring
+        // again. Never a lasting memory, since no event says that another
+        // computer's attention cleared: once the user dismisses the alert, the
+        // next one of the same reason rings.
+        if await presenter.deliveredAlerts().contains(key) { return }
+        // The auth loop may have run while the lookup waited: a sign-out, or
+        // a connect to this very agent.
+        guard shouldPostOther(event) else { return }
+        guard await presenter.post(event) else { return }
+        guard shouldPostOther(event) else { return }
+        if recentOtherAlerts.count >= Self.recentCap,
+           let oldest = recentOtherAlerts.min(by: { $0.value < $1.value })?.key {
+            recentOtherAlerts.removeValue(forKey: oldest)
+        }
+        recentOtherAlerts[key] = time
+        // Switching to that computer later must not post this attention again.
+        seen.record(agentId: event.agent_id, sessionId: event.session_id, reason: event.reason, exitReason: event.exit_reason)
+    }
+
+    private func shouldPostOther(_ event: SessionAttentionUserEvent) -> Bool {
+        switch latestAuthState {
+        case .unauthenticated?, .incompatibleServer?:
+            return false
+        case .fullyConnected?, nil:
+            return event.agent_id != currentAgentId
+        case .userOnly?:
+            return true
         }
     }
 
@@ -80,18 +157,19 @@ final class AttentionCoordinator {
     /// running (a cold launch after iOS killed a suspended app) or while the
     /// agent was disconnected is posted, since the `.active` path only
     /// reconciles a background→foreground resume and the connect snapshot
-    /// (`sessions.changed`) is ignored here. Notifications are agent-scoped, so
-    /// drop every alert whenever the agent connection is lost — a logout, or an
-    /// agent disconnect/switch/takeover leaving `.fullyConnected` — otherwise
-    /// the previous agent's alerts linger and deep-link to a session the next
-    /// agent can't resolve. A `.userOnly` seen while still connecting (cold
-    /// start, not a downgrade) keeps any cross-launch alerts. Mirrors
-    /// `Router.handleTransition`'s stack reset.
+    /// (`sessions.changed`) is ignored here. An agent disconnect, switch or
+    /// takeover leaving `.fullyConnected` drops that agent's alerts, whose
+    /// attention the next reconcile of that agent baselines again; other
+    /// computers' alerts stay, since each names its agent and a tap switches to
+    /// it. Sign-out and an incompatible server drop every alert. A `.userOnly`
+    /// seen while still connecting (cold start, not a downgrade) keeps any
+    /// cross-launch alerts.
     private func handleAuth(_ state: AuthState) async {
         let previous = latestAuthState
         latestAuthState = state
         switch state {
         case .fullyConnected:
+            lastConnectedAgentId = connectedAgentId()
             if !didRequestAuthorization {
                 didRequestAuthorization = true
                 // Synchronous: started in this same loop turn, so a teardown
@@ -101,16 +179,25 @@ final class AttentionCoordinator {
             // Reconcile off the serial auth loop so a subsequent teardown state
             // (logout / agent switch) isn't blocked behind the network snapshot.
             reconcileCancellable()
-        case .userOnly, .unauthenticated, .incompatibleServer:
-            if previous == .fullyConnected || state == .unauthenticated {
+        case .userOnly:
+            // An agent switch keeps the surfaced-attention memory: those
+            // alerts were genuinely shown, and re-selecting the agent must not
+            // replay them.
+            if previous == .fullyConnected {
+                reconcileTask?.cancel()
+                presenter.removeAlerts(ofAgent: lastConnectedAgentId)
+            }
+            lastConnectedAgentId = nil
+        case .unauthenticated, .incompatibleServer:
+            // Other computers' alerts can show from `.userOnly` too.
+            if previous == .fullyConnected || previous == .userOnly || state == .unauthenticated {
                 reconcileTask?.cancel()
                 presenter.removeAll()
-                // Sign-out drops the surfaced-attention memory with the
-                // account. An agent switch keeps it: those alerts were
-                // genuinely shown, and re-selecting the agent must not replay
-                // them.
+                recentOtherAlerts.removeAll()
+                // Sign-out drops the surfaced-attention memory with the account.
                 if state == .unauthenticated { seen.clearAll() }
             }
+            lastConnectedAgentId = nil
         }
     }
 
@@ -151,7 +238,14 @@ final class AttentionCoordinator {
         // `.sessionAttention` that posts during the snapshot await would
         // otherwise appear "delivered but absent from the older attention set"
         // and be wrongly removed by the removal loop below.
-        let delivered = await presenter.deliveredSessionIds()
+        // Only this agent's alerts: another computer's session is never in
+        // this snapshot, and its alert must not read as "attention gone".
+        let agentId = currentAgentId
+        let delivered = Set(
+            await presenter.deliveredAlerts()
+                .filter { $0.belongs(toAgent: agentId) }
+                .map(\.sessionId)
+        )
         guard let sessions = try? await snapshot() else { return }
         // A teardown may have cancelled this reconcile while the snapshot was in
         // flight — don't resurrect the previous agent's alerts after removeAll().
@@ -172,7 +266,7 @@ final class AttentionCoordinator {
                 // Re-check per iteration: a teardown landing mid-loop must not
                 // keep posting the previous agent's alerts after removeAll() ran.
                 if Task.isCancelled { return }
-                if await presenter.post(session) { seen.record(session) }
+                if await presenter.post(session, agentId: agentId) { seen.record(session) }
             }
         } else {
             // First reconcile for this agent: adopt the current state as the

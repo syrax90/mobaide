@@ -121,7 +121,15 @@ final class DeepLinkCoordinator {
     /// auth re-emit cannot double-navigate, and skips if the session detail is
     /// already on top (Android `launchSingleTop` parity).
     private func replayIfReady() {
-        guard latestAuthState == .fullyConnected, let route = pendingRoute else { return }
+        guard let route = pendingRoute else { return }
+        // Other computers' alerts also show with no agent connected. Nothing
+        // else is connecting then, so a tap that names an agent connects to it
+        // now rather than taking over the user's next connect.
+        if latestAuthState == .userOnly, let wanted = pendingAgentId {
+            startAgentSwitch(to: wanted)
+            return
+        }
+        guard latestAuthState == .fullyConnected else { return }
         if let wanted = pendingAgentId, wanted != connectedAgentId() {
             startAgentSwitch(to: wanted)
             return
