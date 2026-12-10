@@ -2320,3 +2320,23 @@ class TestJoinTask:
         release.set()
         task.cancel()
         await asyncio.wait_for(task, timeout=2.0)
+
+
+
+class TestResizeRecordsClientSize:
+    """A client resize frame is the only source of the size that sessions the
+    agent starts on its own (Auto Scan) spawn at."""
+
+    async def test_resize_records_into_the_shared_size_memory(self, tmp_path) -> None:
+        from mobaide.core.pty_backend import FakePtyBackend
+        from mobaide.core.terminal_size import TerminalSizeMemory
+
+        memory = TerminalSizeMemory(tmp_path / "terminal_size.json")
+        session = TerminalSession(
+            _term_config(), backend=FakePtyBackend(), size_memory=memory,
+        )
+
+        await session.resize(45, 130)
+
+        assert memory.size == (45, 130)
+        assert TerminalSizeMemory(tmp_path / "terminal_size.json").size == (45, 130)

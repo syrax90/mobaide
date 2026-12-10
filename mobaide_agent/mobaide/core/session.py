@@ -20,6 +20,7 @@ from .osc_color_responder import OscColorResponder
 from .osc_parser import OscTitleExtractor
 from .program_status import ProgramStatusGate, ProgramStatusResponder, ProgramStatusTap
 from .pty_backend import PtyBackend, create_pty_backend
+from .terminal_size import TerminalSizeMemory
 
 logger = logging.getLogger(__name__)
 
@@ -191,10 +192,12 @@ class TerminalSession:
         config: SessionConfig,
         backend: PtyBackend | None = None,
         attention_dedupe: SharedTurnDedupe | None = None,
+        size_memory: TerminalSizeMemory | None = None,
     ) -> None:
         self._config = config
         self._backend = backend or create_pty_backend()
         self._attention_dedupe = attention_dedupe
+        self._size_memory = size_memory
         self._state = SessionState.STARTING
         self._scrollback: collections.deque[bytes] = collections.deque(
             maxlen=config.scrollback_size,
@@ -795,8 +798,10 @@ class TerminalSession:
         await self.write_submit(data)
 
     async def resize(self, rows: int, cols: int) -> None:
-        """Resize the PTY terminal."""
+        """Resize the PTY terminal to a client-asserted size."""
         self._backend.resize(rows, cols)
+        if self._size_memory is not None:
+            await self._size_memory.record(rows, cols)
 
     def get_scrollback(self) -> list[str]:
         """Return the current scrollback buffer as decoded strings.

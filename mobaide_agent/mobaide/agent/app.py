@@ -48,6 +48,7 @@ from mobaide.core.cli_launcher import (
 )
 from mobaide.core.hook_settings import sweep_hooks_dir
 from mobaide.core.macos_access import full_disk_access
+from mobaide.core.terminal_size import TERMINAL_SIZE_FILE_NAME, TerminalSizeMemory
 from mobaide.linear.config import AutoScanConfig
 from mobaide.linear.rate_limiter import LinearRateLimiter
 from mobaide.linear.scanner import AutoScanSessionManager
@@ -1042,6 +1043,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         # default real backend is byte-for-byte unchanged in production.
         backend_factory=FakePtyBackend if config.is_test_mode else create_pty_backend,
         chat_agents=app.state.chat_agents,
+        terminal_sizes=TerminalSizeMemory(
+            state_prefix(test_mode=config.is_test_mode) / TERMINAL_SIZE_FILE_NAME,
+        ),
     )
     app.state.jwt_service = JwtService(
         secret_key=config.jwt_secret_key,
