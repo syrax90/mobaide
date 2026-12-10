@@ -12,23 +12,28 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.mobaide.app.R
 import com.mobaide.app.data.auth.SessionManager
+import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
+import com.mobaide.app.data.events.UserEventBus
+import com.mobaide.app.data.repository.AgentRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * Foreground service that keeps the process (and the app-scoped
- * [AgentEventBus] events socket) alive while the app is backgrounded, so
- * attention notifications still arrive. The bus itself starts/stops from
- * `authState`; this service's job is to hold the process up, show the ongoing
- * "connected" notification, and convert [AgentEvent.SessionAttention] into a
- * system notification.
+ * Foreground service that keeps the process and event sockets alive while the
+ * app is backgrounded, and turns attention events into notifications.
+ *
+ * One source per computer, so nothing alerts twice: the connected computer
+ * from [AgentEventBus] (full row, Allow/Deny), every other one from
+ * [UserEventBus.attentionEvents]. Sign-out removes the alerts in
+ * [UserEventBus]; an agent switch keeps them.
  *
  * FGS type is `specialUse` (declared in the manifest): a persistent
  * self-hosted notification socket has no standard category, and `dataSync`'s
@@ -38,11 +43,15 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class SessionEventService : Service() {
     @Inject lateinit var agentEventBus: AgentEventBus
+    @Inject lateinit var userEventBus: UserEventBus
     @Inject lateinit var sessionManager: SessionManager
+    @Inject lateinit var tokenStore: TokenStore
+    @Inject lateinit var agentRepository: AgentRepository
     @Inject lateinit var notifier: AttentionNotifier
     @Inject lateinit var foregroundSessionTracker: ForegroundSessionTracker
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val recentAttentions = RecentAttentions()
     private var started = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -64,12 +73,37 @@ class SessionEventService : Service() {
     private fun observeAttention() {
         scope.launch {
             agentEventBus.stream<AgentEvent.SessionAttention>().collect { event ->
+                // An event still buffered at sign-out must not post after the
+                // sign-out removed the account's alerts.
+                if (!sessionManager.isUserAuthenticated()) return@collect
+                val session = event.session
                 val notify = shouldNotify(
                     appForeground = isAppForeground(),
                     visibleSessionId = foregroundSessionTracker.visibleSessionId.value,
-                    eventSessionId = event.session.session_id,
+                    eventSessionId = session.session_id,
                 )
-                if (notify) notifier.notify(event.session)
+                val key = RecentAttentions.Key(
+                    agentId = tokenStore.getAgentId(),
+                    sessionId = session.session_id,
+                    reason = session.attention,
+                    requestId = session.attention_request?.id,
+                )
+                if (notify && recentAttentions.firstSighting(key)) notifier.notify(session)
+            }
+        }
+        // The visible session is always the connected computer's, so another
+        // computer's alert is never suppressed as "already on screen".
+        scope.launch {
+            userEventBus.attentionEvents.collect { event ->
+                if (!sessionManager.isUserAuthenticated()) return@collect
+                val otherComputer = isOtherComputer(
+                    authState = sessionManager.authState.value,
+                    connectedAgentId = tokenStore.getAgentId(),
+                    eventAgentId = event.agent_id,
+                )
+                if (!otherComputer) return@collect
+                val key = RecentAttentions.Key(event.agent_id, event.session_id, event.reason, event.request_id)
+                if (recentAttentions.firstSighting(key)) notifier.notifyOtherComputer(event)
             }
         }
         // When attention clears (user responded — possibly from another device),
@@ -77,7 +111,9 @@ class SessionEventService : Service() {
         scope.launch {
             agentEventBus.stream<AgentEvent.SessionUpdated>().collect { event ->
                 if (event.session.attention == null) {
-                    notifier.cancel(event.session.session_id)
+                    val agentId = tokenStore.getAgentId()
+                    recentAttentions.forget(agentId, event.session.session_id)
+                    notifier.cancel(agentId, event.session.session_id)
                 }
             }
         }
@@ -85,8 +121,10 @@ class SessionEventService : Service() {
 
     private fun observeAuth() {
         scope.launch {
-            sessionManager.authState.collect { state ->
-                if (state != SessionManager.AuthState.FullyConnected) {
+            combine(sessionManager.authState, agentRepository.observeAgents()) { state, agents ->
+                state to agents.isNotEmpty()
+            }.collect { (state, hasComputers) ->
+                if (!shouldRun(state, hasComputers)) {
                     stopForegroundCompat()
                     stopSelf()
                 }
@@ -133,6 +171,28 @@ class SessionEventService : Service() {
             visibleSessionId: String?,
             eventSessionId: String,
         ): Boolean = !(appForeground && visibleSessionId == eventSessionId)
+
+        /**
+         * Whether a user-events attention is the one to post: every computer
+         * but the connected one, whose own socket brings the richer alert.
+         */
+        fun isOtherComputer(
+            authState: SessionManager.AuthState,
+            connectedAgentId: String?,
+            eventAgentId: String,
+        ): Boolean = !(authState == SessionManager.AuthState.FullyConnected && eventAgentId == connectedAgentId)
+
+        /**
+         * Whether alerts can arrive: signed in, and connected to a computer or
+         * with one paired. Without a computer the ongoing notification would
+         * promise alerts that cannot come.
+         */
+        fun shouldRun(authState: SessionManager.AuthState, hasComputers: Boolean): Boolean =
+            when (authState) {
+                SessionManager.AuthState.FullyConnected -> true
+                SessionManager.AuthState.UserOnly -> hasComputers
+                else -> false
+            }
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(

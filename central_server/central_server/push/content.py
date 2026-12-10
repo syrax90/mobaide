@@ -1,7 +1,7 @@
 """Attention reason → alert copy.
 
 Port of the iOS ``AttentionContent.swift`` map (itself a port of Android's
-``AttentionNotifier.contentFor``): a remote alert must read exactly like the
+``AttentionNotifier.attentionContent``): a remote alert must read exactly like the
 local notification the app would have posted foregrounded, so the strings
 below mirror the clients byte-for-byte.
 

@@ -5,6 +5,7 @@ import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.AutoScanListResponse
 import com.mobaide.app.data.network.dto.GitJobResponse
 import com.mobaide.app.data.network.dto.WorkspaceInfo
+import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.TemplateDto
 import com.mobaide.app.data.network.dto.VoiceStatusResponse
@@ -165,4 +166,24 @@ data class AgentStatusChangedPayload(
 @Serializable
 data class FirstAgentPairedPayload(
     val agent_id: String,
+)
+
+/**
+ * `session.attention` on the user-events channel: the slim copy every paired
+ * computer sends. It never carries the request's title; the relay stamps
+ * `agent_id` from the agent's tunnel.
+ */
+@Serializable
+data class SessionAttentionUserEvent(
+    val session_id: String,
+    val reason: String,
+    val agent_id: String,
+    val title: String? = null,
+    @SerialName("project_name")
+    val workspace_name: String? = null,
+    val exit_reason: String? = null,
+    val kind: SessionKind = SessionKind.Claude,
+    val kind_label: String? = null,
+    val request_id: String? = null,
+    val request_tool_kind: String? = null,
 )

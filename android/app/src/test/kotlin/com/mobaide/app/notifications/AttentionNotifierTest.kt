@@ -4,14 +4,21 @@ import android.Manifest
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
+import com.mobaide.app.MainActivity
+import com.mobaide.app.R
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.events.SessionAttentionUserEvent
+import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.AttentionRequest
 import com.mobaide.app.data.network.dto.ChatRespondRequest
 import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionResponse
+import com.mobaide.app.data.repository.AgentRepository
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -23,7 +30,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
- * Copy-mapping tests for [AttentionNotifier.contentFor] via the public
+ * Copy-mapping tests for [AttentionNotifier.attentionContent] via the public
  * [AttentionNotifier.notify] path. Mirrors the existing `awaiting_permission`
  * deserialization coverage in `SessionResponseAttentionTest`, but asserts the
  * user-visible notification title/text the agent's `awaiting_os_permission`
@@ -66,6 +73,25 @@ class AttentionNotifierTest {
         choices: List<String> = listOf(ChatRespondRequest.ALLOW, ChatRespondRequest.DENY),
     ) = AttentionRequest(id = "r:3:a1b2c3", title = "npm test", tool_kind = "execute", choices = choices)
 
+    private fun otherComputerEvent(reason: String = "awaiting_permission") = SessionAttentionUserEvent(
+        session_id = "s1",
+        reason = reason,
+        agent_id = "agent-b",
+        title = "api refactor",
+        request_id = "r:3:a1b2c3",
+        request_tool_kind = "execute",
+    )
+
+    private fun computer(id: String, name: String) =
+        AgentSummaryResponse(agent_id = id, name = name, online = true, created_at = "t")
+
+    /** The one alert shown with [tag], the computer it is from. */
+    private fun shownAlert(tag: String): Notification {
+        val shown = manager.activeNotifications.filter { it.tag == tag }
+        assertEquals("expected one alert of $tag", 1, shown.size)
+        return shown.single().notification
+    }
+
     private fun lastNotification(): Notification {
         val posted = shadowOf(manager).allNotifications
         assertTrue("expected a posted notification", posted.isNotEmpty())
@@ -80,7 +106,10 @@ class AttentionNotifierTest {
         manager = application.getSystemService(NotificationManager::class.java)
         val tokenStore = mockk<TokenStore>()
         every { tokenStore.getAgentId() } returns "agent-a"
-        notifier = AttentionNotifier(application, tokenStore)
+        val agentRepository = mockk<AgentRepository>()
+        every { agentRepository.observeAgents() } returns
+            MutableStateFlow(listOf(computer("agent-a", "Work Mac"), computer("agent-b", "Studio Mac")))
+        notifier = AttentionNotifier(application, tokenStore, agentRepository)
     }
 
     @Test
@@ -151,13 +180,59 @@ class AttentionNotifierTest {
     fun shownRequestId_namesTheRequestTheShownAlertAnswers() {
         // The receiver skips its failure alert only when the session's shown
         // alert names another request, so a plain alert must read as "".
-        assertNull(notifier.shownRequestId("s1"))
+        assertNull(notifier.shownRequestId("agent-a", "s1"))
 
         notifier.notify(session(attention = "awaiting_permission", attentionRequest = request()))
-        assertEquals("r:3:a1b2c3", notifier.shownRequestId("s1"))
+        assertEquals("r:3:a1b2c3", notifier.shownRequestId("agent-a", "s1"))
+        // The same session ID on another computer is another session.
+        assertNull(notifier.shownRequestId("agent-b", "s1"))
 
         notifier.notify(session(attention = "turn_finished"))
-        assertEquals("", notifier.shownRequestId("s1"))
+        assertEquals("", notifier.shownRequestId("agent-a", "s1"))
+    }
+
+    @Test
+    fun otherComputersPermission_namesTheComputer_andOffersNoAnswer() {
+        // An answer can reach only the connected computer, and the user event
+        // never carries the request's title.
+        notifier.notifyOtherComputer(otherComputerEvent())
+
+        val notification = shownAlert("agent-b")
+        assertEquals("Studio Mac", notification.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString())
+        assertEquals(
+            "api refactor wants to run a command",
+            notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+        )
+        assertTrue(notification.actions.isNullOrEmpty())
+        assertEquals("", notifier.shownRequestId("agent-b", "s1"))
+    }
+
+    @Test
+    fun sameSessionIdOnTwoComputers_givesTwoAlerts_thatEachOpenTheirOwnComputer() {
+        notifier.notify(session(attention = "turn_finished"))
+        notifier.notifyOtherComputer(otherComputerEvent(reason = "turn_finished"))
+
+        for (agentId in listOf("agent-a", "agent-b")) {
+            val tap = shadowOf(shownAlert(agentId).contentIntent).savedIntent
+            assertEquals(agentId, tap.getStringExtra(MainActivity.EXTRA_AGENT_ID))
+            assertEquals("s1", tap.getStringExtra(MainActivity.EXTRA_SESSION_ID))
+        }
+    }
+
+    @Test
+    fun cancelAll_removesEveryComputersAlerts_butNotTheServiceNotification() {
+        // Sign-out: the foreground service may still be stopping, and its
+        // notification must not be pulled from under it.
+        val ongoing = NotificationCompat.Builder(application, NotificationChannels.CONNECTION_STATUS)
+            .setSmallIcon(R.drawable.ic_stat_notification)
+            .build()
+        manager.notify(SERVICE_NOTIFICATION_ID, ongoing)
+        notifier.notify(session(attention = "turn_finished"))
+        notifier.notifyOtherComputer(otherComputerEvent())
+
+        notifier.cancelAll()
+
+        assertEquals(listOf(SERVICE_NOTIFICATION_ID), manager.activeNotifications.map { it.id })
     }
 
     @Test
@@ -187,5 +262,9 @@ class AttentionNotifierTest {
         shadowOf(application).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         notifier.notify(session(attention = "awaiting_os_permission"))
         assertTrue(shadowOf(manager).allNotifications.isEmpty())
+    }
+
+    private companion object {
+        const val SERVICE_NOTIFICATION_ID = 1001
     }
 }
