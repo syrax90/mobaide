@@ -8,15 +8,20 @@ suite.
 """
 from __future__ import annotations
 
+import io
+import json
 import logging
 import logging.handlers
 import queue
+import sys
 
 import pytest
 import structlog
 
 from mobaide.agent import logging_setup
 from mobaide.agent.config import AgentConfig
+from mobaide.agent.logging import decorators as _decorators_mod
+from mobaide.agent.logging.decorators import log_call
 from mobaide.agent.logging_setup import (
     _RawQueueHandler,
     configure_logging,
@@ -60,6 +65,7 @@ def _preserve_listener_state():
     # module-level ``get_logger()`` bindings.
     from mobaide.agent.ws import logging as _ws_logging_mod
     _ws_logging_mod._logger = structlog.get_logger("mobaide.ws")
+    _decorators_mod._logger = structlog.get_logger("mobaide.call")
 
 
 _ = _preserve_listener_state
@@ -271,3 +277,40 @@ class TestShutdownLogging:
         shutdown_logging()
 
         assert logging_setup._listener is None
+
+
+class TestLogCallUsesConfiguredPipeline:
+    def test_decorated_before_configure_logs_through_configured_pipeline(
+        self, monkeypatch
+    ):
+        # Mirrors the Windows service: functions are decorated at import,
+        # before create_app calls configure_logging, and stdout is a
+        # cp1252 file that cannot encode every character.
+        structlog.reset_defaults()
+        monkeypatch.setattr(
+            _decorators_mod, "_logger", structlog.get_logger("mobaide.call")
+        )
+        cp1252_stdout = io.TextIOWrapper(
+            io.BytesIO(), encoding="cp1252", errors="strict"
+        )
+        monkeypatch.setattr(sys, "stdout", cp1252_stdout)
+
+        @log_call(name="test.process_issue", log_args=("issue",))
+        def process_issue(issue):
+            return "done"
+
+        configure_logging(_make_config())
+        issue = "Fix \u22ef overflow \u2192 wrap"
+
+        assert process_issue(issue) == "done"
+
+        shutdown_logging()
+        cp1252_stdout.flush()
+        lines = cp1252_stdout.buffer.getvalue().decode("cp1252").splitlines()
+        records = [json.loads(line) for line in lines if line.strip()]
+        starts = [r for r in records if r.get("event") == "call.start"]
+        assert len(starts) == 1, lines
+        assert starts[0]["call"] == "test.process_issue"
+        assert starts[0]["issue"] == issue
+        assert starts[0]["level"] == "info"
+        assert "timestamp" in starts[0]
