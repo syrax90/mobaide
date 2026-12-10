@@ -247,9 +247,17 @@ export async function accountPinnedAgentIds(): Promise<string[] | null> {
   }
 }
 
+/** `notPinned`: this device has no pinned key for the computer, so no order went out. */
+export type AccountRemoveOutcome = RemoveOutcome | { kind: 'notPinned' };
+
 export interface ComputerRemoval<T> {
   computer: T;
-  outcome: RemoveOutcome;
+  outcome: AccountRemoveOutcome;
+}
+
+/** Whether every computer of the report removed the device. */
+export function removedEverywhere(results: readonly ComputerRemoval<unknown>[]): boolean {
+  return results.every(({ outcome }) => outcome.kind === 'sent');
 }
 
 /**
@@ -258,9 +266,13 @@ export interface ComputerRemoval<T> {
  * ID, now or from the queue, with one result for each computer. Each agent ID
  * once, also when the relay's list names it twice. Not for this device's own
  * ID: the order would cut this device off when the queue sends it later.
+ *
+ * A computer that can use the secure channel (`canSecure`) and has no pinned
+ * key here, also when the keys cannot be read, gets no order and the result
+ * `notPinned`: it can still list the device.
  */
 export async function orderAccountDeviceRemoval<
-  T extends { agentId: string; online: boolean; supportsDeviceOrders?: boolean },
+  T extends { agentId: string; online: boolean; supportsDeviceOrders?: boolean; canSecure?: boolean },
 >(
   deviceId: string,
   ownDeviceId: string,
@@ -269,17 +281,19 @@ export async function orderAccountDeviceRemoval<
 ): Promise<ComputerRemoval<T>[]> {
   const target = deviceId.toLowerCase();
   if (target === ownDeviceId.toLowerCase() || !isValidDeviceId(target)) return [];
-  const pinnedIds = await accountPinnedAgentIds();
-  if (pinnedIds === null) return [];
-  const pinned = new Set(pinnedIds);
+  const pinned = new Set((await accountPinnedAgentIds()) ?? []);
   const once = new Map<string, T>();
   for (const computer of computers) {
-    if (pinned.has(computer.agentId) && !once.has(computer.agentId)) {
+    if (
+      (pinned.has(computer.agentId) || computer.canSecure === true) &&
+      !once.has(computer.agentId)
+    ) {
       once.set(computer.agentId, computer);
     }
   }
   return Promise.all(
     [...once.values()].map(async (computer): Promise<ComputerRemoval<T>> => {
+      if (!pinned.has(computer.agentId)) return { computer, outcome: { kind: 'notPinned' } };
       try {
         const result = await sendOrder(
           computer.agentId,

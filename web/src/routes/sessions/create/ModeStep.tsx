@@ -16,6 +16,8 @@ interface ModeStepProps {
   onBack: () => void;
   /** The computer keeps its own custom agent types, not the account list. */
   localCustomTypes?: boolean;
+  /** The computer's own list is empty and the account list is not. */
+  reAddTypesHint?: boolean;
 }
 
 /**
@@ -33,6 +35,7 @@ export function ModeStep({
   onMoveCard,
   onBack,
   localCustomTypes = false,
+  reAddTypesHint = false,
 }: ModeStepProps) {
   const reasonIdPrefix = useId();
   const sortable = useDragReorder({
@@ -44,6 +47,7 @@ export function ModeStep({
     <div className="wizard-body">
       <h2>What should it run?</h2>
       <p className="field-hint">{REORDER_HINT}</p>
+      {reAddTypesHint && <p className="field-hint">{CUSTOM_TYPES_COPY.reAddHint}</p>}
 
       <ul className="mode-list" {...sortable.listProps}>
         {cards.map((card, index) => {

@@ -215,15 +215,7 @@ private fun DevicesContent(
 internal fun ComputerRemovalDialog(removal: List<ComputerRemoval>, onDismiss: () -> Unit) {
     PixelAlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                if (removal.all { it.status == RemovalStatus.SENT }) {
-                    DeviceApprovalCopy.REMOVAL_TITLE
-                } else {
-                    DeviceApprovalCopy.REMOVAL_TITLE_PARTIAL
-                },
-            )
-        },
+        title = { Text(removalTitle(removal)) },
         text = {
             Column(
                 modifier = Modifier
@@ -253,9 +245,18 @@ internal fun ComputerRemovalDialog(removal: List<ComputerRemoval>, onDismiss: ()
     )
 }
 
+/** "Removed" only when every computer of the report removed the device. */
+internal fun removalTitle(removal: List<ComputerRemoval>): String =
+    if (removal.all { it.status == RemovalStatus.SENT }) {
+        DeviceApprovalCopy.REMOVAL_TITLE
+    } else {
+        DeviceApprovalCopy.REMOVAL_TITLE_PARTIAL
+    }
+
 private fun removalStatusText(computer: ComputerRemoval): String = when (computer.status) {
     RemovalStatus.SENT -> DeviceApprovalCopy.REMOVAL_SENT
     RemovalStatus.QUEUED -> DeviceApprovalCopy.REMOVAL_QUEUED
+    RemovalStatus.NO_KEY -> DeviceApprovalCopy.REMOVAL_NO_KEY
     RemovalStatus.NOT_SAVED -> DeviceApprovalCopy.removalNotSaved(computer.detail)
     RemovalStatus.REFUSED -> DeviceApprovalCopy.removalRefused(computer.detail)
 }

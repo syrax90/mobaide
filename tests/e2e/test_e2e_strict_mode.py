@@ -20,6 +20,7 @@ import websockets
 
 from hostile_relay import INJECTED
 from mobaide.relay.envelope import CH_EVENTS, CH_SESSION_IO, CH_SESSIONS_LIST
+from mobaide.secure_channel.device_link import encode_approval_code
 from mock_mobile_client import FRAME_INPUT, MockDevice, SecureOpenRefused
 
 pytestmark = pytest.mark.timeout(180)
@@ -474,3 +475,47 @@ def test_an_order_changes_the_mode_at_once_and_a_browser_cannot_weaken_it(
     # A browser can make the mode stricter.
     assert (got["browser_on"].status, got["browser_on"].body["strict_mode"]) == (200, True)
     assert strict_after_browser is True
+
+
+def test_a_strict_agent_takes_a_new_device_by_the_code_at_the_computer_and_by_an_approval(
+    e2e_stack, tapped_agent
+):
+    """The two ways in that a device that is not enrolled shows. When one of
+    them fails in strict mode, the user is locked out of the computer."""
+    client, owner = e2e_stack.client, tapped_agent.device
+    agent_id, owner_token = tapped_agent.agent_id, tapped_agent.token
+    scanned = MockDevice(name="e2e-strict-scanned", platform="android")
+    scanned_token = client.mint_mobile_token(agent_id, device=scanned)
+    approved = MockDevice(name="e2e-strict-approved", platform="ios")
+    approved_token = client.mint_mobile_token(agent_id, device=approved)
+
+    async def scenario() -> dict:
+        got: dict = {}
+        await client.enrol(
+            scanned,
+            e2e_stack.enrolment_code(tapped_agent.agent.prefix),
+            mobile_token=scanned_token,
+        )
+        got["scanned"] = await client.secure_request(
+            scanned, agent_id, scanned_token, "GET", "/api/sessions"
+        )
+        code = client.request_approval(approved)
+        code_text = encode_approval_code(code)
+        got["order"] = await client.secure_request(
+            owner, agent_id, owner_token, "POST", DEVICES, client.add_order(code_text)
+        )
+        sealed = client.seal_for(code_text, owner, {agent_id: "sent"})
+        got["sealed"] = client.put_sealed(code.link_id, sealed).status_code
+        client.receive_approval(approved, code)
+        got["approved"] = await client.secure_request(
+            approved, agent_id, approved_token, "GET", "/api/sessions"
+        )
+        return got
+
+    with tapped_agent.strict():
+        got = asyncio.run(scenario())
+
+    assert got["scanned"].status == 200
+    assert (got["order"].status, got["sealed"]) == (201, 204)
+    assert approved.pinned[agent_id] == owner.pinned[agent_id]
+    assert got["approved"].status == 200

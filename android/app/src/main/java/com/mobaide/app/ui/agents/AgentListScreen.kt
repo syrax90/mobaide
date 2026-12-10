@@ -276,6 +276,10 @@ fun AgentListScreen(
                 secureSteps = null
                 onGetApproval()
             },
+            onPaste = {
+                secureSteps = null
+                showPasteBox = true
+            },
         )
     }
 

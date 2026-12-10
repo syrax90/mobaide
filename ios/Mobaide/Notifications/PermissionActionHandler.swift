@@ -37,13 +37,17 @@ final class PermissionActionHandler {
 
     private let send: @Sendable (PermissionAction) async throws -> Void
     private let presenter: any PermissionActionPresenting
+    /// The secure channel state of the action's computer when it blocks the connection.
+    private let secureBlock: @MainActor (PermissionAction) -> SecureChannelState?
 
     init(
         send: @escaping @Sendable (PermissionAction) async throws -> Void,
-        presenter: any PermissionActionPresenting
+        presenter: any PermissionActionPresenting,
+        secureBlock: @escaping @MainActor (PermissionAction) -> SecureChannelState? = { _ in nil }
     ) {
         self.send = send
         self.presenter = presenter
+        self.secureBlock = secureBlock
     }
 
     /// The agent raises the next request's alert while it answers this one,
@@ -64,9 +68,9 @@ final class PermissionActionHandler {
                 }
                 return
             }
-            body = Self.failureBody(for: nil)
+            body = Self.failureBody(for: nil, secureBlock: secureBlock(action))
         } catch {
-            body = Self.failureBody(for: error)
+            body = Self.failureBody(for: error, secureBlock: secureBlock(action))
         }
         if let shown = await presenter.shownRequestId(sessionId: action.sessionId), shown != action.requestId {
             return
@@ -76,7 +80,14 @@ final class PermissionActionHandler {
 
     /// The body of the "Could not answer" alert. Same words as Android's
     /// `PermissionActionReceiver`. nil: no answer in time.
-    static func failureBody(for error: (any Error)?) -> String {
+    ///
+    /// A computer that this device cannot use on the secure channel answers
+    /// like an offline one, or with `403`: the state gives the true reason.
+    static func failureBody(for error: (any Error)?, secureBlock: SecureChannelState? = nil) -> String {
+        if secureBlock == .encryptedOnly || (error as? APIError) == StrictModeGate.refusedError {
+            return "This computer accepts only encrypted devices. Tap to open."
+        }
+        if secureBlock != nil { return "This device cannot use this computer now. Tap to open." }
         guard let error, !(error is URLError) else {
             return "No connection to your computer. Tap to open."
         }

@@ -42,6 +42,7 @@ import com.mobaide.app.ui.theme.MobaideTheme
 object CustomAgentTypesCopy {
     const val ADD_HINT_ACCOUNT = "Name + launch command, synced to your account"
     const val ADD_HINT_LOCAL = "Name + launch command, saved on this computer"
+    const val ADD_AGAIN_HINT = "Custom agents are now saved on each computer. Add yours again here."
 
     fun savedOn(computer: String) = "Saved on $computer. Other computers have their own list."
 

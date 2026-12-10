@@ -132,10 +132,13 @@ export function BrowsersRefusedSteps() {
  */
 export function StrictRequiredSteps() {
   return (
-    <ol className="encryption-steps">
-      <li>{ENCRYPTION_COPY.strictRequiredStepApprove}</li>
-      <li>{ENCRYPTION_COPY.strictRequiredStepCode}</li>
-    </ol>
+    <>
+      <ol className="encryption-steps">
+        <li>{ENCRYPTION_COPY.strictRequiredStepApprove}</li>
+        <li>{ENCRYPTION_COPY.strictRequiredStepCode}</li>
+      </ol>
+      <p className="encryption-hint">{ENCRYPTION_COPY.strictRequiredBrowsersNote}</p>
+    </>
   );
 }
 

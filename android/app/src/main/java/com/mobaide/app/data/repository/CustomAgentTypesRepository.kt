@@ -70,6 +70,9 @@ class CustomAgentTypesRepository(
 
     fun observeComputerTypes(): StateFlow<ComputerCustomTypes?> = _computerTypes.asStateFlow()
 
+    /** The account list of the relay, also while the connected computer serves its own list. */
+    fun observeAccountTypes(): StateFlow<List<CustomAgentTypeDto>> = _accountTypes.asStateFlow()
+
     /** The connected computer's own list, or null for a computer that uses the account list. */
     fun setComputerTypes(value: ComputerCustomTypes?) = synchronized(typesLock) {
         _computerTypes.value = value

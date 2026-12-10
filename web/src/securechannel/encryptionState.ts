@@ -14,8 +14,8 @@ export type AgentEncryption =
   /** The open result said that the agent no longer lists this device. */
   | { kind: 'removed'; fingerprint: string }
   /**
-   * The agent does not list this device yet, and a device approval sent it
-   * the add order through the queue of the approving device.
+   * A device approval sent the add order through the queue of the approving
+   * device, and no connection to the agent has opened since.
    */
   | { kind: 'approvalPending'; fingerprint: string; approverName: string }
   /** The open result said that the agent refuses browsers. */
@@ -57,6 +57,11 @@ export interface EncryptionFacts {
 
 const SECURE_CHANNEL_MIN_PROTOCOL_VERSION = 8;
 
+/** Whether the agent's build can use the secure channel. A hint from the relay: it selects text only. */
+export function supportsSecureChannel(agentProtocolVersion: number | null | undefined): boolean {
+  return (agentProtocolVersion ?? 0) >= SECURE_CHANNEL_MIN_PROTOCOL_VERSION;
+}
+
 export function agentEncryption(agent: EncryptionSubject, facts: EncryptionFacts): AgentEncryption {
   if (facts.keys === 'loading') return { kind: 'loading' };
   if (facts.keys === 'unreadable') return { kind: 'keysUnreadable' };
@@ -64,13 +69,13 @@ export function agentEncryption(agent: EncryptionSubject, facts: EncryptionFacts
   if (fingerprint === undefined) {
     if (facts.pinnedElsewhere?.has(agent.agentId) === true) return { kind: 'otherAccount' };
     if (facts.strictRequired?.has(agent.agentId) === true) return { kind: 'strictRequired' };
-    return (agent.agentProtocolVersion ?? 0) >= SECURE_CHANNEL_MIN_PROTOCOL_VERSION
+    return supportsSecureChannel(agent.agentProtocolVersion)
       ? { kind: 'canSecure' }
       : { kind: 'updateComputer' };
   }
   if (facts.keys === 'unsupported') return { kind: 'browserUnsupported', fingerprint };
+  const approverName = facts.approvalPending?.get(agent.agentId);
   if (facts.notEnrolled.has(agent.agentId)) {
-    const approverName = facts.approvalPending?.get(agent.agentId);
     return approverName === undefined
       ? { kind: 'removed', fingerprint }
       : { kind: 'approvalPending', fingerprint, approverName };
@@ -82,6 +87,9 @@ export function agentEncryption(agent: EncryptionSubject, facts: EncryptionFacts
   if (failures >= KEY_CHANGED_AFTER_FAILURES && agent.online) {
     return { kind: 'keyChanged', fingerprint };
   }
+  // The mark goes with the first open result `ok`. Until then the computer
+  // may not list this device yet, also while it is offline.
+  if (approverName !== undefined) return { kind: 'approvalPending', fingerprint, approverName };
   return { kind: 'encrypted', fingerprint };
 }
 

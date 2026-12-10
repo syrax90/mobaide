@@ -35,6 +35,8 @@ export type EnrolFailure =
   | 'agentOffline'
   /** The agent's tunnel does not speak proto-v8. */
   | 'agentTooOld'
+  /** The open result `browsers_refused`: a new code does not help. */
+  | 'browsersRefused'
   | 'refused'
   | 'unreachable';
 
@@ -177,6 +179,7 @@ async function connectAndPin(
     socket.onclose = (event) => {
       let reason: EnrolFailure = 'unreachable';
       if (refusal === 'pairing_refused') reason = 'pairingRefused';
+      else if (refusal === 'browsers_refused') reason = 'browsersRefused';
       else if (refusal !== null) reason = 'refused';
       else if (handshakeFailed) reason = 'handshakeFailed';
       else if (event.code === WS_CLOSE.agentTransientOffline) reason = 'agentOffline';

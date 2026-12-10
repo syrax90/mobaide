@@ -32,6 +32,9 @@ final class DevicesModel {
             case refused(status: Int)
             /// No pin or a store that cannot be read: nothing was sent.
             case notSent
+            /// The computer can use the secure channel, and this device has
+            /// no pinned key for it: no order went to it.
+            case notPinned
         }
 
         let agentId: String
@@ -44,6 +47,8 @@ final class DevicesModel {
         let id: String
         let deviceName: String
         let computers: [ComputerRemoval]
+
+        var allRemoved: Bool { computers.allSatisfy { $0.status == .removed } }
     }
 
     let currentDeviceId: String
@@ -52,19 +57,23 @@ final class DevicesModel {
     private let secureOrders: SecureDeviceOrders?
     private let agentList: @MainActor () -> [AgentSummaryResponse]
     private let refreshAgents: @MainActor () async -> Void
+    /// The agents with a pinned key under the signed-in account. nil: the keys cannot be read.
+    private let pinnedAgentIds: @MainActor () -> Set<String>?
 
     init(
         deviceRepository: DeviceRepository,
         deviceIdentityStore: DeviceIdentityStore,
         secureOrders: SecureDeviceOrders? = nil,
         agentList: @escaping @MainActor () -> [AgentSummaryResponse] = { [] },
-        refreshAgents: @escaping @MainActor () async -> Void = {}
+        refreshAgents: @escaping @MainActor () async -> Void = {},
+        pinnedAgentIds: @escaping @MainActor () -> Set<String>? = { nil }
     ) {
         self.deviceRepository = deviceRepository
         self.currentDeviceId = deviceIdentityStore.getOrCreateDeviceId()
         self.secureOrders = secureOrders
         self.agentList = agentList
         self.refreshAgents = refreshAgents
+        self.pinnedAgentIds = pinnedAgentIds
     }
 
     var isEmpty: Bool { devices.isEmpty && !isLoading }
@@ -98,18 +107,21 @@ final class DevicesModel {
                 self.devices.removeAll { $0.device_id == device.device_id }
                 // The encrypted computers of the account forget the device too.
                 // An offline computer gets the order from the queue.
-                if let secureOrders = self.secureOrders, !self.isCurrent(device) {
+                if !self.isCurrent(device) {
                     self.removalSending = true
                     // A fresh list: a computer updated since the last read
                     // takes the order and is not refused as outdated.
                     await self.refreshAgents()
                     let agents = self.agentList()
-                    let results = await secureOrders.removeEverywhere(
+                    let results = await self.secureOrders?.removeEverywhere(
                         deviceId: device.device_id, agents: agents, orderedAt: orderedAt
-                    )
+                    ) ?? []
                     self.removalSending = false
-                    if !results.isEmpty {
-                        self.removalReport = Self.report(results, device: device, agents: agents)
+                    let report = Self.report(
+                        results, device: device, agents: agents, pinned: self.pinnedAgentIds()
+                    )
+                    if !report.computers.isEmpty {
+                        self.removalReport = report
                     }
                 }
             } catch {
@@ -129,10 +141,19 @@ final class DevicesModel {
     private static func report(
         _ results: [SecureDeviceOrders.AgentOrderResult],
         device: DeviceResponse,
-        agents: [AgentSummaryResponse]
+        agents: [AgentSummaryResponse],
+        pinned: Set<String>?
     ) -> RemovalReport {
         let names = Dictionary(agents.map { ($0.agent_id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let computers = results.map { result in
+        // No order goes to a computer without a pin: the report says so.
+        var listed = Set(results.map(\.agentId))
+        let notPinned = agents
+            .filter { agent in
+                guard let pinned, agent.canUseSecureChannel, !pinned.contains(agent.agent_id) else { return false }
+                return listed.insert(agent.agent_id).inserted
+            }
+            .map { ComputerRemoval(agentId: $0.agent_id, name: $0.name, status: .notPinned) }
+        let computers = notPinned + results.map { result in
             let status: ComputerRemoval.Status = switch result.outcome {
             case .answered(let response) where (200...299).contains(response.status): .removed
             case .answered(let response) where response.status == 404: .outdated

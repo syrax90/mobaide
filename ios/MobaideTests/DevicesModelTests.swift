@@ -61,4 +61,37 @@ final class DevicesModelTests: XCTestCase {
         await waitUntil { StubURLProtocol.requests.count >= 2 && model.message != nil }
         XCTAssertEqual(model.devices.count, 1)
     }
+
+    /// A computer that this device has no pinned key for gets no remove
+    /// order. The report must say so and must not read as "removed everywhere".
+    func testAComputerWithoutAPinShowsAsNotRemovedInAPartialReport() async {
+        let harness = AgentHarness()
+        let agents = [
+            AgentSummaryResponse(
+                agent_id: "A1", name: "Desk", online: true, created_at: "t", last_seen_at: nil, agent_protocol_version: 8
+            ),
+            AgentSummaryResponse(
+                agent_id: "A2", name: "Old", online: true, created_at: "t", last_seen_at: nil, agent_protocol_version: 7
+            ),
+        ]
+        let model = DevicesModel(
+            deviceRepository: harness.deviceRepository,
+            deviceIdentityStore: harness.deviceIdentityStore,
+            agentList: { agents },
+            pinnedAgentIds: { [] }
+        )
+        StubURLProtocol.enqueue(status: 200, body: #"[{"device_id":"d1","created_at":"t"}]"#)
+        await model.refresh()
+
+        StubURLProtocol.enqueue(status: 204, body: "")
+        model.confirmRevoke(model.devices[0])
+        await waitUntil { model.removalReport != nil }
+
+        XCTAssertEqual(
+            model.removalReport?.computers,
+            [DevicesModel.ComputerRemoval(agentId: "A1", name: "Desk", status: .notPinned)],
+            "a computer that cannot use the secure channel has no device list to remove from"
+        )
+        XCTAssertEqual(model.removalReport?.allRemoved, false)
+    }
 }

@@ -4,6 +4,8 @@ import android.content.Context
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.MobileTokenResponse
 import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.ui.devices.removalTitle
+import com.mobaide.app.ui.securechannel.DeviceApprovalCopy
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -50,7 +52,7 @@ class SecureOrdersTest {
         store = SecureChannelAccountStore { prefs }
     }
 
-    private fun TestScope.orders(): SecureOrders {
+    private fun TestScope.orders(pinned: Set<String> = emptySet()): SecureOrders {
         val channels = mockk<SecureRequestChannels>()
         coEvery { channels.execute(AGENT, any(), any(), any(), any()) } answers {
             val requestId = arg<String?>(4).orEmpty()
@@ -75,7 +77,7 @@ class SecureOrdersTest {
         return SecureOrders(
             channels = channels,
             dialer = dialer,
-            manager = mockk(),
+            manager = mockk { every { pinnedAgentIds() } returns pinned },
             agentRepository = agentRepository,
             deviceIdentityStore = mockk(relaxed = true),
             store = store,
@@ -202,8 +204,33 @@ class SecureOrdersTest {
         assertEquals(listOf(OTHER_AGENT), store.orders(USER).map { it.agent_id })
     }
 
+    @Test
+    fun removeFromAgents_reportsAComputerWithNoPinAsNotRemoved_alsoWhenNoOrderGoesOut() = runTest {
+        agents.value = listOf(
+            agent(online = true).copy(agent_protocol_version = SECURE_CHANNEL_MIN_AGENT_PROTOCOL),
+            agent(online = true).copy(agent_id = OTHER_AGENT, agent_protocol_version = SECURE_CHANNEL_MIN_AGENT_PROTOCOL),
+            agent(online = true).copy(agent_id = "agent-3", agent_protocol_version = SECURE_CHANNEL_MIN_AGENT_PROTOCOL - 1),
+        )
+        answers[FIRST_REQUEST_ID] = 200
+
+        val withOnePin = orders(pinned = setOf(AGENT)).removeFromAgents(DEVICE_ID, NOW / 1000L).await()
+        val withNoPin = orders().removeFromAgents(DEVICE_ID, NOW / 1000L).await()
+
+        assertEquals(
+            listOf(AGENT to RemovalStatus.SENT, OTHER_AGENT to RemovalStatus.NO_KEY),
+            withOnePin.map { it.agentId to it.status },
+        )
+        assertEquals(DeviceApprovalCopy.REMOVAL_TITLE_PARTIAL, removalTitle(withOnePin))
+        assertEquals(
+            listOf(AGENT to RemovalStatus.NO_KEY, OTHER_AGENT to RemovalStatus.NO_KEY),
+            withNoPin.map { it.agentId to it.status },
+        )
+        assertEquals(listOf(FIRST_REQUEST_ID), sent)
+    }
+
     private companion object {
         const val USER = "user-1"
+        const val FIRST_REQUEST_ID = "0102030405060708090a0b0c0d0e0f10"
         const val AGENT = "agent-1"
         const val OTHER_AGENT = "agent-2"
         const val DEVICE_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"

@@ -1141,6 +1141,18 @@ private fun ModePickerStep(
                 }
             }
         }
+        if (state.addTypesAgainHint) {
+            item(key = "add_custom_types_again_hint") {
+                HandleRow(handle = null, reserveHandle = true) {
+                    Text(
+                        text = CustomAgentTypesCopy.ADD_AGAIN_HINT,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("add_custom_types_again_hint"),
+                    )
+                }
+            }
+        }
         // Always enabled — the 20-type cap is not gated client-side (the cached
         // list can be stale); the editor surfaces the server's 409 inline instead.
         item(key = "add_custom_type") {

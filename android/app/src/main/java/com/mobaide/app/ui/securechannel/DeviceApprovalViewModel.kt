@@ -40,6 +40,9 @@ sealed interface ApprovalDialogState {
 
     data class Failed(val message: String, val computers: List<ComputerApproval> = emptyList()) :
         ApprovalDialogState
+
+    /** The orders went out, but the sealed keys did not reach the relay. */
+    data class NotFinished(val computers: List<ComputerApproval>) : ApprovalDialogState
 }
 
 /**
@@ -61,7 +64,7 @@ class DeviceApprovalViewModel @Inject constructor(
         if (_state.value is ApprovalDialogState.Working) return
         job?.cancel()
         code = null
-        _state.value = ApprovalDialogState.Input()
+        _state.value = if (approval.hasComputers()) ApprovalDialogState.Input() else ApprovalDialogState.NoComputers
     }
 
     /** A pasted or scanned approval code. */
@@ -69,6 +72,10 @@ class DeviceApprovalViewModel @Inject constructor(
         if (_state.value is ApprovalDialogState.Working) return
         job?.cancel()
         code = null
+        if (!approval.hasComputers()) {
+            _state.value = ApprovalDialogState.NoComputers
+            return
+        }
         _state.value = ApprovalDialogState.Checking
         job = viewModelScope.launch {
             when (val check = approval.check(text.trim())) {
@@ -110,6 +117,7 @@ class DeviceApprovalViewModel @Inject constructor(
                 is ApprovalResult.Done -> ApprovalDialogState.Done(pending.name, result.computers)
                 ApprovalResult.NoComputers -> ApprovalDialogState.NoComputers
                 is ApprovalResult.Failed -> ApprovalDialogState.Failed(result.message, result.computers)
+                is ApprovalResult.KeysNotDelivered -> ApprovalDialogState.NotFinished(result.computers)
             }
         }
     }

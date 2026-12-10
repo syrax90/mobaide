@@ -5,6 +5,7 @@ import SwiftUI
 enum CustomAgentTypesCopy {
     static let addHintAccount = "Name + launch command, synced to your account"
     static let addHintLocal = "Name + launch command, saved on this computer"
+    static let movedHint = "Custom agents are now saved on each computer. Add yours again here."
 
     static func savedOn(_ computer: String) -> String {
         "Saved on \(computer). Other computers have their own list."

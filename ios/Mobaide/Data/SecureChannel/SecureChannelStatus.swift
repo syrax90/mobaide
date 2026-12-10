@@ -88,8 +88,13 @@ enum SecureChannelCopy {
 
     static func approvalPendingDetail(_ approvedBy: String) -> String {
         "\(approvedBy) approved this device. The approval arrives when \(approvedBy) next connects to "
-            + "this computer while the computer is online."
+            + "this computer while the computer is online. "
+            + "Or run mobaide-agent devices add on the computer and scan the code."
     }
+
+    static let logoutTitle = "Log out?"
+    static let logoutDetail = "This device loses its encrypted access to your computers. To get it back, "
+        + "approve this device from another phone, or run mobaide-agent devices add on the computer."
 
     static let minProtocolVersion = 8
 
@@ -123,6 +128,13 @@ enum SecureChannelCopy {
         case .encryptedOnly: encryptedOnlyDetail
         case .updateComputer, .keysUnreadable: nil
         }
+    }
+}
+
+extension AgentSummaryResponse {
+    /// The relay's hint says that this computer can use the secure channel.
+    var canUseSecureChannel: Bool {
+        (agent_protocol_version ?? 0) >= SecureChannelCopy.minProtocolVersion
     }
 }
 
