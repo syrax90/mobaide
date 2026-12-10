@@ -61,13 +61,29 @@ final class SecureDevicesModel {
     @ObservationIgnored private let agentRepository: AgentRepository
     @ObservationIgnored private var loadTask: Task<Void, Never>?
 
-    init(container: AppContainer) {
-        orders = container.secureDeviceOrders
-        deviceRepository = container.deviceRepository
-        status = container.secureChannelStatus
-        agentRepository = container.agentRepository
-        agentId = container.tokenStore.getAgentId()
-        agentName = agentId.flatMap { container.agentRepository.agent(id: $0)?.name } ?? VoiceInputModel.defaultAgentName
+    convenience init(container: AppContainer) {
+        self.init(
+            orders: container.secureDeviceOrders,
+            deviceRepository: container.deviceRepository,
+            status: container.secureChannelStatus,
+            agentRepository: container.agentRepository,
+            agentId: container.tokenStore.getAgentId()
+        )
+    }
+
+    init(
+        orders: SecureDeviceOrders,
+        deviceRepository: DeviceRepository,
+        status: SecureChannelStatus,
+        agentRepository: AgentRepository,
+        agentId: String?
+    ) {
+        self.orders = orders
+        self.deviceRepository = deviceRepository
+        self.status = status
+        self.agentRepository = agentRepository
+        self.agentId = agentId
+        agentName = agentId.flatMap { agentRepository.agent(id: $0)?.name } ?? VoiceInputModel.defaultAgentName
     }
 
     /// Only an encrypted computer has a device list that this device can read.

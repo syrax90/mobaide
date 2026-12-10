@@ -461,7 +461,7 @@ A device keeps, for each agent ID, at most one pinned agent key. These rules giv
 * **Paste box.** Android, iOS and the web each have a field that takes a pairing code, an enrolment code or a pairing link as text (decision D10). On Android and iOS it also takes an [approval code](#secure-channel-device-approval). The web field explains that a browser cannot approve.
 * **Refused.** The open result ``device_not_enrolled`` means that the agent no longer lists this device. The device keeps its pin, opens no plaintext connection, and shows "This device was removed from this computer" with the steps to scan a new code.
 * **Key changed.** A handshake that fails three times in a row while the agent is online means that the device cannot prove the agent. The device shows "This computer's key changed" with the steps to pair again at the computer. It keeps trying with its normal backoff. Before the third failure it shows only its normal reconnect text.
-* **Custom agent types.** An agent with the capability ``custom_agent_types`` starts its own types on the request channel (see [Custom agent types on the agent](#custom-agent-types-on-the-agent)). An older agent answers a session create for a custom agent type with ``400`` on the request channel. The client then shows "Update Mobaide on this computer to start custom agent types." It does not send that request in plaintext.
+* **Custom agent types.** An agent with the capability ``custom_agent_types`` starts its own types on the request channel (see [Custom agent types on the agent](#custom-agent-types-on-the-agent)). An older agent answers a session create for a custom agent type with ``400`` and the detail ``Custom agent types can only be launched through the relay`` on the request channel. For exactly this answer the client shows "Update Mobaide on this computer to start custom agent types." It does not send that request in plaintext.
 * **Strict mode.** A device without a pin for an agent in strict mode follows the client rules of [Secure channel strict mode](#secure-channel-strict-mode).
 * **Requests.** The device keeps one ``requests`` connection for each agent that it talks to. It opens the connection again when it is needed. It applies the 30-second limit and the ``503`` and ``409`` rules of the request channel. After a connection that did not open, the device answers new calls with the same ``503`` for a while instead of opening a connection for each call: 30 seconds after ``device_not_enrolled``; after failed handshakes in a row, 1 second, doubled after each one, up to 30 seconds. A connection that opens, or a new pin, ends the wait.
 * **Liveness.** After the open request, the device sends a ping every 30 seconds and closes with ``4027`` when a record that it sent 90 seconds ago is not confirmed. Its clock counts the time that the device or the page was asleep. It puts records and pings on the wire through one writer.
@@ -826,6 +826,15 @@ Android and iOS put ``0x01 0x0B`` (Ctrl+A, Ctrl+K) at the start of every submit 
 * A replacement goes out as its own PTY write, and the agent waits 0.2 s (``LINE_CLEAR_DELAY_SECONDS``) before the rest of the payload. ConPTY reads Esc as the Esc key only when it arrives alone.
 * The web client has no command field and sends no ``m`` frame.
 * An older agent passes the two bytes on: with it, cmd.exe still runs ``^A``.
+
+### Delta 2026-12-10: agent tunnel read deadline
+
+No version change. Only the agent changes.
+
+* The relay sends the agent the ``CH_CONTROL`` message ``{"type": "ping"}`` every ``WS_PING_INTERVAL`` seconds (20 by default). This value must stay at 30 or less.
+* After ``auth_ok``, the agent aborts a tunnel that brings no data for 90 seconds (``RELAY_READ_TIMEOUT``, ``0`` turns the check off), and dials again with its usual backoff. Data counts when it arrives on the socket, not when the agent's reader takes it, so a slow handler alone does not trip the deadline. Before, a path that dropped packets without a reset kept the computer offline until TCP gave up, many minutes later.
+* The agent aborts the connection and does not send a close frame, because a close first waits for the send buffer, which does not drain on a dead path.
+* An older agent waits for TCP, as before.
 
 ## proto-v7 (superseded by proto-v8)
 

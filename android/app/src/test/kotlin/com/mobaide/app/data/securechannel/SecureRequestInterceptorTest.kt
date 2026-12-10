@@ -163,19 +163,25 @@ class SecureRequestInterceptorTest {
     }
 
     @Test
-    fun aCustomAgentType_onAPinnedAgent_getsOneClearReasonForIts400() {
+    fun onlyTheCustomType400OfAnOlderAgent_onAPinnedAgent_getsOneClearReason() {
         pinned()
-        relay.respond = { """{"request_id":${it["request_id"]},"status":400,"body":{"detail":"Unknown session kind"}}""" }
         val url = "https://relay.test/proxy/$AGENT/api/sessions"
+        val custom = """{"cli":"custom_0123456789ab"}"""
 
-        val custom = call(url, method = "POST", body = """{"cli":"custom_0123456789ab"}""")
-        val builtIn = call(url, method = "POST", body = """{"cli":"claude"}""")
+        agentAnswers400("Custom agent types can only be launched through the relay")
+        val older = call(url, method = "POST", body = custom)
+        // A newer agent gives its own reason, also before the version probe has answered.
+        agentAnswers400("Command is not allowed")
+        val newer = call(url, method = "POST", body = custom)
 
-        assertEquals(400, custom.code)
-        assertEquals(SecureRequestInterceptor.CUSTOM_TYPE_DETAIL, custom.detail())
-        // Every other 400 stays as the agent sent it.
-        assertEquals(400, builtIn.code)
-        assertEquals("Unknown session kind", builtIn.detail())
+        assertEquals(400, older.code)
+        assertEquals(SecureRequestInterceptor.CUSTOM_TYPE_DETAIL, older.detail())
+        assertEquals(400, newer.code)
+        assertEquals("Command is not allowed", newer.detail())
+    }
+
+    private fun agentAnswers400(detail: String) {
+        relay.respond = { """{"request_id":${it["request_id"]},"status":400,"body":{"detail":"$detail"}}""" }
     }
 
     @Test
@@ -232,25 +238,6 @@ class SecureRequestInterceptorTest {
         assertEquals("[]", served.body!!.string())
         assertEquals(emptyList<String>(), strictGate.refused)
         assertEquals(listOf(AGENT), strictGate.served)
-    }
-
-    @Test
-    fun aComputerThatKeepsItsOwnCustomTypes_getsItsSessionCreate400AsTheAgentSentIt() {
-        pinned()
-        relay.respond = { """{"request_id":${it["request_id"]},"status":400,"body":{"detail":"Unknown session kind"}}""" }
-        val local = SecureRequestInterceptor(
-            dialer, SecureRequestChannels(relay, monitor, scope), customTypesLocal = { it == AGENT },
-        )
-
-        val response = call(
-            "https://relay.test/proxy/$AGENT/api/sessions",
-            method = "POST",
-            body = """{"cli":"custom_0123456789ab"}""",
-            interceptor = local,
-        )
-
-        assertEquals(400, response.code)
-        assertEquals("Unknown session kind", response.detail())
     }
 
     /** Waits one window after a refusal, and keeps what the interceptor told it. */

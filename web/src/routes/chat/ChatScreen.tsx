@@ -122,7 +122,16 @@ function dotTone(line: StatusLine, state: ChatState, live: boolean, closed: bool
  * The title, the status line under it and the dot. Its own component so the
  * running turn's one-second tick re-renders only this, not the whole screen.
  */
-function HeaderStatus({ model, title }: { model: ChatSessionModel; title: string }) {
+function HeaderStatus({
+  model,
+  title,
+  reconnecting,
+}: {
+  model: ChatSessionModel;
+  title: string;
+  /** The line while the chat is not live: the secure channel block when there is one. */
+  reconnecting?: string;
+}) {
   const state = useStore(model.store, (view) => view.timeline.state);
   const live = useStore(model.store, (view) => view.connection === 'live');
   const gone = useStore(model.store, (view) => view.gone);
@@ -132,7 +141,7 @@ function HeaderStatus({ model, title }: { model: ChatSessionModel; title: string
   const line: StatusLine =
     forking && live && !closed
       ? { text: 'Forking the chat…', tone: 'muted' }
-      : chatStatusLine(state, live, gone, now);
+      : chatStatusLine(state, live, gone, now, reconnecting);
   return (
     <>
       <span
@@ -440,7 +449,11 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
           <Link to="/" className="terminal-back" aria-label="Back to sessions">
             ← <span className="chat-back-label">Sessions</span>
           </Link>
-          <HeaderStatus model={model} title={title} />
+          <HeaderStatus
+            model={model}
+            title={title}
+            reconnecting={block !== null && block.message !== '' ? block.message : undefined}
+          />
           <span className="terminal-bar-spacer" />
           <UsageIndicator usage={state.usage} />
           {fullscreen.supported && (

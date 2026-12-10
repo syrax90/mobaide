@@ -79,8 +79,6 @@ class SecureRequestInterceptor(
     private val dialer: SecureDialer,
     private val channels: SecureRequestChannels,
     private val strictMode: StrictModeGate? = null,
-    /** True for an agent that keeps its own custom agent types: it starts them on the request channel. */
-    private val customTypesLocal: (agentId: String) -> Boolean = { false },
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -136,7 +134,7 @@ class SecureRequestInterceptor(
                 watcher.cancel()
             }
         } ?: throw IOException("Canceled")
-        return answer(request, explained(call.agentId, secureRequest, response))
+        return answer(request, explained(secureRequest, response))
     }
 
     private fun plaintext(chain: Interceptor.Chain, agentId: String): Response {
@@ -164,14 +162,15 @@ class SecureRequestInterceptor(
     /**
      * An agent that is older than custom agent types on the agent cannot find
      * the launch command on the request channel, because the relay cannot add
-     * it there, and answers that session create with 400. The caller gets one
-     * clear reason for exactly this case.
+     * it there, and answers that session create with 400 and
+     * [RELAY_ONLY_CUSTOM_TYPE_DETAIL]. The caller gets one clear reason for
+     * exactly this answer, also before the version probe has told which kind
+     * of agent this is.
      */
-    private fun explained(agentId: String, request: SecureRequest, response: SecureResponse): SecureResponse {
+    private fun explained(request: SecureRequest, response: SecureResponse): SecureResponse {
         if (response.status != 400 || request.method != "POST" || request.path != "/api/sessions") return response
-        if (customTypesLocal(agentId)) return response
-        val kind = ((request.body as? JsonObject)?.get("cli") as? JsonPrimitive)?.takeIf { it.isString }?.content
-        return if (kind?.startsWith("custom_") == true) SecureResponse.detail(400, CUSTOM_TYPE_DETAIL) else response
+        val detail = ((response.body as? JsonObject)?.get("detail") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return if (detail == RELAY_ONLY_CUSTOM_TYPE_DETAIL) SecureResponse.detail(400, CUSTOM_TYPE_DETAIL) else response
     }
 
     private fun jsonBody(request: Request): JsonElement? {
@@ -205,6 +204,9 @@ class SecureRequestInterceptor(
         const val NO_ACCOUNT_DETAIL = "Sign in again to connect to this computer."
         const val BAD_ROUTE_DETAIL = "This request has no valid route to a computer."
         const val CUSTOM_TYPE_DETAIL = "Update Mobaide on this computer to start custom agent types."
+
+        /** The `detail` of an agent from before custom agent types on the agent, for a custom kind. */
+        const val RELAY_ONLY_CUSTOM_TYPE_DETAIL = "Custom agent types can only be launched through the relay"
 
         /** The text of a `403` `secure_channel_required`, and of a plaintext call held back after one. */
         const val STRICT_MODE_DETAIL = "This computer accepts only encrypted devices."

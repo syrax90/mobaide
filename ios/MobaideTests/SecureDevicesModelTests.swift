@@ -1,11 +1,55 @@
 import XCTest
 @testable import Mobaide
 
+/// A test-only agent on one `requests` connection: it answers the device list
+/// read with its list, and each settings order with the answer that the test set.
+private final class DeviceListAgent: @unchecked Sendable {
+    let agent = TestSecureAgent()
+    private let list: String
+    private let lock = NSLock()
+    private var settingsAnswer = (status: 200, body: "{}")
+    private var seenSettings: [[String: Bool]] = []
+
+    init(list: String) {
+        self.list = list
+    }
+
+    /// The bodies of the settings orders, in the order they came.
+    var settingsBodies: [[String: Bool]] { lock.withLock { seenSettings } }
+
+    func answerSettings(status: Int, body: String) {
+        lock.withLock { settingsAnswer = (status, body) }
+    }
+
+    func serve(_ socket: FakeWebSocketConnection, agentId: String) async throws {
+        try await agent.serveRequests(on: socket, agentId: agentId) { request in
+            let settings = request["path"] as? String == SecureDeviceOrders.settingsPath
+            let (status, body) = lock.withLock { () -> (Int, String) in
+                guard settings else { return (200, list) }
+                seenSettings.append(request["body"] as? [String: Bool] ?? [:])
+                return settingsAnswer
+            }
+            return (status, try JSONSerialization.jsonObject(with: Data(body.utf8)))
+        }
+    }
+}
+
 /// The question before strict mode turns on names the account's devices that
 /// the computer will refuse (PROTOCOL.md "Secure channel strict mode"):
 /// the account's devices whose ID is not on the computer's list.
 @MainActor
 final class SecureDevicesModelTests: XCTestCase {
+    private let agentId = "A1"
+    private let thisDeviceKey = String(repeating: "a", count: 64)
+    private var orders: SecureDeviceOrders?
+    private var agentTask: Task<Void, any Error>?
+
+    override func tearDown() async throws {
+        agentTask?.cancel()
+        await orders?.forgetTokens()
+        try await super.tearDown()
+    }
+
     private func enrolled(_ deviceId: String) -> SecureDeviceRecord {
         SecureDeviceRecord(
             device_key: String(repeating: "a", count: 64), name: "iPhone", platform: "ios", device_id: deviceId,
@@ -16,6 +60,72 @@ final class SecureDevicesModelTests: XCTestCase {
 
     private func account(_ deviceId: String, _ name: String?) -> DeviceResponse {
         DeviceResponse(device_id: deviceId, name: name, created_at: "2026-12-01T10:00:00Z", last_seen_at: nil)
+    }
+
+    /// The computer `A1`: online, pinned, browsers allowed, not in strict
+    /// mode, and only this iPhone on its list.
+    private func agentWithThisDevice() -> DeviceListAgent {
+        DeviceListAgent(list: """
+            {"devices":[{"device_key":"\(thisDeviceKey)","name":"iPhone","platform":"ios",\
+            "device_id":"0f8fad5b-d9cb-469f-a165-70867728950e","added_at":"2026-12-01T10:00:00Z",\
+            "added_by":"pairing","approved_by":null,"last_seen_at":null}],\
+            "refuse_browsers":false,"this_device":"\(thisDeviceKey)","strict_mode":false}
+            """)
+    }
+
+    /// A loaded model for that computer. `accountDevices` answers the
+    /// account's device list on the relay.
+    private func loadedModel(
+        _ agent: DeviceListAgent, accountDevices: (status: Int, body: String)
+    ) async throws -> SecureDevicesModel {
+        StubURLProtocol.reset()
+        let harness = AgentHarness()
+        let keyring = SecureChannelKeyring(
+            keychain: InMemoryKeychainStore(accessibility: .afterFirstUnlockThisDeviceOnly),
+            userIdentityStore: harness.session.userIdentityStore
+        )
+        XCTAssertTrue(keyring.ensureDeviceKey(userId: "u1"))
+        try keyring.pinAgentKey(agent.agent.key.publicKey, userId: "u1", agentId: agentId, replacing: false)
+        let plain = FakeWebSocketTransportFactory()
+        let transports = SecureTransportFactory(
+            plain: plain,
+            keyring: keyring,
+            device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") }
+        )
+        let orders = SecureDeviceOrders(
+            keyring: keyring,
+            requests: SecureRequestRouter(keyring: keyring, transports: transports),
+            queue: SecureOrderQueue(keychain: InMemoryKeychainStore()),
+            tokenStore: harness.session.tokenStore,
+            agentTokens: FakeAgentTokens(),
+            userToken: { "user-token" },
+            mintToken: { _, _ in "minted" },
+            relayServerURL: { "https://relay.test" }
+        )
+        self.orders = orders
+        let status = SecureChannelStatus(keyring: keyring, isAgentOnline: { _ in true })
+        status.refresh()
+        StubURLProtocol.enqueue(
+            status: 200,
+            body: #"[{"agent_id":"A1","name":"Desk","online":true,"created_at":"t","agent_protocol_version":8}]"#
+        )
+        try await harness.agentRepository.refreshAgents()
+        StubURLProtocol.enqueue(status: accountDevices.status, body: accountDevices.body)
+        let agentId = agentId
+        agentTask = Task {
+            try await agent.serve(try await plain.connection(1, timeout: .seconds(30)), agentId: agentId)
+        }
+        let model = SecureDevicesModel(
+            orders: orders,
+            deviceRepository: harness.deviceRepository,
+            status: status,
+            agentRepository: harness.agentRepository,
+            agentId: agentId
+        )
+        await model.load()
+        XCTAssertEqual(model.availability, .loaded)
+        XCTAssertEqual(model.strictMode, false)
+        return model
     }
 
     func testTheDevicesThatLoseAccessAreTheAccountDevicesThatAreNotOnTheList() {
@@ -34,5 +144,69 @@ final class SecureDevicesModelTests: XCTestCase {
             outsiders, ["Pixel", "Unnamed device", "Unnamed device", "Old phone"],
             "a blank ID on the list matches no device"
         )
+    }
+
+    /// Turning strict mode on sends nothing until the user answers the
+    /// question; then one settings order carries the browser choice. Turning
+    /// it off asks nothing and leaves browsers as they are.
+    func testStrictModeOnIsOneOrderAfterTheQuestionAndOffNeedsNoQuestion() async throws {
+        let agent = agentWithThisDevice()
+        agent.answerSettings(status: 200, body: #"{"strict_mode":true,"refuse_browsers":true}"#)
+        let model = try await loadedModel(agent, accountDevices: (200, """
+            [{"device_id":"0F8FAD5B-D9CB-469F-A165-70867728950E","name":"iPhone","created_at":"t","last_seen_at":null},
+             {"device_id":"9b2d7c41-0000-4000-8000-000000000001","name":"Pixel","created_at":"t","last_seen_at":null}]
+            """))
+
+        model.setStrictMode(true)
+        await waitUntil { model.strictConfirmation != nil }
+
+        XCTAssertEqual(
+            model.strictConfirmation,
+            SecureDevicesModel.StrictConfirmation(outsiders: ["Pixel"], offersRefuseBrowsers: true, browsersEnrolled: false)
+        )
+        XCTAssertEqual(agent.settingsBodies, [], "nothing goes out before the answer")
+
+        model.turnStrictModeOnConfirmed(refuseBrowsers: true)
+        await waitUntil { model.savingStrictMode == nil }
+
+        XCTAssertEqual(agent.settingsBodies, [["strict_mode": true, "refuse_browsers": true]])
+        XCTAssertEqual(model.strictMode, true)
+        XCTAssertEqual(model.refuseBrowsers, true)
+        XCTAssertNil(model.savingRefuseBrowsers)
+
+        agent.answerSettings(status: 200, body: #"{"strict_mode":false,"refuse_browsers":true}"#)
+        model.setStrictMode(false)
+        XCTAssertNil(model.strictConfirmation)
+        await waitUntil { model.savingStrictMode == nil }
+
+        XCTAssertEqual(agent.settingsBodies.last, ["strict_mode": false])
+        XCTAssertEqual(model.strictMode, false)
+        XCTAssertEqual(model.refuseBrowsers, true)
+    }
+
+    /// The order is not queued: when the computer refuses it, both switches go
+    /// back and its reason shows. The question still comes when the account's
+    /// list cannot be read.
+    func testARefusedStrictModeOrderPutsBothSwitchesBack() async throws {
+        let agent = agentWithThisDevice()
+        agent.answerSettings(status: 400, body: #"{"detail":"invalid_settings"}"#)
+        let model = try await loadedModel(agent, accountDevices: (500, #"{"detail":"Internal Server Error"}"#))
+
+        model.setStrictMode(true)
+        await waitUntil { model.strictConfirmation != nil }
+
+        XCTAssertEqual(
+            model.strictConfirmation,
+            SecureDevicesModel.StrictConfirmation(outsiders: nil, offersRefuseBrowsers: true, browsersEnrolled: false)
+        )
+
+        model.turnStrictModeOnConfirmed(refuseBrowsers: true)
+        await waitUntil { model.savingStrictMode == nil }
+
+        XCTAssertEqual(agent.settingsBodies, [["strict_mode": true, "refuse_browsers": true]])
+        XCTAssertEqual(model.strictMode, false)
+        XCTAssertEqual(model.refuseBrowsers, false)
+        XCTAssertNil(model.savingRefuseBrowsers)
+        XCTAssertEqual(model.message?.contains("invalid_settings"), true, "got \(model.message ?? "nil")")
     }
 }

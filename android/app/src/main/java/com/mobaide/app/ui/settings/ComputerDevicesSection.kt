@@ -172,7 +172,7 @@ private fun StrictModeDialog(
                         confirm.devices.isEmpty() -> Text(DeviceApprovalCopy.STRICT_ALL_ENROLLED)
                         else -> {
                             Text(DeviceApprovalCopy.STRICT_LOSE_ACCESS)
-                            confirm.devices.forEach { name ->
+                            DeviceApprovalCopy.countedNames(confirm.devices).forEach { name ->
                                 Text(
                                     text = "• $name",
                                     style = MaterialTheme.typography.bodyMedium,

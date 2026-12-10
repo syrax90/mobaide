@@ -73,28 +73,29 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** The `detail` of an agent from before custom agent types on the agent, for a custom kind. */
+export const RELAY_ONLY_CUSTOM_TYPE_DETAIL = 'Custom agent types can only be launched through the relay';
+
 export function classifyCreateError(
   error: unknown,
   request: { cli?: string | null },
-  /**
-   * `encrypted`: this device has a pinned key for the computer.
-   * `localCustomTypes`: the computer keeps its own custom agent types.
-   */
-  computer: { encrypted?: boolean; localCustomTypes?: boolean } = {},
+  /** `encrypted`: this device has a pinned key for the computer. */
+  computer: { encrypted?: boolean } = {},
 ): CreateFailure {
   const body = isApiError(error) ? error.body : undefined;
 
   if (
     computer.encrypted === true &&
-    computer.localCustomTypes !== true &&
     isApiError(error) &&
     error.status === 400 &&
-    request.cli?.startsWith('custom_') === true
+    request.cli?.startsWith('custom_') === true &&
+    errorDetailString(body) === RELAY_ONLY_CUSTOM_TYPE_DETAIL
   ) {
     // By contract, not a fault: an agent that does not keep its own custom
     // agent types takes the command from the relay, and the relay cannot write
-    // into the secure channel. Such an agent answers 400; a newer one finds
-    // the command itself.
+    // into the secure channel. Such an agent answers 400 with this detail; a
+    // newer one finds the command itself. The detail decides, so the text is
+    // right also before the capability probe answers.
     return { kind: 'customTypeOnEncrypted', message: ENCRYPTION_COPY.customTypeOnEncrypted };
   }
 

@@ -3316,8 +3316,10 @@ class CreateSessionViewModel @Inject constructor(
                         }
                     }
                 } else {
+                    // The agent's own reason, not the raw HTTP body.
+                    val reason = (e as? ApiException)?.let { extractDetail(it.errorBody) } ?: e.message
                     _uiState.update {
-                        it.copy(submitting = false, error = "Failed to create session: ${e.message}")
+                        it.copy(submitting = false, error = "Failed to create session: $reason")
                     }
                 }
             }

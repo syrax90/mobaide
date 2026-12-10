@@ -78,9 +78,10 @@ export function chatStatusLine(
   live: boolean,
   gone: boolean,
   now: number,
+  reconnecting = 'Reconnecting…',
 ): StatusLine {
   if (gone || state.status === 'stopped') return { text: 'Session closed', tone: 'muted' };
-  if (!live) return { text: 'Reconnecting…', tone: 'muted' };
+  if (!live) return { text: reconnecting, tone: 'muted' };
   if (state.requests.length > 0) return { text: 'Waiting for you', tone: 'accent' };
   if (state.status === 'starting') return { text: 'Starting…', tone: 'muted' };
   if (state.status === 'loading') return { text: 'Opening the session…', tone: 'muted' };

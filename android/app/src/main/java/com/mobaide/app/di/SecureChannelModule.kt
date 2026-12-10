@@ -7,7 +7,6 @@ import com.mobaide.app.data.auth.UserIdentityStore
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.CentralApi
 import com.mobaide.app.data.repository.AgentRepository
-import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.securechannel.ApprovalRequest
 import com.mobaide.app.data.securechannel.DeviceApproval
 import com.mobaide.app.data.securechannel.PrefsPendingKeyDeletes
@@ -131,12 +130,10 @@ object SecureChannelModule {
         dialer: SecureDialer,
         channels: SecureRequestChannels,
         manager: SecureChannelManager,
-        customAgentTypesRepository: CustomAgentTypesRepository,
     ): SecureRequestInterceptor = SecureRequestInterceptor(
         dialer = dialer,
         channels = channels,
         strictMode = manager,
-        customTypesLocal = { agentId -> customAgentTypesRepository.observeComputerTypes().value?.agentId == agentId },
     )
 
     /** Started by the activity: the queue then follows the request channels and the agent list. */

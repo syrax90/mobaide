@@ -1391,12 +1391,14 @@ final class CreateSessionModel {
             // too old to launch custom agent types.
             submitting = false
             self.error = "Update your agent to launch custom agent types"
-        } catch let apiError as APIError where apiError.code == 400 && mode.isCustom && !typesAreLocal
+        } catch let apiError as APIError where apiError.code == 400 && mode.isCustom
+            && ConflictDetail.stringOrNil(from: apiError.errorBody) == Self.relayOnlyCustomTypeDetail
             && launchScopeKey.map({ agentAPI.secure?.route(agentId: $0) == .channel }) == true {
             // On the secure channel the relay cannot add the launch command of
-            // a custom type. An agent without its own list answers 400 by
-            // contract; it starts the type after an update. An agent with its
-            // own list gives its real reason, which the generic text shows.
+            // a custom type. An agent without its own list answers with this
+            // exact detail; it starts the type after an update. The detail,
+            // not the probed list, decides, so the answer is right also before
+            // the probe. Any other reason shows in the generic text.
             submitting = false
             self.error = Self.customTypeNeedsAgentUpdateMessage
         } catch let apiError as APIError where apiError.code == 404 && mode.isCustom
@@ -1410,7 +1412,9 @@ final class CreateSessionModel {
             await refreshCustomTypes()
         } catch {
             submitting = false
-            self.error = "Failed to create session: \(String(describing: error))"
+            // The agent's own reason, not the raw HTTP body.
+            let reason = (error as? APIError).flatMap { ConflictDetail.stringOrNil(from: $0.errorBody) }
+            self.error = "Failed to create session: \(reason ?? String(describing: error))"
         }
     }
 
@@ -1425,6 +1429,8 @@ final class CreateSessionModel {
     }
 
     static let customTypeNeedsAgentUpdateMessage = "Update Mobaide on this computer to start custom agent types."
+    /// The `detail` of an agent from before custom agent types on the agent, for a custom kind.
+    static let relayOnlyCustomTypeDetail = "Custom agent types can only be launched through the relay"
 
     func submitCodexLogin() async {
         let key = codexApiKey.trimmingCharacters(in: .whitespacesAndNewlines)

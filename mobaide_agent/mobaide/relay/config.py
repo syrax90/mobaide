@@ -38,6 +38,9 @@ class RelayConfig(BaseSettings):
     agent_id: str = ""
     agent_token: str = ""
     heartbeat_interval: int = 15
+    # The relay pings at least every 30 s: a tunnel that brings no data for
+    # this many seconds is dead, and the client dials again. 0 turns it off.
+    read_timeout: float = 90.0
     # ``RELAY_RECONNECT_BASE`` / ``RELAY_RECONNECT_MAX`` env var names predate
     # CLA-48 and are documented in `.env.example`; explicit aliases keep the
     # contract stable while the field names follow the seconds-suffixed

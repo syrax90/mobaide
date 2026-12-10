@@ -26,6 +26,7 @@ import {
   approvedByLabel,
   browsersOffBody,
   browsersSaveFailed,
+  deviceCountNote,
   deviceListLoadFailed,
   deviceListOffline,
   deviceListTitle,
@@ -84,6 +85,25 @@ function devicesOutside(accountDevices: readonly Device[], list: SecureDeviceLis
     list.devices.map((device) => device.deviceId.toLowerCase()).filter((id) => id !== ''),
   );
   return accountDevices.filter((device) => !listed.has(device.deviceId.toLowerCase()));
+}
+
+function deviceName(device: Device): string {
+  return device.name === null || device.name.trim() === '' ? DEVICE_LIST_COPY.unnamedDevice : device.name;
+}
+
+/**
+ * One row per name and platform, in the order of the list. Reinstalls leave
+ * old records with the same name, so a repeated row shows its count.
+ */
+function countedDevices(devices: readonly Device[]): { device: Device; count: number }[] {
+  const rows = new Map<string, { device: Device; count: number }>();
+  for (const device of devices) {
+    const key = `${deviceName(device)}\u0000${device.platform}`;
+    const row = rows.get(key);
+    if (row === undefined) rows.set(key, { device, count: 1 });
+    else row.count += 1;
+  }
+  return [...rows.values()];
 }
 
 /** Why the mode did not change. */
@@ -440,14 +460,13 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
             <>
               <p>{strictOnOthersIntro(agent.name)}</p>
               <ul className="device-list">
-                {devicesOutside(accountDevices.data, list.data).map((device) => (
+                {countedDevices(devicesOutside(accountDevices.data, list.data)).map(({ device, count }) => (
                   <li key={device.deviceId} className="device-card">
-                    <span className="device-name">
-                      {device.name === null || device.name.trim() === ''
-                        ? DEVICE_LIST_COPY.unnamedDevice
-                        : device.name}
-                    </span>{' '}
-                    <span className="page-note">{platformLabel(device.platform)}</span>
+                    <span className="device-name">{deviceName(device)}</span>{' '}
+                    <span className="page-note">
+                      {platformLabel(device.platform)}
+                      {count > 1 ? ` · ${deviceCountNote(count)}` : ''}
+                    </span>
                   </li>
                 ))}
               </ul>

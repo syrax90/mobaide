@@ -131,6 +131,14 @@ object DeviceApprovalCopy {
     const val STRICT_BROWSERS_LOSE_ACCESS = "Enrolled browsers lose access to this computer."
     const val STRICT_CONFIRM = "Turn on"
     const val UNNAMED_DEVICE = "Unnamed device"
+
+    /**
+     * Each name once, in the order of the list. Reinstalls leave old records
+     * with the same name, so a repeated name shows its count.
+     */
+    fun countedNames(names: List<String>): List<String> =
+        names.groupingBy { it }.eachCount().map { (name, count) -> if (count > 1) "$name ($count devices)" else name }
+
     const val REMOVE = "Remove"
     const val REMOVE_TEXT = "This device can then no longer connect to this computer with encryption."
     const val REMOVE_WAITING = "The device will be removed when the computer is back online."

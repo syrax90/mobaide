@@ -25,25 +25,8 @@ private final class AnsweringAgent: @unchecked Sendable {
     }
 
     func serve(_ socket: FakeWebSocketConnection, agentId: String) async throws {
-        socket.emit(.opened)
-        try await Self.until { socket.sentBinaries.count >= 1 }
-        let accepted = try agent.accept(
-            message1: socket.sentBinaries[0],
-            prologue: try SecureChannelWire.prologue(purpose: .requests, agentId: agentId, sessionId: "")
-        )
-        socket.emit(.binary(accepted.message2))
-        try await Self.until { socket.sentBinaries.count >= 2 }
-        _ = try accepted.channel.open(socket.sentBinaries[1])
-        socket.emit(.binary(try accepted.channel.seal(Data(#"{"ok":true}"#.utf8))[0]))
-        var read = 2
-        while true {
-            try await Self.until { socket.sentBinaries.count > read }
-            let record = socket.sentBinaries[read]
-            read += 1
-            guard let message = try accepted.channel.open(record),
-                  let request = try JSONSerialization.jsonObject(with: message) as? [String: Any],
-                  let requestId = request["request_id"] as? String
-            else { continue }
+        try await agent.serveRequests(on: socket, agentId: agentId) { request in
+            let requestId = request["request_id"] as? String ?? ""
             let settings = request["path"] as? String == SecureDeviceOrders.settingsPath
             let sentBody = request["body"] as? [String: Bool] ?? [:]
             let (status, body) = lock.withLock { () -> (Int, [String: Bool]) in
@@ -52,18 +35,7 @@ private final class AnsweringAgent: @unchecked Sendable {
                 seenSettings.append(sentBody)
                 return (200, settingsAnswer)
             }
-            let response = try JSONSerialization.data(
-                withJSONObject: ["request_id": requestId, "status": status, "body": body]
-            )
-            for record in try accepted.channel.seal(response) {
-                socket.emit(.binary(record))
-            }
-        }
-    }
-
-    private static func until(_ condition: () -> Bool) async throws {
-        while !condition() {
-            try await Task.sleep(for: .milliseconds(2))
+            return (status, body)
         }
     }
 }

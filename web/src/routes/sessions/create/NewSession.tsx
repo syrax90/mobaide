@@ -717,7 +717,6 @@ export function NewSession() {
     onError: (cause, request) => {
       const failure = classifyCreateError(cause, request, {
         encrypted: useSecureChannelStore.getState().pinned.has(resolvedAgentId),
-        localCustomTypes: customTypes.scope === 'agent',
       });
       if (failure.kind === 'codexAuthRequired') {
         // A Codex resume, too: the sign-in re-sends that same request.

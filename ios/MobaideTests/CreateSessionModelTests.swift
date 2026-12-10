@@ -1934,41 +1934,24 @@ final class CreateSessionModelTests: XCTestCase {
         XCTAssertTrue(typesRepo.currentTypes.isEmpty, "the stale card disappears via the best-effort refresh")
     }
 
-    /// A repository whose connected computer keeps its own list.
-    private func localTypesRepo() async -> CustomAgentTypesRepository {
-        let repo = CustomAgentTypesRepository(
-            centralAPI: TerminalTestSupport.stubbedCentralAPI(),
-            userIdentityStore: SessionHarness(userLoggedIn: true).userIdentityStore,
-            agentAPI: AgentAPI(baseURL: { nil }, tokens: StubAgentTokens()),
-            connectedAgentId: { "A1" }
-        )
-        let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
-        repo.start(agentEvents: events, authStates: AsyncStream.makeStream(of: AuthState.self).stream)
-        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()])))
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !repo.isAgentLocal, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
-        XCTAssertTrue(repo.isAgentLocal)
-        return repo
-    }
+    /// On the request channel an agent without its own list answers a custom
+    /// type with 400 and one exact detail (PROTOCOL.md "Custom agent types on
+    /// the agent"). Any other 400 is the agent's own reason, which must show,
+    /// also before the probe has told whose list it is.
+    func testCreateCustomModeOnTheRequestChannel400DependsOnTheDetail() async {
+        let olderAgent = stubbedModel(channel: FixedAnswerChannel(
+            status: 400, body: #"{"detail":"Custom agent types can only be launched through the relay"}"#
+        ))
+        let newerAgent = stubbedModel(channel: FixedAnswerChannel(status: 400, body: #"{"detail":"Command is not allowed"}"#))
 
-    /// On the request channel an agent without its own list answers 400 for a
-    /// custom type (PROTOCOL.md "Custom agent types on the agent"). An agent
-    /// with its own list gives its real reason, which must show.
-    func testCreateCustomModeOnTheRequestChannel400DependsOnWhoseListItIs() async {
-        let body = #"{"detail":"Command is not allowed"}"#
-        let accountModel = stubbedModel(channel: FixedAnswerChannel(status: 400, body: body))
-        let localModel = stubbedModel(typesRepo: await localTypesRepo(), channel: FixedAnswerChannel(status: 400, body: body))
-
-        for model in [accountModel, localModel] {
+        for model in [olderAgent, newerAgent] {
             model.selection = .stored("a")
             model.mode = .custom("ab12cd34ef56")
             await model.create()
             XCTAssertFalse(model.submitting)
         }
 
-        XCTAssertEqual(accountModel.error, CreateSessionModel.customTypeNeedsAgentUpdateMessage)
-        XCTAssertEqual(localModel.error?.contains("Command is not allowed"), true, "got \(localModel.error ?? "nil")")
+        XCTAssertEqual(olderAgent.error, CreateSessionModel.customTypeNeedsAgentUpdateMessage)
+        XCTAssertEqual(newerAgent.error?.contains("Command is not allowed"), true, "got \(newerAgent.error ?? "nil")")
     }
 }

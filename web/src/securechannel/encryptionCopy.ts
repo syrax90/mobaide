@@ -108,6 +108,11 @@ export const DEVICE_LIST_COPY = {
   unnamedDevice: 'Unnamed device',
 } as const;
 
+/** After a device name that more than one record of the account has. */
+export function deviceCountNote(count: number): string {
+  return `${count} devices`;
+}
+
 export function approvedByLabel(approverName: string): string {
   return `Approved by ${approverName}`;
 }

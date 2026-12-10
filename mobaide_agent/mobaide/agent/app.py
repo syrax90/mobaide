@@ -579,6 +579,8 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                         heartbeat_interval=boot_relay_cfg.heartbeat_interval,
                         reconnect_base_delay=boot_relay_cfg.reconnect_base_delay,
                         reconnect_max_delay=boot_relay_cfg.reconnect_max_delay,
+                        reconnect_stability_threshold=boot_relay_cfg.reconnect_stability_threshold,
+                        read_timeout=boot_relay_cfg.read_timeout,
                     )
                     await _start_relay_in_process(app, new_relay_cfg)
                     logger.info(

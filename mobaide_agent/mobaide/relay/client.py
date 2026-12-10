@@ -26,6 +26,7 @@ import certifi
 import orjson
 import websockets
 from websockets.asyncio.client import ClientConnection
+from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
 
 from mobaide.core.cli_launcher import (
@@ -463,6 +464,23 @@ class AgentUninstallRequested(ConnectionError):
     to uninstall itself while it was offline."""
 
 
+class RelayReadTimeout(ConnectionError):
+    """Raised when the tunnel brought no data for ``read_timeout``
+    seconds: the path is gone without a reset."""
+
+
+class _TunnelConnection(ClientConnection):
+    """The connection of the relay tunnel. It stamps each read from the
+    socket, so the read watchdog measures the path, not the progress of a
+    reader that is busy with a slow handler."""
+
+    last_data_at = 0.0
+
+    def data_received(self, data: bytes) -> None:
+        self.last_data_at = time.monotonic()
+        super().data_received(data)
+
+
 # Control-frame type for the relay's uninstall order; the relay sends it on
 # the live tunnel and as its reply to a removed agent's auth.
 AGENT_UNINSTALL_TYPE = "agent_uninstall"
@@ -722,6 +740,11 @@ class RelayClient:
         self._strict = self._read_strict_mode()
         self._mode_watch_task: asyncio.Task | None = None
         self._mode_notice_tasks: set[asyncio.Task] = set()
+        # Read deadline of the tunnel: the reader stamps each frame, and the
+        # watchdog aborts a tunnel that brings none for ``read_timeout`` s.
+        self._last_frame_at = 0.0
+        self._read_timed_out = False
+        self._read_watchdog_task: asyncio.Task | None = None
         if secure_channel is not None:
             self._secure = SecureConnections(
                 agent_id=lambda: self._config.agent_id,
@@ -863,6 +886,7 @@ class RelayClient:
             open_timeout=10.0,
             ping_interval=None,  # Application-level pings via CH_CONTROL
             max_size=4 * 1024 * 1024,  # 4 MB max frame
+            create_connection=_TunnelConnection,
         ) as ws:
             self._ws = ws
 
@@ -872,26 +896,36 @@ class RelayClient:
                 self._config.agent_id,
             )
 
-            self._heartbeat_task = asyncio.create_task(
-                self._heartbeat_loop(ws), name="relay-heartbeat"
-            )
-            self._event_fwd_task = asyncio.create_task(
-                self._forward_events(ws), name="relay-event-fwd"
-            )
-            self._sesslist_fwd_task = asyncio.create_task(
-                self._forward_session_list(ws), name="relay-sesslist-fwd"
-            )
-            self._session_watch_task = asyncio.create_task(
-                self._watch_session_changes(ws), name="relay-session-watch"
-            )
-            self._mode_watch_task = asyncio.create_task(
-                self._watch_mode(), name="relay-mode-watch"
-            )
-
-            await self._bridge_existing_sessions(ws)
-
+            self._last_frame_at = time.monotonic()
+            self._read_timed_out = False
             try:
+                self._read_watchdog_task = asyncio.create_task(
+                    self._read_watchdog(ws), name="relay-read-watchdog"
+                )
+                self._heartbeat_task = asyncio.create_task(
+                    self._heartbeat_loop(ws), name="relay-heartbeat"
+                )
+                self._event_fwd_task = asyncio.create_task(
+                    self._forward_events(ws), name="relay-event-fwd"
+                )
+                self._sesslist_fwd_task = asyncio.create_task(
+                    self._forward_session_list(ws), name="relay-sesslist-fwd"
+                )
+                self._session_watch_task = asyncio.create_task(
+                    self._watch_session_changes(ws), name="relay-session-watch"
+                )
+                self._mode_watch_task = asyncio.create_task(
+                    self._watch_mode(), name="relay-mode-watch"
+                )
+
+                await self._bridge_existing_sessions(ws)
                 await self._reader(ws)
+            except ConnectionClosed:
+                if self._read_timed_out:
+                    raise RelayReadTimeout(
+                        f"No data from the relay for {self._config.read_timeout:.0f} s"
+                    ) from None
+                raise
             finally:
                 self._cancel_all_subtasks()
                 self._ws = None
@@ -1174,8 +1208,10 @@ class RelayClient:
             )
 
     async def _reader(self, ws: ClientConnection) -> None:
-        """Read messages from the relay tunnel and dispatch."""
+        """Read messages from the relay tunnel and dispatch. Each frame
+        feeds the read watchdog."""
         async for message in ws:
+            self._last_frame_at = time.monotonic()
             if isinstance(message, bytes):
                 await self._handle_binary(message, ws)
             elif isinstance(message, str):
@@ -4034,6 +4070,35 @@ class RelayClient:
         finally:
             self._event_bus.unsubscribe(q)
 
+    async def _read_watchdog(self, ws: ClientConnection) -> None:
+        """Abort a tunnel that brings no data for ``read_timeout`` seconds.
+
+        The relay pings at least every 30 s, so a quiet tunnel is dead. It
+        aborts the transport rather than closing: a close waits for the send
+        buffer, which on a dead path never drains. Data counts when it reaches
+        the socket (``_TunnelConnection``), not when the reader takes it.
+        """
+        timeout = self._config.read_timeout
+        if timeout <= 0:
+            return
+        step = min(5.0, timeout / 4)
+        while True:
+            await asyncio.sleep(step)
+            arrived = getattr(ws, "last_data_at", 0.0)
+            last = max(self._last_frame_at, arrived if isinstance(arrived, float) else 0.0)
+            idle = time.monotonic() - last
+            if idle > timeout:
+                break
+        self._read_timed_out = True
+        logger.warning(
+            "relay.read_timeout agent_id=%s idle=%.0fs",
+            self._config.agent_id,
+            idle,
+        )
+        transport = getattr(ws, "transport", None)
+        if transport is not None and not transport.is_closing():
+            transport.abort()
+
     async def _heartbeat_loop(self, ws: ClientConnection) -> None:
         """Send periodic heartbeats via CH_CONTROL."""
         try:
@@ -4053,6 +4118,7 @@ class RelayClient:
     def _cancel_all_subtasks(self) -> None:
         """Cancel all per-connection tasks and bridge pumps."""
         for t in [
+            self._read_watchdog_task,
             self._heartbeat_task,
             self._event_fwd_task,
             self._sesslist_fwd_task,
