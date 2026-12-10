@@ -19,16 +19,16 @@ if TYPE_CHECKING:
     from .junie_launcher import JunieOptions  # noqa: F401
     from .pi_launcher import PiOptions  # noqa: F401
 
-# Wire pattern for account-scoped custom AI agent type kinds. The 12-hex id
-# is minted by the central server's registry; the raw string is the wire
-# kind (never a SessionKind member).
+# Wire pattern for custom AI agent type kinds. The 12-hex id comes from the
+# computer's own list (or, for an agent without one, the account registry);
+# the raw string is the wire kind (never a SessionKind member).
 CUSTOM_KIND_PATTERN = re.compile(r"^custom_[0-9a-f]{12}$")
 
 
 class CustomCommandUnresolvedError(ValueError):
-    """A ``custom_<id>`` cli reached spawn resolution without a
-    relay-injected ``resolved_command`` (agent-direct REST, an unknown or
-    malformed id, or a relay too old to resolve the registry)."""
+    """A ``custom_<id>`` cli reached spawn resolution without a command:
+    a malformed id, or an id that neither the computer's list nor the relay
+    resolved."""
 
 
 class SessionState(enum.Enum):
@@ -332,12 +332,11 @@ def resolve_spawn_args(
 
     Custom agent types (``cli`` matching ``CUSTOM_KIND_PATTERN``) keep the
     same guard posture: the client hints are discarded and the spawn argv is
-    built exclusively from ``resolved_command`` — the stored command the
-    relay injected after its registry lookup. Only the relay can author that
-    field on any path that reaches this function, so argv authority stays
-    server-side. A custom ``cli`` without ``resolved_command`` (agent-direct
-    REST, unknown/deleted id, malformed id) raises
-    ``CustomCommandUnresolvedError`` — never a silent bare-shell downgrade.
+    built exclusively from ``resolved_command``. The caller resolves it: the
+    computer's own list first, then (plaintext relay paths in compatible mode
+    only) the command the relay added. A custom ``cli`` without
+    ``resolved_command`` raises ``CustomCommandUnresolvedError`` — never a
+    silent bare-shell downgrade.
 
     Also normalises the options so exactly the chosen CLI's object is set —
     defaulted when the client gave an explicit ``cli`` but omitted the options
@@ -350,9 +349,7 @@ def resolve_spawn_args(
                 f"Invalid custom agent type kind: {cli!r}"
             )
         if resolved_command is None:
-            raise CustomCommandUnresolvedError(
-                "Custom agent types can only be launched through the relay"
-            )
+            raise CustomCommandUnresolvedError("Custom agent type not found")
         return _spawn_args(cli, build_custom_argv(resolved_command), None)
     kind = _resolve_session_kind(
         cli,

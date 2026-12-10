@@ -1,6 +1,16 @@
 import XCTest
 @testable import Mobaide
 
+/// The time of the strict-mode wait: it moves only when the test moves it.
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private let start = ContinuousClock.now
+    private var offset = Duration.zero
+
+    var now: ContinuousClock.Instant { lock.withLock { start.advanced(by: offset) } }
+    func advance(by duration: Duration) { lock.withLock { offset += duration } }
+}
+
 /// `SecureTransportFactory` is the one place where the app opens a WebSocket
 /// to an agent. A pinned agent gets the secure route only, an agent that no
 /// account on this device pinned gets its plaintext socket unchanged, and
@@ -123,5 +133,68 @@ final class SecureTransportFactoryTests: XCTestCase {
     func testARequestsConnectionExistsOnlyForAPinnedAgent() {
         XCTAssertNil(factory.makeRequestsConnection(agentId: agent, relayServerURL: "https://relay.test", token: "t"))
         XCTAssertTrue(plain.connections.isEmpty)
+    }
+
+    /// PROTOCOL.md "Secure channel strict mode", Clients: after the relay
+    /// closes a plaintext socket with `4026`, this device opens one plaintext
+    /// socket to that agent each 30 seconds. Data on a plaintext socket ends
+    /// the wait.
+    func testAStrictAgentGetsOnePlaintextSocketEach30SecondsUntilItServesPlaintext() async throws {
+        let clock = TestClock()
+        let factory = SecureTransportFactory(
+            plain: plain,
+            keyring: keyring,
+            device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") },
+            now: { clock.now }
+        )
+        let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
+
+        let first = factory.makeConnection(url: events)
+        first.start()
+        try XCTUnwrap(plain.connections.first).emit(
+            .closed(code: SecureChannelCloseCode.secureChannelRequired, reason: "secure_channel_required")
+        )
+        for await event in first.events {
+            if case .closed = event { break }
+        }
+
+        clock.advance(by: .seconds(29))
+        let held = factory.makeConnection(url: events)
+        XCTAssertEqual(plain.connections.count, 1)
+        held.start()
+        var firstHeld: WebSocketTransportEvent?
+        for await event in held.events {
+            firstHeld = event
+            break
+        }
+        guard case .failed = firstHeld else {
+            return XCTFail("expected a failed connection, got \(String(describing: firstHeld))")
+        }
+
+        clock.advance(by: .seconds(1))
+        let retry = factory.makeConnection(url: events)
+        _ = factory.makeConnection(url: events)
+        // The window has one try only.
+        XCTAssertEqual(plain.connections.count, 2)
+
+        retry.start()
+        plain.connections[1].emit(.text("{}"))
+        for await event in retry.events {
+            if case .text = event { break }
+        }
+        _ = factory.makeConnection(url: events)
+
+        XCTAssertEqual(plain.connections.count, 3)
+    }
+
+    /// Sign-out ends every wait: the next account starts with no held agent.
+    func testSignOutEndsTheStrictModeWait() {
+        let gate = StrictModeGate(reporter: nil)
+        gate.refused(agentId: agent)
+        XCTAssertFalse(gate.claimAttempt(agentId: agent))
+
+        gate.forgetAll()
+
+        XCTAssertTrue(gate.claimAttempt(agentId: agent))
     }
 }

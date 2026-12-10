@@ -44,6 +44,16 @@ protocol AgentRequestSecuring: Sendable {
         relayServerURL: String,
         token: String
     ) async throws -> AgentChannelResponse
+    /// For the proxy route: false while an agent in strict mode waits for its
+    /// next plaintext attempt (`StrictModeGate`).
+    func claimPlaintextAttempt(agentId: String) -> Bool
+    /// The proxy route answered: `refused` is `403` `secure_channel_required`.
+    func notePlaintextAnswer(agentId: String, refused: Bool)
+}
+
+extension AgentRequestSecuring {
+    func claimPlaintextAttempt(agentId: String) -> Bool { true }
+    func notePlaintextAnswer(agentId: String, refused: Bool) {}
 }
 
 enum SecureRequestCodec {
@@ -401,6 +411,18 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
         token: String
     ) async throws -> AgentChannelResponse {
         try await channel(agentId: agentId, relayServerURL: relayServerURL).send(request, token: token)
+    }
+
+    func claimPlaintextAttempt(agentId: String) -> Bool {
+        transports.strictMode.claimAttempt(agentId: agentId)
+    }
+
+    func notePlaintextAnswer(agentId: String, refused: Bool) {
+        if refused {
+            transports.strictMode.refused(agentId: agentId)
+        } else {
+            transports.strictMode.served(agentId: agentId)
+        }
     }
 
     /// Closes the request channel of one agent, for example after its pin

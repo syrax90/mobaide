@@ -960,3 +960,30 @@ class TestDeviceListNotice:
         assert refused["payload"]["refuse_browsers"] is True
         assert agent.frames["c2"].empty()
         assert agent.closes.empty()
+
+    async def test_a_mode_change_at_the_computer_goes_to_events_connections(
+        self, agent, monkeypatch
+    ):
+        agent = agent(Timings(device_watch_interval=0.01))
+        looks: list[int] = []
+        read_list = agent.devices.all
+        monkeypatch.setattr(agent.devices, "all", lambda: looks.append(1) or read_list())
+        events = _Device(agent, "c1", Purpose.EVENTS)
+        agent.enrol(events.key)
+        await events.connect()
+        # Until the watch has read the files once: its first read is no news.
+        while not looks:
+            await asyncio.sleep(0.01)
+        seen = len(looks)
+        while len(looks) == seen:
+            await asyncio.sleep(0.01)
+
+        SecureSettings(agent.directory).set_strict_mode(True)
+        strict = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+        SecureSettings(agent.directory).set_strict_mode(False)
+        compatible = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+
+        assert strict["type"] == "secure_devices.changed"
+        assert (strict["payload"]["strict_mode"], compatible["payload"]["strict_mode"]) == (
+            True, False,
+        )

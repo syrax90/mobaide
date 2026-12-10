@@ -179,6 +179,14 @@ extension VersionInfoResponse {
         return cliAvailable("antigravity") == true
     }
 
+    /// `capabilities.custom_agent_types.local`: the agent keeps its own custom
+    /// agent types and finds their launch command itself. Explicit JSON `true`
+    /// only; any other agent uses the account list of the relay.
+    var customAgentTypesLocal: Bool {
+        if case .bool(true)? = capabilities["custom_agent_types"]?["local"] { return true }
+        return false
+    }
+
     var gitCapabilities: GitCapabilities {
         GitCapabilities(
             stage: gitCapability("stage"),

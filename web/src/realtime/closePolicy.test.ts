@@ -57,6 +57,16 @@ describe('closePolicyFor on the agent axis', () => {
     expect(closePolicyFor(WS_CLOSE.adminRevoked, 'agent', '')).toEqual(stop);
   });
 
+  it('reconnects after a strict-mode close and keeps the token', () => {
+    // PROTOCOL.md "Secure channel strict mode": a hint from the relay, never an
+    // auth failure. The channel's target spaces the plaintext tries.
+    expect(closePolicyFor(WS_CLOSE.secureChannelRequired, 'agent', 'secure_channel_required')).toEqual({
+      reconnect: true,
+      terminal: null,
+      clearAgentToken: false,
+    });
+  });
+
   it('re-mints and reconnects when the token is not valid for this agent', () => {
     expect(closePolicyFor(WS_CLOSE.tokenNotValidForAgent, 'agent', '')).toEqual({
       reconnect: true,

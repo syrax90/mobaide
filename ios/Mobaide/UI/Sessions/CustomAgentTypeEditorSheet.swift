@@ -1,22 +1,40 @@
 import SwiftUI
 
-/// Create/edit an account-scoped custom agent type (Android
-/// `CustomAgentTypeEditorSheet`). While a save is in flight, Save/Cancel and
+/// The texts of custom agent types that a computer keeps itself. Android and
+/// the web show the same editor and delete texts.
+enum CustomAgentTypesCopy {
+    static let addHintAccount = "Name + launch command, synced to your account"
+    static let addHintLocal = "Name + launch command, saved on this computer"
+
+    static func savedOn(_ computer: String) -> String {
+        "Saved on \(computer). Other computers have their own list."
+    }
+
+    static func deleteLocal(_ name: String, computer: String) -> String {
+        "Delete \"\(name)\" from \(computer)? Saved shortcuts stay. Running sessions are not affected."
+    }
+}
+
+/// Create/edit a custom agent type of the account, or of a computer that keeps
+/// its own list (Android `CustomAgentTypeEditorSheet`). While a save is in flight, Save/Cancel and
 /// interactive dismissal are blocked; the model clears `typeEditorTarget`
 /// (dismissing) only after the save succeeds, keeping the draft intact on
 /// failure. Server 409s (20-type cap, name conflict) surface inline.
 struct CustomAgentTypeEditorSheet: View {
     let model: CreateSessionModel
     let target: CustomAgentTypeDto?
+    /// The computer that keeps this type, or nil for the account list.
+    let savedOn: String?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.mobaideColors) private var colors
     @State private var name: String
     @State private var command: String
 
-    init(model: CreateSessionModel, target: CustomAgentTypeDto?) {
+    init(model: CreateSessionModel, target: CustomAgentTypeDto?, savedOn: String? = nil) {
         self.model = model
         self.target = target
+        self.savedOn = savedOn
         _name = State(initialValue: target?.name ?? "")
         _command = State(initialValue: target?.command ?? "")
     }
@@ -60,6 +78,15 @@ struct CustomAgentTypeEditorSheet: View {
                         .foregroundStyle(colors.textMuted)
                 }
                 .pixelFormSection()
+                if let savedOn {
+                    Section {
+                        Text(CustomAgentTypesCopy.savedOn(savedOn))
+                            .font(.footnote)
+                            .foregroundStyle(colors.textMuted)
+                            .accessibilityIdentifier("custom_type_saved_on")
+                    }
+                    .pixelFormSection()
+                }
                 if let error = model.typeEditorError {
                     Section {
                         PixelErrorBanner(error)

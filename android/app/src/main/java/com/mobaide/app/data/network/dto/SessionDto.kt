@@ -187,9 +187,9 @@ data class CreateSessionRequest(
     @SerialName("project_name")
     val workspace_name: String? = null,
     // Which managed CLI to launch: "claude" | "codex" | "antigravity" | "opencode" | "copilot" | "cursor" |
-    // "junie" | "pi", or "custom_<12hex>" for an account-scoped custom agent type (proto-v7; the relay resolves the stored
-    // command — the client never sends it). Null for Terminal/shell sessions; when null
-    // the server infers the kind from whichever options block is present.
+    // "junie" | "pi", or "custom_<12hex>" for a custom agent type (proto-v7). The client never sends the command:
+    // it comes from the computer's own list, or the relay's command for an agent without one. Null for
+    // Terminal/shell sessions; when null the server infers the kind from whichever options block is present.
     val cli: String? = null,
     val claude_options: ClaudeOptionsModel? = null,
     val codex_options: CodexOptionsModel? = null,

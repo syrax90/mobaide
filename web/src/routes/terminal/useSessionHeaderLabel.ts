@@ -18,29 +18,23 @@
  * extra fetch.
  */
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { listCustomAgentTypes } from '../../api/customAgentTypeRepository';
-import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { useSessionsSynced } from '../../realtime';
 import { customTypeNameMap, sessionHeaderLabel } from '../sessions/sessionDisplay';
+import { useCustomAgentTypes } from '../sessions/useCustomAgentTypes';
 import { useSessionRow } from './useSessionRow';
 
 export function useSessionHeaderLabel(agentId: string, sessionId: string): string {
   const synced = useSessionsSynced(agentId);
   const session = useSessionRow(agentId, sessionId);
   // Gated on the same flag: the registry is only ever consulted for a session
-  // row, so fetching it before one can resolve buys nothing.
-  const customTypes = useQuery({
-    queryKey: queryKeys.customAgentTypes(),
-    queryFn: listCustomAgentTypes,
-    enabled: synced,
-    ...wsBackedQueryOptions,
-  });
+  // row, so fetching it before one can resolve buys nothing. The registry is
+  // this computer's own list when it keeps one.
+  const customTypes = useCustomAgentTypes(agentId, { enabled: synced });
 
   const label =
     session === undefined
       ? ''
-      : sessionHeaderLabel(session, customTypeNameMap(customTypes.data));
+      : sessionHeaderLabel(session, customTypeNameMap(customTypes.types));
   const route = `${agentId}/${sessionId}`;
   const [retained, setRetained] = useState({ route, label: '' });
 

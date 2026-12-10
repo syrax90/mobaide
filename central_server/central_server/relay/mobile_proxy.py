@@ -21,7 +21,7 @@ from ..auth.dependencies import get_mobile_user
 from ..auth.models import MobileTokenPayload
 from ..monitoring import record_send_queue_drop
 from .channel_stats import MODE_PLAINTEXT, note_channel_use
-from .envelope import CH_CONTROL, encode
+from .envelope import CH_CONTROL, SECURE_CHANNEL_REQUIRED_REASON, encode
 from .routing import RoutingTable
 
 logger = logging.getLogger(__name__)
@@ -160,7 +160,12 @@ async def _resolve_custom_kind(
     row = await service.resolve_for_launch(
         cli.removeprefix("custom_"), payload.user_id
     )
+    agent_conn = request.app.state.routing.get_agent(agent_id)
     if row is None:
+        if agent_conn is None or agent_conn.custom_agent_types:
+            # The agent keeps its own types and answers for this ID itself;
+            # an offline agent gets the forward's 503, not "not found".
+            return body
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Custom agent type not found",
@@ -170,7 +175,6 @@ async def _resolve_custom_kind(
     # leave the row describing a different connection than the one this
     # request will be forwarded to. An offline agent skips the gate here;
     # MobileProxy.forward answers 503 for it immediately after.
-    agent_conn = request.app.state.routing.get_agent(agent_id)
     if agent_conn is not None:
         proto = agent_conn.protocol_version
         if proto is None or proto < _MIN_AGENT_PROTO_FOR_CUSTOM_KINDS:
@@ -210,6 +214,14 @@ async def proxy_to_agent(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User does not own this agent",
+        )
+
+    agent_conn = request.app.state.routing.get_agent(agent_id)
+    if agent_conn is not None and agent_conn.strict_mode:
+        # The agent refuses every plaintext request; say so without a round trip.
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={"detail": SECURE_CHANNEL_REQUIRED_REASON},
         )
 
     body = None

@@ -2,17 +2,19 @@ import { useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Agent } from '../../api/agentRepository';
 import { ApiError } from '../../api/errors';
-import { platformLabel } from '../../api/deviceRepository';
+import { listDevices, platformLabel, type Device } from '../../api/deviceRepository';
 import { Modal } from '../../components/Modal';
 import { CheckboxField } from '../../components/form/CheckboxField';
 import { queryKeys } from '../../lib/queryKeys';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import {
+  isBrowsersCannotWeakenError,
   isOlderAgentError,
   listSecureDevices,
   orderedAtNow,
   removeSecureDevice,
   setRefuseBrowsers,
+  setStrictMode,
   type RemoveOutcome,
   type SecureDevice,
   type SecureDeviceList,
@@ -24,14 +26,17 @@ import {
   approvedByLabel,
   browsersOffBody,
   browsersSaveFailed,
+  deviceCountNote,
   deviceListLoadFailed,
   deviceListOffline,
   deviceListTitle,
   removeDeviceBody,
   removeQueuedLine,
+  strictOnBody,
+  strictOnOthersIntro,
 } from '../../securechannel/encryptionCopy';
 import { isBlockingEncryption, useAgentEncryption } from '../../securechannel/encryptionState';
-import { AgentEncryptionDetails } from './AgentEncryption';
+import { AgentEncryptionDetails, useApprovalDialog } from './AgentEncryption';
 
 /** The agent answered the setting itself: not a `5xx`, and not no answer. */
 function reachedAgent(error: unknown): boolean {
@@ -71,10 +76,48 @@ function addedByText(device: SecureDevice, list: SecureDeviceList): string {
   return approver === undefined ? DEVICE_LIST_COPY.approvedByUnknown : approvedByLabel(approver.name);
 }
 
+/**
+ * The account's devices that this computer does not list: they lose access in
+ * strict mode. Device IDs compare without case.
+ */
+function devicesOutside(accountDevices: readonly Device[], list: SecureDeviceList): Device[] {
+  const listed = new Set(
+    list.devices.map((device) => device.deviceId.toLowerCase()).filter((id) => id !== ''),
+  );
+  return accountDevices.filter((device) => !listed.has(device.deviceId.toLowerCase()));
+}
+
+function deviceName(device: Device): string {
+  return device.name === null || device.name.trim() === '' ? DEVICE_LIST_COPY.unnamedDevice : device.name;
+}
+
+/**
+ * One row per name and platform, in the order of the list. Reinstalls leave
+ * old records with the same name, so a repeated row shows its count.
+ */
+function countedDevices(devices: readonly Device[]): { device: Device; count: number }[] {
+  const rows = new Map<string, { device: Device; count: number }>();
+  for (const device of devices) {
+    const key = `${deviceName(device)}\u0000${device.platform}`;
+    const row = rows.get(key);
+    if (row === undefined) rows.set(key, { device, count: 1 });
+    else row.count += 1;
+  }
+  return [...rows.values()];
+}
+
+/** Why the mode did not change. */
+function strictSaveFailed(error: unknown, computerName: string): string {
+  if (isOlderAgentError(error)) return DEVICE_LIST_COPY.olderAgent;
+  if (isBrowsersCannotWeakenError(error)) return DEVICE_LIST_COPY.browserCannotWeaken;
+  return browsersSaveFailed(computerName, reachedAgent(error));
+}
+
 type Dialog =
   | { kind: 'none' }
   | { kind: 'remove'; device: SecureDevice }
-  | { kind: 'browsersOff' };
+  | { kind: 'browsersOff' }
+  | { kind: 'strictOn'; refuseBrowsers: boolean };
 
 /**
  * The devices that one encrypted computer lets connect (PROTOCOL.md "Secure
@@ -88,6 +131,8 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
   useAgentEvents(agent.agentId);
   const encryption = useAgentEncryption(agent);
   const blocked = isBlockingEncryption(encryption);
+  // Outside the details: an approval pins the computer and they go.
+  const approval = useApprovalDialog();
   const [dialog, setDialog] = useState<Dialog>({ kind: 'none' });
   const cancelRef = useRef<HTMLButtonElement>(null);
 
@@ -110,6 +155,36 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
       await refresh();
     },
   });
+
+  // The mode: an order on the request channel, never queued, like the browser
+  // setting. A browser can turn it on, but not off. The same order can refuse
+  // browsers too.
+  const strict = useMutation({
+    mutationFn: ({ on, refuseBrowsers }: { on: boolean; refuseBrowsers: boolean }) =>
+      setStrictMode(agent.agentId, on, { refuseBrowsers }),
+    onSuccess: (settings) => {
+      queryClient.setQueryData<SecureDeviceList>(key, (current) =>
+        current === undefined
+          ? current
+          : { ...current, strictMode: settings.strictMode, refuseBrowsers: settings.refuseBrowsers },
+      );
+    },
+    onSettled: async () => {
+      setDialog({ kind: 'none' });
+      await refresh();
+    },
+  });
+
+  // The account's devices, for the warning before strict mode goes on.
+  const accountDevices = useQuery({
+    queryKey: queryKeys.devices(),
+    queryFn: listDevices,
+    enabled: dialog.kind === 'strictOn',
+    meta: { silent: true },
+  });
+
+  // Only while this computer allows browsers.
+  const offerRefuseBrowsers = list.data?.refuseBrowsers === false;
 
   const browsers = useMutation({
     mutationFn: (refuse: boolean) => setRefuseBrowsers(agent.agentId, refuse),
@@ -138,7 +213,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
       </p>
     );
   } else if (blocked || encryption.kind !== 'encrypted') {
-    body = <AgentEncryptionDetails agent={agent} />;
+    body = <AgentEncryptionDetails agent={agent} onApproveFromOtherDevice={approval.open} />;
   } else if (list.isError) {
     body = isOlderAgentError(list.error) ? (
       <p role="status">{DEVICE_LIST_COPY.olderAgent}</p>
@@ -164,7 +239,10 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
       remove.data === undefined
         ? null
         : removeNote(remove.data, remove.variables.device.name, agent.name);
-    const allowBrowsers = browsers.isPending ? !(browsers.variables ?? data.refuseBrowsers) : !data.refuseBrowsers;
+    const allowBrowsers = browsers.isPending
+      ? !(browsers.variables ?? data.refuseBrowsers)
+      : !data.refuseBrowsers && !(strict.isPending && strict.variables?.refuseBrowsers === true);
+    const strictOn = strict.isPending ? (strict.variables?.on ?? data.strictMode) : data.strictMode;
     body = (
       <>
         <ul className="device-list secure-device-list">
@@ -224,6 +302,29 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
             browsers.mutate(!allow);
           }}
         />
+        {/* Only for an agent that sends the mode; an older one gets no switch. */}
+        {strictOn !== null && (
+          <CheckboxField
+            label={DEVICE_LIST_COPY.strictMode}
+            hint={
+              strictOn
+                ? `${DEVICE_LIST_COPY.strictModeHint} ${DEVICE_LIST_COPY.strictModeOffWeb}`
+                : DEVICE_LIST_COPY.strictModeHint
+            }
+            checked={strictOn}
+            // A browser cannot turn it off: the agent answers 403.
+            disabled={strict.isPending || strictOn}
+            onChange={(on) => {
+              if (on) setDialog({ kind: 'strictOn', refuseBrowsers: true });
+            }}
+          />
+        )}
+        {/* Never queued: the switch shows the agent's value again, and why. */}
+        {strict.isError && (
+          <p className="agent-settings-error" role="alert">
+            {strictSaveFailed(strict.error, agent.name)}
+          </p>
+        )}
         {remove.isError && (
           <p className="agent-settings-error" role="alert">
             {DEVICE_LIST_COPY.saveFailed}
@@ -333,6 +434,86 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
         </Modal>
       )}
 
+      {dialog.kind === 'strictOn' && list.data !== undefined && (
+        <Modal
+          role="alertdialog"
+          labelledBy={`${titleId}-strict`}
+          dismissible={!strict.isPending}
+          initialFocus={cancelRef}
+          onClose={() => {
+            setDialog({ kind: 'none' });
+          }}
+        >
+          <h2 id={`${titleId}-strict`}>{DEVICE_LIST_COPY.strictOnTitle}</h2>
+          <p>{strictOnBody(agent.name)}</p>
+          {accountDevices.isPending ? (
+            <p className="page-note state-loading" role="status">
+              {DEVICE_LIST_COPY.strictOnDevicesLoading}
+            </p>
+          ) : accountDevices.isError ? (
+            <p className="agent-settings-error" role="alert">
+              {DEVICE_LIST_COPY.strictOnDevicesFailed}
+            </p>
+          ) : devicesOutside(accountDevices.data, list.data).length === 0 ? (
+            <p>{DEVICE_LIST_COPY.strictOnNoOthers}</p>
+          ) : (
+            <>
+              <p>{strictOnOthersIntro(agent.name)}</p>
+              <ul className="device-list">
+                {countedDevices(devicesOutside(accountDevices.data, list.data)).map(({ device, count }) => (
+                  <li key={device.deviceId} className="device-card">
+                    <span className="device-name">{deviceName(device)}</span>{' '}
+                    <span className="page-note">
+                      {platformLabel(device.platform)}
+                      {count > 1 ? ` · ${deviceCountNote(count)}` : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          <p>
+            {DEVICE_LIST_COPY.strictOnBrowser} {DEVICE_LIST_COPY.strictModeOffWeb}
+          </p>
+          {offerRefuseBrowsers && (
+            <CheckboxField
+              label={DEVICE_LIST_COPY.strictOnRefuseBrowsers}
+              hint={DEVICE_LIST_COPY.strictOnRefuseBrowsersHint}
+              checked={dialog.refuseBrowsers}
+              disabled={strict.isPending}
+              onChange={(refuse) => {
+                setDialog({ kind: 'strictOn', refuseBrowsers: refuse });
+              }}
+            />
+          )}
+          <div className="button-row">
+            <button
+              type="button"
+              className="button button-danger"
+              disabled={strict.isPending || accountDevices.isPending}
+              onClick={() => {
+                strict.mutate({
+                  on: true,
+                  refuseBrowsers: offerRefuseBrowsers && dialog.refuseBrowsers,
+                });
+              }}
+            >
+              {DEVICE_LIST_COPY.strictOnConfirm}
+            </button>
+            <button
+              type="button"
+              ref={cancelRef}
+              className="button"
+              onClick={() => {
+                setDialog({ kind: 'none' });
+              }}
+            >
+              {ENCRYPTION_COPY.cancel}
+            </button>
+          </div>
+        </Modal>
+      )}
+      {approval.dialog}
     </Modal>
   );
 }

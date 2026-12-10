@@ -12,13 +12,14 @@ from pathlib import Path
 
 import pytest
 
-from mobaide.__main__ import _build_parser
+from mobaide.__main__ import _build_parser, main
 from mobaide.agent.pairing_qr import ENROLMENT_QR_TTL_SECONDS, parse_qr_payload_v2
 from mobaide.secure_channel import cli, store
 from mobaide.secure_channel.cli import directory_for, run
 from mobaide.secure_channel.noise import KeyPair
 from mobaide.secure_channel.store import (
     DeviceList,
+    SecureSettings,
     consume_pairing_secret,
     load_agent_key,
     load_or_create_agent_key,
@@ -265,3 +266,122 @@ class TestDevicesAdd:
         assert code.agent_key == load_agent_key(directory).public_key.hex()
         assert consume_pairing_secret(directory, code.pairing_secret) is True
         assert consume_pairing_secret(directory, code.pairing_secret) is False
+
+
+def _strict(prefix: Path) -> bool:
+    return SecureSettings(secure_channel_dir(prefix)).strict_mode
+
+
+def _refuses_browsers(prefix: Path) -> bool:
+    return SecureSettings(secure_channel_dir(prefix)).refuse_browsers
+
+
+class TestMode:
+    def test_the_command_turns_strict_mode_on_and_off(self, tmp_path):
+        with pytest.raises(SystemExit) as on:
+            main(["mode", "strict", "--yes", "--prefix", str(tmp_path)])
+        assert (on.value.code, _strict(tmp_path)) == (0, True)
+
+        assert _run(tmp_path, "mode", "compatible") == 0
+        assert _strict(tmp_path) is False
+
+    @pytest.mark.parametrize(
+        "damaged",
+        [b"{not json", b"[]", b"\xff\xfe{"],
+        ids=["not json", "not an object", "not utf-8"],
+    )
+    def test_a_damaged_settings_file_reads_as_strict_and_the_command_can_still_leave_it(
+        self, tmp_path, damaged, capsys
+    ):
+        settings_file = secure_channel_dir(tmp_path) / "settings.json"
+        settings_file.parent.mkdir()
+        settings_file.write_bytes(damaged)
+        assert _strict(tmp_path) is True
+
+        assert _run(tmp_path, "mode", "compatible") == 0
+
+        settings = SecureSettings(secure_channel_dir(tmp_path))
+        # Only the value asked for changes; browsers stay refused, as the
+        # damaged file read.
+        assert (settings.strict_mode, settings.refuse_browsers) == (False, True)
+        assert settings_file.with_name("settings.json.bak").read_bytes() == damaged
+        # The user learns why browsers are still refused.
+        assert "settings.json.bak" in capsys.readouterr().out
+
+    def test_allowing_browsers_on_a_damaged_settings_file_says_strict_mode_stays(
+        self, tmp_path, capsys
+    ):
+        settings_file = secure_channel_dir(tmp_path) / "settings.json"
+        settings_file.parent.mkdir()
+        settings_file.write_bytes(b"{not json")
+        args = _build_parser().parse_args(
+            ["devices", "browsers", "allow", "--prefix", str(tmp_path)]
+        )
+
+        assert run(args) == 0
+
+        settings = SecureSettings(secure_channel_dir(tmp_path))
+        assert (settings.strict_mode, settings.refuse_browsers) == (True, False)
+        assert "mobaide-agent mode compatible" in capsys.readouterr().out
+
+    def test_strict_mode_with_no_enrolled_device_needs_a_confirmation(
+        self, tmp_path, not_a_terminal
+    ):
+        # Strict mode with no enrolled device locks every device out.
+        assert _run(tmp_path, "mode", "strict") == 2
+
+        assert _strict(tmp_path) is False
+
+    def test_strict_mode_with_an_enrolled_device_needs_no_confirmation(
+        self, tmp_path, not_a_terminal
+    ):
+        _enrol(tmp_path, "Phone")
+
+        assert _run(tmp_path, "mode", "strict") == 0
+
+        assert _strict(tmp_path) is True
+
+    @pytest.mark.parametrize(
+        ("flags", "terminal", "answer", "refused", "asked"),
+        [
+            (["--yes"], True, "n", True, False),
+            ([], False, None, True, False),
+            ([], True, "", True, True),
+            ([], True, "n", False, True),
+            (["--keep-browsers"], True, "", False, False),
+        ],
+        ids=["--yes", "not a terminal", "enter", "no", "--keep-browsers"],
+    )
+    def test_turning_strict_mode_on_also_refuses_browsers_unless_the_user_says_no(
+        self, tmp_path, monkeypatch, flags, terminal, answer, refused, asked
+    ):
+        _enrol(tmp_path, "Phone")
+        DeviceList(secure_channel_dir(tmp_path)).enrol(
+            device_key=KeyPair.generate().public_key.hex(),
+            name="Firefox",
+            platform="web",
+            device_id="9b2d7c41-0000-4000-8000-000000000001",
+        )
+        questions: list[str] = []
+        monkeypatch.setattr("sys.stdin.isatty", lambda: terminal)
+        monkeypatch.setattr("builtins.input", lambda question: questions.append(question) or answer)
+
+        assert _run(tmp_path, "mode", "strict", *flags) == 0
+
+        assert (_strict(tmp_path), _refuses_browsers(tmp_path)) == (True, refused)
+        assert len(questions) == (1 if asked else 0)
+        # The question counts the browsers that lose access, not the phone.
+        assert all("[Y/n]" in q and "1 enrolled browser " in q for q in questions)
+
+    def test_strict_mode_asks_nothing_about_browsers_that_are_refused_already(
+        self, tmp_path, monkeypatch
+    ):
+        _enrol(tmp_path, "Phone")
+        SecureSettings(secure_channel_dir(tmp_path)).set_refuse_browsers(True)
+        questions: list[str] = []
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda question: questions.append(question) or "n")
+
+        assert _run(tmp_path, "mode", "strict") == 0
+
+        assert (_strict(tmp_path), _refuses_browsers(tmp_path), questions) == (True, True, [])

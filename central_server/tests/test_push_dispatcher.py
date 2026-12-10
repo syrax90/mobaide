@@ -13,67 +13,8 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from central_server.push.content import attention_content
 from central_server.push.dispatcher import PushDispatcher
 from central_server.push.sender import PushResult
-
-
-class TestAttentionContent:
-    @pytest.mark.parametrize(
-        "reason,expected_title,expected_body",
-        [
-            (
-                "awaiting_permission",
-                "Permission needed",
-                "My workspace is waiting for your approval",
-            ),
-            (
-                "awaiting_os_permission",
-                "Action needed on your Mac",
-                "My workspace is paused — your Mac is asking to allow file "
-                "access. Approve it on the Mac to continue.",
-            ),
-            (
-                "turn_finished",
-                "Your move",
-                "My workspace finished its turn — tap to continue",
-            ),
-            (
-                "turn_failed",
-                "Turn failed",
-                "My workspace hit an error — tap to see what happened",
-            ),
-        ],
-    )
-    def test_reason_strings_match_client_notifiers(
-        self, reason, expected_title, expected_body
-    ):
-        content = attention_content(reason, "My workspace", None, None)
-        assert content == (expected_title, expected_body)
-
-    def test_ended_includes_exit_reason_suffix(self):
-        content = attention_content("ended", "My workspace", None, "exit code 1")
-        assert content == ("Session ended (exit code 1)", "My workspace")
-
-    @pytest.mark.parametrize("reason", [None, "", "something_new"])
-    def test_unknown_or_absent_reason_returns_none(self, reason):
-        assert attention_content(reason, "t", "p", None) is None
-
-    @pytest.mark.parametrize(
-        "kind,expected",
-        [
-            # An agent too old to send ``kind`` only alerted for Claude.
-            (None, "Claude session"),
-            ("codex", "Codex session"),
-            ("cursor", "Cursor session"),
-            ("junie", "Junie session"),
-            # A custom type's user-chosen name never goes to Apple.
-            ("custom_0123456789ab", "Agent session"),
-        ],
-    )
-    def test_fallback_label_names_the_session_kind(self, kind, expected):
-        _, body = attention_content("turn_finished", None, " ", None, kind=kind)
-        assert body == f"{expected} finished its turn — tap to continue"
 
 
 @dataclass
@@ -144,7 +85,7 @@ class TestPushDispatcher:
         assert {s["token"] for s in sender.sent} == {"tok-1", "tok-2"}
         first = sender.sent[0]
         assert first["title"] == "Permission needed"
-        assert first["body"] == "Fix the bug is waiting for your approval"
+        assert first["body"] == "A session is waiting for your approval"
         assert first["session_id"] == "s1"
         assert first["agent_id"] == "agent-1"
 
@@ -206,14 +147,14 @@ class TestPushDispatcher:
     @pytest.mark.parametrize(
         "kind,kind_label,label",
         [
-            ("codex", None, "Codex session"),
+            ("codex", None, "A session"),
             # The relay still carries the custom type's name for the clients;
             # the push text never does.
-            ("custom_0123456789ab", "My Linter", "Agent session"),
+            ("custom_0123456789ab", "My Linter", "A session"),
         ],
         ids=["built-in", "custom"],
     )
-    async def test_push_names_an_untitled_session_by_its_kind(
+    async def test_push_never_names_the_session_by_its_kind(
         self, db, user_id, kind, kind_label, label
     ):
         await _register_device(db, user_id, "dev-1", token="tok-1")
@@ -240,19 +181,19 @@ class TestPushDispatcher:
         [
             (
                 {"request_id": "r:3:a1b2c3", "request_tool_kind": "execute"},
-                "Fix the bug wants to run a command",
+                "A session wants to run a command",
                 "r:3:a1b2c3",
             ),
             # A kind this server does not know keeps the plain words.
             (
                 {"request_id": "r:3:a1b2c3", "request_tool_kind": "think"},
-                "Fix the bug is waiting for your approval",
+                "A session is waiting for your approval",
                 "r:3:a1b2c3",
             ),
             # No request to answer: no actions, and the kind alone changes nothing.
             (
                 {"request_tool_kind": "execute"},
-                "Fix the bug is waiting for your approval",
+                "A session is waiting for your approval",
                 None,
             ),
             # Only a permission alert carries the request its actions answer.
@@ -262,7 +203,7 @@ class TestPushDispatcher:
                     "request_id": "r:3:a1b2c3",
                     "request_tool_kind": "execute",
                 },
-                "Fix the bug finished its turn — tap to continue",
+                "A session finished its turn — tap to continue",
                 None,
             ),
         ],

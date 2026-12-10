@@ -32,9 +32,17 @@ enum class ChatStatusTone { Muted, Accent, Danger }
 
 data class ChatStatusLine(val text: String, val tone: ChatStatusTone)
 
-/** The top bar's second line: the first matching condition wins. */
-fun chatStatusLine(live: Boolean, state: ChatState, nowMs: Long): ChatStatusLine = when {
-    !live -> ChatStatusLine("Reconnecting…", ChatStatusTone.Muted)
+/**
+ * The top bar's second line: the first matching condition wins. [reconnecting]
+ * is the text while not live: the blocking state of the computer when there is one.
+ */
+fun chatStatusLine(
+    live: Boolean,
+    state: ChatState,
+    nowMs: Long,
+    reconnecting: String = "Reconnecting…",
+): ChatStatusLine = when {
+    !live -> ChatStatusLine(reconnecting, ChatStatusTone.Muted)
     state.requests.isNotEmpty() -> ChatStatusLine("Waiting for you", ChatStatusTone.Accent)
     state.status == ChatStatus.STARTING -> ChatStatusLine("Starting…", ChatStatusTone.Muted)
     state.status == ChatStatus.LOADING -> ChatStatusLine("Opening the session…", ChatStatusTone.Muted)

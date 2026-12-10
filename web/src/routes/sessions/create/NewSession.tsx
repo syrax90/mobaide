@@ -15,9 +15,10 @@ import { startAutoScan } from '../../../api/autoscanRepository';
 import { codexLogin } from '../../../api/codexAuthRepository';
 import { listWorktreeBases } from '../../../api/gitRepository';
 import {
+  createAgentCustomAgentType,
   createCustomAgentType,
+  deleteAgentCustomAgentType,
   deleteCustomAgentType,
-  listCustomAgentTypes,
 } from '../../../api/customAgentTypeRepository';
 import {
   listWorkspaces,
@@ -30,7 +31,7 @@ import {
   saveSessionModeOrder,
 } from '../../../api/sessionModeOrderRepository';
 import { ErrorState } from '../../../components/ErrorState';
-import { AgentBlockNotice, useAgentBlock } from '../../agents/AgentEncryption';
+import { AgentBlockNotice, useAgentBlock, useApprovalDialog } from '../../agents/AgentEncryption';
 import { trimTrailingSeparator } from '../../../lib/pathCompletion';
 import { queryKeys, wsBackedQueryOptions } from '../../../lib/queryKeys';
 import type { SessionResponse } from '../../../protocol/dto/session';
@@ -61,6 +62,7 @@ import { terminalPath } from '../terminalPath';
 import { CodexLoginDialog } from './CodexLoginDialog';
 import { ConfigStep, type WorktreeBasesView } from './ConfigStep';
 import { CreateCustomTypeDialog, DeleteCustomTypeDialog } from './CustomTypeDialogs';
+import { useCustomAgentTypes, type CustomTypesScope } from '../useCustomAgentTypes';
 import { ModeStep } from './ModeStep';
 import { WorkspaceStep } from './WorkspaceStep';
 import { effectiveWorktreeBase } from './worktreeBase';
@@ -77,6 +79,7 @@ import { ResumeSessionDialog } from './ResumeSessionDialog';
 import { parkAutoScanDraft, takeAutoScanDraft } from './autoScanDraft';
 import { useAutoScanSources } from './useAutoScanSources';
 import { useAutoScanTemplates } from './useAutoScanTemplates';
+import { useAgentName } from '../../../voice/useDictation';
 import {
   classifyAutoScanError,
   classifyCreateError,
@@ -139,6 +142,21 @@ function persistLaunchPrefs(
     // As above.
   }
 }
+
+/** Where a custom agent type change goes: the computer's own list, or the account's. */
+interface TypeTarget {
+  agentId: string;
+  scope: CustomTypesScope;
+}
+
+function customTypesKey(target: TypeTarget) {
+  return target.scope === 'agent'
+    ? queryKeys.agentCustomAgentTypes(target.agentId)
+    : queryKeys.customAgentTypes();
+}
+
+/** A type was saved before the probe said which list this computer uses. */
+const CHECKING_COMPUTER = 'Still checking this computer. Try again in a moment.';
 
 function currentUserId(): string | null {
   return useSessionStore.getState().session?.userId ?? null;
@@ -226,12 +244,8 @@ export function NewSession() {
   });
   // The secure channel refused the call: a Retry cannot help, the reason can.
   const block = useAgentBlock(resolvedAgentId);
-
-  const customTypes = useQuery({
-    queryKey: queryKeys.customAgentTypes(),
-    queryFn: listCustomAgentTypes,
-    ...wsBackedQueryOptions,
-  });
+  // Outside the block notice: an approval pins the computer and the notice goes.
+  const approval = useApprovalDialog();
 
   // Fetched with the first step, so the mode step already has it; the user
   // channel keeps it fresh after that (`session_mode_order.updated`).
@@ -276,6 +290,15 @@ export function NewSession() {
       cliModelsPending(query.state.data, 'codex') ? 2000 : false,
     ...wsBackedQueryOptions,
   });
+
+  // The custom agent types of this computer: its own list when it keeps one
+  // (PROTOCOL.md "Custom agent types on the agent"), else the account's.
+  const customTypes = useCustomAgentTypes(resolvedAgentId, {
+    probe: { data: capabilities.data, pending: capabilities.isPending },
+  });
+  const computerName = useAgentName(resolvedAgentId);
+  // The name of the computer that keeps the types, for the editor's note.
+  const typesComputer = customTypes.scope === 'agent' ? computerName : null;
 
   const location = useMemo(() => parseWizardLocation(searchParams), [searchParams]);
 
@@ -376,9 +399,9 @@ export function NewSession() {
       buildModeCards({
         capabilities: capabilities.data,
         workspace,
-        customTypes: customTypes.data ?? [],
+        customTypes: customTypes.types ?? [],
       }),
-    [capabilities.data, workspace, customTypes.data],
+    [capabilities.data, workspace, customTypes.types],
   );
 
   const orderedCards = useMemo(
@@ -710,7 +733,11 @@ export function NewSession() {
         return;
       }
       if (failure.kind === 'customTypeDeleted') {
-        // Refresh so the stale card disappears with the message.
+        // Refresh so the stale card disappears with the message: the list of
+        // this computer when it keeps one, and the account list.
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.agentCustomAgentTypes(resolvedAgentId),
+        });
         void queryClient.invalidateQueries({ queryKey: queryKeys.customAgentTypes() });
       }
       // Close the login dialog before reporting anything else. It is a native
@@ -765,26 +792,37 @@ export function NewSession() {
     },
   });
 
+  // Each change carries the list it was made in: the options of a pending
+  // mutation follow the current render, and the route can move to another
+  // computer meanwhile.
   const addType = useMutation({
-    mutationFn: createCustomAgentType,
-    onSuccess: async () => {
+    mutationFn: ({ input, agentId, scope }: TypeTarget & { input: { name: string; command: string } }) =>
+      scope === 'unknown'
+        ? Promise.reject(new Error(CHECKING_COMPUTER))
+        : scope === 'agent'
+          ? createAgentCustomAgentType(agentId, input)
+          : createCustomAgentType(input),
+    onSuccess: async (_type, target) => {
       setShowAddType(false);
       setTypeDialogError(null);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.customAgentTypes() });
+      await queryClient.invalidateQueries({ queryKey: customTypesKey(target) });
     },
     onError: (cause) => {
       setTypeDialogError(customTypeErrorMessage(cause));
     },
   });
 
+  // On a computer that keeps its own list, a delete keeps the saved shortcuts of
+  // the kind: another computer can have a type with the same ID.
   const removeType = useMutation({
-    mutationFn: deleteCustomAgentType,
-    onSuccess: async (_result, typeId) => {
+    mutationFn: ({ typeId, agentId, scope }: TypeTarget & { typeId: string }) =>
+      scope === 'agent' ? deleteAgentCustomAgentType(agentId, typeId) : deleteCustomAgentType(typeId),
+    onSuccess: async (_result, target) => {
       setDeleteTarget(null);
       setTypeDialogError(null);
       // The selected mode may have just disappeared; the clamp effect handles it.
-      if (location.mode === `custom_${typeId}`) go({ step: 'mode', mode: null }, true);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.customAgentTypes() });
+      if (location.mode === `custom_${target.typeId}`) go({ step: 'mode', mode: null }, true);
+      await queryClient.invalidateQueries({ queryKey: customTypesKey(target) });
     },
     onError: (cause) => {
       setTypeDialogError(customTypeErrorMessage(cause));
@@ -947,7 +985,7 @@ export function NewSession() {
         <p className="page-note state-loading">Loading workspaces…</p>
       ) : workspaces.isError ? (
         block !== null ? (
-          <AgentBlockNotice block={block} />
+          <AgentBlockNotice block={block} onApproveFromOtherDevice={approval.open} />
         ) : (
           <ErrorState
             message="Failed to load workspaces."
@@ -1020,7 +1058,7 @@ export function NewSession() {
           }}
           onDeleteCustomType={(mode) => {
             const id = customSessionTypeId(mode);
-            const match = customTypes.data?.find((type) => type.id === id);
+            const match = customTypes.types?.find((type) => type.id === id);
             if (id !== null && match !== undefined) {
               setTypeDialogError(null);
               setDeleteTarget({ id, name: match.name });
@@ -1030,6 +1068,7 @@ export function NewSession() {
           onBack={() => {
             go({ step: 'workspace', mode: null });
           }}
+          localCustomTypes={customTypes.scope === 'agent'}
         />
       ) : location.mode !== null ? (
         <ConfigStep
@@ -1038,7 +1077,7 @@ export function NewSession() {
           selection={location.selection}
           workspace={workspace}
           capabilities={capabilities.data}
-          customTypes={customTypes.data ?? []}
+          customTypes={customTypes.types ?? []}
           worktreeBases={worktreeBases}
           submitting={submitting}
           error={error}
@@ -1119,8 +1158,9 @@ export function NewSession() {
         <CreateCustomTypeDialog
           busy={addType.isPending}
           error={typeDialogError}
+          computerName={typesComputer}
           onSubmit={(input) => {
-            addType.mutate(input);
+            addType.mutate({ input, agentId: resolvedAgentId, scope: customTypes.scope });
           }}
           onCancel={() => {
             setShowAddType(false);
@@ -1133,14 +1173,21 @@ export function NewSession() {
           name={deleteTarget.name}
           busy={removeType.isPending}
           error={typeDialogError}
+          computerName={typesComputer}
           onConfirm={() => {
-            removeType.mutate(deleteTarget.id);
+            removeType.mutate({
+              typeId: deleteTarget.id,
+              agentId: resolvedAgentId,
+              scope: customTypes.scope,
+            });
           }}
           onCancel={() => {
             setDeleteTarget(null);
           }}
         />
       )}
+
+      {approval.dialog}
     </section>
   );
 }

@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import { listCustomAgentTypes } from '../../api/customAgentTypeRepository';
 import { listSessions } from '../../api/sessionRepository';
 import { ErrorState } from '../../components/ErrorState';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
@@ -25,6 +24,7 @@ import {
 import { newSessionPath } from './terminalPath';
 import { useAutoResume } from './useAutoResume';
 import { useStopSession } from './useStopSession';
+import { useCustomAgentTypes } from './useCustomAgentTypes';
 
 interface SessionListProps {
   agentId: string;
@@ -53,11 +53,8 @@ export function SessionList({ agentId, online }: SessionListProps) {
     ...wsBackedQueryOptions,
   });
 
-  const customTypes = useQuery({
-    queryKey: queryKeys.customAgentTypes(),
-    queryFn: listCustomAgentTypes,
-    ...wsBackedQueryOptions,
-  });
+  // The list of this computer: its own for an agent that keeps one, else the account's.
+  const customTypes = useCustomAgentTypes(agentId);
 
   // Passing `undefined` while offline leaves the module-level attempt
   // unclaimed, so auto-resume still fires once the agent returns. A disabled
@@ -72,7 +69,7 @@ export function SessionList({ agentId, online }: SessionListProps) {
     },
   });
 
-  const names = customTypeNameMap(customTypes.data);
+  const names = customTypeNameMap(customTypes.types);
 
   return (
     <>

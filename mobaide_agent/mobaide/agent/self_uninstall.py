@@ -91,6 +91,10 @@ PREFIX_ENTRIES: tuple[str, ...] = (
     # copy kept of an unreadable templates file.
     "autoscan_templates.json",
     "autoscan_templates.json.bak",
+    # The custom agent types of this computer and the copy kept of an
+    # unreadable file (mobaide/agent/custom_types/store.py).
+    "custom_agent_types.json",
+    "custom_agent_types.json.bak",
     # The agent key, the device list and the pairing-secret hashes of the
     # secure channel (mobaide/secure_channel/store.py).
     "secure_channel",

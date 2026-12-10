@@ -93,7 +93,7 @@ struct ChatScreen: View {
     private var cwd: String? { model.state.cwd ?? sessionRow?.cwd }
 
     private var statusTone: PixelTone {
-        if model.sessionClosed || model.phase == .stopped { return .muted }
+        if model.sessionClosed || model.phase == .stopped || !model.isLive { return .muted }
         if model.phase == .error { return .danger }
         return SessionDisplay.stateTone(sessionRow?.state ?? "starting")
     }
@@ -116,7 +116,12 @@ struct ChatScreen: View {
                 dock.layoutPriority(1)
             }
             if !model.isLive && !model.sessionClosed {
-                ChatOverlayChip(text: container.reconnectingText())
+                // As on the terminal: the full notice in place of the chip.
+                if container.connectedAgentSecureBlock == .encryptedOnly {
+                    SecureChannelBlockBanner(container: container, only: { $0 == .encryptedOnly })
+                } else {
+                    ChatOverlayChip(text: container.reconnectingText())
+                }
             }
             SideDrawer(isOpen: $drawerOpen, dragTranslation: drawerDrag) {
                 SessionsPanel(
@@ -280,7 +285,13 @@ struct ChatScreen: View {
             .accessibilityIdentifier("chat-sessions-button")
         }
         ToolbarItem(placement: .principal) {
-            ChatTitleView(title: title, tone: statusTone, model: model)
+            ChatTitleView(
+                title: title,
+                tone: statusTone,
+                model: model,
+                // Read only when needed: the block lookup reads the keychain.
+                reconnecting: model.isLive ? "Reconnecting…" : container.reconnectingText()
+            )
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if let usage = model.state.usage, usage.fraction != nil {
@@ -632,6 +643,8 @@ private struct ChatTitleView: View {
     let title: String
     let tone: PixelTone
     let model: ChatSessionModel
+    /// The line while the chat is not live: the secure channel block when there is one.
+    let reconnecting: String
 
     @Environment(\.mobaideColors) private var colors
 
@@ -647,14 +660,14 @@ private struct ChatTitleView: View {
             }
             if model.isRunning && model.isLive && model.state.requests.isEmpty && !model.state.cancelling {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    statusText(ChatStatusLine.text(for: model, now: context.date))
+                    statusText(ChatStatusLine.text(for: model, now: context.date, reconnecting: reconnecting))
                 }
             } else {
-                statusText(ChatStatusLine.text(for: model, now: Date()))
+                statusText(ChatStatusLine.text(for: model, now: Date(), reconnecting: reconnecting))
             }
         }
         .accessibilityElement(children: .combine)
-        .onChange(of: ChatStatusLine.text(for: model, now: nil).text) { _, status in
+        .onChange(of: ChatStatusLine.text(for: model, now: nil, reconnecting: reconnecting).text) { _, status in
             AccessibilityNotification.Announcement(status).post()
         }
     }
@@ -672,9 +685,13 @@ private struct ChatTitleView: View {
 @MainActor
 enum ChatStatusLine {
     /// With no `now` the running line leaves out the elapsed time.
-    static func text(for model: ChatSessionModel, now: Date?) -> (text: String, tone: PixelTone?) {
+    static func text(
+        for model: ChatSessionModel,
+        now: Date?,
+        reconnecting: String = "Reconnecting…"
+    ) -> (text: String, tone: PixelTone?) {
         if model.sessionClosed { return ("Session closed", nil) }
-        if !model.isLive { return ("Reconnecting…", nil) }
+        if !model.isLive { return (reconnecting, nil) }
         if model.forking { return ("Forking the chat…", nil) }
         if !model.state.requests.isEmpty { return ("Waiting for you", .accent) }
         switch model.phase {

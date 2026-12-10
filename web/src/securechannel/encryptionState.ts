@@ -3,6 +3,7 @@
  * this device and from what its connections learned inside the channel.
  */
 import { useSecureChannelStore, KEY_CHANGED_AFTER_FAILURES, type KeysStatus } from './runtime';
+import { useStrictModeStore } from './strictMode';
 
 export type AgentEncryption =
   /** The keys of the account are still loading: show nothing yet. */
@@ -23,6 +24,11 @@ export type AgentEncryption =
   | { kind: 'encrypted'; fingerprint: string }
   /** Another account of this device pinned a key for this agent: no plaintext. */
   | { kind: 'otherAccount' }
+  /**
+   * No pin, and the agent refused a plaintext try as an agent in strict mode
+   * (PROTOCOL.md "Secure channel strict mode"): only an enrolled device gets in.
+   */
+  | { kind: 'strictRequired' }
   /** No pin, and the agent can use the secure channel. */
   | { kind: 'canSecure' }
   /** No pin, and the agent is too old, or its version is unknown. */
@@ -45,6 +51,8 @@ export interface EncryptionFacts {
   /** Agent ID to the name of the device whose approval is on the way. */
   approvalPending?: ReadonlyMap<string, string>;
   handshakeFailures: ReadonlyMap<string, number>;
+  /** Agents with no pin whose relay said "strict mode" (a hint: it selects text only). */
+  strictRequired?: ReadonlySet<string>;
 }
 
 const SECURE_CHANNEL_MIN_PROTOCOL_VERSION = 8;
@@ -55,6 +63,7 @@ export function agentEncryption(agent: EncryptionSubject, facts: EncryptionFacts
   const fingerprint = facts.pinned.get(agent.agentId);
   if (fingerprint === undefined) {
     if (facts.pinnedElsewhere?.has(agent.agentId) === true) return { kind: 'otherAccount' };
+    if (facts.strictRequired?.has(agent.agentId) === true) return { kind: 'strictRequired' };
     return (agent.agentProtocolVersion ?? 0) >= SECURE_CHANNEL_MIN_PROTOCOL_VERSION
       ? { kind: 'canSecure' }
       : { kind: 'updateComputer' };
@@ -85,7 +94,8 @@ export function isBlockingEncryption(state: AgentEncryption): boolean {
     state.kind === 'removed' ||
     state.kind === 'approvalPending' ||
     state.kind === 'browsersRefused' ||
-    state.kind === 'keyChanged'
+    state.kind === 'keyChanged' ||
+    state.kind === 'strictRequired'
   );
 }
 
@@ -97,6 +107,7 @@ export function useAgentEncryption(agent: EncryptionSubject): AgentEncryption {
   const browsersRefused = useSecureChannelStore((state) => state.browsersRefused);
   const approvalPending = useSecureChannelStore((state) => state.approvalPending);
   const handshakeFailures = useSecureChannelStore((state) => state.handshakeFailures);
+  const strictRequired = useStrictModeStore((state) => state.refused);
   return agentEncryption(agent, {
     keys,
     pinned,
@@ -105,5 +116,6 @@ export function useAgentEncryption(agent: EncryptionSubject): AgentEncryption {
     browsersRefused,
     approvalPending,
     handshakeFailures,
+    strictRequired,
   });
 }

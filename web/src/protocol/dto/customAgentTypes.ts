@@ -1,11 +1,15 @@
 /**
- * Outbound custom-agent-type wire shapes, pinned by
- * `tests/protocol_fixtures/dto/central/CreateCustomAgentTypeRequest.json`.
+ * Custom-agent-type wire shapes, pinned by
+ * `tests/protocol_fixtures/dto/central/CreateCustomAgentTypeRequest.json` and
+ * the agent's own list (PROTOCOL.md "Custom agent types on the agent"):
+ * `dto/agent/CustomAgentTypesResponse.json`.
  *
- * `z.strictObject` for the same reason as `./sessionCreate`: these are requests,
- * so an unexpected key is a bug on this side rather than a newer server.
+ * `z.strictObject` for the same reason as `./sessionCreate`: requests, so an
+ * unexpected key is a bug on this side rather than a newer server. The answers
+ * are `z.looseObject`, like every other inbound shape.
  */
 import { z } from 'zod';
+import { customAgentTypeSchema } from './userEvents';
 
 /** `central_server/custom_agent_types/models.py::MAX_TYPE_NAME`. */
 export const MAX_TYPE_NAME_LENGTH = 60;
@@ -40,3 +44,16 @@ export const createCustomAgentTypeRequestSchema = z.strictObject({
 export type CreateCustomAgentTypeRequestWire = z.infer<
   typeof createCustomAgentTypeRequestSchema
 >;
+
+/** 12 lowercase hex characters; the session kind of the type is `custom_` + this ID. */
+export const CUSTOM_TYPE_ID_PATTERN = /^[0-9a-f]{12}$/;
+
+/**
+ * `GET /api/custom-agent-types` on the agent, and the payload of its
+ * `custom_agent_types.changed` event.
+ */
+export const agentCustomAgentTypesSchema = z.looseObject({
+  types: z.array(customAgentTypeSchema),
+});
+
+export type AgentCustomAgentTypesWire = z.infer<typeof agentCustomAgentTypesSchema>;

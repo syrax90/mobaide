@@ -38,8 +38,20 @@ import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.ui.theme.MobaideTheme
 
+/** The texts of custom agent types; the same words on iOS and the web. */
+object CustomAgentTypesCopy {
+    const val ADD_HINT_ACCOUNT = "Name + launch command, synced to your account"
+    const val ADD_HINT_LOCAL = "Name + launch command, saved on this computer"
+
+    fun savedOn(computer: String) = "Saved on $computer. Other computers have their own list."
+
+    fun deleteLocal(name: String, computer: String) =
+        "Delete \"$name\" from $computer? Saved shortcuts stay. Running sessions are not affected."
+}
+
 /**
- * Bottom-sheet editor for an account-scoped custom AI agent type. A null
+ * Bottom-sheet editor for a custom AI agent type of the account, or of the
+ * connected computer when it keeps its own list ([ownerNote]). A null
  * [target] creates a new type; otherwise the sheet edits it in place.
  *
  * Drafts are local, keyed on the target's identity, and survive rotation via
@@ -56,6 +68,8 @@ fun CustomAgentTypeEditorSheet(
     onSave: (name: String, command: String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Where the type is kept, for a computer that keeps its own list; null for the account list. */
+    ownerNote: String? = null,
 ) {
     var name by rememberSaveable(target?.id) { mutableStateOf(target?.name ?: "") }
     var command by rememberSaveable(target?.id) { mutableStateOf(target?.command ?: "") }
@@ -98,6 +112,14 @@ fun CustomAgentTypeEditorSheet(
                 text = if (target == null) "New custom agent" else "Edit custom agent",
                 style = MaterialTheme.typography.titleLarge,
             )
+            ownerNote?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("custom_type_owner_note"),
+                )
+            }
 
             OutlinedTextField(
                 colors = PixelTextFieldDefaults.colors(),
@@ -196,6 +218,7 @@ private fun CustomAgentTypeEditorSheetEditPreview() {
             saving = false,
             onSave = { _, _ -> },
             onDismiss = {},
+            ownerNote = "Saved on MacBook Pro. Other computers have their own list.",
         )
     }
 }

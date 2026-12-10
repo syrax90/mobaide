@@ -144,6 +144,8 @@ def _read_json(path: Path) -> object | None:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+    except UnicodeDecodeError as exc:
+        raise SecureStoreError(f"{path.name} is damaged") from exc
     except OSError as exc:
         raise SecureStoreError(f"cannot read {path.name}: {exc.strerror or exc}") from exc
     try:
@@ -577,18 +579,36 @@ class SecureSettings:
     def strict_mode(self) -> bool:
         return self._refresh().get("mode", MODE_COMPATIBLE) != MODE_COMPATIBLE
 
-    def set_refuse_browsers(self, refuse: bool) -> None:
+    def set_refuse_browsers(self, refuse: bool) -> bool:
+        return self._update({"refuse_browsers": bool(refuse)})
+
+    def set_strict_mode(self, strict: bool) -> bool:
+        return self._update({"mode": MODE_STRICT if strict else MODE_COMPATIBLE})
+
+    def _update(self, changes: dict[str, object]) -> bool:
+        """Apply ``changes``. True when a damaged file was set aside first."""
         path = self._directory / SETTINGS_FILE
         with _locked(self._directory):
-            raw = _read_json(path)
-            if raw is not None and not isinstance(raw, dict):
-                raise SecureStoreError(f"{SETTINGS_FILE} is damaged")
-            values = dict(raw or {})
-            values["refuse_browsers"] = bool(refuse)
+            raw: object = None
+            try:
+                raw = _read_json(path)
+                damaged = raw is not None and not isinstance(raw, dict)
+            except SecureStoreError as exc:
+                if not isinstance(exc.__cause__, ValueError):
+                    raise
+                damaged = True
+            if damaged:
+                # A damaged file reads as the safe values. Keep it aside and
+                # start from those, so only the value asked for changes and
+                # the user can still leave strict mode.
+                os.replace(path, path.with_name(SETTINGS_FILE + ".bak"))
+                raw = dict(_SAFE_SETTINGS)
+            values = {**(raw if isinstance(raw, dict) else {}), **changes}
             _write_private(path, values)
             self._values = values
             self._stamp = _stamp(path)
             self._loaded = True
+            return damaged
 
 
 def _secret_hash(secret: bytes) -> str:

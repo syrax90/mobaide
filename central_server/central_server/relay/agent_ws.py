@@ -31,7 +31,7 @@ from .envelope import (
     encode,
 )
 from . import secure_ws
-from .mobile_ws import notify_plaintext_streams
+from .mobile_ws import close_plaintext_for_strict_agent, notify_plaintext_streams
 from .routing import (
     AGENT_UNINSTALL_TYPE,
     WS_CLOSE_AGENT_TRANSIENT_OFFLINE,
@@ -169,6 +169,17 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         isinstance(handshake_capabilities, dict)
         and handshake_capabilities.get("secure_channel") is True
     )
+    conn.strict_mode = (
+        isinstance(handshake_capabilities, dict)
+        and handshake_capabilities.get("strict_mode") is True
+    )
+    conn.custom_agent_types = (
+        isinstance(handshake_capabilities, dict)
+        and handshake_capabilities.get("custom_agent_types") is True
+    )
+    if conn.strict_mode:
+        # Plaintext clients that outlived the previous tunnel.
+        close_plaintext_for_strict_agent(routing, agent_id)
     # Secure connections that outlived the previous tunnel carry connection
     # IDs this one never saw: close them so each device runs a new handshake.
     secure_ws.close_all_for_agent(routing, agent_id)
@@ -443,6 +454,15 @@ async def _handle_control_json(
 
     elif msg_type == "user_event":
         _handle_user_event(websocket, agent_id, ctrl, routing)
+
+    elif msg_type == "secure_mode":
+        strict = ctrl.get("strict")
+        conn = routing.get_agent(agent_id)
+        if isinstance(strict, bool) and conn is not None and conn.websocket is websocket:
+            conn.strict_mode = strict
+            logger.info("agent_tunnel.secure_mode agent_id=%s strict=%s", agent_id, strict)
+            if strict:
+                close_plaintext_for_strict_agent(routing, agent_id)
 
     elif msg_type == "secure_close":
         secure_ws.close_from_agent(

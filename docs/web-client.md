@@ -485,9 +485,8 @@ purge asks peers one final time before running.
 ### Custom agent types and Auto Scan launch
 
 Custom agent types are listed, launched, created and deleted here; editing
-is CLA-231. A launch sends only `cli: "custom_<id>"` — the relay resolves the
-stored command server-side, and the agent-direct REST path rejects custom
-kinds outright. The Auto Scan branch posts to `/api/autoscan/start` and
+is CLA-231. Types are read from the agent (`/api/custom-agent-types`, `custom_agent_types.changed`). A launch sends only `cli: "custom_<id>"` — the agent resolves the
+command from its own list. The Auto Scan branch posts to `/api/autoscan/start` and
 returns to the list; its monitor screen is WEB-10. Agents with `capabilities.autoscan` get the source-and-agent wizard step described in [features.md](features.md#auto-scan-mode). Older agents keep the Linear + Claude panel.
 
 ## Agents and pairing (WEB-08)
@@ -1442,8 +1441,7 @@ a closed tab shows nothing, because there is no background delivery to reconcile
 against.
 
 It listens on the **user-events** channel, not the agent bus. That payload is
-the slim `{session_id, reason, title?, project_name?, exit_reason?, kind?, kind_label?, request_id?, request_tool_kind?, agent_id}`
-and the channel is account-wide, so a browser — the first client that
+the slim wake notice `{session_id, reason, request_id?, request_tool_kind?, agent_id}`: it carries no title or workspace name (compatible mode adds the old plaintext copy for old apps). Web builds the alert text from the agent's session row over the secure channel. The channel is account-wide, so a browser — the first client that
 routinely holds several agents — is alerted about all of them rather than
 only the one whose list is open. Consuming both channels would double-post.
 
@@ -1456,9 +1454,7 @@ re-raising an alert from a latched field.
 
 `notifications/attentionContent.ts` is a byte-for-byte port of the same map iOS,
 Android and `central_server/push/content.py` carry, em dashes included.
-One exception: push text never names a custom agent type. Custom kinds read
-"Agent session" in APNs pushes, because the privacy policy lists only the CLI
-title and workspace name as alert content. Local notifications use the custom name.
+One exception: push text never names a custom agent type, or any title or workspace. The relay builds every push from the reason only, with the label "A session". Local notifications use the full text from the session row.
 With no title and no workspace, the label names the kind ("Codex session",
 "Terminal session"); no `kind` reads "Claude session".
 

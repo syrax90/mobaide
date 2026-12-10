@@ -103,6 +103,7 @@ import com.mobaide.app.ui.terminal.SaveTemplateDialog
 import com.mobaide.app.ui.terminal.TemplatesPickerSheet
 import com.mobaide.app.ui.terminal.TerminalOverflowMenu
 import com.mobaide.app.ui.securechannel.reconnectingText
+import com.mobaide.app.ui.securechannel.strictModeBlocks
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
@@ -137,6 +138,8 @@ fun ChatScreen(
     onOpenGitSync: () -> Unit = {},
     onOpenGitBranches: (workspaceName: String) -> Unit = {},
     onOpenGitRebase: () -> Unit = {},
+    /** Shown under the reconnect pill while the chat is not live: the steps of a computer that refuses this device. */
+    connectionNotice: @Composable () -> Unit = {},
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val composer by viewModel.composer.collectAsStateWithLifecycle()
@@ -249,13 +252,14 @@ fun ChatScreen(
             value = System.currentTimeMillis()
         }
     }
-    val statusLine = remember(ui.live, ui.state, ui.sessionClosed, ui.forking, now) {
+    val reconnecting = reconnectingText()
+    val statusLine = remember(ui.live, ui.state, ui.sessionClosed, ui.forking, now, reconnecting) {
         if (ui.sessionClosed) {
             ChatStatusLine("Session closed", ChatStatusTone.Muted)
         } else if (ui.forking && ui.live) {
             ChatStatusLine("Forking the chat…", ChatStatusTone.Muted)
         } else {
-            chatStatusLine(ui.live, ui.state, now)
+            chatStatusLine(ui.live, ui.state, now, reconnecting)
         }
     }
 
@@ -406,6 +410,8 @@ fun ChatScreen(
                     val status = ui.status
                     Box(modifier = Modifier.fillMaxSize().dismissKeyboardOnTap()) {
                         when {
+                            // A refused device never loads: the strict notice says why.
+                            !ui.loaded && strictModeBlocks() -> Unit
                             !ui.loaded -> ChatLoadingState("Opening the session…")
                             ui.items.isEmpty() && status == ChatStatus.STARTING ->
                                 ChatLoadingState(if (agentName.isBlank()) "Starting…" else "Starting $agentName…")
@@ -443,7 +449,10 @@ fun ChatScreen(
                             .align(Alignment.BottomEnd)
                             .padding(12.dp),
                     )
-                    if (!ui.live && ui.loaded && !ui.sessionClosed) ReconnectingBanner()
+                    // Composed while live too, so the dialogs of an enrolment that the
+                    // notice started outlive the reconnect; the notice also shows
+                    // before the first load, because a refused device never loads.
+                    if (!ui.sessionClosed) ReconnectingBanner(pill = ui.loaded && !ui.live, notice = connectionNotice)
                 }
                 ChatDockArea(
                     ui = ui,
@@ -892,26 +901,30 @@ private fun ChatStartError(
     }
 }
 
-/** Same pill as the terminal's: it floats over the timeline and keeps its place. */
+/** Same pill as the terminal's: it floats over the timeline and keeps its place, with [notice] under it. */
 @Composable
-private fun ReconnectingBanner() {
-    Box(
+private fun ReconnectingBanner(pill: Boolean, notice: @Composable () -> Unit) {
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(12.dp),
-        contentAlignment = Alignment.TopCenter,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .background(PxDarkSurface)
-                .pixelFrame(PxDarkRule)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-        ) {
-            Text(
-                text = reconnectingText().chromeCaps(),
-                color = PxDarkText,
-                style = MaterialTheme.typography.labelMedium,
-            )
+        if (pill && !strictModeBlocks()) {
+            Box(
+                modifier = Modifier
+                    .background(PxDarkSurface)
+                    .pixelFrame(PxDarkRule)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = reconnectingText().chromeCaps(),
+                    color = PxDarkText,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
         }
+        notice()
     }
 }

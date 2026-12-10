@@ -55,10 +55,13 @@ import com.mobaide.app.data.network.dto.cliKnown
 import com.mobaide.app.data.network.dto.cliModelDetails
 import com.mobaide.app.data.network.dto.cliModels
 import com.mobaide.app.data.network.dto.cliModelsPending
+import com.mobaide.app.data.network.dto.customAgentTypesLocal
 import com.mobaide.app.data.network.dto.gitCapability
+import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AutoScanRejectedException
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.AutoScanTemplateException
+import com.mobaide.app.data.repository.ComputerCustomTypesRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.GitRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
@@ -71,6 +74,7 @@ import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.ui.autoscan.autoScanAgentName
 import com.mobaide.app.ui.common.PathSuggestionsController
 import com.mobaide.app.ui.common.PathSuggestionsUi
+import com.mobaide.app.ui.voice.DEFAULT_AGENT_NAME
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -86,6 +90,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -399,6 +405,10 @@ data class CreateSessionUiState(
     val typeEditorSaving: Boolean = false,
     val deleteTypeTarget: CustomAgentTypeDto? = null,
     val deleteTypeInFlight: Boolean = false,
+    // The connected computer keeps its own custom agent types: [customTypes]
+    // is its list, and the editor and the delete act on it, not on the account.
+    val computerTypes: Boolean = false,
+    val computerName: String = "",
 )
 
 /** The mode-picker cards, built-in and custom, in the account's order. */
@@ -890,6 +900,8 @@ class CreateSessionViewModel @Inject constructor(
     pathSuggestionRepository: PathSuggestionRepository,
     private val gitRepository: GitRepository,
     private val linearMetadataRepository: LinearMetadataRepository,
+    private val computerCustomTypes: ComputerCustomTypesRepository,
+    agentRepository: AgentRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CreateSessionUiState())
@@ -1087,6 +1099,18 @@ class CreateSessionViewModel @Inject constructor(
                 ) {
                     loadBaseBranches(name, silent = true)
                 }
+            }
+        }
+
+        viewModelScope.launch {
+            // The agent list can load after the type lists, so the name follows it too.
+            val agentName = agentRepository.observeAgents().map { agents ->
+                agents.firstOrNull { it.agent_id == tokenStore.getAgentId() }?.name?.takeIf { it.isNotBlank() }
+                    ?: DEFAULT_AGENT_NAME
+            }
+            combine(computerCustomTypes.state, agentName, ::Pair).collect { (computer, name) ->
+                val onComputer = computer != null && computer.agentId == tokenStore.getAgentId()
+                _uiState.update { it.copy(computerTypes = onComputer, computerName = name) }
             }
         }
 
@@ -1458,6 +1482,9 @@ class CreateSessionViewModel @Inject constructor(
                     )
                 }
                 ensureBaseBranches()
+                val typesLocal = version.customAgentTypesLocal()
+                computerCustomTypes.applyCapability(typesLocal)
+                if (typesLocal) refreshComputerTypes()
                 // The step can open before the probe answers; its templates
                 // need the capability, so they load once it arrives.
                 val now = _uiState.value
@@ -2968,11 +2995,11 @@ class CreateSessionViewModel @Inject constructor(
     fun submitCustomShell() = submitPlainTerminal(cli = null)
 
     /**
-     * Launch a session of an account-scoped custom agent type — the same
-     * plain-terminal semantics as [submitCustomShell] including the worktree
-     * toggle, except the request carries `cli = "custom_<id>"`. Only the
-     * type id goes on the wire; the relay resolves the stored command
-     * server-side.
+     * Launch a session of a custom agent type — the same plain-terminal
+     * semantics as [submitCustomShell] including the worktree toggle, except
+     * the request carries `cli = "custom_<id>"`. Only the type id goes on the
+     * wire; the command comes from the computer's own list, or the relay's
+     * command for an agent without one.
      */
     private fun submitCustomAgent(typeId: String) =
         submitPlainTerminal(cli = "custom_$typeId")
@@ -3061,13 +3088,15 @@ class CreateSessionViewModel @Inject constructor(
             _uiState.update { it.copy(typeEditorSaving = true, typeEditorError = null) }
             try {
                 val target = editor.target
-                if (target == null) {
-                    customAgentTypesRepository.createType(trimmedName, trimmedCommand)
-                } else {
+                val onComputer = _uiState.value.computerTypes
+                when {
+                    target == null && onComputer -> computerCustomTypes.create(trimmedName, trimmedCommand)
+                    target == null -> customAgentTypesRepository.createType(trimmedName, trimmedCommand)
                     // Both fields are always sent: the server treats an
                     // unchanged value as fine, while `{}` is a 422 — this
                     // avoids dirty-tracking without hitting that edge.
-                    customAgentTypesRepository.updateType(target.id, trimmedName, trimmedCommand)
+                    onComputer -> computerCustomTypes.update(target.id, trimmedName, trimmedCommand)
+                    else -> customAgentTypesRepository.updateType(target.id, trimmedName, trimmedCommand)
                 }
                 // Completion is scoped to the editor this save started from:
                 // if the sheet was dismissed and reopened for another target
@@ -3107,20 +3136,30 @@ class CreateSessionViewModel @Inject constructor(
     fun dismissDeleteType() = _uiState.update { it.copy(deleteTypeTarget = null) }
 
     /**
-     * Pessimistic delete (destructive: the server cascades the type's saved
-     * shortcuts). A 403 means the type is already gone elsewhere — treat it
-     * as success and reconcile via refresh.
+     * Pessimistic delete. On the account list it is destructive (the server
+     * cascades the type's saved shortcuts), and a 403 means the type is
+     * already gone elsewhere. On a computer that keeps its own list only that
+     * computer loses the type, the shortcuts stay, and a 404 means it is gone.
+     * Both "gone" answers count as success and reconcile via refresh.
      */
     fun confirmDeleteType() {
         val target = _uiState.value.deleteTypeTarget ?: return
         if (_uiState.value.deleteTypeInFlight) return
+        val onComputer = _uiState.value.computerTypes
         viewModelScope.launch {
             _uiState.update { it.copy(deleteTypeInFlight = true) }
             try {
-                customAgentTypesRepository.deleteType(target.id)
+                if (onComputer) {
+                    computerCustomTypes.delete(target.id)
+                } else {
+                    customAgentTypesRepository.deleteType(target.id)
+                }
                 _uiState.update { it.copy(deleteTypeTarget = null, deleteTypeInFlight = false) }
             } catch (e: Exception) {
-                if (e is ApiException && e.code == 403) {
+                if (onComputer && e is ApiException && e.code == 404) {
+                    _uiState.update { it.copy(deleteTypeTarget = null, deleteTypeInFlight = false) }
+                    refreshComputerTypes()
+                } else if (e is ApiException && e.code == 403) {
                     _uiState.update { it.copy(deleteTypeTarget = null, deleteTypeInFlight = false) }
                     try {
                         customAgentTypesRepository.refreshTypes()
@@ -3137,6 +3176,19 @@ class CreateSessionViewModel @Inject constructor(
                         )
                     }
                 }
+            }
+        }
+    }
+
+    /** Reads the list of a computer that keeps its own types. */
+    private fun refreshComputerTypes() {
+        viewModelScope.launch {
+            try {
+                computerCustomTypes.refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The list stays as the last event left it.
             }
         }
     }
@@ -3254,14 +3306,20 @@ class CreateSessionViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(submitting = false, error = "This agent type was deleted")
                     }
-                    try {
-                        customAgentTypesRepository.refreshTypes()
-                    } catch (_: Exception) {
-                        // Reconciled on the next user-events connect instead.
+                    if (_uiState.value.computerTypes) {
+                        refreshComputerTypes()
+                    } else {
+                        try {
+                            customAgentTypesRepository.refreshTypes()
+                        } catch (_: Exception) {
+                            // Reconciled on the next user-events connect instead.
+                        }
                     }
                 } else {
+                    // The agent's own reason, not the raw HTTP body.
+                    val reason = (e as? ApiException)?.let { extractDetail(it.errorBody) } ?: e.message
                     _uiState.update {
-                        it.copy(submitting = false, error = "Failed to create session: ${e.message}")
+                        it.copy(submitting = false, error = "Failed to create session: $reason")
                     }
                 }
             }

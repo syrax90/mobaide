@@ -11,6 +11,8 @@ enum SecureChannelCloseCode {
     static let openRefused: UInt16 = 4024
     static let timeout: UInt16 = 4027
     static let unavailable: UInt16 = 4028
+    /// The agent is in strict mode: the relay closed a plaintext connection.
+    static let secureChannelRequired: UInt16 = 4026
     static let agentOffline: UInt16 = 4012
     /// Used by this client when it replaces a connection after a pin change.
     static let rerouted: UInt16 = 1012
@@ -61,6 +63,11 @@ enum SecureChannelReport: Sendable, Equatable {
     case keysUnreadable
     /// The key store answered again after `keysUnreadable`.
     case keysReadable
+    /// The agent refused a plaintext connection (`4026`, or `403`
+    /// `secure_channel_required`): it serves only enrolled devices.
+    case secureChannelRequired(agentId: String)
+    /// A plaintext connection of that agent carried data again.
+    case plaintextServed(agentId: String)
 }
 
 protocol SecureChannelReporting: Sendable {

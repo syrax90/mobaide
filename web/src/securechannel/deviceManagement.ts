@@ -33,9 +33,18 @@ export interface SecureDevice {
 export interface SecureDeviceList {
   devices: SecureDevice[];
   refuseBrowsers: boolean;
+  /**
+   * The mode (PROTOCOL.md "Secure channel strict mode"). `null`: an agent from
+   * before strict mode sent no `strict_mode` key, so the client shows no switch
+   * and never sends one.
+   */
+  strictMode: boolean | null;
   /** The device key of this device, as the agent knows it. */
   thisDevice: string;
 }
+
+/** A browser asked to turn strict mode off: only a phone or the computer can. */
+export const BROWSERS_CANNOT_WEAKEN = 'browsers_cannot_weaken';
 
 function detailOf(body: unknown): string | null {
   if (typeof body !== 'object' || body === null) return null;
@@ -95,6 +104,7 @@ export async function listSecureDevices(agentId: string): Promise<SecureDeviceLi
   return {
     devices: devices.map(asSecureDevice).filter((device) => device !== null),
     refuseBrowsers: body?.refuse_browsers === true,
+    strictMode: typeof body?.strict_mode === 'boolean' ? body.strict_mode : null,
     thisDevice: typeof body?.this_device === 'string' ? body.this_device : '',
   };
 }
@@ -164,23 +174,63 @@ export async function removeSecureDevice(
 }
 
 /**
- * The browser setting. Never queued: a failure throws, the switch shows the
- * agent's value again, and the caller says why. Answers with the value that
- * the agent keeps.
+ * The settings order (`PUT /api/secure/settings`). Never queued: a failure
+ * throws, the switch shows the agent's value again, and the caller says why.
+ * Answers with the body that the agent keeps.
  */
-export async function setRefuseBrowsers(agentId: string, refuse: boolean): Promise<boolean> {
+async function putSecureSettings(
+  agentId: string,
+  settings: { refuse_browsers: boolean } | { strict_mode: boolean; refuse_browsers?: true },
+): Promise<{ refuse_browsers?: unknown; strict_mode?: unknown } | null | undefined> {
   const response = await sendAgentRequest(agentId, {
     method: 'PUT',
     path: SECURE_SETTINGS_PATH,
-    body: { refuse_browsers: refuse },
+    body: settings,
     requestId: randomRequestId(),
   });
   // Only the agent's own answer counts; a response that this client made is
   // reported as no answer.
   if (!isAgentAnswer(response)) throw orderError({ status: 503, body: response.body });
   if (response.status !== 200) throw orderError(response);
-  const body = response.body as { refuse_browsers?: unknown } | null | undefined;
+  return response.body as { refuse_browsers?: unknown; strict_mode?: unknown } | null | undefined;
+}
+
+/** The browser setting. Answers with the value that the agent keeps. */
+export async function setRefuseBrowsers(agentId: string, refuse: boolean): Promise<boolean> {
+  const body = await putSecureSettings(agentId, { refuse_browsers: refuse });
   return body?.refuse_browsers === true;
+}
+
+/** The two settings, as the agent keeps them after an order. */
+export interface SecureSettings {
+  refuseBrowsers: boolean;
+  strictMode: boolean;
+}
+
+/**
+ * The mode (PROTOCOL.md "Secure channel strict mode"). Only for an agent whose
+ * device list has `strict_mode`: an older agent refuses a body without
+ * `refuse_browsers`. A browser that turns it off gets `403`
+ * `browsers_cannot_weaken`. `refuseBrowsers` adds `"refuse_browsers": true`
+ * to the same order. Answers with the values that the agent keeps.
+ */
+export async function setStrictMode(
+  agentId: string,
+  strict: boolean,
+  options: { refuseBrowsers?: boolean } = {},
+): Promise<SecureSettings> {
+  const body = await putSecureSettings(
+    agentId,
+    options.refuseBrowsers === true
+      ? { strict_mode: strict, refuse_browsers: true }
+      : { strict_mode: strict },
+  );
+  return { refuseBrowsers: body?.refuse_browsers === true, strictMode: body?.strict_mode === true };
+}
+
+/** The agent refused to turn strict mode off for this browser. */
+export function isBrowsersCannotWeakenError(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403 && error.detail === BROWSERS_CANNOT_WEAKEN;
 }
 
 /**

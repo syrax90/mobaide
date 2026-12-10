@@ -157,6 +157,19 @@ export const queryKeys = {
    */
   agentAutoScanSupport: (agentId: string) =>
     ['agent', agentId, 'capabilities', 'autoscan'] as const,
+  /**
+   * The custom agent types that one computer keeps (agents with
+   * `capabilities.custom_agent_types.local`). Written by
+   * `custom_agent_types.changed`, a full snapshot that is also in the snapshot
+   * of each new events connection.
+   */
+  agentCustomAgentTypes: (agentId: string) => ['agent', agentId, 'custom-agent-types'] as const,
+  /**
+   * Whether the agent keeps its own custom agent types, for the screens that
+   * only name a custom kind. Its own key for the reason `agentFsDirs` gives.
+   */
+  agentCustomTypesSupport: (agentId: string) =>
+    ['agent', agentId, 'capabilities', 'custom-agent-types'] as const,
   /** "Continue a session": one chat agent's stored sessions, in one folder or all (`null`). */
   chatStoredSessions: (agentId: string, kind: string, cwd: string | null) =>
     ['agent', agentId, 'chat-stored', kind, cwd] as const,

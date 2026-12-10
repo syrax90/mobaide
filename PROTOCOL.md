@@ -23,6 +23,7 @@ On this page:
 * The constants are in [Secure channel version constants](#secure-channel-version-constants).
 * Everything in proto-v7 stays valid. proto-v8 adds the secure channel and changes no plaintext message.
 * 2026-12-08, no version change: device management with orders from an enrolled device, the browser setting, and device approval (see [Secure channel device management](#secure-channel-device-management)). An older agent answers the new paths with ``404``.
+* 2026-12-09, no version change: [strict mode](#secure-channel-strict-mode) as a setting, [alerts](#secure-channel-alerts) whose content stays inside the secure channel in strict mode, and [custom agent types that the agent keeps](#custom-agent-types-on-the-agent).
 * This chapter is the contract for the end-to-end **secure channel** between one device and one agent. The relay moves the bytes of a secure channel. It cannot read them and cannot change them.
 
 The agent (Python), Android, iOS and web each have their own implementation of this chapter. All four must pass the shared test vectors (see [Secure channel test vectors](#secure-channel-test-vectors)).
@@ -262,7 +263,7 @@ Rules:
 * A device waits 30 seconds for a response, the same limit as the proxy route. After that it reports ``504`` to its caller.
 * When the connection closes, the device reports ``503`` for each open request. It can send such a request again with the **same** ``request_id`` on the next connection. A ``409`` ``duplicate_request`` then tells it that the agent ran the request and the response was lost. The device reads the current state again.
 * A large body travels as [fragments](#secure-channel-fragments).
-* **Exception: custom agent types.** On the proxy route the relay adds ``resolved_command`` and ``resolved_name`` to a session create for a ``custom_<id>`` type, and the agent trusts these fields because only the relay can write them. The relay cannot change a request on the request channel. So the agent removes both fields from every request-channel body, and such a session create fails with ``400`` until the launch command comes from the agent itself.
+* **Exception: custom agent types.** On the proxy route the relay adds ``resolved_command`` and ``resolved_name`` to a session create for a ``custom_<id>`` type. The relay cannot change a request on the request channel, so the agent removes both fields from every request-channel body. An agent with [its own list of custom agent types](#custom-agent-types-on-the-agent) takes the command from that list. An older agent answers such a session create with ``400``.
 
 ### Secure channel device list
 
@@ -293,7 +294,7 @@ These codes are in the application-private range, next to the codes in [Applicat
 | 4023 | ``SECURE_CHANNEL_PAIRING_REFUSED`` | Agent | Open result ``pairing_refused``. |
 | 4024 | ``SECURE_CHANNEL_OPEN_REFUSED`` | Agent | Open result ``open_refused``. Also: the agent closed a new connection because too many connections wait for an open request. That case has no open result, and the device tries again later. |
 | 4025 | ``SECURE_CHANNEL_QUEUE_FULL`` | Relay or agent | A queue of this secure connection is full. No record is dropped. |
-| 4026 | ``SECURE_CHANNEL_REQUIRED`` | Agent | An agent in strict mode refused a connection that is not a secure channel. |
+| 4026 | ``SECURE_CHANNEL_REQUIRED`` | Relay | The agent is in [strict mode](#secure-channel-strict-mode) and refuses a connection that is not a secure channel. The relay closes such a plaintext connection for the agent. |
 | 4027 | ``SECURE_CHANNEL_TIMEOUT`` | Device or agent | An open request or an open result did not arrive in time, or a record was not confirmed in time (see [Secure channel liveness](#secure-channel-liveness)). |
 | 4028 | ``SECURE_CHANNEL_UNAVAILABLE`` | Relay | The agent's tunnel does not serve secure connections (an older agent, or an agent that cannot read its key store). |
 
@@ -390,7 +391,7 @@ Rules:
 
 ### Secure channel in compatible mode
 
-Until strict mode exists, an agent serves the secure channel and the proto-v7 plaintext paths together.
+In compatible mode, an agent serves the secure channel and the proto-v7 plaintext paths together. [Strict mode](#secure-channel-strict-mode) turns the plaintext paths off.
 
 * **Session I/O.** After the open result, the agent sends the same frames as a proto-v7 attach: the state frame, ``FRAME_REPLAY``, the output chunks, ``FRAME_REPLAY_END``, and then the live frames. They go only to the device that opened the connection. When a device is more than 4 MiB of output behind, the agent does not send output with holes: it sends the same attach frames again on the same connection, with the current state of the session. For a chat session it closes the connection with ``4025`` instead, because the replay does not hold a chat timeline. The client connects again and sends ``sync``. For a session that the agent does not have, the open result is still ``ok``, and the agent sends the state frame ``stopped``, as on the plaintext path.
 * **Session list.** The agent sends the current list, then each update.
@@ -398,9 +399,9 @@ Until strict mode exists, an agent serves the secure channel and the proto-v7 pl
 * **Auto Scan.** One stream for each connection, with the same messages as the proto-v7 stream. The agent refuses the connection with ``open_refused`` when Auto Scan is not configured or too many streams are open.
 * **Requests.** See [Secure channel request channel](#secure-channel-request-channel). Two more answers exist: ``429`` with ``{"detail": "too_many_requests"}`` when the agent holds 20,000 request IDs of the last 15 minutes for this device key, and ``503`` when 64 requests of one connection wait.
 * **Plaintext only on demand.** A relay that sends ``"plaintext_streams": true`` in the ``capabilities`` of ``auth_ok`` reports its plaintext listeners: it sends ``plaintext_streams`` after ``auth_ok`` and each time a plaintext client of this agent connects or leaves. Each message holds all counts. While a count is zero, the agent sends that stream (the output of one session, the session list, or the events) only inside secure connections. So the traffic of a session that only enrolled devices use does not pass the relay in plaintext. A ``mobile_session_attach`` or ``request_events_snapshot`` notice also counts as one listener, in case a count message was lost. A relay without this capability gets every stream, as in proto-v7.
-* **A removed device.** ``mobaide-agent devices remove`` and a remove order from an enrolled device (see [Secure channel device management](#secure-channel-device-management)) end the secure channel of a device. Until strict mode, a device with a valid relay token still reaches the plaintext paths. To block a lost device fully, the user also removes it from the account.
-* **Limits of compatible mode.** The agent still trusts the relay on the plaintext paths. So a relay that an attacker controls can ask for a plaintext stream, send its own requests, and show a paired computer under a new agent ID, for which no device has a pin. Only strict mode removes these limits. A device shows each computer that it reaches in plaintext as "Not encrypted".
-* **Notifications and custom agent types** do not change in this step. The agent still sends each attention alert to the relay in plaintext, and a custom agent type starts only on the plaintext proxy route.
+* **A removed device.** ``mobaide-agent devices remove`` and a remove order from an enrolled device (see [Secure channel device management](#secure-channel-device-management)) end the secure channel of a device. In compatible mode, a device with a valid relay token still reaches the plaintext paths. To block a lost device fully, the user also removes it from the account, or turns strict mode on.
+* **Limits of compatible mode.** The agent still trusts the relay on the plaintext paths. So a relay that an attacker controls can ask for a plaintext stream, send its own requests, and show a paired computer under a new agent ID, for which no device has a pin. Only [strict mode](#secure-channel-strict-mode) removes these limits. A device shows each computer that it reaches in plaintext as "Not encrypted".
+* **Notifications and custom agent types.** In compatible mode the agent still adds the plaintext copy of each alert to the wake notice (see [Secure channel alerts](#secure-channel-alerts)), and a ``resolved_command`` of the relay still starts a type that the agent does not have (see [Custom agent types on the agent](#custom-agent-types-on-the-agent)).
 * A request that started runs to its end when its connection closes. Its response is lost, and a repeat with the same ID gets ``409``.
 * The agent keeps the request IDs in memory. They do not survive an agent restart, so a device does not send a request that is not a ``GET`` again by itself.
 * The agent writes each request-channel call that is not a ``GET`` to its audit log with the device key prefix, the device name and the platform. It also records each enrolment.
@@ -460,7 +461,8 @@ A device keeps, for each agent ID, at most one pinned agent key. These rules giv
 * **Paste box.** Android, iOS and the web each have a field that takes a pairing code, an enrolment code or a pairing link as text (decision D10). On Android and iOS it also takes an [approval code](#secure-channel-device-approval). The web field explains that a browser cannot approve.
 * **Refused.** The open result ``device_not_enrolled`` means that the agent no longer lists this device. The device keeps its pin, opens no plaintext connection, and shows "This device was removed from this computer" with the steps to scan a new code.
 * **Key changed.** A handshake that fails three times in a row while the agent is online means that the device cannot prove the agent. The device shows "This computer's key changed" with the steps to pair again at the computer. It keeps trying with its normal backoff. Before the third failure it shows only its normal reconnect text.
-* **Custom agent types.** A session create for a custom agent type fails with ``400`` on the request channel (see the exception in [Secure channel request channel](#secure-channel-request-channel)). The client shows "Custom agent types cannot start on an encrypted computer yet." It does not send that request in plaintext.
+* **Custom agent types.** An agent with the capability ``custom_agent_types`` starts its own types on the request channel (see [Custom agent types on the agent](#custom-agent-types-on-the-agent)). An older agent answers a session create for a custom agent type with ``400`` and the detail ``Custom agent types can only be launched through the relay`` on the request channel. For exactly this answer the client shows "Update Mobaide on this computer to start custom agent types." It does not send that request in plaintext.
+* **Strict mode.** A device without a pin for an agent in strict mode follows the client rules of [Secure channel strict mode](#secure-channel-strict-mode).
 * **Requests.** The device keeps one ``requests`` connection for each agent that it talks to. It opens the connection again when it is needed. It applies the 30-second limit and the ``503`` and ``409`` rules of the request channel. After a connection that did not open, the device answers new calls with the same ``503`` for a while instead of opening a connection for each call: 30 seconds after ``device_not_enrolled``; after failed handshakes in a row, 1 second, doubled after each one, up to 30 seconds. A connection that opens, or a new pin, ends the wait.
 * **Liveness.** After the open request, the device sends a ping every 30 seconds and closes with ``4027`` when a record that it sent 90 seconds ago is not confirmed. Its clock counts the time that the device or the page was asleep. It puts records and pings on the wire through one writer.
 * **Fingerprint.** A client shows the fingerprint of a pinned agent key as the SHA-256 hash of the 32 key bytes: 64 lowercase hex characters in 16 groups of four, with one space between groups. ``mobaide-agent key`` prints the same text at the computer.
@@ -468,7 +470,7 @@ A device keeps, for each agent ID, at most one pinned agent key. These rules giv
 
 ### Secure channel commands at the computer
 
-A person at the computer is the root of trust. These commands change the files that the running agent reads. No message from the relay or from a device can do the same in this step.
+A person at the computer is the root of trust. These commands change the files that the running agent reads. No message from the relay can do the same. An enrolled device can change the device list and the settings only with [orders](#secure-channel-device-management).
 
 | Command | Effect |
 |---------|--------|
@@ -477,12 +479,11 @@ A person at the computer is the root of trust. These commands change the files t
 | ``mobaide-agent devices remove <number or key start>`` | Removes a device. The running agent closes its connections within a few seconds. |
 | ``mobaide-agent devices browsers [allow\|refuse]`` | Shows or changes the [browser setting](#secure-channel-browser-setting). |
 | ``mobaide-agent key`` | Prints the fingerprint of the agent key. |
+| ``mobaide-agent mode [strict\|compatible]`` | Shows or changes the [mode](#secure-channel-strict-mode). It asks before it turns strict mode on while no device is enrolled. While browsers are allowed, it also offers to refuse them; ``--keep-browsers`` keeps them allowed. |
 | ``mobaide-agent key replace`` | Makes a new agent key, removes every device, and restarts the agent. The running agent uses the new key within a few seconds, also with ``--no-restart``. Each device shows "This computer's key changed" and must pair again. |
 | ``mobaide-agent pair-qr``, ``show-qr``, ``re-pair`` | Show a pairing code, as before. The code is ``MOBA2``, or ``MOBA1`` with the version 1 setting. |
 
 The agent keeps its key, the device list and the pairing-secret hashes in ``<prefix>/secure_channel/``, in files that only the owner can read. An update and a reinstall keep this folder. An uninstall deletes it. The agent makes its key at the first start.
-
-The command that changes the mode comes with strict mode.
 
 ### Secure channel device management
 
@@ -509,11 +510,12 @@ An agent that is older than this step answers each of these paths with ``404``. 
     }
   ],
   "refuse_browsers": false,
+  "strict_mode": false,
   "this_device": "<64 hex: the device key of the caller>"
 }
 ```
 
-The fields of each device are the fields of the [device list](#secure-channel-device-list).
+The fields of each device are the fields of the [device list](#secure-channel-device-list). ``strict_mode`` is the [mode](#secure-channel-strict-mode). An agent from before strict mode does not send it.
 
 **Add order:** ``POST /api/secure/devices``
 
@@ -548,7 +550,7 @@ The body has exactly one of ``device_key`` (64 lowercase hex characters) and ``d
 * An add order for a key or a device ID that has a record with a time at or after ``ordered_at`` gets ``409`` ``device_removed_later``.
 * A remove order always runs. A late remove can only remove too much, and the user can approve the device again.
 
-**Change the browser setting:** ``PUT /api/secure/settings`` with ``{"refuse_browsers": true|false}``. The answer is ``200`` with ``{"refuse_browsers": …}``. See [Secure channel browser setting](#secure-channel-browser-setting).
+**Change the settings:** ``PUT /api/secure/settings`` with one or both of ``refuse_browsers`` and ``strict_mode``, each ``true`` or ``false``. The answer is ``200`` with ``{"refuse_browsers": …, "strict_mode": …}``. A body with neither key, or with a value that is not a boolean, gets ``400`` ``{"detail": "invalid_settings"}``. A browser that turns strict mode off gets ``403`` ``{"detail": "browsers_cannot_weaken"}``, and nothing changes. See [Secure channel browser setting](#secure-channel-browser-setting) and [Secure channel strict mode](#secure-channel-strict-mode). An agent from before strict mode answers a body without ``refuse_browsers`` with ``400`` ``invalid_settings``. So a client sends ``strict_mode`` only to an agent whose device list has the key ``strict_mode``.
 
 Rules:
 
@@ -559,13 +561,13 @@ Rules:
 * A device can remove itself. Its connections then close with ``4022``, and the response can be lost. A client does not offer this action for its own key.
 * The agent checks the device list before each order, as before each request.
 
-**Device list notice.** When the device list or the browser setting changes, the agent sends this event within a few seconds on each open secure ``events`` connection. The cause can be an order, a pairing, or a command at the computer.
+**Device list notice.** When the device list, the browser setting or the mode changes, the agent sends this event within a few seconds on each open secure ``events`` connection. The cause can be an order, a pairing, or a command at the computer.
 
 ```json
-{"type": "secure_devices.changed", "payload": {"devices": [ … ], "refuse_browsers": false}}
+{"type": "secure_devices.changed", "payload": {"devices": [ … ], "refuse_browsers": false, "strict_mode": false}}
 ```
 
-The payload has the same ``devices`` and ``refuse_browsers`` as ``GET /api/secure/devices``. The event never travels on a plaintext path, and it is not in the snapshot of a new events connection.
+The payload has the same ``devices``, ``refuse_browsers`` and ``strict_mode`` as ``GET /api/secure/devices``. The event never travels on a plaintext path, and it is not in the snapshot of a new events connection.
 
 ### Secure channel browser setting
 
@@ -582,7 +584,7 @@ The platform is what a device says about itself, in its hello or in its approval
 
 The setting lives in ``<prefix>/secure_channel/settings.json``, next to the device list. ``mobaide-agent key replace`` does not change it. The command at the computer and an order from an enrolled device change it.
 
-The same file holds the agent mode. This step knows only ``compatible``. The agent's device-code pairing (``mobaide-agent pair --code``) refuses to run while the mode is ``strict``, because a typed code carries no agent key (decision D10).
+The same file holds the agent [mode](#secure-channel-strict-mode). The agent's device-code pairing (``mobaide-agent pair --code``) refuses to run while the mode is ``strict``, because a typed code carries no agent key (decision D10).
 
 ### Secure channel device approval
 
@@ -681,6 +683,123 @@ A client keeps each order that did not reach its agent, and sends it later.
 * An entry goes away only after an answer from the agent, inside the secure channel, with ``2xx``, ``400``, ``403``, ``404`` or ``409``. Any other answer (for example ``401``, ``429``, ``503``, ``504``) keeps it. A close code, an open result, and an error that the client makes itself count as no answer, and no answer keeps it too.
 * **Account device removal.** When the user removes a device from the account, the client also sends a remove order with that ``device_id`` to each agent with a pinned key under this account. An agent that is offline gets it from the queue. An agent whose list entry has ``supports_device_orders: false`` gets no order, and its result tells the user to update Mobaide on that computer. The client shows the result for each computer. The relay supplies the device ID and the online state, so this path depends on the relay. The device list of each computer, and ``mobaide-agent devices remove`` at the computer, do not.
 
+### Secure channel strict mode
+
+Introduced: 2026-12-09, no version change. Strict mode is off by default. The user turns it on for one agent, at the computer or from an enrolled device. An agent in strict mode serves only the secure connections of enrolled devices. So a relay that sends its own requests reaches nothing on that computer.
+
+**The setting.** The key ``mode`` in ``<prefix>/secure_channel/settings.json`` is ``compatible`` (the default) or ``strict``. A file that cannot be read counts as ``strict``. Only these two things change the value:
+
+* The command at the computer: ``mobaide-agent mode strict`` or ``mobaide-agent mode compatible``. ``mobaide-agent mode`` shows the value. Before it turns strict mode on while no device is enrolled, the command asks for a confirmation (or takes ``--yes``), because no device can then reach the computer. While browsers are allowed, it also offers to refuse them (see **Browsers** below). The answer is yes unless the user says no: ``--yes`` and a run outside a terminal take it, and ``--keep-browsers`` keeps browsers allowed.
+* An order from an enrolled device: ``PUT /api/secure/settings`` with ``"strict_mode": true`` or ``false``, and ``"refuse_browsers": true`` in the same body when the user also refuses browsers (see [Secure channel device management](#secure-channel-device-management)).
+
+The running agent applies a change within a few seconds, also when the command at the computer made it in another process.
+
+**What the agent refuses.** In strict mode the agent takes nothing from the relay that is not a record of a secure channel:
+
+| From the relay | The agent in strict mode |
+|----------------|--------------------------|
+| ``proxy_request`` (the HTTP proxy route ``/proxy/{agent_id}/…``) | Runs nothing. Answers ``403`` with ``{"detail": "secure_channel_required"}``. |
+| ``create_session`` and ``stop_session`` (legacy control messages) | Runs nothing. Answers ``session_create_failed`` or ``session_stop_failed`` with the error ``secure_channel_required``. |
+| ``mobile_session_attach``, ``request_events_snapshot`` | Sends nothing. |
+| ``open_autoscan`` | Answers ``close_autoscan`` with the reason ``secure_channel_required``. |
+| Session input on ``CH_SESSION_IO``, Auto Scan input on ``CH_AUTOSCAN`` | Drops it. |
+| ``plaintext_streams`` | Ignores the counts. The agent sends no session output, session list or event outside a secure channel. |
+| ``resolved_command`` and ``resolved_name`` | Never reach a session create, because no plaintext path runs. |
+
+* The secure connections do not change. The agent accepts the open request of an enrolled device, and of a device that brings a valid pairing secret from a code that this computer showed.
+* The device-code pairing at the computer (``mobaide-agent pair --code``) stays refused (decision D10).
+* The update notice, the credential push at pairing, ``ping`` and ``agent_uninstall`` do not change in this step.
+* The agent sends only the wake notice of each alert (see [Secure channel alerts](#secure-channel-alerts)).
+* The agent's local HTTP port on ``127.0.0.1`` does not change. Programs on the computer use it, and the relay cannot reach it.
+
+**The relay.** The agent tells the relay its mode, so that a client gets a clear answer and does not wait in silence:
+
+* While the agent is in strict mode, the ``capabilities`` of its tunnel ``auth`` message hold ``"strict_mode": true``.
+* After each change, the agent sends the ``CH_CONTROL`` message ``{"type": "secure_mode", "strict": true}`` (or ``false``).
+* While the agent is in strict mode, the relay closes each plaintext WebSocket of that agent (the routes ``/relay/ws/session/…``, ``/relay/ws/sessions/…``, ``/relay/ws/events/…`` and ``/relay/ws/autoscan/…``) with ``4026`` and the reason ``secure_channel_required``. It answers each request on ``/proxy/{agent_id}/…`` with ``403`` and ``{"detail": "secure_channel_required"}``, and forwards nothing. It does not count these attempts as plaintext use.
+
+These answers of the relay are only hints. The agent refuses by itself in each case.
+
+**Clients.**
+
+* **A device that is not enrolled.** A device without a pinned key for the agent that gets ``4026`` on a plaintext connection, or ``403`` ``secure_channel_required`` from the proxy route, shows "This computer accepts only encrypted devices" with two ways in: approve this device from an enrolled phone, or scan a code from ``mobaide-agent devices add`` at the computer. It tries a plaintext connection to that agent again at most once in 30 seconds.
+* **The switch.** An enrolled device shows the setting on the device list of the computer when the answer of ``GET /api/secure/devices`` has the key ``strict_mode``. An older agent does not send the key, and the client then shows no switch.
+* **The warning.** Before the client turns strict mode on, it lists the devices of the account (``GET /api/devices``) whose ``device_id`` is not on the device list of the computer. It says that these devices lose access to this computer until they are enrolled, and that apps from before the secure channel cannot reach it. The user confirms. With no such device, the client still asks for a confirmation. While the agent allows browsers, the same question offers to refuse them too, and this choice starts on. A browser says that it then loses its own access. When the user keeps the choice, the client sends ``"refuse_browsers": true`` and ``"strict_mode": true`` in one order.
+* **A failed order.** When the order fails, the switch goes back, and the client says why.
+* **Browsers.** A browser can turn strict mode on but not off. The agent answers an order that turns it off from a device whose record has the platform ``web`` with ``403`` and ``{"detail": "browsers_cannot_weaken"}``. The operator serves the code of the web client, and a weaker mode would outlive the browser setting. This rule and the rule for add orders are defence in depth only: an enrolled browser can start sessions on the computer, so it can reach everything that the computer can. The web client shows the switch as on and says how to turn it off: from an enrolled phone, or with ``mobaide-agent mode compatible`` at the computer.
+
+### Secure channel alerts
+
+Introduced: 2026-12-09, no version change. An alert tells a device that a session needs the user. In strict mode no alert content leaves the computer outside a secure channel.
+
+* **The full alert.** It is the ``session.attention`` event on the agent's events stream, with the whole session row: title, workspace, kind and request. A device reads it on its secure ``events`` connection. This does not change.
+* **The wake notice.** The agent also sends the relay the ``CH_CONTROL`` message ``user_event`` with the kind ``session.attention``. In strict mode its payload holds only these fields:
+
+| Field | Rule |
+|-------|------|
+| ``session_id`` | The session. |
+| ``reason`` | The attention reason. |
+| ``request_id``, ``request_tool_kind`` | Only for ``awaiting_permission`` with a request that a notification can answer (see [Delta 2026-11-27: answer a chat permission from the notification](#delta-2026-11-27-answer-a-chat-permission-from-the-notification)). The ID is random, and the tool kind is a category. Neither holds the text of the request. |
+
+* **The plaintext copy.** In compatible mode the agent adds ``title``, ``project_name``, ``exit_reason``, ``kind`` and ``kind_label`` for apps from before this step, as before. Stage 5 removes the copy.
+* **The relay.** It builds the push text from ``reason`` and ``request_tool_kind`` only, with the table below, also when the payload holds a title. The account-wide ``session.attention`` event holds the wake notice fields and ``agent_id``, and the fields of the plaintext copy only when the agent sent them. The relay writes none of these values to its log.
+
+| ``reason`` | Title | Body |
+|------------|-------|------|
+| ``awaiting_permission`` | ``Permission needed`` | ``A session wants to run a command`` and the other phrases of the tool kinds (Delta 2026-11-27). With no known tool kind: ``A session is waiting for your approval``. |
+| ``awaiting_os_permission`` | ``Action needed on your Mac`` | ``A session is paused — your Mac is asking to allow file access. Approve it on the Mac to continue.`` |
+| ``turn_finished`` | ``Your move`` | ``A session finished its turn — tap to continue`` |
+| ``turn_failed`` | ``Turn failed`` | ``A session hit an error — tap to see what happened`` |
+| ``ended`` | ``Session ended`` | ``A session ended`` |
+
+Another reason gives no push. The push keeps ``session_id``, ``agent_id``, the collapse key and the ``CHAT_PERMISSION`` category, as before.
+
+* **Clients.** A client takes the title, the workspace and the request of an alert only from the agent: from the session row that its agent connection carries (the ``session.attention`` and ``session.updated`` events, and the session list). It never takes them from the account-wide event or from a push. When it has no row for the session, it shows the text of the table.
+* Android posts alerts from the events connection of its foreground service, as before.
+* iOS posts local alerts from its events connection, as before. While the app does not run, the push shows the text of the table (decision D9).
+* The web client gets the account-wide event and reads the row of that session from its connection to the agent. For an agent that the tab has no connection to, it shows the text of the table.
+
+### Custom agent types on the agent
+
+Introduced: 2026-12-09, no version change. Each agent keeps its own custom agent types and finds the launch command itself. The agent's own list wins over a command that the relay adds, and on the request channel and in strict mode no command of the relay reaches a session create. So a custom agent type starts on the request channel and in strict mode.
+
+**Capability.** The ``capabilities`` of ``GET /api/version`` hold ``"custom_agent_types": {"local": true}``, and the ``capabilities`` of the tunnel ``auth`` message hold ``"custom_agent_types": true``. A client uses the list of the agent only for an agent with this capability. For another agent it uses the account list of the relay ([Custom-type REST registry](#custom-type-rest-registry)), as before.
+
+**Storage.** The agent keeps the types in ``custom_agent_types.json``, next to ``projects.json``, in a file that only the owner can read. An update and a reinstall keep it. An uninstall deletes it. The types of one computer do not sync to another computer.
+
+**Routes.** They exist on the request channel, on the proxy route in compatible mode, and on the agent's local port.
+
+| Route | Body | Answer |
+|-------|------|--------|
+| ``GET /api/custom-agent-types`` | None | ``200`` ``{"types": [<type>, …]}``. The types are in the order of ``created_at``, then ``id``. |
+| ``POST /api/custom-agent-types`` | ``{"name", "command"}`` | ``201`` ``<type>``. |
+| ``PATCH /api/custom-agent-types/{id}`` | ``{"name"?, "command"?}`` | ``200`` ``<type>``. At least one field. |
+| ``DELETE /api/custom-agent-types/{id}`` | None | ``204``. |
+
+* ``<type>`` is ``{"id", "name", "command", "created_at", "updated_at"}``, the row shape of the account list. ``id`` has 12 lowercase hex characters, and the session kind of the type is ``custom_<id>``. The times are ISO 8601, UTC.
+* The rules are those of the account list: ``name`` has 1 to 60 characters after trimming, and is unique on the computer with ASCII case folding. ``command`` has 1 to 1000 characters after trimming. No field holds a NUL character. A computer has at most 20 types.
+* Errors: ``404`` ``{"detail": "Custom agent type not found"}`` for an unknown ID; ``409`` for the limit or a name that is taken, each with its own ``detail``; ``422`` for a body that breaks a rule, an empty ``PATCH`` body and a blank field.
+
+**No import.** The types of the account list do not move to the agent. The relay stored their commands, so they are not trusted on the computer. The user adds a type again on each computer that has the capability. The new type gets a new ID, so the saved shortcuts of the old kind do not apply to it.
+
+**Event.** After each change the agent sends ``custom_agent_types.changed`` on its events stream, with the payload of ``GET /api/custom-agent-types``. The snapshot of a new events connection holds this event too.
+
+**Session create.** For ``cli: "custom_<id>"`` (``POST /api/sessions`` on every path, and the legacy ``create_session`` message), the agent takes the command and the name (``kind_label``) from its own list.
+
+* The agent uses its own list first. So a command that the relay adds to a session create cannot replace the command of a type that the computer has. In compatible mode the relay can still send its own requests, including changes to the list (see the limits of [compatible mode](#secure-channel-in-compatible-mode)). Strict mode does not undo such changes.
+* When its list has no such ID, a ``resolved_command`` that the relay added still starts the session, but only on a plaintext path in compatible mode. This serves apps from before this step.
+* Else the answer is ``404`` ``{"detail": "Custom agent type not found"}``, or ``session_create_failed`` on the control path.
+* The request channel removes ``resolved_command`` and ``resolved_name`` from every body, as before.
+
+**Relay.** On the proxy route, the relay adds the command of its account list to a session create with a custom ``cli``, as before. When its list has no such ID and the live tunnel sent the capability ``custom_agent_types``, it forwards the request without ``resolved_*`` fields, and the agent answers.
+
+**Clients.**
+
+* A client reads the types of a computer from its agent, and creates, edits and deletes them there. The editor says that the type belongs to this computer. The list follows ``custom_agent_types.changed``.
+* The account list and the ``custom_type.*`` user events still serve agents without the capability.
+* When the user deletes a type on an agent, the client keeps the saved shortcuts of that kind, because another computer can have a type with the same ID.
+* A ``404`` "Custom agent type not found" from a session create means that the type is gone: the client says so and reads the list again.
+
 ### Secure channel rollout counts
 
 The relay counts device connections for the release gates. It records no content.
@@ -708,13 +827,14 @@ Android and iOS put ``0x01 0x0B`` (Ctrl+A, Ctrl+K) at the start of every submit 
 * The web client has no command field and sends no ``m`` frame.
 * An older agent passes the two bytes on: with it, cmd.exe still runs ``^A``.
 
-### Secure channel: not yet specified
+### Delta 2026-12-10: agent tunnel read deadline
 
-Later steps add these parts to this chapter:
+No version change. Only the agent changes.
 
-* Strict mode, and the command that changes the mode.
-* How a custom agent type gets its launch command without the relay.
-* Alerts that carry no content outside the secure channel.
+* The relay sends the agent the ``CH_CONTROL`` message ``{"type": "ping"}`` every ``WS_PING_INTERVAL`` seconds (20 by default). This value must stay at 30 or less.
+* After ``auth_ok``, the agent aborts a tunnel that brings no data for 90 seconds (``RELAY_READ_TIMEOUT``, ``0`` turns the check off), and dials again with its usual backoff. Data counts when it arrives on the socket, not when the agent's reader takes it, so a slow handler alone does not trip the deadline. Before, a path that dropped packets without a reset kept the computer offline until TCP gave up, many minutes later.
+* The agent aborts the connection and does not send a close frame, because a close first waits for the send buffer, which does not drain on a dead path.
+* An older agent waits for TCP, as before.
 
 ## proto-v7 (superseded by proto-v8)
 
@@ -760,7 +880,7 @@ Built-in kinds are unchanged. The session wire dict also gains nullable ``kind_l
 
 * Agent-side: a custom ``cli`` without ``resolved_command`` (agent-direct REST, or a pre-v7 relay) fails cleanly — ``400`` on the REST/proxy paths, ``session_create_failed`` on the control path — never a silent bare-shell downgrade. The agent-direct REST API always rejects custom kinds (``400``): it has no registry access.
 
-* Spawn contract: POSIX ``[login_shell, "-l", "-c", command]`` with the stored command as **one argv element** (no interpolation, no quoting layer); Windows ``["cmd.exe", "/c", command]``. The login shell resolves ``$SHELL`` → ``pw_shell`` → ``/bin/sh``, falling back to ``/bin/sh`` when the basename isn't a known POSIX shell (bash / zsh / sh / dash / ksh).
+* Spawn contract: POSIX ``[login_shell, "-l", "-c", command]`` with the stored command as **one argv element** (no interpolation, no quoting layer); Windows ``["cmd.exe", "/c", command]``, which the Windows PTY starts as ``cmd.exe /s /c "<command>"`` so cmd.exe reads the command as typed (a quoted program path such as ``"C:\Program Files\Tool\tool.exe" --flag`` works). The login shell resolves ``$SHELL`` → ``pw_shell`` → ``/bin/sh``, falling back to ``/bin/sh`` when the basename isn't a known POSIX shell (bash / zsh / sh / dash / ksh).
 
   Plain Terminal sessions use the same resolver. Custom sessions are plain-terminal semantics end to end: the ``worktree`` / ``branch_name`` toggle works unchanged, and there is no managed-CLI machinery (no options block, no attention hooks, no autoscan).
 

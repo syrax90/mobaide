@@ -376,7 +376,9 @@ reference CLA-154).
   snapshot.
 - `/api/custom-agent-types` CRUD in `CentralAPI` backs an
   account-generation-guarded `CustomAgentTypesRepository`, wired to the
-  `UserEventBus` (`custom_type.created/updated/deleted`). A deletion also purges
+  `UserEventBus` (`custom_type.created/updated/deleted`). For an agent with the
+  capability `custom_agent_types`, the app reads and writes the types on the
+  agent instead (`custom_agent_types.changed`). A deletion also purges
   that kind's saved shortcuts locally, mirroring the server-side cascade.
 - The same repository holds the per-account mode order
   (`GET/PUT /api/session-mode-order`). It keeps the higher `version` and
@@ -539,7 +541,7 @@ scanner. The account-level `trust_key_fp` pin behind it is documented in
 
 ### Secure channel (proto-v8)
 
-The client half of the secure channel in compatible mode. PROTOCOL.md "proto-v8" is the contract.
+The client half of the secure channel. The app reads the full alert text from the agent's session row over the secure channel, because the wake notice has no title. A strict-mode switch (`StrictModeGate.swift`) warns about account devices that are not enrolled. An agent in strict mode shows the notice "accepts only encrypted devices". There is no notification extension. PROTOCOL.md "proto-v8" is the contract.
 
 | File | Role |
 |---|---|

@@ -31,10 +31,14 @@ enum AgentEvent: Equatable, Sendable {
     case templateUpdated(TemplateDto)
     case templateDeleted(templateId: String)
     case agentOutdated
-    /// The agent's device list or browser setting changed. It comes only on a
-    /// secure events connection; the receiver reads the list again on the
+    /// The agent's device list, browser setting or mode changed. It comes only
+    /// on a secure events connection; the receiver reads the list again on the
     /// request channel.
     case secureDevicesChanged
+    /// The whole list of the agent's own custom agent types, after each change
+    /// and in the snapshot of each events connection. Only an agent with
+    /// `capabilities.custom_agent_types.local` sends it.
+    case customAgentTypesChanged(CustomAgentTypesResponse)
     case unknownEnvelopeType(type: String, raw: String)
 }
 
@@ -122,6 +126,8 @@ enum AgentEnvelopeDemux {
             return demuxAutoScanEvent(envelope)
         case "secure_devices.changed":
             return .secureDevicesChanged
+        case "custom_agent_types.changed":
+            return decode(CustomAgentTypesResponse.self, from: envelope).map { .customAgentTypesChanged($0) }
         default:
             return .unknownEnvelopeType(type: envelope.type, raw: text)
         }

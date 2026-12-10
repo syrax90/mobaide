@@ -475,12 +475,14 @@ fun CreateSessionScreen(
             saving = state.typeEditorSaving,
             onSave = viewModel::saveCustomAgentType,
             onDismiss = viewModel::dismissTypeEditor,
+            ownerNote = if (state.computerTypes) CustomAgentTypesCopy.savedOn(state.computerName) else null,
         )
     }
 
     state.deleteTypeTarget?.let { target ->
         DeleteCustomAgentTypeDialog(
             name = target.name,
+            computerName = state.computerName.takeIf { state.computerTypes },
             deleting = state.deleteTypeInFlight,
             onConfirm = viewModel::confirmDeleteType,
             onDismiss = viewModel::dismissDeleteType,
@@ -489,12 +491,15 @@ fun CreateSessionScreen(
 }
 
 /**
- * Delete confirmation for a custom agent type. The wording covers the server's
- * shortcut cascade so the destructive scope is explicit before confirming.
+ * Delete confirmation for a custom agent type. On the account list the wording
+ * covers the server's shortcut cascade so the destructive scope is explicit
+ * before confirming. A computer that keeps its own list deletes only its copy.
  */
 @Composable
 private fun DeleteCustomAgentTypeDialog(
     name: String,
+    /** Set when the type lives on this computer only: its shortcuts stay. */
+    computerName: String?,
     deleting: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -506,8 +511,12 @@ private fun DeleteCustomAgentTypeDialog(
         title = { Text("Delete agent type?") },
         text = {
             Text(
-                "Delete \"$name\"? Saved shortcuts for this agent type will " +
-                    "also be deleted. Running sessions are not affected.",
+                if (computerName != null) {
+                    CustomAgentTypesCopy.deleteLocal(name, computerName)
+                } else {
+                    "Delete \"$name\"? Saved shortcuts for this agent type will " +
+                        "also be deleted. Running sessions are not affected."
+                },
             )
         },
         confirmButton = {
@@ -1146,7 +1155,15 @@ private fun ModePickerStep(
                 ) {
                     ListItem(
                         headlineContent = { Text("Add custom agent…") },
-                        supportingContent = { Text("Name + launch command, synced to your account") },
+                        supportingContent = {
+                            Text(
+                                if (state.computerTypes) {
+                                    CustomAgentTypesCopy.ADD_HINT_LOCAL
+                                } else {
+                                    CustomAgentTypesCopy.ADD_HINT_ACCOUNT
+                                },
+                            )
+                        },
                         leadingContent = {
                             Icon(
                                 imageVector = Icons.Filled.Add,

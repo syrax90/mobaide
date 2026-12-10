@@ -1,7 +1,7 @@
 """Device management orders (PROTOCOL.md, "Secure channel device management").
 
 An enrolled device lists, adds and removes the devices of this agent, and
-changes the browser setting, with calls that exist only on the request
+changes the browser setting and the mode, with calls that exist only on the request
 channel. The relay cannot make a record of that channel, so it cannot send an
 order; the plaintext proxy path and the local HTTP port do not have these
 paths at all.
@@ -39,6 +39,7 @@ MAX_ORDER_AGE_SECONDS = 30 * 24 * 3600
 MAX_ORDER_AHEAD_SECONDS = 24 * 3600
 
 _INVALID = {"detail": "invalid_device"}
+_SETTING_KEYS = ("refuse_browsers", "strict_mode")
 _UNAVAILABLE = {"detail": "device_list_unavailable"}
 
 
@@ -80,6 +81,7 @@ def _device_list(connections: "SecureConnections", caller: "SecureConnection") -
     return {
         "devices": [device_json(r) for r in sort_devices(connections.devices.all())],
         "refuse_browsers": connections.settings.refuse_browsers,
+        "strict_mode": connections.settings.strict_mode,
         "this_device": caller.device_key,
     }
 
@@ -96,8 +98,10 @@ def _ordered_at(body: dict) -> int | None:
 
 
 def _caller_is_browser(connections: "SecureConnections", caller: "SecureConnection") -> bool:
+    """The stored record decides. A caller whose record went away meanwhile
+    counts as a browser, so the stricter rule applies."""
     record = connections.devices.get(caller.device_key)
-    return (record.platform if record is not None else caller.platform) == "web"
+    return record is None or record.platform == "web"
 
 
 def _add(
@@ -198,17 +202,35 @@ def _remove(
 def _change_settings(
     connections: "SecureConnections", caller: "SecureConnection", body: Any
 ) -> tuple[int, Any]:
-    refuse = body.get("refuse_browsers") if isinstance(body, dict) else None
-    if not isinstance(refuse, bool):
+    if not isinstance(body, dict):
         return 400, {"detail": "invalid_settings"}
-    connections.settings.set_refuse_browsers(refuse)
-    audit_event(
-        "secure_channel.settings_changed",
-        actor=_actor(caller),
-        target="refuse_browsers",
-        value=refuse,
-    )
-    return 200, {"refuse_browsers": refuse}
+    changes = {key: body[key] for key in _SETTING_KEYS if key in body}
+    if not changes or not all(isinstance(value, bool) for value in changes.values()):
+        return 400, {"detail": "invalid_settings"}
+    settings = connections.settings
+    # The relay operator serves the web client's code. A weaker mode would
+    # outlive the browser setting, so a browser can only make it stricter.
+    if (
+        changes.get("strict_mode") is False
+        and settings.strict_mode
+        and _caller_is_browser(connections, caller)
+    ):
+        return 403, {"detail": "browsers_cannot_weaken"}
+    if "refuse_browsers" in changes:
+        settings.set_refuse_browsers(changes["refuse_browsers"])
+    if "strict_mode" in changes:
+        settings.set_strict_mode(changes["strict_mode"])
+    for key, value in changes.items():
+        audit_event(
+            "secure_channel.settings_changed",
+            actor=_actor(caller),
+            target=key,
+            value=value,
+        )
+    return 200, {
+        "refuse_browsers": settings.refuse_browsers,
+        "strict_mode": settings.strict_mode,
+    }
 
 
 __all__ = ["SECURE_API_PREFIX", "is_secure_api_path", "run_order"]

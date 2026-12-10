@@ -350,7 +350,7 @@ def _dispatch(
         from mobaide.voice.cli import run as run_voice
 
         return run_voice(args)
-    if command in ("devices", "key"):
+    if command in ("devices", "key", "mode"):
         from mobaide.secure_channel.cli import run as run_secure_channel
 
         return run_secure_channel(args, restart_service=_try_restart_service)

@@ -11,6 +11,7 @@ import { buildSecureWebSocketUrl, buildWebSocketUrl } from '../protocol/relayUrl
 import type { ChannelTarget, Scheduler, WebSocketLike } from '../realtime/webSocketChannel';
 import type { Bytes, X25519KeyPair } from './noiseIk';
 import { noteSecureOutcome, resolveAgentSecurity } from './runtime';
+import { waitForPlaintextTurn } from './strictMode';
 import { Purpose, cleanDeviceName } from './secureChannel';
 import {
   PURPOSE_NAME,
@@ -105,7 +106,12 @@ export async function agentChannelTarget(
   if (!isValidAgentId(spec.agentId)) return null;
   const forSession = spec.purpose === Purpose.sessionIo;
   if (forSession ? !isValidSessionId(spec.sessionId) : spec.sessionId !== undefined) return null;
-  const security = await resolveAgentSecurity(spec.agentId);
+  let security = await resolveAgentSecurity(spec.agentId);
+  // An agent in strict mode refused plaintext: one try in 30 s. A pin that
+  // came during the wait takes the secure route instead.
+  if (security.mode === 'plaintext' && (await waitForPlaintextTurn(spec.agentId))) {
+    security = await resolveAgentSecurity(spec.agentId);
+  }
   if (security.mode === 'blocked') return null;
   const token = await ensureAgentToken(spec.agentId);
   if (token === null) return null;

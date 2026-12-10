@@ -61,7 +61,11 @@ internal sealed interface AgentRoute {
 
 /**
  * Answers the agent API calls of a pinned agent from its request channel, so
- * that none of them reaches the relay's HTTP proxy route. It sits after the
+ * that none of them reaches the relay's HTTP proxy route. For an agent with no
+ * pin it watches the plaintext call for strict mode: after a `403`
+ * `secure_channel_required` it sends at most one plaintext call to that agent
+ * in 30 seconds, and answers the others with a `403` itself. Both `403`s
+ * carry a text for the user in place of the code. It sits after the
  * interceptor that adds the agent token: the token of the call opens the
  * request channel, and a 401 from here makes that interceptor refresh the
  * token and call again.
@@ -74,6 +78,7 @@ internal sealed interface AgentRoute {
 class SecureRequestInterceptor(
     private val dialer: SecureDialer,
     private val channels: SecureRequestChannels,
+    private val strictMode: StrictModeGate? = null,
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -88,7 +93,7 @@ class SecureRequestInterceptor(
             dialer.paramsFor(call.agentId, Purpose.REQUESTS)
         } catch (e: SecureChannelBlockedException) {
             return answer(request, SecureResponse.detail(503, blockDetail(e.reason)))
-        } ?: return chain.proceed(request)
+        } ?: return plaintext(chain, call.agentId)
 
         val token = request.header("Authorization")?.removePrefix("Bearer ")?.takeIf { it.isNotBlank() }
             ?: return answer(request, SecureResponse.detail(401, "Session expired"))
@@ -132,15 +137,40 @@ class SecureRequestInterceptor(
         return answer(request, explained(secureRequest, response))
     }
 
+    private fun plaintext(chain: Interceptor.Chain, agentId: String): Response {
+        val gate = strictMode ?: return chain.proceed(chain.request())
+        if (gate.claimPlaintextTry(agentId) > 0) {
+            return answer(chain.request(), SecureResponse.detail(403, STRICT_MODE_DETAIL))
+        }
+        val response = chain.proceed(chain.request())
+        if (response.code == 403 && isSecureChannelRequired(response)) {
+            gate.secureChannelRequired(agentId)
+            response.close()
+            return answer(chain.request(), SecureResponse.detail(403, STRICT_MODE_DETAIL))
+        }
+        if (response.isSuccessful) gate.plaintextServed(agentId)
+        return response
+    }
+
+    private fun isSecureChannelRequired(response: Response): Boolean = try {
+        val body = Json.parseToJsonElement(response.peekBody(MAX_DETAIL_BYTES).string())
+        ((body as? JsonObject)?.get("detail") as? JsonPrimitive)?.content == StrictModeGate.SECURE_CHANNEL_REQUIRED
+    } catch (e: Exception) {
+        false
+    }
+
     /**
-     * On the request channel the relay cannot add the launch command of a
-     * custom agent type, so by contract the agent answers that session create
-     * with 400. The caller gets one clear reason for exactly this case.
+     * An agent that is older than custom agent types on the agent cannot find
+     * the launch command on the request channel, because the relay cannot add
+     * it there, and answers that session create with 400 and
+     * [RELAY_ONLY_CUSTOM_TYPE_DETAIL]. The caller gets one clear reason for
+     * exactly this answer, also before the version probe has told which kind
+     * of agent this is.
      */
     private fun explained(request: SecureRequest, response: SecureResponse): SecureResponse {
         if (response.status != 400 || request.method != "POST" || request.path != "/api/sessions") return response
-        val kind = ((request.body as? JsonObject)?.get("cli") as? JsonPrimitive)?.takeIf { it.isString }?.content
-        return if (kind?.startsWith("custom_") == true) SecureResponse.detail(400, CUSTOM_TYPE_DETAIL) else response
+        val detail = ((response.body as? JsonObject)?.get("detail") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return if (detail == RELAY_ONLY_CUSTOM_TYPE_DETAIL) SecureResponse.detail(400, CUSTOM_TYPE_DETAIL) else response
     }
 
     private fun jsonBody(request: Request): JsonElement? {
@@ -173,7 +203,13 @@ class SecureRequestInterceptor(
         const val OTHER_ACCOUNT_DETAIL = "This computer is secured by another account on this device."
         const val NO_ACCOUNT_DETAIL = "Sign in again to connect to this computer."
         const val BAD_ROUTE_DETAIL = "This request has no valid route to a computer."
-        const val CUSTOM_TYPE_DETAIL = "Custom agent types cannot start on an encrypted computer yet."
+        const val CUSTOM_TYPE_DETAIL = "Update Mobaide on this computer to start custom agent types."
+
+        /** The `detail` of an agent from before custom agent types on the agent, for a custom kind. */
+        const val RELAY_ONLY_CUSTOM_TYPE_DETAIL = "Custom agent types can only be launched through the relay"
+
+        /** The text of a `403` `secure_channel_required`, and of a plaintext call held back after one. */
+        const val STRICT_MODE_DETAIL = "This computer accepts only encrypted devices."
 
         fun blockDetail(reason: BlockReason): String = when (reason) {
             BlockReason.KeysUnreadable, BlockReason.NoDeviceKey -> KEYS_UNREADABLE_DETAIL
@@ -182,6 +218,7 @@ class SecureRequestInterceptor(
             BlockReason.InvalidAgentId -> BAD_ROUTE_DETAIL
         }
         private const val CANCEL_POLL_MS = 100L
+        private const val MAX_DETAIL_BYTES = 4096L
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
     }
 }

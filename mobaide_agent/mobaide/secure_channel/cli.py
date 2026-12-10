@@ -1,9 +1,10 @@
 """The commands at the computer for the secure channel.
 
 ``mobaide-agent devices`` lists, adds and removes the devices that may talk to
-this agent, and ``mobaide-agent key`` shows or replaces the agent key. A person
-at the computer is the root of trust: these commands change the files that the
-running agent reads, and no message from the relay can do the same.
+this agent, ``mobaide-agent key`` shows or replaces the agent key, and
+``mobaide-agent mode`` shows or changes strict mode. A person at the computer
+is the root of trust: these commands change the files that the running agent
+reads, and no message from the relay can do the same.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from .store import (
     ADDED_BY_APPROVAL,
+    SETTINGS_FILE,
     DeviceList,
     DeviceRecord,
     SecureSettings,
@@ -92,6 +94,31 @@ def add_parsers(sub) -> None:
     )
     _add_action_prefix(browsers)
 
+    mode = sub.add_parser(
+        "mode",
+        help=(
+            "Show or change the mode: 'strict' accepts only encrypted "
+            "connections from enrolled devices; 'compatible' also accepts "
+            "connections that are not encrypted."
+        ),
+    )
+    mode.add_argument(
+        "choice", nargs="?", choices=("strict", "compatible"),
+        help="Leave out to show the current mode.",
+    )
+    mode.add_argument("--prefix", help=_PREFIX_HELP)
+    mode.add_argument(
+        "--yes", action="store_true",
+        help="Do not ask for confirmation, and take the default answers.",
+    )
+    mode.add_argument(
+        "--keep-browsers", action="store_true",
+        help=(
+            "With 'strict': keep allowing browsers. Without it, turning strict "
+            "mode on also refuses browsers, unless you answer no."
+        ),
+    )
+
     key = sub.add_parser(
         "key",
         help="Show the fingerprint of this computer's secure channel key, or replace the key.",
@@ -137,6 +164,8 @@ def run(args: argparse.Namespace, *, restart_service=None) -> int:
             if action == "browsers":
                 return _devices_browsers(args)
             return _devices_list(args)
+        if args.command == "mode":
+            return _mode(args)
         action = getattr(args, "key_command", None) or "show"
         if action == "replace":
             return _key_replace(args, restart_service)
@@ -183,10 +212,20 @@ def _devices_list(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _report_damaged_settings(kept: str) -> None:
+    _out(
+        f"[mobaide-agent] {SETTINGS_FILE} was damaged. It is kept as "
+        f"{SETTINGS_FILE}.bak, and the safe settings apply: {kept}"
+    )
+
+
 def _devices_browsers(args: argparse.Namespace) -> int:
     settings = SecureSettings(directory_for(args))
-    if args.choice is not None:
-        settings.set_refuse_browsers(args.choice == "refuse")
+    if args.choice is not None and settings.set_refuse_browsers(args.choice == "refuse"):
+        _report_damaged_settings(
+            "strict mode is on. Run 'mobaide-agent mode compatible' to also "
+            "accept connections that are not encrypted."
+        )
     if settings.refuse_browsers:
         _out(
             "[mobaide-agent] Browsers are refused: no browser can open a secure "
@@ -203,6 +242,60 @@ def _devices_browsers(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _mode(args: argparse.Namespace) -> int:
+    directory = directory_for(args)
+    settings = SecureSettings(directory)
+    recovered = False
+    if args.choice == "strict" and not settings.strict_mode:
+        if not DeviceList(directory).all() and not _confirm(
+            "No device is enrolled, so no device can reach this computer in "
+            "strict mode until one enrols with 'mobaide-agent devices add'. "
+            "Turn strict mode on?",
+            args.yes,
+        ):
+            return EXIT_USAGE
+        if (
+            not getattr(args, "keep_browsers", False)
+            and not settings.refuse_browsers
+            and _confirm_default_yes(_refuse_browsers_question(directory), args.yes)
+        ):
+            settings.set_refuse_browsers(True)
+        recovered = settings.set_strict_mode(True)
+    elif args.choice == "compatible" and settings.strict_mode:
+        recovered = settings.set_strict_mode(False)
+    if recovered:
+        _report_damaged_settings(
+            "browsers are refused. To allow browsers again, run 'mobaide-agent "
+            "devices browsers allow', or use the device list on an enrolled phone."
+        )
+    if settings.strict_mode:
+        _out(
+            "[mobaide-agent] Strict mode: this computer accepts only encrypted "
+            "connections from enrolled devices. The Mobaide server cannot send "
+            "it requests. Devices that are not enrolled, and apps from before "
+            "the secure channel, cannot reach it."
+        )
+        _out("Run 'mobaide-agent mode compatible' to also accept connections that are not encrypted.")
+        if settings.refuse_browsers:
+            _out("Browsers are refused. Run 'mobaide-agent devices browsers allow' to allow them.")
+        else:
+            _out(
+                "Browsers are allowed. A browser runs the web client that the "
+                "Mobaide server sends, so strict mode does not protect a browser "
+                "connection. Run 'mobaide-agent devices browsers refuse' to refuse them."
+            )
+    else:
+        _out(
+            "[mobaide-agent] Compatible mode: this computer also accepts "
+            "connections that are not encrypted. The Mobaide server can read "
+            "them and can send this computer its own requests."
+        )
+        _out("Run 'mobaide-agent mode strict' to accept only encrypted connections.")
+    if args.choice is not None:
+        _out("[mobaide-agent] The running agent applies the change within a few seconds.")
+    return EXIT_OK
+
+
 def _find_device(records: list[DeviceRecord], wanted: str) -> DeviceRecord | None:
     wanted = wanted.strip().lower().rstrip("…")
     if wanted.isdigit() and len(wanted) < 4:
@@ -212,6 +305,30 @@ def _find_device(records: list[DeviceRecord], wanted: str) -> DeviceRecord | Non
         return None
     matches = [r for r in records if r.device_key.startswith(wanted)]
     return matches[0] if len(matches) == 1 else None
+
+
+def _refuse_browsers_question(directory: Path) -> str:
+    browsers = sum(1 for r in DeviceList(directory).all() if r.platform == "web")
+    lose = (
+        f" The {browsers} enrolled {'browser loses' if browsers == 1 else 'browsers lose'} access."
+        if browsers
+        else ""
+    )
+    return (
+        "Also refuse browsers? A browser runs the web client that the Mobaide "
+        f"server sends, so strict mode does not protect a browser connection.{lose}"
+    )
+
+
+def _confirm_default_yes(question: str, assume_yes: bool) -> bool:
+    """Yes unless the user says no. Outside a terminal the default applies."""
+    if assume_yes or not sys.stdin.isatty():
+        return True
+    try:
+        answer = input(f"{question} [Y/n] ")
+    except EOFError:
+        return True
+    return answer.strip().lower() not in ("n", "no")
 
 
 def _confirm(question: str, assume_yes: bool) -> bool:
@@ -243,10 +360,12 @@ def _devices_remove(args: argparse.Namespace) -> int:
         f"[mobaide-agent] Removed {record.name}. The running agent closes its "
         "connections within a few seconds."
     )
-    _out(
-        "This computer still accepts connections that are not encrypted. To "
-        "block the device fully, also remove it from your Mobaide account."
-    )
+    if not SecureSettings(directory).strict_mode:
+        _out(
+            "This computer still accepts connections that are not encrypted. To "
+            "block the device fully, also remove it from your Mobaide account, "
+            "or run 'mobaide-agent mode strict'."
+        )
     return EXIT_OK
 
 

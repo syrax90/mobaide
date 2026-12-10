@@ -161,6 +161,53 @@ enum SecureDevicesCopy {
     }
     static func settingFailed(_ reason: String) -> String { "Could not change the setting: \(reason)" }
 
+    static let strictMode = "Encrypted devices only"
+    static let strictModeHint = "This computer refuses every connection that is not encrypted end to end."
+    static let strictOnTitle = "Turn on encrypted devices only?"
+    /// The name of an account device without one, as on the Devices screen.
+    static let unnamedDevice = "Unnamed device"
+    static let turnOn = "Turn on"
+    static let turnOnKeepBrowsers = "Turn on, keep browsers"
+    static let checkingDevices = "Checking the devices of your account…"
+
+    /// Each name once, in the order of the list. Reinstalls leave old
+    /// records with the same name, so a repeated name shows its count.
+    static func countedNames(_ names: [String]) -> [String] {
+        var counts: [String: Int] = [:]
+        var order: [String] = []
+        for name in names {
+            if counts[name] == nil { order.append(name) }
+            counts[name, default: 0] += 1
+        }
+        return order.map { name in
+            let count = counts[name] ?? 1
+            return count > 1 ? "\(name) (\(count) devices)" : name
+        }
+    }
+
+    /// The question before strict mode turns on: who loses access, and that
+    /// apps from before the secure channel cannot reach the computer.
+    static func strictOnMessage(outsiders: [String]?, computer: String) -> String {
+        let oldApps = "Apps from before the secure channel cannot reach it."
+        guard let outsiders else {
+            return "Could not load the devices of your account. Devices that are not on this list lose access "
+                + "to \(computer) until they are enrolled. \(oldApps)"
+        }
+        guard !outsiders.isEmpty else {
+            return "Every device of your account is on this list. \(computer) then accepts only these devices. \(oldApps)"
+        }
+        return "These devices of your account are not on this list: \(countedNames(outsiders).joined(separator: ", ")). "
+            + "They lose access to \(computer) until they are enrolled. \(oldApps)"
+    }
+
+    /// Added to the question while the computer allows browsers: "Turn on"
+    /// refuses them too.
+    static func strictOnBrowsers(enrolled: Bool) -> String {
+        "Browsers are refused too. A browser runs code that the Mobaide server sends, "
+            + "so \"Encrypted devices only\" cannot protect it."
+            + (enrolled ? " Enrolled browsers lose access to this computer." : "")
+    }
+
     static func removeMessage(device: String, computer: String) -> String {
         "\(device) can no longer use \(computer). To use it again, it needs a new approval or a new pairing."
     }

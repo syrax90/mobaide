@@ -8,49 +8,34 @@ private final class AnsweringAgent: @unchecked Sendable {
     private let lock = NSLock()
     private var statuses: [String: Int] = [:]
     private var seenIds: [String] = []
+    private var settingsAnswer: [String: Bool] = [:]
+    private var seenSettings: [[String: Bool]] = []
 
     var seen: [String] { lock.withLock { seenIds } }
+    /// The bodies of the settings orders, in the order they came.
+    var settingsBodies: [[String: Bool]] { lock.withLock { seenSettings } }
 
     func answer(_ requestId: String, with status: Int) {
         lock.withLock { statuses[requestId] = status }
     }
 
-    func serve(_ socket: FakeWebSocketConnection, agentId: String) async throws {
-        socket.emit(.opened)
-        try await Self.until { socket.sentBinaries.count >= 1 }
-        let accepted = try agent.accept(
-            message1: socket.sentBinaries[0],
-            prologue: try SecureChannelWire.prologue(purpose: .requests, agentId: agentId, sessionId: "")
-        )
-        socket.emit(.binary(accepted.message2))
-        try await Self.until { socket.sentBinaries.count >= 2 }
-        _ = try accepted.channel.open(socket.sentBinaries[1])
-        socket.emit(.binary(try accepted.channel.seal(Data(#"{"ok":true}"#.utf8))[0]))
-        var read = 2
-        while true {
-            try await Self.until { socket.sentBinaries.count > read }
-            let record = socket.sentBinaries[read]
-            read += 1
-            guard let message = try accepted.channel.open(record),
-                  let request = try JSONSerialization.jsonObject(with: message) as? [String: Any],
-                  let requestId = request["request_id"] as? String
-            else { continue }
-            let status = lock.withLock { () -> Int in
-                seenIds.append(requestId)
-                return statuses[requestId] ?? 503
-            }
-            let response = try JSONSerialization.data(
-                withJSONObject: ["request_id": requestId, "status": status, "body": [String: String]()]
-            )
-            for record in try accepted.channel.seal(response) {
-                socket.emit(.binary(record))
-            }
-        }
+    /// A settings order gets `200` with this body.
+    func answerSettings(_ body: [String: Bool]) {
+        lock.withLock { settingsAnswer = body }
     }
 
-    private static func until(_ condition: () -> Bool) async throws {
-        while !condition() {
-            try await Task.sleep(for: .milliseconds(2))
+    func serve(_ socket: FakeWebSocketConnection, agentId: String) async throws {
+        try await agent.serveRequests(on: socket, agentId: agentId) { request in
+            let requestId = request["request_id"] as? String ?? ""
+            let settings = request["path"] as? String == SecureDeviceOrders.settingsPath
+            let sentBody = request["body"] as? [String: Bool] ?? [:]
+            let (status, body) = lock.withLock { () -> (Int, [String: Bool]) in
+                seenIds.append(requestId)
+                guard settings else { return (statuses[requestId] ?? 503, [:]) }
+                seenSettings.append(sentBody)
+                return (200, settingsAnswer)
+            }
+            return (status, body)
         }
     }
 }
@@ -140,6 +125,31 @@ final class SecureDeviceOrdersTests: XCTestCase {
     private func queued() throws -> [String] {
         try (queue.entries(userId: user, agentId: agentId) + queue.entries(userId: user, agentId: "A2"))
             .map(\.request_id)
+    }
+
+    /// PROTOCOL.md "Secure channel strict mode": the browser choice goes in
+    /// the same settings order, and only an answer with both values counts.
+    func testStrictModeWithTheBrowserChoiceSendsBothKeysInOneOrderAndNeedsBothInTheAnswer() async throws {
+        startAgent()
+        answering.answerSettings(["strict_mode": true, "refuse_browsers": true])
+
+        let both = try await orders.setStrictMode(agentId: agentId, true, refuseBrowsers: true)
+        answering.answerSettings(["strict_mode": true])
+        let alone = try await orders.setStrictMode(agentId: agentId, true)
+        do {
+            _ = try await orders.setStrictMode(agentId: agentId, true, refuseBrowsers: true)
+            XCTFail("an answer without the browser setting must not count as done")
+        } catch {}
+
+        XCTAssertEqual(answering.settingsBodies, [
+            ["strict_mode": true, "refuse_browsers": true],
+            ["strict_mode": true],
+            ["strict_mode": true, "refuse_browsers": true],
+        ])
+        XCTAssertEqual(both.strictMode, true)
+        XCTAssertEqual(both.refuseBrowsers, true)
+        XCTAssertEqual(alone.strictMode, true)
+        XCTAssertNil(alone.refuseBrowsers)
     }
 
     func testAnEntryGoesAfter2xx400403404Or409AndStaysAfterAnyOtherAnswer() async throws {

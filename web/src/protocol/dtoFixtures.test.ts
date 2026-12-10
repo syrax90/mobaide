@@ -11,7 +11,10 @@ import {
 } from './dto/autoscan';
 import { chatStoredSessionsResponseSchema } from './dto/chatSessions';
 import { cloudVoiceChangedSchema, cloudVoiceSchema } from './dto/cloudVoice';
-import { createCustomAgentTypeRequestSchema } from './dto/customAgentTypes';
+import {
+  agentCustomAgentTypesSchema,
+  createCustomAgentTypeRequestSchema,
+} from './dto/customAgentTypes';
 import { busyByResponseSchema, busyHolderSchema } from './dto/gitConflict';
 import { gitJobSchema } from './dto/gitJob';
 import { autoScanFilterSchema, workspaceInfoSchema } from './dto/workspaces';
@@ -56,6 +59,7 @@ const REGISTRY: Readonly<Record<string, z.ZodType>> = {
   PiOptionsModel: piOptionsSchema,
   VersionInfoResponse: agentVersionSchema,
   CreateCustomAgentTypeRequest: createCustomAgentTypeRequestSchema,
+  CustomAgentTypesResponse: agentCustomAgentTypesSchema,
   ProjectInfo: workspaceInfoSchema,
   AutoScanFilterDto: autoScanFilterSchema,
   AutoScanInstanceDto: autoScanInstanceSchema,

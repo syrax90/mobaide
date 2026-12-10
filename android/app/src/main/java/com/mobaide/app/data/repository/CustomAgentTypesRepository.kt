@@ -14,14 +14,23 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** The custom agent types of the connected computer, when it keeps its own list. */
+data class ComputerCustomTypes(
+    val agentId: String,
+    val types: List<CustomAgentTypeDto>,
+)
 
 /**
  * Repository for per-user custom AI agent types via the central server.
  * Caches the (non-deleted) type list in-memory and exposes it as a
  * [StateFlow].
+ *
+ * [observeTypes] is the list for the connected computer: the computer's own
+ * list when it keeps one ([ComputerCustomTypesRepository] sets the scope from
+ * the capability and writes the list), else the account list.
  *
  * Cache mutations come from two paths: explicit REST calls made by the UI
  * (`createType`, `updateType`, ...) and inbound `custom_type.*` events
@@ -43,6 +52,9 @@ class CustomAgentTypesRepository(
     private val centralApi: CentralApi,
     private val userIdentityStore: UserIdentityStore,
 ) {
+    private val typesLock = Any()
+    private val _accountTypes = MutableStateFlow<List<CustomAgentTypeDto>>(emptyList())
+    private val _computerTypes = MutableStateFlow<ComputerCustomTypes?>(null)
     private val _types = MutableStateFlow<List<CustomAgentTypeDto>>(emptyList())
 
     // Saves outlive the screen that started them, so leaving the wizard right
@@ -55,6 +67,42 @@ class CustomAgentTypesRepository(
     private val _modeOrder = MutableStateFlow<List<String>>(emptyList())
 
     fun observeTypes(): StateFlow<List<CustomAgentTypeDto>> = _types.asStateFlow()
+
+    fun observeComputerTypes(): StateFlow<ComputerCustomTypes?> = _computerTypes.asStateFlow()
+
+    /** The connected computer's own list, or null for a computer that uses the account list. */
+    fun setComputerTypes(value: ComputerCustomTypes?) = synchronized(typesLock) {
+        _computerTypes.value = value
+        publishTypesLocked()
+    }
+
+    /**
+     * The computer [agentId] keeps its own list: from now on the types and
+     * every change belong to it, with no types until its list arrives. A list
+     * it already has stays.
+     */
+    fun seedComputerTypes(agentId: String) = synchronized(typesLock) {
+        if (_computerTypes.value?.agentId == agentId) return@synchronized
+        _computerTypes.value = ComputerCustomTypes(agentId, emptyList())
+        publishTypesLocked()
+    }
+
+    /** The computer [agentId] does not keep its own list (any more): the account list serves again. */
+    fun dropComputerTypes(agentId: String) = synchronized(typesLock) {
+        if (_computerTypes.value?.agentId != agentId) return@synchronized
+        _computerTypes.value = null
+        publishTypesLocked()
+    }
+
+    private fun updateAccountTypes(transform: (List<CustomAgentTypeDto>) -> List<CustomAgentTypeDto>) =
+        synchronized(typesLock) {
+            _accountTypes.value = transform(_accountTypes.value)
+            publishTypesLocked()
+        }
+
+    private fun publishTypesLocked() {
+        _types.value = _computerTypes.value?.types ?: _accountTypes.value
+    }
 
     fun observeModeOrder(): StateFlow<List<String>> = _modeOrder.asStateFlow()
 
@@ -120,7 +168,7 @@ class CustomAgentTypesRepository(
         val token = userIdentityStore.requireAccessToken()
         val list = centralApi.listCustomAgentTypes(token)
         if (userIdentityStore.getUserId() == owner) {
-            _types.value = list
+            updateAccountTypes { list }
         }
     }
 
@@ -163,7 +211,7 @@ class CustomAgentTypesRepository(
 
     /** Insert or replace a type in the cache by `id`. */
     fun applyUpserted(type: CustomAgentTypeDto) {
-        _types.update { current ->
+        updateAccountTypes { current ->
             val idx = current.indexOfFirst { it.id == type.id }
             if (idx == -1) current + type
             else current.toMutableList().also { it[idx] = type }
@@ -171,13 +219,17 @@ class CustomAgentTypesRepository(
     }
 
     fun applyDeleted(typeId: String) {
-        _types.update { current ->
+        updateAccountTypes { current ->
             current.filterNot { it.id == typeId }
         }
     }
 
     fun clear() {
-        _types.value = emptyList()
+        synchronized(typesLock) {
+            _accountTypes.value = emptyList()
+            _computerTypes.value = null
+            publishTypesLocked()
+        }
         synchronized(orderLock) {
             serverModeOrder = SessionModeOrderDto()
             pendingModeOrder = null

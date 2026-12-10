@@ -116,14 +116,21 @@ describe('classifyCreateError', () => {
     expect(failure.kind).toBe('generic');
   });
 
-  it('names the contract limit only for a custom type that an encrypted computer refused with 400', () => {
-    const refused = apiError(400, { detail: 'Custom agent type has no launch command' });
+  it('names the contract limit only for the 400 of an agent that cannot start custom types itself', () => {
+    // The detail of an agent from before custom agent types on the agent.
+    const refused = apiError(400, {
+      detail: 'Custom agent types can only be launched through the relay',
+    });
     const encrypted = { encrypted: true };
 
     expect(classifyCreateError(refused, CUSTOM_CLI, encrypted)).toEqual({
       kind: 'customTypeOnEncrypted',
-      message: 'Custom agent types cannot start on an encrypted computer yet.',
+      message: 'Update Mobaide on this computer to start custom agent types.',
     });
+    // A newer agent gives its own reason, also before the capability probe answered.
+    expect(
+      classifyCreateError(apiError(400, { detail: 'Command is not allowed' }), CUSTOM_CLI, encrypted),
+    ).toEqual({ kind: 'generic', message: 'Failed to create session: Command is not allowed' });
     // Not encrypted, another status, or a built-in type: the usual message.
     expect(classifyCreateError(refused, CUSTOM_CLI).kind).toBe('generic');
     expect(classifyCreateError(refused, CUSTOM_CLI, { encrypted: false }).kind).toBe('generic');

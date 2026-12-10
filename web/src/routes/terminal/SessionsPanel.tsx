@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
 import { listAgents } from '../../api/agentRepository';
-import { listCustomAgentTypes } from '../../api/customAgentTypeRepository';
 import { listSessions } from '../../api/sessionRepository';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import type { SessionResponse } from '../../protocol/dto/session';
@@ -24,6 +23,7 @@ import {
 } from '../sessions/sessionDisplay';
 import { newSessionPath, terminalPath } from '../sessions/terminalPath';
 import { useStopSession } from '../sessions/useStopSession';
+import { useCustomAgentTypes } from '../sessions/useCustomAgentTypes';
 
 interface SessionsPanelProps {
   agentId: string;
@@ -73,11 +73,7 @@ export function SessionsPanel({
     enabled: synced,
     ...wsBackedQueryOptions,
   });
-  const customTypes = useQuery({
-    queryKey: queryKeys.customAgentTypes(),
-    queryFn: listCustomAgentTypes,
-    ...wsBackedQueryOptions,
-  });
+  const customTypes = useCustomAgentTypes(agentId);
   const agents = useQuery({
     queryKey: queryKeys.agents(),
     queryFn: listAgents,
@@ -132,7 +128,7 @@ export function SessionsPanel({
     },
   });
 
-  const names = customTypeNameMap(customTypes.data);
+  const names = customTypeNameMap(customTypes.types);
   const current = agents.data?.find((agent) => agent.agentId === agentId);
   const others = agents.data?.filter((agent) => agent.agentId !== agentId) ?? [];
 

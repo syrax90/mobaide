@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// The devices of the connected computer, in its settings next to the
-/// encryption section: who can use it, the browser setting, and the entry to
-/// approve a new device. Shown only while the computer is encrypted.
+/// encryption section: who can use it, the browser setting, strict mode, and
+/// the entry to approve a new device. Shown only while the computer is encrypted.
 struct SecureDevicesSection: View {
     let container: AppContainer
 
@@ -41,6 +41,24 @@ struct SecureDevicesSection: View {
                 Button(SecureChannelCopy.cancel, role: .cancel) { model.removeTarget = nil }
             } message: { device in
                 Text(SecureDevicesCopy.removeMessage(device: device.name, computer: model.agentName))
+            }
+            .alert(
+                SecureDevicesCopy.strictOnTitle,
+                isPresented: Binding(
+                    get: { model.strictConfirmation != nil },
+                    set: { if !$0 { model.strictConfirmation = nil } }
+                ),
+                presenting: model.strictConfirmation
+            ) { confirmation in
+                Button(SecureDevicesCopy.turnOn, role: .destructive) {
+                    model.turnStrictModeOnConfirmed(refuseBrowsers: confirmation.offersRefuseBrowsers)
+                }
+                if confirmation.offersRefuseBrowsers {
+                    Button(SecureDevicesCopy.turnOnKeepBrowsers) { model.turnStrictModeOnConfirmed() }
+                }
+                Button(SecureChannelCopy.cancel, role: .cancel) { model.strictConfirmation = nil }
+            } message: { confirmation in
+                Text(strictOnMessage(confirmation))
             }
             .alert(SecureDevicesCopy.browserOffTitle, isPresented: $model.confirmBrowsersOff) {
                 Button(SecureDevicesCopy.turnOff, role: .destructive) { model.turnBrowsersOffConfirmed() }
@@ -82,6 +100,9 @@ struct SecureDevicesSection: View {
                 row(device)
             }
             browsersRow
+            if model.strictMode != nil {
+                strictRow
+            }
             if let message = model.message {
                 note(message, error: true)
                     .onTapGesture { model.clearMessage() }
@@ -141,6 +162,29 @@ struct SecureDevicesSection: View {
         .disabled(model.savingRefuseBrowsers != nil)
         .padding(.vertical, 4)
         .accessibilityIdentifier("secure_devices_allow_browsers")
+    }
+
+    private var strictRow: some View {
+        Toggle(isOn: Binding(
+            get: { model.savingStrictMode ?? model.strictMode ?? false },
+            set: { model.setStrictMode($0) }
+        )) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(SecureDevicesCopy.strictMode)
+                Text(model.checkingAccountDevices ? SecureDevicesCopy.checkingDevices : SecureDevicesCopy.strictModeHint)
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+            }
+        }
+        .disabled(model.savingStrictMode != nil || model.checkingAccountDevices)
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("secure_devices_strict_mode")
+    }
+
+    private func strictOnMessage(_ confirmation: SecureDevicesModel.StrictConfirmation) -> String {
+        let message = SecureDevicesCopy.strictOnMessage(outsiders: confirmation.outsiders, computer: model.agentName)
+        guard confirmation.offersRefuseBrowsers else { return message }
+        return message + " " + SecureDevicesCopy.strictOnBrowsers(enrolled: confirmation.browsersEnrolled)
     }
 
     private func note(_ text: String, error: Bool = false) -> some View {

@@ -12,12 +12,18 @@
  * which is honest: there is no background delivery to reconcile against.
  *
  * It listens on the **user-events** channel rather than the agent bus. The
- * payload there is the slim `{session_id, reason, title?, project_name?,
- * exit_reason?, kind?, kind_label?, request_id?, request_tool_kind?, agent_id}`
- * and the channel is
- * account-wide, so a browser — the first client that routinely holds several
- * agents — is alerted about all of them, not just the one whose sessions list
- * is open. Consuming both channels would double-post.
+ * channel is account-wide, so a browser — the first client that routinely
+ * holds several agents — is alerted about all of them, not just the one whose
+ * sessions list is open. Consuming both channels would double-post.
+ *
+ * **The user event is only a wake notice** (PROTOCOL.md "Secure channel
+ * alerts"). It passes the relay, so this module reads only `session_id`,
+ * `reason`, `agent_id`, `request_id` and `request_tool_kind` from it. The
+ * title, the workspace, the kind and the request come from the agent's own
+ * session row in this tab's cache, which the agent connection fills. With no
+ * row (no connection to that agent, or a session it has not listed yet) the
+ * alert has the reason-only text of the contract. An older agent still adds
+ * `title`, `project_name` and the rest to the payload; they are never read.
  *
  * Web sends no `device_id` on that socket and registers no push token, so it can
  * never appear in `RoutingTable.get_user_device_ids()` and an open tab never
@@ -39,7 +45,7 @@ import { useNotificationPrefsStore } from '../stores/notificationPrefsStore';
 import { useToastStore } from '../stores/toastStore';
 import { useVisibleSessionStore } from '../stores/visibleSessionStore';
 import { isValidAgentId, isValidSessionId } from '../protocol/ids';
-import { attentionContent } from './attentionContent';
+import { anonymousAttentionContent, attentionContent } from './attentionContent';
 import { attentionDelivery } from './attentionSuppression';
 import {
   closeAllAttentionNotifications,
@@ -53,19 +59,21 @@ export type AttentionOutcome = 'system' | 'toast' | 'suppressed' | 'ignored' | '
 type AttentionPayload = z.infer<typeof sessionAttentionSchema>;
 
 /**
- * How long a permission alert waits for the session row that names its
+ * How long an alert waits for the session row that names it, or that names its
  * request: that row comes on the agent's own socket, often just after.
  */
 export const REQUEST_TITLE_WAIT_MS = 750;
 
 /**
- * Alerts held for their request title, by session. A newer alert of the
- * session replaces a held one, and a held one goes once the session's row
- * named its request and then cleared (an answer from another device).
+ * Alerts held for their row or their request title, by session. A newer alert
+ * of the session replaces a held one, and a held permission alert goes once
+ * the session's row named its request and then cleared (an answer from
+ * another device).
  */
 interface HeldAlert {
   timer: ReturnType<typeof setTimeout>;
-  requestId: string;
+  /** The request a permission alert is about; absent for other alerts. */
+  requestId: string | undefined;
   /** A row named this request: a later row without attention is its clear. */
   seen: boolean;
 }
@@ -94,10 +102,15 @@ export function handleAttentionEvent(envelope: EventEnvelope): AttentionOutcome 
   // shape of a path, or that no agent can have, is dropped where it enters.
   if (!isValidSessionId(payload.session_id)) return 'ignored';
   if (payload.agent_id !== undefined && !isValidAgentId(payload.agent_id)) return 'ignored';
-  if (attentionContent(payload) === null) return 'ignored';
+  if (anonymousAttentionContent(payload) === null) return 'ignored';
   dropHeld(payload.session_id);
   const requestId = payload.request_id;
-  if (requestId !== undefined && requestTitle(payload) === undefined && agentSessions(payload)) {
+  // Only while this tab holds the agent's list can the row still arrive.
+  const waitForRow =
+    agentSessions(payload) !== undefined &&
+    (rowFor(payload) === undefined ||
+      (requestId !== undefined && requestTitle(payload) === undefined));
+  if (waitForRow) {
     const alert: HeldAlert = {
       timer: setTimeout(() => {
         if (held.get(payload.session_id) === alert) held.delete(payload.session_id);
@@ -112,8 +125,27 @@ export function handleAttentionEvent(envelope: EventEnvelope): AttentionOutcome 
   return deliverAttention(payload);
 }
 
+/**
+ * The text of an alert: the label from the agent's row, never from the user
+ * event; the reason-only text without a row.
+ */
+function contentFor(payload: AttentionPayload) {
+  const row = rowFor(payload);
+  if (row === undefined) return anonymousAttentionContent(payload);
+  return attentionContent({
+    reason: payload.reason,
+    title: row.title,
+    project_name: row.project_name,
+    exit_reason: row.exit_reason,
+    kind: row.kind,
+    kind_label: row.kind_label,
+    request_tool_kind: payload.request_tool_kind,
+    request_title: requestTitle(payload),
+  });
+}
+
 function deliverAttention(payload: AttentionPayload): AttentionOutcome {
-  const content = attentionContent({ ...payload, request_title: requestTitle(payload) });
+  const content = contentFor(payload);
   // An unrecognised reason posts nothing, and — importantly — cancels nothing.
   // This is not how a *clear* arrives: `relay/client.py::_attention_user_event`
   // returns `None` unless `attention` is a non-empty string, so a cleared
@@ -151,9 +183,9 @@ function deliverAttention(payload: AttentionPayload): AttentionOutcome {
 
 /**
  * The title of the chat request an alert is about. The user-events payload
- * never carries it (it passes the server, and an APNs alert is built from it),
- * so it comes from the agent's session list this tab holds — present when that
- * agent is the open one and the row already names the same request.
+ * never carries it (it passes the server), so it comes from the agent's
+ * session list this tab holds — present when that agent is the open one and
+ * the row already names the same request.
  */
 function requestTitle(payload: AttentionPayload): string | undefined {
   if (payload.request_id === undefined) return undefined;
@@ -213,7 +245,7 @@ export function dismissResolvedAttention(envelope: EventEnvelope): void {
  */
 function followHeld(row: SessionResponse): void {
   const alert = held.get(row.session_id);
-  if (alert === undefined) return;
+  if (alert?.requestId === undefined) return;
   if (row.attention_request?.id === alert.requestId) alert.seen = true;
   else if (row.attention === undefined && alert.seen) dropHeld(row.session_id);
 }

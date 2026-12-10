@@ -33,6 +33,16 @@ data class UpdateCustomAgentTypeRequest(
     val command: String? = null,
 )
 
+/**
+ * The custom agent types that one computer keeps itself: the answer of the
+ * agent's `GET /api/custom-agent-types` and the payload of its
+ * `custom_agent_types.changed` event.
+ */
+@Serializable
+data class CustomAgentTypesResponse(
+    val types: List<CustomAgentTypeDto> = emptyList(),
+)
+
 /** Payload of `custom_type.deleted` — the key is `id`, not `type_id`. */
 @Serializable
 data class CustomTypeDeletedPayload(

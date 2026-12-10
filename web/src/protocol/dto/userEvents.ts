@@ -49,6 +49,11 @@ export const customTypeDeletedSchema = z.looseObject({
 /**
  * Slim attention notice (proto-v6 addition), not the full session wire dict.
  * `agent_id` is stamped by the server from the authenticated tunnel.
+ *
+ * Only a wake notice (PROTOCOL.md "Secure channel alerts"): the alert text
+ * never comes from it. `title`, `project_name`, `exit_reason`, `kind` and
+ * `kind_label` are still decoded because older agents send them, but the
+ * client reads them from the agent's session row (`attentionNotifications.ts`).
  */
 export const sessionAttentionSchema = z.looseObject({
   session_id: z.string(),

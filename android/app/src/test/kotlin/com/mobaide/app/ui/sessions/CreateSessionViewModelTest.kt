@@ -1,7 +1,10 @@
 package com.mobaide.app.ui.sessions
 
 import app.cash.turbine.test
+import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.auth.UserIdentityStore
+import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.securechannel.SecureRequestInterceptor
 import com.mobaide.app.data.local.AntigravityLaunchPrefs
 import com.mobaide.app.data.local.ClaudeLaunchPrefs
@@ -13,6 +16,7 @@ import com.mobaide.app.data.local.JunieLaunchPrefs
 import com.mobaide.app.data.local.PiLaunchPrefs
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.ApiException
+import com.mobaide.app.data.network.CentralApi
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.AutoScanTemplateDto
 import com.mobaide.app.data.network.dto.ChatStoredSession
@@ -25,11 +29,14 @@ import com.mobaide.app.data.network.dto.FsDirsResponse
 import com.mobaide.app.data.network.dto.OpenCodeOptionsModel
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.network.dto.SessionResponse
+import com.mobaide.app.data.network.dto.SessionModeOrderDto
 import com.mobaide.app.data.network.dto.VersionInfoResponse
 import com.mobaide.app.data.network.dto.WorktreeBaseRef
 import com.mobaide.app.data.network.dto.WorktreeBasesResponse
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.AutoScanTemplateException
+import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.data.repository.ComputerCustomTypesRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.GitRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
@@ -44,6 +51,7 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.slot
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -171,12 +179,17 @@ class CreateSessionViewModelTest {
         )
     }
 
-    private fun Fixture.buildVm(): CreateSessionViewModel =
+    private fun Fixture.buildVm(
+        customTypes: CustomAgentTypesRepository = customTypesRepo,
+        computerTypes: ComputerCustomTypesRepository = accountListOnly(),
+    ): CreateSessionViewModel =
         CreateSessionViewModel(
-            workspacesRepo, sessionRepo, autoScanRepo, prefs, tokenStore, customTypesRepo,
+            workspacesRepo, sessionRepo, autoScanRepo, prefs, tokenStore, customTypes,
             PathSuggestionRepository(restApi, tokenStore),
             gitRepo,
             mockk<LinearMetadataRepository>(relaxed = true),
+            computerTypes,
+            noAgents(),
         )
 
     // ---- Wizard step flow --------------------------------------------------
@@ -3064,6 +3077,75 @@ class CreateSessionViewModelTest {
         assertNotNull(vm.uiState.value.error)
     }
 
+    @Test
+    fun customAgentTypesLocal_computerListFails_keepsTheComputerScope_untilAProbeWithoutTheCapability() = runTest {
+        // The capability alone sets the computer's scope. With its list GET
+        // failing, the account list must not show, and no change may go to
+        // the account: an account delete also removes saved shortcuts.
+        val fx = newFixture()
+        val centralApi = mockk<CentralApi>()
+        coEvery { centralApi.listCustomAgentTypes(any()) } returns listOf(customType(id = "acct-1"))
+        coEvery { centralApi.getSessionModeOrder(any()) } returns SessionModeOrderDto()
+        val identity = mockk<UserIdentityStore> {
+            every { getUserAccessToken() } returns "tok-user"
+            every { getUserId() } returns "user-1"
+        }
+        val customTypes = CustomAgentTypesRepository(centralApi, identity)
+        val computerTypes = ComputerCustomTypesRepository(
+            fx.restApi,
+            customTypes,
+            fx.tokenStore,
+            mockk<AgentEventBus> { every { events } returns MutableSharedFlow() },
+            mockk<SessionManager> {
+                every { authState } returns MutableStateFlow(SessionManager.AuthState.FullyConnected)
+            },
+        )
+        coEvery { fx.restApi.listCustomAgentTypes() } throws IOException("reconnecting")
+        val created = customType(id = "pc-1", name = "Aider", command = "aider")
+        coEvery { fx.restApi.createCustomAgentType("Aider", "aider") } returns created
+        coEvery { fx.restApi.deleteCustomAgentType("pc-1") } just Runs
+        val vm = fx.buildVm(customTypes, computerTypes)
+        advanceUntilIdle()
+        assertEquals(listOf("acct-1"), vm.uiState.value.customTypes.map { it.id })
+
+        coEvery { fx.sessionRepo.getAgentVersion() } returns VersionInfoResponse(
+            name = "mobaide_agent",
+            server_version = "0.4.0",
+            protocol_versions = listOf(7),
+            min_client_version = 6,
+            capabilities = Json.parseToJsonElement("""{"custom_agent_types":{"local":true}}""").jsonObject,
+        )
+        vm.refreshCliAvailability()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.computerTypes)
+        assertTrue("the account list must not show for this computer", vm.uiState.value.customTypes.isEmpty())
+
+        vm.openTypeEditor(null)
+        vm.saveCustomAgentType("Aider", "aider")
+        advanceUntilIdle()
+        assertEquals(TypeEditorState.Hidden, vm.uiState.value.typeEditor)
+        assertEquals(listOf("pc-1"), vm.uiState.value.customTypes.map { it.id })
+
+        vm.requestDeleteType(created)
+        vm.confirmDeleteType()
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.error)
+        assertTrue(vm.uiState.value.customTypes.isEmpty())
+
+        coVerify(exactly = 1) { fx.restApi.deleteCustomAgentType("pc-1") }
+        coVerify(exactly = 0) { centralApi.createCustomAgentType(any(), any(), any()) }
+        coVerify(exactly = 0) { centralApi.deleteCustomAgentType(any(), any()) }
+
+        // A rollback to an agent without the capability: the account list serves again.
+        coEvery { fx.sessionRepo.getAgentVersion() } returns versionResponse()
+        vm.refreshCliAvailability()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.computerTypes)
+        assertEquals(listOf("acct-1"), vm.uiState.value.customTypes.map { it.id })
+    }
+
     // ---- Custom launch error mapping ----------------------------------------
 
     @Test
@@ -3126,7 +3208,7 @@ class CreateSessionViewModelTest {
         vm.selectCustomAgentMode("t1")
         advanceUntilIdle()
 
-        assertEquals("Custom agent types cannot start on an encrypted computer yet.", vm.uiState.value.error)
+        assertEquals("Update Mobaide on this computer to start custom agent types.", vm.uiState.value.error)
         assertFalse(vm.uiState.value.submitting)
         assertEquals(typesBefore, vm.uiState.value.customTypes)
     }
@@ -5262,4 +5344,14 @@ class CreateSessionViewModelTest {
         assertFalse(s.opencodeCodeMode)
         assertTrue(s.piCodeMode)
     }
+}
+
+/** A computer without its own custom agent types: the account list applies. */
+private fun accountListOnly(): ComputerCustomTypesRepository = mockk(relaxed = true) {
+    every { state } returns MutableStateFlow(null)
+}
+
+/** An empty agent list: the computer name falls back to the default. */
+private fun noAgents(): AgentRepository = mockk {
+    every { observeAgents() } returns MutableStateFlow(emptyList())
 }

@@ -13,7 +13,11 @@ import com.mobaide.app.data.network.dto.ChatStoredSessionsResponse
 import com.mobaide.app.data.network.dto.ClaudeOptionsModel
 import com.mobaide.app.data.network.dto.CodexLoginRequest
 import com.mobaide.app.data.network.dto.CodexLoginResponse
+import com.mobaide.app.data.network.dto.CreateCustomAgentTypeRequest
 import com.mobaide.app.data.network.dto.CreateSessionRequest
+import com.mobaide.app.data.network.dto.CustomAgentTypeDto
+import com.mobaide.app.data.network.dto.CustomAgentTypesResponse
+import com.mobaide.app.data.network.dto.UpdateCustomAgentTypeRequest
 import com.mobaide.app.data.network.dto.ForceUpdateResponse
 import com.mobaide.app.data.network.dto.FsDirsResponse
 import com.mobaide.app.data.network.dto.SessionFilesResponse
@@ -641,6 +645,41 @@ class RestApi(
             .addPathSegment("settings")
             .apply { segments.forEach { addPathSegment(it) } }
 
+    /** The custom agent types that this computer keeps itself (`capabilities.custom_agent_types.local`). */
+    suspend fun listCustomAgentTypes(): CustomAgentTypesResponse =
+        execute(Request.Builder().url(customAgentTypesUrl().build()).get().build())
+
+    suspend fun createCustomAgentType(name: String, command: String): CustomAgentTypeDto =
+        execute(
+            Request.Builder()
+                .url(customAgentTypesUrl().build())
+                .post(json.encodeToString(CreateCustomAgentTypeRequest(name, command)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    suspend fun updateCustomAgentType(typeId: String, body: UpdateCustomAgentTypeRequest): CustomAgentTypeDto =
+        execute(
+            Request.Builder()
+                .url(customAgentTypesUrl(customTypeSegment(typeId)).build())
+                .patch(jsonForUpdate.encodeToString(body).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    suspend fun deleteCustomAgentType(typeId: String) =
+        executeRaw(Request.Builder().url(customAgentTypesUrl(customTypeSegment(typeId)).build()).delete().build())
+
+    private fun customAgentTypesUrl(vararg segments: String): HttpUrl.Builder =
+        baseUrl().toHttpUrl().newBuilder()
+            .addPathSegment("api")
+            .addPathSegment("custom-agent-types")
+            .apply { segments.forEach { addPathSegment(it) } }
+
+    /** A type ID is 12 lowercase hex characters; any other text never reaches a path. */
+    private fun customTypeSegment(typeId: String): String {
+        if (!CUSTOM_TYPE_ID.matches(typeId)) throw ApiException(404, """{"detail":"Custom agent type not found"}""")
+        return typeId
+    }
+
     suspend fun getAutoScanList(): AutoScanListResponse {
         val request = Request.Builder()
             .url("${baseUrl()}/api/autoscan/list")
@@ -763,6 +802,8 @@ class RestApi(
         }
     }
 }
+
+private val CUSTOM_TYPE_ID = Regex("^[0-9a-f]{12}$")
 
 class ApiException(val code: Int, val errorBody: String) :
     Exception("HTTP $code: $errorBody")

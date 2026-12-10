@@ -24,7 +24,13 @@ import {
   onAgentSecurityChange,
   resolveAgentSecurity,
 } from './runtime';
-import { BLOCKED_DETAIL } from './refusals';
+import { BLOCKED_DETAIL, STRICT_REQUIRED_DETAIL } from './refusals';
+import {
+  SECURE_CHANNEL_REQUIRED_DETAIL,
+  claimPlaintextTry,
+  notePlaintextAnswer,
+  noteStrictRefusal,
+} from './strictMode';
 import { Purpose } from './secureChannel';
 import { wrapSecureSocket } from './secureConnect';
 import { PURPOSE_NAME } from './secureSocket';
@@ -204,6 +210,41 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
+async function isSecureChannelRequired(response: Response): Promise<boolean> {
+  try {
+    const body: unknown = await response.clone().json();
+    return (
+      typeof body === 'object' &&
+      body !== null &&
+      (body as { detail?: unknown }).detail === SECURE_CHANNEL_REQUIRED_DETAIL
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The proxy route, for an agent with no pinned key. An agent in strict mode
+ * gets one try in 30 s; the calls between get the same `403` from this client.
+ * Both carry the user text: the relay's code is read here, before the body
+ * is replaced.
+ */
+async function plaintextCall(agentId: string, request: Request): Promise<Response> {
+  if (claimPlaintextTry(agentId) > 0) {
+    return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
+  }
+  const response = await globalThis.fetch(request);
+  if (response.status === 403) {
+    if (await isSecureChannelRequired(response)) {
+      noteStrictRefusal(agentId);
+      return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
+    }
+  } else if (response.ok) {
+    notePlaintextAnswer(agentId);
+  }
+  return response;
+}
+
 /**
  * The agent ID is a value from the caller. The URL is only checked against
  * it: a request that is not exactly `/proxy/{agentId}/api/…` is refused here
@@ -214,7 +255,7 @@ export async function secureAgentTransport(agentId: string, request: Request): P
   const path = agentApiPath(request.url, agentId);
   if (path === null) return jsonResponse(503, { detail: ROUTE_REFUSED_DETAIL });
   const security = await resolveAgentSecurity(agentId);
-  if (security.mode === 'plaintext') return globalThis.fetch(request);
+  if (security.mode === 'plaintext') return plaintextCall(agentId, request);
   if (security.mode === 'blocked') {
     return jsonResponse(503, { detail: BLOCKED_DETAIL[security.reason] });
   }

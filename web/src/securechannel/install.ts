@@ -13,6 +13,7 @@ import { orderQueueStore } from './orderQueue';
 import { installOrderQueue } from './orders';
 import { BROWSERS_REFUSED_AGENTS_KEY, removedAgentsStore } from './removedAgents';
 import { resetRequestChannels, secureAgentTransport, watchRequestChannels } from './requestTransport';
+import { watchStrictRefusals } from './strictMode';
 import {
   activateAccount,
   installSecureChannelRuntime,
@@ -132,6 +133,7 @@ export function installSecureChannel(): void {
   });
   setAgentTransport(secureAgentTransport);
   watchRequestChannels();
+  watchStrictRefusals();
 
   const sync = (): void => {
     const userId = useSessionStore.getState().session?.userId ?? null;

@@ -47,6 +47,9 @@ MAX_REQUESTS_WAITING = 64
 MAX_PATH_CHARS = 2048
 _RELAY_ONLY_BODY_FIELDS = ("resolved_command", "resolved_name")
 _AUTOSCAN_INBOX_SIZE = 1000
+# Auto Scan streams of enrolled devices share the tunnel's stream table under
+# this prefix; the relay may never open a plaintext stream with it.
+SECURE_STREAM_PREFIX = "secure:"
 
 
 class RequestIdMemory:
@@ -130,7 +133,11 @@ async def open_secure_handler(
         from .client import MAX_AUTOSCAN_STREAMS
 
         manager = getattr(client._app_state, "autoscan_manager", None)
-        if manager is None or len(client._autoscan_streams) >= MAX_AUTOSCAN_STREAMS:
+        if (
+            manager is None
+            or len(client._autoscan_streams) >= MAX_AUTOSCAN_STREAMS
+            or f"{SECURE_STREAM_PREFIX}{conn.connection_id}" in client._autoscan_streams
+        ):
             logger.warning(
                 "secure.autoscan_refused connection=%s configured=%s",
                 conn.connection_id, manager is not None,
@@ -368,7 +375,7 @@ class _AutoscanHandler(_PumpHandler):
         super().__init__(client, conn)
         self._manager = manager
         self._inbox: asyncio.Queue[str] = asyncio.Queue(maxsize=_AUTOSCAN_INBOX_SIZE)
-        self._key = f"secure:{conn.connection_id}"
+        self._key = f"{SECURE_STREAM_PREFIX}{conn.connection_id}"
 
     async def start(self) -> None:
         self._start_pump(self._run_stream(), "secure-autoscan")
@@ -388,7 +395,7 @@ class _AutoscanHandler(_PumpHandler):
                 self._manager, send_text, self._inbox.get, grace_timeout_s=1.0
             )
         finally:
-            self._client._autoscan_streams.pop(self._key, None)
+            self._release()
 
     async def on_message(self, message: bytes) -> None:
         try:
@@ -402,7 +409,10 @@ class _AutoscanHandler(_PumpHandler):
             )
 
     def _release(self) -> None:
-        self._client._autoscan_streams.pop(self._key, None)
+        # Only the entry this handler made: a refused open made none.
+        streams = self._client._autoscan_streams
+        if self._pump is not None and streams.get(self._key) is self._pump:
+            del streams[self._key]
 
 
 class _RequestsHandler:
@@ -563,6 +573,9 @@ class _RequestsHandler:
                 raise
             if status >= 500:
                 client._request_ids.release(conn.device_key, request_id)
+            if status == 200 and path == "/api/secure/settings":
+                # A mode change applies at once, not at the next mode check.
+                client.check_strict_mode()
             await reply(status, response_body)
             return
 

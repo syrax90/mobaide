@@ -37,6 +37,18 @@ describe('agentEncryption', () => {
     });
   });
 
+  it('blocks an unpinned device of a strict computer, and a pin wins over that hint', () => {
+    const strictRequired = new Set(['agent-1']);
+    const state = agentEncryption(agent(), facts({ strictRequired }));
+
+    expect(state).toEqual({ kind: 'strictRequired' });
+    expect(isBlockingEncryption(state)).toBe(true);
+    expect(agentEncryption(agent(), facts({ strictRequired, pinned }))).toEqual({
+      kind: 'encrypted',
+      fingerprint: FINGERPRINT,
+    });
+  });
+
   it('shows a pinned computer as encrypted whatever version the relay reports', () => {
     const state = agentEncryption(agent({ agentProtocolVersion: 7 }), facts({ pinned }));
 

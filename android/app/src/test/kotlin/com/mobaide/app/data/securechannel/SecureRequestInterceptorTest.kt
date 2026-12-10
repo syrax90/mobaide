@@ -34,6 +34,8 @@ class SecureRequestInterceptorTest {
     private val monitor = mockk<SecureChannelMonitor>(relaxed = true)
     private val interceptor = SecureRequestInterceptor(dialer, SecureRequestChannels(relay, monitor, scope))
     private val sentToTheProxyRoute = ArrayList<Request>()
+    private var proxyAnswer = 200 to "from the proxy route"
+    private val strictGate = FakeStrictModeGate()
 
     @After
     fun tearDown() {
@@ -58,6 +60,7 @@ class SecureRequestInterceptorTest {
         body: String? = null,
         token: String? = "agent-token",
         upgrade: Boolean = false,
+        interceptor: SecureRequestInterceptor = this.interceptor,
     ): Response {
         val request = Request.Builder()
             .url(url)
@@ -73,9 +76,9 @@ class SecureRequestInterceptorTest {
             Response.Builder()
                 .request(firstArg())
                 .protocol(Protocol.HTTP_1_1)
-                .code(200)
+                .code(proxyAnswer.first)
                 .message("OK")
-                .body("from the proxy route".toResponseBody())
+                .body(proxyAnswer.second.toResponseBody())
                 .build()
         }
         return interceptor.intercept(chain)
@@ -160,19 +163,25 @@ class SecureRequestInterceptorTest {
     }
 
     @Test
-    fun aCustomAgentType_onAPinnedAgent_getsOneClearReasonForIts400() {
+    fun onlyTheCustomType400OfAnOlderAgent_onAPinnedAgent_getsOneClearReason() {
         pinned()
-        relay.respond = { """{"request_id":${it["request_id"]},"status":400,"body":{"detail":"Unknown session kind"}}""" }
         val url = "https://relay.test/proxy/$AGENT/api/sessions"
+        val custom = """{"cli":"custom_0123456789ab"}"""
 
-        val custom = call(url, method = "POST", body = """{"cli":"custom_0123456789ab"}""")
-        val builtIn = call(url, method = "POST", body = """{"cli":"claude"}""")
+        agentAnswers400("Custom agent types can only be launched through the relay")
+        val older = call(url, method = "POST", body = custom)
+        // A newer agent gives its own reason, also before the version probe has answered.
+        agentAnswers400("Command is not allowed")
+        val newer = call(url, method = "POST", body = custom)
 
-        assertEquals(400, custom.code)
-        assertEquals(SecureRequestInterceptor.CUSTOM_TYPE_DETAIL, custom.detail())
-        // Every other 400 stays as the agent sent it.
-        assertEquals(400, builtIn.code)
-        assertEquals("Unknown session kind", builtIn.detail())
+        assertEquals(400, older.code)
+        assertEquals(SecureRequestInterceptor.CUSTOM_TYPE_DETAIL, older.detail())
+        assertEquals(400, newer.code)
+        assertEquals("Command is not allowed", newer.detail())
+    }
+
+    private fun agentAnswers400(detail: String) {
+        relay.respond = { """{"request_id":${it["request_id"]},"status":400,"body":{"detail":"$detail"}}""" }
     }
 
     @Test
@@ -195,6 +204,60 @@ class SecureRequestInterceptorTest {
         assertTrue(relay.sockets.isEmpty())
     }
 
+
+    @Test
+    fun aStrictModeRefusalOfThePlaintextRoute_isExplained_andTheNextCallWaitsWithoutTheNetwork() {
+        every { dialer.paramsFor(AGENT, Purpose.REQUESTS) } returns null
+        val strict = SecureRequestInterceptor(dialer, SecureRequestChannels(relay, monitor, scope), strictGate)
+        proxyAnswer = 403 to """{"detail":"secure_channel_required"}"""
+        val url = "https://relay.test/proxy/$AGENT/api/sessions"
+
+        val refused = call(url, interceptor = strict)
+        val held = call(url, interceptor = strict)
+
+        assertEquals(403, refused.code)
+        assertEquals(SecureRequestInterceptor.STRICT_MODE_DETAIL, refused.detail())
+        assertEquals(403, held.code)
+        assertEquals(SecureRequestInterceptor.STRICT_MODE_DETAIL, held.detail())
+        assertEquals(1, sentToTheProxyRoute.size)
+        assertEquals(listOf(AGENT), strictGate.refused)
+    }
+
+    @Test
+    fun anotherAnswerOfThePlaintextRoute_goesOnAsItIs_andASuccessEndsTheWait() {
+        every { dialer.paramsFor(AGENT, Purpose.REQUESTS) } returns null
+        val strict = SecureRequestInterceptor(dialer, SecureRequestChannels(relay, monitor, scope), strictGate)
+        val url = "https://relay.test/proxy/$AGENT/api/sessions"
+
+        proxyAnswer = 403 to """{"detail":"User does not own this agent"}"""
+        val forbidden = call(url, interceptor = strict)
+        proxyAnswer = 200 to "[]"
+        val served = call(url, interceptor = strict)
+
+        assertEquals("User does not own this agent", forbidden.detail())
+        assertEquals("[]", served.body!!.string())
+        assertEquals(emptyList<String>(), strictGate.refused)
+        assertEquals(listOf(AGENT), strictGate.served)
+    }
+
+    /** Waits one window after a refusal, and keeps what the interceptor told it. */
+    private class FakeStrictModeGate : StrictModeGate {
+        private var wait = 0L
+        val refused = ArrayList<String>()
+        val served = ArrayList<String>()
+
+        override fun secureChannelRequired(agentId: String) {
+            refused += agentId
+            wait = StrictModeGate.STRICT_RETRY_MS
+        }
+
+        override fun plaintextServed(agentId: String) {
+            served += agentId
+            wait = 0L
+        }
+
+        override fun claimPlaintextTry(agentId: String): Long = wait
+    }
     private companion object {
         const val AGENT = "agent-1"
     }

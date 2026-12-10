@@ -493,7 +493,8 @@ class SecureConnections:
 
     async def _watch_devices(self) -> None:
         """Close the connections of a device that left the list or is refused,
-        and tell the devices when the list or the browser setting changed.
+        and tell the devices when the list, the browser setting or the mode
+        changed.
 
         The command at the computer changes the list in another process, so
         the running agent looks at the file while it has open connections.
@@ -502,7 +503,9 @@ class SecureConnections:
         # first interval (a queued add at the next connection) is a change too.
         try:
             shown: tuple | None = _list_digest(
-                self._devices.all(), self._settings.refuse_browsers
+                self._devices.all(),
+                self._settings.refuse_browsers,
+                self._settings.strict_mode,
             )
         except SecureStoreError:
             shown = None
@@ -517,10 +520,13 @@ class SecureConnections:
                 readable = False
             enrolled = set(records)
             refuse_browsers = self._settings.refuse_browsers
+            strict_mode = self._settings.strict_mode
             if readable:
-                current = _list_digest(records.values(), refuse_browsers)
+                current = _list_digest(records.values(), refuse_browsers, strict_mode)
                 if shown is not None and current != shown:
-                    self._notify_devices_changed(list(records.values()), refuse_browsers)
+                    self._notify_devices_changed(
+                        list(records.values()), refuse_browsers, strict_mode
+                    )
                 shown = current
             # Read after the list: ``key replace`` writes the key first, so
             # the list that it empties is never seen with the old key.
@@ -550,7 +556,7 @@ class SecureConnections:
                     self.close_soon(conn, CLOSE_OPEN_REFUSED)
 
     def _notify_devices_changed(
-        self, records: list[DeviceRecord], refuse_browsers: bool
+        self, records: list[DeviceRecord], refuse_browsers: bool, strict_mode: bool
     ) -> None:
         """Send the new list on each open secure events connection, and only there."""
         message = _json_bytes(
@@ -559,6 +565,7 @@ class SecureConnections:
                 "payload": {
                     "devices": [device_json(r) for r in sort_devices(records)],
                     "refuse_browsers": refuse_browsers,
+                    "strict_mode": strict_mode,
                 },
             }
         )
@@ -774,11 +781,12 @@ def sort_devices(records) -> list[DeviceRecord]:
     return sorted(records, key=lambda r: (r.added_at, r.device_key))
 
 
-def _list_digest(records, refuse_browsers: bool) -> tuple:
+def _list_digest(records, refuse_browsers: bool, strict_mode: bool) -> tuple:
     """What a device list notice shows. The times of use are left out: they
     change with every connection and are no news."""
     return (
         refuse_browsers,
+        strict_mode,
         tuple(
             sorted(
                 (r.device_key, r.name, r.platform, r.added_by, r.approved_by or "")

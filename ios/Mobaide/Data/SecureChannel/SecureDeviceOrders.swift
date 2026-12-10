@@ -100,9 +100,32 @@ actor SecureDeviceOrders {
 
     /// The agent's answer: its setting after the change.
     func setRefuseBrowsers(agentId: String, _ refuse: Bool) async throws -> Bool {
-        let body = try Self.encode(SecureSettingsBody(refuse_browsers: refuse))
+        let answer = try await putSettings(agentId: agentId, SecureSettingsBody(refuse_browsers: refuse))
+        guard let refuseBrowsers = answer.refuse_browsers else { throw Self.settingMissing }
+        return refuseBrowsers
+    }
+
+    /// Strict mode on or off (PROTOCOL.md, "Secure channel strict mode"). Only
+    /// for an agent whose device list has the key `strict_mode`.
+    /// `refuseBrowsers` also refuses browsers in the same order. The agent's
+    /// answer: its settings after the change.
+    func setStrictMode(
+        agentId: String, _ on: Bool, refuseBrowsers: Bool = false
+    ) async throws -> (strictMode: Bool, refuseBrowsers: Bool?) {
+        let body = SecureSettingsBody(refuse_browsers: refuseBrowsers ? true : nil, strict_mode: on)
+        let answer = try await putSettings(agentId: agentId, body)
+        guard let strictMode = answer.strict_mode, !refuseBrowsers || answer.refuse_browsers != nil else {
+            throw Self.settingMissing
+        }
+        return (strictMode, answer.refuse_browsers)
+    }
+
+    private static let settingMissing = APIError(code: -1, errorBody: "The computer did not confirm the setting.")
+
+    private func putSettings(agentId: String, _ settings: SecureSettingsBody) async throws -> SecureSettingsBody {
+        let body = try Self.encode(settings)
         let response = try checked(await call(agentId: agentId, method: "PUT", path: Self.settingsPath, body: body))
-        return try WireJSON.decoder().decode(SecureSettingsBody.self, from: response.body).refuse_browsers
+        return try WireJSON.decoder().decode(SecureSettingsBody.self, from: response.body)
     }
 
     // MARK: - Queued orders

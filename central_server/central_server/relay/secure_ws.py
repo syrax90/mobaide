@@ -206,7 +206,7 @@ def _enqueue_for_agent(conn: AgentConnection, envelope: bytes) -> bool:
 @router.websocket("/ws/secure/{agent_id}/{purpose}")
 async def relay_secure(websocket: WebSocket, agent_id: str, purpose: str) -> None:
     """One secure channel connection: opaque binary frames in both directions."""
-    payload = await _validate_mobile_connection(websocket, agent_id)
+    payload = await _validate_mobile_connection(websocket, agent_id, plaintext=False)
     if payload is None:
         return
     device_id = payload.sub

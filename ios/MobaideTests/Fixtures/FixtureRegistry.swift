@@ -120,6 +120,7 @@ enum FixtureRegistry {
         "CreateCustomAgentTypeRequest": runner(CreateCustomAgentTypeRequest.self),
         "UpdateCustomAgentTypeRequest": runner(UpdateCustomAgentTypeRequest.self),
         "CustomTypeDeletedPayload": runner(CustomTypeDeletedPayload.self),
+        "CustomAgentTypesResponse": runner(CustomAgentTypesResponse.self),
         "SessionModeOrderDto": runner(SessionModeOrderDto.self),
         "UpdateSessionModeOrderRequest": runner(UpdateSessionModeOrderRequest.self),
         // DeviceDto.swift

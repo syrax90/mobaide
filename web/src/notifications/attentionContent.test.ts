@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { attentionContent, attentionLabel, FALLBACK_LABEL } from './attentionContent';
+import {
+  anonymousAttentionContent,
+  attentionContent,
+  attentionLabel,
+  FALLBACK_LABEL,
+} from './attentionContent';
 
 describe('attentionContent', () => {
   // Literal expectations on purpose. These five pairs are the cross-client
@@ -85,5 +90,32 @@ describe('attentionLabel', () => {
     // Blankness decides *whether* to use the field; the value itself goes
     // through verbatim, as it does on iOS and the server.
     expect(attentionLabel({ title: ' spaced ' })).toBe(' spaced ');
+  });
+});
+
+describe('anonymousAttentionContent', () => {
+  // PROTOCOL.md "Secure channel alerts": the text without a session row is the
+  // relay's push text (`central_server/push/content.py::wake_notice_content`),
+  // byte for byte.
+  it('builds the alert from the reason and the tool kind only', () => {
+    const fromTheRelay = {
+      reason: 'turn_finished',
+      title: 'billing refactor',
+      project_name: 'payments',
+      kind_label: 'My Linter',
+    };
+
+    expect(anonymousAttentionContent(fromTheRelay)).toEqual({
+      title: 'Your move',
+      body: 'A session finished its turn — tap to continue',
+    });
+    expect(
+      anonymousAttentionContent({ reason: 'awaiting_permission', request_tool_kind: 'execute' }),
+    ).toEqual({ title: 'Permission needed', body: 'A session wants to run a command' });
+    expect(anonymousAttentionContent({ reason: 'ended' })).toEqual({
+      title: 'Session ended',
+      body: 'A session ended',
+    });
+    expect(anonymousAttentionContent({ reason: 'awaiting_coffee' })).toBeNull();
   });
 });

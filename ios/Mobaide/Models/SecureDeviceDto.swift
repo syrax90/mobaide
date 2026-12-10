@@ -21,12 +21,16 @@ struct SecureDeviceListResponse: Codable, Equatable, Sendable {
     let refuse_browsers: Bool
     /// The device key of the caller.
     let this_device: String
+    /// The mode (PROTOCOL.md, "Secure channel strict mode"). nil: an agent
+    /// from before strict mode, which takes no `strict_mode` setting.
+    var strict_mode: Bool?
 }
 
 /// The payload of `secure_devices.changed`: the list without `this_device`.
 struct SecureDevicesChangedPayload: Codable, Equatable, Sendable {
     let devices: [SecureDeviceRecord]
     let refuse_browsers: Bool
+    var strict_mode: Bool?
 }
 
 /// The add order, `POST /api/secure/devices`.
@@ -56,9 +60,12 @@ struct SecureDeviceRemoveOrder: Codable, Equatable, Sendable {
     }
 }
 
-/// `PUT /api/secure/settings` and its answer.
+/// `PUT /api/secure/settings` and its answer. An order holds one or both
+/// keys; an absent key does not go on the wire. An agent from before strict
+/// mode answers without `strict_mode`.
 struct SecureSettingsBody: Codable, Equatable, Sendable {
-    let refuse_browsers: Bool
+    var refuse_browsers: Bool?
+    var strict_mode: Bool?
 }
 
 /// `POST /api/device-links` on the relay.

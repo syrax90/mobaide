@@ -323,6 +323,9 @@ class TestLinuxPtyControllingTerminal:
             backend.close()
 
 
+CMD_PATH = "C:\\Windows\\System32\\cmd.exe"
+
+
 @pytest.mark.parametrize(
     ("argv", "child", "expected"),
     [
@@ -345,9 +348,49 @@ def test_windows_line_clear_follows_who_reads_the_line(
     with (
         patch.dict(sys.modules, {"winpty": winpty}),
         patch("mobaide.agent.windows_processes.has_child_process", has_child),
+        patch("mobaide.core.pty_backend.shutil.which", return_value=CMD_PATH),
     ):
         backend.spawn(argv, cwd=None, env=None, rows=24, cols=80)
         assert backend.line_clear_keys() == expected
+
+
+@pytest.mark.parametrize(
+    ("argv", "arguments"),
+    [
+        pytest.param(
+            ["cmd.exe", "/c", '"C:\\Program Files\\Tool\\tool.exe" --name "a b" & echo done'],
+            ' /s /c ""C:\\Program Files\\Tool\\tool.exe" --name "a b" & echo done"',
+            id="custom-agent-command",
+        ),
+        pytest.param(["cmd.exe"], None, id="cmd-prompt"),
+        pytest.param(["cmd", "/c", "@", "C:\\npm\\claude.cmd", "--resume"], None, id="cmd-shim"),
+    ],
+)
+def test_windows_cmd_gets_a_custom_command_as_typed(
+    argv: list[str], arguments: str | None,
+) -> None:
+    """pywinpty writes each ``"`` of an argument as ``\\"``, which cmd.exe
+    keeps: a custom agent command with a quoted program path did not start.
+    Every other argv keeps pywinpty's quoting."""
+    winpty = Mock()
+    backend = WindowsPtyBackend()
+    with (
+        patch.dict(sys.modules, {"winpty": winpty}),
+        patch("mobaide.core.pty_backend.shutil.which", return_value=CMD_PATH),
+    ):
+        backend.spawn(argv, cwd="C:\\work", env=None, rows=24, cols=80)
+    if arguments is None:
+        winpty.PtyProcess.spawn.assert_called_once()
+        winpty.PTY.assert_not_called()
+        return
+    winpty.PtyProcess.spawn.assert_not_called()
+    winpty.PTY.assert_called_once_with(80, 24, backend=None)
+    spawn = winpty.PTY.return_value.spawn
+    spawn.assert_called_once()
+    assert spawn.call_args.args == (CMD_PATH,)
+    assert spawn.call_args.kwargs["cmdline"] == arguments
+    assert spawn.call_args.kwargs["cwd"] == "C:\\work"
+    winpty.PtyProcess.assert_called_once_with(winpty.PTY.return_value)
 
 
 @skip_if_not_linux

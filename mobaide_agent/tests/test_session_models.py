@@ -929,7 +929,7 @@ class TestResolveSpawnArgsCustomKind:
     def test_missing_resolved_command_raises(self):
         from mobaide.core.models import CustomCommandUnresolvedError
 
-        with pytest.raises(CustomCommandUnresolvedError, match="relay"):
+        with pytest.raises(CustomCommandUnresolvedError, match="not found"):
             self._call(CUSTOM_KIND)
 
     @pytest.mark.parametrize(

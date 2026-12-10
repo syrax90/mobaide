@@ -14,7 +14,7 @@ import {
 } from '../../realtime';
 import { agentEventsChannelName } from '../../realtime/channels';
 import { useVisibleSessionStore } from '../../stores/visibleSessionStore';
-import { AgentBlockNotice, useAgentBlock } from '../agents/AgentEncryption';
+import { AgentBlockNotice, useAgentBlock, useApprovalDialog } from '../agents/AgentEncryption';
 import { useSessionRow } from '../terminal/useSessionRow';
 
 // Both lazy: xterm and its WebGL addon must not ride along for a chat session.
@@ -38,6 +38,8 @@ type SessionUi = 'chat' | 'terminal';
  */
 export function SessionRoute() {
   const { agentId, sessionId } = useParams();
+  // Outside the block notice: an approval pins the computer and the notice goes.
+  const approval = useApprovalDialog();
   // A link or a notification gives these IDs. One that is not valid opens nothing.
   if (
     agentId === undefined ||
@@ -52,10 +54,27 @@ export function SessionRoute() {
       </section>
     );
   }
-  return <SessionUiSwitch agentId={agentId} sessionId={sessionId} />;
+  return (
+    <>
+      <SessionUiSwitch
+        agentId={agentId}
+        sessionId={sessionId}
+        onApproveFromOtherDevice={approval.open}
+      />
+      {approval.dialog}
+    </>
+  );
 }
 
-function SessionUiSwitch({ agentId, sessionId }: { agentId: string; sessionId: string }) {
+function SessionUiSwitch({
+  agentId,
+  sessionId,
+  onApproveFromOtherDevice,
+}: {
+  agentId: string;
+  sessionId: string;
+  onApproveFromOtherDevice: () => void;
+}) {
   useAgentEvents(agentId);
   const synced = useSessionsSynced(agentId);
   const row = useSessionRow(agentId, sessionId);
@@ -118,7 +137,7 @@ function SessionUiSwitch({ agentId, sessionId }: { agentId: string; sessionId: s
     if (block !== null) {
       return (
         <section className="terminal-page terminal-page-empty">
-          <AgentBlockNotice block={block} />
+          <AgentBlockNotice block={block} onApproveFromOtherDevice={onApproveFromOtherDevice} />
         </section>
       );
     }
