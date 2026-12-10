@@ -83,9 +83,9 @@ are deferred (CLA-120).
   has no request title. It is shaped like the server's APNs alert (identifier
   and thread = `session_id`, `CHAT_PERMISSION` when it names a request), so an
   APNs push replaces it and Allow/Deny go through `PermissionAnswerSender`.
-  Duplicates within 5 s, or of an alert still delivered, are skipped. The post
-  is recorded in that computer's `AttentionSeenStore` bucket once that bucket
-  has a baseline. A tap resolves the agent from a fresh list before switching,
+  Duplicates within 5 s are skipped; a later one replaces the alert and
+  rings. The post is recorded in that computer's `AttentionSeenStore` bucket
+  once that bucket has a baseline. A tap resolves the agent from a fresh list before switching,
   and switches at once when no agent is connected. An agent switch removes only
   the old agent's alerts (`removeAlerts(ofAgent:)`); sign-out removes all.
 - A tapped alert deep-links to the session's terminal once `.fullyConnected`

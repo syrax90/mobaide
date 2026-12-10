@@ -14,9 +14,9 @@ import Foundation
 /// alerts twice.
 @MainActor
 final class AttentionCoordinator {
-    /// A second delivery of one attention within this window does not ring
-    /// again: two relay tunnels of one agent for a moment, or a duplicate
-    /// that lands before the first alert shows as delivered.
+    /// A second delivery of one attention of another computer within this
+    /// window does not ring again: two relay tunnels of one agent for a
+    /// moment. The only dedupe for those alerts.
     static let recentWindow: TimeInterval = 5
     private static let recentCap = 128
 
@@ -118,17 +118,23 @@ final class AttentionCoordinator {
         let key = event.alert
         let time = now()
         recentOtherAlerts = recentOtherAlerts.filter { time.timeIntervalSince($0.value) < Self.recentWindow }
+        // Only a short window, never a lasting memory or the delivered set: no
+        // event says that another computer's attention cleared, so either would
+        // mute that session's next alert of the same reason.
         if recentOtherAlerts[key] != nil { return }
-        // An identical alert still showing: posting again would only ring
-        // again. Never a lasting memory, since no event says that another
-        // computer's attention cleared: once the user dismisses the alert, the
-        // next one of the same reason rings.
-        if await presenter.deliveredAlerts().contains(key) { return }
-        // The auth loop may have run while the lookup waited: a sign-out, or
-        // a connect to this very agent.
-        guard shouldPostOther(event) else { return }
         guard await presenter.post(event) else { return }
-        guard shouldPostOther(event) else { return }
+        // The auth loop may have run while the post waited: a sign-out, or a
+        // connect to this very agent.
+        guard shouldPostOther(event) else {
+            switch latestAuthState {
+            case .unauthenticated?, .incompatibleServer?:
+                // `removeAll()` may have run before this add landed.
+                presenter.remove(sessionId: event.session_id)
+            default:
+                break
+            }
+            return
+        }
         if recentOtherAlerts.count >= Self.recentCap,
            let oldest = recentOtherAlerts.min(by: { $0.value < $1.value })?.key {
             recentOtherAlerts.removeValue(forKey: oldest)

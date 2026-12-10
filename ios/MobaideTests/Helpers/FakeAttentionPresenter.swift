@@ -14,8 +14,7 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
     private var removeAllStorage = 0
     private var deliveredStorage: [DeliveredAlert]
     private var postSucceedsFlag: Bool
-    private var deliveredGate: AsyncGate?
-    private var deliveredLookupStorage = 0
+    private var otherPostGate: AsyncGate?
 
     /// `delivered` ids name no agent: alerts of the connected agent.
     init(delivered: Set<String> = [], postSucceeds: Bool = true) {
@@ -33,8 +32,6 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
     /// The agent of each `removeAlerts(ofAgent:)`, in call order.
     var removedAgents: [String?] { lock.withLock { removedAgentsStorage } }
     var authRequestCount: Int { lock.withLock { authRequestStorage } }
-    /// How many `deliveredAlerts()` calls have started, gated or not.
-    var deliveredLookupCount: Int { lock.withLock { deliveredLookupStorage } }
     var removeAllCount: Int { lock.withLock { removeAllStorage } }
 
     /// Overwrite the reported delivered set (used to simulate a live post
@@ -55,10 +52,11 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
         lock.withLock { postSucceedsFlag = succeeds }
     }
 
-    /// Hold every later `deliveredAlerts()` until `gate` opens, so a test
-    /// can change the auth state while the caller is suspended there.
-    func setDeliveredGate(_ gate: AsyncGate?) {
-        lock.withLock { deliveredGate = gate }
+    /// Hold every later other-computer `post` until `gate` opens, so a
+    /// test can change the auth state while the caller is suspended there.
+    /// The attempt is recorded in `postedOther` before the wait.
+    func setOtherPostGate(_ gate: AsyncGate?) {
+        lock.withLock { otherPostGate = gate }
     }
 
     func post(_ session: SessionResponse, agentId: String?) async -> Bool {
@@ -70,10 +68,12 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
     }
 
     func post(_ event: SessionAttentionUserEvent) async -> Bool {
-        lock.withLock {
+        let gate = lock.withLock { () -> AsyncGate? in
             postedOtherStorage.append(event)
-            return postSucceedsFlag
+            return otherPostGate
         }
+        await gate?.wait()
+        return lock.withLock { postSucceedsFlag }
     }
 
     func remove(sessionId: String) {
@@ -81,12 +81,7 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
     }
 
     func deliveredAlerts() async -> [DeliveredAlert] {
-        let gate = lock.withLock { () -> AsyncGate? in
-            deliveredLookupStorage += 1
-            return deliveredGate
-        }
-        await gate?.wait()
-        return lock.withLock { deliveredStorage }
+        lock.withLock { deliveredStorage }
     }
 
     func requestAuthorization() {

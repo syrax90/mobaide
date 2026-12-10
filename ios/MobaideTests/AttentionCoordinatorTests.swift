@@ -353,11 +353,11 @@ final class AttentionCoordinatorTests: XCTestCase {
         XCTAssertFalse(other.isBaselined, "the first reconcile of that computer still takes its baseline")
     }
 
-    func testSignOutWhileTheDeliveredLookupWaitsDoesNotPost() async {
+    func testSignOutWhileThePostWaitsRecordsNothing() async {
         seenStore(agent: "agent-2").adoptBaseline([])
         let presenter = FakeAttentionPresenter()
         let gate = AsyncGate()
-        presenter.setDeliveredGate(gate)
+        presenter.setOtherPostGate(gate)
         let (others, otherContinuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
         let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
         let coordinator = makeCoordinator(presenter: presenter, others: others, authStates: authStates)
@@ -366,26 +366,30 @@ final class AttentionCoordinatorTests: XCTestCase {
         await waitUntil { presenter.authRequestCount == 1 }
 
         otherContinuation.yield(makeOtherAttention(agentId: "agent-2", sessionId: "s9"))
-        await waitUntil { presenter.deliveredLookupCount == 1 }
+        await waitUntil { presenter.postedOther.count == 1 }
         authContinuation.yield(.unauthenticated)
         await waitUntil { presenter.removeAllCount == 1 }
+        // The next account's first reconcile of that computer.
+        seenStore(agent: "agent-2").adoptBaseline([])
         gate.open()
         otherContinuation.finish()
         authContinuation.finish()
 
-        await waitUntil(timeout: .milliseconds(200)) { !presenter.postedOther.isEmpty }
-        XCTAssertTrue(presenter.postedOther.isEmpty, "the next account must not see this one's alert")
+        let session = makeSessionResponse(id: "s9", attention: "turn_finished")
+        await waitUntil(timeout: .milliseconds(200)) { self.seenStore(agent: "agent-2").hasSurfaced(session) }
         XCTAssertFalse(
-            seenStore(agent: "agent-2").hasSurfaced(makeSessionResponse(id: "s9", attention: "turn_finished")),
-            "an alert never shown is not recorded"
+            seenStore(agent: "agent-2").hasSurfaced(session),
+            "the next account must not inherit this one's record"
         )
     }
 
-    func testConnectToThatComputerWhileTheDeliveredLookupWaitsDoesNotPost() async {
-        // Its own event stream now covers that attention, with the request title.
+    func testConnectToThatComputerWhileThePostWaitsRecordsNothing() async {
+        // Its own event stream now covers that attention, with the request
+        // title; recording the user-event copy would mute that stream's alert.
+        seenStore(agent: "agent-2").adoptBaseline([])
         let presenter = FakeAttentionPresenter()
         let gate = AsyncGate()
-        presenter.setDeliveredGate(gate)
+        presenter.setOtherPostGate(gate)
         let environment = Environment()
         let (others, otherContinuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
         let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
@@ -396,7 +400,7 @@ final class AttentionCoordinatorTests: XCTestCase {
         authContinuation.yield(.userOnly)
 
         otherContinuation.yield(makeOtherAttention(agentId: "agent-2", sessionId: "s9"))
-        await waitUntil { presenter.deliveredLookupCount == 1 }
+        await waitUntil { presenter.postedOther.count == 1 }
         environment.agentId = "agent-2"
         authContinuation.yield(.fullyConnected)
         await waitUntil { presenter.authRequestCount == 1 }
@@ -404,8 +408,9 @@ final class AttentionCoordinatorTests: XCTestCase {
         otherContinuation.finish()
         authContinuation.finish()
 
-        await waitUntil(timeout: .milliseconds(200)) { !presenter.postedOther.isEmpty }
-        XCTAssertTrue(presenter.postedOther.isEmpty)
+        let session = makeSessionResponse(id: "s9", attention: "turn_finished")
+        await waitUntil(timeout: .milliseconds(200)) { self.seenStore(agent: "agent-2").hasSurfaced(session) }
+        XCTAssertFalse(seenStore(agent: "agent-2").hasSurfaced(session))
     }
 
     func testIncompatibleServerWhileUserOnlyDropsEveryAlert() async {
@@ -480,20 +485,25 @@ final class AttentionCoordinatorTests: XCTestCase {
         continuation.finish()
     }
 
-    func testIdenticalDeliveredAlertIsNotPostedAgain() async {
+    func testIdenticalStillDeliveredAlertRingsAgainAfterTheWindow() async {
+        // Nothing clears another computer's alert, so a delivered-set check
+        // would mute every later turn of that session for good.
         let presenter = FakeAttentionPresenter()
         presenter.setDeliveredAlerts([
             DeliveredAlert(sessionId: "s9", agentId: "agent-2", reason: "turn_finished", exitReason: nil, requestId: nil),
         ])
+        let environment = Environment()
         let (others, continuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
-        let coordinator = makeCoordinator(presenter: presenter, others: others)
+        let coordinator = makeCoordinator(presenter: presenter, others: others, environment: environment)
         coordinator.start()
 
         continuation.yield(makeOtherAttention(sessionId: "s9", reason: "turn_finished"))
-        continuation.yield(makeOtherAttention(sessionId: "s9", reason: "ended", exitReason: "exit 0"))
-        continuation.finish()
         await waitUntil { presenter.postedOther.count == 1 }
-        XCTAssertEqual(presenter.postedOther.map(\.reason), ["ended"], "only a different attention replaces the alert")
+        environment.now += AttentionCoordinator.recentWindow
+        continuation.yield(makeOtherAttention(sessionId: "s9", reason: "turn_finished"))
+        continuation.finish()
+        await waitUntil { presenter.postedOther.count == 2 }
+        XCTAssertEqual(presenter.postedOther.map(\.reason), ["turn_finished", "turn_finished"])
     }
 
     func testSignOutForgetsRecentOtherAlerts() async {
