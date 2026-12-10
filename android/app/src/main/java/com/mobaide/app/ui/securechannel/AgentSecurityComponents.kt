@@ -43,7 +43,11 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.securechannel.AgentSecurityState
+import com.mobaide.app.ui.agents.NOT_A_CODE
+import com.mobaide.app.ui.agents.PASTE_CODE_INSTEAD
 import com.mobaide.app.ui.agents.ParsedQrPairingPayload
+import com.mobaide.app.ui.agents.PasteCodeDialog
+import com.mobaide.app.ui.agents.parsePairingCode
 import com.mobaide.app.ui.agents.rememberQrPairingScanner
 import com.mobaide.app.ui.common.pixel.PixelAlertDialog
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
@@ -128,6 +132,7 @@ fun SecureStepsDialog(
     onScan: () -> Unit,
     onDismiss: () -> Unit,
     onGetApproval: (() -> Unit)? = null,
+    onPaste: (() -> Unit)? = null,
 ) {
     val offerApproval = onGetApproval != null && state !is AgentSecurityState.KeyChanged
     PixelAlertDialog(
@@ -164,6 +169,12 @@ fun SecureStepsDialog(
                         onClick = { onGetApproval?.invoke() },
                         modifier = Modifier.testTag("secure_steps_get_approval"),
                     ) { Text(SecureChannelCopy.GET_APPROVAL_ACTION) }
+                }
+                if (onPaste != null) {
+                    PixelTextButton(
+                        onClick = onPaste,
+                        modifier = Modifier.testTag("secure_steps_paste"),
+                    ) { Text(PASTE_CODE_INSTEAD) }
                 }
             }
         },
@@ -487,6 +498,7 @@ fun AgentSecurityHost(
 ) {
     val scanner = if (canScan) rememberQrPairingScanner() else null
     var showSteps by remember { mutableStateOf(false) }
+    var showPaste by remember { mutableStateOf(false) }
     // The steps close when the state that offered them is gone.
     LaunchedEffect(uiState.security) {
         if (uiState.security == null || uiState.security is AgentSecurityState.Encrypted) showSteps = false
@@ -509,6 +521,22 @@ fun AgentSecurityHost(
                     open()
                 }
             },
+            onPaste = {
+                showSteps = false
+                showPaste = true
+            },
+        )
+    }
+    if (showPaste) {
+        PasteCodeDialog(
+            onSubmit = { text ->
+                showPaste = false
+                val code = parsePairingCode(text.trim())
+                onScanResult(
+                    if (code != null) Result.success(code) else Result.failure(IllegalArgumentException(NOT_A_CODE)),
+                )
+            },
+            onDismiss = { showPaste = false },
         )
     }
     EnrolmentDialogs(

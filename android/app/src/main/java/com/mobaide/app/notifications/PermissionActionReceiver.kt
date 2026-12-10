@@ -10,6 +10,9 @@ import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.ChatRespondRequest
+import com.mobaide.app.data.repository.extractDetail
+import com.mobaide.app.data.securechannel.SecureRequestChannels
+import com.mobaide.app.data.securechannel.SecureRequestInterceptor
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -187,7 +190,7 @@ class PermissionActionReceiver : BroadcastReceiver() {
                 }
                 null
             } catch (e: ApiException) {
-                failureBody(e.code)
+                failureBody(e.code, extractDetail(e.errorBody) as? String)
             } catch (_: TimeoutCancellationException) {
                 NO_CONNECTION
             } catch (_: IOException) {
@@ -203,12 +206,24 @@ class PermissionActionReceiver : BroadcastReceiver() {
 
         private const val NO_CONNECTION = "No connection to your computer. Tap to open."
 
-        /** Same words as iOS's `PermissionActionHandler.failureBody`. */
-        internal fun failureBody(code: Int): String = when (code) {
-            409 -> "The request was already answered. Tap to open."
-            404 -> "The chat session has ended. Tap to open."
-            401, 403 -> "Sign in to Mobaide again. Tap to open."
-            503 -> "Your computer is offline. Tap to open."
+        private val BLOCKED_PIN_DETAILS = setOf(
+            SecureRequestChannels.DEVICE_REMOVED_DETAIL,
+            SecureRequestChannels.KEY_CHANGED_DETAIL,
+            SecureRequestChannels.APPROVAL_PENDING_DETAIL,
+        )
+
+        /**
+         * Same words as iOS's `PermissionActionHandler.failureBody`. [detail]
+         * tells a secure channel refusal apart from a sign-out and an offline computer.
+         */
+        internal fun failureBody(code: Int, detail: String? = null): String = when {
+            code == 403 && detail == SecureRequestInterceptor.STRICT_MODE_DETAIL ->
+                "This computer accepts only encrypted devices. Tap to open."
+            code == 503 && detail in BLOCKED_PIN_DETAILS -> "This device cannot use this computer now. Tap to open."
+            code == 409 -> "The request was already answered. Tap to open."
+            code == 404 -> "The chat session has ended. Tap to open."
+            code == 401 || code == 403 -> "Sign in to Mobaide again. Tap to open."
+            code == 503 -> "Your computer is offline. Tap to open."
             else -> "Something went wrong. Tap to open."
         }
     }

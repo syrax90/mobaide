@@ -22,6 +22,9 @@ struct SecureDeviceApproval: Sendable {
             /// The add order waits in the queue until the computer is online.
             case waiting
             case refused(Refusal)
+            /// The computer can use the secure channel, and this device has
+            /// no pinned key for it: no order went to it.
+            case notIncluded
         }
 
         enum Refusal: Equatable, Sendable {
@@ -160,6 +163,11 @@ struct SecureDeviceApproval: Sendable {
             results.append(ComputerResult(agentId: item.agent.agent_id, name: item.agent.name, outcome: .refused(.notEnrolledHere)))
         }
         results.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        var unpinned: Set<String> = []
+        results += agents
+            .filter { pins[$0.agent_id] == nil && $0.canUseSecureChannel && unpinned.insert($0.agent_id).inserted }
+            .map { ComputerResult(agentId: $0.agent_id, name: $0.name, outcome: .notIncluded) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 
         let linked = LinkedAgents(
             approvedByName: DeviceHello.cleanName(deviceName()),
@@ -169,7 +177,7 @@ struct SecureDeviceApproval: Sendable {
                 switch result.outcome {
                 case .approved: return LinkedAgents.Agent(agentId: result.agentId, agentKey: DeviceLink.hex(key), order: .sent)
                 case .waiting: return LinkedAgents.Agent(agentId: result.agentId, agentKey: DeviceLink.hex(key), order: .queued)
-                case .refused: return nil
+                case .refused, .notIncluded: return nil
                 }
             }
         )

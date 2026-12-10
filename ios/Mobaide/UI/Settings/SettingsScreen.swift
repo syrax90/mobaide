@@ -18,6 +18,8 @@ private struct SettingsContent: View {
     @State private var deleteModel: DeleteAccountModel
     private let displayStore: TerminalDisplayStore
     private let themeStore: ThemeStore
+    private let keyring: SecureChannelKeyring
+    @State private var confirmLogout = false
 
     @Environment(\.mobaideColors) private var colors
 
@@ -35,6 +37,7 @@ private struct SettingsContent: View {
         ))
         displayStore = container.terminalDisplayStore
         themeStore = container.themeStore
+        keyring = container.secureChannelKeyring
     }
 
     var body: some View {
@@ -91,8 +94,21 @@ private struct SettingsContent: View {
             }
             .pixelFormSection()
             Section {
-                Button("Log out") { Task { await model.logout() } }
-                    .buttonStyle(.pixelBlock)
+                Button("Log out") {
+                    // Unreadable keys count as none: the sign-out goes on as before.
+                    if (try? keyring.pinnedAgentKeys())?.isEmpty == false {
+                        confirmLogout = true
+                    } else {
+                        Task { await model.logout() }
+                    }
+                }
+                .buttonStyle(.pixelBlock)
+                .alert(SecureChannelCopy.logoutTitle, isPresented: $confirmLogout) {
+                    Button("Log out", role: .destructive) { Task { await model.logout() } }
+                    Button(SecureChannelCopy.cancel, role: .cancel) {}
+                } message: {
+                    Text(SecureChannelCopy.logoutDetail)
+                }
             }
             .listRowBackground(Color.clear)
             Section {

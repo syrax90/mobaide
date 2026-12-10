@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -109,6 +109,24 @@ class TestRefusals:
         assert agent.tunnel.controls.empty()
         assert mock_session_manager.mock_calls == []
         mock_event_bus.publish.assert_not_called()
+
+    async def test_a_message_type_that_strict_mode_does_not_list_reaches_no_handler(
+        self, agent, monkeypatch
+    ):
+        """A type that a later change adds is refused until someone lists it."""
+        handler = MagicMock()
+        monkeypatch.setattr(agent.client, "_handle_mobile_detach", handler)
+        monkeypatch.setattr(
+            relay_client_module, "_STRICT_ALLOWED_CONTROL_TYPES", frozenset({"ping"})
+        )
+        message = json.dumps({"type": "mobile_session_detach", "session_id": "s1"}).encode()
+
+        await agent.client._handle_control(message, agent.tunnel)
+        assert handler.call_count == 1
+        await _make_strict(agent)
+        await agent.client._handle_control(message, agent.tunnel)
+
+        assert handler.call_count == 1
 
     async def test_a_relay_request_that_waited_in_line_while_strict_mode_turned_on_is_refused(
         self, agent, mock_session_manager

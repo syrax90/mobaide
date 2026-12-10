@@ -384,6 +384,12 @@ private struct CreateSessionContent: View {
             .onMove { source, destination in
                 model.moveModes(fromOffsets: source, toOffset: destination)
             }
+            if model.showsCustomTypesMovedHint {
+                Text(CustomAgentTypesCopy.movedHint)
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+                    .accessibilityIdentifier("custom_types_moved_hint")
+            }
             Button {
                 // Always enabled — the 20-type cap is not gated client-side
                 // (the cached list can be stale); the editor surfaces the

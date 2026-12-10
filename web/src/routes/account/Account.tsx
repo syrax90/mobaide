@@ -5,8 +5,11 @@ import { useSessionStore } from '../../auth/sessionStore';
 import { signOutAllBrowsers } from '../../api/authRepository';
 import { GraceBanner } from '../../components/account/GraceBanner';
 import { Modal } from '../../components/Modal';
+import { SIGN_OUT_COPY } from '../../securechannel/encryptionCopy';
+import { useSecureChannelStore } from '../../securechannel/runtime';
 import { useToastStore } from '../../stores/toastStore';
 import { DeleteAccountPanel } from './DeleteAccountPanel';
+import { useSignOut } from './useSignOut';
 
 export function Account() {
   const session = useSessionStore((state) => state.session);
@@ -16,6 +19,8 @@ export function Account() {
   const [deleting, setDeleting] = useState(false);
   const [confirmingSignOutAll, setConfirmingSignOutAll] = useState(false);
   const signOutAllCancelRef = useRef<HTMLButtonElement>(null);
+  const signOut = useSignOut();
+  const hasPins = useSecureChannelStore((state) => state.pinned.size > 0);
 
   const signOutAll = useMutation({
     mutationFn: signOutAllBrowsers,
@@ -57,14 +62,11 @@ export function Account() {
       <button
         type="button"
         className="button button-block"
-        onClick={() => {
-          // `manual` is the silent reason: the user asked to sign out, so the
-          // login screen must not greet them with "your session expired".
-          invalidateUserSession('manual');
-        }}
+        onClick={signOut.signOut}
       >
         Sign out
       </button>
+      {signOut.dialog}
 
       <button
         type="button"
@@ -92,6 +94,7 @@ export function Account() {
             this one. Other browsers stop working within 15 minutes. Your phones
             and tablets stay signed in.
           </p>
+          {hasPins && <p>{SIGN_OUT_COPY.body}</p>}
           <div className="button-row">
             <button
               type="button"

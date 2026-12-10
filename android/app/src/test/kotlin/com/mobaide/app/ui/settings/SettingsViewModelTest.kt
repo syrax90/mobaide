@@ -57,7 +57,7 @@ class SettingsViewModelTest {
         val prefs = stubPreferencesStore()
         coEvery { prefs.setTerminalStaticColumns(any()) } just Runs
 
-        val vm = SettingsViewModel(authRepository, prefs)
+        val vm = SettingsViewModel(authRepository, prefs, mockk(relaxed = true))
         vm.setTerminalStaticColumns(40)
         vm.setTerminalStaticColumns(300)
         vm.setTerminalStaticColumns(150)
@@ -76,6 +76,7 @@ class SettingsViewModelTest {
     ): SettingsViewModel = SettingsViewModel(
         authRepository,
         stubPreferencesStore(),
+        mockk(relaxed = true),
     )
 
     @Test

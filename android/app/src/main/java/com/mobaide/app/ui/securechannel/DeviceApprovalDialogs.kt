@@ -116,7 +116,7 @@ fun DeviceApprovalDialogs(
             },
         )
         is ApprovalDialogState.Done -> ResultDialog(
-            title = DeviceApprovalCopy.RESULT_TITLE,
+            title = approvalTitle(state.computers),
             message = state.name,
             computers = state.computers,
             onDismiss = onDismiss,
@@ -130,6 +130,12 @@ fun DeviceApprovalDialogs(
         is ApprovalDialogState.Failed -> ResultDialog(
             title = DeviceApprovalCopy.FAILED_TITLE,
             message = state.message,
+            computers = state.computers,
+            onDismiss = onDismiss,
+        )
+        is ApprovalDialogState.NotFinished -> ResultDialog(
+            title = DeviceApprovalCopy.NOT_FINISHED_TITLE,
+            message = DeviceApprovalCopy.KEYS_NOT_DELIVERED,
             computers = state.computers,
             onDismiss = onDismiss,
         )
@@ -257,6 +263,7 @@ fun ComputerApprovalList(computers: List<ComputerApproval>, modifier: Modifier =
                     color = when (computer.status) {
                         ComputerApprovalStatus.APPROVED -> MaterialTheme.pixel.ok
                         ComputerApprovalStatus.WAITING -> MaterialTheme.pixel.warning
+                        ComputerApprovalStatus.NOT_INCLUDED -> MaterialTheme.colorScheme.onSurfaceVariant
                         else -> MaterialTheme.colorScheme.error
                     },
                     modifier = Modifier.padding(start = 2.dp),
@@ -266,12 +273,21 @@ fun ComputerApprovalList(computers: List<ComputerApproval>, modifier: Modifier =
     }
 }
 
+/** "Approval sent" when at least one computer took the new device or waits for it. */
+internal fun approvalTitle(computers: List<ComputerApproval>): String =
+    if (computers.any { it.status == ComputerApprovalStatus.APPROVED || it.status == ComputerApprovalStatus.WAITING }) {
+        DeviceApprovalCopy.RESULT_TITLE
+    } else {
+        DeviceApprovalCopy.FAILED_TITLE
+    }
+
 fun approvalStatusText(computer: ComputerApproval): String = when (computer.status) {
     ComputerApprovalStatus.APPROVED -> DeviceApprovalCopy.STATUS_APPROVED
     ComputerApprovalStatus.WAITING -> DeviceApprovalCopy.STATUS_WAITING
     ComputerApprovalStatus.BROWSERS_REFUSED -> DeviceApprovalCopy.STATUS_BROWSERS_REFUSED
     ComputerApprovalStatus.UPDATE_COMPUTER -> DeviceApprovalCopy.STATUS_UPDATE_COMPUTER
     ComputerApprovalStatus.FAILED -> DeviceApprovalCopy.statusFailed(computer.detail)
+    ComputerApprovalStatus.NOT_INCLUDED -> DeviceApprovalCopy.STATUS_NOT_INCLUDED
 }
 
 private val previewComputers = listOf(

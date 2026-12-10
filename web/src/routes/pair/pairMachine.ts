@@ -88,10 +88,12 @@ export type PairState =
       encrypted?: boolean;
       /** The computer is paired, but the enrolment failed for this reason. */
       enrolNotice?: string;
+      /** That reason is the open result `browsers_refused`: show the ways to allow browsers. */
+      browsersRefused?: true;
       /** The end of a `mobaide-agent devices add` code, which paired nothing. */
       enrolOnly?: true;
     }
-  | { kind: 'error'; message: string; enrolOnly?: true };
+  | { kind: 'error'; message: string; enrolOnly?: true; browsersRefused?: true };
 
 /**
  * Turn raw pasted or deep-linked text into the next state.

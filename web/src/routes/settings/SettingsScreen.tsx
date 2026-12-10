@@ -10,6 +10,7 @@ import {
 } from '../../notifications/notificationService';
 import { useNotificationPrefsStore } from '../../stores/notificationPrefsStore';
 import { useTerminalPrefsStore } from '../../stores/terminalPrefsStore';
+import { useSignOut } from '../account/useSignOut';
 import {
   PRIVACY_POLICY_URL,
   SUPPORT_COMMUNITY_URL,
@@ -39,7 +40,7 @@ import {
  */
 export function SettingsScreen() {
   const session = useSessionStore((state) => state.session);
-  const invalidateUserSession = useSessionStore((state) => state.invalidateUserSession);
+  const signOut = useSignOut();
 
   const notificationsEnabled = useNotificationPrefsStore((state) => state.enabled);
   const setNotificationsEnabled = useNotificationPrefsStore((state) => state.setEnabled);
@@ -182,14 +183,11 @@ export function SettingsScreen() {
       <button
         type="button"
         className="button button-block"
-        onClick={() => {
-          // `manual` is the silent reason: the user asked to sign out, so the
-          // login screen must not greet them with "your session expired".
-          invalidateUserSession('manual');
-        }}
+        onClick={signOut.signOut}
       >
         Sign out
       </button>
+      {signOut.dialog}
     </section>
   );
 }

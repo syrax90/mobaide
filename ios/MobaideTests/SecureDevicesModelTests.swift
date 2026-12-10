@@ -148,8 +148,8 @@ final class SecureDevicesModelTests: XCTestCase {
 
     /// Turning strict mode on sends nothing until the user answers the
     /// question; then one settings order carries the browser choice. Turning
-    /// it off asks nothing and leaves browsers as they are.
-    func testStrictModeOnIsOneOrderAfterTheQuestionAndOffNeedsNoQuestion() async throws {
+    /// it off asks first too, and leaves browsers as they are.
+    func testStrictModeOnAndOffEachSendOneOrderAfterTheQuestion() async throws {
         let agent = agentWithThisDevice()
         agent.answerSettings(status: 200, body: #"{"strict_mode":true,"refuse_browsers":true}"#)
         let model = try await loadedModel(agent, accountDevices: (200, """
@@ -176,7 +176,10 @@ final class SecureDevicesModelTests: XCTestCase {
 
         agent.answerSettings(status: 200, body: #"{"strict_mode":false,"refuse_browsers":true}"#)
         model.setStrictMode(false)
-        XCTAssertNil(model.strictConfirmation)
+        XCTAssertTrue(model.confirmStrictOff)
+        XCTAssertEqual(agent.settingsBodies.count, 1, "nothing goes out before the answer")
+
+        model.turnStrictModeOffConfirmed()
         await waitUntil { model.savingStrictMode == nil }
 
         XCTAssertEqual(agent.settingsBodies.last, ["strict_mode": false])
@@ -185,7 +188,7 @@ final class SecureDevicesModelTests: XCTestCase {
     }
 
     /// The order is not queued: when the computer refuses it, both switches go
-    /// back and its reason shows. The question still comes when the account's
+    /// back and a text shows, never the wire code. The question still comes when the account's
     /// list cannot be read.
     func testARefusedStrictModeOrderPutsBothSwitchesBack() async throws {
         let agent = agentWithThisDevice()
@@ -207,6 +210,6 @@ final class SecureDevicesModelTests: XCTestCase {
         XCTAssertEqual(model.strictMode, false)
         XCTAssertEqual(model.refuseBrowsers, false)
         XCTAssertNil(model.savingRefuseBrowsers)
-        XCTAssertEqual(model.message?.contains("invalid_settings"), true, "got \(model.message ?? "nil")")
+        XCTAssertEqual(model.message, SecureDevicesCopy.changeNotTaken)
     }
 }

@@ -63,8 +63,20 @@ const AGENT: Agent = {
   supportsDeviceOrders: true,
 };
 
+// With a phone on the list, the offer to refuse browsers starts checked.
 const listWith = (refuseBrowsers: boolean): SecureDeviceList => ({
-  devices: [],
+  devices: [
+    {
+      deviceKey: 'b'.repeat(64),
+      name: 'Pixel 8',
+      platform: 'android',
+      deviceId: '',
+      addedAt: '',
+      addedBy: 'pairing',
+      approvedBy: null,
+      lastSeenAt: null,
+    },
+  ],
   refuseBrowsers,
   strictMode: false,
   thisDevice: 'a'.repeat(64),
@@ -93,7 +105,10 @@ async function askToTurnStrictModeOn(): Promise<void> {
 }
 
 async function confirm(): Promise<void> {
-  const turnOn = screen.getByRole('button', { name: DEVICE_LIST_COPY.strictOnConfirm });
+  // "Turn on", or "Turn on and disconnect this browser" while browsers are refused too.
+  const turnOn = screen.getByRole('button', {
+    name: new RegExp(`^${DEVICE_LIST_COPY.strictOnConfirm}`),
+  });
   await waitFor(() => {
     expect(turnOn).toBeEnabled();
   });

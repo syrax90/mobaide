@@ -485,6 +485,30 @@ class _TunnelConnection(ClientConnection):
 # the live tunnel and as its reply to a removed agent's auth.
 AGENT_UNINSTALL_TYPE = "agent_uninstall"
 
+# The control messages that strict mode still takes from the relay: they run
+# no request and return no session content.
+_STRICT_ALLOWED_CONTROL_TYPES = frozenset({
+    "ping",
+    "plaintext_streams",
+    "secure_open",
+    "secure_close",
+    "close_autoscan",
+    "mobile_session_detach",
+    "agent_manifest_update",
+    AGENT_UNINSTALL_TYPE,
+})
+# The plaintext requests that answer the relay with a refusal of their own.
+# A type in neither set is dropped in strict mode before any handler, so a
+# message type that a later change adds is refused until it is listed here.
+_STRICT_ANSWERED_CONTROL_TYPES = frozenset({
+    "create_session",
+    "stop_session",
+    "proxy_request",
+    "open_autoscan",
+    "mobile_session_attach",
+    "request_events_snapshot",
+})
+
 
 def _validate_adhoc_cwd_or_error(cwd: str) -> str | None:
     """Return a human-readable error string if ``cwd`` is unfit for an
@@ -1281,6 +1305,13 @@ class RelayClient:
             return
 
         msg_type = ctrl.get("type")
+
+        if (
+            msg_type not in _STRICT_ALLOWED_CONTROL_TYPES
+            and msg_type not in _STRICT_ANSWERED_CONTROL_TYPES
+            and self._strict_refuses(str(msg_type))
+        ):
+            return
 
         if msg_type == "ping":
             await self._send_heartbeat(ws)
