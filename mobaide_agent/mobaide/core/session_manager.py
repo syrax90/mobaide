@@ -44,6 +44,7 @@ from .workspaces_config import WorkspaceConfig
 from .workspaces_store import WorkspacesStore, safe_path_exists
 from .pty_backend import PtyBackend, create_pty_backend
 from .session import TerminalSession
+from .terminal_size import TerminalSizeMemory
 
 if TYPE_CHECKING:
     from mobaide.acp.agents import ChatAgentSpec
@@ -79,6 +80,7 @@ class SessionManager:
         session_dto_factory: Callable[[SessionInfo], dict] | None = None,
         backend_factory: Callable[[], PtyBackend] = create_pty_backend,
         chat_agents: Mapping[str, ChatAgentSpec] | None = None,
+        terminal_sizes: TerminalSizeMemory | None = None,
     ) -> None:
         self._sessions: dict[str, TerminalSession | ChatSession] = {}
         self._lock = asyncio.Lock()
@@ -111,10 +113,17 @@ class SessionManager:
         # Shared by every session so a chat and a terminal showing one live
         # Codex thread raise one alert per event, not two.
         self._attention_dedupe = SharedTurnDedupe()
+        # Fed by every terminal's client resizes; sizes the sessions the
+        # agent starts with no client attached.
+        self._terminal_sizes = terminal_sizes or TerminalSizeMemory(None)
 
     @property
     def chat_agents(self) -> Mapping[str, ChatAgentSpec]:
         return self._chat_agents
+
+    @property
+    def terminal_sizes(self) -> TerminalSizeMemory:
+        return self._terminal_sizes
 
     async def _publish_sessions_changed(self) -> None:
         if self._event_bus is None:
@@ -193,6 +202,7 @@ class SessionManager:
                 config,
                 backend=self._backend_factory(),
                 attention_dedupe=self._attention_dedupe,
+                size_memory=self._terminal_sizes,
             )
             await session.start()
             self._sessions[config.session_id] = session

@@ -1558,3 +1558,50 @@ class TestCycleSchedule:
         # The loop used to re-stamp next_scan_at after the event, so the list
         # and the detail screen counted down to different times.
         assert phase["next_scan_at"] == inst.to_dto()["next_scan_at"]
+
+
+
+class TestAutoScanTerminalSize:
+    """Auto Scan sessions start with no client attached, so they spawn at the
+    size a client last asserted; the replayed scrollback is then wrapped at
+    that width instead of the 80-column PTY default."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("asserted", "expected"),
+        [
+            pytest.param((50, 100), (50, 100), id="client_asserted"),
+            pytest.param(None, (30, 140), id="config_default"),
+        ],
+    )
+    async def test_session_spawns_at_the_last_client_size(
+        self, tmp_path, asserted, expected,
+    ):
+        from mobaide.core.models import SessionConfig
+        from mobaide.core.terminal_size import TerminalSizeMemory
+
+        client = AsyncMock()
+        client.update_issue_state.return_value = True
+        client.remove_issue_label.return_value = True
+        sizes = TerminalSizeMemory(tmp_path / "state" / "terminal_size.json")
+        if asserted is not None:
+            await sizes.record(*asserted)
+        sess_mgr = AsyncMock()
+        sess_mgr.terminal_sizes = sizes
+        sess_mgr.create_session.return_value = MagicMock(pid=1)
+        config = _make_config(tmp_path).model_copy(
+            update={"auto_scan_terminal_rows": 30, "auto_scan_terminal_cols": 140},
+        )
+
+        launcher = _launcher_with_worktree(str(tmp_path / "worktree"))
+        launcher.resolve_binary = MagicMock(return_value="claude")
+        inst = _make_instance(
+            tmp_path, client=client, session_manager=sess_mgr, config=config,
+            launcher=launcher,
+        )
+
+        await inst._process_issue(ScanIssue.from_linear(_make_issue()))
+
+        call = sess_mgr.create_session.await_args
+        spawned: SessionConfig = call.args[0] if call.args else call.kwargs["config"]
+        assert (spawned.rows, spawned.cols) == expected
