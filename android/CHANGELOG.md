@@ -1,5 +1,18 @@
 # Android Changelog
 
+## [3.7.21](https://github.com/syrax90/mobaide/compare/android-v3.7.20...android-v3.7.21) (2026-12-11)
+
+
+### Features
+
+* **agent,android,ios,web:** show OpenCode's model-retry wait in the chat status line ([#1079](https://github.com/syrax90/mobaide/issues/1079)) ([#1085](https://github.com/syrax90/mobaide/issues/1085)) ([048323e](https://github.com/syrax90/mobaide/commit/048323e068e4192003039f713328bd18054153c5))
+* **android:** notify for attention on every paired computer ([#1090](https://github.com/syrax90/mobaide/issues/1090)) ([#1096](https://github.com/syrax90/mobaide/issues/1096)) ([40ba9e3](https://github.com/syrax90/mobaide/commit/40ba9e305ba909d4693ec45a9b2b2c3866c3d1d2))
+
+
+### Bug Fixes
+
+* **agent,server,android,ios,web:** pick a listed Gemini Low model for Antigravity voice cleanup ([#1074](https://github.com/syrax90/mobaide/issues/1074)) ([#1081](https://github.com/syrax90/mobaide/issues/1081)) ([8426b1d](https://github.com/syrax90/mobaide/commit/8426b1d9f9db3462942c405f3ed3f69424550840))
+
 ## [3.7.20](https://github.com/syrax90/mobaide/compare/android-v3.7.19...android-v3.7.20) (2026-12-06)
 
 

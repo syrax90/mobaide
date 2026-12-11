@@ -1,5 +1,17 @@
 # central_server Changelog
 
+## [0.2.43](https://github.com/syrax90/mobaide/compare/server-v0.2.42...server-v0.2.43) (2026-12-11)
+
+
+### Features
+
+* **android:** notify for attention on every paired computer ([#1090](https://github.com/syrax90/mobaide/issues/1090)) ([#1096](https://github.com/syrax90/mobaide/issues/1096)) ([40ba9e3](https://github.com/syrax90/mobaide/commit/40ba9e305ba909d4693ec45a9b2b2c3866c3d1d2))
+
+
+### Bug Fixes
+
+* **agent,server,android,ios,web:** pick a listed Gemini Low model for Antigravity voice cleanup ([#1074](https://github.com/syrax90/mobaide/issues/1074)) ([#1081](https://github.com/syrax90/mobaide/issues/1081)) ([8426b1d](https://github.com/syrax90/mobaide/commit/8426b1d9f9db3462942c405f3ed3f69424550840))
+
 ## [0.2.42](https://github.com/syrax90/mobaide/compare/server-v0.2.41...server-v0.2.42) (2026-12-06)
 
 
