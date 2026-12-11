@@ -857,10 +857,24 @@ Sessions* in `features.md`.
 ### Route and sessions panel
 
 **Sessions panel.** A `☰` "Sessions" button in `.terminal-bar` opens a panel
-listing the connected agent's sessions (state dot or working square, title,
-kind · workspace, attention or "Working" chip; the current row highlighted), a "New session" shortcut and the
-account's other agents (online → select it and go to `/`; offline rows
-disabled).
+that is a tree: agent → workspace → session. Every agent of the account is a
+node (online first, then by name); online agents, and the route agent even when
+offline, expand to their sessions, while another offline agent is a disabled
+"Offline" header. Under each agent, sessions are grouped by workspace
+(`routes/terminal/sessionsTree.ts`): every configured workspace in server
+order, even an empty one, then workspaces that only sessions still name, then
+an "Other folders" group for sessions outside every workspace. A session row
+shows a state dot or working square, title, kind label (plus the folder name
+when it has no workspace), and an attention or "Working" chip; the current row
+is highlighted and scrolled into view. A "+" on a workspace opens the create
+wizard with that workspace chosen (`/agents/:id/new-session?step=mode&workspace=<name>`);
+a "+" on an agent opens the wizard at the workspace step. Agent and workspace
+headers fold; the folded keys persist in `useSessionsPanelStore`. The panel
+opens the agent and workspace of the session on screen. `OnlineAgentChannels`
+keeps the events channel open for every online agent while a session route is
+open, so each list is live. Opening a session, pressing a "+", or stopping the
+session on screen makes that agent the selected one and spends its one
+auto-resume, so Back to the list shows the agent the user just left.
 
 - **Unpinned** (or on a viewport under `(min-width: 901px)`, see
   `useWideViewport`): a `popover="auto"` overlay sliding in from the left.
@@ -877,8 +891,8 @@ Picking a session `navigate`s with `replace: true` (and records
 button, opening the same Stop / Force Stop / Cancel confirmation as the list
 (shared mutation in `routes/sessions/useStopSession.ts`). Stopping another
 session folds its row out of the list; stopping the one on screen navigates to
-the nearest open (running/starting) session by panel position, below first then
-above, and to `/` only when none remains. The switch hands off through
+the nearest open (running/starting) session of the same agent by tree
+position, below first then above, and to `/` only when none remains. The switch hands off through
 `stores/stopHandOffStore.ts` because `TerminalView` remounts per session.
 Failures toast "Failed to stop session: …". Android and iOS open the same list
 from a left-edge swipe or the top-bar button.
@@ -1849,6 +1863,10 @@ WEB-07's two divergences are **not** exempt and are tracked accordingly:
 recording the last-used session on open as well as on create is a behaviour
 change mobile has to follow (CLA-229 / CLA-230), and the session-card
 attention chip is iOS parity that Android already renders, so it is no longer a divergence.
+
+The web sessions panel's agent → workspace → session tree is not yet mirrored:
+Android is tracked in #1105 and iOS in #1106. Grouping Auto Scan worktree
+sessions is tracked in #1108.
 
 WEB-10's divergences are platform-convention exempt too: no reconcile and no
 seen-store (a browser has no background delivery to reconcile against); alerting

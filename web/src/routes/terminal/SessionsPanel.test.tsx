@@ -33,12 +33,19 @@ vi.mock('../../api/agentRepository', () => ({
   listAgents: () => Promise.resolve(api.agents),
 }));
 
+// Only the agent on screen has sessions here; `SessionsPanelTree.test.tsx` covers
+// several agents with lists of their own.
 vi.mock('../../api/sessionRepository', () => ({
-  listSessions: () => Promise.resolve(api.sessions),
+  listSessions: (agentId: string) => Promise.resolve(agentId === 'a1' ? api.sessions : []),
   stopSession: (_agentId: string, sessionId: string, force: boolean) => {
     api.stops.push({ sessionId, force });
     return api.stopResult();
   },
+}));
+
+vi.mock('../../api/workspaceRepository', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/workspaceRepository')>()),
+  listWorkspaces: () => Promise.resolve([]),
 }));
 
 vi.mock('../../api/customAgentTypeRepository', () => ({
@@ -170,7 +177,7 @@ describe('SessionsPanel rows', () => {
     renderPanel();
 
     expect(screen.getByText('Reconnecting…')).toBeInTheDocument();
-    expect(screen.queryByRole('list', { name: 'Sessions' })).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Sessions in Other folders' })).toBeNull();
   });
 
   it('lists the synced sessions with the current one marked, plus kind, workspace and attention', async () => {
@@ -181,15 +188,18 @@ describe('SessionsPanel rows', () => {
     ];
     renderPanel();
 
-    const list = await screen.findByRole('list', { name: 'Sessions' });
-    const current = within(list).getByRole('button', { name: /fix: login/ });
+    // Each row sits under the workspace it names; the group carries the
+    // workspace, so the subtitle is the kind label only.
+    const appList = await screen.findByRole('list', { name: 'Sessions in app' });
+    const current = within(appList).getByRole('button', { name: /fix: login/ });
     expect(current).toHaveAttribute('aria-current', 'true');
-    expect(within(current).getByText('Claude Code · app')).toBeInTheDocument();
+    expect(within(current).getByText('Claude Code')).toBeInTheDocument();
     expect(within(current).getByText('Needs permission')).toBeInTheDocument();
 
     // No title yet: the composite headline, the custom kind resolved through
     // the live registry, and no chip for a session that needs nothing.
-    const other = await within(list).findByRole('button', { name: /Aider · api/ });
+    const apiList = screen.getByRole('list', { name: 'Sessions in api' });
+    const other = await within(apiList).findByRole('button', { name: /Aider/ });
     expect(other).not.toHaveAttribute('aria-current');
     expect(within(other).queryByText(/Needs permission|Ready|Ended/)).toBeNull();
   });
@@ -202,7 +212,7 @@ describe('SessionsPanel rows', () => {
     ];
     renderPanel();
 
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
     const busy = within(list).getByRole('button', { name: /busy/ });
     expect(within(busy).getByText('Working')).toBeInTheDocument();
     expect(within(busy).queryByText('Ready')).toBeNull();
@@ -220,7 +230,7 @@ describe('SessionsPanel rows', () => {
     renderPanel();
 
     expect(await screen.findByText('No active sessions')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '+ New session' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'New session on desktop' })).toHaveAttribute(
       'href',
       '/agents/a1/new-session',
     );
@@ -255,27 +265,27 @@ describe('SessionsPanel rows', () => {
 });
 
 describe('SessionsPanel agents', () => {
-  it('names the connected agent and lists only the others, offline ones disabled', async () => {
+  it('lists every agent as a node, an offline other one as a disabled header', async () => {
     api.agents = [agent('a1', 'desktop', true), agent('a2', 'laptop', false), agent('a3', 'server', true)];
     renderPanel();
 
-    const others = await screen.findByRole('list', { name: 'Other agents' });
-    expect(screen.getByText('desktop')).toBeInTheDocument();
-    expect(within(others).queryByRole('button', { name: /desktop/ })).toBeNull();
-    expect(within(others).getByRole('button', { name: /laptop/ })).toBeDisabled();
-    expect(within(others).getByRole('button', { name: /laptop/ })).toHaveTextContent('Offline');
-    expect(within(others).getByRole('button', { name: /server/ })).toBeEnabled();
+    const tree = screen.getByRole('list', { name: 'Agents' });
+    expect(await within(tree).findByRole('button', { name: /desktop/ })).toBeEnabled();
+    expect(within(tree).getByRole('button', { name: /laptop/ })).toBeDisabled();
+    expect(within(tree).getByRole('button', { name: /laptop/ })).toHaveTextContent('Offline');
+    expect(within(tree).getByRole('button', { name: /server/ })).toBeEnabled();
+    expect(screen.queryByRole('list', { name: 'Other agents' })).toBeNull();
   });
 
-  it('selects an online agent and goes to its sessions list', async () => {
+  it('only folds an online agent header: no navigation, no selected agent change', async () => {
     api.agents = [agent('a1', 'desktop', true), agent('a3', 'server', true)];
     renderPanel();
-    const others = await screen.findByRole('list', { name: 'Other agents' });
+    const tree = screen.getByRole('list', { name: 'Agents' });
 
-    fireEvent.click(within(others).getByRole('button', { name: /server/ }));
+    fireEvent.click(await within(tree).findByRole('button', { name: /server/ }));
 
-    expect(useSelectedAgentStore.getState().selectedAgentId).toBe('a3');
-    expect(currentPath()).toBe('/');
+    expect(useSelectedAgentStore.getState().selectedAgentId).toBeNull();
+    expect(currentPath()).toBe('/agents/a1/sessions/s1');
   });
 
   it('reports the connected agent offline when the list says so', async () => {
@@ -304,7 +314,7 @@ describe('SessionsPanel stop', () => {
     ];
     renderPanel();
 
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
     expect(within(rowItem(list, 'one')).getByRole('button', { name: 'Stop session' })).toBeEnabled();
     expect(within(rowItem(list, 'two')).getByRole('button', { name: 'Stop session' })).toBeEnabled();
     expect(within(rowItem(list, 'three')).queryByRole('button', { name: 'Stop session' })).toBeNull();
@@ -315,7 +325,7 @@ describe('SessionsPanel stop', () => {
     api.sessions = [session('s1', { title: 'one' }), session('s2', { title: 'two' })];
     useLastSessionStore.setState({ lastUsedSessionIds: { a1: 's1' } });
     renderPanel();
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
 
     fireEvent.click(within(rowItem(list, 'two')).getByRole('button', { name: 'Stop session' }));
     fireEvent.click(screen.getByRole('button', { name: 'Force Stop' }));
@@ -338,7 +348,7 @@ describe('SessionsPanel stop', () => {
       api.trace.push(`evict:${ids.join(',')}`);
     });
     renderPanel();
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
 
     fireEvent.click(within(rowItem(list, 'one')).getByRole('button', { name: 'Stop session' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
@@ -367,7 +377,7 @@ describe('SessionsPanel stop', () => {
       api.trace.push(`evict:${ids.join(',')}`);
     });
     renderPanel();
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
 
     fireEvent.click(within(rowItem(list, 'one')).getByRole('button', { name: 'Stop session' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
@@ -389,7 +399,7 @@ describe('SessionsPanel stop', () => {
       session('s2', { title: 'two' }),
     ];
     renderPanel();
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
 
     fireEvent.click(within(rowItem(list, 'one')).getByRole('button', { name: 'Stop session' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
@@ -409,7 +419,7 @@ describe('SessionsPanel stop', () => {
     markSessionsSynced('a1');
     api.sessions = [session('s1', { title: 'one' }), session('s2', { title: 'two' })];
     renderPanel({ docked: true, pinned: true });
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
 
     fireEvent.click(within(rowItem(list, 'one')).getByRole('button', { name: 'Stop session' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
@@ -429,7 +439,7 @@ describe('SessionsPanel stop', () => {
     ];
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderPanel({ client });
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
 
     fireEvent.click(within(rowItem(list, 'two')).getByRole('button', { name: 'Stop session' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
@@ -459,7 +469,7 @@ describe('SessionsPanel stop', () => {
     renderPanel({
       handOff: { departing: { session: session('sx', { title: 'gone' }), index: 1 } },
     });
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
 
     const items = [...list.querySelectorAll('li')];
     expect(items).toHaveLength(3);
@@ -486,7 +496,7 @@ describe('SessionsPanel stop', () => {
       });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderPanel({ client });
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
 
     fireEvent.click(within(rowItem(list, 'one')).getByRole('button', { name: 'Stop session' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
@@ -519,7 +529,7 @@ describe('SessionsPanel stop', () => {
         new ApiError({ status: 404, message: 'Not found', code: null, retryAfterSeconds: null, detail: null }),
       );
     renderPanel();
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
 
     fireEvent.click(within(rowItem(list, 'one')).getByRole('button', { name: 'Stop session' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
@@ -538,7 +548,7 @@ describe('SessionsPanel stop', () => {
         new ApiError({ status: 500, message: 'boom', code: null, retryAfterSeconds: null, detail: null }),
       );
     renderPanel();
-    const list = await screen.findByRole('list', { name: 'Sessions' });
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
 
     fireEvent.click(within(rowItem(list, 'one')).getByRole('button', { name: 'Stop session' }));
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
