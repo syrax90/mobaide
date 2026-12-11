@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.42](https://github.com/syrax90/mobaide/compare/web-v0.1.41...web-v0.1.42) (2026-12-11)
+
+
+### Features
+
+* **agent,android,ios,web:** show OpenCode's model-retry wait in the chat status line ([#1079](https://github.com/syrax90/mobaide/issues/1079)) ([#1085](https://github.com/syrax90/mobaide/issues/1085)) ([048323e](https://github.com/syrax90/mobaide/commit/048323e068e4192003039f713328bd18054153c5))
+
+
+### Bug Fixes
+
+* **agent,server,android,ios,web:** pick a listed Gemini Low model for Antigravity voice cleanup ([#1074](https://github.com/syrax90/mobaide/issues/1074)) ([#1081](https://github.com/syrax90/mobaide/issues/1081)) ([8426b1d](https://github.com/syrax90/mobaide/commit/8426b1d9f9db3462942c405f3ed3f69424550840))
+* **ios,web:** fail WebSockets that do not connect within 30 s ([#1076](https://github.com/syrax90/mobaide/issues/1076)) ([#1095](https://github.com/syrax90/mobaide/issues/1095)) ([ffcbbea](https://github.com/syrax90/mobaide/commit/ffcbbeacbb043154a26a9dc0273cb2735614f9f4))
+
 ## [0.1.41](https://github.com/syrax90/mobaide/compare/web-v0.1.40...web-v0.1.41) (2026-12-06)
 
 

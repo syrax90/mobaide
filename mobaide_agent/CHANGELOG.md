@@ -1,5 +1,21 @@
 # mobaide_agent Changelog
 
+## [0.3.47](https://github.com/syrax90/mobaide/compare/agent-v0.3.46...agent-v0.3.47) (2026-12-11)
+
+
+### Features
+
+* **agent,android,ios,web:** show OpenCode's model-retry wait in the chat status line ([#1079](https://github.com/syrax90/mobaide/issues/1079)) ([#1085](https://github.com/syrax90/mobaide/issues/1085)) ([048323e](https://github.com/syrax90/mobaide/commit/048323e068e4192003039f713328bd18054153c5))
+* **agent:** bump codex-acp from 2.7.0 to 2.13.0 ([#1078](https://github.com/syrax90/mobaide/issues/1078)) ([#1084](https://github.com/syrax90/mobaide/issues/1084)) ([821a4df](https://github.com/syrax90/mobaide/commit/821a4dfb3bf39ef44b27885933ef688b7ed03a6b))
+
+
+### Bug Fixes
+
+* **agent,server,android,ios,web:** pick a listed Gemini Low model for Antigravity voice cleanup ([#1074](https://github.com/syrax90/mobaide/issues/1074)) ([#1081](https://github.com/syrax90/mobaide/issues/1081)) ([8426b1d](https://github.com/syrax90/mobaide/commit/8426b1d9f9db3462942c405f3ed3f69424550840))
+* **agent:** stop log_call from bypassing logging configuration ([#1098](https://github.com/syrax90/mobaide/issues/1098)) ([1d7037c](https://github.com/syrax90/mobaide/commit/1d7037c44d3d3a07edd5c7cfbfc13c8525a18df6))
+* **agent:** stop spawning Auto Scan terminal sessions at a tiny default size ([#431](https://github.com/syrax90/mobaide/issues/431)) ([#1099](https://github.com/syrax90/mobaide/issues/1099)) ([01e258a](https://github.com/syrax90/mobaide/commit/01e258a4146a85b8c0540b6de34ffc1fd2931c8c))
+* **agent:** stop the update loop after a crash ([#1054](https://github.com/syrax90/mobaide/issues/1054)) ([#1087](https://github.com/syrax90/mobaide/issues/1087)) ([6e83db7](https://github.com/syrax90/mobaide/commit/6e83db713316f1f287c53a2f938163a355240e53))
+
 ## [0.3.46](https://github.com/syrax90/mobaide/compare/agent-v0.3.45...agent-v0.3.46) (2026-12-06)
 
 
