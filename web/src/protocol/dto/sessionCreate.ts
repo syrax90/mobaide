@@ -2,7 +2,8 @@
  * Outbound create-session wire shapes, pinned by
  * `tests/protocol_fixtures/dto/agent/{CreateSessionRequest,ClaudeOptionsModel,
  * CodexOptionsModel,AntigravityOptionsModel,OpenCodeOptionsModel,CopilotOptionsModel,
- * CursorOptionsModel,JunieOptionsModel,PiOptionsModel}.json`.
+ * CursorOptionsModel,JunieOptionsModel,PiOptionsModel}.json`. `gooseOptionsSchema` has
+ * no golden fixture yet: the Android and iOS fixture gates need its mirror first.
  *
  * **These are `z.strictObject`, deliberately breaking the `looseObject` rule in
  * `../wireSchema`.** That rule protects *inbound* data, where an unknown key is
@@ -35,6 +36,8 @@ export const codexApprovalSchema = z.preprocess(
 );
 export const CODEX_REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const;
 export const SESSION_UIS = ['terminal', 'chat'] as const;
+/** Goose's approval modes (its `GOOSE_MODE` values), most asking first. */
+export const GOOSE_MODES = ['smart_approve', 'approve', 'auto'] as const;
 
 export const claudeOptionsSchema = z.strictObject({
   plan_mode: z.boolean().default(false),
@@ -172,6 +175,17 @@ export const piOptionsSchema = z.strictObject({
   base_branch: optionalWireString(),
 });
 
+export const gooseOptionsSchema = z.strictObject({
+  /** Goose's approval mode; absent keeps the mode set up in Goose on the PC. */
+  mode: z
+    .enum(GOOSE_MODES)
+    .nullish()
+    .transform((value) => value ?? undefined),
+  worktree: z.boolean().default(false),
+  branch_name: optionalWireString(),
+  base_branch: optionalWireString(),
+});
+
 export const createSessionRequestSchema = z.strictObject({
   command: z.array(z.string()).nullish().transform((value) => value ?? undefined),
   cwd: optionalWireString(),
@@ -197,6 +211,7 @@ export const createSessionRequestSchema = z.strictObject({
   cursor_options: cursorOptionsSchema.nullish().transform((value) => value ?? undefined),
   junie_options: junieOptionsSchema.nullish().transform((value) => value ?? undefined),
   pi_options: piOptionsSchema.nullish().transform((value) => value ?? undefined),
+  goose_options: gooseOptionsSchema.nullish().transform((value) => value ?? undefined),
   /** Terminal/custom worktree intent. Managed CLIs carry theirs inside their options block. */
   worktree: z.boolean().default(false),
   branch_name: optionalWireString(),
@@ -222,4 +237,5 @@ export type CopilotOptionsWire = z.infer<typeof copilotOptionsSchema>;
 export type CursorOptionsWire = z.infer<typeof cursorOptionsSchema>;
 export type JunieOptionsWire = z.infer<typeof junieOptionsSchema>;
 export type PiOptionsWire = z.infer<typeof piOptionsSchema>;
+export type GooseOptionsWire = z.infer<typeof gooseOptionsSchema>;
 export type CreateSessionRequestWire = z.infer<typeof createSessionRequestSchema>;

@@ -30,6 +30,7 @@ from mobaide.acp.agents import (
     ConfigIntent,
     CopilotChatSpec,
     CursorChatSpec,
+    GooseChatSpec,
     JunieChatSpec,
     OpenCodeChatSpec,
     PiChatSpec,
@@ -55,6 +56,7 @@ from mobaide.acp.trust import (
     CodexFolderTrust,
     CopilotFolderTrust,
     CursorFolderTrust,
+    GooseFolderTrust,
     JunieFolderTrust,
     PiFolderTrust,
 )
@@ -71,6 +73,7 @@ from mobaide.core.cli_launcher import AdHocLaunch, LaunchSpec
 from mobaide.core.codex_launcher import CodexBinaryNotFoundError, CodexOptions
 from mobaide.core.copilot_launcher import CopilotBinaryNotFoundError, CopilotOptions
 from mobaide.core.cursor_launcher import CursorBinaryNotFoundError, CursorOptions
+from mobaide.core.goose_launcher import GooseBinaryNotFoundError, GooseOptions
 from mobaide.core.junie_launcher import JunieBinaryNotFoundError, JunieOptions
 from mobaide.core.opencode_launcher import OpenCodeBinaryNotFoundError, OpenCodeOptions
 from mobaide.core.pi_launcher import PiBinaryNotFoundError, PiOptions
@@ -253,6 +256,31 @@ class FakePiLauncher:
         return {"PATH": "/usr/bin", "LAUNCHER": "1", **self.env}
 
 
+class FakeGooseLauncher:
+    """The ``GooseLauncher`` calls a chat spec makes."""
+
+    def __init__(
+        self, binary: str | None = "/opt/goose/bin/goose", env: dict[str, str] | None = None
+    ) -> None:
+        self.binary = binary
+        self.env = env or {}
+        self.resolved: list[tuple[object, GooseOptions]] = []
+        self.env_modes: list[str | None] = []
+
+    def resolve_binary(self) -> str:
+        if self.binary is None:
+            raise GooseBinaryNotFoundError(searched_paths=["PATH:goose"])
+        return self.binary
+
+    async def resolve_cwd(self, target, options) -> str:
+        self.resolved.append((target, options))
+        return target.path if isinstance(target, WorkspaceConfig) else target.cwd
+
+    def build_env(self, target, *, mode: str | None = None) -> dict[str, str]:
+        self.env_modes.append(mode)
+        return {"PATH": "/usr/bin", "LAUNCHER": "1", **self.env}
+
+
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     for name in (
@@ -262,6 +290,7 @@ def _clean_env(monkeypatch):
         agents.COPILOT_ACP_COMMAND_ENV,
         agents.CURSOR_ACP_COMMAND_ENV,
         agents.PI_ACP_COMMAND_ENV,
+        agents.GOOSE_ACP_COMMAND_ENV,
         agents.REAL_IN_TEST_ENV,
         "CLAUDE_CODE_EXECUTABLE",
         agents.CLAUDE_ARTIFACT_ENV,
@@ -2580,6 +2609,10 @@ class TestChatFirstMessage:
                 ),
                 PiOptions, id="pi",
             ),
+            pytest.param(
+                lambda tmp_path, _bin: GooseChatSpec(FakeGooseLauncher()),
+                GooseOptions, id="goose",
+            ),
         ],
     )
     async def test_the_initial_prompt_reaches_the_plan(
@@ -2598,3 +2631,143 @@ class TestChatFirstMessage:
         )
 
         assert plan.initial_prompt == "Fix issue #7"
+
+
+def _goose_plugin(folder: Path) -> None:
+    """What makes the chat ask about a folder before Goose opens it."""
+    (folder / ".agents" / "plugins" / "deploy").mkdir(parents=True)
+
+
+class TestGooseCommand:
+    def test_goose_runs_its_own_acp_server(self):
+        spec = GooseChatSpec(FakeGooseLauncher())
+
+        assert spec.command() == ["/opt/goose/bin/goose", "acp"]
+        assert spec.available() is True
+        assert spec.uses_fake_agent() is False
+
+    def test_no_goose_is_unavailable(self):
+        spec = GooseChatSpec(FakeGooseLauncher(binary=None))
+
+        assert spec.command() is None
+        assert spec.available() is False
+
+    async def test_the_registry_keeps_the_trusted_folders_in_the_state_folder(self, tmp_path):
+        """The record lands in the state prefix, where the uninstall finds it."""
+        workspace = tmp_path / "work" / "app"
+        workspace.mkdir(parents=True)
+        _goose_plugin(workspace)
+        specs = build_chat_agents(
+            {"goose": FakeGooseLauncher(binary=None), "shell": object()},
+            command_overrides={"goose": "goose-dev acp"},
+            state_dir=tmp_path / "prefix",
+        )
+        (tmp_path / "prefix").mkdir()
+
+        assert list(specs) == ["goose"]
+        assert specs["goose"].command() == ["goose-dev", "acp"]
+        plan = await specs["goose"].prepare(AdHocLaunch(cwd=str(workspace)), GooseOptions())
+        assert plan.trust is not None and plan.trust.grant() is True
+        assert [p.name for p in (tmp_path / "prefix").iterdir()] == [agents.GOOSE_TRUST_RECORD]
+
+
+class TestGoosePrepare:
+    async def test_plan_runs_in_home_and_opens_the_session_folder(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        workspace = tmp_path / "work" / "app"
+        workspace.mkdir(parents=True)
+        launcher = FakeGooseLauncher()
+        options = GooseOptions(worktree=True, branch_name="feature/x")
+
+        plan = await GooseChatSpec(launcher).prepare(AdHocLaunch(cwd=str(workspace)), options)
+
+        assert plan.argv == ["/opt/goose/bin/goose", "acp"]
+        # The folder goes to Goose in ``session/new``. The server runs in
+        # home: it reads hooks from its own working directory.
+        assert plan.cwd == str(workspace)
+        assert plan.process_cwd == str(home)
+        assert plan.env["LAUNCHER"] == "1"
+        assert launcher.resolved == [(AdHocLaunch(cwd=str(workspace)), options)]
+        assert plan.auto_approve is False
+        # Goose has no account: the chat can only say what to run on the PC.
+        assert plan.sign_in == []
+        assert plan.sign_in_hint is not None
+        assert set(plan.error_data_hints) == {"Failed to resolve provider"}
+        assert plan.config_choice_names == agents.GOOSE_CHOICE_NAMES
+
+    @pytest.mark.parametrize(
+        ("mode", "intents"),
+        [
+            ("approve", [ConfigIntent("approve", category="mode", required=True)]),
+            (None, []),
+        ],
+        ids=["picked", "user-s-own-setting"],
+    )
+    async def test_the_picked_mode_is_the_process_s_goose_mode_and_must_be_set(
+        self, tmp_path, mode, intents
+    ):
+        """``GOOSE_MODE`` gives a new session its mode. The required pick makes
+        sure a mode that asks never falls back to one that does not. No pick
+        keeps the mode the user set up in Goose."""
+        launcher = FakeGooseLauncher()
+
+        plan = await GooseChatSpec(launcher).prepare(
+            AdHocLaunch(cwd=str(tmp_path)), GooseOptions(mode=mode)
+        )
+
+        assert launcher.env_modes == [mode]
+        assert plan.initial_config == intents
+
+    async def test_a_folder_with_plugins_of_its_own_gets_the_trust_gate(
+        self, tmp_path, monkeypatch
+    ):
+        """Goose starts the MCP servers of a folder's plugins without asking,
+        so the chat asks first. The user's own plugins, in the folder the
+        launch env gives Goose, need no answer."""
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        workspace = tmp_path / "work" / "app"
+        workspace.mkdir(parents=True)
+        _goose_plugin(workspace)
+        plain = tmp_path / "work" / "plain"
+        plain.mkdir()
+        goose_root = tmp_path / "goose-root"
+        goose_root.mkdir()
+        _goose_plugin(goose_root)
+        spec = GooseChatSpec(FakeGooseLauncher(env={"GOOSE_PATH_ROOT": str(goose_root)}))
+
+        asked = await spec.prepare(AdHocLaunch(cwd=str(workspace)), GooseOptions())
+        no_plugins = await spec.prepare(AdHocLaunch(cwd=str(plain)), GooseOptions())
+        own = await spec.prepare(AdHocLaunch(cwd=str(goose_root)), GooseOptions())
+
+        assert isinstance(asked.trust, GooseFolderTrust)
+        assert asked.trust.is_trusted() is False
+        assert no_plugins.trust is not None and no_plugins.trust.is_trusted() is True
+        assert own.trust is not None and own.trust.is_trusted() is True
+
+    async def test_no_goose_fails_before_the_launcher_runs(self, tmp_path):
+        launcher = FakeGooseLauncher(binary=None)
+
+        with pytest.raises(ChatAgentUnavailableError) as excinfo:
+            await GooseChatSpec(launcher).prepare(
+                AdHocLaunch(cwd=str(tmp_path)), GooseOptions(worktree=True)
+            )
+
+        assert excinfo.value.kind == "goose"
+        assert "goose-docs.ai" in str(excinfo.value)
+        # The launcher would have made a worktree for a session that never starts.
+        assert launcher.resolved == []
+
+    async def test_the_fake_agent_has_no_trust_gate(self, tmp_path):
+        _goose_plugin(tmp_path)
+        spec = GooseChatSpec(FakeGooseLauncher(binary=None), test_mode=True)
+
+        plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), GooseOptions())
+
+        assert plan.argv == fake_agent_argv("goose")
+        assert plan.trust is None

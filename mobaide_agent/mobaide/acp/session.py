@@ -84,6 +84,8 @@ INITIALIZE_TIMEOUT = 120.0
 SETUP_TIMEOUT = 180.0
 CONFIG_TIMEOUT = 20.0
 TITLE_LOOKUP_TIMEOUT = 20.0
+# The most of an agent error's text ``data`` that its message shows.
+ERROR_DATA_MAX = 300
 CLOSE_TIMEOUT = 2.0
 PROMPT_TEXT_MAX = 100_000
 IMAGES_MAX = 4
@@ -1095,11 +1097,17 @@ class ChatSession:
             hint = self._plan.error_hints.get(str(exc.data.get("reason")))
             if hint:
                 return hint
+        if isinstance(exc.data, str):
+            for start, hint in self._plan.error_data_hints.items():
+                if exc.data.startswith(start):
+                    return hint
         detail = exc.message
         if isinstance(exc.data, dict):
             extra = exc.data.get("details") or exc.data.get("message")
-            if isinstance(extra, str) and extra and extra not in detail:
-                detail = f"{detail}: {extra}"
+        else:
+            extra = exc.data[:ERROR_DATA_MAX] if isinstance(exc.data, str) else None
+        if isinstance(extra, str) and extra and extra not in detail:
+            detail = f"{detail}: {extra}"
         if during_setup:
             return f"The agent could not start the session: {detail}"
         return detail
@@ -1129,8 +1137,11 @@ class ChatSession:
         caps = self._agent_caps.get("sessionCapabilities")
         return isinstance(caps, dict) and caps.get(name) is not None
 
+    def _config_options(self, raw: Any) -> list[dict[str, Any]]:
+        return nz.config_options(raw, self._plan.config_choice_names)
+
     def _apply_setup_result(self, result: dict[str, Any]) -> None:
-        options = nz.config_options(result.get("configOptions"))
+        options = self._config_options(result.get("configOptions"))
         self._uses_modes = False
         if not options:
             mode = nz.modes_as_config(result.get("modes"))
@@ -1195,7 +1206,7 @@ class ChatSession:
         if isinstance(value, bool):
             params["type"] = "boolean"
         result = await conn.request("session/set_config_option", params, CONFIG_TIMEOUT)
-        options = nz.config_options(result.get("configOptions")) if isinstance(result, dict) else []
+        options = self._config_options(result.get("configOptions")) if isinstance(result, dict) else []
         if options:
             # Urgent: the client should see the new state before the result.
             self._timeline.patch_state(config=options, urgent=True)
@@ -2703,7 +2714,7 @@ class ChatSession:
             if isinstance(mode, str):
                 self._sync_mode(mode)
         elif kind == "config_option_update":
-            options = nz.config_options(update.get("configOptions"))
+            options = self._config_options(update.get("configOptions"))
             if options:
                 self._uses_modes = False
                 tl.patch_state(config=options)

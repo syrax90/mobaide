@@ -592,3 +592,27 @@ describe('ConfigStep — worktree base branch', () => {
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
   });
 });
+
+describe('ConfigStep — Goose', () => {
+  it('opens in the chat view only and writes the approval mode to the Goose bucket only', () => {
+    const state: WizardState = { ...STATE, goose: { mode: 'auto' } };
+    const actions = renderStep('goose', state);
+
+    expect(screen.queryByRole('radio', { name: /^Terminal/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /^Never ask/ })).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: /^Ask every time/ }));
+
+    const next = actions.reduce(wizardReducer, state);
+    expect(next.goose).toEqual({ mode: 'approve' });
+    expect({ ...next, goose: state.goose }).toEqual(state);
+  });
+
+  it('offers to continue a Goose session only where the PC can resume one', () => {
+    renderStep('goose', STATE, versionWithChat({ goose: { resume: true, live: false } }), () => undefined);
+    expect(screen.getByRole('button', { name: 'Continue a session…' })).toBeEnabled();
+    cleanup();
+
+    renderStep('goose', STATE, versionWithChat({ goose: { resume: false, live: false } }), () => undefined);
+    expect(screen.queryByText('Continue a session…')).not.toBeInTheDocument();
+  });
+});

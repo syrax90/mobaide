@@ -23,10 +23,18 @@ import { CopilotOptionsPanel } from './panels/CopilotOptionsPanel';
 import { CursorOptionsPanel } from './panels/CursorOptionsPanel';
 import { JunieOptionsPanel } from './panels/JunieOptionsPanel';
 import { PiOptionsPanel } from './panels/PiOptionsPanel';
+import { GooseOptionsPanel } from './panels/GooseOptionsPanel';
 import { SessionViewField } from './panels/SessionViewField';
 import type { BaseBranchStatus } from './panels/BaseBranchPicker';
 import { WorktreeSection } from './panels/WorktreeSection';
-import { chatAgentKind, terminalUiOf, usesChatView, type ChatAgentKind } from './buildCreateRequest';
+import {
+  chatAgentKind,
+  hasViewChoice,
+  terminalUiOf,
+  usesChatView,
+  type ChatAgentKind,
+  type ViewChoiceKind,
+} from './buildCreateRequest';
 import { autoScanAgentOptions, autoScanBlocker, autoScanSources } from './autoScanSetup';
 import type { AutoScanSourcesView } from './useAutoScanSources';
 import type { AutoScanTemplatesView } from './useAutoScanTemplates';
@@ -98,6 +106,8 @@ export function modeTitle(
       return 'Junie session';
     case 'pi':
       return 'Pi session';
+    case 'goose':
+      return 'Goose session';
     case 'auto_scan':
       return 'Auto Scan';
     case 'shell':
@@ -110,7 +120,7 @@ export function modeTitle(
 }
 
 /** The wizard action that stores a "Terminal" or "Chat" pick for an agent. */
-function terminalUiAction(kind: ChatAgentKind, value: boolean): WizardAction {
+function terminalUiAction(kind: ViewChoiceKind, value: boolean): WizardAction {
   switch (kind) {
     case 'claude':
       return { type: 'setClaudeFlag', bucket: 'claude', flag: 'terminalUi', value };
@@ -147,6 +157,8 @@ function continueHint(kind: ChatAgentKind | null): string {
       return 'Open a Junie session stored on your PC, also one you started in Junie’s terminal UI.';
     case 'pi':
       return 'Open a Pi session started on your PC, for example in a terminal.';
+    case 'goose':
+      return 'Open a Goose session started on your PC, for example in a terminal.';
     default:
       return 'Open a Claude Code session started on your PC, for example in a terminal.';
   }
@@ -238,7 +250,7 @@ export function ConfigStep({
     <div className="wizard-body">
       <h2>{modeTitle(mode, customTypes)}</h2>
 
-      {chatKind !== null && (
+      {chatKind !== null && hasViewChoice(chatKind) && (
         <SessionViewField
           chat={chat}
           agent={chatKind}
@@ -329,6 +341,7 @@ export function ConfigStep({
       {mode === 'pi' && (
         <PiOptionsPanel bucket={state.pi} dispatch={dispatch} />
       )}
+      {mode === 'goose' && <GooseOptionsPanel bucket={state.goose} dispatch={dispatch} />}
       {mode === 'auto_scan' &&
         (scan !== null ? (
           <AutoScanPanel

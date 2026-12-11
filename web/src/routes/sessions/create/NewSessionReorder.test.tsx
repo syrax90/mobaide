@@ -159,6 +159,7 @@ const DEFAULT_MODES = [
   'Cursor',
   'Junie',
   'Pi',
+  'Goose',
   'Auto Scan',
   'Terminal',
 ];
@@ -445,7 +446,7 @@ describe('NewSession mode reorder', () => {
     await renderModeStep();
 
     await waitFor(() => {
-      expect(handleOrder()).toEqual(['Terminal', 'Codex', 'Claude Code', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Pi', 'Auto Scan']);
+      expect(handleOrder()).toEqual(['Terminal', 'Codex', 'Claude Code', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Pi', 'Goose', 'Auto Scan']);
     });
   });
 
@@ -457,18 +458,18 @@ describe('NewSession mode reorder', () => {
 
     fireEvent.keyDown(handle('Terminal'), { key: 'ArrowUp' });
 
-    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Pi', 'Terminal', 'Auto Scan']);
-    expect(screen.getByRole('status')).toHaveTextContent('Terminal moved to position 9 of 10');
+    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Pi', 'Goose', 'Terminal', 'Auto Scan']);
+    expect(screen.getByRole('status')).toHaveTextContent('Terminal moved to position 10 of 11');
     await waitFor(() => {
-      expect(api.modeSaves).toEqual([['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'pi', 'shell', 'auto_scan']]);
+      expect(api.modeSaves).toEqual([['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'pi', 'goose', 'shell', 'auto_scan']]);
     });
     await waitFor(() => {
       expect(client.getQueryData<SessionModeOrder>(queryKeys.sessionModeOrder())).toMatchObject({
-        order: ['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'pi', 'shell', 'auto_scan'],
+        order: ['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'pi', 'goose', 'shell', 'auto_scan'],
         version: 1,
       });
     });
-    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Pi', 'Terminal', 'Auto Scan']);
+    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Pi', 'Goose', 'Terminal', 'Auto Scan']);
   });
 
   it('reverts to the saved order and says so when the save fails', async () => {
@@ -500,26 +501,26 @@ describe('NewSession mode reorder', () => {
     });
     fireEvent.keyDown(handle('Terminal'), { key: 'ArrowUp' });
     fireEvent.keyDown(handle('Terminal'), { key: 'ArrowUp' });
-    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Terminal', 'Junie', 'Pi', 'Auto Scan']);
+    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Terminal', 'Pi', 'Goose', 'Auto Scan']);
 
     await releaseOldestSave();
     await waitFor(() => {
       expect(api.modeSaves).toHaveLength(2);
     });
     expect(api.modeSaves).toEqual([
-      ['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'pi', 'shell', 'auto_scan'],
-      ['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'shell', 'junie', 'pi', 'auto_scan'],
+      ['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'pi', 'goose', 'shell', 'auto_scan'],
+      ['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'shell', 'pi', 'goose', 'auto_scan'],
     ]);
-    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Terminal', 'Junie', 'Pi', 'Auto Scan']);
+    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Terminal', 'Pi', 'Goose', 'Auto Scan']);
 
     await releaseOldestSave();
     await waitFor(() => {
       expect(client.getQueryData<SessionModeOrder>(queryKeys.sessionModeOrder())).toMatchObject({
-        order: ['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'shell', 'junie', 'pi', 'auto_scan'],
+        order: ['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'shell', 'pi', 'goose', 'auto_scan'],
         version: 2,
       });
     });
-    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Terminal', 'Junie', 'Pi', 'Auto Scan']);
+    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Terminal', 'Pi', 'Goose', 'Auto Scan']);
     expect(api.modeSaves).toHaveLength(2);
   });
 
@@ -545,7 +546,7 @@ describe('NewSession mode reorder', () => {
     await waitFor(() => {
       expect(client.isMutating()).toBe(0);
     });
-    expect(api.modeSaves).toEqual([['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'pi', 'shell', 'auto_scan']]);
+    expect(api.modeSaves).toEqual([['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'pi', 'goose', 'shell', 'auto_scan']]);
     expect(client.getQueryData<SessionModeOrder>(queryKeys.sessionModeOrder())).toMatchObject({
       order: [],
       version: 0,
@@ -569,7 +570,7 @@ describe('NewSession mode reorder', () => {
     });
 
     await waitFor(() => {
-      expect(handleOrder()).toEqual(['Auto Scan', 'Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Pi', 'Terminal']);
+      expect(handleOrder()).toEqual(['Auto Scan', 'Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Pi', 'Goose', 'Terminal']);
     });
   });
 
@@ -603,9 +604,9 @@ describe('NewSession mode reorder', () => {
       expect(client.isFetching({ queryKey: queryKeys.sessionModeOrder() })).toBe(0);
     });
     expect(client.getQueryData<SessionModeOrder>(queryKeys.sessionModeOrder())).toMatchObject({
-      order: ['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'pi', 'shell', 'auto_scan'],
+      order: ['claude', 'codex', 'antigravity', 'opencode', 'copilot', 'cursor', 'junie', 'pi', 'goose', 'shell', 'auto_scan'],
       version: 1,
     });
-    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Pi', 'Terminal', 'Auto Scan']);
+    expect(handleOrder()).toEqual(['Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'GitHub Copilot', 'Cursor', 'Junie', 'Pi', 'Goose', 'Terminal', 'Auto Scan']);
   });
 });

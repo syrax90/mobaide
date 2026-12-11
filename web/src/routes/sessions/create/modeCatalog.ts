@@ -6,6 +6,7 @@
  */
 import {
   autoScanCapability,
+  chatSupport,
   cliAvailable,
   cliKnown,
   type AgentVersionInfo,
@@ -49,6 +50,10 @@ const BUILT_IN_COPY: Readonly<Record<BuiltInMode, { title: string; subtitle: str
     title: 'Pi',
     subtitle: 'Configure and launch a Pi session.',
   },
+  goose: {
+    title: 'Goose',
+    subtitle: 'Configure and launch a Goose chat session.',
+  },
   auto_scan: {
     title: 'Auto Scan',
     subtitle: 'Scan Linear for matching issues and launch sessions.',
@@ -68,6 +73,7 @@ const MISSING_CLI: Readonly<Record<string, string>> = {
   cursor: 'Cursor CLI is not installed on the agent.',
   junie: 'Junie CLI is not installed on the agent.',
   pi: 'Pi is not installed on the agent.',
+  goose: 'Goose is not installed on the agent.',
 };
 
 /**
@@ -191,6 +197,30 @@ export function buildModeCards(input: {
           enabled,
           disabledReason: enabled ? undefined : MISSING_CLI[mode],
         };
+      }
+      case 'goose': {
+        // An agent from before Goose support would open a plain shell for it.
+        if (!cliKnown(input.capabilities, mode)) {
+          return {
+            mode,
+            ...copy,
+            enabled: false,
+            disabledReason: 'Update Mobaide on your PC to use Goose.',
+          };
+        }
+        if (!cliEnabled(input.capabilities, mode)) {
+          return { mode, ...copy, enabled: false, disabledReason: MISSING_CLI[mode] };
+        }
+        // Goose has the chat view only: there is no terminal to fall back to.
+        if (chatSupport(input.capabilities, mode).kind === 'unavailable') {
+          return {
+            mode,
+            ...copy,
+            enabled: false,
+            disabledReason: 'The chat view is not available for Goose on your PC.',
+          };
+        }
+        return { mode, ...copy, enabled: true };
       }
       case 'auto_scan': {
         // An agent with `capabilities.autoscan` — or one whose probe has not

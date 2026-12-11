@@ -21,6 +21,8 @@ function modeTone(value: string, name: string): Tone {
   const id = value.toLowerCase();
   if (id.includes('plan')) return 'info';
   if (id.includes('bypass') || id.includes('yolo')) return 'danger';
+  // Goose's run-everything mode: its value is a bare "auto", its name "Never ask".
+  if (name.toLowerCase().startsWith('never ask')) return 'danger';
   if (id.includes('accept') || id.includes('auto')) return 'warning';
   // Junie's run-everything mode: its value is a bare "on", its name "Brave".
   if (name.toLowerCase().includes('brave')) return 'danger';

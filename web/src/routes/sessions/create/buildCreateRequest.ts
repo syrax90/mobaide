@@ -34,6 +34,7 @@ import {
   type CopilotBucket,
   type CursorBucket,
   type GitHubFilterDraft,
+  type GooseBucket,
   type JunieBucket,
   type PiBucket,
   type WizardMode,
@@ -50,6 +51,7 @@ type CopilotOptions = components['schemas']['CopilotOptionsModel'];
 type CursorOptions = components['schemas']['CursorOptionsModel'];
 type JunieOptions = components['schemas']['JunieOptionsModel'];
 type PiOptions = components['schemas']['PiOptionsModel'];
+type GooseOptions = components['schemas']['GooseOptionsModel'];
 type LinearFilterWire = components['schemas']['AutoScanFilterModel'];
 type GitHubFilterWire = components['schemas']['GitHubScanFilterModel'];
 export type AutoScanTemplateSettings = components['schemas']['AutoScanTemplateSettings'];
@@ -114,7 +116,11 @@ export type ChatAgentKind =
   | 'copilot'
   | 'cursor'
   | 'junie'
-  | 'pi';
+  | 'pi'
+  | 'goose';
+
+/** The chat agent kinds that also have a terminal UI to choose instead. */
+export type ViewChoiceKind = Exclude<ChatAgentKind, 'goose'>;
 
 export function chatAgentKind(mode: WizardMode | null): ChatAgentKind | null {
   return mode === 'claude' ||
@@ -124,14 +130,22 @@ export function chatAgentKind(mode: WizardMode | null): ChatAgentKind | null {
     mode === 'copilot' ||
     mode === 'cursor' ||
     mode === 'junie' ||
-    mode === 'pi'
+    mode === 'pi' ||
+    mode === 'goose'
     ? mode
     : null;
+}
+
+/** Whether a session of the kind can open in its terminal UI instead of the chat view. */
+export function hasViewChoice(kind: ChatAgentKind): kind is ViewChoiceKind {
+  return kind !== 'goose';
 }
 
 /** Whether the kind's "Open sessions in" choice is Terminal. */
 export function terminalUiOf(state: WizardState, kind: ChatAgentKind): boolean {
   switch (kind) {
+    case 'goose':
+      return false;
     case 'claude':
       return state.claude.terminalUi;
     case 'codex':
@@ -310,6 +324,18 @@ function piOptions(
   };
 }
 
+function gooseOptions(
+  bucket: GooseBucket,
+  extras: { worktree: boolean; branchName: string | undefined; baseBranch: string | null },
+): GooseOptions {
+  return {
+    mode: bucket.mode,
+    worktree: extras.worktree,
+    branch_name: extras.branchName,
+    base_branch: extras.baseBranch,
+  };
+}
+
 /** `null` for `auto_scan`, which starts a scan rather than creating a session. */
 export function buildCreateRequest(context: BuildContext): CreateSessionRequest | null {
   const { state, mode } = context;
@@ -451,6 +477,21 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
     };
   }
 
+  if (mode === 'goose') {
+    return {
+      ...base,
+      cli: 'goose',
+      goose_options: gooseOptions(state.goose, {
+        worktree: place.worktree,
+        branchName: place.branchName,
+        baseBranch: place.baseBranch,
+      }),
+      worktree: false,
+      // Goose has the chat view only.
+      ui: 'chat',
+    };
+  }
+
   // Terminal and custom agent types share plain-shell semantics: no options
   // block, worktree intent at the top level, and `command` omitted so the agent
   // picks the login shell (it discards client hints on this path regardless).
@@ -503,7 +544,9 @@ export function buildResumeRequest(
                 ? { cli: 'junie', junie_options: junieOptions(state.junie, noWorktree) }
                 : kind === 'pi'
                   ? { cli: 'pi', pi_options: piOptions(state.pi, noWorktree) }
-                  : { cli: 'claude', claude_options: claudeOptions(state.claude, noWorktree) };
+                  : kind === 'goose'
+                    ? { cli: 'goose', goose_options: gooseOptions(state.goose, noWorktree) }
+                    : { cli: 'claude', claude_options: claudeOptions(state.claude, noWorktree) };
   return {
     project_name: sameFolder ? workspace.name : undefined,
     cwd: sameFolder ? undefined : stored.cwd,

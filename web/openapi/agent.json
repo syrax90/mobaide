@@ -1710,6 +1710,16 @@
             ],
             "title": "Env"
           },
+          "goose_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GooseOptionsModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "junie_options": {
             "anyOf": [
               {
@@ -3810,6 +3820,56 @@
           "ref"
         ],
         "title": "GitUpstream",
+        "type": "object"
+      },
+      "GooseOptionsModel": {
+        "description": "Wire DTO for Goose launch options (see :class:`GooseOptions`).\n\n``mode`` is Goose's approval mode: ``auto`` runs tools without asking,\n``approve`` asks before every tool call and ``smart_approve`` asks only\nfor the ones Goose finds sensitive. Absent keeps the user's own setting.",
+        "properties": {
+          "base_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Branch"
+          },
+          "branch_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch Name"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "approve",
+                  "smart_approve"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "worktree": {
+            "default": false,
+            "title": "Worktree",
+            "type": "boolean"
+          }
+        },
+        "title": "GooseOptionsModel",
         "type": "object"
       },
       "HTTPValidationError": {

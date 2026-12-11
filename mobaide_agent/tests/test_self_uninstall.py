@@ -1036,3 +1036,17 @@ class TestHandleUninstallRequest:
         await self._drain_loop()
 
         assert exits == [0]
+
+
+class TestChatTrustRecords:
+    def test_the_folders_trusted_for_goose_chats_go_with_the_install(self, prefix):
+        """``build_chat_agents`` keeps this record in the state prefix."""
+        from mobaide.acp.agents import GOOSE_TRUST_RECORD
+
+        (prefix / GOOSE_TRUST_RECORD).write_text(
+            '{"folders": ["/home/me/app"]}', encoding="utf-8"
+        )
+
+        remove_prefix_entries(prefix)
+
+        assert _remaining(prefix) == set(_FOREIGN)

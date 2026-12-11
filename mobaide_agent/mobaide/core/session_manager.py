@@ -30,6 +30,7 @@ from .cli_launcher import CliLauncher, append_path_dir
 from .codex_launcher import CodexLauncher, CodexOptions
 from .copilot_launcher import CopilotLauncher, CopilotOptions
 from .cursor_launcher import CursorLauncher, CursorOptions
+from .goose_launcher import GooseLauncher, GooseOptions
 from .junie_launcher import JunieLauncher, JunieOptions
 from .models import (
     SessionConfig,
@@ -73,6 +74,7 @@ class SessionManager:
         cursor_launcher: CursorLauncher | None = None,
         junie_launcher: JunieLauncher | None = None,
         pi_launcher: PiLauncher | None = None,
+        goose_launcher: GooseLauncher | None = None,
         worktree_mgr: WorktreeManager | None = None,
         event_bus: Any | None = None,
         on_session_created: Callable[[TerminalSession], Awaitable[None] | None] | None = None,
@@ -88,8 +90,8 @@ class SessionManager:
         self._liveness_task: asyncio.Task[None] | None = None
         self._workspaces_store = workspaces_store
         # ``launcher`` keeps its historical name (the Claude launcher); the
-        # Codex, Antigravity, OpenCode, Copilot, Cursor, Junie and Pi launchers are
-        # siblings.
+        # Codex, Antigravity, OpenCode, Copilot, Cursor, Junie, Pi and Goose
+        # launchers are siblings.
         # Dispatch picks between them per session.
         self._launcher = launcher
         self._codex_launcher = codex_launcher
@@ -99,6 +101,7 @@ class SessionManager:
         self._cursor_launcher = cursor_launcher
         self._junie_launcher = junie_launcher
         self._pi_launcher = pi_launcher
+        self._goose_launcher = goose_launcher
         self._worktree_mgr = worktree_mgr
         self._event_bus = event_bus
         self._on_session_created = on_session_created
@@ -148,7 +151,7 @@ class SessionManager:
         Dispatch matrix on (``project_name``, managed-CLI options). A session is
         "managed" when it carries ``claude_options``, ``codex_options``,
         ``antigravity_options``, ``opencode_options``, ``copilot_options``,
-        ``cursor_options``, ``junie_options`` or ``pi_options`` — the entry layers normalise exactly one of them via
+        ``cursor_options``, ``junie_options``, ``pi_options`` or ``goose_options`` — the entry layers normalise exactly one of them via
         ``resolve_spawn_args``, so a raw shell session (none set) keeps its
         caller-supplied argv:
 
@@ -181,6 +184,7 @@ class SessionManager:
             or config.cursor_options is not None
             or config.junie_options is not None
             or config.pi_options is not None
+            or config.goose_options is not None
         )
         if config.project_name is not None:
             if managed:
@@ -248,6 +252,7 @@ class SessionManager:
             or config.cursor_options
             or config.junie_options
             or config.pi_options
+            or config.goose_options
         )
         if config.chat_resume_id and options is not None and getattr(options, "worktree", False):
             options = replace(options, worktree=False)
@@ -344,6 +349,7 @@ class SessionManager:
             cursor_options=source.cursor_options,
             junie_options=source.junie_options,
             pi_options=source.pi_options,
+            goose_options=source.goose_options,
             kind=source.kind,
             kind_label=source.kind_label,
             worktree_branch=source.worktree_branch,
@@ -387,13 +393,15 @@ class SessionManager:
         | CopilotOptions
         | CursorOptions
         | JunieOptions
-        | PiOptions,
+        | PiOptions
+        | GooseOptions,
     ]:
         """Pick the launcher + options for a managed session.
 
         ``resolve_spawn_args`` guarantees exactly one of ``claude_options`` /
         ``codex_options`` / ``antigravity_options`` / ``opencode_options`` /
-        ``copilot_options`` / ``cursor_options`` / ``junie_options`` / ``pi_options`` is set, so presence is the
+        ``copilot_options`` / ``cursor_options`` / ``junie_options`` / ``pi_options`` /
+        ``goose_options`` is set, so presence is the
         discriminator. Raises if the requested CLI's launcher was not wired into
         this manager.
         """
@@ -427,6 +435,12 @@ class SessionManager:
                     "pi session requested but agent has no Pi launcher",
                 )
             return self._pi_launcher, config.pi_options
+        if config.goose_options is not None:
+            if self._goose_launcher is None:
+                raise ValueError(
+                    "goose session requested but agent has no Goose launcher",
+                )
+            return self._goose_launcher, config.goose_options
         if config.antigravity_options is not None:
             if self._antigravity_launcher is None:
                 raise ValueError(

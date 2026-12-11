@@ -57,6 +57,7 @@ from .trust import (
     CodexFolderTrust,
     CopilotFolderTrust,
     CursorFolderTrust,
+    GooseFolderTrust,
     JunieFolderTrust,
     PiFolderTrust,
     WorkspaceTrust,
@@ -65,6 +66,7 @@ from .trust import (
     codex_config_path,
     copilot_config_path,
     cursor_projects_dir,
+    goose_plugins_dir,
     junie_home,
     pi_agent_dir,
 )
@@ -75,6 +77,7 @@ if TYPE_CHECKING:
     from mobaide.core.codex_launcher import CodexLauncher, CodexOptions
     from mobaide.core.copilot_launcher import CopilotLauncher, CopilotOptions
     from mobaide.core.cursor_launcher import CursorLauncher, CursorOptions
+    from mobaide.core.goose_launcher import GooseLauncher, GooseOptions
     from mobaide.core.junie_launcher import JunieLauncher, JunieOptions
     from mobaide.core.opencode_launcher import OpenCodeLauncher, OpenCodeOptions
     from mobaide.core.pi_launcher import PiLauncher, PiOptions
@@ -102,6 +105,7 @@ COPILOT_ACP_COMMAND_ENV = "MOBAIDE_ACP_COPILOT_COMMAND"
 CURSOR_ACP_COMMAND_ENV = "MOBAIDE_ACP_CURSOR_COMMAND"
 JUNIE_ACP_COMMAND_ENV = "MOBAIDE_ACP_JUNIE_COMMAND"
 PI_ACP_COMMAND_ENV = "MOBAIDE_ACP_PI_COMMAND"
+GOOSE_ACP_COMMAND_ENV = "MOBAIDE_ACP_GOOSE_COMMAND"
 REAL_IN_TEST_ENV = "MOBAIDE_ACP_REAL"
 AVAILABILITY_TTL = 30.0
 NODE_HINT = "The chat view needs Node.js 22 or later on the PC."
@@ -164,6 +168,43 @@ PI_HINT = (
     "Pi is not installed on the PC. Install it from "
     "https://pi.dev/docs/latest/quickstart, then try again."
 )
+GOOSE_HINT = (
+    "Goose is not installed on the PC. Install it from "
+    "https://goose-docs.ai/docs/getting-started/installation, then try again."
+)
+# Goose has no account of its own: ``goose configure`` sets up its model
+# provider and keeps the key on the PC.
+GOOSE_SIGN_IN_HINT = (
+    "Goose could not sign in to its model provider. Run `goose configure` on "
+    "the PC to set up the provider and its key, then tap Restart."
+)
+# What ``goose acp`` answers ``session/new`` with when no model provider is
+# set up, by the start of the error's text ``data``.
+GOOSE_ERROR_DATA_HINTS = {
+    "Failed to resolve provider": (
+        "Goose has no model provider set up on the PC. Run `goose configure` "
+        "there to pick a provider and a model, then tap Restart."
+    ),
+}
+# The file in the agent's state folder that keeps the folders trusted for
+# Goose chat sessions (see :class:`GooseFolderTrust`).
+GOOSE_TRUST_RECORD = "goose-trusted-folders.json"
+# Goose names its modes and thinking efforts by their ids; the chat shows the
+# wizard's names and the efforts' names of the other agents.
+GOOSE_CHOICE_NAMES = {
+    "mode": {
+        "smart_approve": "Ask for risky actions",
+        "approve": "Ask every time",
+        "auto": "Never ask",
+    },
+    "thought_level": {
+        "off": "Off",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "max": "Max",
+    },
+}
 # Pi works with many model providers; the chat can sign in to some of them.
 PI_SIGN_IN_PROMPT = (
     "Pi has no model provider it can use on your PC, or the provider refused its "
@@ -276,6 +317,11 @@ class ChatLaunchPlan:
     # What to tell the user instead of an agent error, by the error's
     # ``data.reason``.
     error_hints: Mapping[str, str] = field(default_factory=dict)
+    # The same for an agent error whose ``data`` is text, by its start.
+    error_data_hints: Mapping[str, str] = field(default_factory=dict)
+    # Names for the choices of a config option, by category then value, for
+    # an agent that names a choice by its value.
+    config_choice_names: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     # Tool call id prefixes of permission requests that are the user's own
     # decision (a plan to accept): never accepted by ``auto_approve``, and
     # never shown as tool cards.
@@ -1703,6 +1749,85 @@ class PiChatSpec(_ChatSpecBase):
         )
 
 
+class GooseChatSpec(_ChatSpecBase):
+    """Goose through the ACP server built into its CLI (``goose acp``), so
+    chat and terminal sessions share the CLI version, model provider,
+    settings and stored sessions.
+
+    The server takes the session folder from ``session/new`` and reads hooks
+    from its own working directory, so it runs in the home folder. It starts
+    the MCP servers of a folder's plugins without a trust question, so the
+    chat asks first.
+    """
+
+    kind = "goose"
+    display_name = "Goose"
+    command_env = GOOSE_ACP_COMMAND_ENV
+    fake_flavor = "goose"
+
+    def __init__(
+        self,
+        launcher: GooseLauncher,
+        *,
+        command_override: str | None = None,
+        test_mode: bool = False,
+        trust_record: Path | None = None,
+    ) -> None:
+        super().__init__(launcher, command_override=command_override, test_mode=test_mode)
+        self._trust_record = trust_record
+
+    def _goose_bin(self) -> str | None:
+        try:
+            return self._launcher.resolve_binary()
+        except CliBinaryNotFoundError:
+            return None
+
+    def command(self) -> list[str] | None:
+        fixed = self._fixed_command()
+        if fixed is not None:
+            return fixed
+        goose_bin = self._goose_bin()
+        return shim_safe_argv(goose_bin, "acp") if goose_bin else None
+
+    def available(self) -> bool:
+        return self.command() is not None
+
+    def _argv(self) -> list[str]:
+        argv = self.command()
+        if argv is None:
+            raise ChatAgentUnavailableError(self.kind, GOOSE_HINT)
+        return argv
+
+    async def catalog_plan(self) -> ChatLaunchPlan:
+        home = os.path.expanduser("~")
+        return ChatLaunchPlan(argv=self._argv(), env=dict(os.environ), cwd=home, process_cwd=home)
+
+    async def prepare(self, target: LaunchTarget, options: GooseOptions) -> ChatLaunchPlan:
+        # Before the launcher can create a worktree.
+        argv = self._argv()
+        fake = argv == fake_agent_argv(self.fake_flavor)
+        cwd = await self._launcher.resolve_cwd(target, options)
+        env = self._launcher.build_env(target, mode=options.mode)
+        return ChatLaunchPlan(
+            argv=argv,
+            env=env,
+            cwd=cwd,
+            initial_prompt=options.initial_prompt or None,
+            initial_config=goose_config_intents(options),
+            process_cwd=os.path.expanduser("~"),
+            trust=(
+                None
+                if fake
+                else GooseFolderTrust(
+                    cwd, plugins_dir=goose_plugins_dir(env), record_path=self._trust_record
+                )
+            ),
+            sign_in_hint=GOOSE_SIGN_IN_HINT,
+            error_data_hints=GOOSE_ERROR_DATA_HINTS,
+            config_choice_names=GOOSE_CHOICE_NAMES,
+        )
+
+
 async def _known_argv(argv: list[str], ensure: Callable[[], list[str]] | None) -> list[str]:
     if ensure is None:
         return argv
@@ -1794,6 +1919,14 @@ def junie_config_intents(options: JunieOptions) -> list[ConfigIntent]:
         return []
     # Plan mode restricts what the agent may do: never start without it.
     return [ConfigIntent(JUNIE_PLAN_MODE, option_id=JUNIE_MODE_OPTION, required=True)]
+
+
+def goose_config_intents(options: GooseOptions) -> list[ConfigIntent]:
+    """The approval mode picked for a Goose session. Required: a mode that
+    asks before tool calls must not fall back to one that does not."""
+    if not options.mode:
+        return []
+    return [ConfigIntent(options.mode, category="mode", required=True)]
 
 
 # Longer than any model name; bounds the work on a client-sent value.
@@ -1910,7 +2043,7 @@ def build_chat_agents(
     of the real one unless ``MOBAIDE_ACP_REAL=1``. ``adapters_dir`` holds the
     pinned adapter installs; without it only an adapter on PATH can run.
     ``state_dir`` keeps the agent's own records (the folders trusted for
-    Junie); without it such trust lasts for one session.
+    Junie and Goose); without it such trust lasts for one session.
     """
     overrides = command_overrides or {}
     specs: dict[str, ChatAgentSpec] = {}
@@ -1967,6 +2100,14 @@ def build_chat_agents(
             pi_launcher,
             command_override=overrides.get("pi"),
             test_mode=test_mode,
+        )
+    goose_launcher = launchers.get("goose")
+    if goose_launcher is not None:
+        specs["goose"] = GooseChatSpec(
+            goose_launcher,
+            command_override=overrides.get("goose"),
+            test_mode=test_mode,
+            trust_record=state_dir / GOOSE_TRUST_RECORD if state_dir is not None else None,
         )
     return specs
 

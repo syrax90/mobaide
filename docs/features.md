@@ -112,7 +112,7 @@ Claude Code, Codex and Cursor chats show each subagent as a card in the chat: it
 
 ## Managed CLI agents
 
-The agent runs Claude Code by default. It can also launch the [OpenAI Codex CLI](https://developers.openai.com/codex/cli), the [Antigravity CLI](https://antigravity.google/docs/cli) (binary `agy`), [OpenCode](https://opencode.ai/docs/), the GitHub Copilot CLI (binary `copilot`), the [Cursor CLI](https://cursor.com/docs/cli/overview) (binary `cursor-agent`), [Junie](https://junie.jetbrains.com) (binary `junie`) or [Pi](https://pi.dev) (binary `pi`) as additional managed coding agents.
+The agent runs Claude Code by default. It can also launch the [OpenAI Codex CLI](https://developers.openai.com/codex/cli), the [Antigravity CLI](https://antigravity.google/docs/cli) (binary `agy`), [OpenCode](https://opencode.ai/docs/), the GitHub Copilot CLI (binary `copilot`), the [Cursor CLI](https://cursor.com/docs/cli/overview) (binary `cursor-agent`), [Junie](https://junie.jetbrains.com) (binary `junie`), [Pi](https://pi.dev) (binary `pi`) or [Goose](https://goose-docs.ai) (binary `goose`, chat view only, web client only for now) as additional managed coding agents.
 
 ### Agent kinds at a glance
 
@@ -126,9 +126,10 @@ The agent runs Claude Code by default. It can also launch the [OpenAI Codex CLI]
 | Cursor | `"cursor"` | `cursor_options` | `MOBAIDE_CURSOR_BIN` | 503 with `cursor_cli_missing` |
 | Junie | `"junie"` | `junie_options` | `MOBAIDE_JUNIE_BIN` | 503 with `junie_cli_missing` |
 | Pi | `"pi"` | `pi_options` | `MOBAIDE_PI_BIN` | 503 with `pi_cli_missing` |
+| Goose | `"goose"` | `goose_options` | `MOBAIDE_GOOSE_BIN` | 503 with `chat_unavailable` |
 | Custom agent type | `"custom_<id>"` | | The stored launch command | |
 
-`MOBAIDE_CODEX_BIN`, `MOBAIDE_AGY_BIN`, `MOBAIDE_OPENCODE_BIN`, `MOBAIDE_COPILOT_BIN`, `MOBAIDE_CURSOR_BIN`, `MOBAIDE_JUNIE_BIN` and `MOBAIDE_PI_BIN` all mirror `MOBAIDE_CLAUDE_BIN`. The operator uses them to point the agent at each executable. Without `MOBAIDE_COPILOT_BIN`, the agent looks in PATH, then the npm fallback folders, then (on Windows) the WinGet link. On Windows, `deploy/install.ps1` finds the `copilot` command and writes `MOBAIDE_COPILOT_BIN` (see [deployment.md](deployment.md)). On other systems, set `MOBAIDE_COPILOT_BIN` by hand if the agent cannot find the binary. Without `MOBAIDE_CURSOR_BIN`, the agent looks in PATH, then `~/.local/bin`, then (on Windows) `%LOCALAPPDATA%\cursor-agent`. On Windows, `deploy/install.ps1` finds `cursor-agent` and writes `MOBAIDE_CURSOR_BIN`; on other systems, set it by hand if the agent cannot find the binary. Without `MOBAIDE_JUNIE_BIN`, the agent looks in PATH, then `~/.local/bin/junie` (on Windows `%USERPROFILE%\.local\bin\junie.bat`), where Junie's install script puts its launcher. On Windows, `deploy/install.ps1` finds `junie` and writes `MOBAIDE_JUNIE_BIN`. Without `MOBAIDE_PI_BIN`, the agent looks in PATH, then `~/.pi/agent/bin` (Pi's own installer), then the npm fallback folders. On Windows, `deploy/install.ps1` finds `pi` and writes `MOBAIDE_PI_BIN`. Install Pi as in the [Pi quickstart](https://pi.dev/docs/latest/quickstart).
+`MOBAIDE_CODEX_BIN`, `MOBAIDE_AGY_BIN`, `MOBAIDE_OPENCODE_BIN`, `MOBAIDE_COPILOT_BIN`, `MOBAIDE_CURSOR_BIN`, `MOBAIDE_JUNIE_BIN`, `MOBAIDE_PI_BIN` and `MOBAIDE_GOOSE_BIN` all mirror `MOBAIDE_CLAUDE_BIN`. The operator uses them to point the agent at each executable. Without `MOBAIDE_COPILOT_BIN`, the agent looks in PATH, then the npm fallback folders, then (on Windows) the WinGet link. On Windows, `deploy/install.ps1` finds the `copilot` command and writes `MOBAIDE_COPILOT_BIN` (see [deployment.md](deployment.md)). On other systems, set `MOBAIDE_COPILOT_BIN` by hand if the agent cannot find the binary. Without `MOBAIDE_CURSOR_BIN`, the agent looks in PATH, then `~/.local/bin`, then (on Windows) `%LOCALAPPDATA%\cursor-agent`. On Windows, `deploy/install.ps1` finds `cursor-agent` and writes `MOBAIDE_CURSOR_BIN`; on other systems, set it by hand if the agent cannot find the binary. Without `MOBAIDE_JUNIE_BIN`, the agent looks in PATH, then `~/.local/bin/junie` (on Windows `%USERPROFILE%\.local\bin\junie.bat`), where Junie's install script puts its launcher. On Windows, `deploy/install.ps1` finds `junie` and writes `MOBAIDE_JUNIE_BIN`. Without `MOBAIDE_PI_BIN`, the agent looks in PATH, then `~/.pi/agent/bin` (Pi's own installer), then the npm fallback folders. On Windows, `deploy/install.ps1` finds `pi` and writes `MOBAIDE_PI_BIN`. Install Pi as in the [Pi quickstart](https://pi.dev/docs/latest/quickstart).
 
 ### Create-session contract
 
@@ -144,6 +145,7 @@ The create-session wire contract is REST `POST /api/sessions` and the relay `cre
 | `cursor_options` | force (run everything without asking), worktree, branch name, base branch |
 | `junie_options` | plan mode, brave mode, worktree, branch name, base branch |
 | `pi_options` | worktree, branch name, base branch, `code_mode` (default `false`) (no approval switch: Pi runs its tools without asking) |
+| `goose_options` | approval mode (`auto`, `approve` or `smart_approve`), worktree, branch name, base branch (chat only: a request without `ui: "chat"` answers 400) |
 
 In `antigravity_options`, skip-permissions and sandbox are mutually exclusive, and the server rejects the combination.
 

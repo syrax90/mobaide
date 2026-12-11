@@ -45,6 +45,8 @@ from mobaide.acp import signin
 from mobaide.acp.agents import (
     CODEX_ADAPTER,
     FAKE_SIGNED_OUT_ENV,
+    GOOSE_CHOICE_NAMES,
+    GOOSE_ERROR_DATA_HINTS,
     JUNIE_BRAVE_OPTION,
     JUNIE_ERROR_HINTS,
     JUNIE_PLAN_REVIEW_PREFIX,
@@ -7570,3 +7572,88 @@ class TestModelRetry:
         await m.until(lambda: _says(m, "Done") and m.state.get("retry") is None)
         assert wake_windows.elapse() == 1
         await m.until(lambda: m.status == "ready")
+
+
+# Fails ``session/new`` with an internal error whose text ``data`` is far
+# longer than an error message may show.
+LONG_ERROR_DATA_AGENT = r"""
+import json, sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg or "method" not in msg:
+        continue
+    if msg["method"] == "initialize":
+        reply = {"result": {"protocolVersion": 1, "agentCapabilities": {}}}
+    else:
+        reply = {"error": {"code": -32603, "message": "Internal error", "data": "x" * 5000}}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], **reply}) + "\n")
+    sys.stdout.flush()
+"""
+
+
+class TestGooseChat:
+    """A chat on ``goose acp``, against the fake agent's Goose flavor. With
+    no model provider set up, Goose fails ``session/new`` with an internal
+    error whose ``data`` is text."""
+
+    @pytest.fixture
+    def no_provider(self, tmp_path, monkeypatch) -> None:
+        marker = tmp_path / "signed-out"
+        marker.write_text("", encoding="utf-8")
+        monkeypatch.setenv(FAKE_SIGNED_OUT_ENV, str(marker))
+
+    async def test_no_model_provider_shows_what_to_do(self, open_chat, no_provider):
+        m = await open_chat(
+            argv=fake_agent_argv("goose"),
+            kind=SessionKind.GOOSE,
+            error_data_hints=GOOSE_ERROR_DATA_HINTS,
+        )
+
+        assert m.status == "error"
+        assert m.state["error"] == GOOSE_ERROR_DATA_HINTS["Failed to resolve provider"]
+
+    async def test_an_error_text_without_a_hint_follows_the_agent_s_message(
+        self, open_chat, no_provider
+    ):
+        m = await open_chat(argv=fake_agent_argv("goose"), kind=SessionKind.GOOSE)
+
+        assert m.status == "error"
+        assert m.state["error"] == (
+            "The agent could not start the session: Internal error: "
+            "Failed to resolve provider and model: Configuration value not found: GOOSE_PROVIDER"
+        )
+
+    async def test_an_agent_s_long_error_text_is_cut(self, open_chat):
+        m = await open_chat(argv=[sys.executable, "-c", LONG_ERROR_DATA_AGENT])
+
+        assert m.status == "error"
+        assert m.state["error"] == (
+            "The agent could not start the session: Internal error: "
+            + "x" * session_mod.ERROR_DATA_MAX
+        )
+
+    async def test_modes_show_readable_names_and_keep_goose_s_values(self, open_chat):
+        """Goose names each mode by its value. The chat shows readable names
+        at start and after a change. The values stay Goose's own, so the
+        required launch mode still finds its choice."""
+        m = await open_chat(
+            argv=fake_agent_argv("goose"),
+            kind=SessionKind.GOOSE,
+            config_choice_names=GOOSE_CHOICE_NAMES,
+            initial_config=[ConfigIntent("approve", category="mode", required=True)],
+        )
+
+        def mode() -> dict[str, Any]:
+            return next((o for o in m.state.get("config") or [] if o["id"] == "mode"), {})
+
+        def names() -> dict[str, str]:
+            return {c["value"]: c["name"] for c in mode().get("options") or []}
+
+        await m.until(lambda: mode().get("value") == "approve")
+        assert m.status == "ready"
+        assert names() == GOOSE_CHOICE_NAMES["mode"]
+
+        assert (await m.command("set_config", config_id="mode", value="smart_approve"))["ok"] is True
+        await m.until(lambda: mode().get("value") == "smart_approve")
+        assert names() == GOOSE_CHOICE_NAMES["mode"]

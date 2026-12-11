@@ -36,6 +36,11 @@ _CHAT_SESSION_ROUTE = re.compile(r"^/api/chat/([a-z0-9_]{1,32})/sessions/(.+)$",
 _CHAT_RESPOND_ROUTE = re.compile(r"^/api/sessions/([^/]+)/chat/respond$")
 
 
+# Kinds with no terminal view. Goose's terminal UI starts the MCP servers and
+# hooks of a folder's plugins without asking; only the chat asks first.
+CHAT_ONLY_KINDS: dict[str, str] = {"goose": "Goose"}
+
+
 def is_chat_session(session: Any) -> bool:
     return getattr(session, "is_chat", False) is True
 
@@ -43,12 +48,14 @@ def is_chat_session(session: Any) -> bool:
 def chat_request_error(
     ui: str | None, kind: Any, chat_resume_id: str | None, manager: Any
 ) -> str | None:
-    """Why a create-session request cannot start in the chat UI, or ``None``."""
+    """Why a create-session request cannot start in the UI it asks for, or ``None``."""
+    kind_key = getattr(kind, "value", kind)
     if ui != "chat":
         if chat_resume_id:
             return "chat_resume_id needs ui=chat"
+        if kind_key in CHAT_ONLY_KINDS:
+            return f"{CHAT_ONLY_KINDS[kind_key]} sessions open only in the chat view (ui=chat)"
         return None
-    kind_key = getattr(kind, "value", kind)
     if kind_key not in manager.chat_agents:
         return f"The chat view is not available for {kind_key} sessions"
     return None

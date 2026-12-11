@@ -28,6 +28,7 @@ from mobaide.core import (
     CursorLauncher,
     JunieLauncher,
     PiLauncher,
+    GooseLauncher,
     FakePtyBackend,
     OpenCodeLauncher,
     WorkspacesStore,
@@ -927,6 +928,12 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         pi_bin_override=config.pi_bin,
         worktree_mgr=worktree_mgr,
     )
+    # Goose launcher — sibling of Pi: no hooks and no auth probe (Goose uses
+    # the model provider ``goose configure`` set up). Binary resolves lazily.
+    app.state.goose_launcher = GooseLauncher(
+        goose_bin_override=config.goose_bin,
+        worktree_mgr=worktree_mgr,
+    )
     # Registry keyed by CLI name. SessionManager picks a launcher per session
     # and Auto Scan picks the agent a scan runs. build_cli_capabilities reads
     # this registry, so a new entry auto-surfaces in /api/version capabilities.
@@ -939,6 +946,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         "cursor": app.state.cursor_launcher,
         "junie": app.state.junie_launcher,
         "pi": app.state.pi_launcher,
+        "goose": app.state.goose_launcher,
     }
     # Agents that can also run in the structured chat UI (over ACP), and the
     # lister of their stored sessions (continue a session started elsewhere).
@@ -954,6 +962,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             "cursor": config.acp_cursor_command,
             "junie": config.acp_junie_command,
             "pi": config.acp_pi_command,
+            "goose": config.acp_goose_command,
         },
         adapters_dir=state_prefix(test_mode=config.is_test_mode) / "acp-adapters",
         state_dir=state_prefix(test_mode=config.is_test_mode),
@@ -1035,6 +1044,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         cursor_launcher=app.state.cursor_launcher,
         junie_launcher=app.state.junie_launcher,
         pi_launcher=app.state.pi_launcher,
+        goose_launcher=app.state.goose_launcher,
         worktree_mgr=worktree_mgr,
         event_bus=app.state.event_bus,
         on_session_created=_on_session_created,

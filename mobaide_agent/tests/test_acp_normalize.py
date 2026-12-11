@@ -1064,6 +1064,44 @@ class TestConfigOptions:
     def test_unusable_options_are_skipped(self, raw):
         assert nz.config_options([raw]) == []
 
+    def test_choice_names_rename_only_choices_the_agent_named_by_their_value(self):
+        """Goose names its modes by their values. A name the agent gave, a
+        value the map does not know, and the same value in another category
+        keep the agent's text. The values never change."""
+        options = nz.config_options(
+            [
+                {
+                    "id": "mode",
+                    "name": "Mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "auto",
+                    "options": [
+                        {"value": "auto", "name": "auto"},
+                        {"value": "approve", "name": "Approve each tool"},
+                        {"value": "chat", "name": "chat"},
+                    ],
+                },
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "auto",
+                    "options": [{"value": "auto", "name": "auto"}],
+                },
+            ],
+            {"mode": {"auto": "Never ask", "approve": "Ask every time"}},
+        )
+
+        assert options[0]["value"] == "auto"
+        assert [(v["value"], v["name"]) for v in options[0]["options"]] == [
+            ("auto", "Never ask"),
+            ("approve", "Approve each tool"),
+            ("chat", "chat"),
+        ]
+        assert [(v["value"], v["name"]) for v in options[1]["options"]] == [("auto", "auto")]
+
 
 class TestModesAsConfig:
     def test_legacy_modes_become_one_mode_select(self):
@@ -1195,6 +1233,33 @@ class TestPermissionOptions:
     def test_caps_the_option_count(self):
         raw = [{"optionId": f"o{i}", "kind": "allow_once"} for i in range(20)]
         assert len(nz.permission_options(raw)) == nz.PERMISSION_OPTIONS_MAX
+
+    def test_an_option_named_by_its_own_kind_gets_the_label_of_that_kind(self):
+        """Goose names each option by its bare kind. A name that is the id of
+        another kind is not read as a kind: it stays as the agent wrote it."""
+        options = nz.permission_options(
+            [
+                {"optionId": "allow_once", "name": "allow_once", "kind": "allow_once"},
+                {"optionId": "reject_always", "name": "reject_always", "kind": "reject_always"},
+                {"optionId": "allow_always", "kind": "allow_always"},
+                {"optionId": "odd", "name": "allow_always", "kind": "reject_once"},
+            ]
+        )
+
+        assert options == [
+            {"id": "allow_once", "name": nz.PERMISSION_KIND_NAMES["allow_once"], "kind": "allow_once"},
+            {
+                "id": "reject_always",
+                "name": nz.PERMISSION_KIND_NAMES["reject_always"],
+                "kind": "reject_always",
+            },
+            {
+                "id": "allow_always",
+                "name": nz.PERMISSION_KIND_NAMES["allow_always"],
+                "kind": "allow_always",
+            },
+            {"id": "odd", "name": "allow_always", "kind": "reject_once"},
+        ]
 
 
 class TestQuickChoices:

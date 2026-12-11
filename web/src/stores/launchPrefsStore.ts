@@ -23,11 +23,13 @@ import {
   CLAUDE_EFFORTS,
   CODEX_APPROVALS,
   CODEX_SANDBOXES,
+  GOOSE_MODES,
 } from '../protocol/dto/sessionCreate';
 
 type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
 type CodexSandbox = (typeof CODEX_SANDBOXES)[number];
 type CodexApproval = (typeof CODEX_APPROVALS)[number];
+type GooseMode = (typeof GOOSE_MODES)[number];
 /** Free-form like the wire field — see `isCodexReasoningEffort` below. */
 type CodexReasoningEffort = string;
 
@@ -114,6 +116,11 @@ export interface PiLaunchPrefs {
   codeMode: boolean;
 }
 
+/** Web only for now: the mobile clients have no Goose sessions yet. */
+export interface GooseLaunchPrefs {
+  mode: GooseMode;
+}
+
 /**
  * The data half of the store. A `null` bucket means "never launched", which is
  * what keeps Auto Scan's `skipPermissions` default of `true` alive for a fresh
@@ -129,6 +136,7 @@ export interface LaunchPrefs {
   cursor: CursorLaunchPrefs | null;
   junie: JunieLaunchPrefs | null;
   pi: PiLaunchPrefs | null;
+  goose: GooseLaunchPrefs | null;
   lastWorkspaceName: string | null;
 }
 
@@ -143,7 +151,8 @@ export type LaunchPrefsSnapshot =
   | { kind: 'copilot'; prefs: CopilotLaunchPrefs }
   | { kind: 'cursor'; prefs: CursorLaunchPrefs }
   | { kind: 'junie'; prefs: JunieLaunchPrefs }
-  | { kind: 'pi'; prefs: PiLaunchPrefs };
+  | { kind: 'pi'; prefs: PiLaunchPrefs }
+  | { kind: 'goose'; prefs: GooseLaunchPrefs };
 
 interface LaunchPrefsState extends LaunchPrefs {
   setLaunchPrefs: (snapshot: LaunchPrefsSnapshot) => void;
@@ -225,6 +234,10 @@ export const PI_PREFS_DEFAULTS: PiLaunchPrefs = {
   codeMode: false,
 };
 
+export const GOOSE_PREFS_DEFAULTS: GooseLaunchPrefs = {
+  mode: 'smart_approve',
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -249,6 +262,7 @@ function memberOf<T extends string>(vocabulary: readonly T[]) {
 const isClaudeEffort = memberOf(CLAUDE_EFFORTS);
 const isCodexSandbox = memberOf(CODEX_SANDBOXES);
 const isCodexApproval = memberOf(CODEX_APPROVALS);
+const isGooseMode = memberOf(GOOSE_MODES);
 
 /**
  * Any string validates, not just `CODEX_REASONING_EFFORTS`: the vocabulary is
@@ -442,6 +456,13 @@ function sanitizePiPrefs(raw: unknown): PiLaunchPrefs | null {
   return { terminalUi, codeMode };
 }
 
+function sanitizeGoosePrefs(raw: unknown): GooseLaunchPrefs | null {
+  if (!isRecord(raw)) return null;
+  const mode = field(raw, 'mode', GOOSE_PREFS_DEFAULTS.mode, isGooseMode);
+  if (mode === undefined) return null;
+  return { mode };
+}
+
 /**
  * The persisted key of `lastWorkspaceName`. It keeps its pre-rename value so a
  * browser that saved a workspace before the rename still finds it.
@@ -460,6 +481,7 @@ export const useLaunchPrefsStore = create<LaunchPrefsState>()(
       cursor: null,
       junie: null,
       pi: null,
+      goose: null,
       lastWorkspaceName: null,
       setLaunchPrefs: (snapshot) => {
         switch (snapshot.kind) {
@@ -489,6 +511,9 @@ export const useLaunchPrefsStore = create<LaunchPrefsState>()(
             return;
           case 'pi':
             set({ pi: snapshot.prefs });
+            return;
+          case 'goose':
+            set({ goose: snapshot.prefs });
         }
       },
       setLastWorkspaceName: (lastWorkspaceName) => {
@@ -519,6 +544,7 @@ export const useLaunchPrefsStore = create<LaunchPrefsState>()(
           cursor: sanitizeCursorPrefs(saved.cursor),
           junie: sanitizeJuniePrefs(saved.junie),
           pi: sanitizePiPrefs(saved.pi),
+          goose: sanitizeGoosePrefs(saved.goose),
           lastWorkspaceName:
             typeof lastWorkspaceName === 'string' && lastWorkspaceName !== ''
               ? lastWorkspaceName
@@ -531,7 +557,30 @@ export const useLaunchPrefsStore = create<LaunchPrefsState>()(
 
 /** Non-reactive read, for the wizard's reducer initializer and prefill effect. */
 export function readLaunchPrefs(): LaunchPrefs {
-  const { claude, autoScan, codex, antigravity, opencode, copilot, cursor, junie, pi, lastWorkspaceName } =
-    useLaunchPrefsStore.getState();
-  return { claude, autoScan, codex, antigravity, opencode, copilot, cursor, junie, pi, lastWorkspaceName };
+  const {
+    claude,
+    autoScan,
+    codex,
+    antigravity,
+    opencode,
+    copilot,
+    cursor,
+    junie,
+    pi,
+    goose,
+    lastWorkspaceName,
+  } = useLaunchPrefsStore.getState();
+  return {
+    claude,
+    autoScan,
+    codex,
+    antigravity,
+    opencode,
+    copilot,
+    cursor,
+    junie,
+    pi,
+    goose,
+    lastWorkspaceName,
+  };
 }

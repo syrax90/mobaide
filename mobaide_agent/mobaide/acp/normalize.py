@@ -61,6 +61,13 @@ TOOL_KINDS = frozenset(
 TOOL_STATUSES = frozenset({"pending", "in_progress", "completed", "failed"})
 TERMINAL_TOOL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 PERMISSION_KINDS = frozenset({"allow_once", "allow_always", "reject_once", "reject_always"})
+# The button text for an option the agent names by its bare kind (Goose does).
+PERMISSION_KIND_NAMES = {
+    "allow_once": "Allow once",
+    "allow_always": "Always allow",
+    "reject_once": "Reject",
+    "reject_always": "Always reject",
+}
 PLAN_STATUSES = frozenset({"pending", "in_progress", "completed"})
 PLAN_PRIORITIES = frozenset({"high", "medium", "low"})
 
@@ -655,8 +662,14 @@ def _raw_error_text(raw_output: Any) -> Any:
     return raw_output
 
 
-def config_options(raw: Any) -> list[dict[str, Any]]:
-    """ACP ``configOptions`` as flat, typed chat config options."""
+def config_options(
+    raw: Any, choice_names: Mapping[str, Mapping[str, str]] | None = None
+) -> list[dict[str, Any]]:
+    """ACP ``configOptions`` as flat, typed chat config options.
+
+    ``choice_names`` (category, then value) names a choice that the agent
+    named by its value.
+    """
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
@@ -685,6 +698,14 @@ def config_options(raw: Any) -> list[dict[str, Any]]:
             values = _select_values(opt.get("options"))
             if not values or not isinstance(current, str):
                 continue
+            names = (choice_names or {}).get(entry["category"] or "")
+            if names:
+                values = [
+                    {**v, "name": names[v["value"]]}
+                    if v["name"] == v["value"] and v["value"] in names
+                    else v
+                    for v in values
+                ]
             entry["value"] = current
             entry["options"] = values
         out.append(entry)
@@ -898,10 +919,11 @@ def permission_options(raw: Any) -> list[dict[str, Any]]:
         if not opt_id:
             continue
         kind = opt.get("kind")
+        name = _str(opt.get("name")) or opt_id
         out.append(
             {
                 "id": opt_id,
-                "name": _one_line(_str(opt.get("name")) or opt_id, 120),
+                "name": _one_line(PERMISSION_KIND_NAMES.get(name, name) if name == kind else name, 120),
                 "kind": kind if kind in PERMISSION_KINDS else "allow_once",
             }
         )

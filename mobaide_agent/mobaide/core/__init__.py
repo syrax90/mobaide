@@ -26,6 +26,11 @@ from .cursor_launcher import (
     CursorLauncher,
     CursorOptions,
 )
+from .goose_launcher import (
+    GooseBinaryNotFoundError,
+    GooseLauncher,
+    GooseOptions,
+)
 from .junie_launcher import (
     JunieBinaryNotFoundError,
     JunieLauncher,
@@ -93,6 +98,9 @@ __all__ = [
     "PiLauncher",
     "PiOptions",
     "PiBinaryNotFoundError",
+    "GooseLauncher",
+    "GooseOptions",
+    "GooseBinaryNotFoundError",
     "LaunchSpec",
     "AutoScanFilter",
     "GitHubScanFilter",

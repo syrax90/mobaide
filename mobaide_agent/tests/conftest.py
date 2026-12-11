@@ -195,6 +195,21 @@ def _pin_pi_binary(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _pin_goose_binary(monkeypatch):
+    """Pin the Goose resolver to the literal string ``"goose"`` for every test.
+
+    Parallel of :func:`_pin_pi_binary`: a host with or without Goose must give
+    the same launch argv and the same ``capabilities.cli.goose``. Tests of the
+    missing-binary path re-patch ``goose_launcher._resolve_goose_binary`` to
+    raise inside the test body.
+    """
+    from mobaide.core import goose_launcher
+
+    monkeypatch.setattr(goose_launcher, "_resolve_goose_binary", lambda *_a, **_kw: "goose")
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _pin_saved_windows_path(monkeypatch):
     """Pin the saved (registry) PATH to empty for every test.
 

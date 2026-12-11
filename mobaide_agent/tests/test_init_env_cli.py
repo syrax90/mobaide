@@ -392,3 +392,40 @@ class TestInitEnvPiBin:
         assert text.count("MOBAIDE_PI_BIN=") == 1
         assert parse_env_file(target)["MOBAIDE_PI_BIN"] == "/opt/pi/bin/pi"
         assert AgentConfig.from_env(env_file=target).pi_bin == "/opt/pi/bin/pi"
+
+
+class TestInitEnvGooseBin:
+    """``MOBAIDE_GOOSE_BIN`` has no ``init-env`` flag: the user sets it when
+    Goose is not on the agent's PATH. A re-install runs ``init-env --force``,
+    which rewrites every templated line, so it must carry the value over, and
+    the agent must read it back.
+    """
+
+    def test_force_preserves_existing_goose_bin_and_the_agent_reads_it(
+        self, tmp_path, monkeypatch
+    ):
+        from mobaide.agent.config import AgentConfig
+
+        for var in (
+            "JWT_SECRET_KEY",
+            "MOBAIDE_GOOSE_BIN",
+            "RELAY_SERVER_URL",
+            "RELAY_AGENT_ID",
+            "RELAY_AGENT_TOKEN",
+            "PROJECTS",
+        ):
+            monkeypatch.delenv(var, raising=False)
+        _run(["init-env", "--prefix", str(tmp_path)])
+        _run([
+            "set-env", "--prefix", str(tmp_path),
+            "--key", "MOBAIDE_GOOSE_BIN", "--value", "/home/me/.local/bin/goose",
+        ])
+
+        rc = _run(["init-env", "--prefix", str(tmp_path), "--force"])
+
+        assert rc == 0
+        target = env_path_for_prefix(tmp_path)
+        text = target.read_text(encoding="utf-8")
+        assert text.count("MOBAIDE_GOOSE_BIN=") == 1
+        assert parse_env_file(target)["MOBAIDE_GOOSE_BIN"] == "/home/me/.local/bin/goose"
+        assert AgentConfig.from_env(env_file=target).goose_bin == "/home/me/.local/bin/goose"

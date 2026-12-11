@@ -86,9 +86,10 @@ PREFIX_ENTRIES: tuple[str, ...] = (
     "projects.json",
     # The pinned ACP adapters of chat sessions (mobaide/acp/install.py).
     "acp-adapters",
-    # The folders trusted for Junie chat sessions (JUNIE_TRUST_RECORD in
-    # mobaide/acp/agents.py).
+    # The folders trusted for Junie and Goose chat sessions (JUNIE_TRUST_RECORD
+    # and GOOSE_TRUST_RECORD in mobaide/acp/agents.py).
     "junie-trusted-folders.json",
+    "goose-trusted-folders.json",
     # The Auto Scan templates (mobaide/agent/autoscan/templates.py) and the
     # copy kept of an unreadable templates file.
     "autoscan_templates.json",

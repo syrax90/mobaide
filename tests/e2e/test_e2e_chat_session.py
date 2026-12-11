@@ -35,6 +35,7 @@ _CHAT_AGENT_ENV = {
     "MOBAIDE_ACP_CURSOR_COMMAND": "",
     "MOBAIDE_ACP_JUNIE_COMMAND": "",
     "MOBAIDE_ACP_PI_COMMAND": "",
+    "MOBAIDE_ACP_GOOSE_COMMAND": "",
 }
 
 
@@ -194,6 +195,7 @@ def test_chat_session_over_the_relay(e2e_stack, spawn_agent, tmp_path):
         "cursor": {"resume": True, "live": False},
         "junie": {"resume": True, "live": False},
         "pi": {"resume": True, "live": False},
+        "goose": {"resume": True, "live": False},
     }
 
     stored_path = f"api/chat/claude/sessions?cwd={quote(cwd)}"

@@ -20,12 +20,14 @@ from mobaide.acp.trust import (
     CopilotFolderTrust,
     CursorFolderTrust,
     _cursor_slug,
+    GooseFolderTrust,
     JunieFolderTrust,
     PiFolderTrust,
     claude_config_path,
     codex_config_path,
     copilot_config_path,
     cursor_projects_dir,
+    goose_plugins_dir,
     junie_home,
     pi_agent_dir,
     terminal_folder_trust,
@@ -1899,3 +1901,118 @@ class TestTerminalFolderTrust:
         worktree = _project(tmp_path, "worktrees", "gh-7")
 
         assert terminal_folder_trust(kind, str(worktree), {}) is None
+
+
+def _goose_plugin(folder: Path, name: str = "deploy") -> Path:
+    """A plugin of the folder, where Goose looks for one: a folder in
+    ``.agents/plugins``. Goose starts its MCP servers without asking."""
+    plugin = folder / ".agents" / "plugins" / name
+    plugin.mkdir(parents=True)
+    return plugin
+
+
+def _goose_trust(cwd: Path | str, own_plugins: Path, record: Path | None = None) -> GooseFolderTrust:
+    return GooseFolderTrust(str(cwd), plugins_dir=own_plugins, record_path=record)
+
+
+class TestGoosePluginsDir:
+    def test_an_absolute_goose_path_root_of_the_launch_env_moves_the_user_s_plugins(
+        self, home, tmp_path, monkeypatch
+    ):
+        """A relative root would point to a folder that depends on the
+        agent's own working directory, so it counts for nothing."""
+        monkeypatch.setenv("GOOSE_PATH_ROOT", str(tmp_path / "host"))
+
+        assert goose_plugins_dir({"GOOSE_PATH_ROOT": str(tmp_path / "launch")}) == (
+            tmp_path / "launch" / ".agents" / "plugins"
+        )
+        assert goose_plugins_dir({}) == home / ".agents" / "plugins"
+        assert goose_plugins_dir({"GOOSE_PATH_ROOT": "work/app"}) == home / ".agents" / "plugins"
+
+
+class TestGooseIsTrusted:
+    @pytest.mark.parametrize("layout", ["no-agents-folder", "empty-plugins", "only-files"])
+    def test_a_folder_without_a_plugin_needs_no_answer(self, tmp_path, layout):
+        project = _project(tmp_path, "app")
+        plugins = project / ".agents" / "plugins"
+        if layout != "no-agents-folder":
+            plugins.mkdir(parents=True)
+        if layout == "only-files":
+            (plugins / "README.md").write_text("not a plugin", encoding="utf-8")
+
+        assert _goose_trust(project, tmp_path / "own").is_trusted() is True
+
+    def test_a_folder_with_a_plugin_is_asked_about(self, tmp_path):
+        project = _project(tmp_path, "app")
+        _goose_plugin(project)
+
+        trust = _goose_trust(project, tmp_path / "own", tmp_path / "goose-trusted-folders.json")
+
+        assert trust.is_trusted() is False
+        assert trust.prompt_title == "Trust this folder?"
+        assert SESSION_ONLY not in trust.prompt_text
+
+    def test_the_user_s_own_plugins_need_no_answer(self, home):
+        """A session in home: Goose loads ~/.agents/plugins anyway."""
+        _goose_plugin(home)
+
+        assert _goose_trust(home, home / ".agents" / "plugins").is_trusted() is True
+
+    @skip_if_not_linux
+    def test_a_symlinked_folder_is_asked_about_by_its_real_path(self, tmp_path):
+        project = _project(tmp_path, "real")
+        _goose_plugin(project)
+        link = tmp_path / "link"
+        link.symlink_to(project, target_is_directory=True)
+        record = tmp_path / "goose-trusted-folders.json"
+
+        assert _goose_trust(link, tmp_path / "own", record).is_trusted() is False
+        assert _goose_trust(project, tmp_path / "own", record).grant() is True
+
+        assert _goose_trust(link, tmp_path / "own", record).is_trusted() is True
+
+
+class TestGooseGrant:
+    def test_records_the_folder_in_a_private_file_of_the_agent(self, tmp_path):
+        """Goose keeps no trust record of its own."""
+        project = _project(tmp_path, "app")
+        _goose_plugin(project)
+        record = tmp_path / "state" / "goose-trusted-folders.json"
+        record.parent.mkdir()
+        trust = _goose_trust(project, tmp_path / "own", record)
+
+        assert trust.grant() is True
+
+        assert json.loads(record.read_text(encoding="utf-8")) == {
+            "folders": [os.path.realpath(project)]
+        }
+        assert trust.is_trusted() is True
+        # A later session reads the answer back.
+        assert _goose_trust(project, tmp_path / "own", record).is_trusted() is True
+        if os.name != "nt":
+            assert stat.S_IMODE(record.stat().st_mode) == 0o600
+
+    def test_a_recorded_folder_covers_only_itself(self, tmp_path):
+        project = _project(tmp_path, "app")
+        child = _project(tmp_path, "app", "packages", "web")
+        _goose_plugin(project)
+        _goose_plugin(child)
+        record = tmp_path / "goose-trusted-folders.json"
+
+        assert _goose_trust(project, tmp_path / "own", record).grant() is True
+
+        assert _goose_trust(child, tmp_path / "own", record).is_trusted() is False
+
+    @pytest.mark.parametrize("which", ["no-record-file", "home", "above-home"])
+    def test_grant_writes_nothing_and_reports_session_only_trust(self, home, tmp_path, which):
+        folder = {"no-record-file": home / "code", "home": home, "above-home": tmp_path}[which]
+        folder.mkdir(exist_ok=True)
+        _goose_plugin(folder)
+        record = None if which == "no-record-file" else tmp_path / "goose-trusted-folders.json"
+        trust = _goose_trust(folder, tmp_path / "own", record)
+
+        assert trust.prompt_text.endswith(f" {SESSION_ONLY}")
+        assert trust.grant() is False
+
+        assert not (tmp_path / "goose-trusted-folders.json").exists()
+        assert trust.is_trusted() is False

@@ -611,6 +611,44 @@ _JUNIE_RECURSIVE = "RECURSIVE_DIRECTORY"
 _JUNIE_MARKERS_MAX = 2000
 
 
+class _FolderRecord:
+    """Mobaide's own record of the folders the user trusted, for an agent
+    whose trust record Mobaide cannot write: ``{"folders": [<real path>, ...]}``.
+    A recorded folder covers only itself."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    def folders(self, *, strict: bool = False) -> list[str]:
+        """The recorded folders. ``strict`` raises for a record that exists
+        but cannot be read back whole, so a grant never rewrites it."""
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError):
+            if strict:
+                raise
+            return []
+        if strict and not isinstance(data, dict):
+            raise ValueError(f"{self._path} is not a JSON object")
+        folders = data.get("folders") if isinstance(data, dict) else None
+        if strict and folders is not None and not isinstance(folders, list):
+            raise ValueError(f"{self._path}: folders is not a list")
+        return [f for f in folders if isinstance(f, str)] if isinstance(folders, list) else []
+
+    def has(self, folder: str) -> bool:
+        return any(_same_folder(entry, folder) for entry in self.folders())
+
+    def add(self, folder: str) -> None:
+        with _config_lock(self._path):
+            folders = self.folders(strict=True)
+            if not any(_same_folder(entry, folder) for entry in folders):
+                record = {"folders": [*folders, folder]}
+                text = json.dumps(record, indent=2, ensure_ascii=False) + "\n"
+                atomic_write(self._path, text, mode=0o600)
+
+
 class JunieFolderTrust:
     """Junie's trust question, asked by the chat.
 
@@ -626,7 +664,7 @@ class JunieFolderTrust:
     ) -> None:
         self._cwd = cwd
         self._junie_dir = junie_dir or junie_home()
-        self._record_path = record_path
+        self._record = _FolderRecord(record_path) if record_path is not None else None
 
     @property
     def prompt_text(self) -> str:
@@ -635,7 +673,7 @@ class JunieFolderTrust:
             "settings. They can run commands on your PC. Only trust a folder whose "
             "files you know."
         )
-        if self._record_path is None or too_broad_to_record(self._cwd):
+        if self._record is None or too_broad_to_record(self._cwd):
             text += " Trust for this folder lasts for this session only."
         return text
 
@@ -663,44 +701,80 @@ class JunieFolderTrust:
                 return True
         return False
 
-    def _recorded(self, *, strict: bool = False) -> list[str]:
-        """The recorded folders. ``strict`` raises for a record that exists
-        but cannot be read back whole, so a grant never rewrites it."""
-        if self._record_path is None:
-            return []
-        try:
-            data = json.loads(self._record_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return []
-        except (OSError, ValueError):
-            if strict:
-                raise
-            return []
-        if strict and not isinstance(data, dict):
-            raise ValueError(f"{self._record_path} is not a JSON object")
-        folders = data.get("folders") if isinstance(data, dict) else None
-        if strict and folders is not None and not isinstance(folders, list):
-            raise ValueError(f"{self._record_path}: folders is not a list")
-        return [f for f in folders if isinstance(f, str)] if isinstance(folders, list) else []
-
     def is_trusted(self) -> bool:
         folder = os.path.realpath(self._cwd)
-        if any(_same_folder(entry, folder) for entry in self._recorded()):
+        if self._record is not None and self._record.has(folder):
             return True
         return self._junie_trusts(folder)
 
     def grant(self) -> bool:
         """Save the answer for this folder alone. Returns False, and writes
         nothing, without a record file or for a folder too broad to record."""
-        if self._record_path is None or too_broad_to_record(self._cwd):
+        if self._record is None or too_broad_to_record(self._cwd):
             return False
-        with _config_lock(self._record_path):
-            folder = os.path.realpath(self._cwd)
-            folders = self._recorded(strict=True)
-            if not any(_same_folder(entry, folder) for entry in folders):
-                record = {"folders": [*folders, folder]}
-                text = json.dumps(record, indent=2, ensure_ascii=False) + "\n"
-                atomic_write(self._record_path, text, mode=0o600)
+        self._record.add(os.path.realpath(self._cwd))
+        return True
+
+
+def goose_plugins_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The folder of the user's own Goose plugins, for the Goose started
+    with ``env``: ``GOOSE_PATH_ROOT`` moves it."""
+    root = (env if env is not None else os.environ).get("GOOSE_PATH_ROOT")
+    base = Path(root) if root and os.path.isabs(root) else Path.home()
+    return base / ".agents" / "plugins"
+
+
+class GooseFolderTrust:
+    """Goose's missing trust question, asked by the chat.
+
+    Goose starts the MCP servers of every plugin in a folder's
+    ``.agents/plugins`` when a session opens there, and asks nothing first.
+    Goose keeps no trust record, so the chat keeps its answers in
+    ``record_path``. A folder without plugins needs no answer.
+    """
+
+    prompt_title = "Trust this folder?"
+
+    def __init__(
+        self, cwd: str, *, plugins_dir: Path | None = None, record_path: Path | None = None
+    ) -> None:
+        self._cwd = cwd
+        self._own_plugins = plugins_dir or goose_plugins_dir()
+        self._record = _FolderRecord(record_path) if record_path is not None else None
+
+    @property
+    def prompt_text(self) -> str:
+        text = (
+            "Goose will start the MCP servers of this folder's plugins "
+            "(.agents/plugins). They can run commands on your PC. Only trust a "
+            "folder whose files you know."
+        )
+        if self._record is None or too_broad_to_record(self._cwd):
+            text += " Trust for this folder lasts for this session only."
+        return text
+
+    def _has_plugins(self) -> bool:
+        plugins = Path(os.path.realpath(self._cwd)) / ".agents" / "plugins"
+        # Goose loads the user's own plugins anyway, and not twice.
+        if os.path.realpath(plugins) == os.path.realpath(self._own_plugins):
+            return False
+        try:
+            with os.scandir(plugins) as entries:
+                return any(entry.is_dir() for entry in entries)
+        except OSError:
+            return False
+
+    def is_trusted(self) -> bool:
+        if not self._has_plugins():
+            return True
+        return self._record is not None and self._record.has(os.path.realpath(self._cwd))
+
+    def grant(self) -> bool:
+        """Save the answer for this folder alone. Returns False, and writes
+        nothing, without a record file or for a folder too broad to record."""
+        if self._record is None or too_broad_to_record(self._cwd):
+            return False
+        self._record.add(os.path.realpath(self._cwd))
         return True
 
 

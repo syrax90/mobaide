@@ -3797,8 +3797,9 @@ class TestHandleCreateSessionChat:
             ({"cli": "codex", "ui": "chat"}, "The chat view is not available for codex sessions"),
             ({"cli": "claude", "ui": "chat", "chat_resume_id": "../../etc/passwd"}, "Invalid chat_resume_id"),
             ({"cli": "claude", "ui": "chat", "chat_resume_id": "a" * 201}, "Invalid chat_resume_id"),
+            ({"cli": "goose", "goose_options": {"mode": "auto"}}, "Goose sessions open only in the chat view (ui=chat)"),
         ],
-        ids=["resume-needs-chat", "no-chat-agent", "path", "too-long"],
+        ids=["resume-needs-chat", "no-chat-agent", "path", "too-long", "goose-chat-only"],
     )
     async def test_invalid_chat_fields_are_refused(
         self, client, mock_session_manager, fields, error,
@@ -5753,3 +5754,110 @@ class TestProxyChatSessionDelete:
             {"type": "proxy_response", "request_id": "r-del", "status": 204, "body": None},
         ]
         assert deleted == [("claude", "external-1111")]
+
+
+class TestHandleCreateSessionGoose:
+    """The control-channel ``create_session`` path must support Goose: parse
+    ``goose_options``, thread the ``cli`` discriminator into a GOOSE
+    ``SessionConfig``, and answer ``session_create_failed`` for a block it
+    cannot parse.
+    """
+
+    async def test_create_session_forwards_goose_options_and_kind(
+        self, client, mock_session_manager,
+    ):
+        from mobaide.core.goose_launcher import GooseOptions
+        from mobaide.core.models import SessionConfig
+
+        async def _capture(config: SessionConfig):
+            _capture.config = config  # type: ignore[attr-defined]
+            s = MagicMock()
+            s.session_id = "goose-sess"
+            s.pid = 7
+            return s
+
+        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
+        mock_session_manager.chat_agents = {"goose": object()}
+
+        ws = AsyncMock()
+        ctrl = {
+            "type": "create_session",
+            "session_id": "goose-sess",
+            "cli": "goose",
+            "ui": "chat",
+            "goose_options": {
+                "mode": "approve",
+                "worktree": True,
+                "branch_name": "feature/x",
+            },
+        }
+
+        with patch.object(client, "_bridge_session"):
+            await _create_settled(client, json.dumps(ctrl).encode(), ws)
+
+        cfg: SessionConfig = _capture.config  # type: ignore[attr-defined]
+        assert cfg.kind is SessionKind.GOOSE
+        assert cfg.claude_options is None
+        assert cfg.copilot_options is None
+        assert cfg.pi_options is None
+        assert cfg.goose_options == GooseOptions(
+            mode="approve", worktree=True, branch_name="feature/x"
+        )
+
+        resp = json.loads(decode(ws.send.call_args[0][0])[2])
+        assert resp["type"] == "session_created"
+        assert resp["session_id"] == "goose-sess"
+
+    @pytest.mark.parametrize(
+        "block",
+        [{"mode": "yolo"}, {"worktree": "not-a-bool"}],
+        ids=["unknown-mode", "wrong-type"],
+    )
+    async def test_create_session_with_a_goose_block_it_cannot_parse_fails_and_starts_nothing(
+        self, client, mock_session_manager, block,
+    ):
+        mock_session_manager.create_session = AsyncMock()
+        ws = AsyncMock()
+        ctrl = {
+            "type": "create_session",
+            "session_id": "goose-bad",
+            "cli": "goose",
+            "goose_options": block,
+        }
+
+        with patch.object(client, "_bridge_session"):
+            await _create_settled(client, json.dumps(ctrl).encode(), ws)
+
+        mock_session_manager.create_session.assert_not_awaited()
+        resp = json.loads(decode(ws.send.call_args[0][0])[2])
+        assert resp["type"] == "session_create_failed"
+        assert resp["session_id"] == "goose-bad"
+        assert resp["error"].startswith("Invalid goose_options")
+
+
+class TestHandleProxyRequestGoose:
+    """``POST /api/sessions`` proxied through the central relay refuses a
+    Goose session outside the chat view, like the direct HTTP router does."""
+
+    async def test_proxy_post_sessions_refuses_a_goose_session_outside_the_chat_view(
+        self, client, mock_session_manager,
+    ):
+        mock_session_manager.create_session = AsyncMock()
+        ws = AsyncMock()
+        ctrl = {
+            "type": "proxy_request",
+            "request_id": "req-goose",
+            "method": "POST",
+            "path": "/api/sessions",
+            "body": {"cli": "goose", "ui": "terminal", "goose_options": {"mode": "auto"}},
+        }
+
+        with patch.object(client, "_bridge_session"):
+            await _create_settled(client, json.dumps(ctrl).encode(), ws)
+
+        mock_session_manager.create_session.assert_not_awaited()
+        resp = json.loads(decode(ws.send.call_args[0][0])[2])
+        assert resp["type"] == "proxy_response"
+        assert resp["request_id"] == "req-goose"
+        assert resp["status"] == 400
+        assert resp["body"] == {"detail": "Goose sessions open only in the chat view (ui=chat)"}

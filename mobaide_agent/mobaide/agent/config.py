@@ -153,6 +153,13 @@ class AgentConfig(BaseSettings):
         default=None, validation_alias="MOBAIDE_PI_BIN",
     )
 
+    # Operator override pointing at the absolute path of the Goose executable
+    # (``goose.exe`` on Windows, ``goose`` on POSIX). Typed for the same reason
+    # as ``agy_bin``.
+    goose_bin: str | None = Field(
+        default=None, validation_alias="MOBAIDE_GOOSE_BIN",
+    )
+
     # Operator override for the command that starts the Claude Code ACP
     # adapter of chat sessions (one shell-style command line). Typed for the
     # same reason as ``claude_bin``: a .env line never reaches ``os.environ``.
@@ -187,6 +194,10 @@ class AgentConfig(BaseSettings):
     # own bridge to ``pi --mode rpc`` (``mobaide.acp.pi_bridge``).
     acp_pi_command: str | None = Field(
         default=None, validation_alias="MOBAIDE_ACP_PI_COMMAND",
+    )
+    # The same for Goose, whose ACP server is ``goose acp``.
+    acp_goose_command: str | None = Field(
+        default=None, validation_alias="MOBAIDE_ACP_GOOSE_COMMAND",
     )
 
     # The fake switch swaps the speech model for a tiny generated one and a
@@ -414,6 +425,8 @@ def _cmd_init_env(args: argparse.Namespace) -> int:
             overrides["MOBAIDE_JUNIE_BIN"] = existing["MOBAIDE_JUNIE_BIN"]
         if existing.get("MOBAIDE_PI_BIN"):
             overrides["MOBAIDE_PI_BIN"] = existing["MOBAIDE_PI_BIN"]
+        if existing.get("MOBAIDE_GOOSE_BIN"):
+            overrides["MOBAIDE_GOOSE_BIN"] = existing["MOBAIDE_GOOSE_BIN"]
 
     # An explicit --claude-bin / --codex-bin / --agy-bin from the installer
     # wins over a preserved existing value: a re-install where the operator just

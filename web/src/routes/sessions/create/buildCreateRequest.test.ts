@@ -110,6 +110,7 @@ const REQUEST_MODES = [
   'cursor',
   'junie',
   'pi',
+  'goose',
   'shell',
   CUSTOM,
 ] as const;
@@ -122,6 +123,7 @@ const OPTION_KEYS = [
   'cursor_options',
   'junie_options',
   'pi_options',
+  'goose_options',
 ] as const;
 
 const OWN_OPTIONS: Record<(typeof REQUEST_MODES)[number], (typeof OPTION_KEYS)[number] | null> =
@@ -134,6 +136,7 @@ const OWN_OPTIONS: Record<(typeof REQUEST_MODES)[number], (typeof OPTION_KEYS)[n
     cursor: 'cursor_options',
     junie: 'junie_options',
     pi: 'pi_options',
+    goose: 'goose_options',
     shell: null,
     [CUSTOM]: null,
   };
@@ -245,6 +248,10 @@ const PI_BOOLEANS: Record<RequiredBooleans<components['schemas']['PiOptionsModel
   worktree: true,
 };
 
+const GOOSE_BOOLEANS: Record<RequiredBooleans<components['schemas']['GooseOptionsModel']>, true> = {
+  worktree: true,
+};
+
 const REQUEST_BOOLEANS: Record<RequiredBooleans<CreateSessionRequest>, true> = {
   worktree: true,
 };
@@ -283,6 +290,10 @@ describe('buildCreateRequest — every boolean explicit', () => {
 
   it('declares every Pi boolean', () => {
     expectExplicitBooleans(build('pi').pi_options, PI_BOOLEANS);
+  });
+
+  it('declares every Goose boolean', () => {
+    expectExplicitBooleans(build('goose').goose_options, GOOSE_BOOLEANS);
   });
 
   it('sends allow_all: false for a default Copilot launch', () => {
@@ -1431,5 +1442,69 @@ describe('Codex — Auto review', () => {
       })?.codex_options,
     ).toMatchObject({ full_auto: true, auto_review: false });
     expect(autoScanTemplateSettings(full).codex_options?.auto_review).toBe(false);
+  });
+});
+
+describe('Goose — chat view', () => {
+  const GOOSE: WizardState = { ...POPULATED, goose: { mode: 'approve' } };
+
+  it.each<[string, ChatSupport | undefined]>([
+    ['chat available', { kind: 'available', resume: true, live: false }],
+    ['probe still out', undefined],
+    ['no chat for Goose on this PC', { kind: 'unavailable' }],
+    ['agent predates chat', { kind: 'outdated' }],
+  ])('opens in the chat view, with no terminal to fall back to: %s', (_name, chat) => {
+    const request = buildCreateRequest({
+      state: GOOSE,
+      mode: 'goose',
+      workspace: gitWorkspace,
+      chat,
+      worktreeBase: 'origin/dev',
+    });
+
+    expect(request?.cli).toBe('goose');
+    expect(request?.ui).toBe('chat');
+    expect(request?.worktree).toBe(false);
+    expect('base_branch' in (request ?? {})).toBe(false);
+    expect(request?.goose_options).toEqual({
+      mode: 'approve',
+      worktree: true,
+      branch_name: 'feature/x',
+      base_branch: 'origin/dev',
+    });
+    expect(() => createSessionRequestSchema.parse(request)).not.toThrow();
+  });
+
+  it('continues a Goose session with the Goose options and never a worktree', () => {
+    const stored: ChatStoredSession = {
+      session_id: 'goose-2222',
+      cwd: gitWorkspace.path,
+      title: 'Add retries to the sync job',
+      updated_at: '2026-12-08T10:00:00Z',
+      open_session_id: undefined,
+      open_elsewhere: undefined,
+    };
+
+    const request = buildResumeRequest(
+      { state: GOOSE, mode: 'goose', workspace: gitWorkspace },
+      'goose',
+      stored,
+    );
+
+    expect(request).toMatchObject({
+      project_name: 'mobaide',
+      cli: 'goose',
+      ui: 'chat',
+      chat_resume_id: 'goose-2222',
+      worktree: false,
+    });
+    expect(request.goose_options).toEqual({
+      mode: 'approve',
+      worktree: false,
+      branch_name: undefined,
+      base_branch: null,
+    });
+    expect(OPTION_KEYS.filter((key) => key in request)).toEqual(['goose_options']);
+    expect(() => createSessionRequestSchema.parse(request)).not.toThrow();
   });
 });

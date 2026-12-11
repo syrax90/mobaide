@@ -138,6 +138,11 @@ async def create_session(
         if body.pi_options is not None
         else None
     )
+    goose_options = (
+        body.goose_options.to_options()
+        if body.goose_options is not None
+        else None
+    )
     # Pre-validate user-supplied custom paths so the error surfaces as a
     # clean 400 from this layer rather than as a FileNotFoundError-mapped
     # 400 from the launcher or PtyBackend further down. Skipped when a
@@ -156,6 +161,7 @@ async def create_session(
         cursor_options,
         junie_options,
         pi_options,
+        goose_options,
     ) = resolve_spawn_args(
         body.cli,
         claude_options,
@@ -169,6 +175,7 @@ async def create_session(
         cursor_options=cursor_options,
         junie_options=junie_options,
         pi_options=pi_options,
+        goose_options=goose_options,
     )
     chat_error = chat_request_error(body.ui, kind, body.chat_resume_id, manager)
     if chat_error is not None:
@@ -189,6 +196,7 @@ async def create_session(
         cursor_options=cursor_options,
         junie_options=junie_options,
         pi_options=pi_options,
+        goose_options=goose_options,
         worktree=body.worktree,
         branch_name=body.branch_name,
         base_branch=body.base_branch,

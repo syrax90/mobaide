@@ -28,6 +28,7 @@ const KIND_FALLBACK_LABELS: Readonly<Record<string, string>> = {
   cursor: 'Cursor session',
   junie: 'Junie session',
   pi: 'Pi session',
+  goose: 'Goose session',
   auto_scan: 'Auto Scan session',
   shell: 'Terminal session',
 };

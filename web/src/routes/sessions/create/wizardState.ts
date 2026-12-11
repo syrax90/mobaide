@@ -13,7 +13,12 @@
  */
 import { isCustomSessionKind } from '../../../protocol/wireSchema';
 import { CODEX_REASONING_EFFORTS } from '../../../protocol/dto/sessionCreate';
-import type { CLAUDE_EFFORTS, CODEX_APPROVALS, CODEX_SANDBOXES } from '../../../protocol/dto/sessionCreate';
+import type {
+  CLAUDE_EFFORTS,
+  CODEX_APPROVALS,
+  CODEX_SANDBOXES,
+  GOOSE_MODES,
+} from '../../../protocol/dto/sessionCreate';
 import type { CliModelDetail } from '../../../protocol/dto/agentVersion';
 import type {
   AutoScanFilter,
@@ -34,6 +39,7 @@ export const BUILT_IN_MODES = [
   'cursor',
   'junie',
   'pi',
+  'goose',
   'auto_scan',
   'shell',
 ] as const;
@@ -156,6 +162,14 @@ export interface PiBucket {
   terminalUi: boolean;
   /** Pi's `codemode` tool: the model writes JavaScript that calls the other tools. */
   codeMode: boolean;
+}
+
+export type GooseMode = (typeof GOOSE_MODES)[number];
+
+/** Goose opens in the chat view only: it has no "Open sessions in" choice. */
+export interface GooseBucket {
+  /** Goose's approval mode: when it asks before a tool call. */
+  mode: GooseMode;
 }
 
 export interface GitBucket {
@@ -288,6 +302,7 @@ export interface WizardState {
   cursor: CursorBucket;
   junie: JunieBucket;
   pi: PiBucket;
+  goose: GooseBucket;
   git: GitBucket;
   /**
    * The base branch the user picked by hand, if any. Not persisted: the agent
@@ -382,6 +397,7 @@ export const INITIAL_WIZARD_STATE: WizardState = {
   cursor: { force: false, terminalUi: false },
   junie: { planMode: false, brave: false, terminalUi: false },
   pi: { terminalUi: false, codeMode: false },
+  goose: { mode: 'smart_approve' },
   git: { worktree: false, branchName: '' },
   worktreeBasePick: null,
   autoScanPromptSeededFor: null,
@@ -810,6 +826,7 @@ export type WizardAction =
   | { type: 'setJunieTerminalUi'; value: boolean }
   | { type: 'setPiTerminalUi'; value: boolean }
   | { type: 'setPiCodeMode'; value: boolean; target?: AgentBucketTarget }
+  | { type: 'setGooseMode'; value: GooseMode }
   | { type: 'setWorktree'; value: boolean }
   | { type: 'setBranchName'; value: string }
   | { type: 'setWorktreeBase'; pick: WorktreeBasePick }
@@ -1138,6 +1155,9 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
         ...pi,
         codeMode: action.value,
       }));
+
+    case 'setGooseMode':
+      return { ...state, goose: { ...state.goose, mode: action.value } };
 
     case 'setWorktree':
       return { ...state, git: { ...state.git, worktree: action.value } };

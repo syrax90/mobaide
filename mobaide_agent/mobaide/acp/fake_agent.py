@@ -1,6 +1,6 @@
 """A scripted ACP agent for tests and for UI checks on a local stack.
 
-Run with ``python -m mobaide.acp.fake_agent [--flavor codex|antigravity|opencode|copilot|cursor|junie|pi]``.
+Run with ``python -m mobaide.acp.fake_agent [--flavor codex|antigravity|opencode|copilot|cursor|junie|pi|goose]``.
 ``MOBAIDE_ENV=test`` makes the chat sessions use it instead of a real agent,
 so every chat UI state can be reached without an account or network. The
 flavor picks the config options and names of the agent it stands in for. The
@@ -98,7 +98,8 @@ it exits: ``session/load`` of such a thread in another process fails with
 
 While the file named by ``MOBAIDE_FAKE_ACP_SIGNED_OUT`` exists the agent is
 signed out: the Claude flavor pushes ``_auth/status_update`` and fails each
-prompt, the others fail ``session/new``. ``fake_agent.py login [--flavor F]
+prompt, the Goose flavor fails ``session/new`` as Goose without a model
+provider does, the others fail ``session/new`` with "Authentication required". ``fake_agent.py login [--flavor F]
 [--device]`` is its login command: it prints a sign-in page and reads a code
 (any code but ``bad``), or with ``--device`` shows a one-time code (the Cursor
 flavor: only the page) and finishes alone; on success it removes that file.
@@ -226,6 +227,19 @@ PI_LEVELS = [
     {"value": v, "name": n}
     for v, n in (("off", "Off"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"))
 ]
+# Goose names its modes by their ids, and asks with options named by kind.
+GOOSE_MODES = [
+    {"value": "auto", "name": "auto", "description": "Automatically approve tool calls"},
+    {"value": "approve", "name": "approve", "description": "Ask before every tool call"},
+    {"value": "smart_approve", "name": "smart_approve", "description": "Ask only for sensitive tool calls"},
+]
+GOOSE_PROVIDERS = [{"value": "anthropic", "name": "Anthropic"}, {"value": "openai", "name": "OpenAI"}]
+GOOSE_MODELS = [
+    {"value": "claude-sonnet-5-5", "name": "claude-sonnet-5-5"},
+    {"value": "claude-haiku-5-5", "name": "claude-haiku-5-5"},
+]
+GOOSE_EFFORTS = [{"value": v, "name": v} for v in ("off", "low", "medium", "high")]
+GOOSE_NO_PROVIDER = "Failed to resolve provider and model: Configuration value not found: GOOSE_PROVIDER"
 SIGNED_OUT_ENV = "MOBAIDE_FAKE_ACP_SIGNED_OUT"
 STORE_ENV = "MOBAIDE_FAKE_ACP_STORE"
 # The stored sessions ``session/list`` returns (the Antigravity flavor adds one).
@@ -352,6 +366,7 @@ class FakeAgent:
         self.cursor = flavor == "cursor"
         self.junie = flavor == "junie"
         self.pi = flavor == "pi"
+        self.goose = flavor == "goose"
         self.steers: dict[str, list[str]] = {}
         self.write_lock = threading.Lock()
         self.next_id = 1000
@@ -493,6 +508,13 @@ class FakeAgent:
             if s["model"] == "opencode/big-pickle":
                 options.pop(1)
             return options
+        if self.goose:
+            return [
+                {"id": "provider", "name": "Provider", "type": "select", "currentValue": s["provider"], "options": GOOSE_PROVIDERS},
+                {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": s["mode"], "options": GOOSE_MODES},
+                {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": s["model"], "options": GOOSE_MODELS},
+                {"id": "thinking_effort", "name": "Thinking effort", "category": "thought_level", "type": "select", "currentValue": s["thinking_effort"], "options": GOOSE_EFFORTS},
+            ]
         if self.pi:
             # Like Pi: a model and a thinking level, and no mode to pick.
             return [
@@ -571,6 +593,13 @@ class FakeAgent:
             )
         if self.pi:
             self.sessions[sid].update({"model": "openai-codex/gpt-6.1-sol", "thought_level": "medium"})
+        if self.goose:
+            # Like Goose: a new session takes the mode of GOOSE_MODE.
+            mode = os.environ.get("GOOSE_MODE", "auto")
+            self.sessions[sid].update({
+                "provider": "anthropic", "mode": mode if mode in {m["value"] for m in GOOSE_MODES} else "auto",
+                "model": "claude-sonnet-5-5", "thinking_effort": "medium",
+            })
         return sid
 
     def models_block(self, sid: str) -> dict[str, Any]:
@@ -592,6 +621,8 @@ class FakeAgent:
             return ("mode", "allow_all")
         if self.pi:
             return ("model", "thought_level")
+        if self.goose:
+            return ("provider", "mode", "model", "thinking_effort")
         if self.junie:
             return ("mode", "model", "effort", "brave_mode")
         return ("mode", "model", "effort", "fast")
@@ -694,7 +725,7 @@ class FakeAgent:
 
     async def dispatch(self, method: str, params: dict[str, Any]) -> Any:
         if method == "initialize" and signed_out() and not (
-            self.codex or self.agy or self.copilot or self.cursor or self.junie or self.pi
+            self.codex or self.agy or self.copilot or self.cursor or self.junie or self.pi or self.goose
         ):
             # claude-agent-acp reports a missing login right after initialize.
             self.loop.call_later(0.05, lambda: self.send({
@@ -707,6 +738,8 @@ class FakeAgent:
             self.codex or self.agy or self.copilot or self.cursor or self.junie or self.pi
         ):
             raise _RpcError(AUTH_REQUIRED, "Authentication required")
+        if method == "session/new" and signed_out() and self.goose:
+            raise _RpcError(-32603, "Internal error", GOOSE_NO_PROVIDER)
         if method == "session/list" and signed_out() and self.cursor:
             # Cursor lists its sessions only when it is signed in.
             raise _RpcError(AUTH_REQUIRED, "Authentication required")
@@ -782,6 +815,18 @@ class FakeAgent:
                     "agentInfo": {"name": "@jetbrains/junie", "version": "26.11.1 (4020.10)", "title": "Junie"},
                     "_meta": {"steering": {"supported": True}},
                 }
+            if self.goose:
+                return {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": True,
+                        "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True},
+                        "mcpCapabilities": {"http": True, "sse": False},
+                        "sessionCapabilities": {"list": {}, "delete": {}, "close": {}},
+                    },
+                    "agentInfo": {"name": "goose", "version": "1.63.0"},
+                    "authMethods": [{"id": "goose-provider", "name": "Configure Provider", "description": "Run `goose configure` to set up your AI provider and API key"}],
+                }
             if self.pi:
                 return {
                     "protocolVersion": 1,
@@ -847,7 +892,7 @@ class FakeAgent:
                 {"sessionId": "external-2222", "cwd": cwd, "title": titles[1], "updatedAt": now},
             ]
             return {"sessions": [r for r in rows if r["sessionId"] not in self.deleted]}
-        if method == "session/fork" and not (self.agy or self.copilot or self.cursor or self.pi):
+        if method == "session/fork" and not (self.agy or self.copilot or self.cursor or self.pi or self.goose):
             return self.fork(params)
         if method == "session/load":
             sid = params["sessionId"]
@@ -910,7 +955,7 @@ class FakeAgent:
         if method == "session/cancel":
             self.cancelled.add(str(params.get("sessionId")))
             return None
-        if method == "_session/steering" and not (self.agy or self.copilot or self.cursor):
+        if method == "_session/steering" and not (self.agy or self.copilot or self.cursor or self.goose):
             sid = params.get("sessionId")
             turn = self.turns.get(sid) if isinstance(sid, str) else None
             if turn is None or turn.done():
@@ -967,7 +1012,7 @@ class FakeAgent:
             self.update(sid, {"sessionUpdate": "subagent_spawned", "subagentSessionId": child, "name": "explore",
                               "task": "Find the login handler", "capabilities": {}})
             self.update(sid, {"sessionUpdate": "subagent_state_update", "subagentSessionId": child, "state": "completed"})
-        elif self.subagents and (self.codex or not (self.agy or self.opencode or self.copilot or self.junie or self.pi)):
+        elif self.subagents and (self.codex or not (self.agy or self.opencode or self.copilot or self.junie or self.pi or self.goose)):
             # A replayed subagent: idle, with no capabilities.
             child = f"{sid}-replay-agent"
             self.update(sid, {"sessionUpdate": "subagent_update", "sessionId": child, "title": "Find the login handler",
@@ -985,7 +1030,7 @@ class FakeAgent:
         a moment after the reply, only to a client that declared the
         capability, and only after a turn that ended normally."""
         if not self.prompt_suggestions or self.codex or self.agy or self.opencode or self.copilot \
-                or self.cursor or self.junie or self.pi:
+                or self.cursor or self.junie or self.pi or self.goose:
             return
         text = " ".join(b.get("text", "") for b in prompt if b.get("type") == "text").lower()
         if "suggest" not in text or not isinstance(result, dict) or result.get("stopReason") != "end_turn":
@@ -1606,6 +1651,10 @@ class FakeAgent:
             [{"optionId": "Yes", "name": "Yes", "kind": "allow_once"},
              {"optionId": "No", "name": "No", "kind": "reject_once"}]
             if self.junie
+            # Goose names each option by its kind.
+            else [{"optionId": kind, "name": kind, "kind": kind}
+                  for kind in ("allow_always", "allow_once", "reject_once", "reject_always")]
+            if self.goose
             else [
                 {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
                 {"optionId": "always", "name": "Always allow rm in this project", "kind": "allow_always"},
@@ -1618,7 +1667,7 @@ class FakeAgent:
             "options": options,
         })
         outcome = (result or {}).get("outcome") or {}
-        if outcome.get("outcome") != "selected" or outcome.get("optionId") in ("reject", "No"):
+        if outcome.get("outcome") != "selected" or outcome.get("optionId") in ("reject", "No", "reject_once", "reject_always"):
             self.update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": tool, "status": "failed", "rawOutput": "The user rejected the command"})
             if self.stopped(sid):
                 return False

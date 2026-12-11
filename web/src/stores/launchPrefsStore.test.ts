@@ -87,6 +87,7 @@ beforeEach(() => {
     cursor: null,
     junie: null,
     pi: null,
+    goose: null,
     lastWorkspaceName: null,
   });
   window.localStorage.clear();
@@ -323,6 +324,7 @@ describe('hydration', () => {
       cursor: null,
       junie: null,
       pi: null,
+      goose: null,
       lastWorkspaceName: null,
     });
     useLaunchPrefsStore.getState().setLastWorkspaceName('mobaide');
@@ -475,5 +477,32 @@ describe('when storage refuses', () => {
     }).toThrow('quota exceeded');
     // Catching it costs only durability: the in-memory half already landed.
     expect(readLaunchPrefs().claude).toEqual(prefs);
+  });
+});
+
+describe('Goose prefs', () => {
+  it('restores the approval mode, defaults a missing one and voids one outside Goose’s modes', async () => {
+    expect((await rehydrateWith({ goose: { mode: 'approve' } })).goose).toEqual({ mode: 'approve' });
+    expect((await rehydrateWith({ goose: {} })).goose).toEqual({ mode: 'smart_approve' });
+    // A hand-edited value must never reach the wire, where the agent refuses it.
+    expect((await rehydrateWith({ goose: { mode: 'yolo' } })).goose).toBeNull();
+    expect((await rehydrateWith({ goose: { mode: 1 } })).goose).toBeNull();
+    expect((await rehydrateWith({ goose: ['approve'] })).goose).toBeNull();
+    // The Pi bucket never fills the Goose one.
+    expect((await rehydrateWith({ pi: PI_BLOB })).goose).toBeNull();
+  });
+
+  it('files the Goose snapshot under its own slot and reads it back', async () => {
+    useLaunchPrefsStore.getState().setLaunchPrefs({ kind: 'goose', prefs: { mode: 'auto' } });
+    const written = window.localStorage.getItem(STORAGE_KEY);
+
+    useLaunchPrefsStore.setState({ goose: null });
+    window.localStorage.setItem(STORAGE_KEY, written ?? '');
+    await useLaunchPrefsStore.persist.rehydrate();
+
+    const prefs = readLaunchPrefs();
+    expect(prefs.goose).toEqual({ mode: 'auto' });
+    expect(prefs.pi).toBeNull();
+    expect(prefs.claude).toBeNull();
   });
 });

@@ -488,6 +488,33 @@ The relay counts device connections for the release gates. It records no content
 * The table ``secure_channel_daily`` counts, for each device and UTC day, the secure connections that opened (event ``opened``) and the ends with each of these codes (event ``close_{code}``). A handshake failure is an end with 4020. The relay writes the counts once a minute, and a restart loses at most that minute. It deletes rows after 35 days, and the rows of a device that is no longer in the registry.
 * ``deploy/prod/secure_channel_gate.py`` reads these values and prints the numbers of gate G2. It only reads.
 
+### Delta 2026-12-11: Goose sessions
+
+Additive delta within proto-v7 (2026-12-11): **one session kind, one options block, two capability entries, one push label. No version bump; `central_server` gained only the "Goose session" push label.**
+
+Goose (`goose`, goose-docs.ai) is a managed agent of kind `goose`, for chat sessions only. Only the web client starts Goose sessions so far. Android and iOS do not offer Goose yet: they list its sessions as an unknown kind ("Custom").
+
+| Where | Change |
+|-------|--------|
+| `POST /api/sessions` and relay `create_session` | `cli: "goose"` with `goose_options` (`mode`, `worktree`, `branch_name`, `base_branch`) and `ui: "chat"`. Without `ui: "chat"` the agent answers `400` (relay: `session_create_failed`) "Goose sessions open only in the chat view (ui=chat)". A missing binary answers `503` with `chat_unavailable` and how to install Goose. |
+| `capabilities.cli` | A `goose` entry. |
+| `capabilities.chat` | A `goose` entry (`resume: true`, `live: false`). |
+| Session mode order | The id `goose`. Default position: after `pi`. |
+
+* Binary: `MOBAIDE_GOOSE_BIN`, then PATH, then `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows), where Goose's install script puts it, then the Homebrew bin folders. `MOBAIDE_ACP_GOOSE_COMMAND` overrides the chat command.
+* `goose_options.mode` is Goose's approval mode: `auto` (no questions), `approve` (asks before every tool call) or `smart_approve` (asks only for the tool calls Goose finds sensitive). Absent keeps the user's own Goose setting. The web client always sends one, `smart_approve` by default.
+* Chat sessions run `goose acp` in the home folder, one process per session; the session folder goes in `session/new`. The process also gets `GOOSE_MODE=<mode>`, and the chat sets the mode with the `mode` config option. The mode is required: when Goose does not take it, the session does not start.
+* No terminal sessions: Goose's terminal UI starts the MCP servers and hooks of a folder's plugins without asking, and the PC agent can ask only in the chat (folder trust, below).
+* Goose names its modes and thinking efforts by their ids. The chat shows the modes as "Ask for risky actions" (`smart_approve`), "Ask every time" (`approve`) and "Never ask" (`auto`), and the efforts as Off, Low, Medium, High and Max: a launch plan can name the choices of a config option that an agent names by value.
+* Model provider: Goose has no account of its own. `goose configure` on the PC sets up the provider and its key. When none is set up, `session/new` fails with text `data` that starts with "Failed to resolve provider"; the chat then says to run `goose configure`. A provider that refuses its key (`AUTH_REQUIRED`) gives the same advice. The model and the thinking effort are picked inside the session.
+* Folder trust: Goose starts the MCP servers of the plugins in a folder's `.agents/plugins` without asking. So the PC agent asks in the chat when that folder has a plugin and is not the user's own `~/.agents/plugins`. The answers are kept in `goose-trusted-folders.json` in the agent's state folder, by real path; a folder answer covers only that folder. The home folder, its parents and a filesystem root are never recorded: the trust lasts for that session.
+* Permission options that an agent names by their bare kind (Goose sends `allow_once` and so on as the names) get readable names: "Allow once", "Always allow", "Reject", "Always reject".
+* An agent error whose `data` is text now shows that text, up to 300 characters, after the error message.
+* `session/list` filters by the exact folder that the session was started in.
+* Not live: a session open in Goose's terminal UI and in the chat is not kept in sync.
+* Not supported for Goose: Auto Scan, voice transcript cleanup, a model picker in the wizard.
+* Test mode runs the fake agent with `--flavor goose`.
+
 ### Delta 2026-12-04: line clear on submit
 
 No version change: the frame layout and the bytes the apps send stay the same. Only the agent changes.

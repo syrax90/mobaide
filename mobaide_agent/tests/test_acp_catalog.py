@@ -763,8 +763,13 @@ class TestWire:
             ("terminal", "claude", "abc", "chat_resume_id needs ui=chat"),
             ("chat", "codex", None, "The chat view is not available for codex sessions"),
             ("chat", SessionKind.CLAUDE, "abc", None),
+            ("terminal", SessionKind.GOOSE, None, "Goose sessions open only in the chat view (ui=chat)"),
+            (None, "goose", None, "Goose sessions open only in the chat view (ui=chat)"),
         ],
-        ids=["terminal", "resume-needs-chat", "no-chat-agent", "chat-ok"],
+        ids=[
+            "terminal", "resume-needs-chat", "no-chat-agent", "chat-ok",
+            "chat-only-terminal", "chat-only-no-ui",
+        ],
     )
     def test_chat_request_error(self, ui, kind, resume, error):
         assert chat_request_error(ui, kind, resume, FakeManager(["claude"])) == error
@@ -932,6 +937,7 @@ class TestChatRest:
             "cursor": {"resume": True, "live": False},
             "junie": {"resume": True, "live": False},
             "pi": {"resume": True, "live": False},
+            "goose": {"resume": True, "live": False},
         }
 
     async def test_create_chat_session(self, client, auth_headers, tmp_path):

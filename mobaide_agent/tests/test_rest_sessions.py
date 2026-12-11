@@ -1168,3 +1168,107 @@ class TestCreateSessionPi:
             branch_name="feature/x",
             base_branch="origin/dev",
         )
+
+
+class TestCreateSessionGoose:
+    """``POST /api/sessions`` with ``cli="goose"`` threads ``goose_options``
+    through to a GOOSE session."""
+
+    async def test_cli_goose_threads_options_and_kind(
+        self, app, client, auth_headers,
+    ):
+        """The router must build a GOOSE ``SessionConfig`` that carries the
+        parsed ``goose_options`` and no other options block, and report
+        ``kind`` as ``"goose"`` on the wire. ``create_session`` is captured,
+        so the test does not need a real ``goose`` binary."""
+        from datetime import datetime, timezone
+
+        from mobaide.core.goose_launcher import GooseOptions
+        from mobaide.core.models import (
+            SessionInfo,
+            SessionKind,
+            SessionState,
+        )
+
+        captured: dict = {}
+
+        class _FakeSession:
+            def __init__(self, config):
+                self.session_id = config.session_id
+                self._config = config
+
+            def to_info(self):
+                return SessionInfo(
+                    session_id=self.session_id,
+                    state=SessionState.RUNNING,
+                    created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    pid=123,
+                    command=self._config.command,
+                    cwd=self._config.cwd,
+                    kind=self._config.kind,
+                )
+
+        async def _capture(config):
+            captured["config"] = config
+            return _FakeSession(config)
+
+        app.state.session_manager.create_session = _capture
+        app.state.session_manager._chat_agents = {"goose": object()}
+
+        resp = await client.post(
+            "/api/sessions",
+            headers=auth_headers,
+            json={
+                "cli": "goose",
+                "ui": "chat",
+                "goose_options": {
+                    "mode": "approve",
+                    "worktree": True,
+                    "branch_name": "feature/x",
+                    "base_branch": "origin/dev",
+                },
+            },
+        )
+
+        assert resp.status_code == 201
+        assert resp.json()["kind"] == "goose"
+
+        cfg = captured["config"]
+        assert cfg.kind is SessionKind.GOOSE
+        assert cfg.claude_options is None
+        assert cfg.codex_options is None
+        assert cfg.antigravity_options is None
+        assert cfg.opencode_options is None
+        assert cfg.copilot_options is None
+        assert cfg.cursor_options is None
+        assert cfg.junie_options is None
+        assert cfg.pi_options is None
+        assert cfg.goose_options == GooseOptions(
+            mode="approve",
+            worktree=True,
+            branch_name="feature/x",
+            base_branch="origin/dev",
+        )
+
+    async def test_a_goose_session_outside_the_chat_view_is_refused(
+        self, app, client, auth_headers,
+    ):
+        """Goose's terminal UI starts a folder's plugin MCP servers and hooks
+        without asking, so a create without ``ui="chat"`` must fail before
+        any session starts."""
+        started: list = []
+
+        async def _capture(config):
+            started.append(config)
+
+        app.state.session_manager.create_session = _capture
+
+        resp = await client.post(
+            "/api/sessions",
+            headers=auth_headers,
+            json={"cli": "goose", "goose_options": {"mode": "auto"}},
+        )
+
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Goose sessions open only in the chat view (ui=chat)"
+        assert started == []

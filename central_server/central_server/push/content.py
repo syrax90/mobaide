@@ -26,6 +26,7 @@ _KIND_FALLBACK_LABELS = {
     "cursor": "Cursor session",
     "junie": "Junie session",
     "pi": "Pi session",
+    "goose": "Goose session",
     "auto_scan": "Auto Scan session",
     "shell": "Terminal session",
 }

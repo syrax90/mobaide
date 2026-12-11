@@ -136,6 +136,7 @@ export function applyLaunchPrefs(base: WizardState, prefs: LaunchPrefs): WizardS
       prefs.pi === null
         ? base.pi
         : { terminalUi: prefs.pi.terminalUi, codeMode: prefs.pi.codeMode },
+    goose: prefs.goose === null ? base.goose : { mode: prefs.goose.mode },
   };
 }
 
@@ -246,6 +247,8 @@ export function launchPrefsFromState(
         kind: 'pi',
         prefs: { terminalUi: state.pi.terminalUi, codeMode: state.pi.codeMode },
       };
+    case 'goose':
+      return { kind: 'goose', prefs: { mode: state.goose.mode } };
     default:
       return null;
   }

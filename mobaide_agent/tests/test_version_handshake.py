@@ -41,6 +41,7 @@ async def test_get_version(client) -> None:
             "cursor": {"available": True},
             "junie": {"available": True},
             "pi": {"available": True},
+            "goose": {"available": True},
         },
         "autoscan": {
             "sources": ["linear", "github"],
@@ -84,6 +85,7 @@ async def test_get_version(client) -> None:
             "cursor": {"resume": True, "live": False},
             "junie": {"resume": True, "live": False},
             "pi": {"resume": True, "live": False},
+            "goose": {"resume": True, "live": False},
         },
     }
     # The signed manifest body now travels inline over the relay WebSocket
@@ -136,6 +138,7 @@ async def test_get_version_all_clis_missing_still_returns_200(
         codex_launcher,
         copilot_launcher,
         cursor_launcher,
+        goose_launcher,
         junie_launcher,
         pi_launcher,
     )
@@ -161,11 +164,15 @@ async def test_get_version_all_clis_missing_still_returns_200(
     def _pi_raise(*_a, **_kw):
         raise pi_launcher.PiBinaryNotFoundError(["PATH:pi"])
 
+    def _goose_raise(*_a, **_kw):
+        raise goose_launcher.GooseBinaryNotFoundError(["PATH:goose"])
+
     monkeypatch.setattr(claude_launcher, "_resolve_claude_binary", _claude_raise)
     monkeypatch.setattr(copilot_launcher, "_resolve_copilot_binary", _copilot_raise)
     monkeypatch.setattr(cursor_launcher, "_resolve_cursor_binary", _cursor_raise)
     monkeypatch.setattr(junie_launcher, "_resolve_junie_binary", _junie_raise)
     monkeypatch.setattr(pi_launcher, "_resolve_pi_binary", _pi_raise)
+    monkeypatch.setattr(goose_launcher, "_resolve_goose_binary", _goose_raise)
     monkeypatch.setattr(codex_launcher, "_resolve_codex_binary", _codex_raise)
     monkeypatch.setattr(
         antigravity_launcher, "_resolve_agy_binary", _antigravity_raise
@@ -182,6 +189,7 @@ async def test_get_version_all_clis_missing_still_returns_200(
         "cursor": {"available": False},
         "junie": {"available": False},
         "pi": {"available": False},
+        "goose": {"available": False},
     }
 
 

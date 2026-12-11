@@ -22,6 +22,7 @@ const NEVER_LAUNCHED: LaunchPrefs = {
   cursor: null,
   junie: null,
   pi: null,
+  goose: null,
   lastWorkspaceName: null,
 };
 
@@ -163,6 +164,7 @@ describe('applyLaunchPrefs', () => {
       cursor: null,
       junie: null,
       pi: null,
+      goose: null,
       lastWorkspaceName: 'mobaide',
     });
 
@@ -546,5 +548,30 @@ describe('Code Mode prefs', () => {
     expect(launchPrefsFromState(INITIAL_WIZARD_STATE, 'pi')?.prefs).toEqual(PI_PREFS_DEFAULTS);
     expect(OPENCODE_PREFS_DEFAULTS.codeMode).toBe(true);
     expect(PI_PREFS_DEFAULTS.codeMode).toBe(false);
+  });
+});
+
+describe('the Goose bucket', () => {
+  const dialled: WizardState = {
+    ...INITIAL_WIZARD_STATE,
+    goose: { mode: 'approve' },
+    git: { worktree: true, branchName: 'wip' },
+  };
+
+  it('is filed under its own kind, without the per-session git fields', () => {
+    expect(launchPrefsFromState(dialled, 'goose')).toEqual({
+      kind: 'goose',
+      prefs: { mode: 'approve' },
+    });
+  });
+
+  it('is restored into Goose only', () => {
+    const seeded = applyLaunchPrefs(INITIAL_WIZARD_STATE, {
+      ...NEVER_LAUNCHED,
+      goose: { mode: 'auto' },
+    });
+
+    expect(seeded.goose).toEqual({ mode: 'auto' });
+    expect({ ...seeded, goose: INITIAL_WIZARD_STATE.goose }).toEqual(INITIAL_WIZARD_STATE);
   });
 });

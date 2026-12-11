@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from .opencode_launcher import OpenCodeOptions  # noqa: F401
     from .copilot_launcher import CopilotOptions  # noqa: F401
     from .cursor_launcher import CursorOptions  # noqa: F401
+    from .goose_launcher import GooseOptions  # noqa: F401
     from .junie_launcher import JunieOptions  # noqa: F401
     from .pi_launcher import PiOptions  # noqa: F401
 
@@ -55,7 +56,9 @@ class SessionKind(enum.Enum):
     ``JUNIE`` — Junie CLI launched via ``JunieLauncher`` (create with
     ``cli="junie"`` / ``junie_options``).
     ``PI`` — Pi coding agent launched via ``PiLauncher``
-    (create with ``cli="pi"`` / ``pi_options``). ``AUTO_SCAN`` —
+    (create with ``cli="pi"`` / ``pi_options``). ``GOOSE`` — Goose launched
+    via ``GooseLauncher`` (create with ``cli="goose"`` / ``goose_options``).
+    ``AUTO_SCAN`` —
     sub-sessions spawned by the Linear scanner; argv/cwd/env pre-built by the
     scanner. ``SHELL`` — the user's login shell anchored to a workspace's cwd;
     bypasses the managed-CLI launchers entirely.
@@ -75,6 +78,7 @@ class SessionKind(enum.Enum):
     CURSOR = "cursor"
     JUNIE = "junie"
     PI = "pi"
+    GOOSE = "goose"
     AUTO_SCAN = "auto_scan"
     SHELL = "shell"
 
@@ -122,6 +126,9 @@ class SessionConfig:
     # Set when the session runs the Pi coding agent. Mutually exclusive with
     # the other options blocks; ``SessionManager`` dispatches to ``PiLauncher``.
     pi_options: PiOptions | None = None
+    # Set when the session runs Goose. Mutually exclusive with the other
+    # options blocks; ``SessionManager`` dispatches to ``GooseLauncher``.
+    goose_options: GooseOptions | None = None
     # A SessionKind member, or the raw ``custom_<12hex>`` wire string for
     # account-scoped custom agent types.
     kind: SessionKind | str = SessionKind.CLAUDE
@@ -261,6 +268,7 @@ def _resolve_session_kind(
     cursor_options: "CursorOptions | None" = None,
     junie_options: "JunieOptions | None" = None,
     pi_options: "PiOptions | None" = None,
+    goose_options: "GooseOptions | None" = None,
 ) -> SessionKind:
     """Pick the managed CLI from an explicit ``cli`` plus options presence.
 
@@ -278,6 +286,8 @@ def _resolve_session_kind(
         return SessionKind.JUNIE
     if cli == SessionKind.PI.value or (cli is None and pi_options is not None):
         return SessionKind.PI
+    if cli == SessionKind.GOOSE.value or (cli is None and goose_options is not None):
+        return SessionKind.GOOSE
     if cli == SessionKind.ANTIGRAVITY.value or (
         cli is None and antigravity_options is not None
     ):
@@ -304,6 +314,7 @@ def resolve_spawn_args(
     cursor_options: "CursorOptions | None" = None,
     junie_options: "JunieOptions | None" = None,
     pi_options: "PiOptions | None" = None,
+    goose_options: "GooseOptions | None" = None,
 ) -> tuple[
     SessionKind | str,
     list[str],
@@ -316,17 +327,18 @@ def resolve_spawn_args(
     "CursorOptions | None",
     "JunieOptions | None",
     "PiOptions | None",
+    "GooseOptions | None",
 ]:
     """Resolve ``(kind, command, env, claude_options, codex_options,
     antigravity_options, opencode_options, copilot_options, cursor_options,
-    junie_options, pi_options)``.
+    junie_options, pi_options, goose_options)``.
 
     The single source of truth for the Terminal-mode security guard: for a
     non-managed (shell) request the spawn always uses ``default_shell`` with a
     clean env, regardless of any client-supplied ``command``/``env`` hints. This
     prevents an authenticated client from piggybacking arbitrary argv into a
     workspace's cwd via the Terminal path. Managed
-    (Claude/Codex/Antigravity/OpenCode/Copilot/Cursor/Junie/Pi) requests honour
+    (Claude/Codex/Antigravity/OpenCode/Copilot/Cursor/Junie/Pi/Goose) requests honour
     the hints
     (overwritten later by the launcher inside ``SessionManager``).
 
@@ -364,6 +376,7 @@ def resolve_spawn_args(
         cursor_options,
         junie_options,
         pi_options,
+        goose_options,
     )
     command = command_hint or default_shell
     if kind is SessionKind.OPENCODE:
@@ -386,6 +399,10 @@ def resolve_spawn_args(
         from .pi_launcher import PiOptions
 
         return _spawn_args(kind, command, env_hint, pi=pi_options or PiOptions())
+    if kind is SessionKind.GOOSE:
+        from .goose_launcher import GooseOptions
+
+        return _spawn_args(kind, command, env_hint, goose=goose_options or GooseOptions())
     if kind is SessionKind.ANTIGRAVITY:
         from .antigravity_launcher import AntigravityOptions
 
@@ -404,7 +421,9 @@ def resolve_spawn_args(
 
 
 # The options slots of a ``resolve_spawn_args`` result, in tuple order.
-_OPTION_SLOTS = ("claude", "codex", "antigravity", "opencode", "copilot", "cursor", "junie", "pi")
+_OPTION_SLOTS = (
+    "claude", "codex", "antigravity", "opencode", "copilot", "cursor", "junie", "pi", "goose",
+)
 
 
 def _spawn_args(

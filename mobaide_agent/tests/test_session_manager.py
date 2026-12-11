@@ -12,6 +12,7 @@ from mobaide.core.codex_launcher import CodexOptions
 from mobaide.core.copilot_launcher import CopilotOptions
 from mobaide.core.cursor_launcher import CursorOptions
 from mobaide.core import hook_settings
+from mobaide.core.goose_launcher import GooseOptions
 from mobaide.core.junie_launcher import JunieLauncher, JunieOptions
 from mobaide.core.models import SessionConfig, SessionKind, SessionState
 from mobaide.core.opencode_launcher import OpenCodeOptions
@@ -1655,5 +1656,87 @@ class TestJunieHookConfigCleanup:
 
             assert mgr.list_sessions() == []
             assert not path.exists()
+        finally:
+            await mgr.shutdown()
+
+
+@pytest.mark.timeout(20)
+class TestGooseLaunchBranching:
+    """``create_session`` routes a ``goose_options`` session to the Goose
+    launcher (not the Claude one), and raises a clear error when no Goose
+    launcher is wired.
+    """
+
+    async def test_workspace_goose_options_invokes_goose_launcher(
+        self, tmp_path,
+    ) -> None:
+        workspace = MagicMock()
+        workspace.name = "proj"
+        workspace.path = str(tmp_path)
+        store = MagicMock()
+        store.get = MagicMock(return_value=workspace)
+
+        claude_launcher = MagicMock()
+        claude_launcher.build = AsyncMock()
+        goose_launcher = MagicMock()
+        # A real spawnable command, so the PTY start succeeds on a host
+        # without ``goose``; the argv is covered by ``test_goose_launcher``.
+        goose_launcher.build = AsyncMock(
+            return_value=LaunchSpec(
+                argv=default_shell(),
+                cwd=str(tmp_path),
+                env={"X": "Y"},
+            ),
+        )
+        options = GooseOptions(mode="approve", worktree=True)
+
+        mgr = SessionManager(
+            workspaces_store=store,
+            launcher=claude_launcher,
+            goose_launcher=goose_launcher,
+        )
+        try:
+            config = SessionConfig(
+                session_id="goose-sess",
+                command=default_shell(),
+                rows=24, cols=80, scrollback_size=50,
+                project_name="proj",
+                goose_options=options,
+                kind=SessionKind.GOOSE,
+            )
+            await mgr.create_session(config)
+
+            goose_launcher.build.assert_awaited_once()
+            claude_launcher.build.assert_not_awaited()
+            assert config.env == {"X": "Y"}
+            call = goose_launcher.build.await_args
+            assert call.args[0] is workspace
+            assert call.args[1] is options
+            assert mgr.list_sessions()[0].kind == SessionKind.GOOSE
+        finally:
+            await mgr.shutdown()
+
+    async def test_goose_session_without_a_goose_launcher_is_refused(
+        self, tmp_path,
+    ) -> None:
+        """Without the check the session would start the caller's fallback
+        command (a plain shell) under the Goose kind."""
+        claude_launcher = MagicMock()
+        claude_launcher.build = AsyncMock()
+        mgr = SessionManager(launcher=claude_launcher)
+        try:
+            config = SessionConfig(
+                session_id="goose-unwired",
+                command=default_shell(),
+                cwd=str(tmp_path),
+                rows=24, cols=80, scrollback_size=50,
+                goose_options=GooseOptions(),
+                kind=SessionKind.GOOSE,
+            )
+            with pytest.raises(ValueError, match="Goose launcher"):
+                await mgr.create_session(config)
+
+            claude_launcher.build.assert_not_awaited()
+            assert mgr.list_sessions() == []
         finally:
             await mgr.shutdown()

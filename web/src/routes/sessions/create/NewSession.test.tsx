@@ -134,6 +134,7 @@ const NO_PREFS: LaunchPrefs = {
   cursor: null,
   junie: null,
   pi: null,
+  goose: null,
   lastWorkspaceName: null,
 };
 

@@ -516,7 +516,7 @@ class TestResolveSpawnArgs:
     def test_no_cli_no_options_is_shell_with_clean_env(self):
         from mobaide.core.models import SessionKind
 
-        kind, command, env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi = self._call(
+        kind, command, env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi, _goose = self._call(
             cmd=["rm", "-rf"], env={"EVIL": "1"},
         )
         # Security guard: client command/env hints are dropped for shell.
@@ -529,7 +529,7 @@ class TestResolveSpawnArgs:
         from mobaide.core.claude_launcher import ClaudeOptions
         from mobaide.core.models import SessionKind
 
-        kind, command, env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi = self._call(
+        kind, command, env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi, _goose = self._call(
             claude=ClaudeOptions(), cmd=["claude"], env={"X": "1"},
         )
         assert kind is SessionKind.CLAUDE
@@ -545,7 +545,7 @@ class TestResolveSpawnArgs:
         from mobaide.core.codex_launcher import CodexOptions
         from mobaide.core.models import SessionKind
 
-        kind, _command, _env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi = self._call(
+        kind, _command, _env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi, _goose = self._call(
             codex=CodexOptions(),
         )
         assert kind is SessionKind.CODEX
@@ -560,7 +560,7 @@ class TestResolveSpawnArgs:
         from mobaide.core.codex_launcher import CodexOptions
         from mobaide.core.models import SessionKind
 
-        kind, _command, _env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi = self._call(cli="codex")
+        kind, _command, _env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi, _goose = self._call(cli="codex")
         assert kind is SessionKind.CODEX
         assert (
             isinstance(codex, CodexOptions)
@@ -574,7 +574,7 @@ class TestResolveSpawnArgs:
         from mobaide.core.codex_launcher import CodexOptions
         from mobaide.core.models import SessionKind
 
-        kind, _command, _env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi = self._call(
+        kind, _command, _env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi, _goose = self._call(
             cli="codex", claude=ClaudeOptions(), codex=CodexOptions(),
         )
         # Exactly one options object survives, matching the chosen kind.
@@ -600,7 +600,7 @@ class TestResolveSpawnArgsCopilot:
         from mobaide.core.copilot_launcher import CopilotOptions
         from mobaide.core.models import SessionKind
 
-        kind, command, _env, claude, codex, antigravity, _opencode, copilot, _cursor, _junie, _pi = self._call(cli="copilot")
+        kind, command, _env, claude, codex, antigravity, _opencode, copilot, _cursor, _junie, _pi, _goose = self._call(cli="copilot")
 
         assert kind is SessionKind.COPILOT
         assert command == self._SHELL
@@ -613,7 +613,7 @@ class TestResolveSpawnArgsCopilot:
 
         options = CopilotOptions(allow_all=True)
 
-        kind, _command, _env, claude, codex, antigravity, _opencode, copilot, _cursor, _junie, _pi = self._call(copilot=options)
+        kind, _command, _env, claude, codex, antigravity, _opencode, copilot, _cursor, _junie, _pi, _goose = self._call(copilot=options)
 
         assert kind is SessionKind.COPILOT
         assert copilot is options
@@ -625,7 +625,7 @@ class TestResolveSpawnArgsCopilot:
         from mobaide.core.codex_launcher import CodexOptions
         from mobaide.core.models import SessionKind
 
-        kind, _command, _env, claude, codex, antigravity, _opencode, copilot, _cursor, _junie, _pi = self._call(
+        kind, _command, _env, claude, codex, antigravity, _opencode, copilot, _cursor, _junie, _pi, _goose = self._call(
             cli="copilot",
             claude=ClaudeOptions(skip_permissions=True),
             codex=CodexOptions(),
@@ -671,7 +671,7 @@ class TestResolveSpawnArgsCursor:
         from mobaide.core.cursor_launcher import CursorOptions
         from mobaide.core.models import SessionKind
 
-        kind, command, env, *others, cursor, _junie, _pi = self._call(cli="cursor")
+        kind, command, env, *others, cursor, _junie, _pi, _goose = self._call(cli="cursor")
 
         assert kind is SessionKind.CURSOR
         assert command == self._SHELL
@@ -685,7 +685,7 @@ class TestResolveSpawnArgsCursor:
 
         options = CursorOptions(force=True)
 
-        kind, _command, _env, *others, cursor, _junie, _pi = self._call(cursor=options)
+        kind, _command, _env, *others, cursor, _junie, _pi, _goose = self._call(cursor=options)
 
         assert kind is SessionKind.CURSOR
         assert cursor is options
@@ -707,7 +707,7 @@ class TestResolveSpawnArgsCursor:
         from mobaide.core.copilot_launcher import CopilotOptions
         from mobaide.core.models import SessionKind
 
-        kind, _command, _env, *others, cursor, _junie, _pi = self._call(
+        kind, _command, _env, *others, cursor, _junie, _pi, _goose = self._call(
             cli="cursor",
             claude=ClaudeOptions(skip_permissions=True),
             codex=CodexOptions(),
@@ -727,7 +727,7 @@ class TestResolveSpawnArgsCursor:
 
         result = self._call(cli=cli, cursor=CursorOptions(force=True))
 
-        assert len(result) == 11
+        assert len(result) == 12
         assert result[0] is SessionKind(cli)
         assert result[8] is None
         assert sum(options is not None for options in result[3:]) == 1
@@ -740,7 +740,7 @@ class TestResolveSpawnArgsCursor:
         assert kind is SessionKind.SHELL
         assert command == self._SHELL
         assert env is None
-        assert options == [None, None, None, None, None, None, None, None]
+        assert options == [None, None, None, None, None, None, None, None, None]
 
 
 class TestJunieOptionsModel:
@@ -821,7 +821,7 @@ class TestResolveSpawnArgsJunie:
         from mobaide.core.junie_launcher import JunieOptions
         from mobaide.core.models import SessionKind
 
-        kind, command, env, *others, junie, pi = self._call(cli="junie")
+        kind, command, env, *others, junie, pi, goose = self._call(cli="junie")
 
         assert kind is SessionKind.JUNIE
         assert command == self._SHELL
@@ -829,6 +829,7 @@ class TestResolveSpawnArgsJunie:
         assert junie == JunieOptions()
         assert others == [None, None, None, None, None, None]
         assert pi is None
+        assert goose is None
 
     def test_junie_options_only_infers_junie(self):
         from mobaide.core.junie_launcher import JunieOptions
@@ -836,12 +837,13 @@ class TestResolveSpawnArgsJunie:
 
         options = JunieOptions(plan_mode=True, brave=True)
 
-        kind, _command, _env, *others, junie, pi = self._call(junie=options)
+        kind, _command, _env, *others, junie, pi, goose = self._call(junie=options)
 
         assert kind is SessionKind.JUNIE
         assert junie is options
         assert others == [None, None, None, None, None, None]
         assert pi is None
+        assert goose is None
 
     def test_explicit_cli_junie_clears_stray_options_of_other_clis(self):
         from mobaide.core.claude_launcher import ClaudeOptions
@@ -849,7 +851,7 @@ class TestResolveSpawnArgsJunie:
         from mobaide.core.cursor_launcher import CursorOptions
         from mobaide.core.models import SessionKind
 
-        kind, _command, _env, *others, junie, pi = self._call(
+        kind, _command, _env, *others, junie, pi, goose = self._call(
             cli="junie",
             claude=ClaudeOptions(skip_permissions=True),
             copilot=CopilotOptions(allow_all=True),
@@ -860,6 +862,7 @@ class TestResolveSpawnArgsJunie:
         assert junie is not None and junie.brave is False
         assert others == [None, None, None, None, None, None]
         assert pi is None
+        assert goose is None
 
     @pytest.mark.parametrize("cli", ["claude", "codex", "antigravity", "opencode", "copilot", "cursor"])
     def test_another_explicit_cli_drops_a_stray_junie_block(self, cli):
@@ -869,7 +872,7 @@ class TestResolveSpawnArgsJunie:
 
         result = self._call(cli=cli, junie=JunieOptions(brave=True))
 
-        assert len(result) == 11
+        assert len(result) == 12
         assert result[0] is SessionKind(cli)
         assert result[9] is None
         assert sum(options is not None for options in result[3:]) == 1
@@ -899,7 +902,7 @@ class TestResolveSpawnArgsCustomKind:
     def test_resolved_command_builds_login_shell_argv(self):
         from mobaide.core.shell import build_custom_argv
 
-        kind, command, env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi = self._call(
+        kind, command, env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi, _goose = self._call(
             CUSTOM_KIND,
             resolved_command="aider --model x",
             cmd=["rm", "-rf"],
@@ -918,7 +921,7 @@ class TestResolveSpawnArgsCustomKind:
     def test_custom_branch_wins_over_stray_options(self):
         from mobaide.core.claude_launcher import ClaudeOptions
 
-        kind, _command, _env, claude, _codex, _antigravity, _opencode, _copilot, _cursor, _junie, _pi = self._call(
+        kind, _command, _env, claude, _codex, _antigravity, _opencode, _copilot, _cursor, _junie, _pi, _goose = self._call(
             CUSTOM_KIND,
             resolved_command="echo hi",
             claude=ClaudeOptions(),
@@ -1051,7 +1054,7 @@ class TestResolveSpawnArgsOpenCode:
         from mobaide.core.models import SessionKind
         from mobaide.core.opencode_launcher import OpenCodeOptions
 
-        kind, command, _env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi = self._call("opencode")
+        kind, command, _env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi, _goose = self._call("opencode")
 
         assert kind is SessionKind.OPENCODE
         assert command == self._SHELL
@@ -1064,7 +1067,7 @@ class TestResolveSpawnArgsOpenCode:
 
         options = OpenCodeOptions(auto_approve=True, initial_prompt="hi")
 
-        kind, _command, _env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi = self._call(
+        kind, _command, _env, claude, codex, antigravity, opencode, _copilot, _cursor, _junie, _pi, _goose = self._call(
             opencode=options,
         )
 
@@ -1076,7 +1079,7 @@ class TestResolveSpawnArgsOpenCode:
         from mobaide.core.claude_launcher import ClaudeOptions
         from mobaide.core.models import SessionKind
 
-        kind, _command, _env, claude, _codex, _antigravity, opencode, _copilot, _cursor, _junie, _pi = self._call(
+        kind, _command, _env, claude, _codex, _antigravity, opencode, _copilot, _cursor, _junie, _pi, _goose = self._call(
             "opencode", claude=ClaudeOptions(skip_permissions=True),
         )
 
@@ -1088,7 +1091,7 @@ class TestResolveSpawnArgsOpenCode:
     def test_another_explicit_cli_never_carries_the_opencode_block(self, cli):
         from mobaide.core.opencode_launcher import OpenCodeOptions
 
-        kind, *_rest, opencode, _copilot, _cursor, _junie, _pi = self._call(cli, opencode=OpenCodeOptions(auto_approve=True))
+        kind, *_rest, opencode, _copilot, _cursor, _junie, _pi, _goose = self._call(cli, opencode=OpenCodeOptions(auto_approve=True))
 
         assert kind.value == cli
         assert opencode is None
@@ -1101,7 +1104,7 @@ class TestResolveSpawnArgsOpenCode:
         assert kind is SessionKind.SHELL
         assert command == self._SHELL
         assert env is None
-        assert options == [None, None, None, None, None, None, None, None]
+        assert options == [None, None, None, None, None, None, None, None, None]
 
 
 class TestSessionWireDictCustomKind:
@@ -1209,12 +1212,13 @@ class TestResolveSpawnArgsPi:
         from mobaide.core.models import SessionKind
         from mobaide.core.pi_launcher import PiOptions
 
-        kind, command, _env, *others, pi = self._call(cli="pi")
+        kind, command, _env, *others, pi, goose = self._call(cli="pi")
 
         assert kind is SessionKind.PI
         assert command == self._SHELL
         assert pi == PiOptions()
         assert others == [None, None, None, None, None, None, None]
+        assert goose is None
 
     def test_pi_options_only_infers_pi(self):
         from mobaide.core.models import SessionKind
@@ -1222,11 +1226,12 @@ class TestResolveSpawnArgsPi:
 
         options = PiOptions(worktree=True, branch_name="feature/x")
 
-        kind, _command, _env, *others, pi = self._call(pi=options)
+        kind, _command, _env, *others, pi, goose = self._call(pi=options)
 
         assert kind is SessionKind.PI
         assert pi is options
         assert others == [None, None, None, None, None, None, None]
+        assert goose is None
 
     def test_explicit_cli_pi_clears_stray_options_of_other_clis(self):
         """Another CLI's ``skip_permissions`` or ``allow_all`` must not ride
@@ -1237,7 +1242,7 @@ class TestResolveSpawnArgsPi:
         from mobaide.core.copilot_launcher import CopilotOptions
         from mobaide.core.models import SessionKind
 
-        kind, _command, _env, *others, pi = self._call(
+        kind, _command, _env, *others, pi, goose = self._call(
             cli="pi",
             claude=ClaudeOptions(skip_permissions=True),
             codex=CodexOptions(),
@@ -1248,6 +1253,7 @@ class TestResolveSpawnArgsPi:
         assert kind is SessionKind.PI
         assert pi is not None and pi.worktree is False
         assert others == [None, None, None, None, None, None, None]
+        assert goose is None
 
     @pytest.mark.parametrize("cli", ["claude", "codex", "antigravity", "opencode", "copilot"])
     def test_another_explicit_cli_drops_a_stray_pi_block(self, cli):
@@ -1255,6 +1261,126 @@ class TestResolveSpawnArgsPi:
         from mobaide.core.pi_launcher import PiOptions
 
         result = self._call(cli=cli, pi=PiOptions(worktree=True))
+
+        assert result[0] is SessionKind(cli)
+        assert result[-1] is None
+        assert sum(options is not None for options in result[3:]) == 1
+
+
+class TestGooseOptionsWire:
+    """``goose_options`` on the wire. ``mode`` decides when Goose asks
+    before a tool call, so a value outside Goose's modes is refused (422)
+    instead of reaching ``GOOSE_MODE``."""
+
+    def test_the_block_becomes_goose_options_and_no_mode_keeps_the_user_s_own(self):
+        from mobaide.agent.sessions.models import CreateSessionRequest
+        from mobaide.core.goose_launcher import GooseOptions
+
+        request = CreateSessionRequest.model_validate(
+            {
+                "cli": "goose",
+                "ui": "chat",
+                "goose_options": {
+                    "mode": "approve",
+                    "worktree": True,
+                    "branch_name": "feature/x",
+                    "base_branch": "origin/main",
+                },
+            }
+        )
+        bare = CreateSessionRequest.model_validate({"cli": "goose", "goose_options": {}})
+
+        assert request.goose_options is not None
+        assert request.goose_options.to_options() == GooseOptions(
+            mode="approve", worktree=True, branch_name="feature/x", base_branch="origin/main"
+        )
+        assert bare.goose_options is not None
+        assert bare.goose_options.to_options() == GooseOptions()
+
+    def test_an_unknown_mode_is_refused(self):
+        import pydantic
+
+        from mobaide.agent.sessions.models import CreateSessionRequest
+
+        with pytest.raises(pydantic.ValidationError):
+            CreateSessionRequest.model_validate(
+                {"cli": "goose", "ui": "chat", "goose_options": {"mode": "yolo"}}
+            )
+
+
+class TestResolveSpawnArgsGoose:
+    """The Goose branch of ``resolve_spawn_args``: the kind comes from
+    ``cli="goose"`` or from a lone ``goose_options`` block, and exactly the
+    options object of the chosen kind survives, in the last slot."""
+
+    _SHELL = ["/bin/sh"]
+
+    def _call(self, cli=None, claude=None, copilot=None, pi=None, goose=None):
+        from mobaide.core.models import resolve_spawn_args
+
+        return resolve_spawn_args(
+            cli,
+            claude,
+            None,
+            None,
+            None,
+            None,
+            self._SHELL,
+            copilot_options=copilot,
+            pi_options=pi,
+            goose_options=goose,
+        )
+
+    def test_explicit_cli_goose_defaults_options_when_omitted(self):
+        from mobaide.core.goose_launcher import GooseOptions
+        from mobaide.core.models import SessionKind
+
+        kind, command, _env, *others, goose = self._call(cli="goose")
+
+        assert kind is SessionKind.GOOSE
+        assert command == self._SHELL
+        assert goose == GooseOptions()
+        assert others == [None] * 8
+
+    def test_goose_options_only_infers_goose(self):
+        from mobaide.core.goose_launcher import GooseOptions
+        from mobaide.core.models import SessionKind
+
+        options = GooseOptions(mode="approve", worktree=True)
+
+        kind, _command, _env, *others, goose = self._call(goose=options)
+
+        assert kind is SessionKind.GOOSE
+        assert goose is options
+        assert others == [None] * 8
+
+    def test_explicit_cli_goose_clears_stray_options_of_other_clis(self):
+        """Another CLI's ``skip_permissions`` or ``allow_all`` must not ride
+        into a Goose session."""
+        from mobaide.core.claude_launcher import ClaudeOptions
+        from mobaide.core.copilot_launcher import CopilotOptions
+        from mobaide.core.goose_launcher import GooseOptions
+        from mobaide.core.models import SessionKind
+        from mobaide.core.pi_launcher import PiOptions
+
+        kind, _command, _env, *others, goose = self._call(
+            cli="goose",
+            claude=ClaudeOptions(skip_permissions=True),
+            copilot=CopilotOptions(allow_all=True),
+            pi=PiOptions(),
+        )
+
+        assert kind is SessionKind.GOOSE
+        assert goose == GooseOptions()
+        assert others == [None] * 8
+
+    @pytest.mark.parametrize("cli", ["claude", "pi"])
+    def test_another_explicit_cli_drops_a_stray_goose_block(self, cli):
+        """Goose's ``auto`` mode, which never asks, must not ride along."""
+        from mobaide.core.goose_launcher import GooseOptions
+        from mobaide.core.models import SessionKind
+
+        result = self._call(cli=cli, goose=GooseOptions(mode="auto"))
 
         assert result[0] is SessionKind(cli)
         assert result[-1] is None

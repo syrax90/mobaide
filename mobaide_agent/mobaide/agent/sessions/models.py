@@ -10,6 +10,7 @@ from mobaide.core.claude_launcher import ClaudeOptions
 from mobaide.core.codex_launcher import CodexOptions, current_codex_approval
 from mobaide.core.copilot_launcher import CopilotOptions
 from mobaide.core.cursor_launcher import CursorOptions
+from mobaide.core.goose_launcher import GooseOptions
 from mobaide.core.junie_launcher import JunieOptions
 from mobaide.core.models import SessionInfo, session_to_wire_dict
 from mobaide.core.opencode_launcher import INITIAL_PROMPT_MAX, OpenCodeOptions
@@ -294,6 +295,23 @@ class PiOptionsModel(PiScanOptionsModel):
         return PiOptions(**self.model_dump())
 
 
+class GooseOptionsModel(BaseModel):
+    """Wire DTO for Goose launch options (see :class:`GooseOptions`).
+
+    ``mode`` is Goose's approval mode: ``auto`` runs tools without asking,
+    ``approve`` asks before every tool call and ``smart_approve`` asks only
+    for the ones Goose finds sensitive. Absent keeps the user's own setting.
+    """
+
+    mode: Literal["auto", "approve", "smart_approve"] | None = None
+    worktree: bool = False
+    branch_name: str | None = None
+    base_branch: str | None = None
+
+    def to_options(self) -> GooseOptions:
+        return GooseOptions(**self.model_dump())
+
+
 class CreateSessionRequest(BaseModel):
     command: list[str] | None = None
     cwd: str | None = None
@@ -304,7 +322,7 @@ class CreateSessionRequest(BaseModel):
     # launcher builds them from the workspace + the CLI options block.
     project_name: str | None = None
     # Which managed CLI to launch: "claude" | "codex" | "antigravity" |
-    # "opencode" | "copilot" | "cursor" | "junie" | "pi". Optional —
+    # "opencode" | "copilot" | "cursor" | "junie" | "pi" | "goose". Optional —
     # when omitted the kind is inferred from whichever options block is present (a
     # legacy claude_options-only payload still resolves to Claude). Shell/Terminal
     # sessions leave this null and send no options block.
@@ -317,9 +335,10 @@ class CreateSessionRequest(BaseModel):
     cursor_options: CursorOptionsModel | None = None
     junie_options: JunieOptionsModel | None = None
     pi_options: PiOptionsModel | None = None
+    goose_options: GooseOptionsModel | None = None
     # Terminal-mode worktree: create a git worktree for a SHELL session
     # (no CLI options) anchored to a stored git workspace and spawn the shell
-    # inside it. Managed Claude/Codex/Antigravity/OpenCode/Copilot/Cursor/Junie/Pi sessions
+    # inside it. Managed Claude/Codex/Antigravity/OpenCode/Copilot/Cursor/Junie/Pi/Goose sessions
     # instead carry worktree
     # intent inside their own options block.
     worktree: bool = False

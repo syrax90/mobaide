@@ -2143,6 +2143,7 @@ export interface components {
             env?: {
                 [key: string]: string;
             } | null;
+            goose_options?: components["schemas"]["GooseOptionsModel"] | null;
             junie_options?: components["schemas"]["JunieOptionsModel"] | null;
             opencode_options?: components["schemas"]["OpenCodeOptionsModel"] | null;
             pi_options?: components["schemas"]["PiOptionsModel"] | null;
@@ -3115,6 +3116,27 @@ export interface components {
             behind?: number | null;
             /** Ref */
             ref: string;
+        };
+        /**
+         * GooseOptionsModel
+         * @description Wire DTO for Goose launch options (see :class:`GooseOptions`).
+         *
+         *     ``mode`` is Goose's approval mode: ``auto`` runs tools without asking,
+         *     ``approve`` asks before every tool call and ``smart_approve`` asks only
+         *     for the ones Goose finds sensitive. Absent keeps the user's own setting.
+         */
+        GooseOptionsModel: {
+            /** Base Branch */
+            base_branch?: string | null;
+            /** Branch Name */
+            branch_name?: string | null;
+            /** Mode */
+            mode?: ("auto" | "approve" | "smart_approve") | null;
+            /**
+             * Worktree
+             * @default false
+             */
+            worktree: boolean;
         };
         /** HTTPValidationError */
         HTTPValidationError: {

@@ -160,6 +160,7 @@ from mobaide.agent.sessions.models import (
     CursorOptionsModel,
     JunieOptionsModel,
     PiOptionsModel,
+    GooseOptionsModel,
     ChatRespondRequest,
     CreateSessionRequest,
 )
@@ -1645,6 +1646,26 @@ class RelayClient:
                 await self._send_control_live(resp, ws)
                 return
 
+        goose_options = None
+        raw_goose_options = ctrl.get("goose_options")
+        if raw_goose_options is not None:
+            try:
+                goose_options = GooseOptionsModel.model_validate(
+                    raw_goose_options
+                ).to_options()
+            except ValidationError as exc:
+                logger.warning(
+                    "relay.create_session_invalid_goose_options session_id=%s: %s",
+                    session_id, exc,
+                )
+                resp = {
+                    "type": "session_create_failed",
+                    "session_id": session_id,
+                    "error": f"Invalid goose_options: {exc}",
+                }
+                await self._send_control_live(resp, ws)
+                return
+
         ctrl_cwd = ctrl.get("cwd")
         ctrl_workspace_name = ctrl.get("project_name")
         if ctrl_workspace_name is None and ctrl_cwd is not None:
@@ -1674,6 +1695,7 @@ class RelayClient:
                 cursor_options,
                 junie_options,
                 pi_options,
+                goose_options,
             ) = resolve_spawn_args(
                 ctrl.get("cli"),
                 claude_options,
@@ -1688,6 +1710,7 @@ class RelayClient:
                 cursor_options=cursor_options,
                 junie_options=junie_options,
                 pi_options=pi_options,
+                goose_options=goose_options,
             )
         except CustomCommandUnresolvedError as exc:
             logger.warning(
@@ -1735,6 +1758,7 @@ class RelayClient:
             cursor_options=cursor_options,
             junie_options=junie_options,
             pi_options=pi_options,
+            goose_options=goose_options,
             worktree=bool(ctrl.get("worktree", False)),
             branch_name=ctrl.get("branch_name"),
             base_branch=ctrl.get("base_branch"),
@@ -2232,6 +2256,11 @@ class RelayClient:
                 if parsed.pi_options is not None
                 else None
             )
+            goose_options = (
+                parsed.goose_options.to_options()
+                if parsed.goose_options is not None
+                else None
+            )
             try:
                 (
                     kind,
@@ -2245,6 +2274,7 @@ class RelayClient:
                     cursor_options,
                     junie_options,
                     pi_options,
+                    goose_options,
                 ) = resolve_spawn_args(
                     parsed.cli,
                     claude_options,
@@ -2259,6 +2289,7 @@ class RelayClient:
                     cursor_options=cursor_options,
                     junie_options=junie_options,
                     pi_options=pi_options,
+                    goose_options=goose_options,
                 )
             except CustomCommandUnresolvedError as exc:
                 # An unknown/malformed custom kind, or a relay too old to
@@ -2286,6 +2317,7 @@ class RelayClient:
                 cursor_options=cursor_options,
                 junie_options=junie_options,
                 pi_options=pi_options,
+                goose_options=goose_options,
                 worktree=parsed.worktree,
                 branch_name=parsed.branch_name,
                 base_branch=parsed.base_branch,

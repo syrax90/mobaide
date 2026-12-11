@@ -42,7 +42,7 @@ const card = (list: ModeCard[], mode: string): ModeCard => {
 };
 
 describe('buildModeCards', () => {
-  it('offers the ten built-ins in order, then the account’s custom types', () => {
+  it('offers the eleven built-ins in order, then the account’s custom types', () => {
     const list = cards({
       customTypes: [
         {
@@ -64,6 +64,7 @@ describe('buildModeCards', () => {
       'cursor',
       'junie',
       'pi',
+      'goose',
       'auto_scan',
       'shell',
       'custom_0123456789ab',
@@ -309,4 +310,38 @@ describe('applyModeOrder', () => {
     ).toEqual(['codex', 'claude', 'antigravity']);
   });
 
+});
+
+describe('buildModeCards — Goose', () => {
+  const version = (cli: Record<string, unknown>, chat: Record<string, unknown>): AgentVersionInfo =>
+    agentVersionSchema.parse({
+      name: 'mobaide-agent',
+      server_version: '1.4.0',
+      protocol_versions: [7],
+      min_client_version: 1,
+      capabilities: { cli, chat },
+    });
+
+  it('needs an agent that knows Goose, the Goose CLI and its chat view', () => {
+    // An older agent would open a plain shell for `cli: "goose"`, and Goose
+    // has no terminal view to fall back to when the chat is missing.
+    const older = cards({
+      capabilities: version({ claude: { available: true }, pi: { available: true } }, { pi: {} }),
+    });
+    const missing = cards({ capabilities: version({ goose: { available: false } }, { goose: {} }) });
+    const noChat = cards({ capabilities: version({ goose: { available: true } }, { pi: {} }) });
+    const ready = cards({
+      capabilities: version({ goose: { available: true } }, { goose: { resume: true } }),
+    });
+
+    expect(card(older, 'goose').enabled).toBe(false);
+    expect(card(older, 'pi').enabled).toBe(true);
+    expect(card(missing, 'goose').enabled).toBe(false);
+    expect(card(noChat, 'goose').enabled).toBe(false);
+    expect(
+      new Set([older, missing, noChat].map((list) => card(list, 'goose').disabledReason)).size,
+    ).toBe(3);
+    expect(card(ready, 'goose').enabled).toBe(true);
+    expect(card(ready, 'goose').disabledReason).toBeUndefined();
+  });
 });

@@ -13,6 +13,7 @@ const BUILT_IN_KIND_LABELS: Readonly<Record<string, string>> = {
   cursor: 'Cursor',
   junie: 'Junie',
   pi: 'Pi',
+  goose: 'Goose',
   auto_scan: 'Auto Scan',
   shell: 'Terminal',
 };
