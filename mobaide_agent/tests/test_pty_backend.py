@@ -382,13 +382,15 @@ def test_posix_line_clear_is_the_kill_char_in_canonical_mode() -> None:
 @pytest.mark.parametrize(
     ("force", "hangup", "expected"),
     [
-        pytest.param(False, False, signal.SIGTERM, id="graceful"),
-        pytest.param(False, True, signal.SIGHUP, id="hangup"),
-        pytest.param(True, True, signal.SIGKILL, id="force-wins-over-hangup"),
+        # Names, not signals: Windows has no SIGHUP or SIGKILL, and this list
+        # is built when the module is collected there too.
+        pytest.param(False, False, "SIGTERM", id="graceful"),
+        pytest.param(False, True, "SIGHUP", id="hangup"),
+        pytest.param(True, True, "SIGKILL", id="force-wins-over-hangup"),
     ],
 )
 def test_terminate_sends_the_signal_its_flags_ask_for(
-    force: bool, hangup: bool, expected: signal.Signals,
+    force: bool, hangup: bool, expected: str,
 ) -> None:
     """A shell session stops with SIGHUP, every other kind with SIGTERM, and a
     child that outlives the grace period gets SIGKILL even from a shell
@@ -400,7 +402,7 @@ def test_terminate_sends_the_signal_its_flags_ask_for(
     )
     try:
         backend.terminate(force=force, hangup=hangup)
-        assert backend.wait_exit(10.0) == -expected
+        assert backend.wait_exit(10.0) == -getattr(signal, expected)
     finally:
         backend.terminate(force=True)
         backend.close()
