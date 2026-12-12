@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.43](https://github.com/syrax90/mobaide/compare/web-v0.1.42...web-v0.1.43) (2026-12-12)
+
+
+### Features
+
+* **web:** group the sessions panel as agent → workspace → session ([#1109](https://github.com/syrax90/mobaide/issues/1109)) ([d0d3315](https://github.com/syrax90/mobaide/commit/d0d3315b4d2120529f8f52e0b65034e11f7ea584))
+
 ## [0.1.42](https://github.com/syrax90/mobaide/compare/web-v0.1.41...web-v0.1.42) (2026-12-11)
 
 
