@@ -1025,12 +1025,21 @@ def _status_config(
 
 
 async def _read_script(
-    session: TerminalSession, backend: _ScriptedPtyBackend,
+    session: TerminalSession,
+    backend: _ScriptedPtyBackend,
+    *,
+    exit_alert: bool = False,
 ) -> list[str | None]:
     """Run the reader over ``backend``'s whole script, as a child that wrote
-    it and exited, and return the attention values raised, in order."""
+    it and exited, and return the attention values raised, in order.
+
+    The ``ended`` a hookless CLI session raises for the exit itself is
+    suppressed unless ``exit_alert``: most tests cover what the script reported.
+    """
     backend.close()
     session._state = SessionState.RUNNING
+    if not exit_alert:
+        session._hook_driven = True
     await session._reader_loop()
     return [e.attention for e in _drain_attention_events(session)]
 
@@ -2340,3 +2349,52 @@ class TestResizeRecordsClientSize:
 
         assert memory.size == (45, 130)
         assert TerminalSizeMemory(tmp_path / "terminal_size.json").size == (45, 130)
+
+
+
+@pytest.mark.timeout(15)
+class TestProcessExitAttention:
+    """A CLI that exits on its own leaves the user nothing to answer, so the
+    session raises ``ended``. Hook-driven sessions already got it from
+    ``SessionEnd``, and a plain shell has no turn to finish."""
+
+    @pytest.mark.parametrize(
+        ("kind", "attention"),
+        [
+            (SessionKind.CODEX, ["ended"]),
+            (SessionKind.ANTIGRAVITY, ["ended"]),
+            (SessionKind.CLAUDE, []),
+            (SessionKind.SHELL, []),
+        ],
+        ids=["codex", "antigravity", "claude", "shell"],
+    )
+    async def test_the_reader_at_eof(self, kind, attention) -> None:
+        backend = _ScriptedPtyBackend([b"bye"])
+        session = TerminalSession(_status_config(kind), backend=cast(PtyBackend, backend))
+
+        assert await _read_script(session, backend, exit_alert=True) == attention
+        info = session.to_info()
+        assert info.state == SessionState.CRASHED
+        assert info.exit_reason == "process_exited"
+
+    async def test_a_session_the_user_stopped_raises_nothing(self) -> None:
+        backend = _ScriptedPtyBackend([])
+        session = TerminalSession(
+            _status_config(SessionKind.CODEX), backend=cast(PtyBackend, backend),
+        )
+        await session.start()
+
+        await session.stop()
+
+        assert session.state == SessionState.STOPPED
+        assert _drain_attention_events(session) == []
+
+    async def test_a_finished_command_raises_nothing(self) -> None:
+        backend = _ScriptedPtyBackend([b"signed in"])
+        config = _status_config(SessionKind.CODEX)
+        config.exits_when_done = True
+        session = TerminalSession(config, backend=cast(PtyBackend, backend))
+
+        assert await _read_script(session, backend) == []
+        assert session.state == SessionState.STOPPED
+        assert session.to_info().exit_reason is None

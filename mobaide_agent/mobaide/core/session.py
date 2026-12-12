@@ -179,6 +179,10 @@ _TURN_BOUNDARY_HOOKS = frozenset(
 TASK_JOIN_TIMEOUT_SECONDS = 2.0
 
 
+# ``exit_reason`` of a session whose process died without a hook naming why.
+PROCESS_EXITED_REASON = "process_exited"
+
+
 def _kind_value(kind: SessionKind | str) -> str:
     return kind.value if isinstance(kind, SessionKind) else kind
 
@@ -259,6 +263,7 @@ class TerminalSession:
         hook_driven = config.hook_driven
         if hook_driven is None:
             hook_driven = _kind_value(config.kind) in HOOK_DRIVEN_KINDS
+        self._hook_driven = hook_driven
         if not hook_driven:
             self._status_tap = ProgramStatusTap()
             self._status_responder = ProgramStatusResponder()
@@ -421,16 +426,7 @@ class TerminalSession:
                     task.cancel()
             await loop.run_in_executor(None, self._backend.close)
         elif self._state == SessionState.RUNNING:
-            self._state = SessionState.CRASHED
-            await self._event_queue.put(
-                SessionEvent(
-                    "error",
-                    self._config.session_id,
-                    None,
-                    time.time(),
-                ),
-            )
-            logger.warning("Session %s crashed", self.session_id)
+            self.mark_process_exited()
 
     async def _title_coalescer(self) -> None:
         """Trailing-edge debounce loop that publishes title updates.
@@ -649,6 +645,33 @@ class TerminalSession:
                 )
                 return
         self.set_attention(reason)
+
+    def mark_process_exited(self) -> None:
+        """Record that the child exited on its own while the session was running.
+
+        Called by whichever notices first: the reader at PTY EOF or the
+        liveness poller. Only a RUNNING session moves, so a user stop
+        (STOPPING) or a finished ``exits_when_done`` command (STOPPED) never
+        lands here, and the second caller is a no-op.
+
+        A hook-driven session already raised ``ended`` from ``SessionEnd``
+        with its own reason, so only a hookless CLI session raises it here. A
+        plain shell has no turn to finish and stays silent.
+        """
+        if self._state != SessionState.RUNNING:
+            return
+        self._state = SessionState.CRASHED
+        self._exit_reason = self._exit_reason or PROCESS_EXITED_REASON
+        self.cancel_attention_window()
+        self._enqueue_drop_oldest(
+            SessionEvent("error", self._config.session_id, None, time.time()),
+        )
+        logger.warning("Session %s crashed", self.session_id)
+        if (
+            not self._hook_driven
+            and _kind_value(self._config.kind) != SessionKind.SHELL.value
+        ):
+            self.set_attention("ended", exit_reason=PROCESS_EXITED_REASON)
 
     def set_attention(self, attention: str, exit_reason: str | None = None) -> None:
         """Record an attention trigger and emit an attention event.
