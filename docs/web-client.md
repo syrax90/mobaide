@@ -1864,9 +1864,17 @@ recording the last-used session on open as well as on create is a behaviour
 change mobile has to follow (CLA-229 / CLA-230), and the session-card
 attention chip is iOS parity that Android already renders, so it is no longer a divergence.
 
-The web sessions panel's agent → workspace → session tree is not yet mirrored:
-Android is tracked in #1105 and iOS in #1106. Grouping Auto Scan worktree
-sessions is tracked in #1108.
+The sessions panel's agent → workspace → session tree is mirrored on Android
+(#1105) and iOS (#1106). The mobile clients differ in two platform ways:
+
+- A mobile access token serves one agent, so each client mints a token for
+  every other online agent and keeps it in memory only (Android
+  `data/events/OtherAgentChannels.kt`, iOS `Data/Events/OtherAgentChannels.swift`).
+- They hold those channels only while the drawer is open, plus 30 s, instead of
+  while a session screen is open: each channel is a socket on a phone.
+
+A session of another agent opens through the agent switch, over that agent's
+sessions list. Grouping Auto Scan worktree sessions is tracked in #1108.
 
 WEB-10's divergences are platform-convention exempt too: no reconcile and no
 seen-store (a browser has no background delivery to reconcile against); alerting

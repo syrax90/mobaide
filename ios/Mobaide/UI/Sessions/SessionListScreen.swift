@@ -31,7 +31,9 @@ private struct SessionListContent: View {
             agentEventBus: container.agentEventBus,
             preferencesStore: container.preferencesStore,
             autoScanRepository: container.autoScanRepository,
-            customAgentTypesRepository: container.customAgentTypesRepository
+            customAgentTypesRepository: container.customAgentTypesRepository,
+            autoResumeClaim: container.autoResumeClaim,
+            agentId: container.tokenStore.getAgentId()
         ))
     }
 
@@ -42,7 +44,7 @@ private struct SessionListContent: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        router.navigate(to: .createSession)
+                        router.navigate(to: .createSession())
                     } label: {
                         Image(systemName: "plus")
                     }

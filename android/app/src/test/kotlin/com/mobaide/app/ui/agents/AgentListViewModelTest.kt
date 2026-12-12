@@ -10,6 +10,7 @@ import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.MobileTokenResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
+import com.mobaide.app.data.repository.AutoResumeClaim
 import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
 import com.mobaide.app.data.securechannel.SecureChannelManager
@@ -110,7 +111,7 @@ class AgentListViewModelTest {
             trustKeyPinning, agentsFlow,
             AgentSwitchCoordinator(
                 agentRepository, connectionStore, tokenStore,
-                sessionManager, agentEventBus, deviceIdentityStore,
+                sessionManager, agentEventBus, deviceIdentityStore, AutoResumeClaim(),
             ),
         )
     }

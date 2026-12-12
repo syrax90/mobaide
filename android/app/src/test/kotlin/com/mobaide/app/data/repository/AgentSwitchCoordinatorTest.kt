@@ -51,6 +51,7 @@ class AgentSwitchCoordinatorTest {
         val tokenStore: TokenStore,
         val sessionManager: SessionManager,
         val agentEventBus: AgentEventBus,
+        val autoResumeClaim: AutoResumeClaim,
         val coordinator: AgentSwitchCoordinator,
     )
 
@@ -61,6 +62,7 @@ class AgentSwitchCoordinatorTest {
         val sessionManager = mockk<SessionManager>(relaxed = true)
         val agentEventBus = mockk<AgentEventBus>(relaxed = true)
         val deviceIdentityStore = mockk<DeviceIdentityStore>(relaxed = true)
+        val autoResumeClaim = AutoResumeClaim()
 
         every { sessionManager.isLoggedIn() } returns loggedIn
         every { sessionManager.tryMarkAgentConnected(any()) } answers { firstArg<() -> Unit>().invoke(); true }
@@ -70,10 +72,10 @@ class AgentSwitchCoordinatorTest {
         coEvery { agentRepository.getMobileTokensForAgent(any(), TEST_DEVICE_ID, TEST_DEVICE_NAME) } returns TOKENS
 
         return Fixture(
-            agentRepository, connectionStore, tokenStore, sessionManager, agentEventBus,
+            agentRepository, connectionStore, tokenStore, sessionManager, agentEventBus, autoResumeClaim,
             AgentSwitchCoordinator(
                 agentRepository, connectionStore, tokenStore,
-                sessionManager, agentEventBus, deviceIdentityStore,
+                sessionManager, agentEventBus, deviceIdentityStore, autoResumeClaim,
             ),
         )
     }
@@ -197,7 +199,11 @@ class AgentSwitchCoordinatorTest {
 
     @Test
     fun switchAndOpen_onSuccess_holdsTheRequestedDestinationUntilConsumed() = runTest {
-        for (destination in SwitchDestination.entries) {
+        for (destination in listOf(
+            SwitchDestination.Sessions,
+            SwitchDestination.AgentSettings,
+            SwitchDestination.CreateSession(workspace = "web"),
+        )) {
             val fx = newFixture()
 
             fx.coordinator.pendingDestination.test {
@@ -291,6 +297,26 @@ class AgentSwitchCoordinatorTest {
 
         fx.coordinator.consumePendingDestination()
         assertNull("the next switch must not reopen the alert's session", fx.coordinator.pendingSessionId.value)
+    }
+
+    @Test
+    fun switchAndOpen_withAScreenOnTopOfTheList_spendsThatAgentsAutoResume_andAPlainSwitchDoesNot() = runTest {
+        val fx = newFixture()
+
+        fx.coordinator.switchAndOpen(agent("a-1"), SwitchDestination.Sessions, sessionId = "s-9")
+        advanceUntilIdle()
+        fx.coordinator.consumePendingDestination()
+        assertFalse("another agent's list keeps its auto-resume", fx.autoResumeClaim.take("a-2"))
+        assertTrue("Back from the session must not bounce into it again", fx.autoResumeClaim.take("a-1"))
+        assertFalse("the claim is spent once", fx.autoResumeClaim.take("a-1"))
+
+        fx.coordinator.switchAndOpen(agent("a-1"), SwitchDestination.CreateSession(workspace = null))
+        advanceUntilIdle()
+        fx.coordinator.consumePendingDestination()
+        fx.coordinator.switchAndOpen(agent("a-1"))
+        advanceUntilIdle()
+
+        assertFalse("a switch that opens only the list resumes as usual", fx.autoResumeClaim.take("a-1"))
     }
 
     @Test

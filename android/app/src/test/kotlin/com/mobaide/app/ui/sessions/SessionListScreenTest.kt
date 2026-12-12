@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.dto.AutoScanListResponse
@@ -15,6 +16,7 @@ import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.repository.AgentUpdateRepository
 import com.mobaide.app.data.repository.AgentVersionMonitor
+import com.mobaide.app.data.repository.AutoResumeClaim
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.SessionRepository
@@ -93,6 +95,8 @@ class SessionListScreenTest {
             sessionRepo, autoScanRepo, prefs, bus, versionMonitor,
             mockk<AgentUpdateRepository>(relaxed = true), customTypesRepo,
             mockk<ReviewPromptCoordinator>(relaxed = true),
+            AutoResumeClaim(),
+            mockk<TokenStore>(relaxed = true),
         )
     }
 

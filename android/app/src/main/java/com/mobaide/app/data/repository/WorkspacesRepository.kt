@@ -9,6 +9,7 @@ import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.network.dto.WorkspaceOrderRequest
 import com.mobaide.app.data.network.dto.WorkspaceUpdate
 import com.mobaide.app.data.network.dto.WorkspaceWrite
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +21,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Typed 409 surface so the UI can distinguish rename/collision/in-use from
  *  unrelated exceptions. `detail` is the human-readable server message. */
@@ -32,6 +34,10 @@ class WorkspacesRepository(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _workspaces = MutableStateFlow<List<WorkspaceInfo>>(emptyList())
+
+    // Bumped each time the connected computer is left, so a REST seed started
+    // for one computer never fills the list of the next.
+    private val computerEpoch = AtomicInteger()
 
     // Lenient parser for `{"detail": "..."}` error bodies — used only to
     // extract the human-readable message. Never used for success decoding.
@@ -48,6 +54,7 @@ class WorkspacesRepository(
         scope.launch {
             sessionManager.authState.collect { state ->
                 if (state != SessionManager.AuthState.FullyConnected) {
+                    computerEpoch.incrementAndGet()
                     _workspaces.value = emptyList()
                 }
             }
@@ -58,6 +65,25 @@ class WorkspacesRepository(
     suspend fun listWorkspaces(): List<WorkspaceInfo> = restApi.getWorkspaces()
 
     fun observeWorkspaces(): StateFlow<List<WorkspaceInfo>> = _workspaces.asStateFlow()
+
+    /**
+     * One-shot REST seed for a list the bus has not filled. This singleton is
+     * built on first use, so the snapshot the agent pushes on connect can pass
+     * before it subscribes (the bus has no replay). A snapshot that lands
+     * first wins; a failure leaves the list to the next snapshot.
+     */
+    suspend fun seedIfEmpty() {
+        if (_workspaces.value.isNotEmpty()) return
+        val epoch = computerEpoch.get()
+        val list = try {
+            restApi.getWorkspaces()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        if (epoch == computerEpoch.get()) _workspaces.compareAndSet(emptyList(), list)
+    }
 
     // None of these mutate `_workspaces` directly: the server emits a
     // `projects.changed` event after every successful mutation, which the

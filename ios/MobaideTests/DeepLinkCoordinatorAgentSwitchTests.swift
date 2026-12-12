@@ -25,10 +25,14 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
     private final class Harness {
         let router: Router
         let coordinator: DeepLinkCoordinator
+        let autoResumeClaim: AutoResumeClaim
 
         private(set) var switchRequests: [String] = []
         /// Thrown by every switch while set.
         var switchFailure: (any Error)?
+        private(set) var onlineChecks: [String] = []
+        /// Agents a fresh agent list shows offline.
+        var offlineAgents: Set<String> = []
 
         var connectedAgentId: String? {
             get { agentIdBox.current }
@@ -51,6 +55,8 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
             agentIdBox.current = connectedAgentId
             let (states, continuation) = AsyncStream.makeStream(of: AuthState.self)
             let box = Box()
+            let autoResumeClaim = AutoResumeClaim()
+            self.autoResumeClaim = autoResumeClaim
             self.router = router
             self.agentIdBox = agentIdBox
             self.continuation = continuation
@@ -63,6 +69,10 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
                     let outcome = await MainActor.run { box.harness?.beginSwitch(agentId) }
                     if let gate = outcome?.gate { for await _ in gate {} }
                     if let failure = outcome?.failure { throw failure }
+                },
+                autoResumeClaim: autoResumeClaim,
+                isAgentOnline: { agentId in
+                    await MainActor.run { box.harness?.checkOnline(agentId) ?? true }
                 }
             )
             box.harness = self
@@ -79,6 +89,11 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
         }
 
         func releaseSwitch() { gateContinuation?.finish() }
+
+        private func checkOnline(_ agentId: String) -> Bool {
+            onlineChecks.append(agentId)
+            return !offlineAgents.contains(agentId)
+        }
 
         private func beginSwitch(_ agentId: String) -> (gate: AsyncStream<Void>?, failure: (any Error)?) {
             switchRequests.append(agentId)
@@ -289,6 +304,56 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
         XCTAssertNil(harness.coordinator.pendingRoute)
         XCTAssertFalse(harness.coordinator.isSwitchingAgent)
         XCTAssertEqual(harness.switchRequests, ["agent-2"], "the now-connected agent must not be re-switched")
+    }
+
+    /// The drawer's row of another agent: the session opens over that agent's
+    /// list, and the list beneath it does not auto-resume another session.
+    func testOpenSessionOfAnotherAgentLandsOverItsListAndSpendsItsAutoResume() async {
+        let harness = Harness(connectedAgentId: "agent-1")
+        harness.router.navigate(to: .sessionList)
+        harness.router.navigate(to: .sessionDetail(sessionId: "s1"))
+        harness.coordinator.start()
+
+        harness.coordinator.openSession("s9", ofAgent: "agent-2")
+
+        await waitUntil { harness.switchRequests == ["agent-2"] }
+        XCTAssertEqual(harness.switchRequests, ["agent-2"])
+        harness.connectedAgentId = "agent-2"
+        harness.yield(.fullyConnected)
+        await waitUntil { harness.router.path == [.sessionList, .sessionDetail(sessionId: "s9")] }
+        XCTAssertEqual(harness.router.path, [.sessionList, .sessionDetail(sessionId: "s9")])
+        XCTAssertTrue(harness.autoResumeClaim.take(agentId: "agent-2"))
+
+        // A switch to the bare list resumes as usual.
+        harness.coordinator.openSession("s1", ofAgent: "agent-1")
+        harness.coordinator.openSessions(ofAgent: "agent-1")
+        XCTAssertFalse(harness.autoResumeClaim.take(agentId: "agent-1"))
+    }
+
+    /// The switch drops the live connection before it can fail, so a drawer
+    /// tap on an agent that a fresh list shows offline keeps the user where
+    /// they are (Android `openOnAgent`).
+    func testADrawerTapOnAnAgentNowOfflineKeepsTheConnection() async {
+        let harness = Harness(connectedAgentId: "agent-1")
+        harness.router.navigate(to: .sessionList)
+        harness.router.navigate(to: .sessionDetail(sessionId: "s1"))
+        harness.offlineAgents = ["agent-2"]
+        harness.coordinator.start()
+
+        harness.coordinator.openSession("s9", ofAgent: "agent-2")
+
+        await waitUntil { harness.coordinator.switchError != nil }
+        XCTAssertEqual(harness.coordinator.switchError, "That computer is offline or no longer paired.")
+        XCTAssertEqual(harness.switchRequests, [], "the live connection stays")
+        XCTAssertEqual(harness.router.path, [.sessionList, .sessionDetail(sessionId: "s1")])
+        XCTAssertNil(harness.coordinator.pendingRoute)
+        XCTAssertFalse(harness.coordinator.isSwitchingAgent)
+        XCTAssertFalse(harness.autoResumeClaim.take(agentId: "agent-2"), "no list of that agent will be built")
+
+        // An online agent switches as before.
+        harness.coordinator.openCreateSession(ofAgent: "agent-3", workspace: "w")
+        await waitUntil { harness.switchRequests == ["agent-3"] }
+        XCTAssertEqual(harness.onlineChecks, ["agent-2", "agent-3"])
     }
 
     func testANotificationTapSupersedesAPendingListAndViceVersa() {

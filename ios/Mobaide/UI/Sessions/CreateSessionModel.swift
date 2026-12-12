@@ -388,6 +388,10 @@ final class CreateSessionModel {
     /// (the Workspaces screen shortcut); applied once `load()` resolves it.
     private let autoScanWorkspacePreset: String?
     private var didApplyAutoScanPreset = false
+    /// Stored workspace the wizard opens on, at the mode step (the sessions
+    /// drawer's "+" on a workspace); applied once `load()` lists it.
+    private let initialWorkspace: String?
+    private var didApplyInitialWorkspace = false
 
     /// Workspaces created inline via the New Session "Create new workspace…" flow,
     /// retained so a late initial `load()` (a still-pending `getWorkspaces`) cannot
@@ -403,7 +407,8 @@ final class CreateSessionModel {
         customAgentTypesRepository: CustomAgentTypesRepository,
         autoScanRepository: AutoScanRepository,
         workspacesRepository: WorkspacesRepository? = nil,
-        autoScanWorkspace: String? = nil
+        autoScanWorkspace: String? = nil,
+        workspace: String? = nil
     ) {
         self.agentAPI = agentAPI
         self.sessionRepository = sessionRepository
@@ -413,6 +418,7 @@ final class CreateSessionModel {
         self.autoScanRepository = autoScanRepository
         self.workspacesRepository = workspacesRepository
         self.autoScanWorkspacePreset = autoScanWorkspace
+        self.initialWorkspace = workspace
         self.autoScanSetup = AutoScanSetupModel(agentAPI: agentAPI)
         self.autoScanTipsHidden = preferencesStore.isAutoScanTipsHidden()
         self.customTypes = customAgentTypesRepository.currentTypes
@@ -802,6 +808,7 @@ final class CreateSessionModel {
                 fetched.append(created)
             }
             self.workspaces = fetched
+            applyInitialWorkspace()
             applyWorkspacePrefill()
             if autoScanWorkspacePreset != nil {
                 // The preset chooses between the config step and the live
@@ -2287,6 +2294,28 @@ final class CreateSessionModel {
         if let pi = preferencesStore.getLastUsedPiOptions() {
             piTerminalUI = pi.terminalUI
             piCodeMode = pi.codeMode
+        }
+    }
+
+    /// The chosen workspace wins over the last-used one. A name the agent does
+    /// not list (deleted or renamed since the drawer showed it) leaves the
+    /// wizard on its first step. The screen runs the mode step's probe on the
+    /// step change, so it runs here too.
+    private func applyInitialWorkspace() {
+        guard !didApplyInitialWorkspace, let name = initialWorkspace else { return }
+        didApplyInitialWorkspace = true
+        guard case .none = selection, workspaces.contains(where: { $0.name == name }) else { return }
+        selection = .stored(name)
+        step = .modePick
+    }
+
+    /// What the mode step names as the chosen place: the workspace, or the
+    /// last folder of a typed path.
+    var chosenWorkspaceLabel: String? {
+        switch selection {
+        case .none: nil
+        case .stored(let name): name
+        case .customPath(let path): path.isEmpty ? nil : SessionsTree.folderName(path)
         }
     }
 

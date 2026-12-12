@@ -1,5 +1,6 @@
 package com.mobaide.app.ui.sessions
 
+import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.securechannel.SecureRequestInterceptor
@@ -171,12 +172,13 @@ class CreateSessionViewModelTest {
         )
     }
 
-    private fun Fixture.buildVm(): CreateSessionViewModel =
+    private fun Fixture.buildVm(deepWorkspace: String? = null): CreateSessionViewModel =
         CreateSessionViewModel(
             workspacesRepo, sessionRepo, autoScanRepo, prefs, tokenStore, customTypesRepo,
             PathSuggestionRepository(restApi, tokenStore),
             gitRepo,
             mockk<LinearMetadataRepository>(relaxed = true),
+            SavedStateHandle(mapOf(CreateSessionViewModel.ARG_WORKSPACE to deepWorkspace)),
         )
 
     // ---- Wizard step flow --------------------------------------------------
@@ -215,6 +217,28 @@ class CreateSessionViewModelTest {
         vm.goBack()
         assertEquals(CreateSessionStep.WorkspaceSelect, vm.uiState.value.step)
         assertNull(vm.uiState.value.selectedMode)
+    }
+
+    @Test
+    fun deepEntry_opensTheModeStepInTheNamedWorkspace_onceOnly_andAnUnknownNameStaysOnStepOne() = runTest {
+        // A workspace's "+" in the sessions panel names it; it wins over the last-used one.
+        val fx = newFixture(lastUsedWorkspace = "alpha")
+        val vm = fx.buildVm(deepWorkspace = "beta")
+        advanceUntilIdle()
+        assertEquals(CreateSessionStep.ModePick, vm.uiState.value.step)
+        assertEquals("beta", vm.uiState.value.selectedWorkspaceName)
+
+        // Back to step 1 stays there: a later workspaces push must not jump forward again.
+        vm.goBack()
+        fx.workspacesFlow.value = fx.workspacesFlow.value + workspace("gamma", isGit = false)
+        advanceUntilIdle()
+        assertEquals(CreateSessionStep.WorkspaceSelect, vm.uiState.value.step)
+
+        // Renamed or removed since the panel drew it: the user picks on step 1.
+        val stale = newFixture(lastUsedWorkspace = "alpha").buildVm(deepWorkspace = "gone")
+        advanceUntilIdle()
+        assertEquals(CreateSessionStep.WorkspaceSelect, stale.uiState.value.step)
+        assertEquals("alpha", stale.uiState.value.selectedWorkspaceName)
     }
 
     // ---- Worktree clamping on non-git workspace ------------------------------

@@ -2,6 +2,7 @@ package com.mobaide.app.ui.sessions
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.ApiException
@@ -9,6 +10,7 @@ import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.repository.AgentUpdateRepository
 import com.mobaide.app.data.repository.AgentVersionMonitor
+import com.mobaide.app.data.repository.AutoResumeClaim
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.autoScanNotRunningMessage
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
@@ -50,6 +52,8 @@ class SessionListViewModel @Inject constructor(
     private val agentUpdateRepository: AgentUpdateRepository,
     private val customAgentTypesRepository: CustomAgentTypesRepository,
     private val reviewPromptCoordinator: ReviewPromptCoordinator,
+    autoResumeClaim: AutoResumeClaim,
+    tokenStore: TokenStore,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SessionListUiState())
@@ -58,7 +62,9 @@ class SessionListViewModel @Inject constructor(
     private val _autoResumeSessionId = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val autoResumeSessionId: SharedFlow<String> = _autoResumeSessionId.asSharedFlow()
 
-    private var didTryAutoResume = false
+    // A switch that opened a session or the create wizard over this list
+    // already spent its auto-resume (see AutoResumeClaim).
+    private var didTryAutoResume = autoResumeClaim.take(tokenStore.getAgentId())
 
     private var reviewMoment: Job? = null
 

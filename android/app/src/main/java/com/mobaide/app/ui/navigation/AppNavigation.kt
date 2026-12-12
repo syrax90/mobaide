@@ -135,14 +135,19 @@ fun AppNavigation(
         val destination = pendingDestination ?: return@LaunchedEffect
         if (authState != SessionManager.AuthState.FullyConnected) return@LaunchedEffect
         val route = when (destination) {
-            SwitchDestination.Sessions -> Routes.SESSION_LIST
+            SwitchDestination.Sessions, is SwitchDestination.CreateSession -> Routes.SESSION_LIST
             SwitchDestination.AgentSettings -> Routes.AGENT_SETTINGS
         }
         navController.navigate(route) {
             popUpTo(Routes.AGENT_LIST)
             launchSingleTop = true
         }
-        // A tapped alert of this agent: its session goes on top of the list.
+        // A "+" in the sessions panel: the wizard goes on top of the new
+        // agent's list, so Back and a finished create land on that list.
+        if (destination is SwitchDestination.CreateSession) {
+            navController.navigate(Routes.createSession(destination.workspace))
+        }
+        // A tapped alert or panel row of this agent: its session goes on top of the list.
         agentSwitchCoordinator.pendingSessionId.value?.let { sessionId ->
             navController.navigate(Routes.sessionDetail(sessionId)) {
                 launchSingleTop = true
@@ -277,7 +282,7 @@ fun AppNavigation(
                     }
                 },
                 onCreateClick = {
-                    navController.navigate(Routes.CREATE_SESSION)
+                    navController.navigate(Routes.createSession())
                 },
                 onSettingsClick = {
                     navController.navigate(Routes.SETTINGS)
@@ -315,7 +320,17 @@ fun AppNavigation(
             )
         }
 
-        composable(Routes.CREATE_SESSION) {
+        composable(
+            route = Routes.CREATE_SESSION,
+            // Read by CreateSessionViewModel through its SavedStateHandle.
+            arguments = listOf(
+                navArgument("workspace") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+            ),
+        ) {
             CreateSessionScreen(
                 viewModel = hiltViewModel(),
                 workspacesViewModel = hiltViewModel(),
@@ -390,7 +405,9 @@ fun AppNavigation(
                     launchSingleTop = true
                 }
             }
-            val onCreateSession: () -> Unit = { navController.navigate(Routes.CREATE_SESSION) }
+            val onCreateSession: (workspace: String?) -> Unit = { workspace ->
+                navController.navigate(Routes.createSession(workspace))
+            }
             when (screenKind) {
                 SessionScreenKind.Chat -> ChatScreen(
                     viewModel = hiltViewModel(),

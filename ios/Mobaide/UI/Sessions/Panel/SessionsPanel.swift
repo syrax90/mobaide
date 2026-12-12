@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// The terminal's left drawer (Herdr's sidebar): the connected agent's
-/// sessions for one-tap switching or stopping, a shortcut to the create flow, and the
-/// account's other agents. Stateless — the drawer host owns open/closed.
+/// The terminal's left drawer (Herdr's sidebar): a tree of the account's
+/// agents (web `SessionsPanel`), each online one with its sessions grouped by
+/// workspace, for one-tap switching or stopping, and a "+" to start a session
+/// on any online agent or in any of its workspaces. Stateless apart from the
+/// model: the drawer host owns open/closed and every navigation.
 ///
 /// `departingSessionId` is a session already stopped from this panel whose row
 /// may still be listed until the agent's push drops it: it is dimmed and inert
@@ -11,12 +13,20 @@ struct SessionsPanel: View {
     let model: SessionsPanelModel
     let currentSessionId: String
     var departingSessionId: String?
+    /// The drawer shows: the on-screen row is brought into view when it opens.
+    let isOpen: Bool
     /// The agent a drawer-started switch is connecting to, if any.
     let switchingAgentId: String?
+    /// A session of the connected agent.
     let onSelectSession: (String) -> Void
-    let onStopSession: (SessionResponse) -> Void
-    let onCreateSession: () -> Void
-    let onSelectAgent: (AgentSummaryResponse) -> Void
+    /// A session of another agent: the host connects to that agent first.
+    let onOpenOtherSession: (_ agentId: String, _ sessionId: String) -> Void
+    let onStopSession: (_ agentId: String, _ session: SessionResponse) -> Void
+    /// The "+" of the connected agent (no workspace) or of one of its workspaces.
+    let onCreateSession: (_ workspace: String?) -> Void
+    /// The "+" of another agent or of one of its workspaces: the host
+    /// connects to that agent first.
+    let onCreateOnOtherAgent: (_ agentId: String, _ workspace: String?) -> Void
     let onClose: () -> Void
 
     @Environment(\.mobaideColors) private var colors
@@ -25,88 +35,53 @@ struct SessionsPanel: View {
     static let selectionAnimation = Animation.easeInOut(duration: 0.25)
 
     var body: some View {
+        let rows = model.rows(departingSessionId: departingSessionId)
         VStack(spacing: 0) {
             header
             PixelDivider()
-            agentLine
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
-                        if !model.synced {
-                            note("Reconnecting…")
-                        } else if model.sessions.isEmpty {
-                            note("No active sessions")
-                        }
-                        ForEach(model.sessions, id: \.session_id) { session in
-                            let selected = session.session_id == currentSessionId
-                            let departing = session.session_id == departingSessionId
-                                || session.session_id == model.stoppingSessionId
-                            Button {
-                                if selected { onClose() } else { onSelectSession(session.session_id) }
-                            } label: {
-                                SessionsPanelRow(
-                                    session: session,
-                                    kindLabel: SessionDisplay.kindLabel(session, customTypeNames: model.customTypeNames),
-                                    selected: selected,
-                                    stopping: model.stoppingSessionId != nil || session.session_id == departingSessionId,
-                                    onStop: { onStopSession(session) }
-                                )
-                                .opacity(departing ? 0.4 : 1)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(departing)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .accessibilityIdentifier("sessions-panel-row-\(session.session_id)")
-                            .transition(.opacity)
-                        }
-                        Button(action: onCreateSession) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "plus")
-                                Text("New session")
-                            }
-                            .font(MobaideTypography.chromeBody)
-                            .foregroundStyle(colors.accent)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .padding(.horizontal, 4)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("sessions-panel-new-session")
-
-                        let others = model.otherAgents
-                        if !others.isEmpty {
-                            PixelSectionHeader("Agents")
-                                .padding(.top, 8)
-                                .padding(.horizontal, 4)
-                            ForEach(others, id: \.agent_id) { agent in
-                                let switching = switchingAgentId == agent.agent_id
-                                Button {
-                                    onSelectAgent(agent)
-                                } label: {
-                                    agentRow(agent, switching: switching)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(!agent.online || switchingAgentId != nil)
-                                .accessibilityIdentifier("sessions-panel-agent-\(agent.agent_id)")
-                            }
+                        ForEach(rows) { row in
+                            rowView(row)
                         }
                     }
                     .padding(EdgeInsets(top: 4, leading: 12, bottom: 16, trailing: 12))
-                    // A stopped row fades out and its neighbours close the gap; the
-                    // selection frame and dimming follow the same curve.
-                    .animation(Self.selectionAnimation, value: model.sessions.map(\.session_id))
+                    // A stopped row fades out and its neighbours close the gap; a
+                    // fold, the selection frame and dimming follow the same curve.
+                    .animation(Self.selectionAnimation, value: rows.map(\.id))
                     .animation(Self.selectionAnimation, value: currentSessionId)
                     .animation(Self.selectionAnimation, value: departingSessionId)
-                    .animation(Self.selectionAnimation, value: model.stoppingSessionId)
+                    .animation(Self.selectionAnimation, value: model.stopping)
                 }
                 // The selection can move without a tap (a stop hands it to the
-                // nearest session), so keep the current row in view.
+                // nearest session), and the tree may hold other agents above it.
+                // Centred: with no anchor the lazy stack scrolls by estimated
+                // row heights and can leave the row half under the edge.
                 .onChange(of: currentSessionId) { _, id in
-                    withAnimation(Self.selectionAnimation) { proxy.scrollTo(id) }
+                    withAnimation(Self.selectionAnimation) { proxy.scrollTo(currentRowId(id), anchor: .center) }
+                }
+                .onChange(of: isOpen, initial: true) { _, open in
+                    if open { proxy.scrollTo(currentRowId(currentSessionId), anchor: .center) }
                 }
             }
         }
+        .onChange(of: currentSessionId, initial: true) { _, id in
+            model.reveal(sessionId: id)
+        }
         .accessibilityIdentifier("sessions-panel")
+    }
+
+    private func create(on agentId: String, workspace: String?) {
+        if agentId == model.connectedAgentId {
+            onCreateSession(workspace)
+        } else {
+            onCreateOnOtherAgent(agentId, workspace)
+        }
+    }
+
+    private func currentRowId(_ sessionId: String) -> String {
+        SessionsPanelModel.Row.sessionRowId(agentId: model.connectedAgentId ?? "", sessionId: sessionId)
     }
 
     private var header: some View {
@@ -131,51 +106,178 @@ struct SessionsPanel: View {
         .frame(minHeight: 52)
     }
 
-    private var agentLine: some View {
-        let agent = model.connectedAgent
-        let online = agent?.online == true
-        return HStack(spacing: 8) {
-            PixelStatusSquare(tone: online ? .ok : .muted)
-            Text(agent?.name ?? "Connected agent")
-                .font(.body.weight(.semibold))
+    @ViewBuilder
+    private func rowView(_ row: SessionsPanelModel.Row) -> some View {
+        switch row {
+        case .agent(let node, let expanded):
+            agentHeader(node, expanded: expanded)
+        case .note(_, let text):
+            note(text)
+        case .group(let group):
+            groupHeader(group)
+        case .session(let agentId, let session, let connected):
+            sessionRow(session, agentId: agentId, connected: connected)
+        }
+    }
+
+    /// Another agent's actions connect to it first; none starts while a
+    /// switch already runs.
+    private func crossAgentBlocked(_ agentId: String) -> Bool {
+        agentId != model.connectedAgentId && switchingAgentId != nil
+    }
+
+    private func agentHeader(_ node: SessionsPanelModel.AgentNode, expanded: Bool) -> some View {
+        let state = switchingAgentId == node.agentId ? "Connecting…" : node.online ? "Online" : "Offline"
+        return HStack(spacing: 0) {
+            Button {
+                model.toggleFold(node.agentId)
+            } label: {
+                HStack(spacing: 8) {
+                    chevron(expanded: node.expandable ? expanded : nil)
+                    PixelStatusSquare(tone: node.online ? .ok : .muted)
+                    Text(node.name)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(node.expandable ? colors.text : colors.textMuted)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(state)
+                        .chromeText()
+                        .foregroundStyle(node.online ? colors.ok : colors.textMuted)
+                }
+                .frame(minHeight: 44)
+                .padding(.horizontal, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!node.expandable)
+            .accessibilityValue(node.expandable ? (expanded ? "Expanded" : "Collapsed") : "")
+            .accessibilityIdentifier("sessions-panel-agent-\(node.agentId)")
+            if node.online {
+                addButton(
+                    label: "New session on \(node.name)",
+                    identifier: "sessions-panel-agent-add-\(node.agentId)"
+                ) {
+                    create(on: node.agentId, workspace: nil)
+                }
+                .disabled(crossAgentBlocked(node.agentId))
+            }
+        }
+    }
+
+    private func groupHeader(_ group: SessionsPanelModel.GroupHeader) -> some View {
+        HStack(spacing: 0) {
+            Group {
+                if group.count > 0 {
+                    Button {
+                        model.toggleFold(SessionsPanelFolds.groupKey(agentId: group.agentId, groupKey: group.key))
+                    } label: {
+                        groupLabel(group, expanded: group.expanded)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(group.expanded ? "Expanded" : "Collapsed")
+                } else {
+                    groupLabel(group, expanded: nil)
+                }
+            }
+            .accessibilityIdentifier("sessions-panel-group-\(group.agentId)-\(group.key)")
+            if group.canCreate, let workspace = group.workspace {
+                addButton(
+                    label: "New session in \(group.label)",
+                    identifier: "sessions-panel-group-add-\(group.agentId)-\(group.key)"
+                ) {
+                    create(on: group.agentId, workspace: workspace)
+                }
+                .disabled(crossAgentBlocked(group.agentId))
+            }
+        }
+        // Labels start under the agent name: the header's status square + gap.
+        .padding(.leading, 16)
+    }
+
+    /// A group with rows folds; an empty one is a plain label.
+    private func groupLabel(_ group: SessionsPanelModel.GroupHeader, expanded: Bool?) -> some View {
+        HStack(spacing: 8) {
+            chevron(expanded: expanded)
+            Text(group.label)
                 .foregroundStyle(colors.text)
                 .lineLimit(1)
-            Spacer()
-            Text(online ? "Online" : "Offline")
-                .chromeText()
-                .foregroundStyle(online ? colors.ok : colors.textMuted)
+            if group.count > 0 {
+                Text("(\(group.count))")
+                    .foregroundStyle(colors.textMuted)
+            }
+            Spacer(minLength: 4)
         }
-        .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+        .font(MobaideTypography.chromeBody)
+        .frame(minHeight: 44)
+        .padding(.horizontal, 4)
+        .contentShape(Rectangle())
+    }
+
+    /// nil: the node does not fold, and the space keeps the names aligned.
+    private func chevron(expanded: Bool?) -> some View {
+        Image(systemName: expanded == true ? "chevron.down" : "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(colors.textMuted)
+            .frame(width: 14)
+            .opacity(expanded == nil ? 0 : 1)
+            .accessibilityHidden(true)
+    }
+
+    private func addButton(label: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "plus")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(colors.accent)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 
     private func note(_ text: String) -> some View {
         Text(text)
             .font(.callout)
             .foregroundStyle(colors.textMuted)
-            .padding(EdgeInsets(top: 12, leading: 4, bottom: 12, trailing: 4))
+            .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 4))
     }
 
-    private func agentRow(_ agent: AgentSummaryResponse, switching: Bool) -> some View {
-        HStack(spacing: 10) {
-            PixelStatusSquare(tone: agent.online ? .ok : .muted)
-            Text(agent.name)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(agent.online ? colors.text : colors.textMuted)
-                .lineLimit(1)
-            Spacer()
-            Text(switching ? "Connecting…" : agent.online ? "Online" : "Offline")
-                .chromeText()
-                .foregroundStyle(agent.online ? colors.ok : colors.textMuted)
+    private func sessionRow(_ session: SessionResponse, agentId: String, connected: Bool) -> some View {
+        let selected = connected && session.session_id == currentSessionId
+        let stoppingThis = model.stopping == SessionsPanelModel.StopTarget(agentId: agentId, sessionId: session.session_id)
+        let departing = (connected && session.session_id == departingSessionId) || stoppingThis
+        return Button {
+            if selected {
+                onClose()
+            } else if connected {
+                onSelectSession(session.session_id)
+            } else {
+                onOpenOtherSession(agentId, session.session_id)
+            }
+        } label: {
+            SessionsPanelRow(
+                session: session,
+                kindLabel: SessionDisplay.kindLabel(session, customTypeNames: model.customTypeNames),
+                selected: selected,
+                stopping: model.stopping != nil || departing,
+                onStop: { onStopSession(agentId, session) }
+            )
+            .opacity(departing ? 0.4 : 1)
         }
-        .frame(minHeight: 44)
-        .padding(.horizontal, 4)
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .disabled(departing || crossAgentBlocked(agentId))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("sessions-panel-row-\(session.session_id)")
+        .transition(.opacity)
+        .padding(.leading, 16)
     }
 }
 
-/// One session row: status square, title, `kind · workspace`, attention chip,
-/// and — as on the sessions list's card — a stop control nested in the row's
-/// tap target, which a plain-styled outer button leaves independently tappable.
+/// One session row: status square, title, kind (and the folder of a session
+/// its group does not name), the attention chip under them, and — as on the sessions list's
+/// card — a stop control nested in the row's tap target, which a plain-styled
+/// outer button leaves independently tappable.
 private struct SessionsPanelRow: View {
     let session: SessionResponse
     let kindLabel: String
@@ -190,6 +292,13 @@ private struct SessionsPanelRow: View {
         return "\(kindLabel) · \(session.workspace_name ?? String(session.session_id.prefix(8)))"
     }
 
+    /// The group names the workspace; a session started in a typed folder
+    /// shows that folder instead.
+    private var subtitle: String {
+        guard session.workspace_name == nil, let cwd = session.cwd, !cwd.isEmpty else { return kindLabel }
+        return "\(kindLabel) · \(SessionsTree.folderName(cwd))"
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             SessionStatusIndicator(session: session)
@@ -198,16 +307,20 @@ private struct SessionsPanelRow: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(colors.text)
                     .lineLimit(1)
-                Text([kindLabel, session.workspace_name].compactMap { $0 }.joined(separator: " · "))
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(colors.textMuted)
                     .lineLimit(1)
+                // Under the text, not beside it: the indented row has no width
+                // to share, and a chip there would squeeze the title to nothing.
+                if let attention = SessionDisplay.statusChip(session) {
+                    // Capped at the column width: large text wraps the chip
+                    // instead of pushing the row past the drawer edge.
+                    PixelChip(attention.text, .status(attention.tone))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 4)
-            if let attention = SessionDisplay.statusChip(session) {
-                PixelChip(attention.text, .status(attention.tone))
-                    .fixedSize()
-            }
             if SessionDisplay.canStop(session.state) {
                 Button(action: onStop) {
                     Image(systemName: "stop.fill")

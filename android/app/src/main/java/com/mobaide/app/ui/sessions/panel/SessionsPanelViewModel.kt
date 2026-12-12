@@ -3,73 +3,129 @@ package com.mobaide.app.ui.sessions.panel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.events.AgentChannelHold
 import com.mobaide.app.data.events.AgentEventBus
+import com.mobaide.app.data.events.OtherAgentChannels
+import com.mobaide.app.data.events.OtherAgentState
+import com.mobaide.app.data.local.SessionsPanelFolds
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.SessionResponse
+import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.SessionRepository
+import com.mobaide.app.data.repository.SwitchDestination
+import com.mobaide.app.data.repository.WorkspacesRepository
+import com.mobaide.app.data.securechannel.SecureChannelManager
+import com.mobaide.app.data.securechannel.SecureChannelSnapshot
+import com.mobaide.app.data.securechannel.isValidSessionId
+import com.mobaide.app.data.securechannel.stateOf
+import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-data class SessionsPanelUiState(
+/** One agent of the panel's tree. */
+data class PanelAgentNode(
+    val agentId: String,
+    val name: String,
+    val online: Boolean,
+    /** The agent the app is connected to: the agent of the session on screen. */
+    val current: Boolean,
+    /** False until the agent pushed its list over a live channel; the node
+     *  shows a note instead of an empty list meanwhile. */
+    val synced: Boolean,
+    /** Why another agent's list cannot load (its secure channel), in place of "Connecting…". */
+    val blockMessage: String? = null,
     val sessions: List<SessionResponse> = emptyList(),
-    /** False until the connected agent has pushed its snapshot; the panel
-     *  shows "Reconnecting…" instead of an empty list meanwhile. */
-    val synced: Boolean = false,
+    val groups: List<SessionGroup> = emptyList(),
+) {
+    /** The connected agent keeps its node while offline: its list is what the screen was opened from. */
+    val expandable: Boolean get() = current || online
+}
+
+data class SessionsPanelUiState(
+    /** The account's agents in its list order; the connected agent leads when the list lacks it. */
+    val agents: List<PanelAgentNode> = emptyList(),
     val customTypeNames: Map<String, String> = emptyMap(),
-    val agents: List<AgentSummaryResponse> = emptyList(),
-    val connectedAgentId: String? = null,
+    /** The agent a switch is in flight for, or null; the panel starts no other one meanwhile. */
     val switchingAgentId: String? = null,
     /** The session a panel-started stop is waiting on, if any; every row's
      *  stop control is disabled while it is set. */
     val stoppingSessionId: String? = null,
+    /** The folded tree nodes: an agent ID, or `<agentId>/<group key>`. */
+    val collapsed: Set<String> = emptySet(),
 ) {
-    val connectedAgent: AgentSummaryResponse?
-        get() = agents.firstOrNull { it.agent_id == connectedAgentId }
+    val connectedAgent: PanelAgentNode?
+        get() = agents.firstOrNull { it.current }
 
-    val otherAgents: List<AgentSummaryResponse>
-        get() = agents.filter { it.agent_id != connectedAgentId }
+    /** The connected agent's live list. */
+    val sessions: List<SessionResponse>
+        get() = connectedAgent?.sessions.orEmpty()
+
+    fun sessionsOf(agentId: String): List<SessionResponse> =
+        agents.firstOrNull { it.agentId == agentId }?.sessions.orEmpty()
 }
+
+/** A row whose stop the user is confirming, with the agent it runs on. */
+data class PanelStopTarget(val agentId: String, val session: SessionResponse)
 
 sealed interface SessionsPanelEvent {
     /** [nextSessionId] is the open session to show instead when the stopped
      *  one is on screen, or null when none is left. */
     data class Stopped(val sessionId: String, val nextSessionId: String?) : SessionsPanelEvent
     data class StopFailed(val message: String) : SessionsPanelEvent
+
+    /** A session or the create wizard on another agent could not be opened. */
+    data class SwitchFailed(val message: String) : SessionsPanelEvent
 }
 
 /**
- * State for the terminal's sessions drawer: the connected agent's live
- * session list plus the other agents the account owns. Every source is a
- * bus-fed repository cache, so the drawer needs no fetch of its own beyond a
- * best-effort agents refresh at creation.
+ * State for the session screens' sessions drawer: a tree of the account's
+ * agents, each with its sessions grouped by workspace. The connected agent's
+ * lists are its bus-fed repository caches. Every other online agent's lists
+ * come from its own events channel, held through [OtherAgentChannels] while
+ * the drawer is open.
  */
 @HiltViewModel
 class SessionsPanelViewModel @Inject constructor(
     private val sessionRepository: SessionRepository,
+    private val workspacesRepository: WorkspacesRepository,
     customAgentTypesRepository: CustomAgentTypesRepository,
     private val agentRepository: AgentRepository,
     tokenStore: TokenStore,
     agentEventBus: AgentEventBus,
     private val agentSwitchCoordinator: AgentSwitchCoordinator,
+    private val otherAgentChannels: OtherAgentChannels,
+    secureChannelManager: SecureChannelManager,
+    private val folds: SessionsPanelFolds,
 ) : ViewModel() {
 
     private val connectedAgentId = tokenStore.getAgentId()
 
     private val stoppingSessionId = MutableStateFlow<String?>(null)
+
+    // Set while the panel refreshes the agent list ahead of a switch: the
+    // coordinator marks its own switch only once it starts.
+    private val pendingSwitchAgentId = MutableStateFlow<String?>(null)
+
+    private val panelOpen = MutableStateFlow(false)
+    private val holds = HashMap<String, AgentChannelHold>()
 
     private val _events = Channel<SessionsPanelEvent>(Channel.BUFFERED)
     val events: Flow<SessionsPanelEvent> = _events.receiveAsFlow()
@@ -79,55 +135,133 @@ class SessionsPanelViewModel @Inject constructor(
     private fun isSynced(synced: Boolean, connection: AgentEventBus.ConnState) =
         synced && connection == AgentEventBus.ConnState.Connected
 
-    private val liveSessions = combine(
+    private class ConnectedLists(
+        val sessions: List<SessionResponse>,
+        val synced: Boolean,
+        val workspaces: List<WorkspaceInfo>,
+    )
+
+    private val connectedLists = combine(
         sessionRepository.observeSessionList(),
         sessionRepository.observeSessionsSynced(),
         agentEventBus.connection,
-    ) { sessions, synced, connection ->
-        sessions to isSynced(synced, connection)
+        workspacesRepository.observeWorkspaces(),
+    ) { sessions, synced, connection, workspaces ->
+        ConnectedLists(sessions, isSynced(synced, connection), workspaces)
     }
 
-    private fun panelState(
-        sessions: List<SessionResponse>,
+    private fun node(
+        agentId: String,
+        agent: AgentSummaryResponse?,
+        current: Boolean,
+        online: Boolean,
         synced: Boolean,
-        types: List<CustomAgentTypeDto>,
+        blockMessage: String?,
+        sessions: List<SessionResponse>,
+        workspaces: List<WorkspaceInfo>,
+    ) = PanelAgentNode(
+        agentId = agentId,
+        name = agent?.name ?: "Connected agent",
+        online = online,
+        current = current,
+        synced = synced,
+        blockMessage = blockMessage,
+        sessions = sessions,
+        // The agent's own workspace order, as the create wizard shows it.
+        groups = if (synced) groupSessionsByWorkspace(sessions, workspaces.sortedBy { it.order }) else emptyList(),
+    )
+
+    private fun nodes(
+        connected: ConnectedLists,
         agents: List<AgentSummaryResponse>,
+        others: Map<String, OtherAgentState>,
+        security: SecureChannelSnapshot,
+    ): List<PanelAgentNode> {
+        val listed = agents.map { agent ->
+            if (agent.agent_id == connectedAgentId) {
+                node(
+                    agent.agent_id, agent, current = true, online = agent.online, synced = connected.synced,
+                    blockMessage = null, sessions = connected.sessions, workspaces = connected.workspaces,
+                )
+            } else {
+                val lists = others[agent.agent_id]?.takeIf { agent.online }
+                // The same words the agent list and the "no connection" chips show.
+                val block = security.stateOf(agent.agent_id, agent.agent_protocol_version, agent.online)
+                    .takeIf { it.isBlocking }
+                    ?.let(SecureChannelCopy::line)
+                node(
+                    agent.agent_id, agent, current = false, online = agent.online,
+                    synced = lists?.synced == true, blockMessage = block,
+                    sessions = lists?.sessions.orEmpty(), workspaces = lists?.workspaces.orEmpty(),
+                )
+            }
+        }
+        val connectedId = connectedAgentId ?: return listed
+        if (listed.any { it.current }) return listed
+        // The agent on screen is listed even before the account's list arrives.
+        return listOf(
+            node(
+                connectedId, null, current = true, online = true, synced = connected.synced,
+                blockMessage = null, sessions = connected.sessions, workspaces = connected.workspaces,
+            ),
+        ) + listed
+    }
+
+    private val agentNodes = combine(
+        connectedLists,
+        agentRepository.observeAgents(),
+        otherAgentChannels.states,
+        secureChannelManager.snapshot,
+        ::nodes,
+    )
+
+    private fun panelState(
+        agents: List<PanelAgentNode>,
+        types: List<CustomAgentTypeDto>,
         switching: String?,
         stopping: String?,
+        collapsed: List<String>,
     ) = SessionsPanelUiState(
-        sessions = sessions,
-        synced = synced,
-        customTypeNames = types.associate { "custom_${it.id}" to it.name },
         agents = agents,
-        connectedAgentId = connectedAgentId,
+        customTypeNames = types.associate { "custom_${it.id}" to it.name },
         switchingAgentId = switching,
         stoppingSessionId = stopping,
+        collapsed = collapsed.toSet(),
     )
 
     // Seeded from the caches rather than empty: a terminal that opens with the
     // drawer already up (a stop hand-off) must not flash "Reconnecting…" or
     // fade every row in on its first frame.
     val uiState: StateFlow<SessionsPanelUiState> = combine(
-        liveSessions,
+        agentNodes,
         customAgentTypesRepository.observeTypes(),
-        agentRepository.observeAgents(),
-        agentSwitchCoordinator.switchingAgentId,
+        combine(pendingSwitchAgentId, agentSwitchCoordinator.switchingAgentId) { pending, switching ->
+            pending ?: switching
+        },
         stoppingSessionId,
-    ) { (sessions, synced), types, agents, switching, stopping ->
-        panelState(sessions, synced, types, agents, switching, stopping)
-    }.stateIn(
+        folds.collapsed,
+        ::panelState,
+    ).stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
         panelState(
-            sessions = sessionRepository.observeSessionList().value,
-            synced = isSynced(
-                sessionRepository.observeSessionsSynced().value,
-                agentEventBus.connection.value,
+            agents = nodes(
+                ConnectedLists(
+                    sessions = sessionRepository.observeSessionList().value,
+                    synced = isSynced(
+                        sessionRepository.observeSessionsSynced().value,
+                        agentEventBus.connection.value,
+                    ),
+                    workspaces = workspacesRepository.observeWorkspaces().value,
+                ),
+                agentRepository.observeAgents().value,
+                otherAgentChannels.states.value,
+                secureChannelManager.snapshot.value,
             ),
             types = customAgentTypesRepository.observeTypes().value,
-            agents = agentRepository.observeAgents().value,
             switching = agentSwitchCoordinator.switchingAgentId.value,
             stopping = null,
+            collapsed = folds.collapsed.value,
         ),
     )
 
@@ -139,17 +273,79 @@ class SessionsPanelViewModel @Inject constructor(
                 // The cached list from the agents screen still renders.
             }
         }
+        // The workspaces cache is built on first use, which can be after the
+        // connected agent's connect snapshot went by: its groups would then
+        // lack every workspace until the next change.
+        viewModelScope.launch {
+            connectedLists.map { it.synced }.distinctUntilChanged().filter { it }.collect {
+                workspacesRepository.seedIfEmpty()
+            }
+        }
+        // Each other online agent's channel is held while the drawer is open.
+        // "Online" is the account list's flag (kept fresh by the user events),
+        // never a socket's state: an offline agent's socket is accepted, then
+        // closed, and would read as connected for a moment.
+        viewModelScope.launch {
+            combine(panelOpen, agentRepository.observeAgents()) { open, agents ->
+                if (!open) {
+                    emptySet()
+                } else {
+                    agents.filter { it.online && it.agent_id != connectedAgentId }.mapTo(HashSet()) { it.agent_id }
+                }
+            }.distinctUntilChanged().collect { holdOnly(it) }
+        }
+    }
+
+    private fun holdOnly(agentIds: Set<String>) {
+        (holds.keys - agentIds).forEach { holds.remove(it)?.release() }
+        (agentIds - holds.keys).forEach { holds[it] = otherAgentChannels.acquire(it) }
+    }
+
+    override fun onCleared() {
+        holds.values.forEach(AgentChannelHold::release)
+        holds.clear()
+    }
+
+    /** The drawer is open, or about to be (its target state), or closed. */
+    fun setPanelOpen(open: Boolean) {
+        panelOpen.value = open
+    }
+
+    fun toggleFold(key: String) = folds.toggle(key)
+
+    /**
+     * Unfolds the connected agent and its group [groupKey], where the session
+     * on screen is: it is never left inside a folded node when a screen opens.
+     */
+    fun reveal(groupKey: String) {
+        val agentId = connectedAgentId ?: return
+        folds.expand(listOf(agentId, sessionsPanelGroupFoldKey(agentId, groupKey)))
     }
 
     /** The row disappears through the agent's `sessions.changed` push, so a
-     *  success needs no refetch here. One stop at a time: the panel disables
-     *  every stop control while one is in flight. */
-    fun stopSession(sessionId: String, force: Boolean, removeWorktree: Boolean = false) {
+     *  success needs no refetch here. One stop at a time across the whole
+     *  panel: it disables every stop control while one is in flight. A
+     *  session of another agent ([agentId]) stops through that agent's channel. */
+    fun stopSession(
+        sessionId: String,
+        force: Boolean,
+        removeWorktree: Boolean = false,
+        agentId: String? = null,
+    ) {
         if (stoppingSessionId.value != null) return
         stoppingSessionId.value = sessionId
-        // Positions are read before the request: the agent's push can drop the
-        // stopped row before the stop resolves.
-        val snapshot = sessionRepository.observeSessionList().value
+        if (agentId != null && agentId != connectedAgentId) {
+            stopOnOtherAgent(agentId, sessionId, force, removeWorktree)
+            return
+        }
+        // Positions are read before the request, in the panel's tree order:
+        // the agent's push can drop the stopped row before the stop resolves.
+        val snapshot = displayOrder(
+            groupSessionsByWorkspace(
+                sessionRepository.observeSessionList().value,
+                workspacesRepository.observeWorkspaces().value.sortedBy { it.order },
+            ),
+        )
         fun stopped() = SessionsPanelEvent.Stopped(
             sessionId,
             nearestOpenSessionId(snapshot, sessionRepository.observeSessionList().value, sessionId),
@@ -173,8 +369,53 @@ class SessionsPanelViewModel @Inject constructor(
         }
     }
 
-    fun switchAgent(agent: AgentSummaryResponse) {
-        agentSwitchCoordinator.switchAndOpen(agent)
+    private fun stopOnOtherAgent(agentId: String, sessionId: String, force: Boolean, removeWorktree: Boolean) {
+        viewModelScope.launch {
+            try {
+                otherAgentChannels.stopSession(agentId, sessionId, force, removeWorktree)
+                // Not the session on screen: the screen only reports it.
+                _events.send(SessionsPanelEvent.Stopped(sessionId, nextSessionId = null))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.send(SessionsPanelEvent.StopFailed("Failed to stop session: ${e.message}"))
+            } finally {
+                stoppingSessionId.value = null
+            }
+        }
+    }
+
+    /**
+     * Switches to another agent and opens [destination] there, then
+     * [sessionId] on top of its sessions list when given. The agent list is
+     * fetched first: the cached one can name a computer removed or gone
+     * offline elsewhere, and the switch drops the current connection before
+     * it could fail, leaving the user with no computer.
+     */
+    fun openOnAgent(agentId: String, destination: SwitchDestination, sessionId: String? = null) {
+        if (pendingSwitchAgentId.value != null || agentSwitchCoordinator.switchingAgentId.value != null) return
+        // The id came from another agent's push and goes into a route.
+        if (sessionId != null && !isValidSessionId(sessionId)) return
+        pendingSwitchAgentId.value = agentId
+        viewModelScope.launch {
+            try {
+                agentRepository.refreshAgents()
+                val agent = agentRepository.observeAgents().value.firstOrNull { it.agent_id == agentId && it.online }
+                if (agent == null) {
+                    _events.send(SessionsPanelEvent.SwitchFailed("That computer is offline or no longer paired."))
+                } else {
+                    // Runs on the coordinator's app scope: the switch resets the
+                    // back stack and ends this ViewModel.
+                    agentSwitchCoordinator.switchAndOpen(agent, destination, sessionId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _events.send(SessionsPanelEvent.SwitchFailed("Failed to connect: ${e.message}"))
+            } finally {
+                pendingSwitchAgentId.value = null
+            }
+        }
     }
 }
 

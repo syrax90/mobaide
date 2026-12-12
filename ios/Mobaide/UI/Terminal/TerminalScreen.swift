@@ -183,6 +183,8 @@ private struct TerminalScreenContent: View {
     @State private var panel: SessionsPanelModel
     @State private var drawerOpen: Bool
     @State private var pendingStop: SessionResponse?
+    /// The agent of `pendingStop`; nil is the connected agent.
+    @State private var pendingStopAgentId: String?
     /// Set while the panel hands the selection from this stopped session to
     /// the next one, before the terminals swap.
     @State private var handOff: StopHandOff?
@@ -227,13 +229,7 @@ private struct TerminalScreenContent: View {
         _sessionRow = State(initialValue: session)
         _voice = State(initialValue: VoiceInputModel(container: container, sessionId: sessionId))
         _customTypeNames = State(initialValue: Self.typeNames(container.customAgentTypesRepository.currentTypes))
-        _panel = State(initialValue: SessionsPanelModel(
-            sessionRepository: container.sessionRepository,
-            agentEventBus: container.agentEventBus,
-            customAgentTypesRepository: container.customAgentTypesRepository,
-            agentRepository: container.agentRepository,
-            connectedAgentId: container.tokenStore.getAgentId()
-        ))
+        _panel = State(initialValue: SessionsPanelModel(container: container))
         displayStore = container.terminalDisplayStore
         sessionRepository = container.sessionRepository
         customAgentTypesRepository = container.customAgentTypesRepository
@@ -290,17 +286,20 @@ private struct TerminalScreenContent: View {
     /// alive, so stopping the one on screen navigates away here instead — to
     /// the nearest open session, or the list when none is left — unless the
     /// user switched sessions while the request was in flight.
-    private func stopSession(_ id: String, force: Bool, removeWorktree: Bool) async {
+    private func stopSession(_ id: String, agentId: String?, force: Bool, removeWorktree: Bool) async {
         let stopped: SessionsPanelModel.StoppedSession
         do {
-            guard let result = try await panel.stopSession(id, force: force, removeWorktree: removeWorktree) else { return }
+            guard let result = try await panel.stopSession(
+                id, agentId: agentId, force: force, removeWorktree: removeWorktree
+            ) else { return }
             stopped = result
         } catch {
             model.noteReviewError()
             model.terminalMessage = ToastMessage(text: "Failed to stop session: \(String(describing: error))", tone: .danger)
             return
         }
-        if id == sessionId {
+        let onScreenAgent = agentId == nil || agentId == panel.connectedAgentId
+        if onScreenAgent, id == sessionId {
             guard router.path.last == .sessionDetail(sessionId: id) else { return }
             model.markEndedByUser()
             guard let next = stopped.nextSessionId else {
@@ -382,18 +381,28 @@ private struct TerminalScreenContent: View {
                     model: panel,
                     currentSessionId: handOff?.nextId ?? sessionId,
                     departingSessionId: handOff?.stoppedId ?? stoppedSessionId,
+                    isOpen: drawerOpen,
                     switchingAgentId: deepLink.isSwitchingAgent ? deepLink.pendingAgentId : nil,
                     onSelectSession: { id in
                         drawerOpen = false
                         router.replaceLast(with: .sessionDetail(sessionId: id))
                     },
-                    onStopSession: { pendingStop = $0 },
-                    onCreateSession: {
-                        drawerOpen = false
-                        router.navigate(to: .createSession)
+                    // Another agent's actions keep the drawer up: its header
+                    // shows the switch until the new agent's screens replace
+                    // this one, and a refusal leaves the user here.
+                    onOpenOtherSession: { agentId, id in
+                        deepLink.openSession(id, ofAgent: agentId)
                     },
-                    onSelectAgent: { agent in
-                        deepLink.openSessions(ofAgent: agent.agent_id)
+                    onStopSession: { agentId, session in
+                        pendingStopAgentId = agentId
+                        pendingStop = session
+                    },
+                    onCreateSession: { workspace in
+                        drawerOpen = false
+                        router.navigate(to: .createSession(workspace: workspace))
+                    },
+                    onCreateOnOtherAgent: { agentId, workspace in
+                        deepLink.openCreateSession(ofAgent: agentId, workspace: workspace)
                     },
                     onClose: { drawerOpen = false }
                 )
@@ -469,10 +478,11 @@ private struct TerminalScreenContent: View {
                 keyboard.start()
             }
         }
-        .stopSessionConfirm(pending: $pendingStop, sessions: panel.sessions) { session in
+        .stopSessionConfirm(pending: $pendingStop, sessions: panel.sessions(ofAgent: pendingStopAgentId)) { session in
             SessionDisplay.dialogLabel(session, customTypeNames: panel.customTypeNames)
         } onStop: { session, force, removeWorktree in
-            Task { await stopSession(session.session_id, force: force, removeWorktree: removeWorktree) }
+            let agentId = pendingStopAgentId
+            Task { await stopSession(session.session_id, agentId: agentId, force: force, removeWorktree: removeWorktree) }
         }
         .alert("Save as template", isPresented: $showSaveTemplate) {
             TextField("Name", text: $templateName)
@@ -492,10 +502,12 @@ private struct TerminalScreenContent: View {
         .task { await panel.observeSessions() }
         .task { await panel.observeSessionsSynced() }
         .task { await panel.observeConnection() }
+        .task { await panel.observeWorkspaces() }
         .task { await panel.observeCustomTypes() }
         .task { await panel.observeAgents() }
         .task { await panel.refreshAgents() }
         .onChange(of: drawerOpen) { _, open in
+            panel.setOpen(open)
             if open { model.dismissSoftKeyboard() }
         }
         .task {
@@ -516,6 +528,7 @@ private struct TerminalScreenContent: View {
         // and a pulled-down notification all make the scene `.inactive`.
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { voice.interrupt() }
+            panel.setAppActive(phase != .background)
         }
         // The idle timer would dim and lock the screen mid-dictation.
         .onChange(of: voice.dictation.isActive) { _, active in
@@ -553,12 +566,15 @@ private struct TerminalScreenContent: View {
                 withAnimation(Self.handOffFade) { terminalOpacity = 1 }
             }
             screenVisible = true
+            panel.setAppActive(scenePhase != .background)
+            panel.setOpen(drawerOpen)
             model.markVisible()
             keyboard.onKeyboardWillHide = { model.syncTerminalKeyboardState() }
             keyboard.start()
         }
         .onDisappear {
             screenVisible = false
+            panel.setOpen(false)
             model.markHidden()
             keyboard.stop()
             voice.leave()
