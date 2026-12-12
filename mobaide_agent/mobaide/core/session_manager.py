@@ -683,17 +683,17 @@ class SessionManager:
                     and session._config.command,
                     runtime_seconds=runtime_seconds,
                 )
-                session._state = SessionState.CRASHED
-                # Record a reason for the snapshot when the process died without
-                # a Claude Code SessionEnd hook (real crash / kill). Never
-                # overwrite a hook-supplied reason that may already be set.
-                session._exit_reason = session._exit_reason or "process_exited"
+                session.mark_process_exited()
                 dead_ids.append(sid)
 
-        # Clean up STOPPED/CRASHED sessions
+        # Clean up STOPPED/CRASHED sessions. One found dead in this pass stays
+        # until the next: its fanout publishes the crash and the ``ended``
+        # attention only while the session is still listed.
         finished: list[str] = []
         async with self._lock:
             for sid in list(self._sessions):
+                if sid in dead_ids:
+                    continue
                 state = self._sessions[sid].state
                 if state in (SessionState.STOPPED, SessionState.CRASHED):
                     self._discard_launch_files(self._sessions.pop(sid))

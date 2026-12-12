@@ -1515,6 +1515,7 @@ class TestLivenessFinishedCommand:
         mgr._sessions["s1"] = _crashable_session("s1")
         try:
             await mgr._check_liveness()
+            await mgr._check_liveness()
 
             assert mgr.list_sessions() == []
             assert removed == []
@@ -1652,8 +1653,76 @@ class TestJunieHookConfigCleanup:
         mgr._sessions["s1"] = session
         try:
             await mgr._check_liveness()
+            await mgr._check_liveness()
 
             assert mgr.list_sessions() == []
             assert not path.exists()
         finally:
+            await mgr.shutdown()
+
+
+
+class _RecordingBus:
+    def __init__(self) -> None:
+        self.published: list[tuple[str, dict]] = []
+
+    def publish(self, topic, payload) -> None:
+        self.published.append((topic, payload))
+
+
+class TestLivenessProcessExitAttention:
+    """The liveness poller is the other place a dead child is noticed. Its
+    ``ended`` must reach the clients, and the fanout publishes it only while
+    the session is still listed."""
+
+    @pytest.mark.parametrize(
+        ("kind", "alerts"),
+        [
+            (SessionKind.CODEX, True),
+            (SessionKind.ANTIGRAVITY, True),
+            (SessionKind.CLAUDE, False),
+            (SessionKind.SHELL, False),
+        ],
+        ids=["codex", "antigravity", "claude", "shell"],
+    )
+    async def test_a_dead_cli_alerts_before_its_row_goes(self, kind, alerts) -> None:
+        from mobaide.agent.ws.event_fanout import SessionEventFanout
+        from mobaide.core.session import TerminalSession
+
+        bus = _RecordingBus()
+        mgr = SessionManager()
+        config = _make_config("s1")
+        config.kind = kind
+        session = TerminalSession(config, backend=_DeadBackend())
+        session._state = SessionState.RUNNING
+        mgr._sessions["s1"] = session
+        fanout = SessionEventFanout(session, get_sessions=mgr.list_sessions, event_bus=bus)
+        sub = fanout.subscribe()
+        fanout.start()
+        try:
+            await mgr._check_liveness()
+
+            expected = ["error", "attention"] if alerts else ["error"]
+            received = [
+                (await asyncio.wait_for(sub.get(), timeout=2.0)).event_type
+                for _ in expected
+            ]
+            await asyncio.sleep(0)
+            assert received == expected
+            ended = [
+                (p["session"]["attention"], p["session"]["exit_reason"])
+                for topic, p in bus.published
+                if topic == "session.attention"
+            ]
+            assert ended == ([("ended", "process_exited")] if alerts else [])
+
+            # The reader reaching EOF after the poller adds nothing.
+            session.mark_process_exited()
+            assert session.event_queue.empty()
+
+            await mgr._check_liveness()
+            assert mgr.list_sessions() == []
+        finally:
+            fanout.stop()
+            await asyncio.gather(fanout._task, return_exceptions=True)
             await mgr.shutdown()

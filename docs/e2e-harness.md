@@ -62,6 +62,13 @@ so the session runs cmd.exe on Windows and the login shell elsewhere. It sends
 what the apps send from the command field (the `0x01 0x0B` line clear, then a
 command) after some typed text, and waits for the command's output.
 
+`tests/e2e/test_e2e_session_ended.py` also boots a real-PTY agent, with
+`MOBAIDE_CODEX_BIN` and `MOBAIDE_AGY_BIN` pointing at a small Python stand-in
+(a `.cmd` launcher on Windows). It checks that a Codex or Antigravity terminal
+session whose process exits on its own raises one `ended` alert with
+`exit_reason` `process_exited` on the owner's user-events socket, and that a
+shell that exits and a session the user stops raise none.
+
 `tests/e2e/test_e2e_secure_channel.py` drives the proto-v8 secure channel
 through the real relay and agent: enrolled and unenrolled devices, the request
 channel, `devices remove`, and an agent restart. Its tamper, replay and reroute
