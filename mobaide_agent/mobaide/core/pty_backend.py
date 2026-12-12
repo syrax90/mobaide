@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import logging
 import ntpath
 import os
@@ -72,9 +73,31 @@ class PtyBackend(Protocol):
         """
         ...
 
-    def terminate(self, force: bool = False) -> None: ...
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
+        """Signal the child: SIGKILL with ``force``, else SIGHUP with
+        ``hangup`` (what a closed terminal window sends), else SIGTERM."""
+        ...
 
     def close(self) -> None: ...
+
+
+class PollablePtyBackend(PtyBackend, Protocol):
+    """A backend whose master fd the event loop can watch (POSIX only).
+
+    Only ``TerminalSession`` uses these methods, on the readiness path in
+    ``core/pty_io.py``. Sign-in reads with the blocking ``read()``, so
+    nothing here runs at spawn time.
+    """
+
+    def reader_fd(self) -> int: ...
+
+    def set_nonblocking(self) -> None: ...
+
+    def read_nonblocking(self, size: int = 4096) -> bytes | None: ...
+
+    def write_nonblocking(self, data: bytes | memoryview) -> int: ...
+
+    def close_master(self) -> None: ...
 
 
 class WindowsPtyBackend:
@@ -176,7 +199,9 @@ class WindowsPtyBackend:
             busy = True
         return b"" if busy else b"\x1b"
 
-    def terminate(self, force: bool = False) -> None:
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
+        # ConPTY has no hangup signal, so ``hangup`` changes nothing here.
+        del hangup
         if self._process is None:
             return
         try:
@@ -250,6 +275,45 @@ class LinuxPtyBackend:
 
         logger.info("Linux PTY spawned pid=%s cmd=%s", self.get_pid(), cmd)
 
+    def reader_fd(self) -> int:
+        assert self._master_fd is not None, "PTY not spawned"
+        return self._master_fd
+
+    def set_nonblocking(self) -> None:
+        """Switch the master to ``O_NONBLOCK`` for the event-loop path.
+
+        Never called from ``spawn()``: sign-in reads this master in blocking
+        mode from its own thread.
+        """
+        assert self._master_fd is not None, "PTY not spawned"
+        os.set_blocking(self._master_fd, False)
+
+    def read_nonblocking(self, size: int = 4096) -> bytes | None:
+        """One read from the non-blocking master.
+
+        ``None`` when nothing is ready. ``b""`` at EOF: macOS returns 0 bytes
+        once the slave side is closed, Linux raises ``EIO``. Any other error
+        also ends the output.
+        """
+        assert self._master_fd is not None, "PTY not spawned"
+        try:
+            return os.read(self._master_fd, size)
+        except BlockingIOError:
+            return None
+        except OSError as exc:
+            if exc.errno != errno.EIO:
+                logger.debug("pty.read_failed errno=%s", exc.errno)
+            return b""
+
+    def write_nonblocking(self, data: bytes | memoryview) -> int:
+        """One write to the non-blocking master: the bytes it took, or 0 when
+        the PTY input buffer is full."""
+        assert self._master_fd is not None, "PTY not spawned"
+        try:
+            return os.write(self._master_fd, data)
+        except BlockingIOError:
+            return 0
+
     def read(self, size: int = 4096) -> bytes:
         assert self._master_fd is not None, "PTY not spawned"
         try:
@@ -270,10 +334,10 @@ class LinuxPtyBackend:
             try:
                 n = os.write(self._master_fd, view[total:])
             except BlockingIOError:
-                # Defensive: today pty.openpty() returns a blocking fd so EAGAIN
-                # never fires here. If the fd is ever switched to O_NONBLOCK,
-                # block on writability via select() instead of busy-spinning —
-                # the canonical POSIX retry pattern; releases the GIL.
+                # Defensive: only the readiness path sets O_NONBLOCK, and it uses
+                # write_nonblocking(). If this write meets a non-blocking fd,
+                # wait for writability via select() instead of busy-spinning;
+                # releases the GIL.
                 select.select([], [self._master_fd], [])
                 continue
             if n <= 0:
@@ -330,27 +394,33 @@ class LinuxPtyBackend:
         kill = attrs[6][termios.VKILL]
         return b"" if kill in _DISABLED_TTY_CHARS else kill
 
-    def terminate(self, force: bool = False) -> None:
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
         import signal
 
         if self._process is None:
             return
+        if force:
+            sig = signal.SIGKILL
+        elif hangup:
+            sig = signal.SIGHUP
+        else:
+            sig = signal.SIGTERM
         try:
-            pgid = os.getpgid(self._process.pid)
-            if force:
-                os.killpg(pgid, signal.SIGKILL)
-            else:
-                os.killpg(pgid, signal.SIGTERM)
+            os.killpg(os.getpgid(self._process.pid), sig)
         except (ProcessLookupError, PermissionError):
             logger.debug("terminate raised (process may already be dead)", exc_info=True)
 
-    def close(self) -> None:
+    def close_master(self) -> None:
+        """Close the master fd only. Never waits for the child."""
         if self._master_fd is not None:
             try:
                 os.close(self._master_fd)
             except OSError:
                 pass
             self._master_fd = None
+
+    def close(self) -> None:
+        self.close_master()
         if self._process is not None:
             try:
                 self._process.wait(timeout=3)
@@ -439,7 +509,7 @@ class FakePtyBackend:
     def line_clear_keys(self) -> bytes | None:
         return None
 
-    def terminate(self, force: bool = False) -> None:
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
         # Flip _alive so the session's is_alive()-gated teardown skips the
         # graceful-kill grace wait, and wake any blocked read() with EOF.
         self._alive = False

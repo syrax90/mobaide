@@ -309,11 +309,8 @@ async def stop_session(
             detail=f"Session '{session_id}' not found",
         )
 
-    # on_session_removed hook (wired in app.py) handles fanout cleanup;
-    # stop_session also publishes `sessions.changed`.
-    broadcaster = getattr(request.app.state, "broadcaster", None)
-    if broadcaster:
-        await broadcaster.notify(manager.list_sessions())
+    # The on_session_removed hook (wired in app.py) stops the fanout and
+    # updates the session-list streams; stop_session publishes `sessions.changed`.
 
     audit_event(
         "audit.session.terminated",

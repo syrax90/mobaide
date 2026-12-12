@@ -40,6 +40,7 @@ from mobaide.core.antigravity_auth import (
     fake_check_gemini_key,
 )
 from mobaide.core.attention_gate import HookKind
+from mobaide.core.executor_watchdog import ExecutorWatchdog, install_default_executor
 from mobaide.core.cli_launcher import (
     await_model_cache_warmup,
     build_cli_capabilities,
@@ -48,6 +49,7 @@ from mobaide.core.cli_launcher import (
 )
 from mobaide.core.hook_settings import sweep_hooks_dir
 from mobaide.core.macos_access import full_disk_access
+from mobaide.core.pty_io import resolve_pty_io_mode
 from mobaide.core.terminal_size import TERMINAL_SIZE_FILE_NAME, TerminalSizeMemory
 from mobaide.linear.config import AutoScanConfig
 from mobaide.linear.rate_limiter import LinearRateLimiter
@@ -465,6 +467,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             "address; the agent now listens on %s only", config.host,
         )
 
+    # Resolved once, so the start-up log and every terminal session agree.
+    pty_io_mode = resolve_pty_io_mode(config.pty_io_mode)
+
     relay_cfg = config.relay_config
     pairing_pending = relay_cfg is not None and relay_cfg.pairing_pending
     if pairing_pending:
@@ -477,6 +482,12 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger.info("agent.starting")
+        # Before any job uses the default pool, so no smaller pool is made
+        # first. Python's own size can be smaller than the session limit, and
+        # idle terminal sessions on the thread path then hold every thread.
+        pool_size = install_default_executor(asyncio.get_running_loop(), config.max_sessions)
+        logger.info("agent.default_executor", max_workers=pool_size)
+        logger.info("session.pty_io", mode=pty_io_mode)
         # First, before anything slow: after an update restart the computer
         # must not fall asleep while this process boots.
         app.state.agent_settings.start_soon()
@@ -490,6 +501,8 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         # never reach the SessionEnd delete). Scoped to this agent's port.
         sweep_hooks_dir(config.port)
         await app.state.session_manager.start_liveness_monitor()
+        executor_watchdog = ExecutorWatchdog(pool_size)
+        executor_watchdog.start()
         # Warm the per-CLI model-list caches off the request path: /api/version
         # reads the in-memory caches (waiting at most a short bound for this
         # task if a probe lands mid-warmup — see await_model_cache_warmup), so
@@ -697,6 +710,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         await delete_job_registry.shutdown()
         for fanout in app.state.fanouts.values():
             fanout.stop()
+        # Stopping sessions can keep the pool busy for seconds; that is no
+        # starvation to report.
+        await executor_watchdog.stop()
         await app.state.session_manager.shutdown()
         await app.state.chat_catalog.close()
         # Last, so the computer stays awake while the sessions stop; an update
@@ -1021,8 +1037,12 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     def _on_session_created(session) -> None:
         ensure_fanout(app.state, session)
 
-    def _on_session_removed(session_id: str) -> None:
+    async def _on_session_removed(session_id: str) -> None:
         stop_fanout(app.state, session_id)
+        # A stop through REST, the relay or the secure channel ends here, and
+        # so does a session that ended on its own. With its fanout gone,
+        # nothing else tells the session-list streams.
+        await app.state.broadcaster.notify(app.state.session_manager.list_sessions())
 
     app.state.session_manager = SessionManager(
         max_sessions=config.max_sessions,
@@ -1042,6 +1062,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         # MOBAIDE_ENV=test → in-process echo backend (no real shells); the
         # default real backend is byte-for-byte unchanged in production.
         backend_factory=FakePtyBackend if config.is_test_mode else create_pty_backend,
+        pty_io_mode=pty_io_mode,
         chat_agents=app.state.chat_agents,
         terminal_sizes=TerminalSizeMemory(
             state_prefix(test_mode=config.is_test_mode) / TERMINAL_SIZE_FILE_NAME,
