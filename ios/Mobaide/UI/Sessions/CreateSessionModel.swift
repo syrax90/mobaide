@@ -1162,17 +1162,18 @@ final class CreateSessionModel {
 
     // MARK: - Navigation between steps
 
+    /// Gates the Continue button, which only a hand-typed directory needs:
+    /// every other pick on the workspace step moves on by itself.
     var canContinueWorkspace: Bool {
-        switch selection {
-        case .stored: return true
-        case .customPath: return !customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && customPathError == nil
-        case .none: return false
-        }
+        guard case .customPath = selection else { return false }
+        return !customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && customPathError == nil
     }
 
+    /// Picks a stored workspace and moves on to the mode step in the same tap.
     func selectStoredWorkspace(_ name: String) {
         selection = .stored(name)
         customPathError = nil
+        step = .modePick
     }
 
     /// Called after `WorkspaceFormSheet` reports a successful create (New Session
@@ -1180,7 +1181,8 @@ final class CreateSessionModel {
     /// the returned workspace and gates worktree/branch off its own `is_git`. The
     /// workspace is merged into this wizard's `workspaces` at once, so
     /// `selectedWorkspace`/`showsGitOptions` resolve before the `projects.changed`
-    /// echo reaches `observeWorkspaces()`.
+    /// echo reaches `observeWorkspaces()`. A save made from the workspace step
+    /// counts as picking the new workspace, so the wizard moves on.
     func onWorkspaceCreated(_ workspace: WorkspaceInfo) {
         Self.upsert(workspace, into: &workspaces)
         Self.upsert(workspace, into: &locallyCreatedWorkspaces)
@@ -1191,6 +1193,7 @@ final class CreateSessionModel {
             worktree = false
             branchName = ""
         }
+        if step == .workspaceSelect { step = .modePick }
     }
 
     private static func upsert(_ workspace: WorkspaceInfo, into list: inout [WorkspaceInfo]) {
@@ -1218,10 +1221,12 @@ final class CreateSessionModel {
         refreshRecentCustomPaths()
     }
 
-    /// Fills the field from a recent, so a tapped row runs the same validation
-    /// as typed text (Android `pickRecentCustomPath`).
+    /// Fills the field from a recent and moves on, after the same validation
+    /// as typed text (Android `pickRecentCustomPath`). A recent that no longer
+    /// validates stays in the field under its error.
     func pickRecentCustomPath(_ path: String) {
         setCustomPath(path)
+        continueFromWorkspace()
     }
 
     func removeRecentCustomPath(_ path: String) {

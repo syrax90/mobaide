@@ -340,16 +340,16 @@ private struct CreateSessionContent: View {
                     }
                 }
             }
-        }
 
-        Section {
-            Button {
-                model.continueFromWorkspace()
-            } label: {
-                Text("Continue")
+            Section {
+                Button {
+                    model.continueFromWorkspace()
+                } label: {
+                    Text("Continue")
+                }
+                .buttonStyle(.pixelPrimaryBlock)
+                .disabled(!model.canContinueWorkspace)
             }
-            .buttonStyle(.pixelPrimaryBlock)
-            .disabled(!model.canContinueWorkspace)
         }
     }
 
@@ -1259,7 +1259,7 @@ private struct CreateSessionContent: View {
         SelectableRow(title: title, subtitle: subtitle, selected: selected, action: action)
     }
 
-    /// Tap fills the field; swipe forgets the path. Head truncation keeps the
+    /// Tap picks the path and moves on; swipe forgets it. Head truncation keeps the
     /// tail visible — the trailing folder is what tells two long paths apart.
     private func recentPathRow(_ path: String) -> some View {
         Button {
