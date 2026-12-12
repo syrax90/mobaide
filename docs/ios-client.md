@@ -571,8 +571,8 @@ After a failed open, the request channel holds new connections, as PROTOCOL.md "
 
 The wizard's "Custom path…" step loads a "Recent paths" section from
 `PreferencesStore` (`getRecentCustomPaths`/`addRecentCustomPath`, key
-`recent_custom_paths::<agentKey>`, MRU, cap 5 per agent). Tapping a row fills the
-field; swipe or long-press removes it. Both clients trim the path (and one
+`recent_custom_paths::<agentKey>`, MRU, cap 5 per agent). Tapping a row with a valid
+path fills the field and advances the wizard; swipe or long-press removes it. Both clients trim the path (and one
 trailing separator, never a root) before storing it. A path is recorded only
 after the session is actually created, and never becomes the last-used workspace.
 
