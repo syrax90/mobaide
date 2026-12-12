@@ -138,6 +138,33 @@ final class OtherAgentChannelsTests: XCTestCase {
         XCTAssertEqual(stack.factory.connections.count, 1)
     }
 
+    /// A socket open when the app was suspended can be dead without knowing
+    /// it: a resume gives each held agent a new one and closes a lingering one.
+    func testAResumeReopensHeldChannelsAndClosesLingeringOnes() async throws {
+        let stack = makeStack()
+        stack.auth.yield(.fullyConnected)
+        let hold = stack.channels.acquire("agent-2")
+        defer { hold?.release() }
+        let held = try await stack.factory.connection(1)
+        held.emit(.opened)
+        held.emit(.text(snapshot("s1")))
+        await waitUntil { stack.channels.states["agent-2"]?.synced == true }
+        stack.channels.acquire("agent-3")?.release()
+        let lingering = try await stack.factory.connection(2)
+        await waitUntil { stack.sleeper.isWaiting }
+
+        stack.channels.reconnectAll()
+
+        XCTAssertEqual(stack.channels.states["agent-2"]?.synced, false, "the old list is not the new socket's word")
+        XCTAssertNil(stack.channels.states["agent-3"])
+        let reopened = try await stack.factory.connection(3)
+        XCTAssertEqual(reopened.url.path, "/relay/ws/events/agent-2")
+        await waitUntil { !held.closeCalls.isEmpty && !lingering.closeCalls.isEmpty }
+        XCTAssertFalse(held.closeCalls.isEmpty)
+        XCTAssertFalse(lingering.closeCalls.isEmpty)
+        XCTAssertEqual(stack.factory.connections.count, 3)
+    }
+
     func testChannelsCloseOutsideFullyConnectedAndASignOutForgetsTheTokens() async throws {
         let stack = makeStack()
         let hold = stack.channels.acquire("agent-2")

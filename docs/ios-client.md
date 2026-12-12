@@ -242,7 +242,11 @@ web panel (see "Route and sessions panel" in [web-client.md](web-client.md)).
     it in memory only, never in `TokenStore`.
   - The socket goes through `SecureTransportFactory`, so a pinned agent gets
     the secure route.
-  - Holds are counted; a socket closes 30 s after its last hold.
+  - Holds are counted; a socket closes 30 s after its last hold. The drawer
+    holds nothing while the app is in the background.
+  - A resume from the background replaces every socket (`reconnectAll()`), as
+    `forceReconnect()` does for the bus: a socket open at suspension can be
+    dead without knowing it.
   - A rejected token is minted again. A channel never signs the user out.
 - **"+".** On the connected agent it pushes `Route.createSession(workspace:)`.
   With a workspace, `CreateSessionModel` starts on `.modePick` with it chosen.
@@ -255,6 +259,11 @@ web panel (see "Route and sessions panel" in [web-client.md](web-client.md)).
   auto-resume, so Back stays on the list. During such a switch `RootView`
   clears the stack with no animation: a push made while the pop to root still
   animates renders blank screens.
+- **Switch check.** The switch drops the live connection before it can fail.
+  So for a drawer action `DeepLinkCoordinator` first asks a fresh agent list
+  (`resolveFreshAgent`) whether the agent is still online, as Android does.
+  If it is not, the connection stays and a toast says so. The drawer stays
+  open meanwhile, and the agent's header shows "Connecting…".
 - **Folds.** `SessionsPanelFolds` keeps the folded keys (agent id, or
   `<agentId>/<group key>`) in `PreferencesStore`, newest last, at most 200.
   The group of the session on screen unfolds each time the drawer opens.

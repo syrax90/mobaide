@@ -387,16 +387,22 @@ private struct TerminalScreenContent: View {
                         drawerOpen = false
                         router.replaceLast(with: .sessionDetail(sessionId: id))
                     },
+                    // Another agent's actions keep the drawer up: its header
+                    // shows the switch until the new agent's screens replace
+                    // this one, and a refusal leaves the user here.
                     onOpenOtherSession: { agentId, id in
-                        drawerOpen = false
                         deepLink.openSession(id, ofAgent: agentId)
                     },
                     onStopSession: { agentId, session in
                         pendingStopAgentId = agentId
                         pendingStop = session
                     },
-                    onCreateSession: { agentId, workspace in
-                        openCreateSession(agentId: agentId, workspace: workspace)
+                    onCreateSession: { workspace in
+                        drawerOpen = false
+                        router.navigate(to: .createSession(workspace: workspace))
+                    },
+                    onCreateOnOtherAgent: { agentId, workspace in
+                        deepLink.openCreateSession(ofAgent: agentId, workspace: workspace)
                     },
                     onClose: { drawerOpen = false }
                 )
@@ -522,6 +528,7 @@ private struct TerminalScreenContent: View {
         // and a pulled-down notification all make the scene `.inactive`.
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { voice.interrupt() }
+            panel.setAppActive(phase != .background)
         }
         // The idle timer would dim and lock the screen mid-dictation.
         .onChange(of: voice.dictation.isActive) { _, active in
@@ -559,6 +566,7 @@ private struct TerminalScreenContent: View {
                 withAnimation(Self.handOffFade) { terminalOpacity = 1 }
             }
             screenVisible = true
+            panel.setAppActive(scenePhase != .background)
             panel.setOpen(drawerOpen)
             model.markVisible()
             keyboard.onKeyboardWillHide = { model.syncTerminalKeyboardState() }
@@ -577,18 +585,6 @@ private struct TerminalScreenContent: View {
     private func openDrawer() {
         drawerDrag = nil
         drawerOpen = true
-    }
-
-    /// The connected agent's wizard opens over this terminal; another agent's
-    /// opens over its sessions list once connected, while the drawer shows
-    /// the switch.
-    private func openCreateSession(agentId: String, workspace: String?) {
-        guard agentId == panel.connectedAgentId else {
-            deepLink.openCreateSession(ofAgent: agentId, workspace: workspace)
-            return
-        }
-        drawerOpen = false
-        router.navigate(to: .createSession(workspace: workspace))
     }
 
     private func handleDrawerEdgePan(_ pan: DrawerEdgePan) {

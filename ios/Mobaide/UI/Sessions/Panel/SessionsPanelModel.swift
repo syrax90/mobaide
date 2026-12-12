@@ -85,6 +85,7 @@ final class SessionsPanelModel {
     @ObservationIgnored private var listSynced = false
     @ObservationIgnored private var busConnected = false
     @ObservationIgnored private var isOpen = false
+    @ObservationIgnored private var isAppActive = true
     @ObservationIgnored private var holds: [String: OtherAgentHold] = [:]
     @ObservationIgnored private var revealSessionId: String?
     @ObservationIgnored private var revealedKey: String?
@@ -254,11 +255,19 @@ final class SessionsPanelModel {
         syncHolds()
     }
 
+    /// The holds also end while the app is in the background, so the linger
+    /// closes the sockets there (Android holds them only while the screen is
+    /// started). Kept apart from `setOpen`: a resume is not a drawer opening.
+    func setAppActive(_ active: Bool) {
+        isAppActive = active
+        syncHolds()
+    }
+
     /// `online` comes from the agent list, never from a socket: an offline
     /// computer's socket is accepted and then closed with 4012, so it would
     /// read as connected for a moment.
     private func syncHolds() {
-        let wanted = isOpen
+        let wanted = isOpen && isAppActive
             ? Set(agents.filter { $0.online && $0.agent_id != connectedAgentId }.map(\.agent_id))
             : []
         for (agentId, hold) in holds where !wanted.contains(agentId) {

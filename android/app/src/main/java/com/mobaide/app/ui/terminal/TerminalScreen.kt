@@ -226,8 +226,11 @@ fun TerminalScreen(
                     viewModel.noteReviewError()
                     drawerScope.launch { snackbarHostState.showSnackbar(event.message) }
                 }
-                is SessionsPanelEvent.SwitchFailed ->
+                // The drawer would cover the snackbar, and the user stays on this screen.
+                is SessionsPanelEvent.SwitchFailed -> {
+                    drawerScope.launch { drawerState.close() }
                     drawerScope.launch { snackbarHostState.showSnackbar(event.message) }
+                }
             }
         }
     }
@@ -310,18 +313,18 @@ fun TerminalScreen(
                 open = panelOpen,
                 departingSessionId = handOff?.stoppedId ?: stoppedSessionId,
                 onSelectSession = onSwitchSession,
+                // Another agent's actions keep the drawer up: its header shows
+                // "Connecting…" until the switch replaces this screen.
                 onOpenOtherSession = { agentId, sessionId ->
-                    closeDrawer()
                     panelViewModel.openOnAgent(agentId, SwitchDestination.Sessions, sessionId)
                 },
                 onStopSession = { agentId, session -> stopTarget = PanelStopTarget(agentId, session) },
-                onCreateSession = { agentId, workspace ->
+                onCreateSession = { workspace ->
                     closeDrawer()
-                    if (agentId == panelState.connectedAgent?.agentId) {
-                        onCreateSession(workspace)
-                    } else {
-                        panelViewModel.openOnAgent(agentId, SwitchDestination.CreateSession(workspace))
-                    }
+                    onCreateSession(workspace)
+                },
+                onCreateOnOtherAgent = { agentId, workspace ->
+                    panelViewModel.openOnAgent(agentId, SwitchDestination.CreateSession(workspace))
                 },
                 onToggleFold = panelViewModel::toggleFold,
                 onRevealGroup = panelViewModel::reveal,

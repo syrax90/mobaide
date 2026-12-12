@@ -125,16 +125,22 @@ struct ChatScreen: View {
                         drawerOpen = false
                         router.replaceLast(with: .sessionDetail(sessionId: id))
                     },
+                    // Another agent's actions keep the drawer up: its header
+                    // shows the switch until the new agent's screens replace
+                    // this one, and a refusal leaves the user here.
                     onOpenOtherSession: { agentId, id in
-                        drawerOpen = false
                         deepLink.openSession(id, ofAgent: agentId)
                     },
                     onStopSession: { agentId, session in
                         pendingStopAgentId = agentId
                         pendingStop = session
                     },
-                    onCreateSession: { agentId, workspace in
-                        openCreateSession(agentId: agentId, workspace: workspace)
+                    onCreateSession: { workspace in
+                        drawerOpen = false
+                        router.navigate(to: .createSession(workspace: workspace))
+                    },
+                    onCreateOnOtherAgent: { agentId, workspace in
+                        deepLink.openCreateSession(ofAgent: agentId, workspace: workspace)
                     },
                     onClose: { drawerOpen = false }
                 )
@@ -202,6 +208,7 @@ struct ChatScreen: View {
         }
         .onChange(of: scenePhase) { _, phase in
             model.setAppActive(phase != .background)
+            panel.setAppActive(phase != .background)
             if phase == .background { voice.interrupt() }
         }
         .onChange(of: voice.dictationTarget) { _, _ in voice.dictationTargetChanged() }
@@ -252,6 +259,7 @@ struct ChatScreen: View {
             // A fork that finished while a child screen was on top.
             openFork()
             model.setAppActive(scenePhase != .background)
+            panel.setAppActive(scenePhase != .background)
             panel.setOpen(drawerOpen)
             if !countedVisible {
                 countedVisible = true
@@ -558,18 +566,6 @@ struct ChatScreen: View {
         } else {
             router.replaceLast(with: .sessionDetail(sessionId: next))
         }
-    }
-
-    /// The connected agent's wizard opens over this chat; another agent's
-    /// opens over its sessions list once connected, while the drawer shows
-    /// the switch.
-    private func openCreateSession(agentId: String, workspace: String?) {
-        guard agentId == panel.connectedAgentId else {
-            deepLink.openCreateSession(ofAgent: agentId, workspace: workspace)
-            return
-        }
-        drawerOpen = false
-        router.navigate(to: .createSession(workspace: workspace))
     }
 
     /// Opens the chat this screen forked, as switching sessions does: the row

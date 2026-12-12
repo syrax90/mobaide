@@ -161,7 +161,10 @@ fun SessionsPanel(
     onSelectSession: (sessionId: String) -> Unit,
     onOpenOtherSession: (agentId: String, sessionId: String) -> Unit,
     onStopSession: (agentId: String, session: SessionResponse) -> Unit,
-    onCreateSession: (agentId: String, workspace: String?) -> Unit,
+    /** The "+" of the connected agent (no workspace) or of one of its workspaces. */
+    onCreateSession: (workspace: String?) -> Unit,
+    /** The "+" of another agent or of one of its workspaces: the host switches to that agent first. */
+    onCreateOnOtherAgent: (agentId: String, workspace: String?) -> Unit,
     onToggleFold: (key: String) -> Unit,
     onRevealGroup: (groupKey: String) -> Unit,
     onClose: () -> Unit,
@@ -171,6 +174,9 @@ fun SessionsPanel(
     val reconnecting = reconnectingText()
     val items = panelItems(state, currentSessionId, departingSessionId, reconnecting)
     val switching = state.switchingAgentId != null
+    val create = { node: PanelAgentNode, workspace: String? ->
+        if (node.current) onCreateSession(workspace) else onCreateOnOtherAgent(node.agentId, workspace)
+    }
 
     // The session on screen is never left inside a folded node: its agent and
     // workspace unfold each time the drawer opens, as an editor reveals the
@@ -241,7 +247,7 @@ fun SessionsPanel(
                         // Another agent's actions switch the app to it: one switch at a time.
                         addEnabled = item.node.current || !switching,
                         onToggle = { onToggleFold(item.node.agentId) },
-                        onAdd = { onCreateSession(item.node.agentId, null) },
+                        onAdd = { create(item.node, null) },
                     )
                     is PanelItem.Note -> PanelNote(item.text)
                     is PanelItem.GroupHeader -> GroupHeader(
@@ -252,7 +258,7 @@ fun SessionsPanel(
                         canAdd = item.node.online && item.group.configured && item.group.workspace != null,
                         addEnabled = item.node.current || !switching,
                         onToggle = { onToggleFold(sessionsPanelGroupFoldKey(item.node.agentId, item.group.key)) },
-                        onAdd = { onCreateSession(item.node.agentId, item.group.workspace) },
+                        onAdd = { create(item.node, item.group.workspace) },
                     )
                     is PanelItem.SessionItem -> {
                         val session = item.session
@@ -610,7 +616,8 @@ private fun SessionsPanelPreview() {
         onSelectSession = {},
         onOpenOtherSession = { _, _ -> },
         onStopSession = { _, _ -> },
-        onCreateSession = { _, _ -> },
+        onCreateSession = {},
+        onCreateOnOtherAgent = { _, _ -> },
         onToggleFold = {},
         onRevealGroup = {},
         onClose = {},

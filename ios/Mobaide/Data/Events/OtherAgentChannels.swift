@@ -154,6 +154,20 @@ final class OtherAgentChannels {
         return OtherAgentHold(agentId: agentId, owner: self)
     }
 
+    /// After a resume from the background. A socket that was open when the
+    /// app was suspended can be dead without knowing it, and its list stale,
+    /// so each held agent gets a new socket, as the connected bus does
+    /// (`forceReconnect()`). A lingering channel closes now: a new hold opens
+    /// a new socket anyway.
+    func reconnectAll() {
+        for agentId in Array(channels.keys) {
+            close(agentId)
+        }
+        for agentId in holdCounts.keys {
+            open(agentId)
+        }
+    }
+
     /// How many holders keep the agent's channel.
     func holderCount(_ agentId: String) -> Int {
         holdCounts[agentId] ?? 0

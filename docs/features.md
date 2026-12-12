@@ -118,10 +118,10 @@ The sessions panel is on every session screen. Open it with the ☰ button in th
 - **Workspaces.** Under each agent, sessions are in groups by workspace. First come all workspaces of that agent in its order, also empty ones. Then come workspaces that only sessions still name (deleted or renamed). Last is "Other folders", for sessions outside every workspace. A session that you started in a typed folder goes under the deepest workspace that holds that folder.
 - **New sessions.** The "+" on an agent opens the new-session flow on that agent. The "+" on a workspace opens it with that workspace already chosen, at the step where you pick the CLI agent.
 - **Folding.** Tap an agent or a workspace header to fold it. The app keeps your folds after a restart. The panel always unfolds the agent and the workspace of the session on screen.
-- **Other agents.** Tap a session of another agent to connect to that agent and open the session. Back then shows that agent's sessions list, and does not open a session by itself.
+- **Other agents.** Tap a session of another agent to connect to that agent and open the session. Back then shows that agent's sessions list, and does not open a session by itself. The panel stays open while the app connects. If the agent went offline, you stay on your current session and the app tells you.
 - **Stop.** Each running session has a Stop button. When you stop the session on screen, the nearest open session of the same agent opens, in tree order.
 
-To show the sessions of the other agents, the client keeps one live connection to each online agent. Android and iOS keep these connections while the panel is open, and close them 30 s after it closes. The web client keeps them while a session screen is open.
+To show the sessions of the other agents, the client keeps one live connection to each online agent. Android and iOS keep these connections while the panel is open and the app is in the foreground, and close them 30 s after that. The web client keeps them while a session screen is open.
 
 ## Managed CLI agents
 

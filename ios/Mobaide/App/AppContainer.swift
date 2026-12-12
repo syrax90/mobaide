@@ -220,26 +220,31 @@ final class AppContainer {
             isAgentOnline: { [agentRepository] agentId in agentRepository.agent(id: agentId)?.online == true }
         )
         self.secureChannelStatus = secureChannelStatus
+        // The call an agent switch makes: a token for this device on that
+        // agent, which leaves this device's tokens for other agents valid.
+        let mintAgentToken: @Sendable (_ userToken: String, _ agentId: String) async throws -> String = {
+            [centralAPI, deviceIdentityStore] userToken, agentId in
+            try await centralAPI.getMobileTokens(
+                userToken: userToken,
+                agentId: agentId,
+                request: MobileTokenRequest(
+                    mobile_device_id: deviceIdentityStore.getOrCreateDeviceId(),
+                    mobile_device_name: deviceIdentityStore.getDeviceName(),
+                    platform: "ios"
+                )
+            ).access_token
+        }
         self.otherAgentChannels = OtherAgentChannels(
             webSocketFactory: webSocketFactory,
             authStates: { sessionManager.authStates() },
             isAuthenticated: { await sessionManager.isLoggedIn() },
             relayServerURL: { [tokenStore] in tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL },
-            // The call an agent switch makes, without storing what it returns:
-            // the connected agent's credentials stay as they are.
-            mintToken: { [centralAPI, userIdentityStore, deviceIdentityStore] agentId in
+            // Not stored: the connected agent's credentials stay as they are.
+            mintToken: { [userIdentityStore] agentId in
                 guard let userToken = userIdentityStore.getUserAccessToken() else {
                     throw APIError(code: 401, errorBody: "Not signed in")
                 }
-                return try await centralAPI.getMobileTokens(
-                    userToken: userToken,
-                    agentId: agentId,
-                    request: MobileTokenRequest(
-                        mobile_device_id: deviceIdentityStore.getOrCreateDeviceId(),
-                        mobile_device_name: deviceIdentityStore.getDeviceName(),
-                        platform: "ios"
-                    )
-                ).access_token
+                return try await mintAgentToken(userToken, agentId)
             },
             client: agentAPI.client,
             secure: secureRequests,
@@ -262,17 +267,7 @@ final class AppContainer {
             userIdentityStore: userIdentityStore,
             tokenStore: tokenStore,
             agentTokens: agentTokenProvider,
-            mintToken: { [centralAPI, deviceIdentityStore] userToken, agentId in
-                try await centralAPI.getMobileTokens(
-                    userToken: userToken,
-                    agentId: agentId,
-                    request: MobileTokenRequest(
-                        mobile_device_id: deviceIdentityStore.getOrCreateDeviceId(),
-                        mobile_device_name: deviceIdentityStore.getDeviceName(),
-                        platform: "ios"
-                    )
-                ).access_token
-            },
+            mintToken: mintAgentToken,
             relayServerURL: { [tokenStore] in tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL }
         )
         self.sessionManager = sessionManager
@@ -405,7 +400,11 @@ final class AppContainer {
                     deviceName: deviceIdentityStore.getDeviceName()
                 )
             },
-            autoResumeClaim: autoResumeClaim
+            autoResumeClaim: autoResumeClaim,
+            // A drawer tap asks before the switch drops the live connection.
+            isAgentOnline: { [agentRepository] agentId in
+                try await agentRepository.resolveFreshAgent(id: agentId)?.online == true
+            }
         )
         self.deepLinkCoordinator = deepLinkCoordinator
         let notificationService = NotificationService(
@@ -456,10 +455,12 @@ final class AppContainer {
             agentEventBus: agentEventBus,
             terminalSessionStore: terminalSessionStore,
             // A request channel that was open when the app was suspended is
-            // dead: the next call opens a new one.
-            onResume: { [secureRequests, secureTransports] in
+            // dead: the next call opens a new one. So can be another agent's
+            // events socket, which the bus's `forceReconnect()` does not cover.
+            onResume: { [secureRequests, secureTransports, otherAgentChannels = self.otherAgentChannels] in
                 secureTransports.enforceConfirmLimits()
                 await secureRequests.closeAll()
+                await otherAgentChannels.reconnectAll()
             }
         )
         secureChannelStatus.onRetry = { [agentEventBus] in

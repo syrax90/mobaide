@@ -319,7 +319,7 @@ class SessionsPanelViewModel @Inject constructor(
      */
     fun reveal(groupKey: String) {
         val agentId = connectedAgentId ?: return
-        folds.expand(listOf(agentId, "$agentId/$groupKey"))
+        folds.expand(listOf(agentId, sessionsPanelGroupFoldKey(agentId, groupKey)))
     }
 
     /** The row disappears through the agent's `sessions.changed` push, so a

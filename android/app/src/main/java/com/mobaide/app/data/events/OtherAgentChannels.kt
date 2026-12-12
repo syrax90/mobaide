@@ -2,13 +2,13 @@ package com.mobaide.app.data.events
 
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.network.ApiException
+import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.WebSocketConnection
 import com.mobaide.app.data.network.WsEvent
-import com.mobaide.app.data.network.await
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.WorkspaceInfo
+import com.mobaide.app.data.repository.upsert
 import com.mobaide.app.data.securechannel.isValidAgentId
-import com.mobaide.app.data.securechannel.isValidSessionId
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -32,9 +32,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
-import okhttp3.Request
 
 /** One other agent's lists, as its own events channel pushes them. */
 data class OtherAgentState(
@@ -290,46 +289,30 @@ class OtherAgentChannels(
         }
 
     /**
-     * Stops [sessionId] on [agentId] with that agent's own token. The client
-     * routes the call as the secure channel decides for that agent. A 401
-     * mints a new token and tries once more; a 404 means the session is already
-     * gone, so the stop counts as done. Any other refusal throws [ApiException].
+     * Stops [sessionId] on [agentId] with that agent's own token, through the
+     * connected agent's [RestApi] call at that agent's relay address. The
+     * client routes the call as the secure channel decides for that agent. A
+     * 401 mints a new token and tries once more; a 404 means the session is
+     * already gone, so the stop counts as done. Any other refusal throws
+     * [ApiException].
      */
     suspend fun stopSession(agentId: String, sessionId: String, force: Boolean, removeWorktree: Boolean) {
+        // The ID goes into the base URL, which RestApi does not check.
         if (!isValidAgentId(agentId)) throw ApiException(400, """{"detail":"Invalid agent ID"}""")
-        if (!isValidSessionId(sessionId)) throw ApiException(400, """{"detail":"Invalid session ID"}""")
-        var (code, body) = delete(agentId, tokenFor(agentId), sessionId, force, removeWorktree)
-        if (code == 401) {
-            tokens.remove(agentId)
-            val retry = delete(agentId, tokenFor(agentId), sessionId, force, removeWorktree)
-            code = retry.first
-            body = retry.second
-        }
-        if (code in 200..299 || code == 404) return
-        throw ApiException(code, body)
-    }
-
-    private suspend fun delete(
-        agentId: String,
-        token: String,
-        sessionId: String,
-        force: Boolean,
-        removeWorktree: Boolean,
-    ): Pair<Int, String> {
-        val relay = relayUrl() ?: throw IllegalStateException("No relay server URL")
-        val url = relay.toHttpUrl().newBuilder()
-            .addPathSegment("proxy")
-            .addPathSegment(agentId)
-            .addPathSegment("api")
-            .addPathSegment("sessions")
-            .addPathSegment(sessionId)
-            .apply {
-                if (force) addQueryParameter("force", "true")
-                if (removeWorktree) addQueryParameter("remove_worktree", "true")
+        val relay = relayUrl()?.trimEnd('/') ?: throw IllegalStateException("No relay server URL")
+        suspend fun delete(token: String) =
+            RestApi(http.withBearer(token)) { "$relay/proxy/$agentId" }.deleteSession(sessionId, force, removeWorktree)
+        try {
+            try {
+                delete(tokenFor(agentId))
+            } catch (e: ApiException) {
+                if (e.code != 401) throw e
+                tokens.remove(agentId)
+                delete(tokenFor(agentId))
             }
-            .build()
-        val request = Request.Builder().url(url).delete().header("Authorization", "Bearer $token").build()
-        return http.newCall(request).await { response -> response.code to response.body?.string().orEmpty() }
+        } catch (e: ApiException) {
+            if (e.code != 404) throw e
+        }
     }
 
     companion object {
@@ -342,12 +325,15 @@ class OtherAgentChannels(
     }
 }
 
-private fun List<SessionResponse>.upsert(session: SessionResponse): List<SessionResponse> =
-    if (any { it.session_id == session.session_id }) {
-        map { if (it.session_id == session.session_id) session else it }
-    } else {
-        this + session
-    }
+/**
+ * [this] client with the `Authorization` header set before any of its own
+ * interceptors run: the secure route reads it.
+ */
+private fun OkHttpClient.withBearer(token: String): OkHttpClient = newBuilder().apply {
+    interceptors().add(0, Interceptor { chain ->
+        chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer $token").build())
+    })
+}.build()
 
 /** The `exp` claim of a JWT in milliseconds, or null when it has none or cannot be read. */
 internal fun jwtExpiryMs(token: String): Long? = try {

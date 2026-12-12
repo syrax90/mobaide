@@ -22,8 +22,11 @@ struct SessionsPanel: View {
     /// A session of another agent: the host connects to that agent first.
     let onOpenOtherSession: (_ agentId: String, _ sessionId: String) -> Void
     let onStopSession: (_ agentId: String, _ session: SessionResponse) -> Void
-    /// The "+" of an agent (no workspace) or of one of its workspaces.
-    let onCreateSession: (_ agentId: String, _ workspace: String?) -> Void
+    /// The "+" of the connected agent (no workspace) or of one of its workspaces.
+    let onCreateSession: (_ workspace: String?) -> Void
+    /// The "+" of another agent or of one of its workspaces: the host
+    /// connects to that agent first.
+    let onCreateOnOtherAgent: (_ agentId: String, _ workspace: String?) -> Void
     let onClose: () -> Void
 
     @Environment(\.mobaideColors) private var colors
@@ -53,11 +56,13 @@ struct SessionsPanel: View {
                 }
                 // The selection can move without a tap (a stop hands it to the
                 // nearest session), and the tree may hold other agents above it.
+                // Centred: with no anchor the lazy stack scrolls by estimated
+                // row heights and can leave the row half under the edge.
                 .onChange(of: currentSessionId) { _, id in
-                    withAnimation(Self.selectionAnimation) { proxy.scrollTo(currentRowId(id)) }
+                    withAnimation(Self.selectionAnimation) { proxy.scrollTo(currentRowId(id), anchor: .center) }
                 }
                 .onChange(of: isOpen, initial: true) { _, open in
-                    if open { proxy.scrollTo(currentRowId(currentSessionId)) }
+                    if open { proxy.scrollTo(currentRowId(currentSessionId), anchor: .center) }
                 }
             }
         }
@@ -65,6 +70,14 @@ struct SessionsPanel: View {
             model.reveal(sessionId: id)
         }
         .accessibilityIdentifier("sessions-panel")
+    }
+
+    private func create(on agentId: String, workspace: String?) {
+        if agentId == model.connectedAgentId {
+            onCreateSession(workspace)
+        } else {
+            onCreateOnOtherAgent(agentId, workspace)
+        }
     }
 
     private func currentRowId(_ sessionId: String) -> String {
@@ -144,7 +157,7 @@ struct SessionsPanel: View {
                     label: "New session on \(node.name)",
                     identifier: "sessions-panel-agent-add-\(node.agentId)"
                 ) {
-                    onCreateSession(node.agentId, nil)
+                    create(on: node.agentId, workspace: nil)
                 }
                 .disabled(crossAgentBlocked(node.agentId))
             }
@@ -172,7 +185,7 @@ struct SessionsPanel: View {
                     label: "New session in \(group.label)",
                     identifier: "sessions-panel-group-add-\(group.agentId)-\(group.key)"
                 ) {
-                    onCreateSession(group.agentId, workspace)
+                    create(on: group.agentId, workspace: workspace)
                 }
                 .disabled(crossAgentBlocked(group.agentId))
             }

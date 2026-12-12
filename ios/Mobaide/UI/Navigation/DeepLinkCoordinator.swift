@@ -19,12 +19,17 @@ final class DeepLinkCoordinator {
     private let connectedAgentId: @Sendable () -> String?
     private let switchAgent: @Sendable (String) async throws -> Void
     private let autoResumeClaim: AutoResumeClaim?
+    /// Asks a fresh agent list whether the agent is online. nil: not asked.
+    private let isAgentOnline: (@Sendable (String) async throws -> Bool)?
 
     private(set) var pendingRoute: Route?
     private(set) var pendingAgentId: String?
     /// The pending route opens on top of the agent's sessions list, so Back
     /// from it lands there.
     @ObservationIgnored private var pendingOverList = false
+    /// The pending route came from the sessions drawer, so a live connection
+    /// is at stake: the switch checks first that the agent is still online.
+    @ObservationIgnored private var pendingFromDrawer = false
 
     /// The stashed notification tap's session, when that is what is pending.
     var pendingSessionId: String? {
@@ -36,8 +41,8 @@ final class DeepLinkCoordinator {
     /// and an unexplained wait on the agent list reads as the very "tapping did
     /// nothing" symptom this coordinator exists to fix.
     private(set) var isSwitchingAgent = false
-    /// Set when connecting to a tapped alert's agent failed; `RootView`
-    /// surfaces it as a toast and clears it.
+    /// Set when a switch failed or was refused; `RootView` surfaces it as a
+    /// toast and clears it. The text says whether the user is still connected.
     private(set) var switchError: String?
 
     @ObservationIgnored private var latestAuthState: AuthState
@@ -54,7 +59,8 @@ final class DeepLinkCoordinator {
         initialAuthState: AuthState,
         connectedAgentId: @escaping @Sendable () -> String?,
         switchAgent: @escaping @Sendable (String) async throws -> Void,
-        autoResumeClaim: AutoResumeClaim? = nil
+        autoResumeClaim: AutoResumeClaim? = nil,
+        isAgentOnline: (@Sendable (String) async throws -> Bool)? = nil
     ) {
         self.router = router
         self.authStates = authStates
@@ -62,6 +68,7 @@ final class DeepLinkCoordinator {
         self.connectedAgentId = connectedAgentId
         self.switchAgent = switchAgent
         self.autoResumeClaim = autoResumeClaim
+        self.isAgentOnline = isAgentOnline
     }
 
     func start() {
@@ -88,27 +95,28 @@ final class DeepLinkCoordinator {
     /// its sessions list.
     func openSessions(ofAgent agentId: String) {
         guard WireID.isValidAgentId(agentId) else { return }
-        stash(.sessionList, agentId: agentId)
+        stash(.sessionList, agentId: agentId, fromDrawer: true)
     }
 
     /// The sessions drawer's row of another agent: connect to it and open the
     /// session over its sessions list.
     func openSession(_ sessionId: String, ofAgent agentId: String) {
         guard WireID.isValidSessionId(sessionId), WireID.isValidAgentId(agentId) else { return }
-        stash(.sessionDetail(sessionId: sessionId), agentId: agentId, overList: true)
+        stash(.sessionDetail(sessionId: sessionId), agentId: agentId, overList: true, fromDrawer: true)
     }
 
     /// The sessions drawer's "+" on another agent, or on one of its
     /// workspaces: connect to it and open the wizard over its sessions list.
     func openCreateSession(ofAgent agentId: String, workspace: String?) {
         guard WireID.isValidAgentId(agentId) else { return }
-        stash(.createSession(workspace: workspace), agentId: agentId, overList: true)
+        stash(.createSession(workspace: workspace), agentId: agentId, overList: true, fromDrawer: true)
     }
 
-    private func stash(_ route: Route, agentId: String?, overList: Bool = false) {
+    private func stash(_ route: Route, agentId: String?, overList: Bool = false, fromDrawer: Bool = false) {
         pendingRoute = route
         pendingAgentId = agentId
         pendingOverList = overList
+        pendingFromDrawer = fromDrawer
         // A new request supersedes the previous one's verdict, but never cancels
         // a switch already in flight: that call is mid-way through rewriting
         // the agent credentials. It finishes, then replays against these ids.
@@ -152,6 +160,7 @@ final class DeepLinkCoordinator {
         pendingRoute = nil
         pendingAgentId = nil
         pendingOverList = false
+        pendingFromDrawer = false
         switchAttempted = false
     }
 
@@ -196,23 +205,52 @@ final class DeepLinkCoordinator {
         guard switchTask == nil, !switchAttempted else { return }
         switchAttempted = true
         isSwitchingAgent = true
+        // The switch drops the live connection before it can fail, and the
+        // cached `online` flag can be stale. So a drawer tap asks a fresh
+        // agent list first, as Android does. An alert tap has no such check.
+        let onlineCheck = pendingFromDrawer ? isAgentOnline : nil
         switchTask = Task { [weak self, switchAgent] in
+            if let onlineCheck, let refusal = await Self.refusal(of: agentId, onlineCheck: onlineCheck) {
+                guard !Task.isCancelled else { return }
+                self?.finishSwitch(for: agentId, failure: refusal)
+                return
+            }
             do {
                 try await switchAgent(agentId)
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.finishSwitch(for: agentId, error: error)
+                // Name the recovery: `connectAgentViaRelay` disconnects before
+                // it can fail, so the user is now on the agent list with nothing
+                // connected.
+                self?.finishSwitch(
+                    for: agentId,
+                    failure: "Couldn’t connect to this agent: "
+                        + "\(ErrorText.message(for: error)). Pick an agent to reconnect."
+                )
                 return
             }
             guard !Task.isCancelled else { return }
             // A successful switch ends in `markAgentConnected()`, so the auth
             // stream has usually replayed already and found the stash empty;
             // this covers the case where it has not.
-            self?.finishSwitch(for: agentId, error: nil)
+            self?.finishSwitch(for: agentId, failure: nil)
         }
     }
 
-    private func finishSwitch(for agentId: String, error: (any Error)?) {
+    /// Why the switch must not start, or nil when the agent is online. The
+    /// current connection is still up in both refusals.
+    private static func refusal(
+        of agentId: String,
+        onlineCheck: @Sendable (String) async throws -> Bool
+    ) async -> String? {
+        do {
+            return try await onlineCheck(agentId) ? nil : "That computer is offline or no longer paired."
+        } catch {
+            return "Failed to connect: \(ErrorText.message(for: error))"
+        }
+    }
+
+    private func finishSwitch(for agentId: String, failure: String?) {
         switchTask = nil
         isSwitchingAgent = false
         // A tap that landed mid-switch has already replaced the stash. Its ids
@@ -223,15 +261,12 @@ final class DeepLinkCoordinator {
             replayIfReady()
             return
         }
-        guard let error else {
+        guard let failure else {
             replayIfReady()
             return
         }
         clearPendingTap()
         autoResumeClaim?.clear()
-        // Name the recovery: `connectAgentViaRelay` disconnects before it can
-        // fail, so the user is now on the agent list with nothing connected.
-        switchError = "Couldn’t connect to this agent: "
-            + "\(ErrorText.message(for: error)). Pick an agent to reconnect."
+        switchError = failure
     }
 }

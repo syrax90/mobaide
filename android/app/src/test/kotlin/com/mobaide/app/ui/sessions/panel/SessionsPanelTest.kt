@@ -104,7 +104,9 @@ class SessionsPanelTest {
                     onSelectSession = { recorder.selected += it },
                     onOpenOtherSession = { agentId, sessionId -> recorder.opened += "$agentId/$sessionId" },
                     onStopSession = { agentId, session -> recorder.stops += "$agentId/${session.session_id}" },
-                    onCreateSession = { agentId, workspace -> recorder.creates += agentId to workspace },
+                    // The connected agent's "+" stays local; another agent's names it.
+                    onCreateSession = { workspace -> recorder.creates += "local" to workspace },
+                    onCreateOnOtherAgent = { agentId, workspace -> recorder.creates += agentId to workspace },
                     onToggleFold = { recorder.toggles += it },
                     onRevealGroup = { recorder.reveals += it },
                     onClose = { recorder.closes += 1 },
@@ -194,7 +196,7 @@ class SessionsPanelTest {
         composeRule.onNodeWithTag(sessionsPanelAgentAddTag("a1")).performClick()
         composeRule.onNodeWithTag(sessionsPanelGroupAddTag("a1", "w:api")).performClick()
         composeRule.onNodeWithTag(sessionsPanelGroupAddTag("a3", "w:app")).performClick()
-        assertEquals(listOf("a1" to null, "a1" to "api", "a3" to "app"), recorder.creates)
+        assertEquals(listOf("local" to null, "local" to "api", "a3" to "app"), recorder.creates)
 
         // A folder outside every workspace has no workspace to start in.
         composeRule.onNodeWithText("Other folders").assertIsDisplayed()
