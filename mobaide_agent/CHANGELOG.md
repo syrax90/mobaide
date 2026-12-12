@@ -1,5 +1,18 @@
 # mobaide_agent Changelog
 
+## [0.3.48](https://github.com/syrax90/mobaide/compare/agent-v0.3.47...agent-v0.3.48) (2026-12-12)
+
+
+### Features
+
+* **agent:** add Fork chat to Pi chats ([#1069](https://github.com/syrax90/mobaide/issues/1069)) ([#1112](https://github.com/syrax90/mobaide/issues/1112)) ([2b12575](https://github.com/syrax90/mobaide/commit/2b125757f054fe13d732cdc3f6e9d05b6b947a51))
+* **agent:** raise an ended notification when Codex and Antigravity terminal sessions exit ([#1113](https://github.com/syrax90/mobaide/issues/1113)) ([9c6f582](https://github.com/syrax90/mobaide/commit/9c6f582744697aa71532485665a7d94a4b967309))
+
+
+### Bug Fixes
+
+* **agent:** detect a silent relay tunnel and reconnect ([#857](https://github.com/syrax90/mobaide/issues/857)) ([#1111](https://github.com/syrax90/mobaide/issues/1111)) ([d4913eb](https://github.com/syrax90/mobaide/commit/d4913eb09223b3c0c462feda33d969c6cf2e8710))
+
 ## [0.3.47](https://github.com/syrax90/mobaide/compare/agent-v0.3.46...agent-v0.3.47) (2026-12-11)
 
 

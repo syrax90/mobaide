@@ -1,5 +1,12 @@
 # Android Changelog
 
+## [3.7.22](https://github.com/syrax90/mobaide/compare/android-v3.7.21...android-v3.7.22) (2026-12-12)
+
+
+### Bug Fixes
+
+* **android:** advance the create-session wizard on the workspace tap that decides it ([#650](https://github.com/syrax90/mobaide/issues/650)) ([#1114](https://github.com/syrax90/mobaide/issues/1114)) ([744aba9](https://github.com/syrax90/mobaide/commit/744aba94183ee5b52a4af6817ade9df502db9381))
+
 ## [3.7.21](https://github.com/syrax90/mobaide/compare/android-v3.7.20...android-v3.7.21) (2026-12-11)
 
 

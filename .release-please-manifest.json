@@ -1,7 +1,7 @@
 {
-  "mobaide_agent": "0.3.47",
-  "central_server": "0.2.43",
-  "android": "3.7.21",
-  "web": "0.1.42",
+  "mobaide_agent": "0.3.48",
+  "central_server": "0.2.44",
+  "android": "3.7.22",
+  "web": "0.1.43",
   "ios": "1.1.20"
 }
