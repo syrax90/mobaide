@@ -112,6 +112,9 @@ extension MobaideColorScheme {
 
 extension EnvironmentValues {
     @Entry var mobaideColors: MobaideColorScheme = .dark
+    /// True while the views are off screen but still built, as in a closed
+    /// drawer: `PixelWorkingSquare` holds still instead of running a timer.
+    @Entry var pixelMotionPaused = false
 }
 
 private struct MobaideThemeModifier: ViewModifier {

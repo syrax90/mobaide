@@ -21,6 +21,7 @@ final class DeepLinkCoordinator {
     private let autoResumeClaim: AutoResumeClaim?
     /// Asks a fresh agent list whether the agent is online. nil: not asked.
     private let isAgentOnline: (@Sendable (String) async throws -> Bool)?
+    private let sleeper: any Sleeper
 
     private(set) var pendingRoute: Route?
     private(set) var pendingAgentId: String?
@@ -57,6 +58,13 @@ final class DeepLinkCoordinator {
     /// cannot skew it. An empty stack with no root on screen is a clear still
     /// on its way out: the landing waits (see `RootView`).
     @ObservationIgnored private var rootsOnScreen: Set<Route>?
+    /// Ends the landing's wait for the root after `rootWaitLimit`. A root
+    /// that never reports would otherwise hold the landing until some later,
+    /// unrelated return to the root, and open it then.
+    @ObservationIgnored private var rootWait: Task<Void, Never>?
+
+    /// How long a landing waits for the root screen to come back.
+    static let rootWaitLimit: Duration = .seconds(1)
 
     init(
         router: Router,
@@ -65,7 +73,8 @@ final class DeepLinkCoordinator {
         connectedAgentId: @escaping @Sendable () -> String?,
         switchAgent: @escaping @Sendable (String) async throws -> Void,
         autoResumeClaim: AutoResumeClaim? = nil,
-        isAgentOnline: (@Sendable (String) async throws -> Bool)? = nil
+        isAgentOnline: (@Sendable (String) async throws -> Bool)? = nil,
+        sleeper: any Sleeper = ContinuousSleeper()
     ) {
         self.router = router
         self.authStates = authStates
@@ -74,6 +83,7 @@ final class DeepLinkCoordinator {
         self.switchAgent = switchAgent
         self.autoResumeClaim = autoResumeClaim
         self.isAgentOnline = isAgentOnline
+        self.sleeper = sleeper
     }
 
     func start() {
@@ -126,6 +136,7 @@ final class DeepLinkCoordinator {
         // a switch already in flight: that call is mid-way through rewriting
         // the agent credentials. It finishes, then replays against these ids.
         switchAttempted = false
+        endRootWait()
         claimAutoResume(agentId: agentId, overList: overList)
         replayIfReady()
     }
@@ -147,6 +158,7 @@ final class DeepLinkCoordinator {
 
     func rootDidAppear(_ root: Route) {
         rootsOnScreen = (rootsOnScreen ?? []).union([root])
+        endRootWait()
         replayIfReady()
     }
 
@@ -174,13 +186,14 @@ final class DeepLinkCoordinator {
         pendingOverList = false
         pendingFromDrawer = false
         switchAttempted = false
+        endRootWait()
     }
 
     /// Navigate the pending route once fully connected *and* connected to the
     /// agent it belongs to. Clears the stash *before* navigating so a later
     /// auth re-emit cannot double-navigate, and skips if the session detail is
     /// already on top (Android `launchSingleTop` parity).
-    private func replayIfReady() {
+    private func replayIfReady(rootWaitOver: Bool = false) {
         guard let route = pendingRoute else { return }
         // Other computers' alerts also show with no agent connected. Nothing
         // else is connecting then, so a tap that names an agent connects to it
@@ -194,7 +207,10 @@ final class DeepLinkCoordinator {
             startAgentSwitch(to: wanted)
             return
         }
-        if router.path.isEmpty, rootsOnScreen?.isEmpty == true { return }
+        if router.path.isEmpty, rootsOnScreen?.isEmpty == true, !rootWaitOver {
+            waitForRoot()
+            return
+        }
         let overList = pendingOverList
         clearPendingTap()
         switch route {
@@ -212,6 +228,21 @@ final class DeepLinkCoordinator {
             if router.path.last == route { return }
             router.navigate(to: route)
         }
+    }
+
+    private func waitForRoot() {
+        guard rootWait == nil else { return }
+        rootWait = Task { [weak self, sleeper] in
+            try? await sleeper.sleep(for: Self.rootWaitLimit)
+            guard !Task.isCancelled, let self else { return }
+            self.rootWait = nil
+            self.replayIfReady(rootWaitOver: true)
+        }
+    }
+
+    private func endRootWait() {
+        rootWait?.cancel()
+        rootWait = nil
     }
 
     private func startAgentSwitch(to agentId: String) {

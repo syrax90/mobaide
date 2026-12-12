@@ -26,6 +26,8 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
         let router: Router
         let coordinator: DeepLinkCoordinator
         let autoResumeClaim: AutoResumeClaim
+        /// The landing's wait for the root: it ends only when a test ticks it.
+        let sleeper: ManualSleeper
 
         private(set) var switchRequests: [String] = []
         /// Thrown by every switch while set.
@@ -57,6 +59,8 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
             let box = Box()
             let autoResumeClaim = AutoResumeClaim()
             self.autoResumeClaim = autoResumeClaim
+            let sleeper = ManualSleeper()
+            self.sleeper = sleeper
             self.router = router
             self.agentIdBox = agentIdBox
             self.continuation = continuation
@@ -73,7 +77,8 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
                 autoResumeClaim: autoResumeClaim,
                 isAgentOnline: { agentId in
                     await MainActor.run { box.harness?.checkOnline(agentId) ?? true }
-                }
+                },
+                sleeper: sleeper
             )
             box.harness = self
         }
@@ -408,6 +413,108 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
         XCTAssertEqual(harness.router.path, [.sessionList, .sessionDetail(sessionId: "s9")])
         XCTAssertNil(harness.coordinator.pendingRoute)
         XCTAssertEqual(harness.switchRequests, ["agent-2"])
+    }
+
+    /// A root that never reports back must not hold a landing until some
+    /// later, unrelated return to the root. The wait ends on its own, and the
+    /// next landing waits again instead of inheriting the spent wait.
+    func testAHeldLandingLandsWhenTheRootNeverReportsBack() async {
+        let harness = Harness(connectedAgentId: "agent-1")
+        harness.coordinator.rootDidAppear(.agentList)
+        harness.coordinator.rootDidDisappear(.agentList)
+
+        harness.coordinator.handleTap(sessionId: "s1", agentId: "agent-1")
+        await waitUntil { harness.sleeper.isWaiting }
+        XCTAssertEqual(harness.router.path, [], "the root is gone, so the landing waits first")
+        XCTAssertEqual(harness.coordinator.pendingRoute, .sessionDetail(sessionId: "s1"))
+
+        harness.sleeper.tick()
+        await waitUntil { harness.router.path == [.sessionDetail(sessionId: "s1")] }
+        XCTAssertEqual(harness.router.path, [.sessionDetail(sessionId: "s1")], "no root report came, yet the tap lands")
+        XCTAssertNil(harness.coordinator.pendingRoute)
+
+        harness.router.popToRoot()
+        harness.coordinator.handleTap(sessionId: "s2", agentId: "agent-1")
+        await waitUntil { harness.sleeper.isWaiting }
+        XCTAssertEqual(harness.router.path, [], "a new landing gets a wait of its own")
+        XCTAssertEqual(harness.coordinator.pendingRoute, .sessionDetail(sessionId: "s2"))
+
+        harness.sleeper.tick()
+        await waitUntil { harness.router.path == [.sessionDetail(sessionId: "s2")] }
+        XCTAssertEqual(harness.router.path, [.sessionDetail(sessionId: "s2")])
+        XCTAssertNil(harness.coordinator.pendingRoute)
+    }
+
+    /// A request that replaces a held landing ends that landing's wait, so
+    /// the wait cannot run out mid-switch and turn the hold off. After the
+    /// switch the new landing waits for the root again: the switch's stack
+    /// clear would overwrite a push made before the root is back.
+    func testALandingThatReplacesAHeldOneWaitsForTheRootAfterTheSwitch() async {
+        let harness = Harness(connectedAgentId: "agent-1")
+        harness.coordinator.rootDidAppear(.agentList)
+        harness.coordinator.rootDidDisappear(.agentList)
+        harness.coordinator.handleTap(sessionId: "s1", agentId: "agent-1")
+        await waitUntil { harness.sleeper.isWaiting }
+
+        harness.holdSwitch()
+        harness.coordinator.handleTap(sessionId: "s2", agentId: "agent-2")
+        XCTAssertFalse(harness.sleeper.isWaiting, "the replaced landing's wait ends with it")
+        await waitUntil { harness.switchRequests == ["agent-2"] }
+        XCTAssertEqual(harness.router.path, [], "the wanted agent is not connected yet")
+
+        // `RootView` cleared the stack on the switch's disconnect; the root
+        // screen has not reported back yet.
+        harness.connectedAgentId = "agent-2"
+        harness.releaseSwitch()
+        await waitUntil { !harness.coordinator.isSwitchingAgent }
+        XCTAssertEqual(harness.router.path, [], "a push now would be overwritten by the cleared path")
+        XCTAssertEqual(harness.coordinator.pendingRoute, .sessionDetail(sessionId: "s2"))
+
+        await waitUntil { harness.sleeper.isWaiting }
+        harness.sleeper.tick()
+        await waitUntil { harness.router.path == [.sessionDetail(sessionId: "s2")] }
+        XCTAssertEqual(harness.router.path, [.sessionDetail(sessionId: "s2")], "a wait of its own still lands it")
+        XCTAssertNil(harness.coordinator.pendingRoute)
+        XCTAssertEqual(harness.switchRequests, ["agent-2"])
+    }
+
+    /// A wait that runs out while the landing cannot happen yet is spent.
+    /// Once the landing can happen, it waits for the root again: the spent
+    /// wait must not let it push onto a stack that is still being cleared.
+    func testAWaitThatRunsOutMidSwitchLeavesTheLandingToWaitAgain() async {
+        let harness = Harness(connectedAgentId: "agent-1")
+        harness.coordinator.start()
+        harness.coordinator.rootDidAppear(.agentList)
+        harness.coordinator.rootDidDisappear(.agentList)
+        harness.coordinator.handleTap(sessionId: "s1", agentId: "agent-1")
+        await waitUntil { harness.sleeper.isWaiting }
+
+        // The connection drops while the landing waits, so the tap's agent
+        // is connected again.
+        harness.holdSwitch()
+        harness.yield(.userOnly)
+        await waitUntil { harness.switchRequests == ["agent-1"] }
+
+        harness.sleeper.tick()
+        await waitUntil(timeout: .milliseconds(200)) { false }
+        XCTAssertEqual(harness.router.path, [], "no agent is connected when the wait runs out")
+
+        harness.releaseSwitch()
+        await waitUntil { !harness.coordinator.isSwitchingAgent }
+        XCTAssertEqual(harness.router.path, [])
+        XCTAssertEqual(harness.coordinator.pendingRoute, .sessionDetail(sessionId: "s1"))
+
+        harness.yield(.fullyConnected)
+        await waitUntil { harness.sleeper.isWaiting }
+        XCTAssertTrue(harness.sleeper.isWaiting, "the landing gets a wait of its own")
+        XCTAssertEqual(harness.router.path, [], "the spent wait must not turn the hold off")
+        XCTAssertEqual(harness.coordinator.pendingRoute, .sessionDetail(sessionId: "s1"))
+
+        harness.sleeper.tick()
+        await waitUntil { harness.router.path == [.sessionDetail(sessionId: "s1")] }
+        XCTAssertEqual(harness.router.path, [.sessionDetail(sessionId: "s1")])
+        XCTAssertNil(harness.coordinator.pendingRoute)
+        XCTAssertEqual(harness.switchRequests, ["agent-1"])
     }
 
     /// A login shows the new root before the old one reports gone, so the

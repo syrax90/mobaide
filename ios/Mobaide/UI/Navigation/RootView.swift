@@ -60,7 +60,8 @@ struct RootView: View {
             // UIKit finishes this clear in a later layout pass, and SwiftUI
             // then writes the cleared stack back over any screen pushed before
             // that, leaving blank screens. So the clear is not animated, and
-            // the coordinator pushes only once the root is back (`rootDidAppear`).
+            // the coordinator pushes only once the root is back (`rootDidAppear`),
+            // or after `DeepLinkCoordinator.rootWaitLimit` if it never reports.
             guard deepLink.isSwitchingAgent else {
                 router.handleTransition(from: previous, to: next)
                 return
