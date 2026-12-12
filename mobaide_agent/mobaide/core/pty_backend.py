@@ -73,7 +73,10 @@ class PtyBackend(Protocol):
         """
         ...
 
-    def terminate(self, force: bool = False) -> None: ...
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
+        """Signal the child: SIGKILL with ``force``, else SIGHUP with
+        ``hangup`` (what a closed terminal window sends), else SIGTERM."""
+        ...
 
     def close(self) -> None: ...
 
@@ -196,7 +199,9 @@ class WindowsPtyBackend:
             busy = True
         return b"" if busy else b"\x1b"
 
-    def terminate(self, force: bool = False) -> None:
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
+        # ConPTY has no hangup signal, so ``hangup`` changes nothing here.
+        del hangup
         if self._process is None:
             return
         try:
@@ -389,17 +394,19 @@ class LinuxPtyBackend:
         kill = attrs[6][termios.VKILL]
         return b"" if kill in _DISABLED_TTY_CHARS else kill
 
-    def terminate(self, force: bool = False) -> None:
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
         import signal
 
         if self._process is None:
             return
+        if force:
+            sig = signal.SIGKILL
+        elif hangup:
+            sig = signal.SIGHUP
+        else:
+            sig = signal.SIGTERM
         try:
-            pgid = os.getpgid(self._process.pid)
-            if force:
-                os.killpg(pgid, signal.SIGKILL)
-            else:
-                os.killpg(pgid, signal.SIGTERM)
+            os.killpg(os.getpgid(self._process.pid), sig)
         except (ProcessLookupError, PermissionError):
             logger.debug("terminate raised (process may already be dead)", exc_info=True)
 
@@ -502,7 +509,7 @@ class FakePtyBackend:
     def line_clear_keys(self) -> bytes | None:
         return None
 
-    def terminate(self, force: bool = False) -> None:
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
         # Flip _alive so the session's is_alive()-gated teardown skips the
         # graceful-kill grace wait, and wake any blocked read() with EOF.
         self._alive = False

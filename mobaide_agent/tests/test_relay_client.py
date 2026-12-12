@@ -5585,6 +5585,85 @@ class TestSessionCreateRunsAside:
         await _wait_until(lambda: creates.cancelled == 2)
 
 
+class _SlowStops:
+    """``SessionManager.stop_session`` stand-in that holds every stop until
+    ``opened`` is set, the way a shell that ignored SIGTERM held its stop for
+    the whole grace period."""
+
+    def __init__(self) -> None:
+        self.opened = asyncio.Event()
+        self.entered: list[str] = []
+        self.finished: list[str] = []
+        self.cancelled = 0
+
+    async def __call__(self, session_id: str, force: bool = False) -> None:
+        self.entered.append(session_id)
+        try:
+            await self.opened.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        self.finished.append(session_id)
+
+
+def _proxy_request(request_id: str, method: str, path: str) -> bytes:
+    return json.dumps({
+        "type": "proxy_request", "request_id": request_id, "method": method, "path": path,
+    }).encode()
+
+
+class TestSessionStopRunsAside:
+    """A stop waits for its child to exit. Run inline behind the proxy lock,
+    17 stops at once took 35 s, and every other request waited behind them."""
+
+    @pytest.fixture
+    async def tunnel(self, client, mock_session_manager):
+        stops = _SlowStops()
+        mock_session_manager.stop_session = stops
+        mock_session_manager.list_sessions = MagicMock(return_value=[])
+        ws = AsyncMock()
+        client._ws = ws
+        yield client, ws, stops
+        stops.opened.set()
+        await asyncio.gather(*client._session_stop_tasks)
+        await client.stop()
+
+    async def test_slow_stops_run_side_by_side_and_other_requests_answer_meanwhile(
+        self, tunnel,
+    ):
+        client, ws, stops = tunnel
+        for i in range(3):
+            frame = _proxy_request(f"r-{i}", "DELETE", f"/api/sessions/s{i}")
+            await asyncio.wait_for(client._handle_control(frame, ws), 1)
+        await _wait_until(lambda: len(stops.entered) == 3)
+
+        list_frame = _proxy_request("r-list", "GET", "/api/sessions")
+        await asyncio.wait_for(client._handle_control(list_frame, ws), 1)
+        assert [(r["request_id"], r["status"]) for r in _control_replies(ws)] == [
+            ("r-list", 200),
+        ]
+
+        stops.opened.set()
+        await _wait_until(lambda: len(_control_replies(ws)) == 4)
+        assert sorted((r["request_id"], r["status"]) for r in _control_replies(ws)[1:]) == [
+            ("r-0", 204), ("r-1", 204), ("r-2", 204),
+        ]
+
+    async def test_shutting_the_relay_down_lets_a_started_stop_finish(self, tunnel):
+        # The manager removes the session before it signals the child, so a
+        # stop cancelled here would leave the child running out of its reach.
+        client, ws, stops = tunnel
+        frame = _proxy_request("r-1", "DELETE", "/api/sessions/s1")
+        await asyncio.wait_for(client._handle_control(frame, ws), 1)
+        await _wait_until(lambda: stops.entered == ["s1"])
+
+        await client.stop()
+        stops.opened.set()
+        await asyncio.gather(*client._session_stop_tasks, return_exceptions=True)
+
+        assert (stops.cancelled, stops.finished) == (0, ["s1"])
+
+
 class _SlowWarmup:
     """``await_model_cache_warmup`` stand-in that holds every version probe
     until ``opened`` is set, the way a model-list refresh waiting on a slow

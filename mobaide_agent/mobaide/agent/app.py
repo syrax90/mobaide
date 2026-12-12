@@ -1037,8 +1037,12 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     def _on_session_created(session) -> None:
         ensure_fanout(app.state, session)
 
-    def _on_session_removed(session_id: str) -> None:
+    async def _on_session_removed(session_id: str) -> None:
         stop_fanout(app.state, session_id)
+        # A stop through REST, the relay or the secure channel ends here, and
+        # so does a session that ended on its own. With its fanout gone,
+        # nothing else tells the session-list streams.
+        await app.state.broadcaster.notify(app.state.session_manager.list_sessions())
 
     app.state.session_manager = SessionManager(
         max_sessions=config.max_sessions,

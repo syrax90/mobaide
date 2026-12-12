@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import signal
 import sys
 import time
 from unittest.mock import Mock, patch
@@ -371,6 +372,35 @@ def test_posix_line_clear_is_the_kill_char_in_canonical_mode() -> None:
         attrs[3] &= ~termios.ICANON
         termios.tcsetattr(fd, termios.TCSANOW, attrs)
         assert backend.line_clear_keys() is None
+    finally:
+        backend.terminate(force=True)
+        backend.close()
+
+
+@skip_if_not_linux
+@pytest.mark.timeout(15)
+@pytest.mark.parametrize(
+    ("force", "hangup", "expected"),
+    [
+        pytest.param(False, False, signal.SIGTERM, id="graceful"),
+        pytest.param(False, True, signal.SIGHUP, id="hangup"),
+        pytest.param(True, True, signal.SIGKILL, id="force-wins-over-hangup"),
+    ],
+)
+def test_terminate_sends_the_signal_its_flags_ask_for(
+    force: bool, hangup: bool, expected: signal.Signals,
+) -> None:
+    """A shell session stops with SIGHUP, every other kind with SIGTERM, and a
+    child that outlives the grace period gets SIGKILL even from a shell
+    session, which asks for the hangup on that call too."""
+    backend = LinuxPtyBackend()
+    backend.spawn(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        cwd=None, env=None, rows=24, cols=80,
+    )
+    try:
+        backend.terminate(force=force, hangup=hangup)
+        assert backend.wait_exit(10.0) == -expected
     finally:
         backend.terminate(force=True)
         backend.close()

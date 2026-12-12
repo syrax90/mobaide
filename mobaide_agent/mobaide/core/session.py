@@ -141,11 +141,17 @@ STARTUP_STALL_MIN_BYTES = 256
 # agent types run a stored CLI, so they keep the watchdog.
 STALL_EXEMPT_KINDS = frozenset({SessionKind.SHELL.value})
 
-# Grace period after the graceful signal (SIGTERM) before escalating to a
-# forceful kill (SIGKILL) during teardown. Interactive login shells and many
-# TUIs ignore SIGTERM and would otherwise keep the PTY slave open, stranding
-# the reader's blocking os.read() and hanging stop() forever. force=True stops
-# skip this grace and kill immediately.
+# Kinds whose graceful signal is SIGHUP, as a closed terminal window sends.
+# An interactive shell ignores SIGTERM, so it would wait out the whole grace
+# period. On SIGHUP it exits at once and hangs up its own jobs, so a job that
+# the user started with ``&`` ends with the session.
+HANGUP_STOP_KINDS = frozenset({SessionKind.SHELL.value})
+
+# Grace period after the graceful signal (SIGTERM, or SIGHUP for
+# HANGUP_STOP_KINDS) before escalating to a forceful kill (SIGKILL) during
+# teardown. Many TUIs ignore SIGTERM and would otherwise keep the PTY slave
+# open, stranding the reader's blocking os.read() and hanging stop() forever.
+# force=True stops skip this grace and kill immediately.
 GRACEFUL_TERM_SECONDS = 2.0
 
 # Poll cadence while waiting for the child to exit after a signal. poll() is a
@@ -405,15 +411,20 @@ class TerminalSession:
             logger.warning("Session %s crashed", self.session_id)
 
     async def _read_in_thread(self, loop: asyncio.AbstractEventLoop) -> None:
-        """The thread path: each read is a blocking job in the default pool."""
-        while self._state == SessionState.RUNNING:
+        """The thread path: each read is a blocking job in the default pool.
+
+        Reading goes on while the session stops, as on the readiness path (see
+        ``_on_pty_output``): on macOS a child that exits with unread output
+        waits in exit until the master is read or closed.
+        """
+        while self._state in (SessionState.RUNNING, SessionState.STOPPING):
             try:
                 data: bytes = await loop.run_in_executor(
                     None, self._backend.read, 4096,
                 )
                 if not data:
                     break
-                self._process_chunk(data)
+                self._on_pty_output(data)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -425,11 +436,11 @@ class TerminalSession:
                 break
 
     def _on_pty_output(self, data: bytes) -> None:
-        """The readiness path's read callback.
+        """Where both I/O paths hand each chunk of PTY output.
 
         Once the session leaves RUNNING, output is read and dropped: a child
         that prints on its way out must not block on a full PTY and miss the
-        SIGTERM grace period.
+        grace period.
         """
         if self._state == SessionState.RUNNING:
             self._process_chunk(data)
@@ -948,12 +959,16 @@ class TerminalSession:
                 await self._await_child_exit(KILL_REAP_SECONDS)
 
     async def _signal_child(self, loop: asyncio.AbstractEventLoop, force: bool) -> None:
-        """SIGTERM, or SIGKILL with ``force``, to the child's process group."""
+        """SIGKILL with ``force``, else the graceful signal, to the child's
+        process group: SIGHUP for ``HANGUP_STOP_KINDS``, SIGTERM otherwise."""
+        hangup = _kind_value(self._config.kind) in HANGUP_STOP_KINDS
         if self._pty_io is not None:
             # ``os.killpg`` does not block, so no pool thread is needed.
-            self._backend.terminate(force)
+            self._backend.terminate(force, hangup=hangup)
         else:
-            await loop.run_in_executor(None, self._backend.terminate, force)
+            await loop.run_in_executor(
+                None, lambda: self._backend.terminate(force, hangup=hangup)
+            )
 
     async def _await_child_exit(self, timeout: float) -> bool:
         """Poll the child until it exits or ``timeout`` elapses; return whether

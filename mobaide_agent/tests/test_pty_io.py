@@ -244,7 +244,7 @@ class _SocketPty:
     def get_pid(self) -> int | None:
         return 4242
 
-    def terminate(self, force: bool = False) -> None:  # noqa: ARG002
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:  # noqa: ARG002
         self._alive = False
 
     def reader_fd(self) -> int:
