@@ -257,8 +257,10 @@ web panel (see "Route and sessions panel" in [web-client.md](web-client.md)).
   `DeepLinkCoordinator.openSession(_:ofAgent:)` switches and opens it over the
   agent's sessions list. `AutoResumeClaim` makes that list skip its one
   auto-resume, so Back stays on the list. During such a switch `RootView`
-  clears the stack with no animation: a push made while the pop to root still
-  animates renders blank screens.
+  clears the stack with no animation. `RootView` reports which root screens
+  are on screen (`rootDidAppear`/`rootDidDisappear`), and `DeepLinkCoordinator`
+  waits until a root shows before it pushes the session: a push made while
+  the clear is still on its way out renders blank screens.
 - **Switch check.** The switch drops the live connection before it can fail.
   So for a drawer action `DeepLinkCoordinator` first asks a fresh agent list
   (`resolveFreshAgent`) whether the agent is still online, as Android does.

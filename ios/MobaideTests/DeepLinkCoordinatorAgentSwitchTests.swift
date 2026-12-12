@@ -372,4 +372,76 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
         XCTAssertNil(harness.coordinator.pendingSessionId)
         XCTAssertEqual(harness.coordinator.pendingAgentId, "agent-2")
     }
+
+    // MARK: - Landing after the switch's stack clear
+
+    /// UIKit finishes the switch's stack clear in a later layout pass, and
+    /// SwiftUI then writes the cleared path over any screen pushed before it.
+    /// So a landing on an empty stack waits for the root to report back; a
+    /// root that screens only cover is not a clear on its way out.
+    func testACrossAgentLandingWaitsForTheClearedRootScreenToReturn() async {
+        let harness = Harness(connectedAgentId: "agent-1")
+        harness.coordinator.rootDidAppear(.agentList)
+        harness.router.navigate(to: .sessionList)
+        harness.router.navigate(to: .sessionDetail(sessionId: "s1"))
+        harness.coordinator.rootDidDisappear(.agentList)
+        harness.holdSwitch()
+        harness.coordinator.start()
+
+        harness.coordinator.openSessions(ofAgent: "agent-1")
+        XCTAssertEqual(harness.router.path, [.sessionList], "a covered root must not hold a landing")
+
+        harness.coordinator.openSession("s9", ofAgent: "agent-2")
+        await waitUntil { harness.switchRequests == ["agent-2"] }
+        // `RootView` clears the stack on the switch's disconnect; the root
+        // screen reports back only after UIKit's next layout pass.
+        harness.router.popToRoot()
+        harness.connectedAgentId = "agent-2"
+        harness.releaseSwitch()
+        harness.yield(.fullyConnected)
+        await waitUntil { !harness.coordinator.isSwitchingAgent }
+        await waitUntil(timeout: .milliseconds(200)) { false }
+        XCTAssertEqual(harness.router.path, [], "a push now would be overwritten by the cleared path")
+        XCTAssertEqual(harness.coordinator.pendingRoute, .sessionDetail(sessionId: "s9"))
+
+        harness.coordinator.rootDidAppear(.agentList)
+        XCTAssertEqual(harness.router.path, [.sessionList, .sessionDetail(sessionId: "s9")])
+        XCTAssertNil(harness.coordinator.pendingRoute)
+        XCTAssertEqual(harness.switchRequests, ["agent-2"])
+    }
+
+    /// A login shows the new root before the old one reports gone, so the
+    /// old root's report must not hold a landing while the new one shows.
+    func testARootSwapDoesNotHoldALanding() {
+        let harness = Harness(connectedAgentId: "agent-1")
+        harness.coordinator.rootDidAppear(.login)
+        harness.coordinator.rootDidAppear(.agentList)
+        harness.coordinator.rootDidDisappear(.login)
+
+        harness.coordinator.handleTap(sessionId: "s1", agentId: "agent-1")
+
+        XCTAssertEqual(harness.router.path, [.sessionDetail(sessionId: "s1")])
+        XCTAssertNil(harness.coordinator.pendingRoute)
+    }
+
+    /// SwiftUI can report one root's appearance twice, or its departure
+    /// twice. Neither may skew the guard: a gone root must still hold the
+    /// landing, and a root that is back must release it.
+    func testARepeatedRootReportDoesNotSkewTheLandingGuard() {
+        let harness = Harness(connectedAgentId: "agent-1")
+        harness.coordinator.rootDidAppear(.agentList)
+        harness.coordinator.rootDidAppear(.agentList)
+        harness.coordinator.rootDidDisappear(.agentList)
+
+        harness.coordinator.handleTap(sessionId: "s1", agentId: "agent-1")
+
+        XCTAssertEqual(harness.router.path, [], "the root is gone, so a push now races the clear")
+        XCTAssertEqual(harness.coordinator.pendingRoute, .sessionDetail(sessionId: "s1"))
+
+        harness.coordinator.rootDidDisappear(.agentList)
+        harness.coordinator.rootDidAppear(.agentList)
+
+        XCTAssertEqual(harness.router.path, [.sessionDetail(sessionId: "s1")])
+        XCTAssertNil(harness.coordinator.pendingRoute)
+    }
 }

@@ -52,6 +52,11 @@ final class DeepLinkCoordinator {
     /// through `userOnly` back to `fullyConnected` itself, which re-enters
     /// `replayIfReady()` — without this a failing switch would restart forever.
     @ObservationIgnored private var switchAttempted = false
+    /// The root screens on screen, nil until `RootView` reports one. A set, so
+    /// a repeated report or a login (new root shown before the old is gone)
+    /// cannot skew it. An empty stack with no root on screen is a clear still
+    /// on its way out: the landing waits (see `RootView`).
+    @ObservationIgnored private var rootsOnScreen: Set<Route>?
 
     init(
         router: Router,
@@ -126,11 +131,9 @@ final class DeepLinkCoordinator {
     }
 
     /// A switch that opens something over the new agent's list spends that
-    /// list's auto-resume, so Back to the list does not bounce the user into a
-    /// session again. Any other switch leaves the list to resume: a tapped
-    /// alert opens its session over the agent list, so no sessions list is
-    /// built under it to claim. Set before the switch: the list can be built
-    /// as soon as it lands.
+    /// list's auto-resume, so Back does not bounce the user into a session.
+    /// Any other switch leaves it to resume. Set before the switch: the list
+    /// can be built as soon as it lands.
     private func claimAutoResume(agentId: String?, overList: Bool) {
         guard let agentId, agentId != connectedAgentId() else { return }
         if overList {
@@ -141,6 +144,15 @@ final class DeepLinkCoordinator {
     }
 
     func clearSwitchError() { switchError = nil }
+
+    func rootDidAppear(_ root: Route) {
+        rootsOnScreen = (rootsOnScreen ?? []).union([root])
+        replayIfReady()
+    }
+
+    func rootDidDisappear(_ root: Route) {
+        rootsOnScreen = (rootsOnScreen ?? []).subtracting([root])
+    }
 
     private func onAuthState(_ state: AuthState) {
         latestAuthState = state
@@ -182,6 +194,7 @@ final class DeepLinkCoordinator {
             startAgentSwitch(to: wanted)
             return
         }
+        if router.path.isEmpty, rootsOnScreen?.isEmpty == true { return }
         let overList = pendingOverList
         clearPendingTap()
         switch route {

@@ -1,14 +1,9 @@
 import SwiftUI
 
-/// The terminal's left drawer (Herdr's sidebar): a tree of the account's
-/// agents (web `SessionsPanel`), each online one with its sessions grouped by
-/// workspace, for one-tap switching or stopping, and a "+" to start a session
-/// on any online agent or in any of its workspaces. Stateless apart from the
-/// model: the drawer host owns open/closed and every navigation.
-///
-/// `departingSessionId` is a session already stopped from this panel whose row
-/// may still be listed until the agent's push drops it: it is dimmed and inert
-/// meanwhile, as is the row of a stop still in flight.
+/// The terminal's left drawer: a tree of the account's agents with their
+/// sessions by workspace. Stateless apart from the model: the host owns
+/// open/closed and navigation. `departingSessionId` is a stopped session whose
+/// row may still be listed: dimmed and inert, as is a stop in flight.
 struct SessionsPanel: View {
     let model: SessionsPanelModel
     let currentSessionId: String
@@ -30,9 +25,17 @@ struct SessionsPanel: View {
     let onClose: () -> Void
 
     @Environment(\.mobaideColors) private var colors
+    /// The user scrolled the tree since the drawer opened: they are heading
+    /// elsewhere, so a list that arrives later no longer pulls it back.
+    @State private var draggedSinceOpen = false
+    /// Another agent's list arrived while the drawer shows: the row is
+    /// centred again once the tree's rows stop changing.
+    @State private var recentreOnSettle = false
 
     /// How long the selection frame takes to move, and a stopped row to fade out.
     static let selectionAnimation = Animation.easeInOut(duration: 0.25)
+    /// Longer than `selectionAnimation`, which also inserts the rows.
+    static let settleDelay = Duration.milliseconds(350)
 
     var body: some View {
         let rows = model.rows(departingSessionId: departingSessionId)
@@ -41,7 +44,9 @@ struct SessionsPanel: View {
             PixelDivider()
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
+                    // Not lazy: a lazy stack re-estimates row heights when rows
+                    // change during a scroll and can loop its layout forever.
+                    VStack(alignment: .leading, spacing: 8) {
                         ForEach(rows) { row in
                             rowView(row)
                         }
@@ -56,14 +61,31 @@ struct SessionsPanel: View {
                 }
                 // The selection can move without a tap (a stop hands it to the
                 // nearest session), and the tree may hold other agents above it.
-                // Centred: with no anchor the lazy stack scrolls by estimated
-                // row heights and can leave the row half under the edge.
+                // Centred, so the headers above the row show too.
                 .onChange(of: currentSessionId) { _, id in
+                    recentreOnSettle = false
                     withAnimation(Self.selectionAnimation) { proxy.scrollTo(currentRowId(id), anchor: .center) }
                 }
                 .onChange(of: isOpen, initial: true) { _, open in
-                    if open { proxy.scrollTo(currentRowId(currentSessionId), anchor: .center) }
+                    recentreOnSettle = false
+                    guard open else { return }
+                    draggedSinceOpen = false
+                    proxy.scrollTo(currentRowId(currentSessionId), anchor: .center)
                 }
+                // Another agent's list can arrive after the drawer opens and
+                // push the row down the tree. The row is centred again once the
+                // new rows have finished their animation, not while they move.
+                .onChange(of: model.agentListings) { _, _ in
+                    if isOpen, !draggedSinceOpen { recentreOnSettle = true }
+                }
+                .task(id: recentreOnSettle ? rows.map(\.id) : nil) {
+                    guard recentreOnSettle else { return }
+                    do { try await Task.sleep(for: Self.settleDelay) } catch { return }
+                    recentreOnSettle = false
+                    if !draggedSinceOpen { proxy.scrollTo(currentRowId(currentSessionId), anchor: .center) }
+                }
+                // iOS 18 and later only: the drawer closes with a drag over this list.
+                .modifier(UserScrollPhase(onStart: { draggedSinceOpen = true }, onEnd: { _ in }, dragFallback: false))
             }
         }
         .onChange(of: currentSessionId, initial: true) { _, id in

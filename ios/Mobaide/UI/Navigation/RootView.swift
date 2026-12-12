@@ -57,10 +57,10 @@ struct RootView: View {
                 }
         }
         .onChange(of: authStateModel.state) { previous, next in
-            // A switch the user asked for (a drawer row, an alert) pushes its
-            // target as soon as the new agent connects. A pop animation still
-            // running then leaves the pushed screens blank, so the clear that
-            // the switch causes is not animated.
+            // UIKit finishes this clear in a later layout pass, and SwiftUI
+            // then writes the cleared stack back over any screen pushed before
+            // that, leaving blank screens. So the clear is not animated, and
+            // the coordinator pushes only once the root is back (`rootDidAppear`).
             guard deepLink.isSwitchingAgent else {
                 router.handleTransition(from: previous, to: next)
                 return
@@ -78,8 +78,12 @@ struct RootView: View {
         switch authStateModel.state {
         case .unauthenticated:
             LoginScreen()
+                .onAppear { deepLink.rootDidAppear(.login) }
+                .onDisappear { deepLink.rootDidDisappear(.login) }
         case .userOnly, .fullyConnected, .incompatibleServer:
             AgentListScreen()
+                .onAppear { deepLink.rootDidAppear(.agentList) }
+                .onDisappear { deepLink.rootDidDisappear(.agentList) }
         }
     }
 

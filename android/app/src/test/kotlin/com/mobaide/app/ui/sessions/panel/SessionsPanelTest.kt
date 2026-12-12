@@ -1,6 +1,8 @@
 package com.mobaide.app.ui.sessions.panel
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -12,13 +14,17 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.isNotDisplayed
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.ui.theme.MobaideTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -93,12 +99,19 @@ class SessionsPanelTest {
         currentSessionId: String = "s1",
         departingSessionId: String? = null,
         open: Boolean = true,
+    ): Recorder = setPanel(mutableStateOf(state), currentSessionId, departingSessionId, open)
+
+    private fun setPanel(
+        state: State<SessionsPanelUiState>,
+        currentSessionId: String = "s1",
+        departingSessionId: String? = null,
+        open: Boolean = true,
     ): Recorder {
         val recorder = Recorder()
         composeRule.setContent {
             MobaideTheme(darkTheme = true) {
                 SessionsPanel(
-                    state = state,
+                    state = state.value,
                     currentSessionId = currentSessionId,
                     open = open,
                     onSelectSession = { recorder.selected += it },
@@ -269,6 +282,58 @@ class SessionsPanelTest {
         assertEquals("stop must not double as a switch or close", emptyList<String>(), recorder.selected)
         assertEquals(emptyList<String>(), recorder.opened)
         assertEquals(0, recorder.closes)
+    }
+
+    @Test
+    fun anotherAgentsListArrivingAboveTheCurrentRow_bringsTheRowBackIntoView() {
+        // The drawer opens while the agent above the connected one still
+        // connects; its list arrives afterwards and pushes the row down the tree.
+        val state = mutableStateOf(SessionsPanelUiState(agents = listOf(node("a3", "server", synced = false), desktop)))
+        setPanel(state)
+        composeRule.onNodeWithTag(sessionsPanelRowTag("s1")).assertIsDisplayed()
+
+        state.value = SessionsPanelUiState(
+            agents = listOf(node("a3", "server", sessions = (1..20).map { session("t$it", cwd = "/p/app") }), desktop),
+        )
+
+        composeRule.onNodeWithTag(sessionsPanelRowTag("s1")).assertIsDisplayed().assertIsSelected()
+    }
+
+    @Test
+    fun aListArrivingAfterTheUserDraggedTheDrawer_doesNotPullTheListBackToTheCurrentRow() {
+        val state = mutableStateOf(SessionsPanelUiState(agents = listOf(node("a3", "server", synced = false), desktop)))
+        setPanel(state)
+        composeRule.onNodeWithTag(sessionsPanelRowTag("s1")).assertIsDisplayed()
+
+        composeRule.onNodeWithTag(SESSIONS_PANEL_TAG).performTouchInput { swipeDown() }
+        state.value = SessionsPanelUiState(
+            agents = listOf(node("a3", "server", sessions = (1..20).map { session("t$it", cwd = "/p/app") }), desktop),
+        )
+
+        assertTrue(
+            "a user who dragged the list is heading elsewhere",
+            composeRule.onNodeWithTag(sessionsPanelRowTag("s1")).isNotDisplayed(),
+        )
+        composeRule.onNodeWithTag(sessionsPanelAgentTag("a3")).assertIsDisplayed()
+    }
+
+    @Test
+    fun theRevealedRow_landsCentred_soItsAgentAndWorkspaceHeadersStayInView() {
+        // Long agents above and below the current row: a reveal that put the
+        // row flush at the top edge would scroll its own headers out of view.
+        setPanel(
+            SessionsPanelUiState(
+                agents = listOf(
+                    node("a3", "server", sessions = (1..20).map { session("t$it", cwd = "/p/app") }),
+                    desktop,
+                    node("a4", "nas", sessions = (1..20).map { session("u$it", cwd = "/p/app") }),
+                ),
+            ),
+        )
+
+        composeRule.onNodeWithTag(sessionsPanelRowTag("s1")).assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithTag(sessionsPanelGroupTag("a1", "w:app")).assertIsDisplayed()
+        composeRule.onNodeWithTag(sessionsPanelAgentTag("a1")).assertIsDisplayed()
     }
 
     @Test

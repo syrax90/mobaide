@@ -334,39 +334,3 @@ private final class ScrollTracker {
 private final class PressTracker {
     var heldLong = false
 }
-
-/// Reports a user scroll: its start, and its end once any fling has stopped
-/// (iOS 18 scroll phases). Programmatic scrolls are not reported. iOS 17 has
-/// no phases: a drag stands in, and its end is flagged as a possible fling.
-private struct UserScrollPhase: ViewModifier {
-    let onStart: () -> Void
-    let onEnd: (_ flung: Bool) -> Void
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollPhaseChange { old, new in
-                let wasUser = Self.isUser(old)
-                let isUser = Self.isUser(new)
-                if isUser, !wasUser {
-                    onStart()
-                } else if wasUser, !isUser {
-                    onEnd(false)
-                }
-            }
-        } else {
-            content.simultaneousGesture(
-                DragGesture(minimumDistance: 6)
-                    .onChanged { _ in onStart() }
-                    .onEnded { _ in onEnd(true) }
-            )
-        }
-    }
-
-    @available(iOS 18.0, *)
-    private static func isUser(_ phase: ScrollPhase) -> Bool {
-        switch phase {
-        case .tracking, .interacting, .decelerating: return true
-        default: return false
-        }
-    }
-}

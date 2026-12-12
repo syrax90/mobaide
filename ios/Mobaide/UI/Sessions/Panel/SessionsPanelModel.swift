@@ -1,10 +1,9 @@
 import Foundation
 import Observation
 
-/// State for the terminal's sessions drawer: a tree of the account's agents
-/// (web `SessionsPanel`), each online one with its sessions grouped by
-/// workspace. The connected agent's lists are the bus-fed repository caches;
-/// every other online agent's lists come from its own events channel, held
+/// State for the terminal's sessions drawer: a tree of the account's agents,
+/// each online one with its sessions by workspace. The connected agent's lists
+/// are the bus-fed caches; other agents' come from their own channels, held
 /// through `OtherAgentChannels` while the drawer is open.
 @MainActor
 @Observable
@@ -37,7 +36,7 @@ final class SessionsPanelModel {
         var label: String { workspace ?? "Other folders" }
     }
 
-    /// One line of the tree, flattened so one lazy list shows it.
+    /// One line of the tree, flattened so one list shows it.
     enum Row: Equatable, Identifiable {
         case agent(AgentNode, expanded: Bool)
         case note(agentId: String, text: String)
@@ -61,6 +60,12 @@ final class SessionsPanelModel {
     struct StopTarget: Equatable {
         let agentId: String
         let sessionId: String
+    }
+
+    /// An agent of the tree and whether its snapshot has arrived.
+    struct AgentListing: Equatable {
+        let agentId: String
+        let synced: Bool
     }
 
     private(set) var sessions: [SessionResponse] = []
@@ -149,6 +154,17 @@ final class SessionsPanelModel {
             )
         }
         return nodes
+    }
+
+    /// An agent whose list arrives after the drawer opens pushes every row
+    /// below it down the tree.
+    var agentListings: [AgentListing] {
+        tree.map { node in
+            AgentListing(
+                agentId: node.agentId,
+                synced: node.connected ? synced : otherAgentChannels.states[node.agentId]?.synced == true
+            )
+        }
     }
 
     /// `departingSessionId` is the connected agent's stopped session whose row
@@ -332,11 +348,9 @@ final class SessionsPanelModel {
         let nextSessionId: String?
     }
 
-    /// The row disappears through its agent's `sessions.changed` push, so a
-    /// success needs no refetch here. One stop at a time across the whole
-    /// panel: every stop control is disabled while one is in flight, and a
-    /// second call returns nil. A 404 means the session is already gone, so
-    /// it counts as stopped. `agentId` nil is the connected agent.
+    /// The row disappears through its agent's `sessions.changed` push, so no
+    /// refetch. One stop at a time across the panel: a second call returns
+    /// nil. A 404 counts as stopped. `agentId` nil is the connected agent.
     func stopSession(
         _ id: String,
         agentId: String? = nil,

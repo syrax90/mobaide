@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +67,7 @@ import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.theme.chromeCaps
 import com.mobaide.app.ui.theme.pixel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 const val SESSIONS_PANEL_TAG = "sessions_panel"
 const val SESSIONS_PANEL_CLOSE_TAG = "sessions_panel_close"
@@ -141,6 +146,9 @@ private fun panelItems(
     }
 }
 
+/** How long the drawer waits for the layout of a new item list before it gives up the reveal. */
+private const val REVEAL_LAYOUT_WAIT_MS = 1_000L
+
 /**
  * The session screens' left drawer (Herdr's sidebar): a tree of the account's
  * agents, each with its sessions under their workspaces, for one-tap switching,
@@ -189,18 +197,41 @@ fun SessionsPanel(
     }
 
     val listState = rememberLazyListState()
-    // The selection can move without a tap (a stop hands it to the nearest
-    // session), and other agents above it can push it down the tree, so bring
-    // the current row into view whenever the drawer opens or the row moves.
     val selectedIndex = items.indexOfFirst { it is PanelItem.SessionItem && it.selected }
-    LaunchedEffect(currentSessionId, open, selectedIndex >= 0) {
-        if (!open || selectedIndex < 0) return@LaunchedEffect
-        val layout = snapshotFlow { listState.layoutInfo }.first { it.visibleItemsInfo.isNotEmpty() }
-        val shown = layout.visibleItemsInfo.firstOrNull { it.index == selectedIndex }
+    val selectedKey = items.getOrNull(selectedIndex)?.key
+    val itemCount = items.size
+    suspend fun revealSelected() {
+        if (!open || selectedIndex < 0) return
+        // The layout of these items: one from before an agent's list arrived
+        // holds other rows.
+        val layout = withTimeoutOrNull(REVEAL_LAYOUT_WAIT_MS) {
+            snapshotFlow { listState.layoutInfo }
+                .first { it.totalItemsCount == itemCount && it.visibleItemsInfo.isNotEmpty() }
+        } ?: return
+        val shown = layout.visibleItemsInfo.firstOrNull { it.key == selectedKey }
         val fullyShown = shown != null && shown.offset >= layout.viewportStartOffset &&
             shown.offset + shown.size <= layout.viewportEndOffset
-        if (!fullyShown) listState.animateScrollToItem(selectedIndex)
+        if (fullyShown) return
+        // Centred, as on iOS, so the headers above the row stay in view.
+        val rowSize = shown?.size ?: layout.visibleItemsInfo.first().size
+        listState.animateScrollToItem(selectedIndex, -(layout.viewportSize.height - rowSize) / 2)
     }
+    // The selection can move without a tap (a stop hands it to the nearest
+    // session), so bring the current row into view whenever the drawer opens
+    // or the row moves.
+    LaunchedEffect(currentSessionId, open, selectedIndex >= 0) { revealSelected() }
+    // Another agent's list can arrive above the row after the drawer opens and
+    // push it down the tree. A user who has dragged the list since the open is
+    // heading elsewhere, so an arrival no longer pulls it back.
+    var draggedSinceOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(open) { if (open) draggedSinceOpen = false }
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) draggedSinceOpen = true
+        }
+    }
+    val agentListings = state.agents.map { it.agentId to it.synced }
+    LaunchedEffect(agentListings) { if (!draggedSinceOpen) revealSelected() }
     Column(
         modifier = modifier
             .fillMaxHeight()
