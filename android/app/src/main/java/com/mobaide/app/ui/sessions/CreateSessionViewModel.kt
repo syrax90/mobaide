@@ -1223,10 +1223,12 @@ class CreateSessionViewModel @Inject constructor(
         }
     }
 
+    /** Picks a stored workspace and moves on to the mode step in the same tap. */
     fun selectWorkspace(name: String) {
         _uiState.update {
             val isGit = it.workspaces.firstOrNull { p -> p.name == name }?.is_git == true
             it.withBaseBranchesFor(name).copy(
+                step = CreateSessionStep.ModePick,
                 selection = WorkspaceSelection.Stored(name),
                 customPathDraft = "",
                 customPathError = null,
@@ -1241,10 +1243,13 @@ class CreateSessionViewModel @Inject constructor(
      * Called after `WorkspacesViewModel.workspaceCreated` emits — uses the new
      * workspace's own `is_git` directly rather than looking it up in
      * `state.workspaces`, which has not yet been refreshed by the
-     * `AgentEvent.WorkspacesChanged` bus event.
+     * `AgentEvent.WorkspacesChanged` bus event. A save made from the workspace
+     * step counts as picking the new workspace, so the wizard moves on to the
+     * mode step.
      */
     fun onWorkspaceCreated(workspace: WorkspaceInfo) = _uiState.update {
         it.withBaseBranchesFor(workspace.name).copy(
+            step = if (it.step == CreateSessionStep.WorkspaceSelect) CreateSessionStep.ModePick else it.step,
             selection = WorkspaceSelection.Stored(workspace.name),
             customPathDraft = "",
             customPathError = null,
@@ -1304,7 +1309,15 @@ class CreateSessionViewModel @Inject constructor(
         )
     }
 
-    fun pickRecentCustomPath(path: String) = setCustomPathDraft(path)
+    /**
+     * A recent path was launched before, so picking it moves on to the mode
+     * step at once; one that no longer validates stays in the field under its
+     * error instead.
+     */
+    fun pickRecentCustomPath(path: String) {
+        setCustomPathDraft(path)
+        confirmWorkspace()
+    }
 
     fun onCustomPathFocusChange(focused: Boolean) = customPathSuggestions.onFocusChange(focused)
 
@@ -1330,6 +1343,7 @@ class CreateSessionViewModel @Inject constructor(
         }
     }
 
+    /** The custom-path Continue button: moves on only while the typed path validates. */
     fun confirmWorkspace() = _uiState.update { state ->
         when (val sel = state.selection) {
             is WorkspaceSelection.Stored -> state.copy(step = CreateSessionStep.ModePick)

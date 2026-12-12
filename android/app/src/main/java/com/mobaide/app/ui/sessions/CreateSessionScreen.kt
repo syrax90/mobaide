@@ -665,12 +665,9 @@ private fun WizardDragHandle(label: String, dragging: Boolean, modifier: Modifie
 }
 
 /**
- * Workspace step. Each stored workspace is a card: tap selects it, the handle drags
- * it. The order saved is the agent's own workspace order, so every client shows
- * it. "Custom path…" and "Create new workspace…" stay last and do not move.
- *
- * A LazyColumn rather than the config steps' scrolling Column, so a drag near
- * the top or bottom edge scrolls the list.
+ * Workspace step. The saved order is the agent's own workspace order, so every
+ * client shows it; "Custom path…" and "Create new workspace…" stay last.
+ * A LazyColumn rather than a scrolling Column, so a drag near an edge scrolls.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -706,12 +703,7 @@ private fun WorkspaceSelectStep(
     }
     val reorderable = display.size > 1
     val selectedName = (state.selection as? WorkspaceSelection.Stored)?.name
-    val canContinue = when (val sel = state.selection) {
-        is WorkspaceSelection.Stored -> true
-        is WorkspaceSelection.CustomPath ->
-            state.customPathDraft.isNotBlank() && state.customPathError == null
-        WorkspaceSelection.None -> false
-    }
+    val canContinue = state.customPathDraft.isNotBlank() && state.customPathError == null
 
     LazyColumn(
         state = listState,
@@ -803,14 +795,16 @@ private fun WorkspaceSelectStep(
                 }
             }
         }
-        item(key = "workspace_continue") {
-            PixelButton(
-                style = PixelButtonStyle.Primary,
-                onClick = onContinue,
-                enabled = canContinue,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Continue")
+        if (customPathSelected) {
+            item(key = "workspace_continue") {
+                PixelButton(
+                    style = PixelButtonStyle.Primary,
+                    onClick = onContinue,
+                    enabled = canContinue,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Continue")
+                }
             }
         }
     }
