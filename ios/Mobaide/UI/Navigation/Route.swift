@@ -10,7 +10,10 @@ enum Route: Hashable, Sendable {
     case agentList
     case sessionList
     case sessionDetail(sessionId: String)
-    case createSession
+    /// The create-session wizard. With a workspace the agent lists, it opens
+    /// on the mode step with that workspace chosen (the sessions drawer's "+"
+    /// on a workspace).
+    case createSession(workspace: String? = nil)
     /// The create-session wizard opened straight on Auto Scan config for one
     /// stored workspace (the Workspaces screen shortcut). iOS-only — Android has
     /// no equivalent entry point.

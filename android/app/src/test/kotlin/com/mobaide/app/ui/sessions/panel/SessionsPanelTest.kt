@@ -1,7 +1,10 @@
 package com.mobaide.app.ui.sessions.panel
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -11,9 +14,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionResponse
+import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.ui.theme.MobaideTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -23,10 +26,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * The terminal drawer's content: session rows, the current-row rule (tap =
- * close, not a self-switch), the agents section's online gate, and the two
- * shortcuts. Stateless, so every test renders one [SessionsPanelUiState] and
- * records the callbacks.
+ * The session screens' drawer: the agent → workspace → session tree, the
+ * current-row rule (tap = close, not a self-switch), which actions reach the
+ * connected agent and which another one, the folds, and the stop controls.
+ * Stateless, so every test renders one [SessionsPanelUiState] and records the
+ * callbacks.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w360dp-h800dp-xxhdpi")
@@ -37,31 +41,50 @@ class SessionsPanelTest {
 
     private fun session(
         id: String,
+        cwd: String? = null,
         title: String? = null,
-        workspace: String? = null,
         kind: SessionKind = SessionKind.Claude,
-        attention: String? = null,
         state: String = "running",
-        activity: String? = null,
     ): SessionResponse = SessionResponse(
         session_id = id,
         state = state,
         created_at = "2026-01-01T00:00:00Z",
+        cwd = cwd,
         title = title,
-        workspace_name = workspace,
         kind = kind,
-        attention = attention,
-        activity = activity,
     )
 
-    private fun agent(id: String, name: String, online: Boolean): AgentSummaryResponse =
-        AgentSummaryResponse(agent_id = id, name = name, online = online, created_at = "")
+    private val workspaces = listOf(
+        WorkspaceInfo(name = "app", path = "/p/app"),
+        WorkspaceInfo(name = "api", path = "/p/api", order = 1),
+    )
+
+    private fun node(
+        id: String,
+        name: String,
+        online: Boolean = true,
+        current: Boolean = false,
+        synced: Boolean = true,
+        sessions: List<SessionResponse> = emptyList(),
+        blockMessage: String? = null,
+    ) = PanelAgentNode(
+        agentId = id,
+        name = name,
+        online = online,
+        current = current,
+        synced = synced,
+        blockMessage = blockMessage,
+        sessions = sessions,
+        groups = if (synced) groupSessionsByWorkspace(sessions, workspaces) else emptyList(),
+    )
 
     private class Recorder {
-        val selectedSessions = mutableListOf<String>()
-        val selectedAgents = mutableListOf<String>()
+        val selected = mutableListOf<String>()
+        val opened = mutableListOf<String>()
         val stops = mutableListOf<String>()
-        var creates = 0
+        val creates = mutableListOf<Pair<String, String?>>()
+        val toggles = mutableListOf<String>()
+        val reveals = mutableListOf<String>()
         var closes = 0
     }
 
@@ -69,6 +92,7 @@ class SessionsPanelTest {
         state: SessionsPanelUiState,
         currentSessionId: String = "s1",
         departingSessionId: String? = null,
+        open: Boolean = true,
     ): Recorder {
         val recorder = Recorder()
         composeRule.setContent {
@@ -76,10 +100,13 @@ class SessionsPanelTest {
                 SessionsPanel(
                     state = state,
                     currentSessionId = currentSessionId,
-                    onSelectSession = { recorder.selectedSessions += it },
-                    onStopSession = { recorder.stops += it.session_id },
-                    onCreateSession = { recorder.creates += 1 },
-                    onSelectAgent = { recorder.selectedAgents += it.agent_id },
+                    open = open,
+                    onSelectSession = { recorder.selected += it },
+                    onOpenOtherSession = { agentId, sessionId -> recorder.opened += "$agentId/$sessionId" },
+                    onStopSession = { agentId, session -> recorder.stops += "$agentId/${session.session_id}" },
+                    onCreateSession = { agentId, workspace -> recorder.creates += agentId to workspace },
+                    onToggleFold = { recorder.toggles += it },
+                    onRevealGroup = { recorder.reveals += it },
                     onClose = { recorder.closes += 1 },
                     departingSessionId = departingSessionId,
                 )
@@ -88,120 +115,167 @@ class SessionsPanelTest {
         return recorder
     }
 
-    private val twoSessions = SessionsPanelUiState(
+    private val desktop = node(
+        "a1", "desktop", current = true,
         sessions = listOf(
-            session("s1", title = "fix: login", workspace = "app", attention = "awaiting_permission"),
-            session("s2", workspace = "api", kind = SessionKind.Codex),
+            session("s1", cwd = "/p/app", title = "fix: login"),
+            session("s2", cwd = "/p/api", kind = SessionKind.Codex),
         ),
-        synced = true,
-        agents = listOf(agent("a1", "desktop", online = true)),
-        connectedAgentId = "a1",
     )
+    private val server = node("a3", "server", sessions = listOf(session("t1", cwd = "/p/app")))
+    private val laptop = node("a2", "laptop", online = false, synced = false)
+    private val tree = SessionsPanelUiState(agents = listOf(desktop, laptop, server))
 
     @Test
     fun aDepartingRow_isInert_whileTheOthersStayLive() {
-        val recorder = setPanel(twoSessions, currentSessionId = "s2", departingSessionId = "s1")
+        val recorder = setPanel(tree, currentSessionId = "s2", departingSessionId = "s1")
 
         // The stopped session's row lingers until the agent's push drops it;
         // reopening or re-stopping it would only reach a dead session.
         composeRule.onNodeWithTag(sessionsPanelRowTag("s1")).performClick()
-        assertEquals(emptyList<String>(), recorder.selectedSessions)
+        assertEquals(emptyList<String>(), recorder.selected)
         composeRule.onNodeWithTag(sessionsPanelStopTag("s1")).assertIsNotEnabled()
         composeRule.onNodeWithTag(sessionsPanelStopTag("s2")).assertIsEnabled()
         composeRule.onNodeWithTag(sessionsPanelRowTag("s2")).assertIsSelected()
     }
 
     @Test
-    fun tappingAnotherRow_switches_andTappingTheCurrentRow_onlyCloses() {
-        val recorder = setPanel(twoSessions)
+    fun rows_switchOnThisAgent_closeOnTheCurrentOne_andOpenThroughASwitchOnAnother() {
+        val recorder = setPanel(tree)
 
         composeRule.onNodeWithTag(sessionsPanelRowTag("s2")).performClick()
-        assertEquals(listOf("s2"), recorder.selectedSessions)
-        assertEquals(0, recorder.closes)
+        assertEquals(listOf("s2"), recorder.selected)
 
         composeRule.onNodeWithTag(sessionsPanelRowTag("s1")).performClick()
-        assertEquals("the current session must not be re-opened on top of itself", listOf("s2"), recorder.selectedSessions)
+        assertEquals("the current session must not be re-opened on top of itself", listOf("s2"), recorder.selected)
         assertEquals(1, recorder.closes)
+
+        composeRule.onNodeWithTag(sessionsPanelRowTag("t1")).performClick()
+        assertEquals(listOf("a3/t1"), recorder.opened)
+        assertEquals(listOf("s2"), recorder.selected)
     }
 
     @Test
-    fun connectedAgentLine_namesTheAgent_andListsOnlyTheOthers() {
+    fun anInFlightSwitch_labelsItsTarget_andFreezesEveryOtherAgentsActions() {
+        val recorder = setPanel(tree.copy(switchingAgentId = "a3"))
+
+        composeRule.onNodeWithTag(sessionsPanelAgentTag("a3")).assert(hasText("Connecting…", substring = true))
+        composeRule.onNodeWithTag(sessionsPanelRowTag("t1")).assertIsNotEnabled().performClick()
+        composeRule.onNodeWithTag(sessionsPanelAgentAddTag("a3")).assertIsNotEnabled().performClick()
+        assertEquals("a second switch must not race the first", emptyList<String>(), recorder.opened)
+        assertEquals(emptyList<Pair<String, String?>>(), recorder.creates)
+
+        // This agent's own rows need no switch.
+        composeRule.onNodeWithTag(sessionsPanelRowTag("s2")).assertIsEnabled()
+    }
+
+    @Test
+    fun tree_offersNewSessionsOnOnlineAgents_andInTheirConfiguredWorkspacesOnly() {
         val recorder = setPanel(
-            twoSessions.copy(
+            tree.copy(
                 agents = listOf(
-                    agent("a1", "desktop", online = true),
-                    agent("a2", "laptop", online = false),
-                    agent("a3", "server", online = true),
+                    desktop.copy(
+                        sessions = desktop.sessions + session("s3", cwd = "/elsewhere/tool"),
+                        groups = groupSessionsByWorkspace(
+                            desktop.sessions + session("s3", cwd = "/elsewhere/tool"),
+                            workspaces,
+                        ),
+                    ),
+                    laptop,
+                    server,
                 ),
             ),
         )
 
-        composeRule.onNodeWithText("desktop").assertIsDisplayed()
-        composeRule.onNodeWithTag(sessionsPanelAgentTag("a1")).assertDoesNotExist()
+        // An offline agent is a muted header: no fold, no "+".
+        composeRule.onNodeWithTag(sessionsPanelAgentTag("a2")).assertIsNotEnabled().assert(hasText("Offline", substring = true))
+        composeRule.onNodeWithTag(sessionsPanelAgentAddTag("a2")).assertDoesNotExist()
 
-        composeRule.onNodeWithTag(sessionsPanelAgentTag("a2")).assertIsDisplayed().assertIsNotEnabled()
-        composeRule.onNodeWithTag(sessionsPanelAgentTag("a2")).assert(hasText("Offline"))
-        composeRule.onNodeWithTag(sessionsPanelAgentTag("a2")).performClick()
-        assertEquals("an offline agent cannot be connected to", emptyList<String>(), recorder.selectedAgents)
+        composeRule.onNodeWithTag(sessionsPanelAgentAddTag("a1")).performClick()
+        composeRule.onNodeWithTag(sessionsPanelGroupAddTag("a1", "w:api")).performClick()
+        composeRule.onNodeWithTag(sessionsPanelGroupAddTag("a3", "w:app")).performClick()
+        assertEquals(listOf("a1" to null, "a1" to "api", "a3" to "app"), recorder.creates)
 
-        composeRule.onNodeWithTag(sessionsPanelAgentTag("a3")).assertIsEnabled().performClick()
-        assertEquals(listOf("a3"), recorder.selectedAgents)
+        // A folder outside every workspace has no workspace to start in.
+        composeRule.onNodeWithText("Other folders").assertIsDisplayed()
+        composeRule.onNodeWithTag(sessionsPanelGroupAddTag("a1", OTHER_GROUP_KEY)).assertDoesNotExist()
+        composeRule.onNodeWithTag(sessionsPanelGroupTag("a1", OTHER_GROUP_KEY)).assertIsEnabled()
+        // An empty configured workspace still offers "+", but has nothing to fold:
+        // a plain label, not a disabled control.
+        composeRule.onNodeWithTag(sessionsPanelGroupTag("a3", "w:api"))
+            .assertHasNoClickAction()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Disabled))
+        composeRule.onNodeWithTag(sessionsPanelGroupAddTag("a3", "w:api")).assertIsEnabled()
     }
 
     @Test
-    fun inFlightSwitch_labelsItsTarget_andFreezesTheOtherAgents() {
-        val recorder = setPanel(
-            twoSessions.copy(
+    fun folds_hideTheirRows_andReportTheirKeys() {
+        val recorder = setPanel(tree.copy(collapsed = setOf("a3", sessionsPanelGroupFoldKey("a1", "w:api"))))
+
+        composeRule.onNodeWithTag(sessionsPanelRowTag("t1")).assertDoesNotExist()
+        composeRule.onNodeWithTag(sessionsPanelRowTag("s2")).assertDoesNotExist()
+        composeRule.onNodeWithTag(sessionsPanelRowTag("s1")).assertIsDisplayed()
+
+        composeRule.onNodeWithTag(sessionsPanelAgentTag("a3")).performClick()
+        composeRule.onNodeWithTag(sessionsPanelGroupTag("a1", "w:api")).performClick()
+        assertEquals(listOf("a3", "a1/w:api"), recorder.toggles)
+        // The open drawer unfolds the group of the session on screen.
+        assertEquals(listOf("w:app"), recorder.reveals)
+    }
+
+    @Test
+    fun unsyncedAgents_readAsReconnectingOrConnecting_notAsEmpty() {
+        setPanel(
+            SessionsPanelUiState(
                 agents = listOf(
-                    agent("a1", "desktop", online = true),
-                    agent("a2", "laptop", online = true),
-                    agent("a3", "server", online = true),
+                    node("a1", "desktop", current = true, synced = false),
+                    node("a3", "server", synced = false),
+                    node("a4", "nas", synced = false, blockMessage = "Paired with another account"),
                 ),
-                switchingAgentId = "a2",
             ),
         )
-
-        composeRule.onNodeWithTag(sessionsPanelAgentTag("a2")).assert(hasText("Connecting…"))
-        composeRule.onNodeWithTag(sessionsPanelAgentTag("a3")).assertIsNotEnabled().performClick()
-        assertEquals("a second switch must not race the first", emptyList<String>(), recorder.selectedAgents)
-    }
-
-    @Test
-    fun unsyncedList_readsAsReconnecting_notAsEmpty() {
-        setPanel(SessionsPanelUiState(synced = false))
 
         composeRule.onNodeWithText("Reconnecting…").assertIsDisplayed()
+        composeRule.onNodeWithText("Connecting…").assertIsDisplayed()
+        composeRule.onNodeWithText("Paired with another account").assertIsDisplayed()
         composeRule.onNodeWithText("No active sessions").assertDoesNotExist()
     }
 
     @Test
-    fun stopButton_showsOnlyForRunningOrStartingRows_andReportsItsSession() {
+    fun stopButton_showsOnlyForRunningOrStartingRows_andReportsItsAgentAndSession() {
         val recorder = setPanel(
-            SessionsPanelUiState(
-                sessions = listOf(
-                    session("s1"),
-                    session("s2", state = "starting"),
-                    session("s3", state = "stopped"),
+            tree.copy(
+                agents = listOf(
+                    node(
+                        "a1", "desktop", current = true,
+                        sessions = listOf(
+                            session("s1", cwd = "/p/app"),
+                            session("s2", cwd = "/p/app", state = "starting"),
+                            session("s3", cwd = "/p/app", state = "stopped"),
+                        ),
+                    ),
+                    server,
                 ),
-                synced = true,
             ),
         )
 
         composeRule.onNodeWithTag(sessionsPanelStopTag("s3")).assertDoesNotExist()
 
         composeRule.onNodeWithTag(sessionsPanelStopTag("s2")).assertIsEnabled().performClick()
-        composeRule.onNodeWithTag(sessionsPanelStopTag("s1")).assertIsEnabled().performClick()
-        assertEquals(listOf("s2", "s1"), recorder.stops)
-        assertEquals("stop must not double as a switch or close", emptyList<String>(), recorder.selectedSessions)
+        composeRule.onNodeWithTag(sessionsPanelStopTag("t1")).assertIsEnabled().performClick()
+        assertEquals(listOf("a1/s2", "a3/t1"), recorder.stops)
+        assertEquals("stop must not double as a switch or close", emptyList<String>(), recorder.selected)
+        assertEquals(emptyList<String>(), recorder.opened)
         assertEquals(0, recorder.closes)
     }
 
     @Test
     fun stopButton_isDisabledOnEveryRowWhileAStopIsInFlight() {
-        val recorder = setPanel(twoSessions.copy(stoppingSessionId = "s2"))
+        val recorder = setPanel(tree.copy(stoppingSessionId = "s2"))
 
         composeRule.onNodeWithTag(sessionsPanelStopTag("s2")).assertIsNotEnabled().performClick()
         composeRule.onNodeWithTag(sessionsPanelStopTag("s1")).assertIsNotEnabled().performClick()
+        composeRule.onNodeWithTag(sessionsPanelStopTag("t1")).assertIsNotEnabled().performClick()
         assertEquals("no stop may be requested while one is in flight", emptyList<String>(), recorder.stops)
     }
 }

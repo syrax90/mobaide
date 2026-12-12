@@ -57,7 +57,19 @@ struct RootView: View {
                 }
         }
         .onChange(of: authStateModel.state) { previous, next in
-            router.handleTransition(from: previous, to: next)
+            // A switch the user asked for (a drawer row, an alert) pushes its
+            // target as soon as the new agent connects. A pop animation still
+            // running then leaves the pushed screens blank, so the clear that
+            // the switch causes is not animated.
+            guard deepLink.isSwitchingAgent else {
+                router.handleTransition(from: previous, to: next)
+                return
+            }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                router.handleTransition(from: previous, to: next)
+            }
         }
     }
 
@@ -86,8 +98,8 @@ struct RootView: View {
             SessionListScreen()
         case .sessionDetail(let sessionId):
             SessionDetailScreen(sessionId: sessionId)
-        case .createSession:
-            CreateSessionScreen()
+        case .createSession(let workspace):
+            CreateSessionScreen(workspace: workspace)
         case .createAutoScan(let workspaceName):
             CreateSessionScreen(autoScanWorkspace: workspaceName)
         case .settings:

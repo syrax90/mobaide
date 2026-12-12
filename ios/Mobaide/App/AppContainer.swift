@@ -28,6 +28,11 @@ final class AppContainer {
     let centralAPI: CentralAPI
     let agentEventBus: AgentEventBus
     let userEventBus: UserEventBus
+    /// The events channels of the account's other online agents, for the
+    /// sessions panel.
+    let otherAgentChannels: OtherAgentChannels
+    let sessionsPanelFolds: SessionsPanelFolds
+    let autoResumeClaim: AutoResumeClaim
     let agentPairedConversion: AgentPairedConversion
     let authRepository: AuthRepository
     let signInService: SignInService
@@ -210,10 +215,45 @@ final class AppContainer {
         self.secureChannelKeyring = secureChannelKeyring
         self.secureChannelReports = secureChannelReporter.reports
         self.secureRequests = secureRequests
-        self.secureChannelStatus = SecureChannelStatus(
+        let secureChannelStatus = SecureChannelStatus(
             keyring: secureChannelKeyring,
             isAgentOnline: { [agentRepository] agentId in agentRepository.agent(id: agentId)?.online == true }
         )
+        self.secureChannelStatus = secureChannelStatus
+        self.otherAgentChannels = OtherAgentChannels(
+            webSocketFactory: webSocketFactory,
+            authStates: { sessionManager.authStates() },
+            isAuthenticated: { await sessionManager.isLoggedIn() },
+            relayServerURL: { [tokenStore] in tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL },
+            // The call an agent switch makes, without storing what it returns:
+            // the connected agent's credentials stay as they are.
+            mintToken: { [centralAPI, userIdentityStore, deviceIdentityStore] agentId in
+                guard let userToken = userIdentityStore.getUserAccessToken() else {
+                    throw APIError(code: 401, errorBody: "Not signed in")
+                }
+                return try await centralAPI.getMobileTokens(
+                    userToken: userToken,
+                    agentId: agentId,
+                    request: MobileTokenRequest(
+                        mobile_device_id: deviceIdentityStore.getOrCreateDeviceId(),
+                        mobile_device_name: deviceIdentityStore.getDeviceName(),
+                        platform: "ios"
+                    )
+                ).access_token
+            },
+            client: agentAPI.client,
+            secure: secureRequests,
+            blockMessage: { [agentRepository] agentId in
+                let state = secureChannelStatus.state(
+                    agentId: agentId,
+                    protocolVersion: agentRepository.agent(id: agentId)?.agent_protocol_version
+                )
+                return state.isBlocking ? SecureChannelCopy.line(state) : nil
+            }
+        )
+        self.sessionsPanelFolds = SessionsPanelFolds(preferences: preferencesStore)
+        let autoResumeClaim = AutoResumeClaim()
+        self.autoResumeClaim = autoResumeClaim
         self.secureEnrolment = SecureEnrolment(
             keyring: secureChannelKeyring,
             transports: secureTransports,
@@ -364,7 +404,8 @@ final class AppContainer {
                     deviceId: deviceIdentityStore.getOrCreateDeviceId(),
                     deviceName: deviceIdentityStore.getDeviceName()
                 )
-            }
+            },
+            autoResumeClaim: autoResumeClaim
         )
         self.deepLinkCoordinator = deepLinkCoordinator
         let notificationService = NotificationService(
@@ -488,6 +529,7 @@ final class AppContainer {
         voiceRepository.start()
         agentSettingsRepository.start()
         autoScanRepository.start()
+        otherAgentChannels.start()
         attentionCoordinator.start()
         deepLinkCoordinator.start()
         pushRegistrationCoordinator.start()

@@ -34,7 +34,8 @@ private struct AgentListContent: View {
             tokenStore: container.tokenStore,
             router: container.router,
             secureEnrolment: container.secureEnrolment,
-            secureChannelStatus: container.secureChannelStatus
+            secureChannelStatus: container.secureChannelStatus,
+            autoResumeClaim: container.autoResumeClaim
         ))
     }
 

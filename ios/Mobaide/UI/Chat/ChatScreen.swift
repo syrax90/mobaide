@@ -14,6 +14,8 @@ struct ChatScreen: View {
     @State private var drawerOpen: Bool
     @State private var drawerDrag: CGFloat?
     @State private var pendingStop: SessionResponse?
+    /// The agent of `pendingStop`; nil is the connected agent.
+    @State private var pendingStopAgentId: String?
     @State private var confirmNewConversation = false
     @State private var forkRequest: ChatForkRequest?
     /// This screen sent a fork: its result opens the new chat. A result from
@@ -58,13 +60,7 @@ struct ChatScreen: View {
         _voice = State(initialValue: VoiceInputModel(container: container, sessionId: sessionId))
         _sessionRow = State(initialValue: container.sessionRepository.currentSessions.first { $0.session_id == sessionId })
         _customTypeNames = State(initialValue: Self.typeNames(container.customAgentTypesRepository.currentTypes))
-        _panel = State(initialValue: SessionsPanelModel(
-            sessionRepository: container.sessionRepository,
-            agentEventBus: container.agentEventBus,
-            customAgentTypesRepository: container.customAgentTypesRepository,
-            agentRepository: container.agentRepository,
-            connectedAgentId: container.tokenStore.getAgentId()
-        ))
+        _panel = State(initialValue: SessionsPanelModel(container: container))
         _drawerOpen = State(initialValue: stoppedSessionId != nil)
         _focusView = State(initialValue: container.preferencesStore.isChatFocusView())
     }
@@ -123,18 +119,22 @@ struct ChatScreen: View {
                     model: panel,
                     currentSessionId: sessionId,
                     departingSessionId: stoppedSessionId,
+                    isOpen: drawerOpen,
                     switchingAgentId: deepLink.isSwitchingAgent ? deepLink.pendingAgentId : nil,
                     onSelectSession: { id in
                         drawerOpen = false
                         router.replaceLast(with: .sessionDetail(sessionId: id))
                     },
-                    onStopSession: { pendingStop = $0 },
-                    onCreateSession: {
+                    onOpenOtherSession: { agentId, id in
                         drawerOpen = false
-                        router.navigate(to: .createSession)
+                        deepLink.openSession(id, ofAgent: agentId)
                     },
-                    onSelectAgent: { agent in
-                        deepLink.openSessions(ofAgent: agent.agent_id)
+                    onStopSession: { agentId, session in
+                        pendingStopAgentId = agentId
+                        pendingStop = session
+                    },
+                    onCreateSession: { agentId, workspace in
+                        openCreateSession(agentId: agentId, workspace: workspace)
                     },
                     onClose: { drawerOpen = false }
                 )
@@ -190,12 +190,14 @@ struct ChatScreen: View {
             guard id != nil else { return }
             openFork()
         }
-        .stopSessionConfirm(pending: $pendingStop, sessions: panel.sessions) { session in
+        .stopSessionConfirm(pending: $pendingStop, sessions: panel.sessions(ofAgent: pendingStopAgentId)) { session in
             SessionDisplay.dialogLabel(session, customTypeNames: panel.customTypeNames)
         } onStop: { session, force, removeWorktree in
-            Task { await stopSession(session.session_id, force: force, removeWorktree: removeWorktree) }
+            let agentId = pendingStopAgentId
+            Task { await stopSession(session.session_id, agentId: agentId, force: force, removeWorktree: removeWorktree) }
         }
         .onChange(of: drawerOpen) { _, open in
+            panel.setOpen(open)
             if open { hideKeyboard() }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -210,6 +212,7 @@ struct ChatScreen: View {
         .task { await panel.observeSessions() }
         .task { await panel.observeSessionsSynced() }
         .task { await panel.observeConnection() }
+        .task { await panel.observeWorkspaces() }
         .task { await panel.observeCustomTypes() }
         .task { await panel.observeAgents() }
         .task { await panel.refreshAgents() }
@@ -249,6 +252,7 @@ struct ChatScreen: View {
             // A fork that finished while a child screen was on top.
             openFork()
             model.setAppActive(scenePhase != .background)
+            panel.setOpen(drawerOpen)
             if !countedVisible {
                 countedVisible = true
                 model.markVisible()
@@ -256,6 +260,7 @@ struct ChatScreen: View {
             container.notificationService.remove(sessionId: sessionId)
         }
         .onDisappear {
+            panel.setOpen(false)
             if countedVisible {
                 countedVisible = false
                 model.markHidden()
@@ -339,6 +344,7 @@ struct ChatScreen: View {
                     }
                     if let sessionRow, SessionDisplay.canStop(sessionRow.state) {
                         Button(role: .destructive) {
+                            pendingStopAgentId = nil
                             pendingStop = sessionRow
                         } label: {
                             Label("Close session", systemImage: "stop.circle")
@@ -523,17 +529,20 @@ struct ChatScreen: View {
 
     /// Stopping the session on screen moves to the nearest open session, or
     /// the list when none is left, unless the user moved on meanwhile.
-    private func stopSession(_ id: String, force: Bool, removeWorktree: Bool) async {
+    private func stopSession(_ id: String, agentId: String?, force: Bool, removeWorktree: Bool) async {
         let stopped: SessionsPanelModel.StoppedSession
         do {
-            guard let result = try await panel.stopSession(id, force: force, removeWorktree: removeWorktree) else { return }
+            guard let result = try await panel.stopSession(
+                id, agentId: agentId, force: force, removeWorktree: removeWorktree
+            ) else { return }
             stopped = result
         } catch {
             model.noteReviewError()
             model.message = ToastMessage(text: "Failed to stop session: \(String(describing: error))", tone: .danger)
             return
         }
-        guard id == sessionId else {
+        let onScreenAgent = agentId == nil || agentId == panel.connectedAgentId
+        guard onScreenAgent, id == sessionId else {
             model.message = ToastMessage(text: "Session stopped", tone: .ok)
             return
         }
@@ -549,6 +558,18 @@ struct ChatScreen: View {
         } else {
             router.replaceLast(with: .sessionDetail(sessionId: next))
         }
+    }
+
+    /// The connected agent's wizard opens over this chat; another agent's
+    /// opens over its sessions list once connected, while the drawer shows
+    /// the switch.
+    private func openCreateSession(agentId: String, workspace: String?) {
+        guard agentId == panel.connectedAgentId else {
+            deepLink.openCreateSession(ofAgent: agentId, workspace: workspace)
+            return
+        }
+        drawerOpen = false
+        router.navigate(to: .createSession(workspace: workspace))
     }
 
     /// Opens the chat this screen forked, as switching sessions does: the row

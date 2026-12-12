@@ -25,6 +25,7 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
     private final class Harness {
         let router: Router
         let coordinator: DeepLinkCoordinator
+        let autoResumeClaim: AutoResumeClaim
 
         private(set) var switchRequests: [String] = []
         /// Thrown by every switch while set.
@@ -51,6 +52,8 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
             agentIdBox.current = connectedAgentId
             let (states, continuation) = AsyncStream.makeStream(of: AuthState.self)
             let box = Box()
+            let autoResumeClaim = AutoResumeClaim()
+            self.autoResumeClaim = autoResumeClaim
             self.router = router
             self.agentIdBox = agentIdBox
             self.continuation = continuation
@@ -63,7 +66,8 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
                     let outcome = await MainActor.run { box.harness?.beginSwitch(agentId) }
                     if let gate = outcome?.gate { for await _ in gate {} }
                     if let failure = outcome?.failure { throw failure }
-                }
+                },
+                autoResumeClaim: autoResumeClaim
             )
             box.harness = self
         }
@@ -289,6 +293,30 @@ final class DeepLinkCoordinatorAgentSwitchTests: XCTestCase {
         XCTAssertNil(harness.coordinator.pendingRoute)
         XCTAssertFalse(harness.coordinator.isSwitchingAgent)
         XCTAssertEqual(harness.switchRequests, ["agent-2"], "the now-connected agent must not be re-switched")
+    }
+
+    /// The drawer's row of another agent: the session opens over that agent's
+    /// list, and the list beneath it does not auto-resume another session.
+    func testOpenSessionOfAnotherAgentLandsOverItsListAndSpendsItsAutoResume() async {
+        let harness = Harness(connectedAgentId: "agent-1")
+        harness.router.navigate(to: .sessionList)
+        harness.router.navigate(to: .sessionDetail(sessionId: "s1"))
+        harness.coordinator.start()
+
+        harness.coordinator.openSession("s9", ofAgent: "agent-2")
+
+        await waitUntil { harness.switchRequests == ["agent-2"] }
+        XCTAssertEqual(harness.switchRequests, ["agent-2"])
+        harness.connectedAgentId = "agent-2"
+        harness.yield(.fullyConnected)
+        await waitUntil { harness.router.path == [.sessionList, .sessionDetail(sessionId: "s9")] }
+        XCTAssertEqual(harness.router.path, [.sessionList, .sessionDetail(sessionId: "s9")])
+        XCTAssertTrue(harness.autoResumeClaim.take(agentId: "agent-2"))
+
+        // A switch to the bare list resumes as usual.
+        harness.coordinator.openSession("s1", ofAgent: "agent-1")
+        harness.coordinator.openSessions(ofAgent: "agent-1")
+        XCTAssertFalse(harness.autoResumeClaim.take(agentId: "agent-1"))
     }
 
     func testANotificationTapSupersedesAPendingListAndViceVersa() {

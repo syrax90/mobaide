@@ -227,20 +227,48 @@ and is deliberately not ported.
 ### Sessions panel drawer
 
 A left-edge swipe on the terminal (or the top-bar `terminal-sessions-button`)
-opens a `SideDrawer` listing the connected agent's sessions, a New session
-shortcut and the account's other agents.
+opens a `SideDrawer` with a tree: agent → workspace → session. It mirrors the
+web panel (see "Route and sessions panel" in [web-client.md](web-client.md)).
 
-- Running/starting rows have a Stop button (Stop / Force Stop / Cancel).
-  Stopping the on-screen session moves to the nearest open session by panel
-  position (below first, then above), and returns to the sessions list only when
-  none remains.
-- Picking a session swaps the route in place (`Router.replaceLast(with:)`).
-  Picking an online agent connects to it and lands on its sessions list via
-  `DeepLinkCoordinator.openSessions(ofAgent:)`.
-- The swipe is a `UIScreenEdgePanGestureRecognizer` (`mobaide.sessionsDrawer`)
-  that the terminal's other pans `require(toFail:)`. The interactive-pop swipe is
-  disabled while the terminal is on top (`InteractivePopGestureDisabler`; the
-  Back button stays).
+- **Agents.** Every agent of the account is a node, in `AgentRepository`
+  order. Online agents and the connected agent expand. Another offline agent
+  is a muted header with no "+".
+- **Groups.** `SessionsTree` (`UI/Sessions/Panel/SessionsTree.swift`) is a 1:1
+  port of web `sessionsTree.ts`: configured workspaces in order (empty ones
+  too), then names that only sessions keep, then "Other folders".
+- **Other agents' lists.** `OtherAgentChannels` (`Data/Events`) opens the
+  `ws/events` channel of each other online agent while the drawer is open.
+  - It mints a token for that agent (`POST /api/agents/{id}/token`) and keeps
+    it in memory only, never in `TokenStore`.
+  - The socket goes through `SecureTransportFactory`, so a pinned agent gets
+    the secure route.
+  - Holds are counted; a socket closes 30 s after its last hold.
+  - A rejected token is minted again. A channel never signs the user out.
+- **"+".** On the connected agent it pushes `Route.createSession(workspace:)`.
+  With a workspace, `CreateSessionModel` starts on `.modePick` with it chosen.
+  On another agent, `DeepLinkCoordinator.openCreateSession(ofAgent:workspace:)`
+  switches first and opens the wizard over that agent's sessions list.
+- **Picking a session.** On the connected agent the route is swapped in place
+  (`Router.replaceLast(with:)`). On another agent,
+  `DeepLinkCoordinator.openSession(_:ofAgent:)` switches and opens it over the
+  agent's sessions list. `AutoResumeClaim` makes that list skip its one
+  auto-resume, so Back stays on the list. During such a switch `RootView`
+  clears the stack with no animation: a push made while the pop to root still
+  animates renders blank screens.
+- **Folds.** `SessionsPanelFolds` keeps the folded keys (agent id, or
+  `<agentId>/<group key>`) in `PreferencesStore`, newest last, at most 200.
+  The group of the session on screen unfolds each time the drawer opens.
+- **Stop.** Running/starting rows have a Stop button (Stop / Force Stop /
+  Cancel). A stop on another agent goes through `AgentAPI` with that agent's
+  token. Stopping the on-screen session moves to the nearest open session of
+  the same agent in tree order (below first, then above). It returns to the
+  sessions list only when none remains.
+- **Gestures.** The swipe is a `UIScreenEdgePanGestureRecognizer`
+  (`mobaide.sessionsDrawer`) that the terminal's other pans
+  `require(toFail:)`. The interactive-pop swipe is disabled while the terminal
+  is on top (`InteractivePopGestureDisabler`; the Back button stays).
+
+
 
 ### Vertical-drag scroll ladder
 

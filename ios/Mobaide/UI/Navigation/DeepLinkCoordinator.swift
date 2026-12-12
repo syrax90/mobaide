@@ -6,7 +6,7 @@ import Observation
 /// tapped notification (its session's terminal, possibly on another agent —
 /// a cold-start tap can arrive before auth/UI is ready, a warm tap navigates
 /// immediately) and the terminal's sessions drawer (another agent's sessions
-/// list).
+/// list, one of its sessions, or its create wizard over its list).
 ///
 /// Replaying against a different connected agent would open a session that
 /// agent cannot resolve, so a mismatch connects to the wanted agent first and
@@ -18,9 +18,13 @@ final class DeepLinkCoordinator {
     private let authStates: @Sendable () -> AsyncStream<AuthState>
     private let connectedAgentId: @Sendable () -> String?
     private let switchAgent: @Sendable (String) async throws -> Void
+    private let autoResumeClaim: AutoResumeClaim?
 
     private(set) var pendingRoute: Route?
     private(set) var pendingAgentId: String?
+    /// The pending route opens on top of the agent's sessions list, so Back
+    /// from it lands there.
+    @ObservationIgnored private var pendingOverList = false
 
     /// The stashed notification tap's session, when that is what is pending.
     var pendingSessionId: String? {
@@ -49,13 +53,15 @@ final class DeepLinkCoordinator {
         authStates: @escaping @Sendable () -> AsyncStream<AuthState>,
         initialAuthState: AuthState,
         connectedAgentId: @escaping @Sendable () -> String?,
-        switchAgent: @escaping @Sendable (String) async throws -> Void
+        switchAgent: @escaping @Sendable (String) async throws -> Void,
+        autoResumeClaim: AutoResumeClaim? = nil
     ) {
         self.router = router
         self.authStates = authStates
         self.latestAuthState = initialAuthState
         self.connectedAgentId = connectedAgentId
         self.switchAgent = switchAgent
+        self.autoResumeClaim = autoResumeClaim
     }
 
     func start() {
@@ -85,14 +91,45 @@ final class DeepLinkCoordinator {
         stash(.sessionList, agentId: agentId)
     }
 
-    private func stash(_ route: Route, agentId: String?) {
+    /// The sessions drawer's row of another agent: connect to it and open the
+    /// session over its sessions list.
+    func openSession(_ sessionId: String, ofAgent agentId: String) {
+        guard WireID.isValidSessionId(sessionId), WireID.isValidAgentId(agentId) else { return }
+        stash(.sessionDetail(sessionId: sessionId), agentId: agentId, overList: true)
+    }
+
+    /// The sessions drawer's "+" on another agent, or on one of its
+    /// workspaces: connect to it and open the wizard over its sessions list.
+    func openCreateSession(ofAgent agentId: String, workspace: String?) {
+        guard WireID.isValidAgentId(agentId) else { return }
+        stash(.createSession(workspace: workspace), agentId: agentId, overList: true)
+    }
+
+    private func stash(_ route: Route, agentId: String?, overList: Bool = false) {
         pendingRoute = route
         pendingAgentId = agentId
+        pendingOverList = overList
         // A new request supersedes the previous one's verdict, but never cancels
         // a switch already in flight: that call is mid-way through rewriting
         // the agent credentials. It finishes, then replays against these ids.
         switchAttempted = false
+        claimAutoResume(agentId: agentId, overList: overList)
         replayIfReady()
+    }
+
+    /// A switch that opens something over the new agent's list spends that
+    /// list's auto-resume, so Back to the list does not bounce the user into a
+    /// session again. Any other switch leaves the list to resume: a tapped
+    /// alert opens its session over the agent list, so no sessions list is
+    /// built under it to claim. Set before the switch: the list can be built
+    /// as soon as it lands.
+    private func claimAutoResume(agentId: String?, overList: Bool) {
+        guard let agentId, agentId != connectedAgentId() else { return }
+        if overList {
+            autoResumeClaim?.claim(agentId: agentId)
+        } else {
+            autoResumeClaim?.clear()
+        }
     }
 
     func clearSwitchError() { switchError = nil }
@@ -105,6 +142,7 @@ final class DeepLinkCoordinator {
             switchTask = nil
             isSwitchingAgent = false
             clearPendingTap()
+            autoResumeClaim?.clear()
             switchError = nil
         }
         replayIfReady()
@@ -113,6 +151,7 @@ final class DeepLinkCoordinator {
     private func clearPendingTap() {
         pendingRoute = nil
         pendingAgentId = nil
+        pendingOverList = false
         switchAttempted = false
     }
 
@@ -134,6 +173,7 @@ final class DeepLinkCoordinator {
             startAgentSwitch(to: wanted)
             return
         }
+        let overList = pendingOverList
         clearPendingTap()
         switch route {
         case .sessionList:
@@ -142,6 +182,11 @@ final class DeepLinkCoordinator {
             // the list rather than stacking a second one.
             router.popTo(.sessionList)
         default:
+            if overList {
+                router.popTo(.sessionList)
+                router.navigate(to: route)
+                return
+            }
             if router.path.last == route { return }
             router.navigate(to: route)
         }
@@ -183,6 +228,7 @@ final class DeepLinkCoordinator {
             return
         }
         clearPendingTap()
+        autoResumeClaim?.clear()
         // Name the recovery: `connectAgentViaRelay` disconnects before it can
         // fail, so the user is now on the agent list with nothing connected.
         switchError = "Couldn’t connect to this agent: "
