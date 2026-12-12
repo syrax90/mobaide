@@ -1,12 +1,15 @@
 """Tests for session REST endpoints."""
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from mobaide.acp.session import ChatCommandError, RequestGoneError
 from mobaide.core import ClaudeBinaryNotFoundError
+from mobaide.relay.client import RelayClient
 
 
 class TestCreateSession:
@@ -1005,6 +1008,41 @@ class TestStopSession:
     async def test_stop_nonexistent_returns_404(self, client, auth_headers):
         resp = await client.delete("/api/sessions/nope", headers=auth_headers)
         assert resp.status_code == 404
+
+    @pytest.mark.parametrize("via", ["rest", "relay"])
+    async def test_every_stop_updates_the_session_list_streams(
+        self, app, client, auth_headers, relay_config, via,
+    ):
+        """The session-list streams (``/ws/sessions``, the relay's and
+        the secure channel's) feed on the broadcaster. A stop through the relay
+        never told it, so the stopped row stayed on every device."""
+        resp = await client.post("/api/sessions", headers=auth_headers, json={})
+        sid = resp.json()["session_id"]
+        updates = app.state.broadcaster.subscribe()
+        try:
+            if via == "rest":
+                resp = await client.delete(f"/api/sessions/{sid}", headers=auth_headers)
+                assert resp.status_code == 204
+            else:
+                relay = RelayClient(
+                    config=relay_config,
+                    session_manager=app.state.session_manager,
+                    event_bus=app.state.event_bus,
+                    broadcaster=app.state.broadcaster,
+                    app_state=app.state,
+                )
+                result = await relay._dispatch_proxy(
+                    "DELETE", f"/api/sessions/{sid}", None, None, AsyncMock(),
+                )
+                assert result["status"] == 204
+
+            snapshots = []
+            while not updates.empty():
+                snapshots.append(json.loads(updates.get_nowait()))
+            assert snapshots, "the stop sent no session-list update"
+            assert snapshots[-1] == []
+        finally:
+            app.state.broadcaster.unsubscribe(updates)
 
 
 class TestScrollback:
