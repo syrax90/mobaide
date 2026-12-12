@@ -26,6 +26,7 @@ import certifi
 import orjson
 import websockets
 from websockets.asyncio.client import ClientConnection
+from websockets.exceptions import ConnectionClosedOK
 from websockets.protocol import State
 
 from mobaide.core.cli_launcher import (
@@ -318,6 +319,12 @@ MAX_VERSION_PROXY_TASKS = 32
 # remote and holds the repo lock, and an inline await would freeze input to
 # every session and the pings until it ends.
 MAX_SESSION_CREATE_TASKS = 8
+# A stop waits for the child to exit, up to the grace period, so stops run
+# aside as well: one slow stop must not hold up every other request. A stop
+# removes its session at once, so the stops in flight stay below the session
+# count, and the cap only bounds a client that repeats them.
+_SESSION_STOP_ROUTE = re.compile(r"^/api/sessions/([^/]+)$")
+MAX_SESSION_STOP_TASKS = 64
 _VOICE_ROUTE = re.compile(r"^/api/voice/(status|install|install/cancel|model|dictations|cleanup|cleanup/settings)$")
 _VOICE_DICTATION_ROUTE = re.compile(r"^/api/voice/dictations/([^/]+)(?:/(audio|finish))?$")
 # Applying keep-awake on Linux starts an inhibitor and waits for it to take
@@ -634,6 +641,9 @@ class RelayClient:
         # In-flight session creates (``POST /api/sessions`` and the legacy
         # ``create_session`` control message).
         self._session_create_tasks: set[asyncio.Task] = set()
+        # Not cancelled in stop(): a stop cancelled after it removed its
+        # session would leave the child running, out of the manager's reach.
+        self._session_stop_tasks: set[asyncio.Task] = set()
 
         # Latest manifest pointer received from central_server (auth_ok or a
         # mid-connection ``agent_manifest_update`` control frame). Consumed by
@@ -1045,8 +1055,22 @@ class RelayClient:
             )
 
     async def _reader(self, ws: ClientConnection) -> None:
-        """Read messages from the relay tunnel and dispatch."""
-        async for message in ws:
+        """Read messages from the relay tunnel and dispatch.
+
+        The relay pings every ~20 s, so a tunnel silent for ``idle_timeout`` is
+        half-open; raising ConnectionError lets the reconnect loop replace it.
+        The deadline covers only the wait for a frame, not inline handlers.
+        """
+        idle_timeout = self._config.idle_timeout
+        while True:
+            try:
+                message = await asyncio.wait_for(ws.recv(), timeout=idle_timeout)
+            except ConnectionClosedOK:
+                return
+            except TimeoutError:
+                raise ConnectionError(
+                    f"relay tunnel silent for {idle_timeout:g}s"
+                ) from None
             if isinstance(message, bytes):
                 await self._handle_binary(message, ws)
             elif isinstance(message, str):
@@ -1228,6 +1252,11 @@ class RelayClient:
             and str(ctrl.get("method", "GET")).upper() == "POST"
         ):
             self._spawn_session_create(ctrl, ws)
+        elif (
+            _SESSION_STOP_ROUTE.match(path)
+            and str(ctrl.get("method", "GET")).upper() == "DELETE"
+        ):
+            self._spawn_session_stop(ctrl, ws)
         else:
             # The lock covers only the work. A response that waits for the
             # flow control of one slow device must not hold up the requests
@@ -2304,7 +2333,7 @@ class RelayClient:
                 "body": session_to_wire_dict(info),
             }
 
-        m = _re.match(r"^/api/sessions/([^/]+)$", path)
+        m = _SESSION_STOP_ROUTE.match(path)
         if m and method == "DELETE":
             session_id = m.group(1)
             force = (query or {}).get("force", "false").lower() == "true"
@@ -2982,6 +3011,16 @@ class RelayClient:
             lambda c: self._run_proxy_aside(c, ws),
             "relay-session-create",
             busy_detail="Too many sessions are starting. Try again in a moment.",
+        )
+
+    def _spawn_session_stop(self, ctrl: dict, ws: ClientConnection) -> None:
+        self._spawn_aside(
+            ctrl,
+            self._session_stop_tasks,
+            MAX_SESSION_STOP_TASKS,
+            lambda c: self._run_proxy_aside(c, ws),
+            "relay-session-stop",
+            busy_detail="Too many sessions are stopping. Try again in a moment.",
         )
 
     async def _run_proxy_aside(self, ctrl: dict, ws: ClientConnection) -> None:
@@ -3758,15 +3797,25 @@ class RelayClient:
             while True:
                 await asyncio.sleep(self._config.heartbeat_interval)
                 await self._send_heartbeat(ws)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ConnectionError):
             pass
 
     async def _send_heartbeat(self, ws: ClientConnection) -> None:
-        """Send a single heartbeat control message."""
+        """Send a single heartbeat control message.
+
+        Bounded by ``idle_timeout`` so a ping answer stuck on an undrained write
+        buffer cannot keep the reader from its receive deadline.
+        """
         hb = encode(
             CH_CONTROL, "", json.dumps({"type": "heartbeat"}).encode()
         )
-        await ws.send(hb)
+        idle_timeout = self._config.idle_timeout
+        try:
+            await asyncio.wait_for(ws.send(hb), timeout=idle_timeout)
+        except TimeoutError:
+            raise ConnectionError(
+                f"relay tunnel not draining for {idle_timeout:g}s"
+            ) from None
 
     def _cancel_all_subtasks(self) -> None:
         """Cancel all per-connection tasks and bridge pumps."""

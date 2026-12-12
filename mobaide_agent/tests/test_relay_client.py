@@ -3636,6 +3636,105 @@ class TestConnectLoopStabilityBackoff:
         assert all(base <= s <= max_delay for s in sleeps)
 
 
+class _FakeTunnel:
+    """Hand-written tunnel: ``recv`` yields each scripted frame after its
+    delay, then closes cleanly — or, with ``silent=True``, never returns,
+    like a half-open socket whose peer vanished."""
+
+    def __init__(
+        self, frames=(), *, silent: bool = False, stuck_send: bool = False,
+    ):
+        self._frames = list(frames)
+        self._silent = silent
+        self._stuck_send = stuck_send
+        self.sent: list[bytes | str] = []
+
+    async def recv(self):
+        if self._silent:
+            await asyncio.Event().wait()
+        if not self._frames:
+            from websockets.exceptions import ConnectionClosedOK
+            from websockets.frames import Close
+
+            raise ConnectionClosedOK(Close(1000, ""), Close(1000, ""), True)
+        delay, frame = self._frames.pop(0)
+        await asyncio.sleep(delay)
+        return frame
+
+    async def send(self, data):
+        if self._stuck_send:
+            await asyncio.Event().wait()
+        self.sent.append(data)
+
+
+def _with_idle_timeout(client: RelayClient, seconds: float) -> RelayClient:
+    client._config = client._config.model_copy(update={"idle_timeout": seconds})
+    return client
+
+
+class TestReaderIdleDeadline:
+    """A tunnel that delivers nothing for ``idle_timeout`` is half-open: the
+    reader must fail it so ``_connect_loop`` reconnects, while a tunnel
+    whose relay pings arrive inside the deadline must stay up."""
+
+    async def test_silent_tunnel_raises_and_the_loop_reconnects_with_backoff(
+        self, client, monkeypatch,
+    ):
+        _with_idle_timeout(client, 0.05)
+        attempts: list[_FakeTunnel] = []
+
+        async def run_connection():
+            ws = _FakeTunnel(silent=True)
+            attempts.append(ws)
+            await client._reader(ws)
+
+        monkeypatch.setattr(client, "_run_connection", run_connection)
+        sleeps: list[float] = []
+
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+            if len(sleeps) >= 2:
+                client._stopping = True
+
+        monkeypatch.setattr("mobaide.relay.client.asyncio.sleep", fake_sleep)
+
+        await asyncio.wait_for(client._connect_loop(), 2)
+
+        base = client._config.reconnect_base_delay
+        max_delay = client._config.reconnect_max_delay
+        assert len(attempts) == 2
+        assert len(sleeps) == 2
+        assert all(base <= s <= max_delay for s in sleeps)
+
+    async def test_pings_inside_the_deadline_keep_the_tunnel_open(self, client):
+        # Six pings 0.05 s apart span 0.3 s — longer than the 0.2 s deadline
+        # in total, but no single gap reaches it, so the tunnel must survive
+        # until the relay closes it cleanly, answering every ping.
+        _with_idle_timeout(client, 0.2)
+        ping = encode(CH_CONTROL, "", json.dumps({"type": "ping"}).encode())
+        ws = _FakeTunnel([(0.05, ping)] * 6)
+
+        await asyncio.wait_for(client._reader(ws), 2)
+
+        assert [json.loads(decode(f)[2]) for f in ws.sent] == [
+            {"type": "heartbeat"}
+        ] * 6
+
+    async def test_ping_answer_stuck_on_an_undrained_tunnel_fails_the_reader(
+        self, client,
+    ):
+        # A half-open relay can still have a ping buffered for us while our
+        # write buffer never drains; the reader must not hang in the answer.
+        _with_idle_timeout(client, 0.05)
+        ping = encode(CH_CONTROL, "", json.dumps({"type": "ping"}).encode())
+        ws = _FakeTunnel([(0, ping)], stuck_send=True)
+
+        with pytest.raises(ConnectionError, match="not draining"):
+            await asyncio.wait_for(client._reader(ws), 2)
+
+        assert ws.sent == []
+
+
 class TestHandleCreateSessionCodex:
     """The control-channel ``create_session`` path (used when a central relay
     drives the agent directly, not via the HTTP proxy) must support the second
@@ -5583,6 +5682,85 @@ class TestSessionCreateRunsAside:
         await client.stop()
 
         await _wait_until(lambda: creates.cancelled == 2)
+
+
+class _SlowStops:
+    """``SessionManager.stop_session`` stand-in that holds every stop until
+    ``opened`` is set, the way a shell that ignored SIGTERM held its stop for
+    the whole grace period."""
+
+    def __init__(self) -> None:
+        self.opened = asyncio.Event()
+        self.entered: list[str] = []
+        self.finished: list[str] = []
+        self.cancelled = 0
+
+    async def __call__(self, session_id: str, force: bool = False) -> None:
+        self.entered.append(session_id)
+        try:
+            await self.opened.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        self.finished.append(session_id)
+
+
+def _proxy_request(request_id: str, method: str, path: str) -> bytes:
+    return json.dumps({
+        "type": "proxy_request", "request_id": request_id, "method": method, "path": path,
+    }).encode()
+
+
+class TestSessionStopRunsAside:
+    """A stop waits for its child to exit. Run inline behind the proxy lock,
+    17 stops at once took 35 s, and every other request waited behind them."""
+
+    @pytest.fixture
+    async def tunnel(self, client, mock_session_manager):
+        stops = _SlowStops()
+        mock_session_manager.stop_session = stops
+        mock_session_manager.list_sessions = MagicMock(return_value=[])
+        ws = AsyncMock()
+        client._ws = ws
+        yield client, ws, stops
+        stops.opened.set()
+        await asyncio.gather(*client._session_stop_tasks)
+        await client.stop()
+
+    async def test_slow_stops_run_side_by_side_and_other_requests_answer_meanwhile(
+        self, tunnel,
+    ):
+        client, ws, stops = tunnel
+        for i in range(3):
+            frame = _proxy_request(f"r-{i}", "DELETE", f"/api/sessions/s{i}")
+            await asyncio.wait_for(client._handle_control(frame, ws), 1)
+        await _wait_until(lambda: len(stops.entered) == 3)
+
+        list_frame = _proxy_request("r-list", "GET", "/api/sessions")
+        await asyncio.wait_for(client._handle_control(list_frame, ws), 1)
+        assert [(r["request_id"], r["status"]) for r in _control_replies(ws)] == [
+            ("r-list", 200),
+        ]
+
+        stops.opened.set()
+        await _wait_until(lambda: len(_control_replies(ws)) == 4)
+        assert sorted((r["request_id"], r["status"]) for r in _control_replies(ws)[1:]) == [
+            ("r-0", 204), ("r-1", 204), ("r-2", 204),
+        ]
+
+    async def test_shutting_the_relay_down_lets_a_started_stop_finish(self, tunnel):
+        # The manager removes the session before it signals the child, so a
+        # stop cancelled here would leave the child running out of its reach.
+        client, ws, stops = tunnel
+        frame = _proxy_request("r-1", "DELETE", "/api/sessions/s1")
+        await asyncio.wait_for(client._handle_control(frame, ws), 1)
+        await _wait_until(lambda: stops.entered == ["s1"])
+
+        await client.stop()
+        stops.opened.set()
+        await asyncio.gather(*client._session_stop_tasks, return_exceptions=True)
+
+        assert (stops.cancelled, stops.finished) == (0, ["s1"])
 
 
 class _SlowWarmup:

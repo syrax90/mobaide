@@ -9,8 +9,10 @@ no Pi-specific code in it.
 What Pi offers maps as follows. Model and thinking level are ACP config
 options. ``steer`` is the ``_session/steering`` extension. Stored sessions
 are Pi's own JSONL files, so a chat and ``pi`` in a terminal list and
-continue the same sessions. Pi asks for no approval before a tool call; only
-an extension's dialogs (``extension_ui_request``) become request cards.
+continue the same sessions. A fork is made by a second, short-lived
+``pi --fork <file>``, so the running Pi keeps its session. Pi asks for no
+approval before a tool call; only an extension's dialogs
+(``extension_ui_request``) become request cards.
 
 It runs as ``python -I pi_bridge.py <pi command...> [-- <session options...>]``:
 only the standard library, no ``mobaide`` imports. The options after ``--``
@@ -47,6 +49,10 @@ SESSION_OPTIONS_SEPARATOR = "--"
 # How long Pi gets for its orderly shutdown before it is killed.
 STOP_GRACE = 1.2
 TERMINATE_GRACE = 0.3
+# A fork starts a second Pi that copies the session file at its start. Below
+# the 20 s the agent gives a fork, so a late copy is never left running.
+FORK_HELPER_TIMEOUT = 15.0
+NO_STORED_SESSION = "Pi has no stored session with this id"
 STDERR_TAIL_LINES = 20
 PAGE_SIZE = 50
 # A session file is read only this far for its title: sessions grow to many
@@ -735,6 +741,13 @@ class Bridge:
         # Kept while the bridge runs: a sign-in from the chat restarts it.
         self._subscriptions: dict[str, bool | None] = {}
         self._checking: set[str] = set()
+        # A fork in progress: the client request, the source session id, and
+        # the short-lived ``pi --fork`` that copies it. One at a time.
+        self._fork_id: Any = None
+        self._fork_source: str | None = None
+        self._forker: _Pi | None = None
+        self._fork_call: str | None = None
+        self._fork_timer: threading.Timer | None = None
 
     def _write(self, message: dict[str, Any]) -> None:
         data = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
@@ -802,6 +815,12 @@ class Bridge:
                 self._on_pi(event[2])
             elif kind == "pi_exit" and event[1] is self._pi:
                 return self._on_pi_exit(event[1], event[2])
+            elif kind == "pi" and self._forker is not None and event[1] is self._forker:
+                self._on_forker(event[2])
+            elif kind == "pi_exit" and self._forker is not None and event[1] is self._forker:
+                self._on_forker_exit(event[1], event[2])
+            elif kind == "fork_timeout" and self._fork_call is not None and event[1] == self._fork_call:
+                self._end_fork(error=(ERR_INTERNAL, "Pi did not make the fork in time"))
             elif kind == "auth":
                 self._on_auth(event[1], event[2])
         self._close()
@@ -851,8 +870,14 @@ class Bridge:
             self._set_config(request_id, params)
         elif method == STEER_METHOD:
             self._steer(request_id, params)
+        elif method == "session/fork":
+            self._fork(request_id, params)
         elif method == "session/close":
-            self._close()
+            closing = params.get("sessionId")
+            # Another session than the running one (the copy of a fork): this
+            # Pi never opened it, so there is nothing to close.
+            if not (isinstance(closing, str) and closing != self._session_id and self._setup_id is None):
+                self._close()
             self._reply(request_id, {})
         else:
             raise _Rpc(ERR_METHOD_NOT_FOUND, f"Method not found: {method}")
@@ -863,7 +888,7 @@ class Bridge:
             "agentCapabilities": {
                 "loadSession": True,
                 "promptCapabilities": {"image": True},
-                "sessionCapabilities": {"list": {}, "close": {}},
+                "sessionCapabilities": {"list": {}, "close": {}, "fork": {}},
             },
             "agentInfo": {"name": "pi", "title": "Pi", "version": self._pi_version()},
             "authMethods": [],
@@ -912,7 +937,7 @@ class Bridge:
         if not isinstance(session_id, str) or not session_id:
             raise _Rpc(ERR_INVALID_PARAMS, "sessionId is required")
         if len(session_id) > RESUME_ID_MAX or not set(session_id) <= RESUME_ID_CHARS:
-            raise _Rpc(ERR_NOT_FOUND, "Pi has no stored session with this id")
+            raise _Rpc(ERR_NOT_FOUND, NO_STORED_SESSION)
         cwd = self._folder(params)
         path = find_session_file(sessions_root(), session_id)
         if path is not None:
@@ -920,12 +945,120 @@ class Bridge:
             # whether to fork the session.
             self._start(request_id, cwd, ["--session", path])
         elif NEW_SESSION_ID.fullmatch(session_id) is None:
-            raise _Rpc(ERR_NOT_FOUND, "Pi has no stored session with this id")
+            raise _Rpc(ERR_NOT_FOUND, NO_STORED_SESSION)
         else:
             # Pi stores a session with its first message. One that was opened
             # and never used (a restart before the first message) has no
             # file: Pi makes it again under the same id.
             self._start(request_id, cwd, ["--session-id", session_id])
+
+    def _fork(self, request_id: Any, params: dict[str, Any]) -> None:
+        """Copy a stored session into a new one of ``cwd`` with a second,
+        short-lived ``pi --fork <file>``. The running Pi does not change:
+        RPC ``fork`` or ``clone`` would switch it to the copy."""
+        session_id = params.get("sessionId")
+        if not isinstance(session_id, str) or not session_id:
+            raise _Rpc(ERR_INVALID_PARAMS, "sessionId is required")
+        if len(session_id) > RESUME_ID_MAX or not set(session_id) <= RESUME_ID_CHARS:
+            raise _Rpc(ERR_NOT_FOUND, NO_STORED_SESSION)
+        cwd = self._folder(params)
+        if self._fork_id is not None:
+            raise _Rpc(ERR_INVALID_PARAMS, "The fork is already being made")
+        if self._setup_id is not None:
+            raise _Rpc(ERR_INVALID_PARAMS, "Wait for the chat to start, then fork")
+        if self._prompt_id is not None or self._streaming:
+            raise _Rpc(ERR_INVALID_PARAMS, "Wait for the turn to end, then fork")
+        self._fork_id = request_id
+        self._fork_source = session_id
+        # One deadline for all of it: the running Pi may not answer either.
+        self._fork_call = self._next("f")
+        timer = threading.Timer(FORK_HELPER_TIMEOUT, self._events.put, args=(("fork_timeout", self._fork_call),))
+        timer.daemon = True
+        timer.start()
+        self._fork_timer = timer
+        if session_id == self._session_id and self._pi is not None:
+            # The running Pi knows its file, also one in a custom folder.
+            self._call(
+                {"type": "get_state"},
+                lambda response: self._fork_from(request_id, cwd, self._data(response).get("sessionFile")),
+            )
+        else:
+            self._fork_from(request_id, cwd, None)
+
+    def _fork_from(self, request_id: Any, cwd: str, live_file: Any) -> None:
+        source = self._fork_source
+        if self._fork_id != request_id or source is None:
+            return
+        if isinstance(live_file, str) and live_file and os.path.isfile(live_file):
+            path: str | None = live_file
+        else:
+            # Pi writes a session file with its first message only.
+            path = find_session_file(sessions_root(), source)
+        if path is None:
+            self._end_fork(error=(ERR_NOT_FOUND, NO_STORED_SESSION))
+            return
+        # No extensions: their session hooks must not run for a copy. Offline:
+        # no catalog refresh. With a file path Pi never asks on stdin.
+        argv = [*self._pi_argv, "--mode", "rpc", "--no-extensions", "--offline", "--fork", path]
+        try:
+            forker = _Pi(argv, cwd, self._events)
+        except (OSError, ValueError) as exc:
+            self._end_fork(error=(ERR_INTERNAL, f"Could not start Pi: {exc}"))
+            return
+        self._forker = forker
+        # Pi writes the copy at its start, before it reads its first command.
+        forker.send({"type": "get_state", "id": self._fork_call})
+
+    def _on_forker(self, record: dict[str, Any]) -> None:
+        if record.get("type") != "response" or str(record.get("id")) != self._fork_call:
+            return
+        if not record.get("success"):
+            error = _first_line(str(record.get("error") or "")) or "Pi could not fork the session"
+            self._end_fork(error=(ERR_INTERNAL, error))
+            return
+        data = self._data(record)
+        fork_id, fork_file = data.get("sessionId"), data.get("sessionFile")
+        if (
+            not isinstance(fork_id, str)
+            or not fork_id
+            or fork_id == self._fork_source
+            or len(fork_id) > RESUME_ID_MAX
+            or not set(fork_id) <= RESUME_ID_CHARS
+            or not isinstance(fork_file, str)
+            or not os.path.isfile(fork_file)
+        ):
+            self._end_fork(error=(ERR_INTERNAL, "Pi did not save the fork"))
+            return
+        self._end_fork(result={"sessionId": fork_id})
+
+    def _on_forker_exit(self, forker: _Pi, returncode: int | None) -> None:
+        detail = forker.stderr_tail[-1][:ERROR_MAX] if forker.stderr_tail else ""
+        self._end_fork(
+            error=(ERR_INTERNAL, f"Pi exited with code {returncode}" + (f": {detail}" if detail else ""))
+        )
+
+    def _end_fork(
+        self, result: dict[str, Any] | None = None, error: tuple[int, str] | None = None
+    ) -> None:
+        """Answer the fork request and stop its helper. A helper's exit never
+        ends the bridge: only the chat's own Pi does."""
+        request_id, self._fork_id = self._fork_id, None
+        forker, self._forker = self._forker, None
+        timer, self._fork_timer = self._fork_timer, None
+        self._fork_source = None
+        self._fork_call = None
+        if timer is not None:
+            timer.cancel()
+        if forker is not None:
+            forker.stop()
+            self._stopped = [old for old in self._stopped if old.proc.poll() is None]
+            self._stopped.append(forker)
+        if request_id is None:
+            return
+        if error is not None:
+            self._fail(request_id, *error)
+        else:
+            self._reply(request_id, result or {})
 
     def _start(self, request_id: Any, cwd: str, session: list[str] | None) -> None:
         if self._setup_id is not None:
@@ -1071,6 +1204,8 @@ class Bridge:
         self._update({"sessionUpdate": "available_commands_update", "availableCommands": commands})
 
     def _close(self) -> None:
+        if self._fork_id is not None:
+            self._end_fork(error=(ERR_INTERNAL, "The chat closed before the fork was made"))
         pi, self._pi = self._pi, None
         if pi is not None:
             pi.stop()
@@ -1089,6 +1224,8 @@ class Bridge:
     def _on_pi_exit(self, pi: _Pi, returncode: int | None) -> int:
         detail = pi.stderr_tail[-1][:ERROR_MAX] if pi.stderr_tail else ""
         message = f"Pi exited with code {returncode}" + (f": {detail}" if detail else "")
+        if self._fork_id is not None:
+            self._end_fork(error=(ERR_INTERNAL, message))
         for request_id in (self._setup_id, self._prompt_id):
             if request_id is not None:
                 self._fail(request_id, ERR_INTERNAL, message)

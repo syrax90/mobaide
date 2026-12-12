@@ -43,6 +43,7 @@ from .pi_launcher import PiLauncher, PiOptions
 from .workspaces_config import WorkspaceConfig
 from .workspaces_store import WorkspacesStore, safe_path_exists
 from .pty_backend import PtyBackend, create_pty_backend
+from .pty_io import PtyIoMode
 from .session import TerminalSession
 from .terminal_size import TerminalSizeMemory
 
@@ -81,6 +82,7 @@ class SessionManager:
         backend_factory: Callable[[], PtyBackend] = create_pty_backend,
         chat_agents: Mapping[str, ChatAgentSpec] | None = None,
         terminal_sizes: TerminalSizeMemory | None = None,
+        pty_io_mode: PtyIoMode | None = None,
     ) -> None:
         self._sessions: dict[str, TerminalSession | ChatSession] = {}
         self._lock = asyncio.Lock()
@@ -108,6 +110,9 @@ class SessionManager:
         # platform backend; ``create_app`` swaps in ``FakePtyBackend`` when
         # ``MOBAIDE_ENV=test`` so a disposable agent spawns no real shells.
         self._backend_factory = backend_factory
+        # How terminal sessions read and write their PTYs (``PTY_IO_MODE``);
+        # ``None`` lets each session read the environment.
+        self._pty_io_mode = pty_io_mode
         # Agents that can run a session in the chat UI (over ACP), by kind.
         self._chat_agents: Mapping[str, ChatAgentSpec] = chat_agents or {}
         # Shared by every session so a chat and a terminal showing one live
@@ -203,6 +208,7 @@ class SessionManager:
                 backend=self._backend_factory(),
                 attention_dedupe=self._attention_dedupe,
                 size_memory=self._terminal_sizes,
+                pty_io_mode=self._pty_io_mode,
             )
             await session.start()
             self._sessions[config.session_id] = session
@@ -683,17 +689,17 @@ class SessionManager:
                     and session._config.command,
                     runtime_seconds=runtime_seconds,
                 )
-                session._state = SessionState.CRASHED
-                # Record a reason for the snapshot when the process died without
-                # a Claude Code SessionEnd hook (real crash / kill). Never
-                # overwrite a hook-supplied reason that may already be set.
-                session._exit_reason = session._exit_reason or "process_exited"
+                session.mark_process_exited()
                 dead_ids.append(sid)
 
-        # Clean up STOPPED/CRASHED sessions
+        # Clean up STOPPED/CRASHED sessions. One found dead in this pass stays
+        # until the next: its fanout publishes the crash and the ``ended``
+        # attention only while the session is still listed.
         finished: list[str] = []
         async with self._lock:
             for sid in list(self._sessions):
+                if sid in dead_ids:
+                    continue
                 state = self._sessions[sid].state
                 if state in (SessionState.STOPPED, SessionState.CRASHED):
                     self._discard_launch_files(self._sessions.pop(sid))

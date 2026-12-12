@@ -55,6 +55,10 @@ class RelayConfig(BaseSettings):
     # field, so no legacy alias — env var is the derived
     # ``RELAY_RECONNECT_STABILITY_THRESHOLD``.
     reconnect_stability_threshold: float = 60.0
+    # Seconds the tunnel may stay silent before the agent treats it as dead
+    # and reconnects. The relay pings every 20 s (``WS_PING_INTERVAL``), so
+    # this must stay well above that cadence.
+    idle_timeout: float = Field(default=60.0, gt=0)
 
     model_config = SettingsConfigDict(
         env_prefix="RELAY_",

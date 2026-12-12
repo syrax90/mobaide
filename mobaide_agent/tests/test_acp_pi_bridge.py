@@ -30,7 +30,10 @@ READ_TIMEOUT = 20.0
 # ``stay``, ``ignore_terminate``) is how it takes the end of its input.
 # ``get_session_stats`` answers with the next of ``stats`` (the last one
 # stays), and ``pi auth check`` reports a login of ``auth_type`` (with none,
-# it cannot tell).
+# it cannot tell). With ``--fork <file>`` it copies that session under
+# ``fork_id`` next to it, as Pi does, and reports the copy (``fork_exit``: it
+# exits with that code instead); ``session_file`` is the file of the session
+# it reports otherwise.
 FAKE_PI = r'''
 import json
 import os
@@ -84,10 +87,25 @@ def main():
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if "exit_on_start" in SCENARIO:
         return fail(SCENARIO["exit_on_start"])
+    session_id = SCENARIO.get("session_id", "pi-session-1")
+    session_file = SCENARIO.get("session_file")
+    if "--fork" in argv:
+        if "fork_exit" in SCENARIO:
+            return fail(SCENARIO["fork_exit"])
+        source = argv[argv.index("--fork") + 1]
+        with open(source, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+        header = json.loads(lines[0])
+        session_id = SCENARIO.get("fork_id", "pi-fork-1")
+        header.update(id=session_id, parentSession=source)
+        session_file = os.path.join(os.path.dirname(source), "2026-11-14T10-00-00-000Z_" + session_id + ".jsonl")
+        with open(session_file, "w", encoding="utf-8") as handle:
+            handle.write("".join(line + "\n" for line in [json.dumps(header, separators=(",", ":")), *lines[1:]]))
     marker = SCENARIO.get("signed_out_marker")
     models = [] if marker and os.path.exists(marker) else SCENARIO.get("models", [])
     state = {
-        "sessionId": SCENARIO.get("session_id", "pi-session-1"),
+        "sessionId": session_id,
+        "sessionFile": session_file,
         "sessionName": SCENARIO.get("session_name"),
         "model": SCENARIO.get("model")
         or (models[0] if models else {"provider": "unknown", "id": "unknown"}),
@@ -1094,7 +1112,7 @@ class TestInitialize:
             "agentCapabilities": {
                 "loadSession": True,
                 "promptCapabilities": {"image": True},
-                "sessionCapabilities": {"list": {}, "close": {}},
+                "sessionCapabilities": {"list": {}, "close": {}, "fork": {}},
             },
             # The version of the ``pi`` the bridge was started with.
             "agentInfo": {"name": "pi", "title": "Pi", "version": "1.5.2"},
@@ -1105,9 +1123,9 @@ class TestInitialize:
     async def test_a_method_it_does_not_have(self, bridge):
         client = await bridge()
 
-        error = await client.error("session/fork", {})
+        error = await client.error("session/set_mode", {})
 
-        assert error == {"code": -32601, "message": "Method not found: session/fork"}
+        assert error == {"code": -32601, "message": "Method not found: session/set_mode"}
 
     async def test_the_end_of_its_input_ends_the_bridge_and_its_pi(self, bridge, work):
         client = await bridge()
@@ -2332,6 +2350,104 @@ class TestLoad:
         error = await client.error("session/load", {"sessionId": session_id, "cwd": str(work)})
 
         assert error == {"code": -32602, "message": "sessionId is required"}
+
+
+class TestFork:
+    async def test_a_fork_is_a_new_session_file_and_the_running_pi_keeps_its_own(
+        self, bridge, work, pi_home
+    ):
+        """A second, short-lived Pi copies the file. Closing the copy, which
+        the chat does after it opened the fork elsewhere, leaves this Pi
+        running its session."""
+        path = _write_session(pi_home / "sessions", str(work), "stored-1", _user("Fix the bug"))
+        source_bytes = path.read_bytes()
+        client = await bridge(session_id="stored-1", turns={"hello": {"events": _says("Hi")}})
+        await client.result("session/load", {"sessionId": "stored-1", "cwd": str(work)})
+        await client.update("available_commands_update")
+
+        result = await client.result("session/fork", {"sessionId": "stored-1", "cwd": str(work)})
+
+        assert result == {"sessionId": "pi-fork-1"}
+        assert path.read_bytes() == source_bytes
+        fork_path = pi_bridge.find_session_file(str(pi_home / "sessions"), "pi-fork-1")
+        assert fork_path is not None
+        header, *rest = Path(fork_path).read_text(encoding="utf-8").splitlines()
+        assert json.loads(header) == {
+            "type": "session",
+            "version": 3,
+            "id": "pi-fork-1",
+            "cwd": str(work),
+            "parentSession": str(path),
+        }
+        assert [json.loads(line) for line in rest] == [_user("Fix the bug")]
+        main, helper = [record for record in client.pi_log() if "argv" in record]
+        assert helper["argv"] == ["--mode", "rpc", "--no-extensions", "--offline", "--fork", str(path)]
+        assert os.path.realpath(helper["cwd"]) == os.path.realpath(work)
+
+        assert await client.result("session/close", {"sessionId": "pi-fork-1"}) == {}
+
+        response = await client.turn("stored-1", "hello")
+        assert response["result"] == {"stopReason": "end_turn"}
+        assert [record["pid"] for record in client.pi_log() if "argv" in record] == [
+            main["pid"],
+            helper["pid"],
+        ]
+
+        reopened = await bridge(session_id="pi-fork-1")
+        await reopened.result("session/load", {"sessionId": "pi-fork-1", "cwd": str(work)})
+        assert reopened.pi_log()[0]["argv"] == ["--mode", "rpc", "--session", fork_path]
+
+    async def test_the_running_session_forks_from_the_file_pi_reports(self, bridge, work, tmp_path):
+        """A file outside the sessions folder (``--session-dir`` of the chat)
+        is found only through the running Pi."""
+        custom = tmp_path / "custom-sessions"
+        custom.mkdir()
+        path = custom / "live.jsonl"
+        path.write_text(_session_lines("pi-session-1", str(work), _user("Hi")), encoding="utf-8")
+        client = await bridge(session_file=str(path))
+        session_id = await client.new_session(work)
+
+        result = await client.result("session/fork", {"sessionId": session_id, "cwd": str(work)})
+
+        assert result == {"sessionId": "pi-fork-1"}
+        assert [record["argv"][-1] for record in client.pi_log() if "argv" in record] == ["rpc", str(path)]
+
+    async def test_a_session_pi_has_no_file_for_cannot_be_forked(self, bridge, work):
+        """Pi writes the file with the first message: a new session has none."""
+        client = await bridge()
+        session_id = await client.new_session(work)
+
+        error = await client.error("session/fork", {"sessionId": session_id, "cwd": str(work)})
+
+        assert error == {"code": -32002, "message": "Pi has no stored session with this id"}
+        assert len([record for record in client.pi_log() if "argv" in record]) == 1
+
+    async def test_a_helper_that_exits_fails_the_fork_and_the_chat_goes_on(self, bridge, work, pi_home):
+        _write_session(pi_home / "sessions", str(work), "stored-1", _user("Fix the bug"))
+        client = await bridge(
+            session_id="stored-1", fork_exit=3, turns={"hello": {"events": _says("Hi")}}
+        )
+        await client.result("session/load", {"sessionId": "stored-1", "cwd": str(work)})
+
+        error = await client.error("session/fork", {"sessionId": "stored-1", "cwd": str(work)})
+
+        assert error == {"code": -32603, "message": "Pi exited with code 3: fatal: pi broke"}
+        response = await client.turn("stored-1", "hello")
+        assert response["result"] == {"stopReason": "end_turn"}
+        assert client.proc.returncode is None
+
+    async def test_no_fork_while_a_turn_runs(self, bridge, work, pi_home):
+        _write_session(pi_home / "sessions", str(work), "stored-1", _user("Fix the bug"))
+        client = await bridge(
+            session_id="stored-1", turns={"wait": {"events": [AGENT_START], "hold": True}}
+        )
+        await client.result("session/load", {"sessionId": "stored-1", "cwd": str(work)})
+        client.prompt("stored-1", "wait")
+
+        error = await client.error("session/fork", {"sessionId": "stored-1", "cwd": str(work)})
+
+        assert error == {"code": -32602, "message": "Wait for the turn to end, then fork"}
+        assert len([record for record in client.pi_log() if "argv" in record]) == 1
 
 
 PAID_USAGE = {

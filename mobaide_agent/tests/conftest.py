@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -20,6 +21,32 @@ IS_WINDOWS = sys.platform == "win32"
 
 skip_if_not_windows = pytest.mark.skipif(not IS_WINDOWS, reason="Windows only")
 skip_if_not_linux = pytest.mark.skipif(IS_WINDOWS, reason="Linux/macOS only")
+
+# Modules whose async tests also run on uvloop, the loop the agent runs on in
+# production: the PTY readiness path depends on how the loop watches fds.
+_UVLOOP_TOO_MODULES = frozenset({"test_pty_io.py"})
+
+
+def pytest_asyncio_loop_factories(
+    config: pytest.Config, item: pytest.Item,
+) -> dict[str, Callable[[], asyncio.AbstractEventLoop]]:
+    """The event loops each async test runs on, one run per loop.
+
+    pytest-asyncio asks for every async test and needs a non-empty mapping
+    each time. Every other module keeps the one stock asyncio loop, so its
+    test ids and count do not change.
+    """
+    factories: dict[str, Callable[[], asyncio.AbstractEventLoop]] = {
+        "asyncio": asyncio.new_event_loop,
+    }
+    if item.path.name in _UVLOOP_TOO_MODULES and not IS_WINDOWS:
+        try:
+            import uvloop
+        except ImportError:
+            pass
+        else:
+            factories["uvloop"] = uvloop.new_event_loop
+    return factories
 
 
 @pytest.fixture(autouse=True)

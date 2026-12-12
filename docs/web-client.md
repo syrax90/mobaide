@@ -338,12 +338,11 @@ in-flight navigation and drops the replace. Browser Back therefore returns to
 the workspace step *as it was before the click*, while the wizard's own Back
 carries the selection forward.
 
-This is a deliberate divergence from the list + Continue that Android and iOS
-keep, tracked as #650 (Android) and #651 (iOS). The same applies to
+Android (#650) and iOS (#651) advance the same way. The same applies to
 **creating a workspace**: the workspace list always ends with a "Create new
 workspace…" row, which opens `WorkspaceFormDialog` over the wizard, and saving
-advances the step like a row click. Android and iOS stay on the workspace step
-until their own Continue.
+advances the step like a row click. On all three clients, Continue stays only
+for a directory typed by hand under "Custom path…".
 
 #### Remembered launch options
 

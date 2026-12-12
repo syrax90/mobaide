@@ -82,14 +82,15 @@ prompt text picks the scenario:
 a stored session from later ``session/list`` answers of the same process;
 an unknown id gets ``-32002``.
 
-``session/fork`` (the Claude, Codex, OpenCode and Junie flavors) copies the
+``session/fork`` (all flavors but Copilot and Cursor) copies the
 messages of a session this process holds into a new one, saved under
 ``MOBAIDE_FAKE_ACP_STORE`` (default: a folder in the temp dir) so that
 ``session/load`` in another process replays it. With
 ``_meta.jetbrains.air.fork`` the Claude flavor keeps the messages up to that
 one and the Codex flavor the turns up to the one that holds it (by message id,
 else by text fingerprint and occurrence; neither matches: ``-32602``); the
-OpenCode flavor ignores the point and copies all, as OpenCode does.
+OpenCode, Antigravity and Pi flavors ignore the point and copy all, as those
+agents do.
 
 The Codex flavor, like Codex, saves each thread after every turn (so another
 process can fork it) and stays the only writer of every thread it opens until
@@ -429,7 +430,7 @@ class FakeAgent:
         air = meta.get("jetbrains", {}).get("air", {}) if isinstance(meta, dict) else {}
         point = air.get("fork") if isinstance(air, dict) else None
         kept = [{"user": t["user"], "messages": list(t["messages"])} for t in turns]
-        if isinstance(point, dict) and point.get("version") == 1 and not self.opencode:
+        if isinstance(point, dict) and point.get("version") == 1 and not (self.opencode or self.agy or self.pi):
             at = fork_point(turns, point)
             if at is None:
                 raise _RpcError(-32602, f"Fork point message {point.get('messageId')} was not found in session {source}")
@@ -725,9 +726,9 @@ class FakeAgent:
                     "agentCapabilities": {
                         "loadSession": True,
                         "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True},
-                        "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}},
+                        "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}, "fork": {}},
                     },
-                    "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.3"},
+                    "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.26"},
                     "authMethods": [
                         {"id": "oauth-personal", "name": "Google (personal)"},
                         {"id": "gemini-api-key", "name": "Gemini API key"},
@@ -788,7 +789,7 @@ class FakeAgent:
                     "agentCapabilities": {
                         "loadSession": True,
                         "promptCapabilities": {"image": True},
-                        "sessionCapabilities": {"list": {}, "close": {}},
+                        "sessionCapabilities": {"list": {}, "close": {}, "fork": {}},
                     },
                     "agentInfo": {"name": "pi", "title": "Pi", "version": "1.5.2"},
                     "authMethods": [],
@@ -847,7 +848,7 @@ class FakeAgent:
                 {"sessionId": "external-2222", "cwd": cwd, "title": titles[1], "updatedAt": now},
             ]
             return {"sessions": [r for r in rows if r["sessionId"] not in self.deleted]}
-        if method == "session/fork" and not (self.agy or self.copilot or self.cursor or self.pi):
+        if method == "session/fork" and not (self.copilot or self.cursor):
             return self.fork(params)
         if method == "session/load":
             sid = params["sessionId"]

@@ -2488,8 +2488,20 @@ class TestFork:
         [
             (None, False, {"chat": True, "at_answer": False}, "Claude Code can only fork the whole chat"),
             (MINI_AGENT_ARGV, True, {"chat": False, "at_answer": False}, "Claude Code cannot fork a chat"),
+            (
+                fake_agent_argv("agy"),
+                False,
+                {"chat": True, "at_answer": False},
+                "Claude Code can only fork the whole chat",
+            ),
+            (
+                fake_agent_argv("pi"),
+                False,
+                {"chat": True, "at_answer": False},
+                "Claude Code can only fork the whole chat",
+            ),
         ],
-        ids=["agent-that-copies-the-whole-chat", "agent-without-fork"],
+        ids=["agent-that-copies-the-whole-chat", "agent-without-fork", "antigravity", "pi"],
     )
     async def test_the_state_offers_only_the_forks_the_agent_can_make(
         self, open_chat, argv, fork_at_answer, expected, error
