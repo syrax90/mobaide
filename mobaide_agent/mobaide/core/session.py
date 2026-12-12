@@ -20,6 +20,7 @@ from .osc_color_responder import OscColorResponder
 from .osc_parser import OscTitleExtractor
 from .program_status import ProgramStatusGate, ProgramStatusResponder, ProgramStatusTap
 from .pty_backend import PtyBackend, create_pty_backend
+from .pty_io import PtyIo, PtyIoMode, is_pollable, resolve_pty_io_mode
 from .terminal_size import TerminalSizeMemory
 
 logger = logging.getLogger(__name__)
@@ -152,6 +153,11 @@ GRACEFUL_TERM_SECONDS = 2.0
 # child's shutdown latency near-instant.
 CHILD_EXIT_POLL_SECONDS = 0.05
 
+# How long the readiness path polls for the child after SIGKILL. It never
+# calls the blocking ``Popen.wait`` on the loop: a child still alive after this
+# is left to the liveness monitor.
+KILL_REAP_SECONDS = 2.0
+
 # Kinds whose attention comes from CLI hooks (``AttentionGate``) unless
 # ``SessionConfig.hook_driven`` says otherwise. Every other session listens to
 # OSC 7501 reports instead, never both, so one event never alerts twice.
@@ -193,9 +199,15 @@ class TerminalSession:
         backend: PtyBackend | None = None,
         attention_dedupe: SharedTurnDedupe | None = None,
         size_memory: TerminalSizeMemory | None = None,
+        pty_io_mode: PtyIoMode | None = None,
     ) -> None:
         self._config = config
         self._backend = backend or create_pty_backend()
+        # ``readiness`` reads and writes the PTY on the event loop when the
+        # backend allows it (``core/pty_io.py``); ``thread`` keeps one pool
+        # thread per session. ``None`` follows ``PTY_IO_MODE`` in the environment.
+        self._pty_io_mode = pty_io_mode or resolve_pty_io_mode()
+        self._pty_io: PtyIo | None = None
         self._attention_dedupe = attention_dedupe
         self._size_memory = size_memory
         self._state = SessionState.STARTING
@@ -309,7 +321,7 @@ class TerminalSession:
         return self._backend.is_alive()
 
     async def start(self) -> None:
-        """Spawn the PTY process and start the async reader loop."""
+        """Spawn the PTY process and start reading its output."""
         self._backend.spawn(
             cmd=self._config.command,
             cwd=self._config.cwd,
@@ -321,6 +333,7 @@ class TerminalSession:
         await self._event_queue.put(
             SessionEvent("started", self._config.session_id, timestamp=time.time()),
         )
+        self._pty_io = self._open_pty_io()
         self._reader_task = asyncio.create_task(
             self._reader_loop(),
             name=f"pty-reader-{self._config.session_id}",
@@ -340,72 +353,31 @@ class TerminalSession:
             )
         logger.info("Session %s started (pid=%s)", self.session_id, self.pid)
 
+    def _open_pty_io(self) -> PtyIo | None:
+        """The event-loop driver for this session's PTY, or ``None`` for the
+        thread path."""
+        if self._pty_io_mode != "readiness" or not is_pollable(self._backend):
+            return None
+        pty_io = PtyIo(self._backend, self._on_pty_output, self.session_id)
+        try:
+            pty_io.start()
+        except (OSError, RuntimeError, ValueError, NotImplementedError):
+            logger.warning(
+                "Session %s: the event loop cannot watch the PTY; reading it in a thread",
+                self.session_id,
+                exc_info=True,
+            )
+            return None
+        return pty_io
+
     async def _reader_loop(self) -> None:
-        """Read PTY output in a thread executor and feed the event queue."""
+        """Feed PTY output to the event queue until it ends, then record how
+        the session ended."""
         loop = asyncio.get_running_loop()
-        while self._state == SessionState.RUNNING:
-            try:
-                data: bytes = await loop.run_in_executor(
-                    None, self._backend.read, 4096,
-                )
-                if not data:
-                    break
-                # Intercept terminal capability/color queries before they hit
-                # the ring buffer: a replayed query would make the client
-                # emulator answer it and loop the reply back into the input
-                # field. DA (CSI) and OSC 10/11/12 (color) queries are stripped
-                # here and answered on the child's behalf; the combined replies
-                # go back to the PTY master in one write so the child sees a
-                # normal terminal response. (CPR/DSR is handled ring-only in
-                # ``_append_ring`` because the agent has no cursor position to
-                # report.)
-                # The OSC 7501 query goes first: a CLI sends it right before
-                # DA1 and treats a DA1 reply that arrives first as "unsupported".
-                replies = b""
-                if self._status_responder is not None:
-                    data = self._status_responder.process(data)
-                    replies = self._status_responder.pending_replies()
-                data = self._da.process(data)
-                data = self._osc_color.process(data)
-                replies += self._da.pending_replies() + self._osc_color.pending_replies()
-                if replies:
-                    fut = loop.run_in_executor(
-                        None, self._backend.write, replies,
-                    )
-                    fut.add_done_callback(self._log_reply_write_failure)
-                if not data:
-                    continue
-                new_title = self._osc.feed(data)
-                if new_title is not None and new_title != self._pending_title:
-                    self._pending_title = new_title
-                    self._title_event.set()
-                if self._status_tap is not None and self._status_gate is not None:
-                    for report in self._status_tap.feed(data):
-                        self._status_gate.handle(report)
-                self._scrollback.append(data)
-                self._append_ring(data)
-                self._startup_output_bytes += len(data)
-                if (
-                    self._attention == "awaiting_os_permission"
-                    and self._startup_output_bytes >= STARTUP_STALL_MIN_BYTES
-                ):
-                    # Output is flowing again — the user approved the macOS
-                    # modal (or it was a false positive). Drop the badge.
-                    self.clear_attention()
-                # Drop-oldest policy: never stall the PTY reader due to slow
-                # consumers.  Stale output frames are acceptable to lose —
-                # the ring buffer holds recent bytes for reconnect replay.
-                event = SessionEvent("output", self._config.session_id, data, time.time())
-                self._enqueue_drop_oldest(event)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.debug(
-                    "Reader loop exception for session %s",
-                    self.session_id,
-                    exc_info=True,
-                )
-                break
+        if self._pty_io is not None:
+            await self._pty_io.wait_eof()
+        else:
+            await self._read_in_thread(loop)
 
         if self._state == SessionState.RUNNING and self._config.exits_when_done:
             self._state = SessionState.STOPPED
@@ -419,7 +391,7 @@ class TerminalSession:
             for task in (self._title_task, self._stall_task):
                 if task is not None:
                     task.cancel()
-            await loop.run_in_executor(None, self._backend.close)
+            await self._close_pty(loop)
         elif self._state == SessionState.RUNNING:
             self._state = SessionState.CRASHED
             await self._event_queue.put(
@@ -431,6 +403,101 @@ class TerminalSession:
                 ),
             )
             logger.warning("Session %s crashed", self.session_id)
+
+    async def _read_in_thread(self, loop: asyncio.AbstractEventLoop) -> None:
+        """The thread path: each read is a blocking job in the default pool."""
+        while self._state == SessionState.RUNNING:
+            try:
+                data: bytes = await loop.run_in_executor(
+                    None, self._backend.read, 4096,
+                )
+                if not data:
+                    break
+                self._process_chunk(data)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug(
+                    "Reader loop exception for session %s",
+                    self.session_id,
+                    exc_info=True,
+                )
+                break
+
+    def _on_pty_output(self, data: bytes) -> None:
+        """The readiness path's read callback.
+
+        Once the session leaves RUNNING, output is read and dropped: a child
+        that prints on its way out must not block on a full PTY and miss the
+        SIGTERM grace period.
+        """
+        if self._state == SessionState.RUNNING:
+            self._process_chunk(data)
+
+    def _process_chunk(self, data: bytes) -> None:
+        """Run one chunk of PTY output through the responders, taps, ring and
+        event queue."""
+        # Strip DA and OSC 10/11/12 queries before the ring: a replayed query
+        # makes the client answer it and loop the reply into the input field.
+        # Answer them here in one write, OSC 7501 first (a CLI treats a DA1
+        # reply that arrives first as "unsupported"). CPR/DSR: ``_append_ring``.
+        replies = b""
+        if self._status_responder is not None:
+            data = self._status_responder.process(data)
+            replies = self._status_responder.pending_replies()
+        data = self._da.process(data)
+        data = self._osc_color.process(data)
+        replies += self._da.pending_replies() + self._osc_color.pending_replies()
+        if replies:
+            self._send_replies(replies)
+        if not data:
+            return
+        new_title = self._osc.feed(data)
+        if new_title is not None and new_title != self._pending_title:
+            self._pending_title = new_title
+            self._title_event.set()
+        if self._status_tap is not None and self._status_gate is not None:
+            for report in self._status_tap.feed(data):
+                self._status_gate.handle(report)
+        self._scrollback.append(data)
+        self._append_ring(data)
+        self._startup_output_bytes += len(data)
+        if (
+            self._attention == "awaiting_os_permission"
+            and self._startup_output_bytes >= STARTUP_STALL_MIN_BYTES
+        ):
+            # Output is flowing again — the user approved the macOS
+            # modal (or it was a false positive). Drop the badge.
+            self.clear_attention()
+        # Drop-oldest policy: never stall the PTY reader due to slow
+        # consumers.  Stale output frames are acceptable to lose —
+        # the ring buffer holds recent bytes for reconnect replay.
+        event = SessionEvent("output", self._config.session_id, data, time.time())
+        self._enqueue_drop_oldest(event)
+
+    def _send_replies(self, replies: bytes) -> None:
+        """Send terminal-query replies to the child without waiting.
+
+        The readiness path queues them in order with user writes. The thread
+        path writes them from a pool job, which can interleave with a user
+        write.
+        """
+        if self._pty_io is not None:
+            self._pty_io.write_reply(replies)
+            return
+        fut = asyncio.get_running_loop().run_in_executor(
+            None, self._backend.write, replies,
+        )
+        fut.add_done_callback(self._log_reply_write_failure)
+
+    async def _close_pty(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Close the PTY master. On the thread path also wait for the child."""
+        if self._pty_io is not None:
+            self._pty_io.release()
+            # ``poll()`` reaps a child that has already exited.
+            self._backend.is_alive()
+        else:
+            await loop.run_in_executor(None, self._backend.close)
 
     async def _title_coalescer(self) -> None:
         """Trailing-edge debounce loop that publishes title updates.
@@ -736,8 +803,16 @@ class TerminalSession:
             self._interrupt_watch.arm()
             if self._status_gate is not None:
                 self._status_gate.on_interrupt_key()
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._backend.write, data)
+        await self._write_pty(data)
+
+    async def _write_pty(self, data: bytes) -> None:
+        """Write to the PTY and return once the bytes are in the kernel, so
+        the delays in ``write_submit`` separate what the child reads."""
+        if self._pty_io is not None:
+            await self._pty_io.write(data)
+        else:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, self._backend.write, data)
 
     async def write_submit(self, data: bytes) -> None:
         """Write ``data`` to the PTY, pause, then write CR as a separate write.
@@ -779,15 +854,19 @@ class TerminalSession:
         clients' one; return the bytes still to write."""
         if not data.startswith(LINE_CLEAR_KEYS):
             return data
-        loop = asyncio.get_running_loop()
-        keys = await loop.run_in_executor(None, self._backend.line_clear_keys)
+        if self._pty_io is not None:
+            # One ``tcgetattr`` on a POSIX master: cheap enough for the loop.
+            keys = self._backend.line_clear_keys()
+        else:
+            loop = asyncio.get_running_loop()
+            keys = await loop.run_in_executor(None, self._backend.line_clear_keys)
         if keys is None:
             return data
         if keys:
             # Straight to the PTY: this Esc is no interrupt for the
             # interrupt watch, and the user's text that follows does the
             # input bookkeeping.
-            await loop.run_in_executor(None, self._backend.write, keys)
+            await self._write_pty(keys)
             await asyncio.sleep(LINE_CLEAR_DELAY_SECONDS)
         return data[len(LINE_CLEAR_KEYS):]
 
@@ -825,14 +904,15 @@ class TerminalSession:
         loop = asyncio.get_running_loop()
         await self._terminate_child(loop, force)
 
-        # Killing the child closes the PTY slave, so the reader's blocking
-        # os.read returns EOF and the task ends on its own. _join_task still
-        # caps the wait defensively — see its docstring.
+        # Killing the child closes the PTY slave, so the reader sees EOF and
+        # the task ends on its own. _join_task still caps the wait — see its
+        # docstring. On the readiness path the reader holds no thread, so a
+        # grandchild that keeps the slave open costs no wait here.
         await self._join_task(self._reader_task, TASK_JOIN_TIMEOUT_SECONDS)
         await self._join_task(self._title_task, TASK_JOIN_TIMEOUT_SECONDS)
         await self._join_task(self._stall_task, TASK_JOIN_TIMEOUT_SECONDS)
 
-        await loop.run_in_executor(None, self._backend.close)
+        await self._close_pty(loop)
 
         self._state = SessionState.STOPPED
         try:
@@ -856,11 +936,24 @@ class TerminalSession:
         to SIGKILL if it is still alive. ``force=True`` skips the grace and kills
         immediately.
         """
-        await loop.run_in_executor(None, self._backend.terminate, force)
+        await self._signal_child(loop, force)
         if not force and self._backend.is_alive():
             await self._await_child_exit(GRACEFUL_TERM_SECONDS)
         if self._backend.is_alive():
-            await loop.run_in_executor(None, self._backend.terminate, True)
+            await self._signal_child(loop, True)
+            if self._pty_io is not None:
+                # Close the master first, as the thread path's close() does: a
+                # killed child can wait in exit until its unread output drains.
+                self._pty_io.release()
+                await self._await_child_exit(KILL_REAP_SECONDS)
+
+    async def _signal_child(self, loop: asyncio.AbstractEventLoop, force: bool) -> None:
+        """SIGTERM, or SIGKILL with ``force``, to the child's process group."""
+        if self._pty_io is not None:
+            # ``os.killpg`` does not block, so no pool thread is needed.
+            self._backend.terminate(force)
+        else:
+            await loop.run_in_executor(None, self._backend.terminate, force)
 
     async def _await_child_exit(self, timeout: float) -> bool:
         """Poll the child until it exits or ``timeout`` elapses; return whether

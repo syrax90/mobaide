@@ -71,6 +71,11 @@ class AgentConfig(BaseSettings):
     # development.
     enable_api_docs: bool = False
     max_sessions: int = 32
+    # How terminal sessions read and write their PTYs (PTY_IO_MODE): ``auto``
+    # (the event loop on macOS, one pool thread per session elsewhere),
+    # ``readiness`` or ``thread``. ``thread`` switches the event-loop path off
+    # without a new release. Resolved by ``core.pty_io.resolve_pty_io_mode``.
+    pty_io_mode: str = "auto"
     session_disconnect_timeout: int = 300
     log_level: str = "INFO"
     log_format: str = "json"

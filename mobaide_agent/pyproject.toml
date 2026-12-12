@@ -50,7 +50,9 @@ mobaide-agent-launcher = "mobaide.launcher.__main__:main"
 [project.optional-dependencies]
 dev = [
     "pytest",
-    "pytest-asyncio",
+    # 1.4 added the pytest_asyncio_loop_factories hook, which runs the PTY
+    # tests on both asyncio and uvloop (the production loop).
+    "pytest-asyncio>=1.4",
     "pytest-timeout",
     "httpx-ws",
     "pytest-xprocess>=1.0.0",
