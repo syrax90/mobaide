@@ -26,6 +26,7 @@ import certifi
 import orjson
 import websockets
 from websockets.asyncio.client import ClientConnection
+from websockets.exceptions import ConnectionClosedOK
 from websockets.protocol import State
 
 from mobaide.core.cli_launcher import (
@@ -1045,8 +1046,22 @@ class RelayClient:
             )
 
     async def _reader(self, ws: ClientConnection) -> None:
-        """Read messages from the relay tunnel and dispatch."""
-        async for message in ws:
+        """Read messages from the relay tunnel and dispatch.
+
+        The relay pings every ~20 s, so a tunnel silent for ``idle_timeout`` is
+        half-open; raising ConnectionError lets the reconnect loop replace it.
+        The deadline covers only the wait for a frame, not inline handlers.
+        """
+        idle_timeout = self._config.idle_timeout
+        while True:
+            try:
+                message = await asyncio.wait_for(ws.recv(), timeout=idle_timeout)
+            except ConnectionClosedOK:
+                return
+            except TimeoutError:
+                raise ConnectionError(
+                    f"relay tunnel silent for {idle_timeout:g}s"
+                ) from None
             if isinstance(message, bytes):
                 await self._handle_binary(message, ws)
             elif isinstance(message, str):
@@ -3758,15 +3773,25 @@ class RelayClient:
             while True:
                 await asyncio.sleep(self._config.heartbeat_interval)
                 await self._send_heartbeat(ws)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ConnectionError):
             pass
 
     async def _send_heartbeat(self, ws: ClientConnection) -> None:
-        """Send a single heartbeat control message."""
+        """Send a single heartbeat control message.
+
+        Bounded by ``idle_timeout`` so a ping answer stuck on an undrained write
+        buffer cannot keep the reader from its receive deadline.
+        """
         hb = encode(
             CH_CONTROL, "", json.dumps({"type": "heartbeat"}).encode()
         )
-        await ws.send(hb)
+        idle_timeout = self._config.idle_timeout
+        try:
+            await asyncio.wait_for(ws.send(hb), timeout=idle_timeout)
+        except TimeoutError:
+            raise ConnectionError(
+                f"relay tunnel not draining for {idle_timeout:g}s"
+            ) from None
 
     def _cancel_all_subtasks(self) -> None:
         """Cancel all per-connection tasks and bridge pumps."""
