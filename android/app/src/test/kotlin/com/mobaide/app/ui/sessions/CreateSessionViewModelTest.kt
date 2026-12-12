@@ -190,7 +190,6 @@ class CreateSessionViewModelTest {
         assertEquals(CreateSessionStep.WorkspaceSelect, vm.uiState.value.step)
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         assertEquals(CreateSessionStep.ModePick, vm.uiState.value.step)
         assertEquals("alpha", vm.uiState.value.selectedWorkspaceName)
 
@@ -205,7 +204,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.Standard)
         vm.selectStandardMode()
 
@@ -256,7 +254,6 @@ class CreateSessionViewModelTest {
             )
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectStandardMode()
         vm.toggleNoMemory(true)
         vm.toggleWorktree(true)
@@ -595,7 +592,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAutoScanMode()
         vm.goBack()
 
@@ -612,7 +608,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAutoScanMode() // seeds defaults
         vm.setInitialPrompt("user edit")
         vm.toggleAutoScanNoMemory(true)
@@ -639,7 +634,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAutoScanMode()
         assertEquals("alpha prompt", vm.uiState.value.initialPrompt)
 
@@ -671,7 +665,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAutoScanMode()
 
         assertEquals("agent wide default", vm.uiState.value.initialPrompt)
@@ -699,7 +692,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.refreshCliAvailability()
         advanceUntilIdle()
 
@@ -716,7 +708,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAutoScanMode()
         advanceUntilIdle()
 
@@ -765,7 +756,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.refreshCliAvailability()
         advanceUntilIdle()
         vm.selectAutoScanMode()
@@ -800,7 +790,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.refreshCliAvailability()
         advanceUntilIdle()
         vm.selectAutoScanMode()
@@ -830,7 +819,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.autoScanRepo.startScan("alpha", capture(optsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAutoScanMode() // seeds initialPrompt="seed"; request hardcodes worktree=true
 
         vm.navigateToAutoScan.test {
@@ -871,7 +859,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedAutoScanOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAutoScanMode()
         vm.toggleAutoScanSkipPermissions(false)
         vm.toggleAutoScanPlanMode(true)
@@ -900,7 +887,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedAutoScanOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAutoScanMode()
         vm.toggleClaudeDebug(true) // the STANDARD toggle, a different kind
         vm.submitAutoScan()
@@ -964,7 +950,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.autoScanRepo.startScan(any(), any()) } throws RuntimeException("capacity")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAutoScanMode()
         vm.submitAutoScan()
         advanceUntilIdle()
@@ -1022,6 +1007,75 @@ class CreateSessionViewModelTest {
         assertEquals("feature/x", s.branchName)
     }
 
+    @Test
+    fun selectWorkspace_advancesToModePick_withoutContinue() = runTest {
+        val fx = newFixture()
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        vm.selectWorkspace("alpha")
+
+        val s = vm.uiState.value
+        assertEquals(CreateSessionStep.ModePick, s.step)
+        assertEquals("alpha", s.selectedWorkspaceName)
+    }
+
+    @Test
+    fun onWorkspaceCreated_advancesFromWorkspaceStep_butKeepsALaterStep() = runTest {
+        val fx = newFixture(initialWorkspaces = emptyList())
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        vm.onWorkspaceCreated(workspace("gamma"))
+        assertEquals(CreateSessionStep.ModePick, vm.uiState.value.step)
+        assertEquals("gamma", vm.uiState.value.selectedWorkspaceName)
+
+        // A save that lands after the user already moved past the workspace
+        // step must not yank the wizard back to the mode step.
+        vm.selectStandardMode()
+        assertEquals(CreateSessionStep.StandardConfig, vm.uiState.value.step)
+        vm.onWorkspaceCreated(workspace("delta"))
+        assertEquals(CreateSessionStep.StandardConfig, vm.uiState.value.step)
+        assertEquals("delta", vm.uiState.value.selectedWorkspaceName)
+    }
+
+    @Test
+    fun pickRecentCustomPath_validPath_advancesToModePick() = runTest {
+        val fx = newFixture(recentCustomPaths = listOf(hostAbsolutePath))
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        vm.selectCustomPath()
+        advanceUntilIdle()
+        assertEquals(
+            "Opening the Custom path… panel must not advance",
+            CreateSessionStep.WorkspaceSelect,
+            vm.uiState.value.step,
+        )
+
+        vm.pickRecentCustomPath(hostAbsolutePath)
+
+        val s = vm.uiState.value
+        assertEquals(CreateSessionStep.ModePick, s.step)
+        assertEquals(hostAbsolutePath, (s.selection as WorkspaceSelection.CustomPath).path)
+    }
+
+    @Test
+    fun pickRecentCustomPath_invalidPath_staysOnWorkspaceStepUnderItsError() = runTest {
+        val fx = newFixture()
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        vm.selectCustomPath()
+        advanceUntilIdle()
+
+        vm.pickRecentCustomPath("relative/foo")
+
+        val s = vm.uiState.value
+        assertEquals(CreateSessionStep.WorkspaceSelect, s.step)
+        assertEquals("relative/foo", s.customPathDraft)
+        assertNotNull(s.customPathError)
+    }
+
     // ---- CustomShell (Terminal mode, CLA-59) -------------------------------
 
     @Test
@@ -1039,7 +1093,6 @@ class CreateSessionViewModelTest {
             )
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
 
         vm.navigateToSession.test {
             vm.submitCustomShell()
@@ -1064,7 +1117,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("alpha") // is_git = true
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.CustomShell)
 
         vm.selectTerminalMode()
@@ -1087,7 +1139,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-nongit", "starting", "2026-05-20T00:00:00Z")
 
         vm.selectWorkspace("beta") // is_git = false
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.CustomShell)
 
         vm.selectTerminalMode()
@@ -1113,7 +1164,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-wt", "starting", "2026-05-20T00:00:00Z")
 
         vm.selectWorkspace("alpha") // git
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.CustomShell)
         vm.selectTerminalMode()
         assertEquals(CreateSessionStep.TerminalConfig, vm.uiState.value.step)
@@ -1605,7 +1655,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-codex", "starting", "2026-06-23T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
 
         vm.navigateToSession.test {
@@ -1643,7 +1692,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedCodexOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.setCodexModel("gpt-5.4-mini")
         vm.setCodexReasoningEffort("low")
@@ -1741,7 +1789,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-wt", "starting", "2026-06-23T00:00:00Z")
 
         vm.selectWorkspace("alpha") // is_git = true
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.toggleWorktree(true)
         vm.setBranchName("feature/x")
@@ -1859,7 +1906,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-agy", "starting", "2026-07-02T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAntigravityMode()
 
         vm.navigateToSession.test {
@@ -1897,7 +1943,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-agy-model", "starting", "2026-07-02T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAntigravityMode()
         vm.setAntigravityModel("Gemini 3.1 Pro (High)")
         vm.setAntigravitySkipPermissions(true)
@@ -1922,7 +1967,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-agy-dirs", "starting", "2026-07-02T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAntigravityMode()
         vm.setAntigravityAddDirsDraft("/a\n/b, /c\n\n")
         vm.submitAntigravity()
@@ -1947,7 +1991,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedAntigravityOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAntigravityMode()
         vm.setAntigravityModel("Claude Sonnet 4.6 (Thinking)")
         vm.setAntigravitySandbox(true)
@@ -1975,7 +2018,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-agy-wt", "starting", "2026-07-02T00:00:00Z")
 
         vm.selectWorkspace("alpha") // is_git = true
-        vm.confirmWorkspace()
         vm.selectAntigravityMode()
         vm.toggleWorktree(true)
         vm.setBranchName("feature/x")
@@ -2005,7 +2047,6 @@ class CreateSessionViewModelTest {
             ApiException(409, """{"detail":{"codex_auth_required":true}}""")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.submitCodex()
         advanceUntilIdle()
@@ -2027,7 +2068,6 @@ class CreateSessionViewModelTest {
             ApiException(409, """{"codex_auth_required":true,"detail":"Codex sign-in required."}""")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.submitCodex()
         advanceUntilIdle()
@@ -2048,7 +2088,6 @@ class CreateSessionViewModelTest {
             ApiException(401, """{"detail":"Not authenticated"}""")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.submitCodex()
         advanceUntilIdle()
@@ -2070,7 +2109,6 @@ class CreateSessionViewModelTest {
             ApiException(401, "not json at all <<<")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.submitCodex()
         advanceUntilIdle()
@@ -2094,7 +2132,6 @@ class CreateSessionViewModelTest {
 
         // The user is on the Codex step with the login dialog open.
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.setCodexApiKeyDraft("sk-user-key")
 
@@ -2123,7 +2160,6 @@ class CreateSessionViewModelTest {
             ApiException(400, """{"detail":"Codex login failed: bad key"}""")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.setCodexApiKeyDraft(secretKey)
 
@@ -2668,7 +2704,6 @@ class CreateSessionViewModelTest {
             versionResponse(claude = false, codex = true)
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.refreshCliAvailability()
         advanceUntilIdle()
 
@@ -2689,7 +2724,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
 
         assertEquals(CreateSessionStep.CodexConfig, vm.uiState.value.step)
@@ -2756,7 +2790,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.Custom("t1"))
         assertEquals(CreateSessionMode.Custom("t1"), vm.uiState.value.selectedMode)
 
@@ -2777,7 +2810,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-custom", "starting", "2026-07-28T00:00:00Z")
 
         vm.selectWorkspace("beta") // is_git = false
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.Custom("ab12cd34ef56"))
         vm.selectCustomAgentMode("ab12cd34ef56")
         advanceUntilIdle()
@@ -2801,7 +2833,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-custom-wt", "starting", "2026-07-28T00:00:00Z")
 
         vm.selectWorkspace("alpha") // git
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.Custom("ab12cd34ef56"))
         vm.selectCustomAgentMode("ab12cd34ef56")
         assertEquals(CreateSessionStep.TerminalConfig, vm.uiState.value.step)
@@ -2831,7 +2862,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-shell2", "starting", "2026-07-28T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.CustomShell)
         vm.selectTerminalMode()
         vm.submitFromTerminalConfig()
@@ -3076,7 +3106,6 @@ class CreateSessionViewModelTest {
             ApiException(409, """{"agent_update_required":true,"detail":"agent too old"}""")
 
         vm.selectWorkspace("beta") // non-git -> submits immediately
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.Custom("t1"))
         vm.selectCustomAgentMode("t1")
         advanceUntilIdle()
@@ -3099,7 +3128,6 @@ class CreateSessionViewModelTest {
             ApiException(404, """{"detail":"Custom agent type not found"}""")
 
         vm.selectWorkspace("beta")
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.Custom("t1"))
         vm.selectCustomAgentMode("t1")
         advanceUntilIdle()
@@ -3121,7 +3149,6 @@ class CreateSessionViewModelTest {
             ApiException(400, """{"detail":"${SecureRequestInterceptor.CUSTOM_TYPE_DETAIL}"}""")
 
         vm.selectWorkspace("beta")
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.Custom("t1"))
         vm.selectCustomAgentMode("t1")
         advanceUntilIdle()
@@ -3143,7 +3170,6 @@ class CreateSessionViewModelTest {
             ApiException(404, """{"detail":"Workspace 'beta' not found"}""")
 
         vm.selectWorkspace("beta")
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.Custom("t1"))
         vm.selectCustomAgentMode("t1")
         advanceUntilIdle()
@@ -3166,7 +3192,6 @@ class CreateSessionViewModelTest {
             ApiException(404, """{"detail":"workspace gone"}""")
 
         vm.selectWorkspace("beta")
-        vm.confirmWorkspace()
         vm.pickMode(CreateSessionMode.CustomShell)
         vm.selectTerminalMode()
         advanceUntilIdle()
@@ -3186,7 +3211,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
 
         vm.chooseMode(CreateSessionMode.Standard)
 
@@ -3208,7 +3232,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-tap-custom", "starting", "2026-07-30T00:00:00Z")
 
         vm.selectWorkspace("beta") // is_git = false
-        vm.confirmWorkspace()
 
         vm.chooseMode(CreateSessionMode.Custom("ab12cd34ef56"))
         advanceUntilIdle()
@@ -3230,7 +3253,6 @@ class CreateSessionViewModelTest {
             versionResponse(claude = false, codex = true)
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.refreshCliAvailability()
         advanceUntilIdle()
 
@@ -3253,7 +3275,6 @@ class CreateSessionViewModelTest {
             versionResponse(claude = true, codex = false)
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.refreshCliAvailability()
         advanceUntilIdle()
 
@@ -3282,7 +3303,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("linear")
-        vm.confirmWorkspace()
 
         vm.chooseMode(CreateSessionMode.AutoScan)
 
@@ -3301,7 +3321,6 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         vm.selectWorkspace("alpha") // has_linear_key defaults to false
-        vm.confirmWorkspace()
 
         vm.chooseMode(CreateSessionMode.AutoScan)
 
@@ -3356,7 +3375,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.sessionRepo.createSession(any()) } coAnswers { gate.await() }
 
         vm.selectWorkspace("beta") // non-git -> launches on tap
-        vm.confirmWorkspace()
         vm.chooseMode(CreateSessionMode.CustomShell)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.submitting)
@@ -3399,7 +3417,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedCodexOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         setUp(vm)
         vm.submitCodex()
@@ -3467,7 +3484,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-resumed", "starting", "2026-11-08T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.selectCodexPreset(CodexAutonomyPreset.ReadOnly)
         vm.toggleWorktree(true)
@@ -3499,7 +3515,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-resumed", "starting", "2026-11-08T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.resumeChatSession("codex", ChatStoredSession(session_id = "external-1111", cwd = "/srv/other"))
         advanceUntilIdle()
@@ -3518,7 +3533,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.sessionRepo.codexLogin("sk-user-key") } returns CodexLoginResponse(authenticated = true)
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCodexMode()
         vm.resumeChatSession("codex", ChatStoredSession(session_id = "external-2222", cwd = "/srv/other"))
         advanceUntilIdle()
@@ -3579,7 +3593,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedAntigravityOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAntigravityMode()
         setUp(vm)
         vm.submitAntigravity()
@@ -3667,7 +3680,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-agy-resumed", "starting", "2026-11-09T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAntigravityMode()
         vm.setAntigravityModel("Gemini 3.8 Flash (High)")
         vm.setAntigravitySandbox(true)
@@ -3710,7 +3722,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedOpenCodeOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectOpenCodeMode()
         configure(vm)
         vm.submitOpenCode()
@@ -3819,7 +3830,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-opencode-connect", "starting", "2026-11-12T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectOpenCodeMode()
         // Options of the agent session the user did not launch.
         vm.setOpenCodeAutoApprove(true)
@@ -3887,7 +3897,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
 
         vm.refreshCliAvailability()
         advanceUntilIdle()
@@ -3951,7 +3960,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-opencode-resumed", "starting", "2026-11-12T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectOpenCodeMode()
         vm.setOpenCodeAutoApprove(true)
         vm.toggleWorktree(true)
@@ -3992,7 +4000,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedCopilotOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCopilotMode()
         setUp(vm)
         vm.submitCopilot()
@@ -4112,7 +4119,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
 
         vm.refreshCliAvailability()
         advanceUntilIdle()
@@ -4186,7 +4192,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-copilot-resumed", "starting", "2026-11-12T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCopilotMode()
         vm.setCopilotAllowAll(true)
         vm.toggleWorktree(true)
@@ -4228,7 +4233,6 @@ class CreateSessionViewModelTest {
                 SessionResponse("sess-copilot-sandbox", "starting", "2026-11-30T00:00:00Z")
 
             vm.selectWorkspace("alpha")
-            vm.confirmWorkspace()
             vm.selectCopilotMode()
             vm.resumeChatSession("copilot", ChatStoredSession(session_id = "external-4444", cwd = "/p/alpha"))
             advanceUntilIdle()
@@ -4256,7 +4260,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedCursorOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCursorMode()
         setUp(vm)
         vm.submitCursor()
@@ -4394,7 +4397,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
 
         vm.refreshCliAvailability()
         advanceUntilIdle()
@@ -4464,7 +4466,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCursorMode()
         assertEquals(CreateSessionStep.CursorConfig, vm.uiState.value.step)
 
@@ -4483,7 +4484,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-cursor-resumed", "starting", "2026-11-13T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectCursorMode()
         vm.setCursorForce(true)
         vm.toggleWorktree(true)
@@ -4522,7 +4522,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedJunieOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectJunieMode()
         setUp(vm)
         vm.submitJunie()
@@ -4625,7 +4624,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
 
         vm.refreshCliAvailability()
         advanceUntilIdle()
@@ -4684,7 +4682,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-junie-resumed", "starting", "2026-11-16T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectJunieMode()
         vm.setJuniePlanMode(true)
         vm.setJunieBrave(true)
@@ -4726,7 +4723,6 @@ class CreateSessionViewModelTest {
         coEvery { fx.prefs.setLastUsedPiOptions(capture(prefsSlot)) } just Runs
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectPiMode()
         setUp(vm)
         vm.submitPi()
@@ -4833,7 +4829,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
 
         vm.refreshCliAvailability()
         advanceUntilIdle()
@@ -4888,7 +4883,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-pi-resumed", "starting", "2026-11-13T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectPiMode()
         vm.toggleWorktree(true)
         vm.setBranchName("feature/x")
@@ -4936,7 +4930,6 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.refreshCliAvailability()
         advanceUntilIdle()
         vm.toggleWorktree(true)
@@ -5197,7 +5190,6 @@ class CreateSessionViewModelTest {
 
         vm.toggleClaudeCodeMode(true)
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectAutoScanMode()
         vm.submitAutoScan()
         advanceUntilIdle()
@@ -5237,7 +5229,6 @@ class CreateSessionViewModelTest {
             SessionResponse("sess-pi-resumed", "starting", "2026-11-20T00:00:00Z")
 
         vm.selectWorkspace("alpha")
-        vm.confirmWorkspace()
         vm.selectPiMode()
         vm.setPiCodeMode(true)
         vm.resumeChatSession("pi", ChatStoredSession(session_id = "external-4444", cwd = "/p/alpha"))
@@ -5263,3 +5254,4 @@ class CreateSessionViewModelTest {
         assertTrue(s.piCodeMode)
     }
 }
+
