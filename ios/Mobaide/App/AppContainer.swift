@@ -32,7 +32,7 @@ final class AppContainer {
     /// sessions panel.
     let otherAgentChannels: OtherAgentChannels
     let sessionsPanelFolds: SessionsPanelFolds
-    let workspaceOrderSaves = WorkspaceOrderSaves()
+    let workspaceOrderSaves: WorkspaceOrderSaves
     let autoResumeClaim: AutoResumeClaim
     let agentPairedConversion: AgentPairedConversion
     let authRepository: AuthRepository
@@ -355,6 +355,11 @@ final class AppContainer {
             agentAPI: agentAPI,
             agentEventBus: agentEventBus,
             sessionManager: sessionManager
+        )
+        self.workspaceOrderSaves = WorkspaceOrderSaves(
+            workspacesRepository: workspacesRepository,
+            otherAgentChannels: otherAgentChannels,
+            connectedAgentId: { [tokenStore] in tokenStore.getAgentId() }
         )
         self.voiceRepository = VoiceRepository(
             agentAPI: agentAPI,

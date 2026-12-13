@@ -428,13 +428,7 @@ class SessionsPanelViewModel @Inject constructor(
         if (names == base) return
         viewModelScope.launch {
             try {
-                workspaceOrderSaves.save(agentId, names) {
-                    if (agentId == connectedAgentId) {
-                        workspacesRepository.reorderWorkspaces(names)
-                    } else {
-                        otherAgentChannels.reorderWorkspaces(agentId, names)
-                    }
-                }
+                workspaceOrderSaves.save(agentId, names)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

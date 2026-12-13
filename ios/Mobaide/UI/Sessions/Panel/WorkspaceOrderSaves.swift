@@ -11,20 +11,29 @@ final class WorkspaceOrderSaves {
     /// The order each agent's tree shows while its save runs, by agent id.
     private(set) var overrides: [String: [String]] = [:]
 
+    @ObservationIgnored private let workspacesRepository: WorkspacesRepository
+    @ObservationIgnored private let otherAgentChannels: OtherAgentChannels
+    @ObservationIgnored private let connectedAgentId: @MainActor () -> String?
     @ObservationIgnored private var latest: [String: Int] = [:]
     @ObservationIgnored private var lastTicket = 0
     @ObservationIgnored private var queue: Task<Error?, Never>?
 
-    /// Shows `names` in `agentId`'s tree at once, then saves them with `write`
-    /// after the saves before it. `write` must put the answer into the agent's
-    /// list. The task's value is the save's failure; it is nil when the save
-    /// worked, or when a later drop on the same agent replaced it.
+    init(
+        workspacesRepository: WorkspacesRepository,
+        otherAgentChannels: OtherAgentChannels,
+        connectedAgentId: @escaping @MainActor () -> String?
+    ) {
+        self.workspacesRepository = workspacesRepository
+        self.otherAgentChannels = otherAgentChannels
+        self.connectedAgentId = connectedAgentId
+    }
+
+    /// Shows `names` in `agentId`'s tree at once, then saves them as that
+    /// agent's whole workspace order after the saves before it. The task's
+    /// value is the save's failure; it is nil when the save worked, or when a
+    /// later drop on the same agent replaced it.
     @discardableResult
-    func save(
-        agentId: String,
-        names: [String],
-        write: @escaping @MainActor () async throws -> Void
-    ) -> Task<Error?, Never> {
+    func save(agentId: String, names: [String]) -> Task<Error?, Never> {
         lastTicket += 1
         let ticket = lastTicket
         latest[agentId] = ticket
@@ -35,7 +44,7 @@ final class WorkspaceOrderSaves {
             guard self.latest[agentId] == ticket else { return nil }
             var failure: Error?
             do {
-                try await write()
+                try await self.write(agentId: agentId, names: names)
             } catch {
                 failure = error
             }
@@ -46,5 +55,16 @@ final class WorkspaceOrderSaves {
         }
         queue = run
         return run
+    }
+
+    /// The connected agent is read when the save runs, not when it was
+    /// dropped: after a switch while it waited, the connected agent's API
+    /// reaches another computer. Both calls put the answer into the agent's list.
+    private func write(agentId: String, names: [String]) async throws {
+        if agentId == connectedAgentId() {
+            try await workspacesRepository.reorderWorkspaces(names)
+        } else {
+            try await otherAgentChannels.reorderWorkspaces(agentId: agentId, names: names)
+        }
     }
 }

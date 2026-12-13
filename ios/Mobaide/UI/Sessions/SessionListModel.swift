@@ -36,7 +36,7 @@ final class SessionListModel {
     private var didAttemptAutoResume = false
     private let workspacesRepository: WorkspacesRepository?
     private let folds: SessionsPanelFolds?
-    private let workspaceOrderSaves: WorkspaceOrderSaves
+    private let workspaceOrderSaves: WorkspaceOrderSaves?
 
     init(
         repository: SessionRepository,
@@ -48,7 +48,7 @@ final class SessionListModel {
         agentId: String? = nil,
         workspacesRepository: WorkspacesRepository? = nil,
         folds: SessionsPanelFolds? = nil,
-        workspaceOrderSaves: WorkspaceOrderSaves = WorkspaceOrderSaves()
+        workspaceOrderSaves: WorkspaceOrderSaves? = nil
     ) {
         self.repository = repository
         self.workspaceOrderSaves = workspaceOrderSaves
@@ -77,7 +77,7 @@ final class SessionListModel {
     /// The agent's sessions under its workspaces, in the agent's order or the
     /// order a save is writing.
     var groups: [SessionGroup] {
-        let override = agentId.flatMap { workspaceOrderSaves.overrides[$0] }
+        let override = agentId.flatMap { workspaceOrderSaves?.overrides[$0] }
         return SessionsTree.group(sessions, workspaces: SessionsTree.ordered(workspaces, by: override))
     }
 
@@ -116,13 +116,11 @@ final class SessionListModel {
     /// workspaces that hold a session, in their new order); the others keep
     /// their places. Saves run one at a time; a failed one puts the rows back.
     func reorderWorkspaces(_ moved: [String]) {
-        guard let workspacesRepository, let agentId else { return }
+        guard let workspaceOrderSaves, let agentId else { return }
         let base = groups.filter(\.configured).compactMap(\.workspace)
         let names = SessionsTree.mergeWorkspaceOrder(base, moved: moved)
         guard names != base else { return }
-        let save = workspaceOrderSaves.save(agentId: agentId, names: names) {
-            try await workspacesRepository.reorderWorkspaces(names)
-        }
+        let save = workspaceOrderSaves.save(agentId: agentId, names: names)
         Task {
             if await save.value != nil { self.error = SessionsPanelModel.reorderFailed }
         }

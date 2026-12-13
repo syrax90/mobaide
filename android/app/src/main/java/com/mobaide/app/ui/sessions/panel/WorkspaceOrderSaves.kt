@@ -1,5 +1,8 @@
 package com.mobaide.app.ui.sessions.panel
 
+import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.events.OtherAgentChannels
+import com.mobaide.app.data.repository.WorkspacesRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,7 +22,11 @@ import javax.inject.Singleton
  * snaps the rows back.
  */
 @Singleton
-class WorkspaceOrderSaves @Inject constructor() {
+class WorkspaceOrderSaves @Inject constructor(
+    private val workspacesRepository: WorkspacesRepository,
+    private val otherAgentChannels: OtherAgentChannels,
+    private val tokenStore: TokenStore,
+) {
     private val _overrides = MutableStateFlow<Map<String, List<String>>>(emptyMap())
 
     /** The order each agent's tree shows while its save runs, by agent ID. */
@@ -28,17 +35,17 @@ class WorkspaceOrderSaves @Inject constructor() {
     private val lock = Mutex()
 
     /**
-     * Shows [names] in [agentId]'s tree at once, then saves them with [write]
-     * after the saves before it. A save that a later drop on the same agent
-     * replaced is skipped, and its failure is not thrown. [write] must put the
-     * answer into the agent's list. Finishes even when the caller's scope ends.
+     * Shows [names] in [agentId]'s tree at once, then saves them as that
+     * agent's whole workspace order after the saves before it. A save that a
+     * later drop on the same agent replaced is skipped, and its failure is not
+     * thrown. Finishes even when the caller's scope ends.
      */
-    suspend fun save(agentId: String, names: List<String>, write: suspend () -> Unit) {
+    suspend fun save(agentId: String, names: List<String>) {
         _overrides.update { it + (agentId to names) }
         fun latest() = _overrides.value[agentId] === names
         try {
             withContext(NonCancellable) {
-                lock.withLock { if (latest()) write() }
+                lock.withLock { if (latest()) write(agentId, names) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -46,6 +53,17 @@ class WorkspaceOrderSaves @Inject constructor() {
             if (latest()) throw e
         } finally {
             _overrides.update { if (it[agentId] === names) it - agentId else it }
+        }
+    }
+
+    // The connected agent is read when the save runs, not when it was dropped:
+    // after a switch while it waited, the connected agent's API reaches
+    // another computer. Both calls put the answer into the agent's list.
+    private suspend fun write(agentId: String, names: List<String>) {
+        if (agentId == tokenStore.getAgentId()) {
+            workspacesRepository.reorderWorkspaces(names)
+        } else {
+            otherAgentChannels.reorderWorkspaces(agentId, names)
         }
     }
 }

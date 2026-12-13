@@ -165,15 +165,17 @@ class SessionListViewModelTest {
     private fun Fixture.buildVm(
         reviewPromptCoordinator: ReviewPromptCoordinator = mockk(relaxed = true),
         autoResumeClaim: AutoResumeClaim = AutoResumeClaim(),
-    ): SessionListViewModel =
-        SessionListViewModel(
+    ): SessionListViewModel {
+        val tokenStore = mockk<TokenStore>().also { every { it.getAgentId() } returns CONNECTED_AGENT }
+        return SessionListViewModel(
             sessionRepo, autoScanRepo, prefs, bus, versionMonitor, updateRepo,
             customTypesRepo, reviewPromptCoordinator, workspacesRepo,
             mockk<SessionsPanelFolds>().also { every { it.collapsed } returns MutableStateFlow(emptyList()) },
-            WorkspaceOrderSaves(),
+            WorkspaceOrderSaves(workspacesRepo, mockk(relaxed = true), tokenStore),
             autoResumeClaim,
-            mockk<TokenStore>().also { every { it.getAgentId() } returns CONNECTED_AGENT },
+            tokenStore,
         )
+    }
 
     /**
      * A real review coordinator over [Fixture.prefs] holding one healthy,

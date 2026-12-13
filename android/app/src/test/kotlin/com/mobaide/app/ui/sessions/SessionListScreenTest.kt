@@ -106,7 +106,7 @@ class SessionListScreenTest {
                 )
             },
             mockk<SessionsPanelFolds>().also { every { it.collapsed } returns MutableStateFlow(emptyList()) },
-            WorkspaceOrderSaves(),
+            WorkspaceOrderSaves(mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true)),
             AutoResumeClaim(),
             mockk<TokenStore>(relaxed = true),
         )

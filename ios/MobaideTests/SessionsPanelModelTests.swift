@@ -57,7 +57,11 @@ final class SessionsPanelModelTests: XCTestCase {
             relayServerURL: { "https://relay.example.com" },
             mintToken: { _ in "minted" }
         )
-        let workspaceOrderSaves = WorkspaceOrderSaves()
+        let workspaceOrderSaves = WorkspaceOrderSaves(
+            workspacesRepository: workspacesRepository,
+            otherAgentChannels: channels,
+            connectedAgentId: { connectedAgentId }
+        )
         let model = SessionsPanelModel(
             sessionRepository: sessionRepository,
             agentEventBus: bus,
@@ -258,7 +262,8 @@ final class SessionsPanelModelTests: XCTestCase {
             agentRepository: stack.agentRepository,
             otherAgentChannels: stack.channels,
             folds: SessionsPanelFolds(preferences: TerminalTestSupport.isolatedPreferencesStore()),
-            connectedAgentId: "a1"
+            connectedAgentId: "a1",
+            workspaceOrderSaves: stack.workspaceOrderSaves
         )
 
         // A terminal that opens with the drawer up (a stop hand-off) must show

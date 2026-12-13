@@ -129,7 +129,7 @@ class SessionsPanelViewModelTest {
 
         val vm = SessionsPanelViewModel(
             sessionRepo, workspacesRepo, typesRepo, agentRepository, tokenStore, bus, coordinator,
-            channels, secureChannelManager, folds, WorkspaceOrderSaves(),
+            channels, secureChannelManager, folds, WorkspaceOrderSaves(workspacesRepo, channels, tokenStore),
         )
         return Fixture(
             sessionRepo, agentRepository, sessionsFlow, syncedFlow, connectionFlow, workspacesFlow,

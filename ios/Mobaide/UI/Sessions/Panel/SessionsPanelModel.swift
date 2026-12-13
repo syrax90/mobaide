@@ -139,7 +139,7 @@ final class SessionsPanelModel {
         otherAgentChannels: OtherAgentChannels,
         folds: SessionsPanelFolds,
         connectedAgentId: String?,
-        workspaceOrderSaves: WorkspaceOrderSaves = WorkspaceOrderSaves()
+        workspaceOrderSaves: WorkspaceOrderSaves
     ) {
         self.workspaceOrderSaves = workspaceOrderSaves
         self.sessionRepository = sessionRepository
@@ -365,14 +365,7 @@ final class SessionsPanelModel {
         let base = groups.filter(\.configured).compactMap(\.workspace)
         let names = SessionsTree.mergeWorkspaceOrder(base, moved: moved)
         guard names != base else { return }
-        let connected = agentId == connectedAgentId
-        let save = workspaceOrderSaves.save(agentId: agentId, names: names) { [workspacesRepository, otherAgentChannels] in
-            if connected {
-                try await workspacesRepository.reorderWorkspaces(names)
-            } else {
-                try await otherAgentChannels.reorderWorkspaces(agentId: agentId, names: names)
-            }
-        }
+        let save = workspaceOrderSaves.save(agentId: agentId, names: names)
         Task {
             if await save.value != nil { reorderError = Self.reorderFailed }
         }
