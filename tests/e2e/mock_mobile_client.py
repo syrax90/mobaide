@@ -41,6 +41,7 @@ from mobaide.agent.ws.session_io import (
     FRAME_SUBMIT,
 )
 from mobaide.relay.envelope import PROTOCOL_VERSION
+from mobaide.secure_channel.approval_ticket import make_ticket
 from mobaide.secure_channel.channel import (
     DeviceHandshake,
     DeviceHello,
@@ -54,6 +55,8 @@ from mobaide.secure_channel.connections import (
     Timings,
 )
 from mobaide.secure_channel.device_link import (
+    CAP_TICKET,
+    ORDER_TICKET,
     ApprovalCode,
     LinkedAgent,
     LinkedAgents,
@@ -91,6 +94,8 @@ class MockDevice:
 
     The key is made at run time. ``pinned`` maps an agent ID to the agent
     public key that the device took from a pairing code, never from the relay.
+    ``tickets`` maps an agent ID to the approval ticket that the device holds
+    for it (PROTOCOL.md, "Secure channel approval ticket").
     """
 
     name: str = "e2e-mock-device"
@@ -98,6 +103,7 @@ class MockDevice:
     key: KeyPair = field(default_factory=KeyPair.generate, repr=False)
     device_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     pinned: dict[str, bytes] = field(default_factory=dict)
+    tickets: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -117,12 +123,14 @@ class SecureChannelClosed(Exception):
 
 
 class SecureOpenRefused(Exception):
-    """The agent refused the open request, inside the channel."""
+    """The agent refused the open request, inside the channel. ``reason``
+    comes with the error ``approval_refused``."""
 
-    def __init__(self, error: str, close_code: int) -> None:
+    def __init__(self, error: str, close_code: int, reason: str | None = None) -> None:
         super().__init__(f"open refused: {error} (close {close_code})")
         self.error = error
         self.close_code = close_code
+        self.reason = reason
 
 
 def _close_code(exc: websockets.ConnectionClosed) -> int:
@@ -153,6 +161,7 @@ class SecureConnection:
         agent_key: bytes,
         prologue: bytes,
         pairing_secret: str | None = None,
+        approval_ticket: str | None = None,
         early_messages: tuple[bytes, ...] = (),
         timeout: float = 15.0,
     ) -> "SecureConnection":
@@ -168,6 +177,7 @@ class SecureConnection:
             agent_key=agent_key,
             prologue=prologue,
             pairing_secret=pairing_secret,
+            approval_ticket=approval_ticket,
             early_messages=early_messages,
             timeout=timeout,
         )
@@ -181,6 +191,7 @@ class SecureConnection:
         agent_key: bytes,
         prologue: bytes,
         pairing_secret: str | None = None,
+        approval_ticket: str | None = None,
         early_messages: tuple[bytes, ...] = (),
         timeout: float = 15.0,
     ) -> "SecureConnection":
@@ -204,13 +215,17 @@ class SecureConnection:
             request = {"device_id": device.device_id}
             if pairing_secret is not None:
                 request["pairing_secret"] = pairing_secret
+            if approval_ticket is not None:
+                request["approval_ticket"] = approval_ticket
             await conn.send(json.dumps(request).encode("utf-8"))
             for message in early_messages:
                 await conn.send(message)
             result = json.loads(await conn.recv(timeout))
             if result.get("ok") is not True:
                 raise SecureOpenRefused(
-                    str(result.get("error")), await conn.wait_closed(timeout)
+                    str(result.get("error")),
+                    await conn.wait_closed(timeout),
+                    result.get("reason"),
                 )
         except BaseException:
             await ws.close()
@@ -649,8 +664,17 @@ class MockMobileClient:
         The agent key is the device's pin unless ``agent_key`` gives the key
         of a pairing code. ``ws_base`` sends the connection through something
         other than the relay itself (a man-in-the-middle in a test).
+
+        A ``requests`` connection brings the approval ticket that the device
+        holds for the agent. The device deletes the ticket after the open
+        result ``ok`` and after ``approval_refused``, and keeps it otherwise.
         """
         key = agent_key if agent_key is not None else device.pinned[agent_id]
+        ticket = (
+            device.tickets.get(agent_id)
+            if purpose == "requests" and pairing_secret is None
+            else None
+        )
         query = {"token": mobile_token}
         if session_id:
             query["session_id"] = session_id
@@ -658,15 +682,24 @@ class MockMobileClient:
             f"{ws_base or self.ws_base}/relay/ws/secure/{agent_id}/{purpose}"
             f"?{urlencode(query)}"
         )
-        return await SecureConnection.open(
-            url,
-            device=device,
-            agent_key=key,
-            prologue=build_prologue(_PURPOSES[purpose], agent_id, session_id),
-            pairing_secret=pairing_secret,
-            early_messages=early_messages,
-            timeout=timeout,
-        )
+        try:
+            conn = await SecureConnection.open(
+                url,
+                device=device,
+                agent_key=key,
+                prologue=build_prologue(_PURPOSES[purpose], agent_id, session_id),
+                pairing_secret=pairing_secret,
+                approval_ticket=ticket,
+                early_messages=early_messages,
+                timeout=timeout,
+            )
+        except SecureOpenRefused as refused:
+            if refused.error == "approval_refused":
+                device.tickets.pop(agent_id, None)
+            raise
+        if ticket is not None:
+            del device.tickets[agent_id]
+        return conn
 
     async def enrol(
         self,
@@ -762,8 +795,13 @@ class MockMobileClient:
     # link routes take the account token; the sealed value is made and opened
     # on the devices only, with ``mobaide.secure_channel.device_link``.
 
-    def request_approval(self, device: MockDevice) -> ApprovalCode:
-        """The new device starts a link and makes the approval code it shows."""
+    def request_approval(
+        self, device: MockDevice, *, caps: tuple[str, ...] = (CAP_TICKET,)
+    ) -> ApprovalCode:
+        """The new device starts a link and makes the approval code it shows.
+
+        Empty ``caps`` give the ``MOBAD`` code of a client from before
+        approval tickets."""
         resp = self._http.post("/api/device-links", headers=self._bearer())
         resp.raise_for_status()
         created = resp.json()
@@ -775,6 +813,7 @@ class MockMobileClient:
             device_id=device.device_id,
             platform=device.platform,
             name=device.name,
+            caps=caps,
         )
 
     @staticmethod
@@ -794,16 +833,36 @@ class MockMobileClient:
     @staticmethod
     def seal_for(code_text: str, approver: MockDevice, orders: dict[str, str]) -> str:
         """The approving device seals its pinned key of each agent in ``orders``
-        (agent ID to ``sent`` or ``queued``) for the device of the code."""
+        (agent ID to ``ticket``, ``sent`` or ``queued``) for the device of the
+        code. For the order ``ticket`` it makes the approval ticket of that
+        agent, and the code must say that its device reads tickets."""
         code = parse_approval_code(code_text)
         if code is None:
             raise ValueError("not an approval code")
+        ordered_at = int(time.time())
+
+        def linked_agent(agent_id: str, order: str) -> LinkedAgent:
+            agent_key = approver.pinned[agent_id]
+            if order != ORDER_TICKET:
+                return LinkedAgent(agent_id, agent_key.hex(), order)
+            if not code.reads_tickets:
+                raise ValueError("the device of this code reads no tickets")
+            ticket = make_ticket(
+                approver_key=approver.key,
+                agent_public_key=agent_key,
+                agent_id=agent_id,
+                device_key=bytes.fromhex(code.device_key),
+                platform=code.platform,
+                device_id=code.device_id,
+                ordered_at=ordered_at,
+            )
+            return LinkedAgent(agent_id, agent_key.hex(), order, ticket)
+
         linked = LinkedAgents(
             approved_by_name=approver.name,
             approved_by_platform=approver.platform,
             agents=tuple(
-                LinkedAgent(agent_id, approver.pinned[agent_id].hex(), order)
-                for agent_id, order in orders.items()
+                linked_agent(agent_id, order) for agent_id, order in orders.items()
             ),
         )
         return seal_linked_agents(
@@ -819,7 +878,8 @@ class MockMobileClient:
         )
 
     def receive_approval(self, device: MockDevice, code: ApprovalCode) -> LinkedAgents:
-        """The new device opens the sealed value and pins each agent key in it.
+        """The new device opens the sealed value, pins each agent key in it and
+        stores each approval ticket next to the pin.
 
         A value that does not open raises ``DeviceLinkError``, and the device
         pins nothing.
@@ -837,6 +897,8 @@ class MockMobileClient:
         )
         for agent in linked.agents:
             device.pinned[agent.agent_id] = bytes.fromhex(agent.agent_key)
+            if agent.ticket is not None:
+                device.tickets[agent.agent_id] = agent.ticket
         self._http.delete(f"/api/device-links/{code.link_id}", headers=self._bearer())
         return linked
 

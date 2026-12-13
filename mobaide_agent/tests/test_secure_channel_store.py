@@ -19,9 +19,11 @@ from mobaide.secure_channel.store import (
     PAIRING_SECRETS_FILE,
     SETTINGS_FILE,
     DeviceList,
+    DeviceRemovedLater,
     SecureSettings,
     SecureStoreError,
     consume_pairing_secret,
+    device_json,
     load_agent_key,
     load_or_create_agent_key,
     new_pairing_secret,
@@ -40,6 +42,13 @@ def _device_key() -> str:
 def _enrol(devices: DeviceList, device_key: str, name: str = "Pixel 8"):
     return devices.enrol(
         device_key=device_key, name=name, platform="android", device_id=DEVICE_ID
+    )
+
+
+def _approve(devices: DeviceList, device_key: str, ordered_at: int):
+    return devices.approve(
+        device_key=device_key, name="Pixel 9", platform="android", device_id=DEVICE_ID,
+        approved_by="a1" * 32, ordered_at=ordered_at,
     )
 
 
@@ -177,6 +186,52 @@ class TestDeviceList:
         _enrol(devices, first, name="Again")
 
         assert devices.keys() == {first, second}
+
+    def test_the_time_of_an_approval_stays_in_the_file_and_out_of_the_device_list_api(
+        self, tmp_path
+    ):
+        approved, paired = _device_key(), _device_key()
+        ordered_at = int(time.time()) + 600
+        devices = DeviceList(tmp_path)
+        _approve(devices, approved, ordered_at)
+        _enrol(devices, paired)
+
+        after_a_restart = {r.device_key: r for r in DeviceList(tmp_path).all()}
+
+        assert after_a_restart[approved].ordered_at == ordered_at
+        assert after_a_restart[paired].ordered_at is None
+        in_file = {
+            d["device_key"]: d
+            for d in json.loads((tmp_path / DEVICES_FILE).read_text(encoding="utf-8"))["devices"]
+        }
+        assert in_file[approved]["ordered_at"] == ordered_at
+        assert "ordered_at" not in in_file[paired]
+        shown = device_json(after_a_restart[approved])
+        assert (shown["device_key"], shown["added_by"]) == (approved, "approval")
+        assert "ordered_at" not in shown
+
+    def test_a_removal_by_device_id_is_not_earlier_than_the_approval_of_any_removed_key(
+        self, tmp_path
+    ):
+        # Two keys of one relay device ID, approved on a phone whose clock is
+        # ahead of the computer. The remove order has the time of the computer.
+        now = int(time.time())
+        first, second, never_listed = _device_key(), _device_key(), _device_key()
+        devices = DeviceList(tmp_path)
+        _approve(devices, first, now + 300)
+        _approve(devices, second, now + 600)
+
+        removed = DeviceList(tmp_path).remove_by_device_id(DEVICE_ID, ordered_at=now)
+
+        assert {record.device_key for record in removed} == {first, second}
+        for device_key, ordered_at in (
+            (first, now + 300), (second, now + 600), (never_listed, now + 600),
+        ):
+            with pytest.raises(DeviceRemovedLater):
+                _approve(devices, device_key, ordered_at)
+        assert devices.keys() == set()
+        # The user approves a device again after the removal.
+        assert _approve(devices, second, now + 601)[1] is True
 
     @pytest.mark.parametrize(
         "content",

@@ -2,20 +2,29 @@ import CryptoKit
 import Foundation
 
 /// Device approval (PROTOCOL.md, "Secure channel device approval"): the
-/// approval code that a new device shows, and the agent keys that an enrolled
-/// device seals for it with the link secret of that code.
+/// approval code that a new device shows, and the agent keys and approval
+/// tickets that an enrolled device seals for it with the link secret of that
+/// code.
 ///
 /// The relay carries the sealed value. Without the link secret it can neither
 /// read it nor make one that the new device accepts, so an agent key comes
 /// from the relay only inside a value that opened with that secret.
 enum DeviceLink {
+    /// The code of a client from before approval tickets: eight fields, no caps.
     static let codeTag = "MOBAD"
+    /// The code with a ninth field: what the new device can read.
+    static let capsCodeTag = "MOBAE"
+    /// The cap of a device that reads approval tickets.
+    static let ticketCap = "ticket"
+    static let maxCaps = 8
+    static let maxCapLength = 16
     static let secretLength = 32
     static let nonceLength = 12
     static let tagLength = 16
-    static let maxSealedCharacters = 65_536
-    static let maxPlaintextLength = 32_768
+    static let maxSealedCharacters = 131_072
+    static let maxPlaintextLength = 65_536
     static let maxAgents = 64
+    static let maxTicketCharacters = 1_024
     /// A code whose expiry passed more than this many seconds ago is refused.
     static let expiryGrace: Int64 = 60
     static let platforms: Set<String> = ["android", DeviceHello.platformIOS, "web"]
@@ -46,6 +55,28 @@ enum DeviceLink {
             }
         }
         return true
+    }
+
+    /// 1 to 8 names, each 1 to 16 characters from `[a-z0-9_]`, each one time.
+    static func isValidCaps(_ caps: [String]) -> Bool {
+        (1...maxCaps).contains(caps.count) && Set(caps).count == caps.count && caps.allSatisfy { cap in
+            (1...maxCapLength).contains(cap.utf8.count) && cap.utf8.allSatisfy { byte in
+                (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+                    || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || byte == UInt8(ascii: "_")
+            }
+        }
+    }
+
+    /// The form of an approval ticket: 1 to 1,024 characters of canonical
+    /// base64url. Only the agent can tell whether a ticket opens.
+    static func isTicketText(_ value: String) -> Bool {
+        (1...maxTicketCharacters).contains(value.utf8.count) && base64URLDecode(value) != nil
+    }
+
+    /// True for a text that starts as an approval code, with or without caps.
+    static func hasCodeTag(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix(capsCodeTag + "|") || trimmed.hasPrefix(codeTag + "|")
     }
 
     private static func isLowerHex(_ byte: UInt8) -> Bool {
@@ -183,7 +214,8 @@ struct DeviceLinkError: Error, Equatable, CustomStringConvertible {
     }
 }
 
-/// `MOBAD|{link_id}|{exp_unix}|{device_key}|{link_secret}|{device_id}|{platform}|{name}`.
+/// `MOBAE|{link_id}|{exp_unix}|{device_key}|{link_secret}|{device_id}|{platform}|{name}|{caps}`,
+/// or the `MOBAD` text of an older client: the same first eight fields and no caps.
 ///
 /// The value holds the link secret: its description shows none of it, and no
 /// code writes it to a log, to storage or to a server.
@@ -196,22 +228,39 @@ struct ApprovalCode: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
     let deviceId: String
     let platform: String
     let name: String
+    /// What the new device can read. Empty for a `MOBAD` code.
+    var caps: [String] = []
 
-    /// The text of the code. Throws when a field breaks its rule.
+    /// The new device reads approval tickets.
+    var readsTickets: Bool { caps.contains(DeviceLink.ticketCap) }
+
+    /// The text of the code: `MOBAE` with caps, else `MOBAD`. Throws when a
+    /// field breaks its rule.
     func encoded() throws -> String {
         guard DeviceLink.isLinkId(linkId), DeviceLink.isKeyHex(deviceKey), DeviceLink.isKeyHex(linkSecret),
               DeviceLink.isDeviceId(deviceId), DeviceLink.platforms.contains(platform),
-              DeviceHello.isValidName(name)
+              DeviceHello.isValidName(name), caps.isEmpty || DeviceLink.isValidCaps(caps)
         else { throw SecureChannelArgumentError("an approval code field breaks its rule") }
         let encodedName = DeviceLink.base64URLEncode(Data(name.utf8))
-        return [DeviceLink.codeTag, linkId, String(expUnix), deviceKey, linkSecret, deviceId, platform, encodedName]
-            .joined(separator: "|")
+        let fields = [linkId, String(expUnix), deviceKey, linkSecret, deviceId, platform, encodedName]
+        return (caps.isEmpty
+            ? [DeviceLink.codeTag] + fields
+            : [DeviceLink.capsCodeTag] + fields + [caps.joined(separator: ",")]
+        ).joined(separator: "|")
     }
 
     /// nil for any text that breaks a rule.
     static func parse(_ text: String) -> ApprovalCode? {
-        let parts = text.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 8, parts[0] == DeviceLink.codeTag else { return nil }
+        var parts = text.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        let caps: [String]
+        if parts.count == 9, parts[0] == DeviceLink.capsCodeTag {
+            caps = parts.removeLast().split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            guard DeviceLink.isValidCaps(caps) else { return nil }
+        } else if parts.count == 8, parts[0] == DeviceLink.codeTag {
+            caps = []
+        } else {
+            return nil
+        }
         let (linkId, expText, deviceKey, secret, deviceId, platform, encodedName) =
             (parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7])
         guard DeviceLink.isLinkId(linkId), let expUnix = parseExpiry(expText) else { return nil }
@@ -228,7 +277,8 @@ struct ApprovalCode: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
             linkSecret: secret,
             deviceId: deviceId.lowercased(),
             platform: platform,
-            name: name
+            name: name,
+            caps: caps
         )
     }
 
@@ -259,18 +309,27 @@ struct ApprovalCode: Equatable, Sendable, CustomStringConvertible, CustomDebugSt
     var debugDescription: String { description }
 }
 
-/// The plaintext of a sealed value: who approved, and the agents with their keys.
+/// The plaintext of a sealed value: who approved, and the agents with their
+/// keys and their approval tickets.
 struct LinkedAgents: Equatable, Sendable {
     enum Order: String, Sendable {
+        /// The new device carries an approval ticket to the agent.
+        case ticket
         case sent
         case queued
     }
 
-    struct Agent: Equatable, Sendable {
+    struct Agent: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
         let agentId: String
         /// 64 lowercase hex characters.
         let agentKey: String
         let order: Order
+        /// The approval ticket, with the order `ticket` only.
+        var ticket: String?
+
+        // A ticket is never written to a log.
+        var description: String { "LinkedAgents.Agent(\(agentId), \(order.rawValue))" }
+        var debugDescription: String { description }
     }
 
     let approvedByName: String
@@ -300,7 +359,10 @@ struct LinkedAgents: Equatable, Sendable {
                   let orderText = entry["order"] as? String
             else { throw DeviceLinkError("an agent entry has a wrong shape") }
             guard let order = Order(rawValue: orderText) else { throw DeviceLinkError("an agent entry breaks a rule") }
-            items.append(Agent(agentId: agentId, agentKey: agentKey, order: order))
+            // With another order, a `ticket` key is a key that is not known.
+            let ticket = order == .ticket ? entry["ticket"] as? String : nil
+            guard order != .ticket || ticket != nil else { throw DeviceLinkError("an agent entry has no ticket") }
+            items.append(Agent(agentId: agentId, agentKey: agentKey, order: order, ticket: ticket))
         }
         self.init(approvedByName: name, approvedByPlatform: platform, agents: items)
     }
@@ -315,6 +377,13 @@ struct LinkedAgents: Equatable, Sendable {
                 throw DeviceLinkError("an agent ID is not valid or occurs twice")
             }
             guard DeviceLink.isKeyHex(agent.agentKey) else { throw DeviceLinkError("an agent entry breaks a rule") }
+            if agent.order == .ticket {
+                guard let ticket = agent.ticket, DeviceLink.isTicketText(ticket) else {
+                    throw DeviceLinkError("a ticket has a wrong form")
+                }
+            } else if agent.ticket != nil {
+                throw DeviceLinkError("only the order ticket has a ticket")
+            }
         }
     }
 
@@ -323,7 +392,11 @@ struct LinkedAgents: Equatable, Sendable {
         try check()
         let value: [String: Any] = [
             "approved_by": ["name": approvedByName, "platform": approvedByPlatform],
-            "agents": agents.map { ["agent_id": $0.agentId, "agent_key": $0.agentKey, "order": $0.order.rawValue] },
+            "agents": agents.map { agent in
+                var entry = ["agent_id": agent.agentId, "agent_key": agent.agentKey, "order": agent.order.rawValue]
+                entry["ticket"] = agent.ticket
+                return entry
+            },
         ]
         let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])
         guard data.count <= DeviceLink.maxPlaintextLength else {

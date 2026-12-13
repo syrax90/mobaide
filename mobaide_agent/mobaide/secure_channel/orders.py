@@ -38,6 +38,11 @@ SETTINGS_PATH = "/api/secure/settings"
 MAX_ORDER_AGE_SECONDS = 30 * 24 * 3600
 MAX_ORDER_AHEAD_SECONDS = 24 * 3600
 
+def order_in_window(ordered_at: int, now: int) -> bool:
+    """The time rule of an add order and of an approval ticket."""
+    return now - MAX_ORDER_AGE_SECONDS <= ordered_at <= now + MAX_ORDER_AHEAD_SECONDS
+
+
 _INVALID = {"detail": "invalid_device"}
 _SETTING_KEYS = ("refuse_browsers", "strict_mode")
 _UNAVAILABLE = {"detail": "device_list_unavailable"}
@@ -130,8 +135,7 @@ def _add(
     # added would outlive the browser setting, so a browser approves nothing.
     if _caller_is_browser(connections, caller):
         return 403, {"detail": "browsers_cannot_approve"}
-    now = int(time.time())
-    if not now - MAX_ORDER_AGE_SECONDS <= ordered_at <= now + MAX_ORDER_AHEAD_SECONDS:
+    if not order_in_window(ordered_at, int(time.time())):
         return 409, {"detail": "order_out_of_date"}
     if platform == "web" and connections.settings.refuse_browsers:
         return 403, {"detail": "browsers_refused"}
@@ -233,4 +237,4 @@ def _change_settings(
     }
 
 
-__all__ = ["SECURE_API_PREFIX", "is_secure_api_path", "run_order"]
+__all__ = ["SECURE_API_PREFIX", "is_secure_api_path", "order_in_window", "run_order"]

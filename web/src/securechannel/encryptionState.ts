@@ -2,7 +2,12 @@
  * The one encryption state that the app shows for a computer, from the keys of
  * this device and from what its connections learned inside the channel.
  */
-import { useSecureChannelStore, KEY_CHANGED_AFTER_FAILURES, type KeysStatus } from './runtime';
+import {
+  useSecureChannelStore,
+  KEY_CHANGED_AFTER_FAILURES,
+  type ApprovalRefusalReason,
+  type KeysStatus,
+} from './runtime';
 import { useStrictModeStore } from './strictMode';
 
 export type AgentEncryption =
@@ -18,6 +23,18 @@ export type AgentEncryption =
    * device, and no connection to the agent has opened since.
    */
   | { kind: 'approvalPending'; fingerprint: string; approverName: string }
+  /**
+   * This device holds an approval ticket for the agent, and no `requests`
+   * connection has brought it there yet.
+   */
+  | { kind: 'ticketHeld'; fingerprint: string; approverName: string; online: boolean }
+  /**
+   * The agent answered `device_not_enrolled` to the connection that carried
+   * the ticket: it is too old to read one. The ticket stays.
+   */
+  | { kind: 'ticketUnread'; fingerprint: string; approverName: string }
+  /** The open result said that the ticket of this device does not work at the agent. */
+  | { kind: 'approvalRefused'; fingerprint: string; reason: ApprovalRefusalReason }
   /** The open result said that the agent refuses browsers. */
   | { kind: 'browsersRefused'; fingerprint: string }
   | { kind: 'keyChanged'; fingerprint: string }
@@ -50,6 +67,10 @@ export interface EncryptionFacts {
   browsersRefused?: ReadonlySet<string>;
   /** Agent ID to the name of the device whose approval is on the way. */
   approvalPending?: ReadonlyMap<string, string>;
+  /** Agent ID to the name of the device whose approval ticket this device holds. */
+  approvalTickets?: ReadonlyMap<string, string>;
+  /** Agent ID to the reason of the open result `approval_refused`. */
+  approvalRefused?: ReadonlyMap<string, ApprovalRefusalReason>;
   handshakeFailures: ReadonlyMap<string, number>;
   /** Agents with no pin whose relay said "strict mode" (a hint: it selects text only). */
   strictRequired?: ReadonlySet<string>;
@@ -74,11 +95,22 @@ export function agentEncryption(agent: EncryptionSubject, facts: EncryptionFacts
       : { kind: 'updateComputer' };
   }
   if (facts.keys === 'unsupported') return { kind: 'browserUnsupported', fingerprint };
+  const ticketApprover = facts.approvalTickets?.get(agent.agentId);
   const approverName = facts.approvalPending?.get(agent.agentId);
-  if (facts.notEnrolled.has(agent.agentId)) {
-    return approverName === undefined
-      ? { kind: 'removed', fingerprint }
-      : { kind: 'approvalPending', fingerprint, approverName };
+  if (ticketApprover !== undefined) {
+    if (facts.notEnrolled.has(agent.agentId)) {
+      return { kind: 'ticketUnread', fingerprint, approverName: ticketApprover };
+    }
+  } else {
+    // After the refusal the agent answers `device_not_enrolled`: the reason
+    // of the refusal says more than "removed".
+    const reason = facts.approvalRefused?.get(agent.agentId);
+    if (reason !== undefined) return { kind: 'approvalRefused', fingerprint, reason };
+    if (facts.notEnrolled.has(agent.agentId)) {
+      return approverName === undefined
+        ? { kind: 'removed', fingerprint }
+        : { kind: 'approvalPending', fingerprint, approverName };
+    }
   }
   if (facts.browsersRefused?.has(agent.agentId) === true) {
     return { kind: 'browsersRefused', fingerprint };
@@ -86,6 +118,11 @@ export function agentEncryption(agent: EncryptionSubject, facts: EncryptionFacts
   const failures = facts.handshakeFailures.get(agent.agentId) ?? 0;
   if (failures >= KEY_CHANGED_AFTER_FAILURES && agent.online) {
     return { kind: 'keyChanged', fingerprint };
+  }
+  // Held until the first open result `ok` of the connection that carries
+  // the ticket, so also while the computer is offline.
+  if (ticketApprover !== undefined) {
+    return { kind: 'ticketHeld', fingerprint, approverName: ticketApprover, online: agent.online };
   }
   // The mark goes with the first open result `ok`. Until then the computer
   // may not list this device yet, also while it is offline.
@@ -101,6 +138,9 @@ export function isBlockingEncryption(state: AgentEncryption): boolean {
     state.kind === 'otherAccount' ||
     state.kind === 'removed' ||
     state.kind === 'approvalPending' ||
+    state.kind === 'ticketHeld' ||
+    state.kind === 'ticketUnread' ||
+    state.kind === 'approvalRefused' ||
     state.kind === 'browsersRefused' ||
     state.kind === 'keyChanged' ||
     state.kind === 'strictRequired'
@@ -114,6 +154,8 @@ export function useAgentEncryption(agent: EncryptionSubject): AgentEncryption {
   const notEnrolled = useSecureChannelStore((state) => state.notEnrolled);
   const browsersRefused = useSecureChannelStore((state) => state.browsersRefused);
   const approvalPending = useSecureChannelStore((state) => state.approvalPending);
+  const approvalTickets = useSecureChannelStore((state) => state.approvalTickets);
+  const approvalRefused = useSecureChannelStore((state) => state.approvalRefused);
   const handshakeFailures = useSecureChannelStore((state) => state.handshakeFailures);
   const strictRequired = useStrictModeStore((state) => state.refused);
   return agentEncryption(agent, {
@@ -123,6 +165,8 @@ export function useAgentEncryption(agent: EncryptionSubject): AgentEncryption {
     notEnrolled,
     browsersRefused,
     approvalPending,
+    approvalTickets,
+    approvalRefused,
     handshakeFailures,
     strictRequired,
   });

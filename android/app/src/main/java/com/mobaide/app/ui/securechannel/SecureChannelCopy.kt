@@ -3,6 +3,7 @@ package com.mobaide.app.ui.securechannel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import com.mobaide.app.data.securechannel.AgentSecurityState
+import com.mobaide.app.data.securechannel.ApprovalRefusal
 
 /**
  * The line of the secure channel state that blocks the connection to the
@@ -48,6 +49,23 @@ object SecureChannelCopy {
     fun approvalPendingDetail(approverName: String) =
         "It arrives when $approverName next connects to this computer while the computer is online. " +
             "Or run mobaide-agent devices add on the computer and scan the code."
+
+    fun approvalCarried(approverName: String, online: Boolean) =
+        if (online) {
+            "Approved by $approverName. Connecting…"
+        } else {
+            "Approved by $approverName. Waiting for this computer to come online."
+        }
+
+    const val APPROVAL_NEEDS_UPDATE = "Update Mobaide on this computer."
+
+    fun approvalNeedsUpdateDetail(approverName: String) =
+        "$approverName approved this device, but this computer runs a Mobaide that cannot read the approval. " +
+            "After the update, this device connects by itself. " +
+            "Or run mobaide-agent devices add on the computer and scan the code."
+
+    const val APPROVAL_REFUSED_STEPS = "Approve this device again from a phone that already uses this computer, " +
+        "or run mobaide-agent devices add on the computer and scan the code."
 
     const val BROWSERS_REFUSED = "This computer does not accept browsers."
     const val BROWSERS_REFUSED_STEPS =
@@ -96,6 +114,9 @@ object SecureChannelCopy {
         AgentSecurityState.UpdateComputer -> UPDATE_COMPUTER
         is AgentSecurityState.DeviceRemoved -> DEVICE_REMOVED
         is AgentSecurityState.ApprovalPending -> APPROVAL_PENDING
+        is AgentSecurityState.ApprovalCarried -> approvalCarried(state.approverName, state.online)
+        is AgentSecurityState.ApprovalNeedsUpdate -> APPROVAL_NEEDS_UPDATE
+        is AgentSecurityState.ApprovalRefused -> ApprovalRefusal.text(state.reason)
         is AgentSecurityState.BrowsersRefused -> BROWSERS_REFUSED
         is AgentSecurityState.KeyChanged -> KEY_CHANGED
         AgentSecurityState.KeysUnreadable -> KEYS_UNREADABLE
@@ -200,6 +221,7 @@ object DeviceApprovalCopy {
     const val RESULT_TITLE = "Approval sent"
     const val NO_COMPUTERS = "This device has no encrypted computer in this account, so it cannot approve another device."
     const val STATUS_APPROVED = "Approved"
+    const val STATUS_TICKET = "Approved. The device connects when this computer is online."
     const val STATUS_WAITING = "Waits until this computer is online. Keep Mobaide on this phone until then: " +
         "this phone sends the approval."
     const val STATUS_NOT_INCLUDED = "Not included. This phone does not use this computer with encryption."
@@ -242,6 +264,8 @@ object DeviceApprovalCopy {
     fun doneWaiting(count: Int, approverName: String) =
         "The approval still has to reach $count ${if (count == 1) "computer" else "computers"}. " +
             "$approverName sends it when the computer is online and Mobaide is open on $approverName."
+    const val DONE_RECEIVED = "Approval received"
+    const val DONE_CARRIED = "This device connects to a computer when that computer is online."
     const val DONE_ACTION = "Done"
     const val QR_DESCRIPTION = "QR code of the approval code"
 }

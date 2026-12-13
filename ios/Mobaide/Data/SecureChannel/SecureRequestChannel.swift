@@ -211,6 +211,24 @@ actor SecureRequestChannel {
         }
     }
 
+    /// Opens the connection with no call, when none is open: its open request
+    /// carries the approval ticket of this device. Throws like a call whose
+    /// connection did not open.
+    func connect(token: String) async throws {
+        switch await open(token: token) {
+        case .opened:
+            if waiters.isEmpty, idleTimer == nil {
+                startIdleTimer()
+            }
+        case .tokenRejected:
+            throw SecureRequestError.tokenRejected
+        case .unreachable:
+            throw URLError(.cannotConnectToHost)
+        case .closed:
+            throw Self.closedError
+        }
+    }
+
     /// Closes the connection and ends a hold: the next call opens a new
     /// connection at once. Each open call gets `503`.
     func close() {
@@ -344,12 +362,17 @@ actor SecureRequestChannel {
         deadlines.removeValue(forKey: id)?.cancel()
         onWire.remove(id)
         waiter.resume(with: result)
-        if waiters.isEmpty, connection != nil {
-            idleTimer?.cancel()
-            idleTimer = Task { [sleeper, idleLimit] in
-                guard (try? await sleeper.sleep(for: idleLimit)) != nil else { return }
-                self.closeWhenIdle()
-            }
+        if waiters.isEmpty {
+            startIdleTimer()
+        }
+    }
+
+    private func startIdleTimer() {
+        guard connection != nil else { return }
+        idleTimer?.cancel()
+        idleTimer = Task { [sleeper, idleLimit] in
+            guard (try? await sleeper.sleep(for: idleLimit)) != nil else { return }
+            self.closeWhenIdle()
         }
     }
 
@@ -423,6 +446,12 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
         } else {
             transports.strictMode.served(agentId: agentId)
         }
+    }
+
+    /// Opens the `requests` connection of one agent with no call, for the
+    /// approval ticket that this device holds for it.
+    func connect(agentId: String, relayServerURL: String, token: String) async throws {
+        try await channel(agentId: agentId, relayServerURL: relayServerURL).connect(token: token)
     }
 
     /// Closes the request channel of one agent, for example after its pin

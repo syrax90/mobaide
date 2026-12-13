@@ -11,6 +11,8 @@ import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.ChatRespondRequest
 import com.mobaide.app.data.repository.extractDetail
+import com.mobaide.app.data.securechannel.ApprovalRefusal
+import com.mobaide.app.data.securechannel.SecureOrders
 import com.mobaide.app.data.securechannel.SecureRequestChannels
 import com.mobaide.app.data.securechannel.SecureRequestInterceptor
 import dagger.hilt.EntryPoint
@@ -210,7 +212,8 @@ class PermissionActionReceiver : BroadcastReceiver() {
             SecureRequestChannels.DEVICE_REMOVED_DETAIL,
             SecureRequestChannels.KEY_CHANGED_DETAIL,
             SecureRequestChannels.APPROVAL_PENDING_DETAIL,
-        )
+            SecureOrders.UPDATE_COMPUTER_DETAIL,
+        ) + ApprovalRefusal.ALL_TEXTS
 
         /**
          * Same words as iOS's `PermissionActionHandler.failureBody`. [detail]

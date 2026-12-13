@@ -130,16 +130,26 @@ fun GetApprovalContent(
             }
             is GetApprovalUiState.Done -> {
                 // With no usable computer the reason is the result, never "0 computers".
-                val noComputer = state.computers == 0 && state.waiting == 0
+                val noComputer = state.computers == 0 && state.waiting == 0 && state.carried == 0
                 Heading(
                     when {
                         state.shared == 0 -> DeviceApprovalCopy.doneNone(state.approverName)
                         noComputer -> state.error ?: DeviceApprovalCopy.doneNone(state.approverName)
-                        state.computers == 0 -> DeviceApprovalCopy.doneAllQueued(state.approverName)
-                        else -> DeviceApprovalCopy.doneTitle(state.computers)
+                        state.computers > 0 -> DeviceApprovalCopy.doneTitle(state.computers)
+                        // A computer can still refuse the ticket: no promise for it.
+                        state.carried > 0 -> DeviceApprovalCopy.DONE_RECEIVED
+                        else -> DeviceApprovalCopy.doneAllQueued(state.approverName)
                     },
                 )
-                if (state.computers > 0 && state.waiting > 0) {
+                if (state.carried > 0) {
+                    Text(
+                        text = DeviceApprovalCopy.DONE_CARRIED,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().testTag("approval_done_carried"),
+                    )
+                }
+                if ((state.computers > 0 || state.carried > 0) && state.waiting > 0) {
                     Text(
                         text = DeviceApprovalCopy.doneWaiting(state.waiting, state.approverName),
                         style = MaterialTheme.typography.bodyMedium,
@@ -212,7 +222,7 @@ private fun Retry(message: String, action: String, onClick: () -> Unit) {
 @Composable
 private fun GetApprovalPreviewLight() {
     MobaideTheme(darkTheme = false) {
-        GetApprovalContent(GetApprovalUiState.Showing("MOBAD|preview", 540), {}, {}, {})
+        GetApprovalContent(GetApprovalUiState.Showing("MOBAE|preview", 540), {}, {}, {})
     }
 }
 

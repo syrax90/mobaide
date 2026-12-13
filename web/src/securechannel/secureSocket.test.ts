@@ -251,6 +251,25 @@ describe('SecureSocket refusals and faults', () => {
     expect(h.raw.clientCloses).toEqual([1000]);
   });
 
+  it('gives the reason of the open result approval_refused, and closes with 4023', async () => {
+    const h = await harness({
+      openRequest: { device_id: DEVICE_ID, approval_ticket: 'dGlja2V0LW9uZQ' },
+    });
+    await h.handshake();
+
+    await h.fromAgent(
+      JSON.stringify({ ok: false, error: 'approval_refused', reason: 'device_removed_later' }),
+    );
+    await until(() => expect(h.closes).toHaveLength(1));
+
+    expect(h.closes).toEqual([{ code: 4023, reason: 'approval_refused' }]);
+    expect(h.outcomes).toEqual([
+      { kind: 'handshakeDone' },
+      { kind: 'refused', error: 'approval_refused', reason: 'device_removed_later' },
+    ]);
+    expect(h.opened()).toBe(0);
+  });
+
   it('fails the handshake when the answer does not prove the agent key', async () => {
     const h = await harness();
     await h.start();

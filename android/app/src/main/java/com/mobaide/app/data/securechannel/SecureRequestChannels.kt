@@ -87,7 +87,7 @@ class SecureRequestChannels(
      * until then a call gets the same answer as for an agent that is offline.
      */
     private val keyChanged: (agentId: String) -> Boolean = { false },
-    /** The answer text after `device_not_enrolled`: an approval on the way has its own. */
+    /** The answer text after `device_not_enrolled`: an approval on the way and a ticket that waits have their own. */
     private val removedDetail: (agentId: String) -> String = { DEVICE_REMOVED_DETAIL },
 ) {
     private val openListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
@@ -134,6 +134,8 @@ class SecureRequestChannels(
 
         @Volatile
         private var sentMessage1 = false
+
+        private val approvalTicket = params.approvalTicket
         // Built with the link, so a close() from another thread finds it as soon
         // as the link is in [links].
         val connection = SecureConnection(params, this, this, scope, nowMs, timings, wake)
@@ -197,6 +199,7 @@ class SecureRequestChannels(
             if (report) {
                 handshakeFailures.remove(agentId)
                 monitor.opened(agentId)
+                approvalTicket?.let { monitor.ticketAccepted(agentId, it) }
             }
             opening.complete(Opening.Open)
             restartIdleTimer()
@@ -229,11 +232,18 @@ class SecureRequestChannels(
                     finish(handshakeFailureAnswer(), EnrolOutcome.HandshakeFailed)
                 }
                 is SecureEnd.Refused -> {
-                    if (report) monitor.refused(agentId, end.error)
+                    val refusedTicket = approvalTicket?.takeIf { end.error == OpenRefusal.APPROVAL_REFUSED }
+                    // A reason that is missing reads as one that this app does not know.
+                    val reason = end.approvalReason ?: ApprovalRefusal.TICKET_INVALID
+                    if (report) {
+                        monitor.refused(agentId, end.error)
+                        refusedTicket?.let { monitor.ticketRefused(agentId, it, reason) }
+                    }
                     // An unknown error is a refusal too: no plaintext, the generic text.
-                    val detail = when (end.error) {
-                        OpenRefusal.DEVICE_NOT_ENROLLED -> removedDetail(agentId)
-                        OpenRefusal.BROWSERS_REFUSED -> BROWSERS_REFUSED_DETAIL
+                    val detail = when {
+                        end.error == OpenRefusal.DEVICE_NOT_ENROLLED -> removedDetail(agentId)
+                        end.error == OpenRefusal.BROWSERS_REFUSED -> BROWSERS_REFUSED_DETAIL
+                        refusedTicket != null -> ApprovalRefusal.text(reason)
                         else -> OFFLINE_DETAIL
                     }
                     finish(unavailable(detail), EnrolOutcome.Refused(end.error))
@@ -301,22 +311,10 @@ class SecureRequestChannels(
         request: SecureRequest,
         requestId: String? = null,
     ): SecureResponse {
-        recentFailures[agentId]?.let { failure ->
-            if (nowMs() - failure.atMs < failure.holdMs) return failure.response
-            recentFailures.remove(agentId, failure)
-        }
+        heldAnswer(agentId)?.let { return it }
         val answer = withTimeoutOrNull(requestTimeoutMs) {
             val link = linkFor(agentId, url, params)
-            when (val opening = link.opening.await()) {
-                is Opening.Failed -> {
-                    // Not a 401: the caller refreshes the token and calls again at once.
-                    if (opening.response.status == 503 && !link.closedLocally) {
-                        recentFailures[agentId] = Failure(nowMs(), opening.response, holdAfter(agentId, opening.outcome))
-                    }
-                    return@withTimeoutOrNull opening.response
-                }
-                Opening.Open -> Unit
-            }
+            awaitOpen(link)?.let { return@withTimeoutOrNull it }
             val id = requestId ?: randomBytes(REQUEST_ID_BYTES).toByteString().hex()
             val reply = CompletableDeferred<SecureResponse>()
             link.pending[id] = reply
@@ -332,6 +330,42 @@ class SecureRequestChannels(
         }
         return answer ?: SecureResponse.detail(504, TIMEOUT_DETAIL)
     }
+
+    /**
+     * Opens the request channel of [agentId] when it is not open, and sends
+     * no call: the open request alone brings the approval ticket of [params]
+     * to the agent. Null when the channel is open, else the answer that a
+     * call would get.
+     */
+    suspend fun open(agentId: String, url: String, params: SecureConnectionParams): SecureResponse? {
+        heldAnswer(agentId)?.let { return it }
+        var opened = false
+        val failure = withTimeoutOrNull(requestTimeoutMs) {
+            awaitOpen(linkFor(agentId, url, params)).also { opened = it == null }
+        }
+        return if (opened) null else failure ?: SecureResponse.detail(504, TIMEOUT_DETAIL)
+    }
+
+    private fun heldAnswer(agentId: String): SecureResponse? {
+        val failure = recentFailures[agentId] ?: return null
+        if (nowMs() - failure.atMs < failure.holdMs) return failure.response
+        recentFailures.remove(agentId, failure)
+        return null
+    }
+
+    /** Waits for the open result of [link]. Null when it is open, else the answer for its calls. */
+    private suspend fun awaitOpen(link: Link): SecureResponse? =
+        when (val opening = link.opening.await()) {
+            is Opening.Failed -> {
+                // Not a 401: the caller refreshes the token and calls again at once.
+                if (opening.response.status == 503 && !link.closedLocally) {
+                    recentFailures[link.agentId] =
+                        Failure(nowMs(), opening.response, holdAfter(link.agentId, opening.outcome))
+                }
+                opening.response
+            }
+            Opening.Open -> null
+        }
 
     /**
      * Opens one `requests` connection whose open request holds a pairing

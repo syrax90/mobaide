@@ -1127,6 +1127,7 @@ class RelayClient:
         if self._secure is not None:
             capabilities["secure_channel"] = True
             capabilities["device_orders"] = True
+            capabilities["approval_tickets"] = True
         self._strict = self._read_strict_mode()
         if self._strict:
             capabilities["strict_mode"] = True

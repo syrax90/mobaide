@@ -74,11 +74,11 @@ private fun qrBitmap(text: String): ImageBitmap? {
 @Preview(name = "QR light", showBackground = true)
 @Composable
 private fun QrCodeImagePreviewLight() {
-    MobaideTheme(darkTheme = false) { QrCodeImage("MOBAD|preview", "QR code", size = 160.dp) }
+    MobaideTheme(darkTheme = false) { QrCodeImage("MOBAE|preview", "QR code", size = 160.dp) }
 }
 
 @Preview(name = "QR dark", showBackground = true, backgroundColor = 0xFF121212)
 @Composable
 private fun QrCodeImagePreviewDark() {
-    MobaideTheme(darkTheme = true) { QrCodeImage("MOBAD|preview", "QR code", size = 160.dp) }
+    MobaideTheme(darkTheme = true) { QrCodeImage("MOBAE|preview", "QR code", size = 160.dp) }
 }

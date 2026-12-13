@@ -17,6 +17,14 @@ enum SecureChannelState: Equatable, Sendable {
     /// The open result said `device_not_enrolled`, and another device of the
     /// account approved this one: its add order has not reached the computer.
     case approvalPending(fingerprint: String, approvedBy: String)
+    /// This device holds an approval ticket for the computer, and the computer
+    /// has not taken it yet. `online` is what the agent list shows.
+    case approvalCarried(fingerprint: String, approvedBy: String, online: Bool)
+    /// The open result said `device_not_enrolled` while this device holds an
+    /// approval ticket: the computer runs a Mobaide that reads no tickets.
+    case approvalUnread(fingerprint: String, approvedBy: String)
+    /// The open result said `approval_refused`. The ticket is gone, the pin stays.
+    case approvalRefused(fingerprint: String, reason: ApprovalTicket.Refusal)
     /// Another account on this device has a pinned key for this computer. The
     /// signed-in account has none, and plaintext is not allowed.
     case securedByOtherAccount
@@ -29,7 +37,7 @@ enum SecureChannelState: Equatable, Sendable {
     var isBlocking: Bool {
         switch self {
         case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused,
-             .approvalPending, .encryptedOnly:
+             .approvalPending, .approvalCarried, .approvalUnread, .approvalRefused, .encryptedOnly:
             true
         case .encrypted, .notEncrypted, .updateComputer: false
         }
@@ -38,15 +46,19 @@ enum SecureChannelState: Equatable, Sendable {
     /// The user can fix this state with a code from `mobaide-agent devices add`.
     var offersEnrolment: Bool {
         switch self {
-        case .notEncrypted, .deviceRemoved, .keyChanged, .securedByOtherAccount, .approvalPending, .encryptedOnly: true
-        case .encrypted, .updateComputer, .keysUnreadable, .browsersRefused: false
+        case .notEncrypted, .deviceRemoved, .keyChanged, .securedByOtherAccount, .approvalPending, .approvalUnread,
+             .approvalRefused, .encryptedOnly:
+            true
+        case .encrypted, .updateComputer, .keysUnreadable, .browsersRefused, .approvalCarried: false
         }
     }
 
     var fingerprint: String? {
         switch self {
         case .encrypted(let fingerprint), .deviceRemoved(let fingerprint), .keyChanged(let fingerprint),
-             .browsersRefused(let fingerprint), .approvalPending(let fingerprint, _):
+             .browsersRefused(let fingerprint), .approvalPending(let fingerprint, _),
+             .approvalCarried(let fingerprint, _, _), .approvalUnread(let fingerprint, _),
+             .approvalRefused(let fingerprint, _):
             fingerprint
         case .notEncrypted, .updateComputer, .securedByOtherAccount, .encryptedOnly, .keysUnreadable:
             nil
@@ -86,6 +98,32 @@ enum SecureChannelCopy {
         + "or run mobaide-agent devices add on the computer and scan the code."
     static let approveFromDevice = "Approve from another device"
 
+    static let approvalUnread = "Update Mobaide on this computer."
+    static let approvalRefusedDetail = "To use it, approve this device again from a phone that already uses "
+        + "this computer, or run mobaide-agent devices add on the computer and scan the code."
+
+    static func approvalCarried(_ approvedBy: String, online: Bool) -> String {
+        online
+            ? "Approved by \(approvedBy). Connecting…"
+            : "Approved by \(approvedBy). Waiting for this computer to come online."
+    }
+
+    static func approvalUnreadDetail(_ approvedBy: String) -> String {
+        "\(approvedBy) approved this device, but this computer runs a Mobaide that cannot read the approval. "
+            + "After the update, this device connects by itself. "
+            + "Or run mobaide-agent devices add on the computer and scan the code."
+    }
+
+    static func approvalRefused(_ reason: ApprovalTicket.Refusal) -> String {
+        switch reason {
+        case .approverNotEnrolled: "The device that approved this one is no longer on this computer's list."
+        case .approverIsBrowser: "A browser cannot approve a device."
+        case .orderOutOfDate: "The approval is too old."
+        case .deviceRemovedLater: "This device was removed from this computer after the approval."
+        case .ticketInvalid: "This computer did not accept the approval."
+        }
+    }
+
     static func approvalPendingDetail(_ approvedBy: String) -> String {
         "\(approvedBy) approved this device. The approval arrives when \(approvedBy) next connects to "
             + "this computer while the computer is online. "
@@ -113,6 +151,9 @@ enum SecureChannelCopy {
         case .keysUnreadable: keysUnreadable
         case .browsersRefused: browsersRefused
         case .approvalPending: approvalPending
+        case .approvalCarried(_, let approvedBy, let online): approvalCarried(approvedBy, online: online)
+        case .approvalUnread: approvalUnread
+        case .approvalRefused(_, let reason): approvalRefused(reason)
         case .encryptedOnly: encryptedOnly
         }
     }
@@ -125,8 +166,10 @@ enum SecureChannelCopy {
         case .notEncrypted, .deviceRemoved, .securedByOtherAccount: stepRun + "\n" + stepScan
         case .browsersRefused: browsersRefusedDetail
         case .approvalPending(_, let approvedBy): approvalPendingDetail(approvedBy)
+        case .approvalUnread(_, let approvedBy): approvalUnreadDetail(approvedBy)
+        case .approvalRefused: approvalRefusedDetail
         case .encryptedOnly: encryptedOnlyDetail
-        case .updateComputer, .keysUnreadable: nil
+        case .updateComputer, .keysUnreadable, .approvalCarried: nil
         }
     }
 }
@@ -154,9 +197,10 @@ final class SecureChannelReporter: SecureChannelReporting, Sendable {
 
 /// The secure channel state of each computer of the signed-in account.
 ///
-/// The pins come from the key store. "Removed" and "key changed" come only
-/// from the secure connections themselves: an open result, or handshakes that
-/// failed. Neither changes a key, and neither opens a plaintext connection.
+/// The pins and the approval tickets come from the key store. "Removed", "key changed" and
+/// "approval refused" come only from the secure connections: an open result, or failed handshakes.
+/// None changes a key or opens a plaintext connection. The refusal reason is stored for the
+/// account, so it holds after a restart, when the computer says only `device_not_enrolled`.
 @MainActor
 @Observable
 final class SecureChannelStatus {
@@ -166,6 +210,7 @@ final class SecureChannelStatus {
         case deviceRemoved
         case keyChanged
         case browsersRefused
+        case approvalRefused(ApprovalTicket.Refusal)
     }
 
     private(set) var keysUnreadable = false
@@ -175,6 +220,9 @@ final class SecureChannelStatus {
     private(set) var pinnedByOtherAccounts: Set<String> = []
     /// Agent ID to the name of the device whose approval is on the way to it.
     private(set) var approvalMarks: [String: String] = [:]
+    /// Agent ID to the name of the device whose approval ticket this device
+    /// holds for it.
+    private(set) var approvalTickets: [String: String] = [:]
     /// The agents with no pin that refused a plaintext connection: strict mode.
     private(set) var encryptedOnlyAgents: Set<String> = []
     private var issues: [String: Issue] = [:]
@@ -232,13 +280,21 @@ final class SecureChannelStatus {
         }
         switch issues[agentId] {
         case .deviceRemoved:
+            if let approvedBy = approvalTickets[agentId] {
+                return .approvalUnread(fingerprint: fingerprint, approvedBy: approvedBy)
+            }
             if let approvedBy = approvalMarks[agentId] {
                 return .approvalPending(fingerprint: fingerprint, approvedBy: approvedBy)
             }
             return .deviceRemoved(fingerprint: fingerprint)
         case .keyChanged: return .keyChanged(fingerprint: fingerprint)
         case .browsersRefused: return .browsersRefused(fingerprint: fingerprint)
-        case nil: return .encrypted(fingerprint: fingerprint)
+        case .approvalRefused(let reason): return .approvalRefused(fingerprint: fingerprint, reason: reason)
+        case nil:
+            if let approvedBy = approvalTickets[agentId] {
+                return .approvalCarried(fingerprint: fingerprint, approvedBy: approvedBy, online: isAgentOnline(agentId))
+            }
+            return .encrypted(fingerprint: fingerprint)
         }
     }
 
@@ -251,18 +307,57 @@ final class SecureChannelStatus {
         do {
             fingerprints = try keyring.pinnedAgentKeys().mapValues(SecureChannelKeyring.fingerprint(of:))
             pinnedByOtherAccounts = try keyring.agentsPinnedByOtherAccounts()
+            approvalTickets = try keyring.approvalTickets().mapValues(\.approved_by)
             keysUnreadable = false
             approvalMarks = keyring.userId.flatMap { try? orderQueue?.approvalMarks(userId: $0) } ?? [:]
+            restoreApprovalRefusals()
         } catch {
             keysUnreadable = true
         }
     }
 
-    /// A pin was written for this agent: what the old connections said is stale.
+    /// A pin was written for this agent: what the old connections said is
+    /// stale, also a stored reason that this start did not read yet.
     func pinChanged(agentId: String) {
         issues[agentId] = nil
+        if let userId = keyring.userId {
+            try? orderQueue?.clearApprovalRefusal(agentId: agentId, userId: userId)
+        }
         handshakeFailures[agentId] = nil
         refresh()
+    }
+
+    /// The reasons of refused approvals from before this start. A reason holds
+    /// only for an agent that is still pinned and has no newer ticket, and `device_not_enrolled` says
+    /// nothing newer than it.
+    private func restoreApprovalRefusals() {
+        guard let orderQueue, let userId = keyring.userId,
+              let stored = try? orderQueue.approvalRefusals(userId: userId)
+        else { return }
+        for (agentId, reason) in stored {
+            guard fingerprints[agentId] != nil, approvalTickets[agentId] == nil else {
+                try? orderQueue.clearApprovalRefusal(agentId: agentId, userId: userId)
+                continue
+            }
+            if issues[agentId] == nil || issues[agentId] == .deviceRemoved {
+                issues[agentId] = .approvalRefused(ApprovalTicket.Refusal(reason: reason))
+            }
+        }
+    }
+
+    /// Sets or clears what the connections said about one agent. The reason
+    /// of a refused approval is stored and deleted with it: the code only,
+    /// never the ticket.
+    private func setIssue(_ issue: Issue?, agentId: String) {
+        let old = issues[agentId]
+        guard old != issue else { return }
+        issues[agentId] = issue
+        guard let userId = keyring.userId else { return }
+        if case .approvalRefused(let reason) = issue {
+            try? orderQueue?.setApprovalRefusal(agentId: agentId, reason: reason.rawValue, userId: userId)
+        } else if case .approvalRefused = old {
+            try? orderQueue?.clearApprovalRefusal(agentId: agentId, userId: userId)
+        }
     }
 
     func retry() {
@@ -279,7 +374,15 @@ final class SecureChannelStatus {
         issues = [:]
         handshakeFailures = [:]
         approvalMarks = [:]
+        approvalTickets = [:]
         encryptedOnlyAgents = []
+    }
+
+    /// The store is the truth for a ticket: the connection that carried it
+    /// deleted it before its report came here.
+    private func rereadApprovalTicket(agentId: String) {
+        guard approvalTickets[agentId] != nil else { return }
+        approvalTickets[agentId] = keyring.heldApprovalTicket(agentId: agentId)?.ticket.approved_by
     }
 
     private func apply(_ report: SecureChannelReport) {
@@ -297,9 +400,11 @@ final class SecureChannelStatus {
                 issues[agentId] = nil
             }
         case .opened(let agentId):
-            if issues[agentId] != nil {
-                issues[agentId] = nil
+            // First: a stored reason that was not read yet goes too.
+            if keysUnreadable {
+                refresh()
             }
+            setIssue(nil, agentId: agentId)
             // The approval reached the computer: the mark has done its work.
             if approvalMarks[agentId] != nil {
                 approvalMarks[agentId] = nil
@@ -307,15 +412,20 @@ final class SecureChannelStatus {
                     try? orderQueue?.clearApprovalMark(agentId: agentId, userId: userId)
                 }
             }
-            if keysUnreadable {
-                refresh()
-            }
+            rereadApprovalTicket(agentId: agentId)
         case .refused(let agentId, let refusal):
             switch refusal {
-            case .deviceNotEnrolled: issues[agentId] = .deviceRemoved
-            case .browsersRefused: issues[agentId] = .browsersRefused
-            case .pairingRefused, .openRefused: break
+            case .deviceNotEnrolled:
+                // After a refused ticket the device is not on the list. That
+                // open result says nothing new, and the reason stays.
+                if case .approvalRefused = issues[agentId] { break }
+                setIssue(.deviceRemoved, agentId: agentId)
+            case .browsersRefused: setIssue(.browsersRefused, agentId: agentId)
+            case .pairingRefused, .openRefused, .approvalRefused: break
             }
+        case .approvalRefused(let agentId, let reason):
+            setIssue(.approvalRefused(reason), agentId: agentId)
+            rereadApprovalTicket(agentId: agentId)
         case .keysUnreadable:
             if !keysUnreadable {
                 keysUnreadable = true

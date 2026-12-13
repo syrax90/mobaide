@@ -2,7 +2,8 @@ import Foundation
 import os
 
 /// The secure channel keys of this install: one device key for each signed-in
-/// account, and the agent public keys pinned for that account.
+/// account, the agent public keys pinned for that account, and next to each
+/// pin the approval ticket that this device holds for that agent, if any.
 ///
 /// The keychain must use `afterFirstUnlockThisDeviceOnly` so no backup holds the
 /// keys; `init` refuses any other class.
@@ -84,10 +85,15 @@ struct SecureChannelKeyStore: Sendable {
     }
 
     /// Call only after the user confirmed that they pair this computer again.
+    /// A ticket was made for the key that was pinned: it goes before a
+    /// different key is pinned.
     func replacePinnedAgentKey(_ publicKey: Data, userId: String, agentId: String) throws {
         try checkPublicKey(publicKey)
         try Self.lock.withLock {
             var keys = try pinnedAgentKeys(userId: userId)
+            if keys[agentId] != publicKey {
+                try dropApprovalTicket(userId: userId, agentId: agentId)
+            }
             keys[agentId] = Data(publicKey)
             try save(keys, userId: userId)
         }
@@ -95,20 +101,62 @@ struct SecureChannelKeyStore: Sendable {
 
     func unpinAgentKey(userId: String, agentId: String) throws {
         try Self.lock.withLock {
+            try dropApprovalTicket(userId: userId, agentId: agentId)
             var keys = try pinnedAgentKeys(userId: userId)
             guard keys.removeValue(forKey: agentId) != nil else { return }
             try save(keys, userId: userId)
         }
     }
 
+    // MARK: - Approval tickets
+
+    /// The approval tickets that one account holds, by agent ID. A stored
+    /// value that is not valid reads as no ticket, and the next write replaces
+    /// it: a ticket is never a reason to block the keys. Only a keychain that
+    /// cannot answer throws.
+    func approvalTickets(userId: String) throws -> [String: HeldApprovalTicket] {
+        guard let stored = try read(Self.approvalTicketsName(userId)) else { return [:] }
+        return (try? JSONDecoder().decode([String: HeldApprovalTicket].self, from: stored)) ?? [:]
+    }
+
+    /// Keeps a ticket for an agent whose key is pinned. A ticket lives only
+    /// next to its pin: with no pin, nothing is stored.
+    func storeApprovalTicket(_ ticket: HeldApprovalTicket, userId: String, agentId: String) throws {
+        try Self.lock.withLock {
+            guard try pinnedAgentKeys(userId: userId)[agentId] != nil else { throw StoreError.notSaved }
+            var tickets = try approvalTickets(userId: userId)
+            tickets[agentId] = ticket
+            try save(tickets, as: Self.approvalTicketsName(userId))
+        }
+    }
+
+    /// Deletes the ticket of one agent. With `ticket`, only that ticket goes:
+    /// a newer one of a later approval stays.
+    func removeApprovalTicket(userId: String, agentId: String, matching ticket: String? = nil) throws {
+        try Self.lock.withLock {
+            try dropApprovalTicket(userId: userId, agentId: agentId, matching: ticket)
+        }
+    }
+
+    /// Call with the lock held.
+    private func dropApprovalTicket(userId: String, agentId: String, matching ticket: String? = nil) throws {
+        var tickets = try approvalTickets(userId: userId)
+        guard let held = tickets[agentId], ticket == nil || held.ticket == ticket else { return }
+        tickets[agentId] = nil
+        try save(tickets, as: Self.approvalTicketsName(userId))
+    }
+
     /// Deletes the device key and every pinned agent key of one account, and
-    /// with them its order queue and its marks of approvals on the way.
+    /// with them its approval tickets, its order queue, its marks of
+    /// approvals on the way and its reasons of refused approvals.
     func deleteAccount(userId: String) {
         Self.lock.withLock {
             keychain.removeValue(forKey: Self.deviceKeyName(userId))
             keychain.removeValue(forKey: Self.agentKeysName(userId))
+            keychain.removeValue(forKey: Self.approvalTicketsName(userId))
             keychain.removeValue(forKey: SecureOrderQueue.queueItem(userId))
             keychain.removeValue(forKey: SecureOrderQueue.marksItem(userId))
+            keychain.removeValue(forKey: SecureOrderQueue.refusalsItem(userId))
         }
     }
 
@@ -116,6 +164,7 @@ struct SecureChannelKeyStore: Sendable {
     func orderStateDeleted(userId: String) -> Bool {
         keychain.read(forKey: SecureOrderQueue.queueItem(userId)) == .notFound
             && keychain.read(forKey: SecureOrderQueue.marksItem(userId)) == .notFound
+            && keychain.read(forKey: SecureOrderQueue.refusalsItem(userId)) == .notFound
     }
 
     private func checkPublicKey(_ publicKey: Data) throws {
@@ -143,8 +192,11 @@ struct SecureChannelKeyStore: Sendable {
     }
 
     private func save(_ keys: [String: Data], userId: String) throws {
-        let encoded = try JSONEncoder().encode(keys)
-        let name = Self.agentKeysName(userId)
+        try save(keys, as: Self.agentKeysName(userId))
+    }
+
+    private func save<T: Encodable>(_ value: T, as name: String) throws {
+        let encoded = try JSONEncoder().encode(value)
         guard keychain.update(encoded, forKey: name), keychain.read(forKey: name) == .found(encoded) else {
             throw StoreError.notSaved
         }
@@ -152,4 +204,5 @@ struct SecureChannelKeyStore: Sendable {
 
     private static func deviceKeyName(_ userId: String) -> String { "device_key:\(userId)" }
     private static func agentKeysName(_ userId: String) -> String { "agent_keys:\(userId)" }
+    private static func approvalTicketsName(_ userId: String) -> String { "approval_tickets:\(userId)" }
 }

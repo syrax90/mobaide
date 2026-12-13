@@ -1197,8 +1197,8 @@ to satisfy every arm that reads it.
   the Kotlin.
 - `relay/relay_mapping.json` — relay path rewrites, WS URL construction, and REST
   base derivation tables.
-- `secure_channel/{noise_ik_public,handshake,records,device_link}.json` — vectors for the
-  proto-v8 secure channel. `handshake.json`, `records.json` and `device_link.json` are
+- `secure_channel/{noise_ik_public,handshake,records,device_link,approval_ticket}.json` — vectors for the
+  proto-v8 secure channel. `handshake.json`, `records.json`, `device_link.json` and `approval_ticket.json` are
   built by `mobaide_agent/tests/secure_channel_vectors.py`. All keys are test-only.
 
 ### Adding a DTO type

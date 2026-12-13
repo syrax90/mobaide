@@ -22,26 +22,36 @@ import kotlinx.serialization.json.putJsonObject
 
 /*
  * Device approval (PROTOCOL.md, "Secure channel device approval"): the
- * approval code that a new device shows, and the agent keys that an enrolled
- * device seals for it with the link secret of the code. The relay carries the
- * sealed value, but without the link secret it can neither read it nor make
- * one that opens. tests/protocol_fixtures/secure_channel/device_link.json pins
- * every rule here.
+ * approval code that a new device shows, and the agent keys and approval
+ * tickets that an enrolled device seals for it with the link secret of the
+ * code. The relay carries the sealed value, but without the link secret it can
+ * neither read it nor make one that opens.
+ * tests/protocol_fixtures/secure_channel/device_link.json pins every rule here.
  */
 
+/** The code of a client from before approval tickets: eight fields and no caps. A phone still reads it. */
 const val APPROVAL_CODE_TAG = "MOBAD"
+
+/** The code with a ninth field: what the new device can read. */
+const val APPROVAL_CODE_TAG_CAPS = "MOBAE"
+
+/** The cap of a new device that reads approval tickets. */
+const val APPROVAL_CAP_TICKET = "ticket"
 const val LINK_SECRET_LEN = 32
 const val LINK_ORDER_SENT = "sent"
 const val LINK_ORDER_QUEUED = "queued"
+const val LINK_ORDER_TICKET = "ticket"
+const val MAX_TICKET_CHARS = 1024
 
 private val LINK_LABEL = "MobaideDeviceLink".toByteArray(Charsets.US_ASCII)
 private const val LINK_VERSION: Byte = 1
 private const val LINK_NONCE_LEN = 12
 private const val LINK_TAG_LEN = 16
-private const val MAX_SEALED_CHARS = 65_536
-private const val MAX_LINKED_PLAINTEXT_LEN = 32_768
+private const val MAX_SEALED_CHARS = 131_072
+private const val MAX_LINKED_PLAINTEXT_LEN = 65_536
 private const val MAX_LINKED_AGENTS = 64
-private val LINK_ORDERS = setOf(LINK_ORDER_SENT, LINK_ORDER_QUEUED)
+private const val MAX_APPROVAL_CAPS = 8
+private val LINK_ORDERS = setOf(LINK_ORDER_SENT, LINK_ORDER_QUEUED, LINK_ORDER_TICKET)
 
 private val LINK_ID_PATTERN = Regex("[0-9a-f]{32}")
 private val HEX_KEY_PATTERN = Regex("[0-9a-f]{64}")
@@ -50,11 +60,12 @@ private val RELAY_DEVICE_ID_PATTERN =
 // Canonical decimal: no "+", no leading zero, no "-0". toLongOrNull alone takes "+5" and "007".
 private val EXP_UNIX_PATTERN = Regex("0|-?[1-9][0-9]*")
 private val BASE64URL_PATTERN = Regex("[A-Za-z0-9_-]+")
+private val APPROVAL_CAP_PATTERN = Regex("[a-z0-9_]{1,16}")
 
 /** A value that the new device must refuse as a whole. It then pins nothing. */
 class DeviceLinkException(message: String) : Exception(message)
 
-/** The fields of a `MOBAD` text. It holds the link secret: it never prints. */
+/** The fields of an approval code. It holds the link secret: it never prints. */
 class ApprovalCode(
     val linkId: String,
     val expUnix: Long,
@@ -65,11 +76,16 @@ class ApprovalCode(
     val deviceId: String,
     val platform: String,
     val name: String,
+    /** What the new device can read. Empty for a `MOBAD` code. */
+    val caps: List<String> = emptyList(),
 ) {
+    val readsTickets: Boolean get() = APPROVAL_CAP_TICKET in caps
+
     override fun toString(): String = "ApprovalCode"
 }
 
-class LinkedAgent(val agentId: String, val agentKey: String, val order: String)
+/** [ticket] is the approval ticket for the agent, with the order `ticket` only. It never prints. */
+class LinkedAgent(val agentId: String, val agentKey: String, val order: String, val ticket: String? = null)
 
 class LinkedAgents(
     val approvedByName: String,
@@ -99,17 +115,25 @@ fun b64urlDecode(text: String): ByteArray? {
     return data.takeIf { b64urlEncode(it) == text }
 }
 
+/** The form of an approval ticket. Only the agent can tell whether it opens. */
+fun isTicketText(value: String): Boolean = value.length in 1..MAX_TICKET_CHARS && b64urlDecode(value) != null
+
+private fun areValidCaps(caps: List<String>): Boolean =
+    caps.size in 1..MAX_APPROVAL_CAPS && caps.toSet().size == caps.size && caps.all(APPROVAL_CAP_PATTERN::matches)
+
 private fun strictUtf8(bytes: ByteArray): String? = try {
     Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
 } catch (e: CharacterCodingException) {
     null
 }
 
+/** `MOBAE|…` for a code with caps, else the `MOBAD|…` of older clients. */
 fun encodeApprovalCode(code: ApprovalCode): String {
     require(isValidDeviceName(code.name)) { "the device name breaks the name rule" }
+    require(code.caps.isEmpty() || areValidCaps(code.caps)) { "the caps break the caps rule" }
     val name = b64urlEncode(code.name.toByteArray(Charsets.UTF_8))
-    return listOf(
-        APPROVAL_CODE_TAG,
+    val fields = listOf(
+        if (code.caps.isEmpty()) APPROVAL_CODE_TAG else APPROVAL_CODE_TAG_CAPS,
         code.linkId,
         code.expUnix.toString(),
         code.deviceKey,
@@ -117,13 +141,18 @@ fun encodeApprovalCode(code: ApprovalCode): String {
         code.deviceId,
         code.platform,
         name,
-    ).joinToString("|")
+    )
+    return (if (code.caps.isEmpty()) fields else fields + code.caps.joinToString(",")).joinToString("|")
 }
 
-/** Parse a `MOBAD|…` text. Null for any text that breaks a rule. */
+/** Parse a `MOBAE|…` or a `MOBAD|…` text. Null for any text that breaks a rule. */
 fun parseApprovalCode(text: String): ApprovalCode? {
     val parts = text.split("|")
-    if (parts.size != 8 || parts[0] != APPROVAL_CODE_TAG) return null
+    val caps = when {
+        parts[0] == APPROVAL_CODE_TAG_CAPS && parts.size == 9 -> parts[8].split(",").takeIf(::areValidCaps) ?: return null
+        parts[0] == APPROVAL_CODE_TAG && parts.size == 8 -> emptyList()
+        else -> return null
+    }
     val linkId = parts[1]
     val deviceKey = parts[3]
     val secret = parts[4]
@@ -136,7 +165,7 @@ fun parseApprovalCode(text: String): ApprovalCode? {
     if (!isRelayDeviceId(deviceId) || platform !in DEVICE_PLATFORMS) return null
     val name = b64urlDecode(parts[7])?.let(::strictUtf8) ?: return null
     if (!isValidDeviceName(name)) return null
-    return ApprovalCode(linkId, expUnix, deviceKey, secret, deviceId.lowercase(Locale.ROOT), platform, name)
+    return ApprovalCode(linkId, expUnix, deviceKey, secret, deviceId.lowercase(Locale.ROOT), platform, name, caps)
 }
 
 fun newLinkSecret(): ByteArray = ByteArray(LINK_SECRET_LEN).also(SecureRandom()::nextBytes)
@@ -179,12 +208,13 @@ fun linkedAgentsJson(linked: LinkedAgents): ByteArray = buildJsonObject {
                 put("agent_id", agent.agentId)
                 put("agent_key", agent.agentKey)
                 put("order", agent.order)
+                agent.ticket?.let { put("ticket", it) }
             }
         }
     }
 }.toString().toByteArray(Charsets.UTF_8)
 
-/** The approving device's side: seal the agent keys for the new device. */
+/** The approving device's side: seal the agent keys and the tickets for the new device. */
 fun sealLinkedAgents(
     linked: LinkedAgents,
     linkSecret: ByteArray,
@@ -239,7 +269,13 @@ private fun linkedAgentsFrom(value: JsonElement): LinkedAgents {
         if (agentId == null || agentKey == null || order == null) {
             throw DeviceLinkException("an agent entry has a wrong shape")
         }
-        LinkedAgent(agentId, agentKey, order)
+        // Another order has no ticket: a key that it does not know is ignored.
+        val ticket = if (order == LINK_ORDER_TICKET) {
+            entry["ticket"].stringOrNull() ?: throw DeviceLinkException("an agent entry has no ticket")
+        } else {
+            null
+        }
+        LinkedAgent(agentId, agentKey, order, ticket)
     }
     return LinkedAgents(name, platform, items)
 }
@@ -255,6 +291,11 @@ private fun checkLinkedAgents(linked: LinkedAgents) {
         }
         if (!isHexKey(agent.agentKey) || agent.order !in LINK_ORDERS) {
             throw DeviceLinkException("an agent entry breaks a rule")
+        }
+        if (agent.order == LINK_ORDER_TICKET) {
+            if (agent.ticket?.let(::isTicketText) != true) throw DeviceLinkException("a ticket has a wrong form")
+        } else if (agent.ticket != null) {
+            throw DeviceLinkException("only the order ticket has a ticket")
         }
     }
 }

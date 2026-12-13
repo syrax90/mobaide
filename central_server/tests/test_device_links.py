@@ -147,9 +147,26 @@ class TestDeviceLinks:
         assert (while_sealed.status_code, while_sealed.json()["detail"]) == (429, "too_many_links")
         assert after_delete.status_code == 201
 
+    async def test_a_sealed_value_of_the_largest_size_is_kept_whole(
+        self, client, clock, api_auth_headers
+    ):
+        # The keys and the approval tickets of 64 agents do not fit into the
+        # 65,536 characters of the limit from before the tickets.
+        link_id = await _create(client, api_auth_headers)
+        sealed = "A" * 131_072
+
+        resp = await client.put(
+            f"{LINKS}/{link_id}", json={"sealed": sealed}, headers=api_auth_headers
+        )
+
+        assert resp.status_code == 204
+        assert await _state(client, api_auth_headers, link_id) == (
+            200, {"status": "ready", "sealed": sealed},
+        )
+
     @pytest.mark.parametrize(
         "sealed",
-        ["", SEALED + "=", SEALED[:10] + "+/" + SEALED[12:], "with space", "A" * 65_537, 5],
+        ["", SEALED + "=", SEALED[:10] + "+/" + SEALED[12:], "with space", "A" * 131_073, 5],
         ids=["empty", "padding", "standard base64", "space", "too long", "not text"],
     )
     async def test_a_sealed_value_that_is_not_base64url_is_refused_and_the_link_waits(

@@ -11,6 +11,8 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
     /// The agent takes device orders (add and remove). False: it cannot read
     /// one, now or later, so none is sent or queued to it.
     let supports_device_orders: Bool
+    /// The agent reads approval tickets: an approval needs no add order to it.
+    let supports_approval_tickets: Bool
     /// A hint from the relay: 8 or higher means that the computer can use the
     /// secure channel. It only selects the text that the app shows.
     let agent_protocol_version: Int?
@@ -23,6 +25,7 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
         last_seen_at: String?,
         supports_uninstall: Bool = false,
         supports_device_orders: Bool = false,
+        supports_approval_tickets: Bool = false,
         agent_protocol_version: Int? = nil
     ) {
         self.agent_id = agent_id
@@ -32,6 +35,7 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
         self.last_seen_at = last_seen_at
         self.supports_uninstall = supports_uninstall
         self.supports_device_orders = supports_device_orders
+        self.supports_approval_tickets = supports_approval_tickets
         self.agent_protocol_version = agent_protocol_version
     }
 }
@@ -46,6 +50,8 @@ extension AgentSummaryResponse {
         last_seen_at = try container.decodeIfPresent(String.self, forKey: .last_seen_at)
         supports_uninstall = try container.decodeIfPresent(Bool.self, forKey: .supports_uninstall) ?? false
         supports_device_orders = try container.decodeIfPresent(Bool.self, forKey: .supports_device_orders) ?? false
+        supports_approval_tickets =
+            try container.decodeIfPresent(Bool.self, forKey: .supports_approval_tickets) ?? false
         agent_protocol_version = try container.decodeIfPresent(Int.self, forKey: .agent_protocol_version)
     }
 
@@ -60,6 +66,7 @@ extension AgentSummaryResponse {
             last_seen_at: last_seen_at,
             supports_uninstall: supports_uninstall,
             supports_device_orders: supports_device_orders,
+            supports_approval_tickets: supports_approval_tickets,
             agent_protocol_version: agentProtocolVersion
         )
     }

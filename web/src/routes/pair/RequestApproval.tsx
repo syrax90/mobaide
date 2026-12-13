@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { listAgents, type Agent } from '../../api/agentRepository';
 import { CopyableCode } from '../../components/CopyableCode';
 import { Modal } from '../../components/Modal';
 import { QrCode } from '../../components/QrCode';
-import { queryKeys } from '../../lib/queryKeys';
+import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import {
+  APPROVAL_REFUSED_COPY,
   ENCRYPTION_COPY,
   GET_APPROVAL_COPY,
   allQueuedLine,
+  approvalNeedsUpdateDetail,
   approvalPendingDetail,
+  approvedByTicketLine,
   approvedComputersLine,
   waitingComputersLine,
   expiresInLabel,
@@ -25,7 +28,7 @@ import {
   type PendingLink,
   type PinOutcome,
 } from '../../securechannel/linkDevice';
-import { supportsSecureChannel } from '../../securechannel/encryptionState';
+import { supportsSecureChannel, useAgentEncryption } from '../../securechannel/encryptionState';
 import { reloadAccountKeys, useSecureChannelStore } from '../../securechannel/runtime';
 import { ReplaceKeyDialog, type ReplaceKeyPrompt } from './ReplaceKeyDialog';
 
@@ -70,13 +73,50 @@ function outcomeText(outcome: PinOutcome, approverName: string): string {
   switch (outcome.status) {
     case 'pinned':
     case 'same':
-      return outcome.queued
+      return outcome.order === 'queued'
         ? `${ENCRYPTION_COPY.approvalPending} ${approvalPendingDetail(approverName)}`
         : GET_APPROVAL_COPY.ready;
     case 'kept':
       return GET_APPROVAL_COPY.keptKey;
     case 'failed':
       return GET_APPROVAL_COPY.pinFailed;
+  }
+}
+
+/**
+ * The result of a computer that this device brings its approval ticket to: the
+ * state as it is now, until the computer took the ticket. The colour follows
+ * the text.
+ */
+function TicketOutcome({ agentId, online }: { agentId: string; online: boolean }) {
+  const state = useAgentEncryption({ agentId, online, agentProtocolVersion: null });
+  switch (state.kind) {
+    case 'ticketHeld':
+      return (
+        <span className="approval-result-waiting">
+          {approvedByTicketLine(state.approverName, state.online)}
+        </span>
+      );
+    case 'ticketUnread':
+      return (
+        <span className="approval-result-waiting">
+          {ENCRYPTION_COPY.approvalNeedsUpdate} {approvalNeedsUpdateDetail(state.approverName)}
+        </span>
+      );
+    case 'approvalRefused':
+      return (
+        <span className="approval-result-refused">
+          {APPROVAL_REFUSED_COPY[state.reason]} {ENCRYPTION_COPY.approvalRefusedDetail}
+        </span>
+      );
+    case 'browsersRefused':
+      return <span className="approval-result-refused">{ENCRYPTION_COPY.browsersRefused}</span>;
+    case 'keyChanged':
+      return <span className="approval-result-refused">{ENCRYPTION_COPY.keyChanged}</span>;
+    case 'encrypted':
+      return <span className="approval-result-ok">{GET_APPROVAL_COPY.ready}</span>;
+    default:
+      return <span className="approval-result-waiting">{GET_APPROVAL_COPY.checking}</span>;
   }
 }
 
@@ -106,6 +146,14 @@ export function RequestApprovalFlow({
   onFinished,
 }: RequestApprovalFlowProps) {
   const queryClient = useQueryClient();
+  // Reads the list that the flow fetched, as the online notices keep it; it
+  // asks for nothing itself.
+  const agentList = useQuery({
+    queryKey: queryKeys.agents(),
+    queryFn: listAgents,
+    ...wsBackedQueryOptions,
+    enabled: false,
+  });
   const [step, setStep] = useState<Step>(autoStart ? { kind: 'starting' } : { kind: 'idle' });
   const [now, setNow] = useState(nowSeconds);
   const [replacePrompt, setReplacePrompt] = useState<ReplaceKeyPrompt | null>(null);
@@ -380,24 +428,29 @@ export function RequestApprovalFlow({
       );
       break;
     case 'done': {
-      // Usable now: pinned and the agent took the order. A queued one waits
-      // until the approving device reaches that computer.
+      // Usable now: pinned, and the agent took the order. A queued one waits
+      // until the approving device reaches that computer. A computer that
+      // this device brings a ticket to can still refuse it: its row shows the
+      // state as it is now, so the title makes no promise for it.
       const approved = step.outcomes.filter(
         (outcome) => outcome.status === 'pinned' || outcome.status === 'same',
       );
-      const waiting = approved.filter((outcome) => outcome.queued).length;
-      const usableNow = approved.length - waiting;
+      const waiting = approved.filter((outcome) => outcome.order === 'queued').length;
+      const carried = approved.filter((outcome) => outcome.order === 'ticket').length;
+      const usableNow = approved.length - waiting - carried;
       // With no usable computer, the reason is the result.
       const resultTitle =
         usableNow > 0
           ? approvedComputersLine(usableNow)
-          : waiting > 0
-            ? allQueuedLine(step.approverName)
-            : step.outcomes.length === 0
-              ? noComputerApprovedLine(step.approverName)
-              : step.outcomes.every((outcome) => outcome.status === 'kept')
-                ? GET_APPROVAL_COPY.keptKey
-                : GET_APPROVAL_COPY.pinFailed;
+          : carried > 0
+            ? GET_APPROVAL_COPY.received
+            : waiting > 0
+              ? allQueuedLine(step.approverName)
+              : step.outcomes.length === 0
+                ? noComputerApprovedLine(step.approverName)
+                : step.outcomes.every((outcome) => outcome.status === 'kept')
+                  ? GET_APPROVAL_COPY.keptKey
+                  : GET_APPROVAL_COPY.pinFailed;
       body = (
         <div role="status">
           <p className="encryption-title">{resultTitle}</p>
@@ -413,17 +466,29 @@ export function RequestApprovalFlow({
                   <span className="approval-result-name">
                     {step.names.get(outcome.agentId) ?? outcome.agentId}
                   </span>
-                  <span
-                    className={
-                      outcome.status === 'pinned' || outcome.status === 'same'
-                        ? outcome.queued
-                          ? 'approval-result-waiting'
-                          : 'approval-result-ok'
-                        : 'approval-result-refused'
-                    }
-                  >
-                    {outcomeText(outcome, step.approverName)}
-                  </span>
+                  {outcome.order === 'ticket' &&
+                  (outcome.status === 'pinned' || outcome.status === 'same') ? (
+                    <TicketOutcome
+                      agentId={outcome.agentId}
+                      online={
+                        agentList.data?.some(
+                          (agent) => agent.agentId === outcome.agentId && agent.online,
+                        ) === true
+                      }
+                    />
+                  ) : (
+                    <span
+                      className={
+                        outcome.status === 'pinned' || outcome.status === 'same'
+                          ? outcome.order === 'queued'
+                            ? 'approval-result-waiting'
+                            : 'approval-result-ok'
+                          : 'approval-result-refused'
+                      }
+                    >
+                      {outcomeText(outcome, step.approverName)}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>

@@ -20,7 +20,7 @@
 import { create } from 'zustand';
 import { isValidAgentId, isValidUserId } from '../protocol/ids';
 import { keyFingerprint } from './keyFingerprint';
-import type { DevicePin, SecureChannelKeyStore } from './keyStore';
+import type { DevicePin, HeldApprovalTicket, SecureChannelKeyStore } from './keyStore';
 import type { Bytes, X25519KeyPair } from './noiseIk';
 import type { SecureSocketOutcome } from './secureSocket';
 
@@ -52,8 +52,38 @@ export interface SecureChannelState {
    * `device_not_enrolled` means that the order has not arrived yet.
    */
   approvalPending: ReadonlyMap<string, string>;
+  /**
+   * Agents that this device holds an approval ticket for, with the name of the
+   * approving device. The ticket itself stays in the key store.
+   */
+  approvalTickets: ReadonlyMap<string, string>;
+  /** Agents whose open result said `approval_refused`, with the reason. */
+  approvalRefused: ReadonlyMap<string, ApprovalRefusalReason>;
   /** Handshakes that failed in a row, by agent ID. */
   handshakeFailures: ReadonlyMap<string, number>;
+}
+
+/** Why an agent refused the approval ticket of this device (PROTOCOL.md "Secure channel approval ticket"). */
+export type ApprovalRefusalReason =
+  | 'approver_not_enrolled'
+  | 'approver_is_browser'
+  | 'order_out_of_date'
+  | 'device_removed_later'
+  | 'ticket_invalid';
+
+const APPROVAL_REFUSAL_REASONS: ReadonlySet<string> = new Set<ApprovalRefusalReason>([
+  'approver_not_enrolled',
+  'approver_is_browser',
+  'order_out_of_date',
+  'device_removed_later',
+  'ticket_invalid',
+]);
+
+/** A reason that this client does not know reads as `ticket_invalid`. */
+function approvalRefusalReason(reason: unknown): ApprovalRefusalReason {
+  return typeof reason === 'string' && APPROVAL_REFUSAL_REASONS.has(reason)
+    ? (reason as ApprovalRefusalReason)
+    : 'ticket_invalid';
 }
 
 const EMPTY_STATE: SecureChannelState = {
@@ -63,6 +93,8 @@ const EMPTY_STATE: SecureChannelState = {
   notEnrolled: new Set(),
   browsersRefused: new Set(),
   approvalPending: new Map(),
+  approvalTickets: new Map(),
+  approvalRefused: new Map(),
   handshakeFailures: new Map(),
 };
 
@@ -89,7 +121,10 @@ export interface RemovedAgentsStore {
   write(userId: string, agentIds: string[]): void;
 }
 
-/** The approvals on the way, by account: agent ID and the name of the approving device. */
+/**
+ * One text for each agent, by account: for the approvals on the way, the name
+ * of the approving device, and for the refused approvals, the reason.
+ */
 export interface ApprovalMarksStore {
   read(userId: string): [string, string][];
   write(userId: string, marks: [string, string][]): void;
@@ -117,6 +152,8 @@ export interface SecureChannelRuntime {
   browsersRefusedAgents?: RemovedAgentsStore | null;
   /** Absent: the approvals on the way live in memory, for this page only. */
   approvalMarks?: ApprovalMarksStore | null;
+  /** Absent: the reasons of refused approvals live in memory, for this page only. */
+  approvalRefusals?: ApprovalMarksStore | null;
   /** Deleted together with the keys of an account. */
   orderQueue?: AccountOrderQueue | null;
 }
@@ -140,7 +177,8 @@ export type BlockedReason =
 
 export type AgentSecurity =
   | { mode: 'plaintext' }
-  | { mode: 'secure'; deviceKey: X25519KeyPair; agentKey: Bytes }
+  /** `approvalTicket`: the ticket that this device holds for the agent, for its `requests` connection. */
+  | { mode: 'secure'; deviceKey: X25519KeyPair; agentKey: Bytes; approvalTicket?: string }
   | { mode: 'blocked'; reason: BlockedReason };
 
 type AccountKeys =
@@ -339,14 +377,15 @@ function restoreAgentIds(
 }
 
 /**
- * Show again what open results said before this page loaded, and the
- * approvals on the way. Each holds only for an agent that this account still
- * pins.
+ * Show again what open results said before this page loaded, the approvals on
+ * the way and the tickets that this device holds. Each holds only for an agent
+ * that this account still pins.
  */
 function restoreAgentFacts(
   active: SecureChannelRuntime,
   userId: string,
   pins: readonly DevicePin[],
+  tickets: ReadonlyMap<string, HeldApprovalTicket>,
 ): void {
   if (account?.userId !== userId) return;
   const pinnedHere = (agentId: string): boolean =>
@@ -361,11 +400,30 @@ function restoreAgentFacts(
   const storedMarks = marks?.read(userId) ?? [];
   const keptMarks = storedMarks.filter(([agentId]) => pinnedHere(agentId));
   if (keptMarks.length !== storedMarks.length) marks?.write(userId, keptMarks);
+  const refusals = active.approvalRefusals ?? null;
+  const storedRefusals = refusals?.read(userId) ?? [];
+  const keptRefusals = storedRefusals.filter(([agentId]) => pinnedHere(agentId));
+  if (keptRefusals.length !== storedRefusals.length) refusals?.write(userId, keptRefusals);
   useSecureChannelStore.setState({
     notEnrolled,
     browsersRefused,
     approvalPending: new Map(keptMarks),
+    approvalTickets: approverNames(tickets, pinnedHere),
+    approvalRefused: new Map(
+      keptRefusals.map(([agentId, reason]) => [agentId, approvalRefusalReason(reason)]),
+    ),
   });
+}
+
+function approverNames(
+  tickets: ReadonlyMap<string, HeldApprovalTicket>,
+  pinnedHere: (agentId: string) => boolean,
+): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const [agentId, held] of tickets) {
+    if (pinnedHere(agentId)) names.set(agentId, held.approverName);
+  }
+  return names;
 }
 
 /** Set or clear one fact from an open result, and keep it over a page load. */
@@ -410,6 +468,8 @@ export function markApprovalPending(agentId: string, approverName: string): void
   const marks = new Map(useSecureChannelStore.getState().approvalPending);
   marks.set(agentId, approverName);
   writeApprovalMarks(marks);
+  // The new approval takes the place of one that the agent refused.
+  setApprovalRefused(agentId, null);
 }
 
 function clearApprovalPending(agentId: string): void {
@@ -418,6 +478,111 @@ function clearApprovalPending(agentId: string): void {
   const marks = new Map(current);
   marks.delete(agentId);
   writeApprovalMarks(marks);
+}
+
+/** Show that this device holds a ticket for the agent (`null`: no longer). The store holds the ticket. */
+function showApprovalTicket(agentId: string, approverName: string | null): void {
+  const current = useSecureChannelStore.getState().approvalTickets;
+  if ((current.get(agentId) ?? null) === approverName) return;
+  const approvalTickets = new Map(current);
+  if (approverName === null) approvalTickets.delete(agentId);
+  else approvalTickets.set(agentId, approverName);
+  useSecureChannelStore.setState({ approvalTickets });
+}
+
+/** Set or clear the reason of a refused approval, and keep it over a page load. */
+function setApprovalRefused(agentId: string, reason: ApprovalRefusalReason | null): void {
+  const current = useSecureChannelStore.getState().approvalRefused;
+  if ((current.get(agentId) ?? null) === reason) return;
+  const approvalRefused = new Map(current);
+  if (reason === null) approvalRefused.delete(agentId);
+  else approvalRefused.set(agentId, reason);
+  useSecureChannelStore.setState({ approvalRefused });
+  if (account !== null) runtime?.approvalRefusals?.write(account.userId, [...approvalRefused]);
+}
+
+/** Whether this device holds an approval ticket for the agent. */
+export function holdsApprovalTicket(agentId: string): boolean {
+  return useSecureChannelStore.getState().approvalTickets.has(agentId);
+}
+
+/** Whether this device holds an approval ticket for any agent of the signed-in account. */
+export function anyApprovalTicketHeld(): boolean {
+  return useSecureChannelStore.getState().approvalTickets.size > 0;
+}
+
+/** Called each time the set of agents that this device holds a ticket for changes. */
+export function onApprovalTicketsChange(listener: () => void): () => void {
+  return useSecureChannelStore.subscribe((state, previous) => {
+    if (state.approvalTickets !== previous.approvalTickets) listener();
+  });
+}
+
+/**
+ * The ticket to carry to this agent, read from the store only when this page
+ * knows of one. `null` also when it went meanwhile: it is 30 days old, or
+ * another tab brought it to the agent.
+ */
+async function heldApprovalTicket(
+  store: SecureChannelKeyStore,
+  userId: string,
+  agentId: string,
+): Promise<string | null> {
+  if (!holdsApprovalTicket(agentId)) return null;
+  let held: HeldApprovalTicket | null;
+  try {
+    held = await store.approvalTicket(userId, agentId);
+  } catch {
+    return null;
+  }
+  if (account?.userId !== userId) return null;
+  if (held === null) showApprovalTicket(agentId, null);
+  return held?.ticket ?? null;
+}
+
+/**
+ * The connection that carried this ticket got the open result `ok` or
+ * `approval_refused`: the ticket goes. Only that ticket is deleted, so one
+ * that a new approval stored meanwhile stays, and shows again.
+ */
+function dropApprovalTicket(agentId: string, ticket: string): void {
+  const store = runtime?.keyStore ?? null;
+  const current = account;
+  showApprovalTicket(agentId, null);
+  if (store === null || current === null) return;
+  const { userId } = current;
+  void store
+    .dropApprovalTicket(userId, agentId, ticket)
+    .then(() => store.approvalTicket(userId, agentId))
+    .then((held) => {
+      if (held !== null && account === current) showApprovalTicket(agentId, held.approverName);
+    })
+    .catch(() => undefined);
+}
+
+let ticketCarrier: ((agentId: string) => Promise<void>) | null = null;
+
+/**
+ * Bind what opens the `requests` connection of an agent for its ticket. The
+ * request transport gives it, so this module does not import the transport.
+ */
+export function setApprovalTicketCarrier(
+  carrier: ((agentId: string) => Promise<void>) | null,
+): void {
+  ticketCarrier = carrier;
+}
+
+/**
+ * Pairing order for an approval ticket: resolves when the `requests`
+ * connection that carries the ticket of this agent opened or failed. A
+ * connection of another purpose waits for it before it opens.
+ */
+export async function carryApprovalTicketFirst(agentId: string): Promise<void> {
+  try {
+    await ticketCarrier?.(agentId);
+  } catch {
+    // The connection that waited opens anyway, and gets the agent's own answer.
+  }
 }
 
 /** The signed-in account whose keys this page uses, or `null`. */
@@ -440,6 +605,7 @@ async function loadAccountKeys(active: SecureChannelRuntime, userId: string): Pr
     const store = active.keyStore;
     if (store === null) return unreadable();
     let pins: DevicePin[];
+    let tickets: Map<string, HeldApprovalTicket>;
     let deviceKey: X25519KeyPair | null = null;
     try {
       // A deletion that the user asked for and that did not finish comes
@@ -447,6 +613,7 @@ async function loadAccountKeys(active: SecureChannelRuntime, userId: string): Pr
       if (!(await finishPendingDeletions(active))) return unreadable();
       const supported = await active.x25519Supported();
       pins = await store.devicePins();
+      tickets = await store.approvalTickets(userId);
       if (lostPin(pins, null, userId)) return unreadable();
       const existing = await store.deviceKey(userId);
       if (existing !== null) {
@@ -468,7 +635,7 @@ async function loadAccountKeys(active: SecureChannelRuntime, userId: string): Pr
     if (deviceKey !== null) seenDeviceKeys.add(userId);
     if (newest()) {
       await showPins(userId, pins, deviceKey === null ? 'unsupported' : 'ready');
-      if (newest()) restoreAgentFacts(active, userId, pins);
+      if (newest()) restoreAgentFacts(active, userId, pins, tickets);
     }
     return deviceKey === null ? { kind: 'unsupported' } : { kind: 'ready', deviceKey };
   });
@@ -525,6 +692,7 @@ export function deleteAccountKeys(userId: string): void {
   active.removedAgents?.write(userId, []);
   active.browsersRefusedAgents?.write(userId, []);
   active.approvalMarks?.write(userId, []);
+  active.approvalRefusals?.write(userId, []);
   active.orderQueue?.clear(userId);
   writeMarkers(active, [...new Set([...readMarkers(active), userId])]);
   void queued(() => finishDeletion(active, userId));
@@ -607,7 +775,13 @@ export async function resolveAgentSecurity(agentId: string): Promise<AgentSecuri
     false,
   );
   if (keys.kind === 'unsupported') return blocked('browserUnsupported');
-  return { mode: 'secure', deviceKey: keys.deviceKey, agentKey: own.key };
+  const approvalTicket = await heldApprovalTicket(store, userId, agentId);
+  return {
+    mode: 'secure',
+    deviceKey: keys.deviceKey,
+    agentKey: own.key,
+    ...(approvalTicket === null ? {} : { approvalTicket }),
+  };
 }
 
 /**
@@ -661,6 +835,16 @@ export function holdAgentConnections(agentId: string): () => void {
   };
 }
 
+/** Whether the account is still the signed-in one, and the user deleted none of its keys since this call. */
+function accountGuard(active: SecureChannelRuntime, userId: string): () => boolean {
+  const epoch = deletionEpoch(userId);
+  return () =>
+    runtime === active &&
+    account?.userId === userId &&
+    active.userId() === userId &&
+    deletionEpoch(userId) === epoch;
+}
+
 /**
  * Pin the agent key after the open result `ok` of the enrolment connection.
  * Nothing is pinned when the account signed out or changed meanwhile
@@ -677,12 +861,7 @@ export async function pinEnrolledAgent(
   const active = runtime;
   if (active === null || active.keyStore === null || !isValidAgentId(agentId)) return 'failed';
   const store = active.keyStore;
-  const epoch = deletionEpoch(userId);
-  const stillThisAccount = (): boolean =>
-    runtime === active &&
-    account?.userId === userId &&
-    active.userId() === userId &&
-    deletionEpoch(userId) === epoch;
+  const stillThisAccount = accountGuard(active, userId);
   const result = await queued(async () => {
     if (!stillThisAccount()) return 'signedOut' as const;
     try {
@@ -700,10 +879,54 @@ export async function pinEnrolledAgent(
   if (stillThisAccount()) {
     setAgentPins(agentId, await keyFingerprint(key), false);
     clearAgentFaults(agentId);
+    // The store deleted the ticket of the key that this pin replaced.
+    if (replace) showApprovalTicket(agentId, null);
   }
   announce(agentId);
   post(active, { kind: 'pinned', userId, agentId });
   return 'pinned';
+}
+
+/**
+ * Keep the approval ticket that a device approval gave for this agent, next
+ * to its pin (PROTOCOL.md "Secure channel approval ticket"). `false` when the
+ * account signed out or changed meanwhile, or the store refused the write:
+ * then this device holds no ticket.
+ */
+export async function holdApprovalTicket(
+  userId: string,
+  agentId: string,
+  agentKey: Bytes,
+  deviceKey: X25519KeyPair,
+  ticket: string,
+  approverName: string,
+): Promise<boolean> {
+  const active = runtime;
+  if (active === null || active.keyStore === null || !isValidAgentId(agentId)) return false;
+  const store = active.keyStore;
+  const stillThisAccount = accountGuard(active, userId);
+  const held = await queued(async () => {
+    if (!stillThisAccount()) return false;
+    try {
+      await store.holdApprovalTicket(userId, agentId, agentKey, deviceKey.publicKey, {
+        ticket,
+        approverName,
+        storedAt: Date.now(),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (!held) return false;
+  if (stillThisAccount()) {
+    // What an older open result said about this device is out of date.
+    clearAgentFaults(agentId);
+    showApprovalTicket(agentId, approverName);
+  }
+  announce(agentId);
+  post(active, { kind: 'pinned', userId, agentId });
+  return true;
 }
 
 /**
@@ -719,6 +942,7 @@ export function forgetAgentFaults(agentId: string): void {
 function clearAgentFaults(agentId: string): void {
   setRemoved(agentId, false);
   setBrowsersRefused(agentId, false);
+  setApprovalRefused(agentId, null);
   const state = useSecureChannelStore.getState();
   if (state.handshakeFailures.has(agentId)) {
     const handshakeFailures = new Map(state.handshakeFailures);
@@ -730,8 +954,16 @@ function clearAgentFaults(agentId: string): void {
 /**
  * What a connection to a pinned agent learned. Only an open result makes
  * "not enrolled" a fact; a close code never comes here as one.
+ *
+ * `carriedTicket` is the approval ticket in the open request of this
+ * connection. Only the open results `ok` and `approval_refused` of such a
+ * connection delete the ticket. Every other outcome keeps it.
  */
-export function noteSecureOutcome(agentId: string, outcome: SecureSocketOutcome): void {
+export function noteSecureOutcome(
+  agentId: string,
+  outcome: SecureSocketOutcome,
+  carriedTicket?: string,
+): void {
   if (runtime === null || account === null) return;
   const state = useSecureChannelStore.getState();
   switch (outcome.kind) {
@@ -751,7 +983,14 @@ export function noteSecureOutcome(agentId: string, outcome: SecureSocketOutcome)
     // "Removed" is a fact from an open result, so it is kept over a page
     // load. A failed handshake is only a hint: it lives in memory alone.
     case 'refused':
-      if (outcome.error === 'device_not_enrolled') {
+      if (outcome.error === 'approval_refused') {
+        if (carriedTicket !== undefined) dropApprovalTicket(agentId, carriedTicket);
+        setApprovalRefused(agentId, approvalRefusalReason(outcome.reason));
+      } else if (outcome.error === 'device_not_enrolled') {
+        // While a ticket is held, the agent does not list this device yet.
+        // Only the connection that carried the ticket can say that the agent
+        // did not read it.
+        if (carriedTicket === undefined && state.approvalTickets.has(agentId)) break;
         setRemoved(agentId, true);
         setBrowsersRefused(agentId, false);
       } else if (outcome.error === 'browsers_refused') {
@@ -763,7 +1002,9 @@ export function noteSecureOutcome(agentId: string, outcome: SecureSocketOutcome)
       // The agent lists this device: an approval on the way has arrived.
       setRemoved(agentId, false);
       setBrowsersRefused(agentId, false);
+      setApprovalRefused(agentId, null);
       clearApprovalPending(agentId);
+      if (carriedTicket !== undefined) dropApprovalTicket(agentId, carriedTicket);
       break;
   }
 }
@@ -807,6 +1048,13 @@ async function changedElsewhere(data: unknown): Promise<void> {
     } else {
       rememberPins(pins);
       await showPins(current.userId, pins, null);
+      // The other tab stored a ticket, or its pin replaced the key of one.
+      const tickets = await store.approvalTickets(current.userId);
+      if (account !== current) return;
+      for (const agentId of useSecureChannelStore.getState().approvalTickets.keys()) {
+        if (!tickets.has(agentId)) showApprovalTicket(agentId, null);
+      }
+      for (const [agentId, held] of tickets) showApprovalTicket(agentId, held.approverName);
     }
   } catch {
     markUnreadable(current.userId);

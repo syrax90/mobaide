@@ -4,7 +4,8 @@ The relay reports that a device connection opened and gives it a connection
 ID. From there the agent trusts nothing that the relay says: the purpose and
 the session ID are only hints for the prologue, and a false hint makes the
 handshake fail. The agent acts for a connection only after its open request
-decrypted and named an enrolled device, or carried a valid pairing secret.
+decrypted and named an enrolled device, or carried a valid pairing secret or a
+valid approval ticket.
 
 Each connection has one task that reads its frames in order, one writer that
 puts every record and ping on the wire in order, and one timer.
@@ -18,15 +19,26 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Awaitable, Callable, NamedTuple, Protocol
 
+from .approval_ticket import (
+    REASON_APPROVER_IS_BROWSER,
+    REASON_APPROVER_NOT_ENROLLED,
+    REASON_INVALID,
+    REASON_OUT_OF_DATE,
+    REASON_REMOVED_LATER,
+    open_ticket,
+    parse_ticket,
+)
 from .channel import AgentHandshake, Purpose, SecureChannel, build_prologue
 from .noise import KeyPair, NoiseError
+from .orders import order_in_window
 from .store import (
     ADDED_BY_PAIRING,
     DEVICE_ID_PATTERN,
     DeviceList,
     DeviceRecord,
+    DeviceRemovedLater,
     SecureSettings,
     SecureStoreError,
     device_json,
@@ -81,6 +93,20 @@ class Timings:
     # Flow control (PROTOCOL.md, "Secure channel flow control").
     window_bytes: int = 524_288
     ack_step_bytes: int = 131_072
+
+
+class _Refusal(NamedTuple):
+    """An open result that refuses, and the close code that follows it."""
+
+    error: str
+    code: int
+    reason: str | None = None
+
+    def open_result(self) -> dict[str, object]:
+        result: dict[str, object] = {"ok": False, "error": self.error}
+        if self.reason is not None:
+            result["reason"] = self.reason
+        return result
 
 
 class ConnectionClosed(Exception):
@@ -671,12 +697,11 @@ class SecureConnections:
         if refusal is None:
             handler = await self._open_handler(conn)
             if handler is None:
-                refusal = ("open_refused", CLOSE_OPEN_REFUSED)
+                refusal = _Refusal("open_refused", CLOSE_OPEN_REFUSED)
         if refusal is not None:
-            error, code = refusal
-            for sealed in channel.seal(_json_bytes({"ok": False, "error": error})):
+            for sealed in channel.seal(_json_bytes(refusal.open_result())):
                 await self.send_frame(conn.connection_id, sealed)
-            return code
+            return refusal.code
 
         conn._handler = handler
         conn.is_open = True
@@ -720,18 +745,21 @@ class SecureConnections:
 
     def _check_open_request(
         self, conn: SecureConnection, request: dict
-    ) -> tuple[str, int] | None:
-        """Decide an open request. ``None`` accepts it; else (error, close code)."""
+    ) -> _Refusal | None:
+        """Decide an open request. ``None`` accepts it."""
         device_id = request.get("device_id")
         if not isinstance(device_id, str) or DEVICE_ID_PATTERN.match(device_id) is None:
-            return ("open_refused", CLOSE_OPEN_REFUSED)
+            return _Refusal("open_refused", CLOSE_OPEN_REFUSED)
         device_id = device_id.lower()
         conn.device_id = device_id
         pairing_secret = request.get("pairing_secret")
+        approval_ticket = request.get("approval_ticket")
+        if pairing_secret is not None and approval_ticket is not None:
+            return _Refusal("open_refused", CLOSE_OPEN_REFUSED)
         try:
             if pairing_secret is not None:
                 if conn.purpose is not Purpose.REQUESTS:
-                    return ("pairing_refused", CLOSE_PAIRING_REFUSED)
+                    return _Refusal("pairing_refused", CLOSE_PAIRING_REFUSED)
                 # A key on the list keeps its record's platform; only a new
                 # key is judged by its hello.
                 current = self._devices.get(conn.device_key)
@@ -739,12 +767,12 @@ class SecureConnections:
                 if platform == "web" and self._settings.refuse_browsers:
                     # The secret stays unused: the user can allow browsers
                     # and scan the same code again.
-                    return ("browsers_refused", CLOSE_OPEN_REFUSED)
+                    return _Refusal("browsers_refused", CLOSE_OPEN_REFUSED)
                 if not consume_pairing_secret(self._directory, pairing_secret):
                     logger.warning(
                         "secure.pairing_refused platform=%s", conn.platform
                     )
-                    return ("pairing_refused", CLOSE_PAIRING_REFUSED)
+                    return _Refusal("pairing_refused", CLOSE_PAIRING_REFUSED)
                 record = self._devices.enrol(
                     device_key=conn.device_key,
                     name=conn.device_name,
@@ -762,14 +790,85 @@ class SecureConnections:
             record = self._devices.get(conn.device_key)
             if record is None:
                 if self.uses_replaced_key(conn):
-                    return ("open_refused", CLOSE_HANDSHAKE_FAILED)
-                return ("device_not_enrolled", CLOSE_DEVICE_NOT_ENROLLED)
-            if record.platform == "web" and self._settings.refuse_browsers:
-                return ("browsers_refused", CLOSE_OPEN_REFUSED)
+                    return _Refusal("open_refused", CLOSE_HANDSHAKE_FAILED)
+                # A listed device needs no ticket, so a ticket that arrives
+                # again after the enrolment changes nothing.
+                if approval_ticket is not None and conn.purpose is Purpose.REQUESTS:
+                    refusal = self._enrol_by_ticket(conn, device_id, approval_ticket)
+                    if refusal is not None:
+                        return refusal
+                else:
+                    return _Refusal("device_not_enrolled", CLOSE_DEVICE_NOT_ENROLLED)
+            elif record.platform == "web" and self._settings.refuse_browsers:
+                return _Refusal("browsers_refused", CLOSE_OPEN_REFUSED)
             self._devices.touch(conn.device_key, device_id=device_id)
         except SecureStoreError as exc:
             logger.error("secure.device_list_unusable: %s", exc)
-            return ("open_refused", CLOSE_OPEN_REFUSED)
+            return _Refusal("open_refused", CLOSE_OPEN_REFUSED)
+        return None
+
+    def _enrol_by_ticket(
+        self, conn: SecureConnection, device_id: str, ticket: object
+    ) -> _Refusal | None:
+        """Enrol the unknown device of ``conn`` when its approval ticket is valid.
+
+        The checks run in the order of PROTOCOL.md, "Secure channel approval
+        ticket". Nothing in the ticket is read before its tag is checked,
+        except the approver key that selects the device record.
+        """
+
+        def refused(reason: str) -> _Refusal:
+            logger.warning(
+                "secure.approval_refused reason=%s platform=%s", reason, conn.platform
+            )
+            return _Refusal("approval_refused", CLOSE_PAIRING_REFUSED, reason)
+
+        try:
+            sealed = parse_ticket(ticket)
+        except ValueError:
+            return refused(REASON_INVALID)
+        approver_key = sealed.approver_key.hex()
+        approver = self._devices.get(approver_key)
+        if approver is None:
+            return refused(REASON_APPROVER_NOT_ENROLLED)
+        if approver.platform == "web":
+            return refused(REASON_APPROVER_IS_BROWSER)
+        try:
+            grant = open_ticket(
+                sealed,
+                agent_key=self.current_agent_key(),
+                agent_id=self._agent_id(),
+                device_key=bytes.fromhex(conn.device_key),
+            )
+        except ValueError:
+            return refused(REASON_INVALID)
+        if grant.platform != conn.platform or grant.device_id != device_id:
+            return refused(REASON_INVALID)
+        if not order_in_window(grant.ordered_at, int(self.wall_clock())):
+            return refused(REASON_OUT_OF_DATE)
+        if self._devices.removed_later(conn.device_key, device_id, grant.ordered_at):
+            return refused(REASON_REMOVED_LATER)
+        if grant.platform == "web" and self._settings.refuse_browsers:
+            # The ticket stays valid: the user can allow browsers again.
+            return _Refusal("browsers_refused", CLOSE_OPEN_REFUSED)
+        try:
+            record, created = self._devices.approve(
+                device_key=conn.device_key,
+                name=conn.device_name,
+                platform=grant.platform,
+                device_id=device_id,
+                approved_by=approver_key,
+                ordered_at=grant.ordered_at,
+            )
+        except DeviceRemovedLater:
+            return refused(REASON_REMOVED_LATER)
+        if created:
+            logger.info(
+                "secure.device_approved_by_ticket device=%s by=%s:%s",
+                conn.device_label, approver.platform, approver_key[:12],
+            )
+            if self._on_enrolled is not None:
+                self._on_enrolled(record)
         return None
 
 

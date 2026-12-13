@@ -227,11 +227,23 @@ class DeviceRecord:
     added_by: str = ADDED_BY_PAIRING
     approved_by: str | None = None
     last_seen_at: str | None = None
+    # ``ordered_at`` of the approval that enrolled the key. A removal of the
+    # record is never earlier than it, so that approval cannot enrol again.
+    ordered_at: int | None = None
 
 
 def device_json(record: DeviceRecord) -> dict[str, object]:
     """A record as the device list API and its notice show it."""
-    return asdict(record)
+    value = asdict(record)
+    del value["ordered_at"]
+    return value
+
+
+def _record_file_json(record: DeviceRecord) -> dict[str, object]:
+    value = asdict(record)
+    if record.ordered_at is None:
+        del value["ordered_at"]
+    return value
 
 
 def _record_from_json(raw: object) -> DeviceRecord | None:
@@ -252,6 +264,7 @@ def _record_from_json(raw: object) -> DeviceRecord | None:
     approved_by = raw.get("approved_by")
     last_seen_at = raw.get("last_seen_at")
     added_by = raw.get("added_by")
+    ordered_at = raw.get("ordered_at")
     return DeviceRecord(
         device_key=device_key,
         name=clean_device_name(name if isinstance(name, str) else ""),
@@ -261,6 +274,11 @@ def _record_from_json(raw: object) -> DeviceRecord | None:
         added_by=added_by if added_by == ADDED_BY_APPROVAL else ADDED_BY_PAIRING,
         approved_by=approved_by if is_hex_key(approved_by) else None,
         last_seen_at=last_seen_at if isinstance(last_seen_at, str) else None,
+        ordered_at=(
+            ordered_at
+            if isinstance(ordered_at, int) and not isinstance(ordered_at, bool)
+            else None
+        ),
     )
 
 
@@ -334,10 +352,23 @@ def _kept_removals(removals: list[RemovalRecord], now: int) -> list[RemovalRecor
     return kept[-MAX_REMOVALS:]
 
 
+def _removed_later(
+    removals: list[RemovalRecord], device_key: str, device_id: str, ordered_at: int
+) -> bool:
+    kept = _kept_removals(removals, int(time.time()))
+    # A full list dropped its oldest records. An approval that one of them
+    # could have refused is refused: the list fails closed.
+    if len(kept) >= MAX_REMOVALS and ordered_at <= kept[0].removed_at:
+        return True
+    return any(
+        r.removed_at >= ordered_at and r.matches(device_key, device_id) for r in kept
+    )
+
+
 def _write_devices(
     directory: Path, records: list[DeviceRecord], removals: list[RemovalRecord]
 ) -> None:
-    value: dict[str, object] = {"devices": [asdict(record) for record in records]}
+    value: dict[str, object] = {"devices": [_record_file_json(record) for record in records]}
     if removals:
         value["removed"] = [
             {k: v for k, v in asdict(r).items() if v is not None} for r in removals
@@ -422,6 +453,7 @@ class DeviceList:
                 added_by=added_by,
                 approved_by=approved_by,
                 last_seen_at=now,
+                ordered_at=current.ordered_at if current is not None else None,
             )
             records[device_key] = record
             self._store(records, removals)
@@ -450,10 +482,7 @@ class DeviceList:
             if current is not None:
                 self._records = records
                 return current, False
-            if any(
-                r.removed_at >= ordered_at and r.matches(device_key, device_id)
-                for r in _kept_removals(removals, int(time.time()))
-            ):
+            if _removed_later(removals, device_key, device_id, ordered_at):
                 raise DeviceRemovedLater
             if len(records) >= MAX_DEVICES:
                 raise DeviceListFull("the device list is full")
@@ -465,10 +494,18 @@ class DeviceList:
                 added_at=now_iso(),
                 added_by=ADDED_BY_APPROVAL,
                 approved_by=approved_by,
+                ordered_at=ordered_at,
             )
             records[device_key] = record
             self._store(records, removals)
             return record, True
+
+    def removed_later(self, device_key: str, device_id: str, ordered_at: int) -> bool:
+        """Whether a removal of the key or the device ID is not older than
+        ``ordered_at``. ``approve`` checks the same again when it writes."""
+        return _removed_later(
+            _device_file(self._directory)[1], device_key, device_id, ordered_at
+        )
 
     def remove(self, device_key: str, *, ordered_at: int | None = None) -> DeviceRecord | None:
         """Remove a key and keep a removal record of it, also when the key is
@@ -481,7 +518,9 @@ class DeviceList:
             records, removals = _device_file(self._directory)
             removed = records.pop(device_key, None)
             removals.append(
-                RemovalRecord(removed_at=_removal_time(ordered_at), device_key=device_key)
+                RemovalRecord(
+                    removed_at=_removal_time(ordered_at, removed), device_key=device_key
+                )
             )
             self._store(records, removals)
             return removed
@@ -492,10 +531,10 @@ class DeviceList:
         """Remove every record of one relay device ID, with removal records of
         the device ID and of each removed key."""
         wanted = device_id.lower()
-        removed_at = _removal_time(ordered_at)
         with _locked(self._directory):
             records, removals = _device_file(self._directory)
             removed = [r for r in records.values() if r.device_id.lower() == wanted]
+            removed_at = _removal_time(ordered_at, *removed)
             for record in removed:
                 del records[record.device_key]
                 removals.append(
@@ -532,10 +571,17 @@ class DeviceList:
             self._last_seen_written[device_key] = now
 
 
-def _removal_time(ordered_at: int | None) -> int:
-    """A device's clock can be ahead; a removal never counts as later than now."""
+def _removal_time(ordered_at: int | None, *removed: DeviceRecord | None) -> int:
+    """A device's clock can be ahead; a removal never counts as later than now.
+
+    But it is never earlier than the approval that enrolled a removed record:
+    the clock of the approving device can be ahead too, and the removed device
+    can still hold that approval as a ticket.
+    """
     now = int(time.time())
-    return now if ordered_at is None else min(ordered_at, now)
+    removed_at = now if ordered_at is None else min(ordered_at, now)
+    approvals = [r.ordered_at for r in removed if r is not None and r.ordered_at is not None]
+    return max([removed_at, *approvals])
 
 
 _SAFE_SETTINGS: dict[str, object] = {"refuse_browsers": True, "mode": MODE_STRICT}

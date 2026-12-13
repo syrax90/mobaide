@@ -23,6 +23,7 @@ import {
   noteSecureOutcome,
   onAgentSecurityChange,
   resolveAgentSecurity,
+  setApprovalTicketCarrier,
 } from './runtime';
 import { BLOCKED_DETAIL, STRICT_REQUIRED_DETAIL } from './refusals';
 import {
@@ -85,15 +86,19 @@ async function openRequestSocket(
       token,
     }),
   );
+  // While this device holds an approval ticket for the agent, each open
+  // request of this connection carries it.
+  const { approvalTicket } = security;
   const socket = wrapSecureSocket({
     raw,
     agentId,
     purpose: Purpose.requests,
     deviceKey: security.deviceKey,
     agentKey: security.agentKey,
+    ...(approvalTicket === undefined ? {} : { approvalTicket }),
     validateJson: false,
     onOutcome: (outcome) => {
-      noteSecureOutcome(agentId, outcome);
+      noteSecureOutcome(agentId, outcome, approvalTicket);
       hooks.onOutcome(outcome);
     },
     onTransportOpen: () => {
@@ -161,12 +166,28 @@ export function resetRequestChannels(agentId: string | null = null): void {
   }
 }
 
+/**
+ * Open the `requests` connection of an agent only for the approval ticket
+ * that this device holds for it (PROTOCOL.md "Secure channel approval
+ * ticket"). Resolves when the attempt ended; nothing opens without a ticket.
+ */
+export async function openRequestChannelForTicket(agentId: string): Promise<void> {
+  if (!isValidAgentId(agentId)) return;
+  const security = await resolveAgentSecurity(agentId);
+  if (security.mode !== 'secure' || security.approvalTicket === undefined) return;
+  await requestChannelFor(agentId).open();
+}
+
 let stopWatching: (() => void) | null = null;
 
-/** A pin that changed, or another account: the open connection used the old keys. */
+/**
+ * A pin that changed, or another account: the open connection used the old
+ * keys. Also gives the runtime the connection that carries an approval ticket.
+ */
 export function watchRequestChannels(): void {
   stopWatching?.();
   stopWatching = onAgentSecurityChange(resetRequestChannels);
+  setApprovalTicketCarrier(openRequestChannelForTicket);
 }
 
 /**

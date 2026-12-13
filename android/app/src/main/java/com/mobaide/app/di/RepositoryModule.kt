@@ -82,6 +82,11 @@ object RepositoryModule {
             secureChannelManager.addPolicyListener { agentId ->
                 if (agentId == null || agentId == tokenStore.getAgentId()) manager.reconnectAgentConnections()
             }
+            // The agent answered the approval ticket of this device: the
+            // connections that waited for that answer open now.
+            secureChannelManager.addTicketListener { agentId ->
+                if (agentId == tokenStore.getAgentId()) manager.reconnectAgentConnections()
+            }
         }
     }
 

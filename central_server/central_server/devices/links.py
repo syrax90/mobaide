@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 LINK_TTL_SECONDS = 600
 MAX_LINKS_PER_USER = 5
 MAX_LINKS = 10_000
-MAX_SEALED_CHARS = 65_536
+MAX_SEALED_CHARS = 131_072
 _LINK_ID = re.compile(r"\A[0-9a-f]{32}\Z")
 
 

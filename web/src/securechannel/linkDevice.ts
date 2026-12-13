@@ -1,7 +1,8 @@
 /**
  * The new device (PROTOCOL.md "Secure channel device approval", steps of the
  * new device): start a link, show the approval code, wait for the sealed agent
- * keys, open them with the link secret, and pin each key.
+ * keys, open them with the link secret, pin each key, and keep each approval
+ * ticket for its agent.
  *
  * The link secret lives in memory only, in the `PendingLink` of the screen
  * that shows the code. An agent key is taken only from a value that opened
@@ -15,9 +16,11 @@ import {
 } from '../api/deviceLinkRepository';
 import { DEVICE_PLATFORM, getDeviceId, getDeviceName } from '../auth/deviceIdentity';
 import {
+  CAP_TICKET,
   encodeApprovalCode,
   newLinkSecret,
   openLinkedAgents,
+  type LinkOrder,
   type LinkedAgents,
 } from './deviceLink';
 import { bytesToHex, keyFingerprint, keyFromHex } from './keyFingerprint';
@@ -25,6 +28,8 @@ import type { Bytes } from './noiseIk';
 import {
   accountDeviceKey,
   forgetAgentFaults,
+  holdAgentConnections,
+  holdApprovalTicket,
   markApprovalPending,
   pinEnrolledAgent,
 } from './runtime';
@@ -37,7 +42,7 @@ export interface PendingLink {
   linkId: string;
   /** Unix seconds. */
   expiresAt: number;
-  /** The `MOBAD` text. It holds the link secret: show it, copy it on request, never log it. */
+  /** The `MOBAE` text. It holds the link secret: show it, copy it on request, never log it. */
   code: string;
   userId: string;
   deviceKey: Bytes;
@@ -71,6 +76,7 @@ export async function startLink(): Promise<StartLinkResult> {
     deviceId: getDeviceId(),
     platform: DEVICE_PLATFORM,
     name: cleanDeviceName(getDeviceName()),
+    caps: [CAP_TICKET],
   });
   return {
     kind: 'started',
@@ -116,7 +122,7 @@ export async function pollLink(link: PendingLink): Promise<LinkPoll> {
   }
 }
 
-/** Step 5, and the cancel: the relay forgets the link. */
+/** Step 6, and the cancel: the relay forgets the link. */
 export function endLink(link: PendingLink): void {
   void deleteDeviceLink(link.linkId);
 }
@@ -133,8 +139,12 @@ export type PinStatus =
 export interface PinOutcome {
   agentId: string;
   status: PinStatus;
-  /** The order waits in the queue of the approving device. */
-  queued: boolean;
+  /**
+   * `ticket`: this device holds the approval ticket and brings it to the
+   * computer itself. `queued`: the add order waits in the queue of the
+   * approving device.
+   */
+  order: LinkOrder;
 }
 
 export type PinResult =
@@ -147,11 +157,14 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /**
- * Step 4 and the marks of step 6. Only the pin of the signed-in account
- * counts; pins of other accounts on this device do not. No pin: the key is
- * pinned at once, because it came from an enrolled device inside a value that
- * opened with the link secret. The same key: nothing changes. A different
- * key: the user answers first, as for a pairing.
+ * Steps 4 and 5, and the marks of step 8. Only the pin of the signed-in
+ * account counts; pins of other accounts on this device do not. No pin: the
+ * key is pinned at once, because it came from an enrolled device inside a
+ * value that opened with the link secret. The same key: nothing changes. A
+ * different key: the user answers first, as for a pairing.
+ *
+ * A ticket is stored only for an agent whose key is pinned now, so an agent
+ * whose different key the user did not accept gets none.
  */
 export async function pinLinkedAgents(
   link: PendingLink,
@@ -169,38 +182,59 @@ export async function pinLinkedAgents(
   const { userId, deviceKey, store } = keys;
   const outcomes: PinOutcome[] = [];
   for (const agent of linked.agents) {
-    const queued = agent.order === 'queued';
+    const { agentId, order } = agent;
     const key = keyFromHex(agent.agentKey);
     if (key === null) {
-      outcomes.push({ agentId: agent.agentId, status: 'failed', queued });
+      outcomes.push({ agentId, status: 'failed', order });
       continue;
     }
     let own: Bytes | null = null;
     try {
-      own = (await store.pinsForAgent(agent.agentId)).find((pin) => pin.userId === userId)?.key ?? null;
+      own = (await store.pinsForAgent(agentId)).find((pin) => pin.userId === userId)?.key ?? null;
     } catch {
-      outcomes.push({ agentId: agent.agentId, status: 'failed', queued });
+      outcomes.push({ agentId, status: 'failed', order });
       continue;
     }
     let status: PinStatus;
     if (own !== null && sameBytes(own, key)) {
       status = 'same';
+    } else if (
+      own !== null &&
+      !(await confirmReplace(agentId, await keyFingerprint(own), await keyFingerprint(key)))
+    ) {
+      status = 'kept';
     } else {
-      const go =
-        own === null ||
-        (await confirmReplace(agent.agentId, await keyFingerprint(own), await keyFingerprint(key)));
-      if (!go) {
-        status = 'kept';
-      } else {
-        const pinned = await pinEnrolledAgent(userId, agent.agentId, key, deviceKey, own !== null);
-        status = pinned === 'pinned' ? 'pinned' : 'failed';
+      status = 'pinned';
+    }
+    if (status !== 'kept') {
+      // Pairing order: held after the user's answer, from the pin until the
+      // ticket is stored, so that no connection to this agent opens without it.
+      const release = agent.ticket === undefined ? null : holdAgentConnections(agentId);
+      try {
+        if (status === 'pinned') {
+          const pinned = await pinEnrolledAgent(userId, agentId, key, deviceKey, own !== null);
+          if (pinned !== 'pinned') status = 'failed';
+        }
+        if (status !== 'failed' && agent.ticket !== undefined) {
+          const held = await holdApprovalTicket(
+            userId,
+            agentId,
+            key,
+            deviceKey,
+            agent.ticket,
+            linked.approvedBy.name,
+          );
+          if (!held) status = 'failed';
+        }
+      } finally {
+        release?.();
       }
     }
     if (status === 'pinned' || status === 'same') {
-      if (queued) markApprovalPending(agent.agentId, linked.approvedBy.name);
-      else if (status === 'same') forgetAgentFaults(agent.agentId);
+      if (order === 'queued') markApprovalPending(agentId, linked.approvedBy.name);
+      else if (order === 'sent' && status === 'same') forgetAgentFaults(agentId);
     }
-    outcomes.push({ agentId: agent.agentId, status, queued });
+    outcomes.push({ agentId, status, order });
   }
   return { kind: 'done', approverName: linked.approvedBy.name, outcomes };
 }

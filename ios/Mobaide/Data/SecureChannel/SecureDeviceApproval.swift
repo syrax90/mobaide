@@ -1,9 +1,11 @@
 import Foundation
 
 /// The approving device's side of a device approval (PROTOCOL.md, "Secure
-/// channel device approval", "Approving device"): an add order to each agent
-/// of the account that this account has pinned, then the agent keys sealed
-/// with the link secret of the code, for the new device.
+/// channel device approval", "Approving device"): for each agent of the
+/// account that this account has pinned, an approval ticket for the new
+/// device, or an add order to an agent that reads no tickets. Then the agent
+/// keys and the tickets sealed with the link secret of the code, for the new
+/// device.
 struct SecureDeviceApproval: Sendable {
     enum CodeCheck: Equatable, Sendable {
         case valid(ApprovalCode)
@@ -19,6 +21,9 @@ struct SecureDeviceApproval: Sendable {
     struct ComputerResult: Equatable, Sendable, Identifiable {
         enum Outcome: Equatable, Sendable {
             case approved
+            /// The new device carries an approval ticket to the computer
+            /// itself: no order went out, and none waits on this device.
+            case carried
             /// The add order waits in the queue until the computer is online.
             case waiting
             case refused(Refusal)
@@ -42,6 +47,10 @@ struct SecureDeviceApproval: Sendable {
             /// The order waits, but this device was removed from the computer or
             /// its pin is out of date, so it cannot deliver the order.
             case notEnrolledHere
+            /// This device could not make the approval ticket.
+            case ticketNotMade
+            /// The ticket was made, but it did not reach the new device.
+            case ticketNotDelivered
             case other(String?)
         }
 
@@ -53,7 +62,8 @@ struct SecureDeviceApproval: Sendable {
 
     enum Outcome: Equatable, Sendable {
         case done([ComputerResult])
-        /// The orders went out, but the sealed keys did not reach the relay.
+        /// The sealed keys and tickets did not reach the new device. An add
+        /// order that went out stays. No row is `carried`.
         case notDelivered([ComputerResult], message: String)
         /// The signed-in account has no pinned computer: nothing was sent.
         case noEncryptedComputer
@@ -91,15 +101,17 @@ struct SecureDeviceApproval: Sendable {
 
     /// Steps 3 to 5, after the user approved.
     func approve(_ code: ApprovalCode) async -> Outcome {
-        // The moment the user approved: `ordered_at` of every add order.
+        // The moment the user approved: `ordered_at` of every ticket and add order.
         let orderedAt = now()
         guard let userId = keyring.userId else { return .failed(SecureEnrolment.Failure.signedOut.message) }
         guard let secret = code.linkSecretBytes, let newDeviceKey = code.deviceKeyBytes,
               let addOrder = try? SecureDeviceOrders.addOrderBody(for: code, orderedAt: orderedAt)
         else { return .failed(DeviceApprovalCopy.invalidCode) }
         let pins: [String: Data]
+        let ownKey: X25519KeyPair
         do {
-            guard try keyring.existingDeviceKey(userId: userId) != nil else { return .noEncryptedComputer }
+            guard let existing = try keyring.existingDeviceKey(userId: userId) else { return .noEncryptedComputer }
+            ownKey = existing
             pins = try keyring.pinnedAgentKeys()
         } catch {
             return .failed(SecureChannelCopy.keysUnreadable)
@@ -115,14 +127,31 @@ struct SecureDeviceApproval: Sendable {
         let targets = agents.filter { pins[$0.agent_id] != nil && seen.insert($0.agent_id).inserted }
         guard !targets.isEmpty else { return .noEncryptedComputer }
 
-        // An order to a computer that this device cannot use (removed from it,
-        // its pin out of date, or its own approval on the way) would never
-        // arrive: no order goes to it, and it stays out of the sealed value.
-        var blocked: [ComputerResult] = []
+        // The first rule that fits decides. A computer this device cannot use (removed, pin out of
+        // date, or its own approval on the way) would refuse the ticket and never get an order: it
+        // stays out of the sealed value. A new device and a computer that both read tickets get a
+        // ticket (no order, no queue entry, the computer can be offline); every other computer, an add order.
+        var decided: [ComputerResult] = []
+        var tickets: [String: String] = [:]
         var reachable: [AgentSummaryResponse] = []
         for agent in targets {
-            if Self.blocksDelivery(await secureState(agent)) {
-                blocked.append(ComputerResult(agentId: agent.agent_id, name: agent.name, outcome: .refused(.notEnrolledHere)))
+            let agentId = agent.agent_id
+            if Self.blocksDelivery(await secureState(agent)) || keyring.heldApprovalTicket(agentId: agentId) != nil {
+                decided.append(ComputerResult(agentId: agentId, name: agent.name, outcome: .refused(.notEnrolledHere)))
+            } else if code.readsTickets, agent.supports_approval_tickets, let agentKey = pins[agentId] {
+                let ticket = try? ApprovalTicket.make(
+                    approverKey: ownKey,
+                    agentKey: agentKey,
+                    agentId: agentId,
+                    deviceKey: newDeviceKey,
+                    platform: code.platform,
+                    deviceId: code.deviceId,
+                    orderedAt: SecureDeviceOrders.unixSeconds(orderedAt)
+                )
+                tickets[agentId] = ticket
+                decided.append(ComputerResult(
+                    agentId: agentId, name: agent.name, outcome: ticket == nil ? .refused(.ticketNotMade) : .carried
+                ))
             } else {
                 reachable.append(agent)
             }
@@ -151,7 +180,7 @@ struct SecureDeviceApproval: Sendable {
         }
         // The attempt itself can show it (the open result `device_not_enrolled`
         // or a changed key): the waiting order then leaves the queue again.
-        var results = blocked
+        var results = decided
         for item in attempted {
             guard item.result.outcome == .waiting, Self.blocksDelivery(await secureState(item.agent)) else {
                 results.append(item.result)
@@ -176,32 +205,51 @@ struct SecureDeviceApproval: Sendable {
                 guard let key = pins[result.agentId] else { return nil }
                 switch result.outcome {
                 case .approved: return LinkedAgents.Agent(agentId: result.agentId, agentKey: DeviceLink.hex(key), order: .sent)
+                case .carried:
+                    guard let ticket = tickets[result.agentId] else { return nil }
+                    return LinkedAgents.Agent(
+                        agentId: result.agentId, agentKey: DeviceLink.hex(key), order: .ticket, ticket: ticket
+                    )
                 case .waiting: return LinkedAgents.Agent(agentId: result.agentId, agentKey: DeviceLink.hex(key), order: .queued)
                 case .refused, .notIncluded: return nil
                 }
             }
         )
+        // Only an add order changes a computer before the new device has its keys.
+        let ordered = results.contains { $0.outcome == .approved || $0.outcome == .waiting }
+        let notDelivered = ordered ? DeviceApprovalCopy.notDelivered : DeviceApprovalCopy.ticketsNotDelivered
         let sealed: String
         do {
             sealed = try DeviceLink.seal(try linked.encoded(), secret: secret, linkId: code.linkId, deviceKey: newDeviceKey)
         } catch {
-            return .notDelivered(results, message: DeviceApprovalCopy.notDelivered)
+            return Self.sealFailed(results, message: notDelivered)
         }
         guard let userToken = userIdentityStore.getUserAccessToken() else {
-            return .notDelivered(results, message: SecureEnrolment.Failure.signedOut.message)
+            return Self.sealFailed(results, message: SecureEnrolment.Failure.signedOut.message)
         }
         do {
             try await centralAPI.putDeviceLink(
                 userToken: userToken, linkId: code.linkId, request: DeviceLinkSealRequest(sealed: sealed)
             )
         } catch let error as APIError where error.code == 404 {
-            return .notDelivered(results, message: DeviceApprovalCopy.linkGone)
+            return Self.sealFailed(results, message: DeviceApprovalCopy.linkGone)
         } catch let error as APIError where error.code == 409 {
-            return .notDelivered(results, message: DeviceApprovalCopy.linkUsed)
+            return Self.sealFailed(results, message: DeviceApprovalCopy.linkUsed)
         } catch {
-            return .notDelivered(results, message: DeviceApprovalCopy.notDelivered)
+            return Self.sealFailed(results, message: notDelivered)
         }
         return .done(results)
+    }
+
+    /// A ticket that did not reach the new device approved nothing. An add
+    /// order that went out did.
+    private static func sealFailed(_ results: [ComputerResult], message: String) -> Outcome {
+        let rows = results.map { result in
+            result.outcome == .carried
+                ? ComputerResult(agentId: result.agentId, name: result.name, outcome: .refused(.ticketNotDelivered))
+                : result
+        }
+        return .notDelivered(rows, message: message)
     }
 
     /// `200` or `201`: sent. No answer: queued. Any other answer leaves the
@@ -237,7 +285,7 @@ struct SecureDeviceApproval: Sendable {
 
     private static func blocksDelivery(_ state: SecureChannelState) -> Bool {
         switch state {
-        case .deviceRemoved, .keyChanged, .approvalPending: true
+        case .deviceRemoved, .keyChanged, .approvalPending, .approvalCarried, .approvalUnread, .approvalRefused: true
         default: false
         }
     }
