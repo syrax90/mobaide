@@ -90,6 +90,7 @@ const agent = (agentId: string, name: string): Agent => ({
   agentProtocolVersion: 7,
   supportsUninstall: false,
   supportsDeviceOrders: false,
+  strictMode: false,
 });
 
 let client: QueryClient;

@@ -128,6 +128,7 @@ class TestNotificationRequestShape:
                 },
                 "sound": "default",
                 "thread-id": "s1",
+                "mutable-content": 1,
             },
             "session_id": "s1",
             "agent_id": "agent-1",
@@ -154,10 +155,42 @@ class TestNotificationRequestShape:
                 "sound": "default",
                 "thread-id": "s1",
                 "category": "CHAT_PERMISSION",
+                "mutable-content": 1,
             },
             "session_id": "s1",
             "agent_id": "agent-1",
             "request_id": "r:3:a1b2c3",
+        }
+
+
+    @pytest.mark.parametrize(
+        ("overrides", "extra"),
+        [
+            (
+                {"request_id": "r:3:a1b2c3", "request_tool_kind": "execute"},
+                {"request_id": "r:3:a1b2c3", "request_tool_kind": "execute"},
+            ),
+            # The kind of a request goes only with the request it describes.
+            ({"request_tool_kind": "execute"}, {}),
+        ],
+        ids=["permission", "no-request"],
+    )
+    async def test_the_extension_gets_the_reason_and_may_replace_the_text(
+        self, overrides, extra
+    ):
+        sender = _sender()
+        client = FakeApnsClient()
+        sender._clients["sandbox"] = client
+
+        await _send(sender, reason="awaiting_permission", **overrides)
+
+        (request,) = client.requests
+        assert request.message["aps"]["mutable-content"] == 1
+        assert {k: v for k, v in request.message.items() if k != "aps"} == {
+            "session_id": "s1",
+            "agent_id": "agent-1",
+            "reason": "awaiting_permission",
+            **extra,
         }
 
 

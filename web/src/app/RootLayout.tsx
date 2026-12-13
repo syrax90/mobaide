@@ -1,4 +1,5 @@
 import { NavLink, Outlet } from 'react-router';
+import { EnrolmentPrompt } from '../routes/agents/EnrolmentPrompt';
 import { ThemePicker } from './ThemePicker';
 
 export function RootLayout() {
@@ -38,6 +39,7 @@ export function RootLayout() {
       <main className="app-main">
         <Outlet />
       </main>
+      <EnrolmentPrompt />
     </div>
   );
 }

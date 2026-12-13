@@ -61,7 +61,10 @@ data class SecureChannelSnapshot(
     val keyChanged: Set<String> = emptySet(),
     /** The agents whose open result was `browsers_refused`. */
     val browsersRefused: Set<String> = emptySet(),
-    /** The agents with no pin that refused a plaintext connection of this device: they are in strict mode. */
+    /**
+     * The agents with no pin that refused a plaintext connection of this
+     * device, or that the agent list of the relay shows in strict mode.
+     */
     val strictMode: Set<String> = emptySet(),
     /**
      * Agent ID → the name of the device that approved this device while the
@@ -168,6 +171,21 @@ class SecureChannelManager(
 
     // Agent ID → when the last plaintext try to that agent in strict mode started.
     private val strictTries = HashMap<String, Long>()
+
+    // The agents that the agent list of the relay shows in strict mode.
+    private var strictHints = emptySet<String>()
+
+    // The user ID whose agent list was read: the strict mode hints of that account are known.
+    private var strictHintsReadFor: String? = null
+
+    // Until then a plaintext try to an agent with no pin waits for the agent list of the loaded account.
+    private var strictHintsUntil: Long? = null
+
+    // The agents whose last plaintext try waited for the agent list: they try again once it is read.
+    private val strictHintWaiters = HashSet<String>()
+
+    // Whether anything reads the agent list in this process: a process with no activity never does.
+    private var agentListReadsAttached = false
     private val listeners = ArrayList<(String?) -> Unit>()
     private val ticketListeners = ArrayList<(String) -> Unit>()
 
@@ -175,9 +193,10 @@ class SecureChannelManager(
     val snapshot: StateFlow<SecureChannelSnapshot> = _snapshot.asStateFlow()
 
     /**
-     * Called after a pin changed (with the agent ID) or after the key store
-     * became readable again (with null): connections must open again, because
-     * the answer of [lookup] changed.
+     * Called after a pin changed, a strict hint went away, a waited-for agent
+     * list was read (with the agent ID) or the key store became readable
+     * (with null): connections must open again, as [lookup] or
+     * [claimPlaintextTry] now answers differently.
      */
     fun addPolicyListener(listener: (agentId: String?) -> Unit) {
         synchronized(lock) { listeners += listener }
@@ -408,6 +427,7 @@ class SecureChannelManager(
         tickets = emptyMap()
         approvalRefused = emptyMap()
         clearStrictMode()
+        strictHintsReadFor = null
         publish()
         deleted || marked
     }
@@ -560,7 +580,50 @@ class SecureChannelManager(
         }
     }
 
+    /**
+     * The agents that the agent list of the relay shows with `strict_mode`.
+     * A hint: while it holds for an agent with no pin under any account on
+     * this device, no plaintext try goes to it. When the hint goes, the
+     * refusals of the agent decide again and its connections try at once.
+     */
+    fun setStrictModeHints(agentIds: Set<String>) {
+        val (cleared, notify) = synchronized(lock) {
+            val next = agentIds.filterTo(HashSet(), ::isValidAgentId)
+            if (next == strictHints) return
+            val cleared = strictHints.filterTo(HashSet()) { it !in next && holdsByHint(it) }
+            strictHints = next
+            publish()
+            cleared to listeners.toList()
+        }
+        for (agentId in cleared) notify.forEach { it(agentId) }
+    }
+
+    /**
+     * The agent list of [userId] was read, or its read failed: a plaintext try
+     * no longer waits for it. [strictAgentIds] are the hints of the list.
+     */
+    /** The lifecycle reads the agent list in this process; before this call, nothing waits for it. */
+    fun attachAgentListReads() = synchronized(lock) { agentListReadsAttached = true }
+
+    fun agentListRead(userId: String, strictAgentIds: Set<String>) {
+        if (userId != currentUserId()) return
+        setStrictModeHints(strictAgentIds)
+        val (held, notify) = synchronized(lock) {
+            if (userId != currentUserId() || userId == strictHintsReadFor) return
+            strictHintsReadFor = userId
+            val held = strictHintWaiters.toList()
+            strictHintWaiters.clear()
+            held to listeners.toList()
+        }
+        for (agentId in held) notify.forEach { it(agentId) }
+    }
+
+    override fun strictHintWaitMs(agentId: String): Long = synchronized(lock) { strictHintWait(agentId) }
+
     override fun claimPlaintextTry(agentId: String): Long = synchronized(lock) {
+        val hintWait = strictHintWait(agentId)
+        if (hintWait > 0) return hintWait
+        if (holdsByHint(agentId)) return StrictModeGate.STRICT_RETRY_MS
         val last = strictTries[agentId] ?: return 0L
         val now = nowMs()
         val wait = last + StrictModeGate.STRICT_RETRY_MS - now
@@ -568,6 +631,28 @@ class SecureChannelManager(
         if (wait in 1..StrictModeGate.STRICT_RETRY_MS) return wait
         strictTries[agentId] = now
         0L
+    }
+
+    /** Called under the lock. A pin under any account wins over the hint; before the keys are loaded, it holds nothing. */
+    private fun holdsByHint(agentId: String): Boolean {
+        val keys = loaded ?: return false
+        return agentId in strictHints && agentId !in keys.pinnedByAnyAccount
+    }
+
+    /** Called under the lock. A pin under any account needs no agent list; with no keys, [lookup] decides. */
+    private fun strictHintWait(agentId: String): Long {
+        val keys = if (isValidAgentId(agentId)) keys(create = false) else null
+        val left = (strictHintsUntil ?: 0L) - nowMs()
+        // A clock that moved back must not hold the agent for longer than one wait.
+        if (!agentListReadsAttached || keys == null || strictHintsReadFor == keys.userId ||
+            agentId in keys.pinnedByAnyAccount ||
+            left !in 1..StrictModeGate.STRICT_HINT_WAIT_MS
+        ) {
+            strictHintWaiters -= agentId
+            return 0L
+        }
+        strictHintWaiters += agentId
+        return minOf(left, StrictModeGate.STRICT_HINT_RETRY_MS)
     }
 
     private fun saveApprovalMarks(userId: String) {
@@ -652,6 +737,9 @@ class SecureChannelManager(
             unreadable = true
             null
         }
+        if (loaded != null && strictHintsUntil == null) {
+            strictHintsUntil = nowMs() + StrictModeGate.STRICT_HINT_WAIT_MS
+        }
         publish()
         return loaded
     }
@@ -684,12 +772,16 @@ class SecureChannelManager(
         tickets = emptyMap()
         approvalRefused = emptyMap()
         clearStrictMode()
+        // The list of the account that signs in now can be read before its keys.
+        strictHintsReadFor = strictHintsReadFor?.takeIf { it == currentUserId() }
         publish()
     }
 
     private fun clearStrictMode() {
         strictMode = emptySet()
         strictTries.clear()
+        strictHintsUntil = null
+        strictHintWaiters.clear()
     }
 
     private fun publish() {
@@ -710,7 +802,7 @@ class SecureChannelManager(
                 emptyMap()
             },
             approvalRefused = if (keys != null) approvalRefused else emptyMap(),
-            strictMode = strictMode,
+            strictMode = strictMode + (keys?.let { strictHints - it.pinnedByAnyAccount }.orEmpty()),
         )
     }
 

@@ -11,7 +11,7 @@ import { buildSecureWebSocketUrl, buildWebSocketUrl } from '../protocol/relayUrl
 import type { ChannelTarget, Scheduler, WebSocketLike } from '../realtime/webSocketChannel';
 import type { Bytes, X25519KeyPair } from './noiseIk';
 import { carryApprovalTicketFirst, noteSecureOutcome, resolveAgentSecurity } from './runtime';
-import { waitForPlaintextTurn } from './strictMode';
+import { strictHintHoldsBack, waitForPlaintextTurn } from './strictMode';
 import { Purpose, cleanDeviceName } from './secureChannel';
 import {
   PURPOSE_NAME,
@@ -113,10 +113,13 @@ export async function agentChannelTarget(
   const forSession = spec.purpose === Purpose.sessionIo;
   if (forSession ? !isValidSessionId(spec.sessionId) : spec.sessionId !== undefined) return null;
   let security = await resolveAgentSecurity(spec.agentId);
+  // The agent list says strict mode: no plaintext try at all while it does.
+  if (security.mode === 'plaintext' && (await strictHintHoldsBack(spec.agentId))) return null;
   // An agent in strict mode refused plaintext: one try in 30 s. A pin that
   // came during the wait takes the secure route instead.
   if (security.mode === 'plaintext' && (await waitForPlaintextTurn(spec.agentId))) {
     security = await resolveAgentSecurity(spec.agentId);
+    if (security.mode === 'plaintext' && (await strictHintHoldsBack(spec.agentId))) return null;
   }
   // Pairing order: while this device holds an approval ticket for the agent,
   // the `requests` connection that carries it completes before this one opens.

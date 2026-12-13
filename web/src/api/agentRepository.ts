@@ -19,6 +19,12 @@ export interface Agent {
    * "Secure channel device management", Capability). `false`: send and queue none.
    */
   supportsDeviceOrders: boolean;
+  /**
+   * The relay stored that the agent is in strict mode (PROTOCOL.md "Secure
+   * channel strict mode", The list hint). A hint: it selects text and holds
+   * back plaintext tries, and a pin wins.
+   */
+  strictMode: boolean;
 }
 
 /**
@@ -52,6 +58,7 @@ export async function listAgents(): Promise<Agent[]> {
       agentProtocolVersion: agent.agent_protocol_version ?? null,
       supportsUninstall: agent.supports_uninstall ?? false,
       supportsDeviceOrders: agent.supports_device_orders ?? false,
+      strictMode: agent.strict_mode ?? false,
     }))
     .sort(byOnlineThenName);
 }

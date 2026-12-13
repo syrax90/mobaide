@@ -43,7 +43,9 @@ class ApnsSending(Protocol):
         session_id: str,
         agent_id: str,
         environment: str,
+        reason: str | None = None,
         request_id: str | None = None,
+        request_tool_kind: str | None = None,
     ) -> PushResult: ...
 
     def close(self) -> None: ...
@@ -91,7 +93,9 @@ class AioapnsSender:
         session_id: str,
         agent_id: str,
         environment: str,
+        reason: str | None = None,
         request_id: str | None = None,
+        request_tool_kind: str | None = None,
     ) -> PushResult:
         from aioapns import NotificationRequest, PushType
 
@@ -99,15 +103,22 @@ class AioapnsSender:
             "alert": {"title": title, "body": body},
             "sound": "default",
             "thread-id": session_id,
+            # The iOS Notification Service Extension can replace the text with
+            # the session row that the app cached; the text here is the fallback.
+            "mutable-content": 1,
         }
         message: dict[str, Any] = {
             "aps": aps,
             "session_id": session_id,
             "agent_id": agent_id,
         }
+        if reason:
+            message["reason"] = reason
         if request_id:
             aps["category"] = CHAT_PERMISSION_CATEGORY
             message["request_id"] = request_id
+            if request_tool_kind:
+                message["request_tool_kind"] = request_tool_kind
         request = NotificationRequest(
             device_token=token,
             message=message,

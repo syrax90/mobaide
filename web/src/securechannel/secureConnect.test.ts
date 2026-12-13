@@ -47,6 +47,7 @@ const {
 } = await import('./runtime');
 const { Purpose } = await import('./secureChannel');
 const { agentChannelTarget, wrapSecureSocket } = await import('./secureConnect');
+const { setStrictModeHints } = await import('./strictMode');
 
 const BASE = 'https://app.test';
 const USER = 'user-1';
@@ -69,6 +70,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setStrictModeHints([]);
   setApprovalTicketCarrier(null);
   installSecureChannelRuntime(null);
   vi.unstubAllGlobals();
@@ -101,6 +103,25 @@ describe('agentChannelTarget', () => {
     expect(target.url).toBe(
       'wss://app.test/relay/ws/secure/agent-1/session_io?token=agent-token&session_id=s%201',
     );
+  });
+
+  it('opens no plaintext connection while the agent list says strict mode, and a pin wins over it', async () => {
+    const events = { agentId: AGENT, purpose: Purpose.events };
+    setStrictModeHints([AGENT]);
+    const held = await agentChannelTarget(BASE, events);
+    setStrictModeHints([]);
+    const released = await agentChannelTarget(BASE, events);
+    setStrictModeHints([AGENT]);
+    await pin(USER);
+
+    const pinned = await agentChannelTarget(BASE, events);
+
+    expect(held).toBeNull();
+    expect(released).toBe('wss://app.test/relay/ws/events/agent-1?token=agent-token');
+    if (pinned === null || typeof pinned === 'string') {
+      throw new Error(`a pinned agent got ${String(pinned)}`);
+    }
+    expect(pinned.url).toBe('wss://app.test/relay/ws/secure/agent-1/events?token=agent-token');
   });
 
   it('opens nothing when another account of this device pinned the agent', async () => {

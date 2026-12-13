@@ -89,6 +89,25 @@ object SecureChannelCopy {
         "approve this device from another phone, or run mobaide-agent devices add on the computer."
     const val LOGOUT_CONFIRM = "Log out"
 
+    fun logoutOrders(count: Int) = if (count == 1) {
+        "1 order has not reached your computers. It is lost when you log out."
+    } else {
+        "$count orders have not reached your computers. They are lost when you log out."
+    }
+
+    const val LOGOUT_OTHER_WAY = "To remove a device another way, open the devices of that computer on another " +
+        "phone, or run mobaide-agent devices remove on the computer."
+
+    // The prompt of a device that has no key for some computers
+    const val PROMPT_TITLE = "Encrypt this device"
+    const val PROMPT_NOT_ENCRYPTED = "This device reaches these computers without encryption:"
+    const val PROMPT_STRICT = "These computers accept only encrypted devices and refuse this device:"
+    const val PROMPT_HINT =
+        "One approval from your phone covers every computer that the phone uses, also a computer that is offline."
+    const val PROMPT_APPROVE = "Approve from your phone"
+    const val PROMPT_CODE = "Use a code from the computer"
+    const val PROMPT_NOT_NOW = "Not now"
+
     const val REPLACE_TITLE = "This computer has a new key. Replace the saved key?"
     const val REPLACE_TEXT = "Only continue if you ran the command on your own computer."
 
@@ -104,6 +123,9 @@ object SecureChannelCopy {
     const val SCAN_FAILED = "The code could not be scanned."
 
     fun pairedDone(agentName: String) = "$agentName is paired. $ENCRYPTED_DETAIL"
+
+    const val PAIRED_OTHER_DEVICES = "Your other devices need an approval for this computer. " +
+        "On each one, open Mobaide and choose Approve from your phone."
 
     fun pairedNotEncrypted(reason: String) =
         "The computer is paired, but it is not encrypted. $reason"
@@ -244,6 +266,18 @@ object DeviceApprovalCopy {
     fun removalNotSaved(detail: String?) = if (detail.isNullOrBlank()) "Not saved." else "Not saved. $detail"
     fun removalRefused(detail: String?) = if (detail.isNullOrBlank()) "Not removed. $REMOVE_REFUSED" else "Not removed. $detail"
     const val FAILED_TITLE = "Not approved"
+
+    // Account Devices screen: the orders that wait in the queue of this device
+    const val WAITING_TITLE = "Waiting orders"
+    const val WAITING_UNNAMED = "a device"
+    const val WAITING_UNKNOWN_COMPUTER = "Unknown computer"
+    const val WAITING_NOTE = "This device sends it when the computer is online and Mobaide is open here."
+
+    fun waitingRemove(name: String?) = "Remove ${name?.takeIf { it.isNotBlank() } ?: WAITING_UNNAMED}"
+
+    fun waitingApprove(name: String?) = "Approve ${name?.takeIf { it.isNotBlank() } ?: WAITING_UNNAMED}"
+
+    fun waitingSince(time: String) = "Since $time"
 
     // New device
     const val GET_TITLE = "Approve from another device"

@@ -166,7 +166,8 @@ struct SecureDeviceApproval: Sendable {
                         path: SecureDeviceOrders.devicesPath,
                         body: addOrder,
                         online: agent.online,
-                        supportsDeviceOrders: agent.supports_device_orders
+                        supportsDeviceOrders: agent.supports_device_orders,
+                        deviceName: code.name
                     )
                     let result = ComputerResult(agentId: agent.agent_id, name: agent.name, outcome: Self.outcome(of: outcome))
                     return (agent, requestId, result)

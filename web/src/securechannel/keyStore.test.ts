@@ -216,6 +216,28 @@ describe('SecureChannelKeyStore', () => {
   });
 });
 
+describe('the computers that the prompt of a device without a key named', () => {
+  it('are kept for each account next to its keys, go with them, and are never written over a new device key', async () => {
+    const store = openStore();
+    const mine = await store.getOrCreateDeviceKey(USER);
+    const theirs = await store.getOrCreateDeviceKey(OTHER_USER);
+    await store.addAskedAgents(USER, ['agent-1'], mine.publicKey);
+    await store.addAskedAgents(OTHER_USER, ['agent-2'], theirs.publicKey);
+    await store.addAskedAgents(USER, ['agent-3', 'agent-1'], mine.publicKey);
+    const beforeTheSignOut = await openStore().askedAgents(USER);
+
+    await store.deleteAccount(USER);
+    // A write that began before the sign-out lands after the next sign-in.
+    await store.getOrCreateDeviceKey(USER);
+    const late = store.addAskedAgents(USER, ['agent-1'], mine.publicKey);
+
+    await expect(late).rejects.toBeInstanceOf(KeyStoreError);
+    expect(beforeTheSignOut).toEqual(new Set(['agent-1', 'agent-3']));
+    expect(await openStore().askedAgents(USER)).toEqual(new Set());
+    expect(await openStore().askedAgents(OTHER_USER)).toEqual(new Set(['agent-2']));
+  });
+});
+
 describe('the approval ticket that a device holds for an agent', () => {
   const STORED_AT = 1_800_000_000_000;
   const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;

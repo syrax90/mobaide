@@ -29,6 +29,9 @@ private struct DevicesContent: View {
             refreshAgents: { [agentRepository = container.agentRepository] in try? await agentRepository.refreshAgents() },
             pinnedAgentIds: { [keyring = container.secureChannelKeyring] in
                 (try? keyring.pinnedAgentKeys()).map { Set($0.keys) }
+            },
+            queuedOrders: { [keyring = container.secureChannelKeyring, queue = container.secureOrderQueue] in
+                keyring.userId.flatMap { try? queue.allEntries(userId: $0) } ?? []
             }
         ))
     }
@@ -59,6 +62,8 @@ private struct DevicesContent: View {
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await model.refresh() }
             .task { await model.refresh() }
+            .task { await model.observeWaitingOrders(container.secureOrderQueue.queueChanges()) }
+            .task { await model.observeWaitingOrders(container.agentRepository.agents()) }
             .alert(
                 "Revoke device?",
                 isPresented: Binding(
@@ -116,6 +121,10 @@ private struct DevicesContent: View {
                         }
                         DeviceApprovalEntries(onApprove: startApproval, onGetApproval: startLink)
                             .pixelCard()
+                        if !model.waitingOrders.isEmpty {
+                            WaitingOrdersSection(orders: model.waitingOrders)
+                                .pixelCard()
+                        }
                     }
                     .padding(16)
                 }
@@ -131,6 +140,11 @@ private struct DevicesContent: View {
                 DeviceApprovalEntries(onApprove: startApproval, onGetApproval: startLink)
                     .pixelCard()
                     .pixelListRow()
+                if !model.waitingOrders.isEmpty {
+                    WaitingOrdersSection(orders: model.waitingOrders)
+                        .pixelCard()
+                        .pixelListRow()
+                }
                 ForEach(model.devices, id: \.device_id) { device in
                     DeviceRow(device: device, isCurrent: model.isCurrent(device)) {
                         model.revokeTarget = device
@@ -168,6 +182,49 @@ private struct DeviceApprovalEntries: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The orders that wait in the queue of this device, until each reaches its
+/// computer: what, which computer, and since when.
+private struct WaitingOrdersSection: View {
+    let orders: [DevicesModel.WaitingOrder]
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(WaitingOrdersCopy.title)
+                .sectionHeading()
+            ForEach(orders) { order in
+                row(order)
+            }
+            Text(WaitingOrdersCopy.note)
+                .font(.caption)
+                .foregroundStyle(colors.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func row(_ order: DevicesModel.WaitingOrder) -> some View {
+        let device = order.deviceName ?? WaitingOrdersCopy.unnamedDevice
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "clock")
+                .foregroundStyle(colors.warning)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(order.kind == .remove ? WaitingOrdersCopy.remove(device) : WaitingOrdersCopy.approve(device))
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(colors.text)
+                Text(order.computerName ?? WaitingOrdersCopy.unknownComputer)
+                    .font(.footnote)
+                    .foregroundStyle(colors.textMuted)
+                Text(WaitingOrdersCopy.since(order.since.formatted(date: .numeric, time: .shortened)))
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -278,10 +335,10 @@ private struct DeviceRow: View {
                     .font(MobaideTypography.code)
                     .foregroundStyle(colors.textMuted)
                     .lineLimit(1)
-                Text("Added: \(device.created_at)")
+                Text("Added: \(Self.dateTime(device.created_at))")
                     .font(.caption)
                     .foregroundStyle(colors.textMuted)
-                Text("Last seen: \(device.last_seen_at ?? "—")")
+                Text("Last seen: \(device.last_seen_at.map(Self.dateTime) ?? "—")")
                     .font(.caption)
                     .foregroundStyle(colors.textMuted)
             }
@@ -289,5 +346,9 @@ private struct DeviceRow: View {
             Button("Revoke", role: .destructive, action: onRevoke)
                 .buttonStyle(.pixelSmallDanger)
         }
+    }
+
+    private static func dateTime(_ iso: String) -> String {
+        CountdownView.parse(iso)?.formatted(date: .numeric, time: .shortened) ?? iso
     }
 }

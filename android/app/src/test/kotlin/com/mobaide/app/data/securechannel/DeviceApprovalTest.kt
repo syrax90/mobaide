@@ -61,7 +61,7 @@ class DeviceApprovalTest {
         every { manager.snapshot } returns managerState
         val orders = mockk<SecureOrders>()
         every { orders.newRequestId() } returns "0102030405060708090a0b0c0d0e0f10"
-        coEvery { orders.sendOrQueue(any(), SecureOrderPaths.DEVICES, any(), any(), any()) } answers {
+        coEvery { orders.sendOrQueue(any(), SecureOrderPaths.DEVICES, any(), any(), any(), any()) } answers {
             val agentId = firstArg<String>()
             ordered += agentId
             if (agents.value.first { it.agent_id == agentId }.online) {

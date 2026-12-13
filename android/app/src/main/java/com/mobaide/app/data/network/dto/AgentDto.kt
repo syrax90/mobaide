@@ -23,6 +23,12 @@ data class AgentSummaryResponse(
      */
     val supports_approval_tickets: Boolean = false,
     /**
+     * The build that last connected is in strict mode. A hint of the relay:
+     * for an agent with no pin on this device it selects the strict mode text
+     * and holds back every plaintext try. A pin wins.
+     */
+    val strict_mode: Boolean = false,
+    /**
      * The wire protocol of the build that last connected, or null when the
      * relay does not know it. A hint only: 8 or higher selects the "Secure
      * this computer" text. It never selects plaintext for a pinned agent.

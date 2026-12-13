@@ -13,7 +13,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .content import wake_notice_content
+from .content import known_tool_kind, wake_notice_content
 from .sender import AioapnsSender, ApnsSending, PRODUCTION, SANDBOX
 
 if TYPE_CHECKING:
@@ -96,10 +96,11 @@ class PushDispatcher:
             if payload.get("reason") == "awaiting_permission"
             else None
         )
-        content = wake_notice_content(
-            payload.get("reason"),
-            payload.get("request_tool_kind") if request_id else None,
+        reason = payload.get("reason")
+        tool_kind = known_tool_kind(
+            payload.get("request_tool_kind") if request_id else None
         )
+        content = wake_notice_content(reason, tool_kind)
         if content is None:
             return
         title, body = content
@@ -122,7 +123,9 @@ class PushDispatcher:
                     session_id=session_id,
                     agent_id=agent_id,
                     environment=environment,
+                    reason=reason,
                     request_id=request_id,
+                    request_tool_kind=tool_kind,
                 )
             except Exception:
                 logger.exception(

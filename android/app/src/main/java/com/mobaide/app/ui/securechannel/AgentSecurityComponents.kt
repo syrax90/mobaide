@@ -298,13 +298,26 @@ fun EnrolmentDialogs(
             onDismissRequest = onDismiss,
             title = { Text(SecureChannelCopy.ENCRYPTED) },
             text = {
-                Text(
-                    if (state.afterPairing) {
-                        SecureChannelCopy.pairedDone(state.agentName)
-                    } else {
-                        SecureChannelCopy.ENCRYPTED_DETAIL
-                    },
-                )
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (state.afterPairing) {
+                            SecureChannelCopy.pairedDone(state.agentName)
+                        } else {
+                            SecureChannelCopy.ENCRYPTED_DETAIL
+                        },
+                    )
+                    if (state.afterPairing && state.otherDevices) {
+                        Text(
+                            text = SecureChannelCopy.PAIRED_OTHER_DEVICES,
+                            modifier = Modifier
+                                .testTag("enrol_done_other_devices")
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                }
             },
             confirmButton = {
                 PixelTextButton(onClick = onDismiss) { Text("OK") }
@@ -560,6 +573,7 @@ fun AgentSecurityHost(
     content { showSteps = true }
 
     val security = uiState.security
+    BlockEnrolmentPrompt(active = (showSteps && security != null) || showPaste || uiState.enrol != EnrolDialogState.Hidden)
     if (showSteps && security != null) {
         SecureStepsDialog(
             state = security,

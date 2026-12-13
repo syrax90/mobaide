@@ -1287,6 +1287,44 @@ class TestDeviceListNotice:
         assert agent.frames["c2"].empty()
         assert agent.closes.empty()
 
+    async def test_a_device_that_opens_under_a_new_name_is_renamed_and_the_others_hear_of_it(
+        self, agent, monkeypatch
+    ):
+        agent = agent(Timings(device_watch_interval=0.01))
+        looks: list[int] = []
+        read_list = agent.devices.all
+        monkeypatch.setattr(agent.devices, "all", lambda: looks.append(1) or read_list())
+        audited: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            connections_module, "audit_event",
+            lambda action, **fields: audited.append((action, fields)),
+        )
+        events = _Device(agent, "c1", Purpose.EVENTS)
+        renamed = _Device(agent, "c2", Purpose.REQUESTS)
+        agent.enrol(events.key)
+        # Listed under the name of an older build; its hello says "Pixel 8".
+        agent.devices.enrol(
+            device_key=renamed.key.public_key.hex(), name="Apple iPhone17,2",
+            platform="android", device_id=DEVICE_ID.lower(),
+        )
+        await events.connect()
+        # Until the watch has read the files once: its first read is no news.
+        while not looks:
+            await asyncio.sleep(0.01)
+
+        await renamed.connect()
+        notice = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+
+        assert notice["type"] == "secure_devices.changed"
+        listed = {d["device_key"]: d["name"] for d in notice["payload"]["devices"]}
+        assert listed[renamed.key.public_key.hex()] == "Pixel 8"
+        assert DeviceList(agent.directory).get(renamed.key.public_key.hex()).name == "Pixel 8"
+        ((action, audit),) = audited
+        assert action == "secure_channel.device_renamed"
+        assert (audit["actor"], audit["target"], audit["previous"]) == (
+            f"device:{renamed.key.public_key.hex()[:16]}", "Pixel 8", "Apple iPhone17,2",
+        )
+
     async def test_a_mode_change_at_the_computer_goes_to_events_connections(
         self, agent, monkeypatch
     ):

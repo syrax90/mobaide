@@ -544,31 +544,41 @@ class DeviceList:
             self._store(records, removals)
             return removed
 
-    def touch(self, device_key: str, *, device_id: str) -> None:
-        """Record a valid open request. Writes at most once in five minutes."""
+    def touch(
+        self, device_key: str, *, device_id: str, name: str | None = None
+    ) -> str | None:
+        """Record a valid open request, with the name of its device hello.
+
+        Writes at most once in five minutes, and at once when the device ID
+        or the name changed. Returns the old name when this call renamed the
+        record, else ``None``.
+        """
         self._refresh()
         current = self._records.get(device_key)
         if current is None:
-            return
+            return None
         last = self._last_seen_written.get(device_key)
         now = time.monotonic()
         if (
             last is not None
             and now - last < LAST_SEEN_WRITE_INTERVAL_SECONDS
             and current.device_id == device_id
+            and (name is None or current.name == name)
         ):
-            return
+            return None
         with _locked(self._directory):
             records, removals = _device_file(self._directory)
             record = records.get(device_key)
             if record is None:
                 self._records = records
-                return
+                return None
+            new_name = record.name if name is None else name
             records[device_key] = replace(
-                record, last_seen_at=now_iso(), device_id=device_id
+                record, last_seen_at=now_iso(), device_id=device_id, name=new_name
             )
             self._store(records, removals)
             self._last_seen_written[device_key] = now
+            return record.name if new_name != record.name else None
 
 
 def _removal_time(ordered_at: int | None, *removed: DeviceRecord | None) -> int:

@@ -12,6 +12,7 @@ const agent = (agentId: string, online: boolean): Agent => ({
   agentProtocolVersion: null,
   supportsUninstall: false,
   supportsDeviceOrders: false,
+  strictMode: false,
 });
 
 describe('resolveSelectedAgent', () => {

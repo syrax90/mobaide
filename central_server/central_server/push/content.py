@@ -25,6 +25,12 @@ _PERMISSION_PHRASES = {
 _PERMISSION_DEFAULT = "is waiting for your approval"
 
 
+def known_tool_kind(request_tool_kind: str | None) -> str | None:
+    """The tool kind when it is one of the known categories, else ``None``:
+    only a category may go into the push payload."""
+    return request_tool_kind if request_tool_kind in _PERMISSION_PHRASES else None
+
+
 def wake_notice_content(
     reason: str | None, request_tool_kind: str | None = None
 ) -> tuple[str, str] | None:

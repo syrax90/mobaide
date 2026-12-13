@@ -48,7 +48,8 @@ class _Sender:
     sent: list[tuple[str, str]] = field(default_factory=list)
 
     async def send(self, *, token, title, body, session_id, agent_id,
-                   environment, request_id=None) -> PushResult:
+                   environment, request_id=None, reason=None,
+                   request_tool_kind=None) -> PushResult:
         self.sent.append((title, body))
         return PushResult(ok=True, should_unregister=False, status="200")
 

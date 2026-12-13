@@ -355,6 +355,7 @@ class SecureChannelManagerTest {
         var now = 1_000_000L
         val manager = managerAt { now }
         manager.load()
+        manager.agentListRead(USER, emptySet())
         assertEquals(0L, manager.claimPlaintextTry(AGENT))
 
         manager.secureChannelRequired(AGENT)
@@ -375,6 +376,36 @@ class SecureChannelManagerTest {
     }
 
     @Test
+    fun aStrictModeHintOfTheAgentList_holdsBackEveryPlaintextTryToAnAgentWithNoPin_untilItGoes() {
+        var now = 1_000_000L
+        val manager = managerAt { now }
+        manager.load()
+        manager.pin(PINNED_AGENT, agentKey(), replace = false, enrolledWith = manager.deviceKey())
+        val changed = ArrayList<String?>()
+        manager.addPolicyListener { changed += it }
+        manager.agentListRead(USER, setOf(AGENT, PINNED_AGENT))
+        changed.clear()
+
+        manager.setStrictModeHints(setOf(AGENT, PINNED_AGENT))
+
+        // Shown at once, also while the computer is offline, before any try.
+        assertEquals(AgentSecurityState.StrictMode, manager.snapshot.value.stateOf(AGENT, 8, online = false))
+        assertEquals(StrictModeGate.STRICT_RETRY_MS, manager.claimPlaintextTry(AGENT))
+        now += 10 * StrictModeGate.STRICT_RETRY_MS
+        // No try in each window either: not one goes while the hint holds.
+        assertEquals(StrictModeGate.STRICT_RETRY_MS, manager.claimPlaintextTry(AGENT))
+        // A pin wins over the hint.
+        assertTrue(manager.snapshot.value.stateOf(PINNED_AGENT, 8) is AgentSecurityState.Encrypted)
+
+        manager.setStrictModeHints(emptySet())
+
+        // The connections that the hint held back try at once.
+        assertEquals(listOf<String?>(AGENT), changed)
+        assertEquals(0L, manager.claimPlaintextTry(AGENT))
+        assertEquals(AgentSecurityState.NotEncrypted, manager.snapshot.value.stateOf(AGENT, 8))
+    }
+
+    @Test
     fun aClockThatMovedBack_holdsAStrictAgentForNoMoreThanOneWindow() {
         var now = 1_000_000_000L
         val manager = managerAt { now }
@@ -383,6 +414,87 @@ class SecureChannelManagerTest {
 
         now -= 3_600_000L
 
+        assertEquals(0L, manager.claimPlaintextTry(AGENT))
+    }
+
+    @Test
+    fun beforeTheFirstAgentList_aPlaintextTryToAnAgentWithNoPinWaits_andTheListOfTheAccountDecidesAtOnce() {
+        val manager = managerAt { NOW }
+        manager.load()
+        manager.attachAgentListReads()
+        manager.pin(PINNED_AGENT, agentKey(), replace = false, enrolledWith = manager.deviceKey())
+        val changed = ArrayList<String?>()
+        manager.addPolicyListener { changed += it }
+
+        // A short wait, not a refusal: no strict state shows and no try window starts.
+        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.claimPlaintextTry(AGENT))
+        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.claimPlaintextTry("agent-2"))
+        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.strictHintWaitMs(AGENT))
+        assertEquals(AgentSecurityState.NotEncrypted, manager.snapshot.value.stateOf(AGENT, 8))
+        // A pin needs no agent list.
+        assertEquals(0L, manager.claimPlaintextTry(PINNED_AGENT))
+        // The list of another account is not the list of this one.
+        manager.agentListRead("user-2", emptySet())
+        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.claimPlaintextTry(AGENT))
+
+        manager.agentListRead(USER, setOf(AGENT))
+
+        // The waiting connections try again at once, and the hint decides.
+        assertEquals(setOf<String?>(AGENT, "agent-2"), changed.toSet())
+        assertEquals(StrictModeGate.STRICT_RETRY_MS, manager.claimPlaintextTry(AGENT))
+        assertEquals(AgentSecurityState.StrictMode, manager.snapshot.value.stateOf(AGENT, 8))
+        assertEquals(0L, manager.claimPlaintextTry("agent-2"))
+        assertEquals(0L, manager.strictHintWaitMs("agent-2"))
+    }
+
+    @Test
+    fun aManagerThatWasNeverAttachedToTheAgentListReads_waitsForNoHint() {
+        val manager = managerAt { NOW }
+        manager.load()
+
+        assertEquals(0L, manager.strictHintWaitMs(AGENT))
+        assertEquals(0L, manager.claimPlaintextTry(AGENT))
+    }
+
+    @Test
+    fun withNoAgentList_aPlaintextTryWaitsNoLongerThanFiveSecondsAfterTheKeysWereRead() {
+        var now = NOW
+        val manager = managerAt { now }
+        manager.load()
+        manager.attachAgentListReads()
+
+        now += StrictModeGate.STRICT_HINT_WAIT_MS - 200
+        assertEquals(200L, manager.claimPlaintextTry(AGENT))
+        now += 200
+
+        assertEquals(0L, manager.claimPlaintextTry(AGENT))
+        assertEquals(0L, manager.strictHintWaitMs(AGENT))
+        // A list that comes later still holds the agent back by its hint.
+        manager.agentListRead(USER, setOf(AGENT))
+        assertEquals(StrictModeGate.STRICT_RETRY_MS, manager.claimPlaintextTry(AGENT))
+    }
+
+    @Test
+    fun aSignOutOrAnotherAccount_waitsAgainForTheAgentListOfTheAccountThatIsSignedIn() {
+        val manager = managerAt { NOW }
+        manager.load()
+        manager.attachAgentListReads()
+        manager.agentListRead(USER, emptySet())
+        assertEquals(0L, manager.claimPlaintextTry(AGENT))
+
+        // The same account signs out and in again.
+        assertTrue(manager.deleteAccountKeys(USER))
+        manager.load()
+        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.claimPlaintextTry(AGENT))
+
+        // Another account signs in: the list of the first one does not count for it.
+        manager.agentListRead(USER, emptySet())
+        userId = "user-2"
+        assertEquals(StrictModeGate.STRICT_HINT_RETRY_MS, manager.claimPlaintextTry(AGENT))
+
+        // The list of an account can arrive before its keys are read.
+        userId = "user-3"
+        manager.agentListRead("user-3", emptySet())
         assertEquals(0L, manager.claimPlaintextTry(AGENT))
     }
 
@@ -621,6 +733,19 @@ class SecureChannelManagerTest {
             mapOf(AGENT to ApprovalRefusal.APPROVER_IS_BROWSER),
             startedManager().snapshot.value.approvalRefused,
         )
+    }
+
+    @Test
+    fun signOut_deletesTheComputersThatTheEnrolmentPromptNamed_forThatAccountOnly() {
+        val manager = startedManager()
+        accountStore().addAskedAgents(USER, listOf(AGENT))
+        accountStore().addAskedAgents("user-2", listOf("agent-2"))
+
+        assertTrue(manager.deleteAccountKeys(USER))
+
+        // The next sign-in of the account names its computers again.
+        assertEquals(emptySet<String>(), accountStore().askedAgents(USER))
+        assertEquals(setOf("agent-2"), accountStore().askedAgents("user-2"))
     }
 
     @Test

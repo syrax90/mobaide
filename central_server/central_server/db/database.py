@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS agents (
     agent_protocol_version INTEGER,
     supports_uninstall     INTEGER NOT NULL DEFAULT 0,
     supports_device_orders INTEGER NOT NULL DEFAULT 0,
-    supports_approval_tickets INTEGER NOT NULL DEFAULT 0
+    supports_approval_tickets INTEGER NOT NULL DEFAULT 0,
+    strict_mode            INTEGER NOT NULL DEFAULT 0
 );
 
 -- A removed agent that was asked to uninstall itself. Kept past the agents
@@ -925,6 +926,18 @@ class Database:
                 )
             await self._conn.execute("PRAGMA user_version = 28")
 
+        if version < 29:
+            # Additive: the secure channel mode that the agent last reported
+            # (PROTOCOL.md, "Secure channel strict mode").
+            col_cursor = await self._conn.execute("PRAGMA table_info(agents)")
+            agent_cols = {r[1] for r in await col_cursor.fetchall()}
+            if agent_cols and "strict_mode" not in agent_cols:
+                await self._conn.execute(
+                    "ALTER TABLE agents ADD COLUMN "
+                    "strict_mode INTEGER NOT NULL DEFAULT 0"
+                )
+            await self._conn.execute("PRAGMA user_version = 29")
+
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -1279,7 +1292,7 @@ class Database:
     _AGENT_COLUMNS = (
         "agent_id, name, owner_user_id, created_at, last_seen_at, "
         "agent_version, agent_protocol_version, supports_uninstall, "
-        "supports_device_orders, supports_approval_tickets"
+        "supports_device_orders, supports_approval_tickets, strict_mode"
     )
 
     async def list_agents(self) -> list[dict]:
@@ -1483,6 +1496,7 @@ class Database:
         supports_uninstall: bool = False,
         supports_device_orders: bool = False,
         supports_approval_tickets: bool = False,
+        strict_mode: bool = False,
     ) -> None:
         """Record a successful agent handshake: bump ``last_seen_at`` and
         persist the version + protocol-version reported in the auth message.
@@ -1496,9 +1510,10 @@ class Database:
         when the caller passes ``None`` (e.g., the agent omitted the field
         from its auth message), so a stale write never clobbers a
         previously-stored value. ``last_seen_at`` is always refreshed.
-        ``supports_uninstall``, ``supports_device_orders`` and
-        ``supports_approval_tickets`` are always overwritten: they describe
-        the build that just connected, so a downgrade must clear them.
+        ``supports_uninstall``, ``supports_device_orders``,
+        ``supports_approval_tickets`` and ``strict_mode`` are always
+        overwritten: they describe the build that just connected, so a
+        downgrade must clear them.
         """
         await self.conn.execute(
             "UPDATE agents "
@@ -1507,13 +1522,23 @@ class Database:
             "    agent_protocol_version = COALESCE(?, agent_protocol_version), "
             "    supports_uninstall = ?, "
             "    supports_device_orders = ?, "
-            "    supports_approval_tickets = ? "
+            "    supports_approval_tickets = ?, "
+            "    strict_mode = ? "
             "WHERE agent_id = ?",
             (
                 _now_iso(), agent_version, agent_protocol_version,
                 int(supports_uninstall), int(supports_device_orders),
-                int(supports_approval_tickets), agent_id,
+                int(supports_approval_tickets), int(strict_mode), agent_id,
             ),
+        )
+        await self.conn.commit()
+
+    async def set_agent_strict_mode(self, agent_id: str, strict_mode: bool) -> None:
+        """Store the mode that the agent last reported, at the end of its
+        tunnel, so the agent list also shows it while the agent is offline."""
+        await self.conn.execute(
+            "UPDATE agents SET strict_mode = ? WHERE agent_id = ?",
+            (int(strict_mode), agent_id),
         )
         await self.conn.commit()
 

@@ -103,6 +103,7 @@ actor SessionManager {
     private let preferencesStore: PreferencesStore
     private let connectionStore: ConnectionStore
     private let secureChannelKeys: (any SecureChannelAccountKeys)?
+    private let notificationNameCache: (any NotificationNameCacheDeleting)?
     private let refreshTransport: RefreshTransport
 
     private let authStateBroadcaster = Broadcaster<AuthState>.stateFlow()
@@ -118,6 +119,7 @@ actor SessionManager {
         preferencesStore: PreferencesStore,
         connectionStore: ConnectionStore,
         secureChannelKeys: (any SecureChannelAccountKeys)? = nil,
+        notificationNameCache: (any NotificationNameCacheDeleting)? = nil,
         initialState: AuthState? = nil,
         refreshTransport: RefreshTransport? = nil
     ) {
@@ -126,6 +128,7 @@ actor SessionManager {
         self.preferencesStore = preferencesStore
         self.connectionStore = connectionStore
         self.secureChannelKeys = secureChannelKeys
+        self.notificationNameCache = notificationNameCache
         self.refreshTransport = refreshTransport ?? Self.defaultRefreshTransport()
         let initial = initialState
             ?? AuthState.initial(tokenStore: tokenStore, userIdentityStore: userIdentityStore)
@@ -227,7 +230,8 @@ actor SessionManager {
     }
 
     /// Full logout: clears user identity AND agent tokens, silently. The one
-    /// teardown that also deletes the account's secure channel keys.
+    /// teardown that also deletes the account's secure channel keys and every
+    /// notification name cache file.
     ///
     /// `rememberedUserId` is the account whose deletion the user asked for
     /// on this device, read before the request went out. The relay can close
@@ -241,6 +245,7 @@ actor SessionManager {
         for account in Set([userId, rememberedUserId].compactMap { $0 }) {
             secureChannelKeys?.deleteAccount(userId: account)
         }
+        notificationNameCache?.deleteAll()
     }
 
     /// Legacy alias for `userLogout` (Android parity).

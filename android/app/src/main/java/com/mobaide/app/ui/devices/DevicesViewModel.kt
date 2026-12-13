@@ -7,6 +7,7 @@ import com.mobaide.app.data.network.dto.DeviceResponse
 import com.mobaide.app.data.repository.DeviceRepository
 import com.mobaide.app.data.securechannel.ComputerRemoval
 import com.mobaide.app.data.securechannel.SecureOrders
+import com.mobaide.app.data.securechannel.WaitingOrder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +26,8 @@ data class DevicesUiState(
     val removal: List<ComputerRemoval>? = null,
     /** True while the remove orders of the last revoke wait for the computers' answers. */
     val removalSending: Boolean = false,
+    /** The orders of this device that wait for their computers, in queue order. */
+    val waitingOrders: List<WaitingOrder> = emptyList(),
 )
 
 @HiltViewModel
@@ -41,6 +44,11 @@ class DevicesViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update {
                 it.copy(currentDeviceId = deviceIdentityStore.getOrCreateDeviceId())
+            }
+        }
+        viewModelScope.launch {
+            secureOrders.waitingOrders().collect { orders ->
+                _uiState.update { it.copy(waitingOrders = orders) }
             }
         }
         refresh()
@@ -94,7 +102,7 @@ class DevicesViewModel @Inject constructor(
             // The orders run on the app scope: leaving this screen does not stop them.
             _uiState.update { it.copy(removalSending = true) }
             try {
-                val removal = secureOrders.removeFromAgents(device.device_id, orderedAt).await()
+                val removal = secureOrders.removeFromAgents(device.device_id, orderedAt, device.name).await()
                 if (removal.isNotEmpty()) _uiState.update { it.copy(removal = removal) }
             } finally {
                 _uiState.update { it.copy(removalSending = false) }

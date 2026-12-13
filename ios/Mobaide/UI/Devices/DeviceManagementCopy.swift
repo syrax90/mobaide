@@ -242,3 +242,56 @@ enum SecureDevicesCopy {
                 + "To block the device fully, also revoke it in My devices, or turn on Encrypted devices only.")
     }
 }
+
+/// The prompt that a device with no key shows once for each computer of the
+/// account, and the line of a pairing result for the other devices.
+enum EnrolmentPromptCopy {
+    static let title = "Encrypt this device"
+    static let notEncryptedIntro = "This device reaches these computers without encryption:"
+    static let strictIntro = "These computers accept only encrypted devices and refuse this device:"
+    static let hint = "One approval from your phone covers every computer that the phone uses, "
+        + "also a computer that is offline."
+    static let approve = "Approve from your phone"
+    static let code = "Use a code from the computer"
+    static let notNow = "Not now"
+    static let pairingOtherDevices = "Your other devices need an approval for this computer. "
+        + "On each one, open Mobaide and choose Approve from your phone."
+
+    static func message(notEncrypted: [String], strict: [String]) -> String {
+        var parts: [String] = []
+        if !notEncrypted.isEmpty {
+            parts.append(notEncryptedIntro + "\n" + notEncrypted.joined(separator: ", "))
+        }
+        if !strict.isEmpty {
+            parts.append(strictIntro + "\n" + strict.joined(separator: ", "))
+        }
+        parts.append(hint)
+        return parts.joined(separator: "\n\n")
+    }
+}
+
+/// The orders of the order queue on the account Devices screen, and what the
+/// sign-out question says about them.
+enum WaitingOrdersCopy {
+    static let title = "Waiting orders"
+    static let unnamedDevice = "a device"
+    static let unknownComputer = "Unknown computer"
+    static let note = "This device sends it when the computer is online and Mobaide is open here."
+    static let signOutOtherWay = "To remove a device another way, open the devices of that computer on another "
+        + "phone, or run mobaide-agent devices remove on the computer."
+
+    static func remove(_ device: String) -> String { "Remove \(device)" }
+    static func approve(_ device: String) -> String { "Approve \(device)" }
+    static func since(_ time: String) -> String { "Since \(time)" }
+
+    static func signOutOrders(_ count: Int) -> String {
+        count == 1
+            ? "1 order has not reached your computers. It is lost when you log out."
+            : "\(count) orders have not reached your computers. They are lost when you log out."
+    }
+
+    /// What the sign-out question adds after its body while orders wait; nil with none.
+    static func signOutAddition(_ count: Int) -> String? {
+        count > 0 ? signOutOrders(count) + " " + signOutOtherWay : nil
+    }
+}

@@ -308,7 +308,59 @@ export const SIGN_OUT_COPY = {
   body: 'This browser loses its encrypted access to your computers. To get it back, approve this browser from a phone, or run mobaide-agent devices add on the computer and paste the code line.',
   confirm: 'Sign out',
   cancel: 'Cancel',
+  /** After the count of the orders that wait (PROTOCOL.md "Secure channel order queue", Sign-out). */
+  ordersOtherWay:
+    'To remove a device another way, open the devices of that computer on another phone, or run mobaide-agent devices remove on the computer.',
 } as const;
+
+/** The sign-out deletes the queue with the keys: the orders that wait are lost. */
+export function signOutOrdersLine(count: number): string {
+  return count === 1
+    ? '1 order has not reached your computers. It is lost when you sign out.'
+    : `${String(count)} orders have not reached your computers. They are lost when you sign out.`;
+}
+
+/**
+ * The prompt of a browser that has no key for some computers (PROTOCOL.md
+ * "Secure channel client rules"). The mobile clients say "device" where a
+ * browser says "browser".
+ */
+export const ENROLMENT_PROMPT_COPY = {
+  title: 'Encrypt this browser',
+  notEncryptedIntro: 'This browser reaches these computers without encryption:',
+  strictIntro: 'These computers accept only encrypted devices and refuse this browser:',
+  hint: 'One approval from your phone covers every computer that the phone uses, also a computer that is offline.',
+  approve: 'Approve from your phone',
+  code: 'Use a code from the computer',
+  notNow: 'Not now',
+} as const;
+
+/**
+ * The pairing result of a new computer while the account has other devices.
+ * A browser cannot approve, so it names the code from the computer.
+ */
+export const PAIRED_OTHER_DEVICES_LINE =
+  'Your other devices need a code for this computer. Run mobaide-agent devices add on the computer, then scan or paste the code on each device.';
+
+/** The orders that wait in the queue of this browser (PROTOCOL.md "Secure channel order queue"). */
+export const WAITING_ORDERS_COPY = {
+  title: 'Waiting orders',
+  unnamedDevice: 'a device',
+  unknownComputer: 'Unknown computer',
+  note: 'This browser sends it when the computer is online and Mobaide is open here.',
+} as const;
+
+export function waitingRemoveTitle(deviceName: string): string {
+  return `Remove ${deviceName}`;
+}
+
+export function waitingApproveTitle(deviceName: string): string {
+  return `Approve ${deviceName}`;
+}
+
+export function waitingSinceLine(time: string): string {
+  return `Since ${time}`;
+}
 
 export function noComputerApprovedLine(approverName: string): string {
   return `${approverName} could not add this device to any computer. ${approverName} shows the reason for each computer.`;

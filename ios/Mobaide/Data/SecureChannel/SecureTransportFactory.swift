@@ -51,7 +51,7 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
         self.timing = timing
         self.sleeper = sleeper
         self.now = now
-        self.strictMode = StrictModeGate(reporter: reporter, now: now)
+        self.strictMode = StrictModeGate(reporter: reporter, now: now, sleeper: sleeper)
     }
 
     func makeConnection(url: URL) -> any WebSocketTransportConnection {
@@ -70,6 +70,11 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
         noteKeys(access)
         switch access {
         case .plaintext:
+            guard strictMode.hintsKnown else {
+                let connection = StrictHintWaitConnection(gate: strictMode) { self.makeConnection(url: url) }
+                remember(connection, agentId: channel.agentId)
+                return connection
+            }
             guard strictMode.claimAttempt(agentId: channel.agentId) else {
                 return RefusedTransportConnection(reason: "secure channel: this computer accepts only encrypted devices")
             }

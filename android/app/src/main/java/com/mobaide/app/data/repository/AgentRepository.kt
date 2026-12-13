@@ -16,8 +16,13 @@ import com.mobaide.app.data.network.dto.PairingClaimResponse
 import com.mobaide.app.data.network.dto.ReRegisterAgentResponse
 import com.mobaide.app.data.network.dto.TrustPinResponse
 import com.mobaide.app.data.securechannel.isValidAgentId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
@@ -31,31 +36,58 @@ class AgentRepository(
 ) {
     private val _agents = MutableStateFlow<List<AgentSummaryResponse>>(emptyList())
 
+    private val _listReads = MutableSharedFlow<String>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
     fun observeAgents(): StateFlow<List<AgentSummaryResponse>> = _agents.asStateFlow()
+
+    /**
+     * The user ID of each finished read of the agent list, also of a failed
+     * one, after [observeAgents] has its result. It tells a list that was read
+     * and is empty from a list that was never read.
+     */
+    fun observeListReads(): SharedFlow<String> = _listReads.asSharedFlow()
 
     suspend fun refreshAgents() {
         val token = userIdentityStore.requireAccessToken()
-        // An agent whose ID is not valid is refused here, where it enters:
-        // no row, no pin, no connection, no call.
-        _agents.value = centralApi.listAgents(token).filter { isValidAgentId(it.agent_id) }
+        val userId = userIdentityStore.getUserId()
+        try {
+            // An agent whose ID is not valid is refused here, where it enters:
+            // no row, no pin, no connection, no call.
+            _agents.value = centralApi.listAgents(token).filter { isValidAgentId(it.agent_id) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            userId?.let(_listReads::tryEmit)
+            throw e
+        }
+        userId?.let(_listReads::tryEmit)
     }
 
     /**
      * Patch the online flag on a single agent in the cached list, and its
-     * protocol version when the event carries one: a computer that was just
-     * paired or updated is listed with no version or an old one.
+     * protocol version and strict mode when the event carries them: a
+     * computer that was just paired or updated is listed with no version or
+     * an old one, and the relay sends the event again after a mode change.
      * Idempotent; a no-op if the agent isn't in the cache (e.g. it was
      * just created on another device and we haven't refreshed yet — the
      * next `refreshAgents` call will pick it up).
      */
-    fun updateAgentOnline(agentId: String, online: Boolean, protocolVersion: Int? = null) {
+    fun updateAgentOnline(
+        agentId: String,
+        online: Boolean,
+        protocolVersion: Int? = null,
+        strictMode: Boolean? = null,
+    ) {
         _agents.update { current ->
             var changed = false
             val next = current.map { a ->
                 val version = protocolVersion ?: a.agent_protocol_version
-                if (a.agent_id == agentId && (a.online != online || a.agent_protocol_version != version)) {
+                val strict = strictMode ?: a.strict_mode
+                if (a.agent_id == agentId &&
+                    (a.online != online || a.agent_protocol_version != version || a.strict_mode != strict)
+                ) {
                     changed = true
-                    a.copy(online = online, agent_protocol_version = version)
+                    a.copy(online = online, agent_protocol_version = version, strict_mode = strict)
                 } else a
             }
             if (changed) next else current

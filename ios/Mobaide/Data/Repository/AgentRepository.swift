@@ -10,6 +10,7 @@ final class AgentRepository: AgentStatusApplying {
     private let centralAPI: CentralAPI
     private let userIdentityStore: UserIdentityStore
     private let broadcaster = Broadcaster<[AgentSummaryResponse]>.stateFlow()
+    private let listReadBroadcaster = Broadcaster<Bool>.stateFlow()
 
     private(set) var currentAgents: [AgentSummaryResponse] = []
 
@@ -17,10 +18,18 @@ final class AgentRepository: AgentStatusApplying {
         self.centralAPI = centralAPI
         self.userIdentityStore = userIdentityStore
         broadcaster.emit([])
+        listReadBroadcaster.emit(false)
     }
 
     func agents() -> AsyncStream<[AgentSummaryResponse]> {
         broadcaster.subscribe()
+    }
+
+    /// True once `GET /api/agents` of the signed-in account answered, also
+    /// with an error or with no agents; false again after `clear()`. Unlike
+    /// the empty first value of `agents()`, it tells "not read" from "no agents".
+    func listReads() -> AsyncStream<Bool> {
+        listReadBroadcaster.subscribe()
     }
 
     private func setAgents(_ list: [AgentSummaryResponse]) {
@@ -35,15 +44,25 @@ final class AgentRepository: AgentStatusApplying {
         // a response for the previous account must not repopulate the cache
         // after sign-out or an account switch cleared it.
         let requestUserId = userIdentityStore.getUserId()
-        let list = try await centralAPI.listAgents(userToken: try userToken())
+        let list: [AgentSummaryResponse]
+        do {
+            list = try await centralAPI.listAgents(userToken: try userToken())
+        } catch {
+            if requestUserId != nil, userIdentityStore.getUserId() == requestUserId, !Task.isCancelled {
+                listReadBroadcaster.emit(true)
+            }
+            throw error
+        }
         guard userIdentityStore.getUserId() == requestUserId else { return }
         // An agent whose ID is not valid is not shown: nothing may pin it,
         // connect to it or call it.
         setAgents(list.filter { WireID.isValidAgentId($0.agent_id) })
+        listReadBroadcaster.emit(true)
     }
 
     func clear() async {
         setAgents([])
+        listReadBroadcaster.emit(false)
     }
 
     /// Cached agent for `id`, or nil when the account does not own one by that
@@ -64,17 +83,18 @@ final class AgentRepository: AgentStatusApplying {
         return agent(id: id)
     }
 
-    /// Patch one agent's `online` flag in place, and its protocol version when
-    /// the event carries one: a computer that was just paired or updated is
-    /// listed with no version or an old one. No-op when the agent is not cached
-    /// or nothing changed (Android parity — avoids spurious emits).
-    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async {
+    /// Patch one agent's `online` flag in place, and its protocol version and
+    /// strict mode hint when the event carries them. No-op when the agent is
+    /// not cached or nothing changed, which avoids spurious emits.
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?, strictMode: Bool? = nil) async {
         guard let index = currentAgents.firstIndex(where: { $0.agent_id == agentId }) else { return }
         let existing = currentAgents[index]
         let version = protocolVersion ?? existing.agent_protocol_version
-        guard existing.online != online || existing.agent_protocol_version != version else { return }
+        let strict = strictMode ?? existing.strict_mode
+        guard existing.online != online || existing.agent_protocol_version != version || existing.strict_mode != strict
+        else { return }
         var list = currentAgents
-        list[index] = existing.with(online: online, agentProtocolVersion: version)
+        list[index] = existing.with(online: online, agentProtocolVersion: version, strictMode: strict)
         setAgents(list)
     }
 

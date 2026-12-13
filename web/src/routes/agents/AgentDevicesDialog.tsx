@@ -144,7 +144,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
   // A remove order waits in the queue when the computer does not answer it.
   const remove = useMutation({
     mutationFn: ({ device, orderedAt }: { device: SecureDevice; orderedAt: number }) =>
-      removeSecureDevice(agent.agentId, device.deviceKey, orderedAt, agent.online),
+      removeSecureDevice(agent.agentId, device.deviceKey, orderedAt, agent.online, device.name),
     onSettled: async () => {
       setDialog({ kind: 'none' });
       await refresh();

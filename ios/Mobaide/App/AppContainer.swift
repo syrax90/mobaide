@@ -18,6 +18,7 @@ final class AppContainer {
     let trustKeyPinning: TrustKeyPinning
     let secureChannelKeyring: SecureChannelKeyring
     let secureChannelStatus: SecureChannelStatus
+    let enrolmentPrompt: EnrolmentPrompt
     let secureEnrolment: SecureEnrolment
     let secureRequests: SecureRequestRouter
     let secureTransports: SecureTransportFactory
@@ -59,6 +60,7 @@ final class AppContainer {
     let deepLinkCoordinator: DeepLinkCoordinator
     let appLifecycleController: AppLifecycleController
     let pushRegistrationCoordinator: PushRegistrationCoordinator
+    let notificationNameCacheRecorder: NotificationNameCacheRecorder
 
     private let secureChannelReports: AsyncStream<SecureChannelReport>
     private var started = false
@@ -96,12 +98,14 @@ final class AppContainer {
             connectionStore.clear()
         }
         let secureChannelKeyring = SecureChannelKeyring(userIdentityStore: userIdentityStore)
+        let notificationNameCacheFiles = NotificationNameCacheFiles()
         let sessionManager = SessionManager(
             tokenStore: tokenStore,
             userIdentityStore: userIdentityStore,
             preferencesStore: preferencesStore,
             connectionStore: connectionStore,
             secureChannelKeys: secureChannelKeyring,
+            notificationNameCache: notificationNameCacheFiles,
             initialState: initialState
         )
         // Every WebSocket and every API call to an agent goes through these
@@ -223,6 +227,7 @@ final class AppContainer {
             orderQueue: secureOrderQueue,
             isAgentOnline: { [agentRepository] agentId in agentRepository.agent(id: agentId)?.online == true }
         )
+        self.enrolmentPrompt = EnrolmentPrompt(keyring: secureChannelKeyring, status: self.secureChannelStatus)
         // A token for a computer that is not the connected one: the enrolment
         // connection, and the order connections of device management.
         let mintAgentToken: @Sendable (String, String) async throws -> String = {
@@ -446,6 +451,17 @@ final class AppContainer {
         notificationService.setOnAuthorizationGranted { [attentionCoordinator] in
             Task { @MainActor in attentionCoordinator.authorizationGranted() }
         }
+        self.notificationNameCacheRecorder = NotificationNameCacheRecorder(
+            writer: NotificationNameCacheWriter(
+                files: notificationNameCacheFiles,
+                signedInUserId: { [userIdentityStore] in userIdentityStore.getUserId() }
+            ),
+            authStates: { sessionManager.authStates() },
+            sessions: { [sessionRepository] in sessionRepository.sessions() },
+            agents: { [agentRepository] in agentRepository.agents() },
+            signedInUserId: { [userIdentityStore] in userIdentityStore.getUserId() },
+            connectedAgentId: { [tokenStore] in tokenStore.getAgentId() }
+        )
         self.appLifecycleController = AppLifecycleController(
             coordinator: attentionCoordinator,
             agentEventBus: agentEventBus,
@@ -554,9 +570,34 @@ final class AppContainer {
             }
         }
         // An agent that the list shows online gets the orders that wait for it.
-        Task { [agentRepository, secureDeviceOrders] in
+        // The strict mode hints of the list reach the gate and the status.
+        Task { [agentRepository, secureDeviceOrders, secureTransports, secureChannelStatus, enrolmentPrompt] in
             for await agents in agentRepository.agents() {
+                let strict = Set(agents.filter(\.strict_mode).map(\.agent_id))
+                secureTransports.strictMode.setStrictHints(strict)
+                secureChannelStatus.setStrictHints(strict)
+                enrolmentPrompt.update(agents: agents)
                 await secureDeviceOrders.flushOnline(agents)
+            }
+        }
+        // Until the list of the account answered once, a plaintext connection
+        // waits for its strict mode hints; a new account waits again.
+        Task { [agentRepository, secureTransports] in
+            for await read in agentRepository.listReads() where read {
+                let strict = Set(agentRepository.currentAgents.filter(\.strict_mode).map(\.agent_id))
+                secureTransports.strictMode.hintsRead(strict)
+            }
+        }
+        // Only a sign-in after a sign-out: the first state is the replayed one,
+        // and the gate's own timer already covers the cold start.
+        Task { [sessionManager, secureTransports] in
+            var previous: AuthState?
+            for await state in sessionManager.authStates() {
+                let nowSignedIn = state == .userOnly || state == .fullyConnected
+                if nowSignedIn, previous == .unauthenticated {
+                    secureTransports.strictMode.accountChanged()
+                }
+                previous = state
             }
         }
         // Launch-time version gate (pre-WebSocket, Android `onResume` parity):
@@ -574,6 +615,7 @@ final class AppContainer {
             authStates: sessionManager.authStates()
         )
         attentionCoordinator.start()
+        notificationNameCacheRecorder.start()
         deepLinkCoordinator.start()
         pushRegistrationCoordinator.start()
         await agentEventBus.start()

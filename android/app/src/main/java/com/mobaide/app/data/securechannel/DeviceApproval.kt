@@ -157,7 +157,13 @@ class DeviceApproval(
             reachable.map { (agent, key) ->
                 async {
                     val requestId = orders.newRequestId()
-                    val result = orders.sendOrQueue(agent.agent_id, SecureOrderPaths.DEVICES, order, requestId)
+                    val result = orders.sendOrQueue(
+                        agent.agent_id,
+                        SecureOrderPaths.DEVICES,
+                        order,
+                        requestId,
+                        deviceName = code.name,
+                    )
                     Sent(agent, key, result, requestId)
                 }
             }.awaitAll()

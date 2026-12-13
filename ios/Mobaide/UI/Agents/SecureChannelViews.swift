@@ -104,7 +104,7 @@ struct SecureChannelActionButton: View {
 /// The first content of the pairing sheet when the user chose "Secure this
 /// computer": the steps, then the scanner; or an approval from another device.
 struct SecureChannelIntroView: View {
-    let agentName: String
+    let agentName: String?
     let onScan: () -> Void
     var onApproveFromDevice: (() -> Void)?
     let onCancel: () -> Void
@@ -119,9 +119,11 @@ struct SecureChannelIntroView: View {
             Text(SecureChannelCopy.secureAction)
                 .font(MobaideTypography.dialogTitle)
                 .foregroundStyle(colors.accent)
-            Text(agentName)
-                .font(.callout)
-                .foregroundStyle(colors.textMuted)
+            if let agentName {
+                Text(agentName)
+                    .font(.callout)
+                    .foregroundStyle(colors.textMuted)
+            }
             SecureChannelSteps()
             HStack(spacing: 12) {
                 Button(SecureChannelCopy.cancel, role: .cancel, action: onCancel)

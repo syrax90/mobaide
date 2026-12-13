@@ -31,6 +31,7 @@ import {
   claimPlaintextTry,
   notePlaintextAnswer,
   noteStrictRefusal,
+  strictHintHoldsBack,
 } from './strictMode';
 import { Purpose } from './secureChannel';
 import { wrapSecureSocket } from './secureConnect';
@@ -247,11 +248,12 @@ async function isSecureChannelRequired(response: Response): Promise<boolean> {
 /**
  * The proxy route, for an agent with no pinned key. An agent in strict mode
  * gets one try in 30 s; the calls between get the same `403` from this client.
- * Both carry the user text: the relay's code is read here, before the body
- * is replaced.
+ * While the agent list says strict mode, every call gets it and none goes
+ * out. All carry the user text: the relay's code is read here, before the
+ * body is replaced.
  */
 async function plaintextCall(agentId: string, request: Request): Promise<Response> {
-  if (claimPlaintextTry(agentId) > 0) {
+  if ((await strictHintHoldsBack(agentId)) || claimPlaintextTry(agentId) > 0) {
     return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
   }
   const response = await globalThis.fetch(request);

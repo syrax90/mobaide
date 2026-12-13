@@ -87,6 +87,7 @@ const agent = (agentId: string, online: boolean): Agent => ({
   agentProtocolVersion: null,
   supportsUninstall: false,
   supportsDeviceOrders: false,
+  strictMode: false,
 });
 
 const redeemed = (over: Partial<DeviceCodeStatus> = {}): DeviceCodeStatus => ({

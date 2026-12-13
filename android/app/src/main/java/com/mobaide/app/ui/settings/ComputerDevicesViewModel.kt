@@ -168,8 +168,11 @@ class ComputerDevicesViewModel @Inject constructor(
         val id = agentId ?: return
         val row = local.value.removeTarget ?: return
         local.update { it.copy(removeTarget = null, busy = true) }
+        // The name of the record, not the row's: a record with no name waits as "a device".
+        val recordName = (repository.lists.value[id] as? SecureDeviceListState.Loaded)?.list?.devices
+            ?.firstOrNull { it.device_key == row.deviceKey }?.name
         viewModelScope.launch {
-            val message = when (val result = repository.remove(id, row.deviceKey)) {
+            val message = when (val result = repository.remove(id, row.deviceKey, recordName)) {
                 is OrderResult.Answered -> when (result.response.status) {
                     in 200..299 -> null
                     404 -> DeviceApprovalCopy.UPDATE_COMPUTER

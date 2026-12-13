@@ -1,6 +1,7 @@
 package com.mobaide.app.ui.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -215,7 +216,21 @@ fun SettingsScreen(
             PixelAlertDialog(
                 onDismissRequest = { confirmLogout = false },
                 title = { Text(SecureChannelCopy.LOGOUT_TITLE) },
-                text = { Text(SecureChannelCopy.LOGOUT_TEXT) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(SecureChannelCopy.LOGOUT_TEXT)
+                        if (uiState.waitingOrders > 0) {
+                            Text(
+                                text = SecureChannelCopy.logoutOrders(uiState.waitingOrders),
+                                modifier = Modifier.testTag("logout_waiting_orders"),
+                            )
+                            Text(SecureChannelCopy.LOGOUT_OTHER_WAY)
+                        }
+                    }
+                },
                 confirmButton = {
                     PixelButton(
                         text = SecureChannelCopy.LOGOUT_CONFIRM,

@@ -77,6 +77,8 @@ struct AgentStatusChangedPayload: Codable, Equatable, Sendable {
     let agent_id: String
     let online: Bool
     var agent_protocol_version: Int? = nil
+    /// Absent: the cached value stays.
+    var strict_mode: Bool? = nil
 }
 
 struct FirstAgentPairedPayload: Codable, Equatable, Sendable {

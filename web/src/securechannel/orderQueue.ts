@@ -1,14 +1,15 @@
 /**
  * The orders that did not reach their agent (PROTOCOL.md "Secure channel order
  * queue"), one queue for each account. An entry holds the agent ID, the order
- * path, the body, the request ID and the time it was made. Bodies hold public
- * keys, device IDs and names only, so `localStorage` is the place, next to the
- * other per-account facts of the secure channel.
+ * path, the body, the request ID, the time it was made, and the name of the
+ * device that the order is about. Bodies hold public keys, device IDs and
+ * names only, so `localStorage` is the place, next to the other per-account
+ * facts of the secure channel.
  */
 import { isValidAgentId, isValidUserId } from '../protocol/ids';
 import type { AccountOrderQueue } from './runtime';
 
-const ORDER_QUEUE_KEY = 'mobaide-secure-channel-orders';
+export const ORDER_QUEUE_KEY = 'mobaide-secure-channel-orders';
 export const MAX_QUEUED_ORDERS = 200;
 export const MAX_ORDER_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -30,6 +31,11 @@ export interface QueuedOrder {
   request_id: string;
   /** Unix milliseconds. */
   created_at: number;
+  /**
+   * The name of the device that the order adds or removes, for the list of
+   * waiting orders. Kept on this device only; the order never carries it.
+   */
+  device_name?: string;
 }
 
 export interface OrderQueueStore extends AccountOrderQueue {
@@ -47,7 +53,14 @@ export interface OrderQueueStore extends AccountOrderQueue {
 function asOrder(value: unknown): QueuedOrder | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const entry = value as Record<string, unknown>;
-  const { agent_id: agentId, path, body, request_id: requestId, created_at: createdAt } = entry;
+  const {
+    agent_id: agentId,
+    path,
+    body,
+    request_id: requestId,
+    created_at: createdAt,
+    device_name: deviceName,
+  } = entry;
   if (
     !isValidAgentId(agentId) ||
     typeof path !== 'string' ||
@@ -68,6 +81,9 @@ function asOrder(value: unknown): QueuedOrder | null {
     body: body as Record<string, unknown>,
     request_id: requestId,
     created_at: createdAt,
+    ...(typeof deviceName === 'string' && deviceName.trim() !== ''
+      ? { device_name: deviceName }
+      : {}),
   };
 }
 

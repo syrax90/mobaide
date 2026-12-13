@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.mobaide.app.ui.securechannel.BlockEnrolmentPrompt
 import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
@@ -227,6 +228,8 @@ fun SessionListScreen(
             }
         }
     }
+
+    BlockEnrolmentPrompt(active = stopTarget != null)
 
     stopTarget?.let { target ->
         StopSessionDialog(

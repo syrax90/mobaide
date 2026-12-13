@@ -16,12 +16,23 @@ interface StrictModeGate {
     /**
      * 0 when a plaintext connection to [agentId] may go now, else the time to
      * wait. After a refusal one try goes in each [STRICT_RETRY_MS]: the caller
-     * that gets 0 makes it, and the others wait for the next window.
+     * that gets 0 makes it. While the agent list shows strict mode, no try
+     * goes; before it was read, an agent with no pin waits [strictHintWaitMs].
      */
     fun claimPlaintextTry(agentId: String): Long
+
+    /**
+     * 0 when a plaintext try to [agentId] need not wait for the agent list,
+     * else the time to wait before asking again. Until the first agent list of
+     * the account was read, or for at most [STRICT_HINT_WAIT_MS], an agent with
+     * no pin waits: the list can show it in strict mode. The wait is no refusal.
+     */
+    fun strictHintWaitMs(agentId: String): Long = 0L
 
     companion object {
         const val SECURE_CHANNEL_REQUIRED = "secure_channel_required"
         const val STRICT_RETRY_MS = 30_000L
+        const val STRICT_HINT_WAIT_MS = 5_000L
+        const val STRICT_HINT_RETRY_MS = 500L
     }
 }

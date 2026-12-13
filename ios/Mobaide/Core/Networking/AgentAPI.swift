@@ -645,7 +645,11 @@ struct AgentAPI: Sendable {
             guard let target else {
                 throw APIError(code: 503, errorBody: SecureRequestChannel.unavailableBody)
             }
-            switch secure.route(agentId: target.agentId) {
+            var route = secure.route(agentId: target.agentId)
+            if route == .proxy, await secure.waitForStrictHints() {
+                route = secure.route(agentId: target.agentId)
+            }
+            switch route {
             case .proxy:
                 // An agent in strict mode refused the proxy route: one
                 // plaintext attempt in 30 s, the others get the same answer

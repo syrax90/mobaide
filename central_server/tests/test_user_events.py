@@ -284,6 +284,7 @@ class TestUserEventsEndpoint:
                     "agent_id": agent_id,
                     "online": True,
                     "agent_protocol_version": PROTOCOL_VERSION,
+                    "strict_mode": False,
                 }
 
                 # Reconnect: second tunnel replaces A1 in the routing
@@ -311,6 +312,7 @@ class TestUserEventsEndpoint:
                         "agent_id": agent_id,
                         "online": True,
                         "agent_protocol_version": PROTOCOL_VERSION,
+                        "strict_mode": False,
                     }
 
                     # Close A1 first, while A2 is still active.

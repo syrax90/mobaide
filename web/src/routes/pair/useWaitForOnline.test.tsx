@@ -42,6 +42,7 @@ const agent = (online: boolean): Agent => ({
   agentProtocolVersion: null,
   supportsUninstall: false,
   supportsDeviceOrders: false,
+  strictMode: false,
 });
 
 const DEADLINE_MS = WAIT_FOR_ONLINE_TIMEOUT_SECONDS * 1000;

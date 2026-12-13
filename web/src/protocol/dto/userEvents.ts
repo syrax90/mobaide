@@ -13,6 +13,12 @@ import { optionalWireString } from '../wireSchema';
 export const agentStatusChangedSchema = z.looseObject({
   agent_id: z.string(),
   online: z.boolean(),
+  /**
+   * On `online: true` only, and after each mode change. The event refetches
+   * the agent list, which carries the value; a value that is not a boolean is
+   * ignored rather than dropping the event.
+   */
+  strict_mode: z.boolean().optional().catch(undefined),
 });
 
 export const templateSchema = z.looseObject({

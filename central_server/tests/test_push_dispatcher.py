@@ -24,7 +24,8 @@ class FakeSender:
     closed: bool = False
 
     async def send(self, *, token, title, body, session_id, agent_id,
-                   environment, request_id=None) -> PushResult:
+                   environment, reason=None, request_id=None,
+                   request_tool_kind=None) -> PushResult:
         self.sent.append(
             {
                 "token": token,
@@ -33,7 +34,9 @@ class FakeSender:
                 "session_id": session_id,
                 "agent_id": agent_id,
                 "environment": environment,
+                "reason": reason,
                 "request_id": request_id,
+                "request_tool_kind": request_tool_kind,
             }
         )
         return self.results.get(
@@ -223,6 +226,44 @@ class TestPushDispatcher:
         assert [(s["body"], s["request_id"]) for s in sender.sent] == [
             (body, request_id)
         ]
+
+    @pytest.mark.parametrize(
+        "overrides,sent",
+        [
+            (
+                {"request_id": "r:3:a1b2c3", "request_tool_kind": "execute"},
+                ("awaiting_permission", "execute"),
+            ),
+            # Only a category this server knows goes into the push payload:
+            # anything else the agent sends stays on the relay.
+            (
+                {"request_id": "r:3:a1b2c3", "request_tool_kind": "rm -rf ~/secret"},
+                ("awaiting_permission", None),
+            ),
+            ({"request_tool_kind": "execute"}, ("awaiting_permission", None)),
+            (
+                {
+                    "reason": "turn_finished",
+                    "request_id": "r:3:a1b2c3",
+                    "request_tool_kind": "execute",
+                },
+                ("turn_finished", None),
+            ),
+        ],
+        ids=["known-kind", "unknown-kind", "no-request", "not-a-permission"],
+    )
+    async def test_the_payload_carries_the_reason_and_only_a_known_tool_kind(
+        self, db, user_id, overrides, sent
+    ):
+        await _register_device(db, user_id, "dev-1", token="tok-1")
+        sender = FakeSender()
+        dispatcher = PushDispatcher(db, sender)
+
+        await dispatcher._send_attention(
+            user_id, _attention_payload(**overrides), frozenset()
+        )
+
+        assert [(s["reason"], s["request_tool_kind"]) for s in sender.sent] == [sent]
 
     async def test_excluded_device_is_skipped_and_the_rest_still_push(
         self, db, user_id

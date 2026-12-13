@@ -146,14 +146,41 @@ struct SecureChannelKeyStore: Sendable {
         try save(tickets, as: Self.approvalTicketsName(userId))
     }
 
+    // MARK: - Enrolment prompt
+
+    /// The agents that the enrolment prompt named for one account. Throws
+    /// `unreadable` also for a stored value that is not valid: no prompt then.
+    func enrolmentAsked(userId: String) throws -> Set<String> {
+        guard let stored = try read(Self.enrolmentAskedName(userId)) else { return [] }
+        guard let agentIds = try? JSONDecoder().decode([String].self, from: stored) else {
+            throw StoreError.unreadable
+        }
+        return Set(agentIds)
+    }
+
+    func addEnrolmentAsked(_ agentIds: Set<String>, userId: String) throws {
+        try Self.lock.withLock {
+            let asked = try enrolmentAsked(userId: userId)
+            let merged = asked.union(agentIds)
+            guard merged != asked else { return }
+            try save(merged.sorted(), as: Self.enrolmentAskedName(userId))
+        }
+    }
+
+    func enrolmentAskedDeleted(userId: String) -> Bool {
+        keychain.read(forKey: Self.enrolmentAskedName(userId)) == .notFound
+    }
+
     /// Deletes the device key and every pinned agent key of one account, and
     /// with them its approval tickets, its order queue, its marks of
-    /// approvals on the way and its reasons of refused approvals.
+    /// approvals on the way, its reasons of refused approvals and the agents
+    /// that its enrolment prompt named.
     func deleteAccount(userId: String) {
         Self.lock.withLock {
             keychain.removeValue(forKey: Self.deviceKeyName(userId))
             keychain.removeValue(forKey: Self.agentKeysName(userId))
             keychain.removeValue(forKey: Self.approvalTicketsName(userId))
+            keychain.removeValue(forKey: Self.enrolmentAskedName(userId))
             keychain.removeValue(forKey: SecureOrderQueue.queueItem(userId))
             keychain.removeValue(forKey: SecureOrderQueue.marksItem(userId))
             keychain.removeValue(forKey: SecureOrderQueue.refusalsItem(userId))
@@ -205,4 +232,5 @@ struct SecureChannelKeyStore: Sendable {
     private static func deviceKeyName(_ userId: String) -> String { "device_key:\(userId)" }
     private static func agentKeysName(_ userId: String) -> String { "agent_keys:\(userId)" }
     private static func approvalTicketsName(_ userId: String) -> String { "approval_tickets:\(userId)" }
+    private static func enrolmentAskedName(_ userId: String) -> String { "enrolment_asked:\(userId)" }
 }

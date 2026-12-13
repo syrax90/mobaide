@@ -41,7 +41,7 @@ const {
 const { holdApprovalTicket, installSecureChannelRuntime, resolveAgentSecurity } = await import(
   './runtime'
 );
-const { forgetStrictRefusals } = await import('./strictMode');
+const { forgetStrictRefusals, setStrictModeHints } = await import('./strictMode');
 const { STRICT_REQUIRED_DETAIL } = await import('./refusals');
 const { Purpose } = await import('./secureChannel');
 
@@ -79,6 +79,8 @@ beforeEach(() => {
 
 afterEach(() => {
   forgetStrictRefusals(null);
+  setStrictModeHints([]);
+  vi.useRealTimers();
   resetRequestChannels();
   setRequestSocketFactory(null);
   installSecureChannelRuntime(null);
@@ -113,6 +115,27 @@ describe('secureAgentTransport', () => {
     // Callers get the user text, not the relay's code, from both answers.
     expect(await detailOf(first)).toBe(STRICT_REQUIRED_DETAIL);
     expect(await detailOf(held)).toBe(STRICT_REQUIRED_DETAIL);
+    expect(fetched).toHaveLength(1);
+  });
+
+  it('sends no plaintext call while the agent list says strict mode, and the next call goes once it no longer does', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    setStrictModeHints([AGENT]);
+
+    const first = await secureAgentTransport(AGENT, new Request(CALL));
+    // No try in each 30 seconds either, while the hint holds.
+    vi.setSystemTime(Date.now() + 31_000);
+    const later = await secureAgentTransport(AGENT, new Request(CALL));
+    vi.useRealTimers();
+
+    expect([first.status, later.status]).toEqual([403, 403]);
+    expect(await detailOf(later)).toBe(STRICT_REQUIRED_DETAIL);
+    expect(fetched).toEqual([]);
+
+    setStrictModeHints([]);
+    const sent = await secureAgentTransport(AGENT, new Request(CALL));
+
+    expect(await sent.json()).toBe('from the proxy route');
     expect(fetched).toHaveLength(1);
   });
 

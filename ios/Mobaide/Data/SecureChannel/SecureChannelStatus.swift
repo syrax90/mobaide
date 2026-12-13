@@ -29,7 +29,8 @@ enum SecureChannelState: Equatable, Sendable {
     /// signed-in account has none, and plaintext is not allowed.
     case securedByOtherAccount
     /// No pinned key, and the computer is in strict mode: it refused a
-    /// plaintext connection (`4026`, or `403` `secure_channel_required`).
+    /// plaintext connection (`4026`, or `403` `secure_channel_required`), or
+    /// the agent list says so.
     case encryptedOnly
     case keysUnreadable
 
@@ -225,6 +226,11 @@ final class SecureChannelStatus {
     private(set) var approvalTickets: [String: String] = [:]
     /// The agents with no pin that refused a plaintext connection: strict mode.
     private(set) var encryptedOnlyAgents: Set<String> = []
+    /// The agents whose list entry has `strict_mode: true`. A pin wins over it.
+    private(set) var strictHintAgents: Set<String> = []
+    /// The account whose keys the last read of the key store returned. nil
+    /// before the first read, and while the keys cannot be read.
+    private(set) var loadedUserId: String?
     private var issues: [String: Issue] = [:]
     /// Set when a screen asks for the scanner of the agents list. A new value
     /// for each request, so the same computer can be asked for twice.
@@ -275,7 +281,7 @@ final class SecureChannelStatus {
         if keysUnreadable { return .keysUnreadable }
         guard let fingerprint = fingerprints[agentId] else {
             if pinnedByOtherAccounts.contains(agentId) { return .securedByOtherAccount }
-            if encryptedOnlyAgents.contains(agentId) { return .encryptedOnly }
+            if encryptedOnlyAgents.contains(agentId) || strictHintAgents.contains(agentId) { return .encryptedOnly }
             return (protocolVersion ?? 0) >= SecureChannelCopy.minProtocolVersion ? .notEncrypted : .updateComputer
         }
         switch issues[agentId] {
@@ -309,11 +315,19 @@ final class SecureChannelStatus {
             pinnedByOtherAccounts = try keyring.agentsPinnedByOtherAccounts()
             approvalTickets = try keyring.approvalTickets().mapValues(\.approved_by)
             keysUnreadable = false
+            loadedUserId = keyring.userId
             approvalMarks = keyring.userId.flatMap { try? orderQueue?.approvalMarks(userId: $0) } ?? [:]
             restoreApprovalRefusals()
         } catch {
             keysUnreadable = true
+            loadedUserId = nil
         }
+    }
+
+    /// The agents that the agent list shows in strict mode.
+    func setStrictHints(_ agentIds: Set<String>) {
+        guard strictHintAgents != agentIds else { return }
+        strictHintAgents = agentIds
     }
 
     /// A pin was written for this agent: what the old connections said is
@@ -376,6 +390,7 @@ final class SecureChannelStatus {
         approvalMarks = [:]
         approvalTickets = [:]
         encryptedOnlyAgents = []
+        loadedUserId = nil
     }
 
     /// The store is the truth for a ticket: the connection that carried it

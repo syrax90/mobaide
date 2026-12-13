@@ -51,6 +51,24 @@ final class DevicesModel {
         var allRemoved: Bool { computers.allSatisfy { $0.status == .removed } }
     }
 
+    /// One entry of the order queue of the signed-in account.
+    struct WaitingOrder: Identifiable, Equatable {
+        enum Kind: Equatable {
+            case remove
+            case approve
+        }
+
+        let id: String
+        let kind: Kind
+        let deviceName: String?
+        /// The computer's name from the agent list; nil when it is not listed.
+        let computerName: String?
+        let since: Date
+    }
+
+    /// The order queue of the account, in queue order. Empty: no section.
+    private(set) var waitingOrders: [WaitingOrder] = []
+
     let currentDeviceId: String
 
     private let deviceRepository: DeviceRepository
@@ -59,6 +77,8 @@ final class DevicesModel {
     private let refreshAgents: @MainActor () async -> Void
     /// The agents with a pinned key under the signed-in account. nil: the keys cannot be read.
     private let pinnedAgentIds: @MainActor () -> Set<String>?
+    /// The entries of the order queue of the signed-in account.
+    private let queuedOrders: @MainActor () -> [SecureQueuedOrder]
 
     init(
         deviceRepository: DeviceRepository,
@@ -66,7 +86,8 @@ final class DevicesModel {
         secureOrders: SecureDeviceOrders? = nil,
         agentList: @escaping @MainActor () -> [AgentSummaryResponse] = { [] },
         refreshAgents: @escaping @MainActor () async -> Void = {},
-        pinnedAgentIds: @escaping @MainActor () -> Set<String>? = { nil }
+        pinnedAgentIds: @escaping @MainActor () -> Set<String>? = { nil },
+        queuedOrders: @escaping @MainActor () -> [SecureQueuedOrder] = { [] }
     ) {
         self.deviceRepository = deviceRepository
         self.currentDeviceId = deviceIdentityStore.getOrCreateDeviceId()
@@ -74,6 +95,7 @@ final class DevicesModel {
         self.agentList = agentList
         self.refreshAgents = refreshAgents
         self.pinnedAgentIds = pinnedAgentIds
+        self.queuedOrders = queuedOrders
     }
 
     var isEmpty: Bool { devices.isEmpty && !isLoading }
@@ -82,7 +104,41 @@ final class DevicesModel {
         device.device_id == currentDeviceId
     }
 
+    /// Reads the order queue again. An entry of another kind than an add or a
+    /// remove order is not shown.
+    func loadWaitingOrders() {
+        let names = Dictionary(agentList().map { ($0.agent_id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let orders = queuedOrders().compactMap { entry -> WaitingOrder? in
+            let kind: WaitingOrder.Kind
+            switch entry.path {
+            case SecureDeviceOrders.removePath: kind = .remove
+            case SecureDeviceOrders.devicesPath: kind = .approve
+            default: return nil
+            }
+            return WaitingOrder(
+                id: entry.request_id,
+                kind: kind,
+                deviceName: entry.device_name,
+                computerName: names[entry.agent_id],
+                since: entry.created_at
+            )
+        }
+        if orders != waitingOrders {
+            waitingOrders = orders
+        }
+    }
+
+    /// The section follows the queue: each value of `changes` (a write of the
+    /// queue, a new agent list) reads it again.
+    func observeWaitingOrders<Change: Sendable>(_ changes: AsyncStream<Change>) async {
+        loadWaitingOrders()
+        for await _ in changes {
+            loadWaitingOrders()
+        }
+    }
+
     func refresh() async {
+        loadWaitingOrders()
         isLoading = true
         defer { isLoading = false }
         do {
@@ -114,7 +170,7 @@ final class DevicesModel {
                     await self.refreshAgents()
                     let agents = self.agentList()
                     let results = await self.secureOrders?.removeEverywhere(
-                        deviceId: device.device_id, agents: agents, orderedAt: orderedAt
+                        deviceId: device.device_id, deviceName: device.name, agents: agents, orderedAt: orderedAt
                     ) ?? []
                     self.removalSending = false
                     let report = Self.report(

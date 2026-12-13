@@ -61,15 +61,22 @@ class SecureDeviceRepository(
 
     /**
      * A remove order for one device of this computer, with the time of the
-     * user's order. It waits in the queue when it gets no answer.
+     * user's order. It waits in the queue when it gets no answer. [deviceName]
+     * is the name of the device record, for the list of waiting orders.
      */
-    suspend fun remove(agentId: String, deviceKey: String): OrderResult {
+    suspend fun remove(agentId: String, deviceKey: String, deviceName: String? = null): OrderResult {
         val body = buildJsonObject {
             put("device_key", deviceKey)
             put("ordered_at", nowSeconds())
         }
         // This agent served the device list, so it takes orders.
-        val result = orders.sendOrQueue(agentId, SecureOrderPaths.REMOVE, body, checkCapability = false)
+        val result = orders.sendOrQueue(
+            agentId,
+            SecureOrderPaths.REMOVE,
+            body,
+            checkCapability = false,
+            deviceName = deviceName,
+        )
         if (result is OrderResult.Answered) refresh(agentId)
         return result
     }
