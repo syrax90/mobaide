@@ -121,6 +121,42 @@ for line in sys.stdin:
 """
 MINI_AGENT_ARGV = [sys.executable, "-c", MINI_AGENT]
 
+# Advertises fork and answers a prompt with "Done.", then sends one more
+# agent message 0.2 s after the turn ended.
+LATE_CHUNK_AGENT = r"""
+import json, sys, time
+
+def send(message):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+    sys.stdout.flush()
+
+def chunk(mid, text):
+    send({"method": "session/update", "params": {"sessionId": "late-chunk", "update": {
+        "sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text}}}})
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg or "method" not in msg:
+        continue
+    method = msg["method"]
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {
+            "loadSession": True, "sessionCapabilities": {"fork": {}, "close": {}}}}
+    elif method == "session/new":
+        result = {"sessionId": "late-chunk"}
+    elif method == "session/prompt":
+        chunk("m1", "Done.")
+        send({"id": msg["id"], "result": {"stopReason": "end_turn"}})
+        time.sleep(0.2)
+        chunk("m2", "One more thing.")
+        continue
+    else:
+        send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+        continue
+    send({"id": msg["id"], "result": result})
+"""
+LATE_CHUNK_AGENT_ARGV = [sys.executable, "-c", LATE_CHUNK_AGENT]
+
 # Lists its own ``clear`` command after ``session/new``; a prompt is echoed.
 OWN_CLEAR_AGENT = r"""
 import json, sys
@@ -2483,37 +2519,156 @@ class TestFork:
         assert [method for method, _ in sent if method == "session/fork"] == []
         assert opener.calls == []
 
-    @pytest.mark.parametrize(
-        ("argv", "fork_at_answer", "expected", "error"),
-        [
-            (None, False, {"chat": True, "at_answer": False}, "Claude Code can only fork the whole chat"),
-            (MINI_AGENT_ARGV, True, {"chat": False, "at_answer": False}, "Claude Code cannot fork a chat"),
-            (
-                fake_agent_argv("agy"),
-                False,
-                {"chat": True, "at_answer": False},
-                "Claude Code can only fork the whole chat",
-            ),
-            (
-                fake_agent_argv("pi"),
-                False,
-                {"chat": True, "at_answer": False},
-                "Claude Code can only fork the whole chat",
-            ),
-        ],
-        ids=["agent-that-copies-the-whole-chat", "agent-without-fork", "antigravity", "pi"],
-    )
-    async def test_the_state_offers_only_the_forks_the_agent_can_make(
-        self, open_chat, argv, fork_at_answer, expected, error
-    ):
-        m = await open_chat(argv=argv, fork_opener=_ForkOpener(open_chat), fork_at_answer=fork_at_answer)
+    async def test_an_agent_without_fork_offers_no_fork(self, open_chat):
+        m = await open_chat(argv=MINI_AGENT_ARGV, fork_opener=_ForkOpener(open_chat), fork_at_answer=True)
         await m.command("prompt", text="hi")
         await m.until(lambda: m.status == "ready" and bool(m.texts("agent")))
 
-        assert m.state["fork"] == expected
+        assert m.state["fork"] == {"chat": False, "at_answer": False}
         assert _fork_points(m) == []
         result = await m.command("fork", item_id=m.of_type("agent")[-1]["id"])
-        assert result["error"] == error
+        assert result["error"] == "Claude Code cannot fork a chat"
+
+    @pytest.mark.parametrize(
+        ("flavor", "kind"),
+        [
+            ("antigravity", SessionKind.ANTIGRAVITY),
+            ("opencode", SessionKind.OPENCODE),
+            ("pi", SessionKind.PI),
+            ("junie", SessionKind.JUNIE),
+        ],
+    )
+    async def test_an_agent_that_copies_the_whole_chat_forks_only_at_the_latest_finished_answer(
+        self, open_chat, monkeypatch, flavor, kind
+    ):
+        """Its copy ends with the latest answer, so only that answer is a
+        fork point: the mark moves after each finished turn, a running turn
+        drops it, and a stopped or failed turn leaves none. The fork is asked
+        without a point and opens with the whole chat."""
+        plan = {"argv": fake_agent_argv(flavor), "kind": kind, "fork_at_answer": False}
+        opener = _ForkOpener(open_chat, **plan)
+        m = await open_chat(fork_opener=opener, **plan)
+        assert m.state["fork"] == {"chat": True, "at_answer": True}
+
+        await m.command("prompt", text="one")
+        await m.until(_turn_done(m, "You said: one"))
+        assert [item["text"] for item in _fork_points(m)] == ["You said: one"]
+        await m.command("prompt", text="two")
+        await m.until(_turn_done(m, "You said: two"))
+        [older] = _fork_points(m)
+        assert older["text"] == "You said: two"
+
+        await m.command("prompt", text="slow")
+        await m.until(lambda: m.status == "running" and _says(m, "Working"))
+        assert _fork_points(m) == []
+        assert (await m.command("cancel"))["ok"] is True
+        await m.until(lambda: m.status == "ready" and m.state["cancelling"] is False)
+        assert _fork_points(m) == []
+
+        await m.command("prompt", text="fail")
+        await m.until(lambda: m.status == "ready" and m.texts("user")[-1] == "fail")
+        assert _fork_points(m) == []
+
+        await m.command("prompt", text="three")
+        await m.until(_turn_done(m, "You said: three"))
+        [latest] = _fork_points(m)
+        assert latest["text"] == "You said: three"
+        sent = _record_requests(monkeypatch)
+
+        stale = await m.command("fork", item_id=older["id"])
+
+        assert stale["ok"] is False
+        assert stale["error"] == STALE_POINT
+        assert [method for method, _ in sent if method == "session/fork"] == []
+
+        result = await m.command("fork", item_id=latest["id"])
+
+        assert result["ok"] is True
+        [params] = [params for method, params in sent if method == "session/fork"]
+        assert params["sessionId"] == m.state["acp_session_id"]
+        assert "_meta" not in params
+        [(fork_id, answer, _config)] = opener.calls
+        assert answer is None
+        assert ("session/close", {"sessionId": fork_id}) in sent
+        [fork] = opener.opened
+        assert fork.state["fork"] == {"chat": True, "at_answer": True}
+        assert fork.texts("user") == m.texts("user")
+        assert [item["text"] for item in _fork_points(fork)] == ["You said: three"]
+        assert self.MISMATCH not in _notices(fork)
+        assert m.texts("user") == ["one", "two", "slow", "fail", "three"]
+
+    async def test_an_answer_that_more_text_followed_is_refused_and_loses_its_fork_point(
+        self, open_chat, monkeypatch
+    ):
+        """A late message after the turn ended: the whole copy would end with
+        it, not with the answer the user chose."""
+        m = await open_chat(argv=LATE_CHUNK_AGENT_ARGV, fork_opener=_ForkOpener(open_chat), fork_at_answer=False)
+        assert m.state["fork"] == {"chat": True, "at_answer": True}
+        await m.command("prompt", text="hi")
+        await m.until(lambda: m.status == "ready" and "One more thing." in m.texts("agent"))
+        [chosen] = _fork_points(m)
+        assert chosen["text"] == "Done."
+        sent = _record_requests(monkeypatch)
+
+        result = await m.command("fork", item_id=chosen["id"])
+
+        assert result["ok"] is False
+        assert result["error"] == STALE_POINT
+        await m.until(lambda: _fork_points(m) == [])
+        assert [method for method, _ in sent if method == "session/fork"] == []
+
+    @pytest.mark.parametrize("flavor", ["antigravity", "opencode", "pi", "junie"])
+    async def test_a_replay_of_an_agent_that_copies_the_whole_chat_offers_only_its_last_answer(
+        self, open_chat, _fork_store, flavor
+    ):
+        turns = [
+            {"user": "Fix the login", "messages": [{"id": "a1", "text": "Fixed the null check."}]},
+            {"user": "Add a test", "messages": [{"id": "a2", "text": "Added the test."}]},
+            {"user": "Thanks", "messages": [{"id": "a3", "text": "Glad to help."}]},
+        ]
+        _fork_store.mkdir()
+        (_fork_store / "fork-stored.json").write_bytes(orjson.dumps({"turns": turns}))
+
+        m = await open_chat(
+            argv=fake_agent_argv(flavor),
+            load_session_id="fork-stored",
+            fork_opener=_ForkOpener(open_chat),
+            fork_at_answer=False,
+        )
+
+        assert {item["text"]: bool(item.get("fork_point")) for item in m.of_type("agent")} == {
+            "Fixed the null check.": False,
+            "Added the test.": False,
+            "Glad to help.": True,
+        }
+
+        await m.command("prompt", text="slow")
+        await m.until(lambda: m.status == "running" and _says(m, "Working"))
+        assert _fork_points(m) == []
+
+    async def test_the_answer_of_a_turn_the_agent_wakes_for_takes_the_only_fork_point(
+        self, open_chat, wake_windows
+    ):
+        m = await open_chat(
+            argv=fake_agent_argv("antigravity"),
+            kind=SessionKind.ANTIGRAVITY,
+            fork_opener=_ForkOpener(open_chat),
+            fork_at_answer=False,
+            wakes_after_turn=True,
+        )
+        await m.command("prompt", text="hi")
+        await m.until(_turn_done(m, "You said: hi"))
+        assert [item["text"] for item in _fork_points(m)] == ["You said: hi"]
+        await m.command("prompt", text="background")
+        await m.until(lambda: m.status == "ready" and _says(m, "I started the tests in the background."))
+        await m.until(lambda: m.status == "running")
+        assert _fork_points(m) == []
+        await m.until(lambda: _says(m, "The background tests passed."))
+
+        assert wake_windows.elapse() == 1
+        await m.until(lambda: m.status == "ready")
+
+        assert [item["text"] for item in _fork_points(m)] == ["The background tests passed."]
 
     async def test_a_replay_offers_the_answer_of_each_finished_turn_but_not_of_a_stopped_one(
         self, open_chat, _fork_store
