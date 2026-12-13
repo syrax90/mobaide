@@ -3,6 +3,7 @@ package com.mobaide.app.ui.securechannel
 import com.mobaide.app.data.securechannel.EnrolResult
 import com.mobaide.app.data.securechannel.EnrolmentCodeCheck
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
+import com.mobaide.app.ui.agents.CancellationException as ScanCancelled
 import com.mobaide.app.ui.agents.ParsedQrPairingPayload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -79,6 +80,22 @@ class EnrolmentFlow(
                 }
             }
         }
+    }
+
+    /**
+     * A scan or a paste on a screen that only enrols: an enrolment code
+     * starts the enrolment, and a code that pairs a new computer belongs in
+     * My Agents.
+     */
+    fun startFromScan(result: Result<ParsedQrPairingPayload>) {
+        result.fold(
+            onSuccess = { code ->
+                if (code.isEnrolmentCode) startFromCode(code) else fail(SecureChannelCopy.PAIRING_CODE_HERE)
+            },
+            onFailure = { error ->
+                if (error !is ScanCancelled) fail(error.message ?: SecureChannelCopy.SCAN_FAILED)
+            },
+        )
     }
 
     /**

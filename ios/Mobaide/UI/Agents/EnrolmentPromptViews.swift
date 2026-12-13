@@ -14,7 +14,8 @@ struct EnrolmentPromptHost: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content
+        let named = prompt.shownCandidates
+        return content
             .onChange(of: canOpen, initial: true) { _, canOpen in
                 if canOpen {
                     prompt.open(on: host)
@@ -33,10 +34,10 @@ struct EnrolmentPromptHost: ViewModifier {
                     choose(.code(agentId: shown.candidates.count == 1 ? shown.candidates.first?.agentId : nil))
                 }
                 Button(EnrolmentPromptCopy.notNow, role: .cancel) { prompt.close() }
-            } message: { shown in
+            } message: { _ in
                 Text(EnrolmentPromptCopy.message(
-                    notEncrypted: shown.candidates.filter { !$0.strict }.map(\.name),
-                    strict: shown.candidates.filter(\.strict).map(\.name)
+                    notEncrypted: named.filter { !$0.strict }.map(\.name),
+                    strict: named.filter(\.strict).map(\.name)
                 ))
             }
     }

@@ -406,6 +406,29 @@ class SecureChannelManagerTest {
     }
 
     @Test
+    fun aHintThatGoes_endsTheRefusalsOfThatAgent_andItsConnectionsTryAtOnce_butAnotherAgentKeepsItsRefusal() {
+        var now = 1_000_000L
+        val manager = managerAt { now }
+        manager.load()
+        manager.agentListRead(USER, setOf(AGENT))
+        // A live plaintext connection was refused before the computer left strict mode; another computer refused too.
+        manager.secureChannelRequired(AGENT)
+        manager.secureChannelRequired("agent-2")
+        val changed = ArrayList<String?>()
+        manager.addPolicyListener { changed += it }
+        now += 1_000
+
+        // The next agent list: the relay says that the computer left strict mode.
+        manager.setStrictModeHints(emptySet())
+
+        assertEquals(listOf<String?>(AGENT), changed)
+        assertEquals(setOf("agent-2"), manager.snapshot.value.strictMode)
+        assertEquals(AgentSecurityState.NotEncrypted, manager.snapshot.value.stateOf(AGENT, 8))
+        assertEquals(0L, manager.claimPlaintextTry(AGENT))
+        assertEquals(StrictModeGate.STRICT_RETRY_MS - 1_000, manager.claimPlaintextTry("agent-2"))
+    }
+
+    @Test
     fun aClockThatMovedBack_holdsAStrictAgentForNoMoreThanOneWindow() {
         var now = 1_000_000_000L
         val manager = managerAt { now }

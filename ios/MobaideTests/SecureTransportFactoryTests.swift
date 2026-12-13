@@ -305,6 +305,21 @@ final class SecureTransportFactoryTests: XCTestCase {
         XCTAssertTrue(plain.connections.isEmpty)
     }
 
+    /// PROTOCOL.md "The list hint": a hint that goes says that the agent left
+    /// strict mode, so its refusal goes too; an agent whose hint did not change
+    /// keeps its 30-second wait.
+    func testAHintThatGoesEndsTheRefusalOfThatAgentOnly() {
+        let gate = StrictModeGate(reporter: nil)
+        gate.hintsRead([agent])
+        gate.refused(agentId: agent)
+        gate.refused(agentId: "A2")
+
+        gate.setStrictHints([])
+
+        XCTAssertTrue(gate.claimAttempt(agentId: agent))
+        XCTAssertFalse(gate.claimAttempt(agentId: "A2"))
+    }
+
     /// Sign-out ends every wait: the next account starts with no held agent.
     func testSignOutEndsTheStrictModeWait() {
         let gate = StrictModeGate(reporter: nil)

@@ -64,6 +64,7 @@ private struct DevicesContent: View {
             .task { await model.refresh() }
             .task { await model.observeWaitingOrders(container.secureOrderQueue.queueChanges()) }
             .task { await model.observeWaitingOrders(container.agentRepository.agents()) }
+            .task(id: model.waitingOrders) { await model.expireWaitingOrders() }
             .alert(
                 "Revoke device?",
                 isPresented: Binding(

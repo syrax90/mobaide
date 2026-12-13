@@ -9,6 +9,7 @@ import { ENROLMENT_PROMPT_COPY } from '../../securechannel/encryptionCopy';
 import { useEncryptionFacts } from '../../securechannel/encryptionState';
 import {
   enrolmentCandidates,
+  regroupCandidates,
   type EnrolmentCandidate,
 } from '../../securechannel/enrolmentPrompt';
 import { markAgentsAsked, readAskedAgents } from '../../securechannel/runtime';
@@ -129,8 +130,9 @@ export function EnrolmentPrompt() {
     else if (next === 'code') void navigate(SECURE_PATH);
   };
 
-  const notEncrypted = shown?.candidates.filter((candidate) => !candidate.strict) ?? [];
-  const refusing = shown?.candidates.filter((candidate) => candidate.strict) ?? [];
+  const named = shown === null ? [] : regroupCandidates(shown.candidates, candidates);
+  const notEncrypted = named.filter((candidate) => !candidate.strict);
+  const refusing = named.filter((candidate) => candidate.strict);
 
   return (
     <>

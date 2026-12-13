@@ -6,10 +6,8 @@ import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.securechannel.EnrolmentPrompt
 import com.mobaide.app.data.securechannel.PromptComputer
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
-import com.mobaide.app.ui.agents.CancellationException as ScanCancelled
-import com.mobaide.app.ui.agents.NOT_A_CODE
 import com.mobaide.app.ui.agents.ParsedQrPairingPayload
-import com.mobaide.app.ui.agents.parsePairingCode
+import com.mobaide.app.ui.agents.pastedPairingCode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -151,25 +149,11 @@ class EnrolmentPromptViewModel @Inject constructor(
     /** A code from the computer: an enrolment code enrols this device; a new computer is paired in My Agents. */
     fun onScanResult(result: Result<ParsedQrPairingPayload>) {
         // The enrolment starts before the code entry closes, so that no prompt opens in between.
-        result.fold(
-            onSuccess = { code ->
-                if (code.isEnrolmentCode) {
-                    enrolFlow.startFromCode(code)
-                } else {
-                    enrolFlow.fail(SecureChannelCopy.PAIRING_CODE_HERE)
-                }
-            },
-            onFailure = { error ->
-                if (error !is ScanCancelled) enrolFlow.fail(error.message ?: SecureChannelCopy.SCAN_FAILED)
-            },
-        )
+        enrolFlow.startFromScan(result)
         codeEntry.value = null
     }
 
-    fun onPastedText(text: String) {
-        val code = parsePairingCode(text.trim())
-        onScanResult(if (code != null) Result.success(code) else Result.failure(IllegalArgumentException(NOT_A_CODE)))
-    }
+    fun onPastedText(text: String) = onScanResult(pastedPairingCode(text))
 
     fun confirmReplace() = enrolFlow.confirmReplace()
 

@@ -94,4 +94,70 @@ final class DevicesModelTests: XCTestCase {
         )
         XCTAssertEqual(model.removalReport?.allRemoved, false)
     }
+
+    /// An entry that grows too old leaves the section at its own time, also
+    /// when the queue and the agent list send no change.
+    func testAWaitingOrderLeavesWhenItGrowsTooOld() async {
+        let harness = AgentHarness()
+        let clock = AdvancingClock(start: Date(timeIntervalSince1970: 1_700_000_000))
+        let start = clock.now
+        let entries = [
+            queuedOrder("r-old", createdAt: start.addingTimeInterval(-SecureOrderQueue.maxAge + 10)),
+            queuedOrder("r-new", createdAt: start),
+        ]
+        let model = DevicesModel(
+            deviceRepository: harness.deviceRepository,
+            deviceIdentityStore: harness.deviceIdentityStore,
+            // As the queue reads them: no entry older than the limit.
+            queuedOrders: { entries.filter { $0.created_at >= clock.now.addingTimeInterval(-SecureOrderQueue.maxAge) } },
+            now: { clock.now },
+            sleeper: clock
+        )
+        model.loadWaitingOrders()
+        let atStart = model.waitingOrders.map(\.id)
+
+        await model.expireWaitingOrders()
+
+        XCTAssertEqual(atStart, ["r-old", "r-new"])
+        // The second wait is for "r-new": "r-old" left at the end of the first one.
+        XCTAssertEqual(clock.durations, [.seconds(11), .seconds(SecureOrderQueue.maxAge - 10)])
+        XCTAssertTrue(model.waitingOrders.isEmpty)
+    }
+
+    private func queuedOrder(_ requestId: String, createdAt: Date) -> SecureQueuedOrder {
+        SecureQueuedOrder(
+            agent_id: "A1",
+            path: SecureDeviceOrders.removePath,
+            body: Data("{}".utf8),
+            request_id: requestId,
+            created_at: createdAt
+        )
+    }
+}
+
+/// A sleeper whose sleep moves its clock on by the time asked, so a loop that
+/// waits for a time on that clock runs at once. It stops a loop after five sleeps.
+private final class AdvancingClock: Sleeper, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+    private var recorded: [Duration] = []
+
+    init(start: Date) {
+        current = start
+    }
+
+    var now: Date { lock.withLock { current } }
+    var durations: [Duration] { lock.withLock { recorded } }
+
+    func sleep(for duration: Duration) async throws {
+        try Task.checkCancellation()
+        let (seconds, attoseconds) = duration.components
+        let stop: Bool = lock.withLock {
+            guard recorded.count < 5 else { return true }
+            recorded.append(duration)
+            current = current.addingTimeInterval(Double(seconds) + Double(attoseconds) / 1e18)
+            return false
+        }
+        if stop { throw CancellationError() }
+    }
 }

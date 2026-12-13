@@ -44,11 +44,10 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.securechannel.AgentSecurityState
-import com.mobaide.app.ui.agents.NOT_A_CODE
 import com.mobaide.app.ui.agents.PASTE_CODE_INSTEAD
 import com.mobaide.app.ui.agents.ParsedQrPairingPayload
 import com.mobaide.app.ui.agents.PasteCodeDialog
-import com.mobaide.app.ui.agents.parsePairingCode
+import com.mobaide.app.ui.agents.pastedPairingCode
 import com.mobaide.app.ui.agents.rememberQrPairingScanner
 import com.mobaide.app.ui.common.pixel.PixelAlertDialog
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
@@ -598,10 +597,7 @@ fun AgentSecurityHost(
         PasteCodeDialog(
             onSubmit = { text ->
                 showPaste = false
-                val code = parsePairingCode(text.trim())
-                onScanResult(
-                    if (code != null) Result.success(code) else Result.failure(IllegalArgumentException(NOT_A_CODE)),
-                )
+                onScanResult(pastedPairingCode(text))
             },
             onDismiss = { showPaste = false },
         )

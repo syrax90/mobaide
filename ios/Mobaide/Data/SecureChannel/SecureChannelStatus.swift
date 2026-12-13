@@ -324,9 +324,11 @@ final class SecureChannelStatus {
         }
     }
 
-    /// The agents that the agent list shows in strict mode.
+    /// The agents that the agent list shows in strict mode. An agent whose
+    /// hint went left strict mode, the relay says: its refusals are over too.
     func setStrictHints(_ agentIds: Set<String>) {
         guard strictHintAgents != agentIds else { return }
+        encryptedOnlyAgents.subtract(strictHintAgents.subtracting(agentIds))
         strictHintAgents = agentIds
     }
 

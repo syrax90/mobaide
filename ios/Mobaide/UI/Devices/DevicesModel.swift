@@ -79,6 +79,8 @@ final class DevicesModel {
     private let pinnedAgentIds: @MainActor () -> Set<String>?
     /// The entries of the order queue of the signed-in account.
     private let queuedOrders: @MainActor () -> [SecureQueuedOrder]
+    private let now: @Sendable () -> Date
+    private let sleeper: any Sleeper
 
     init(
         deviceRepository: DeviceRepository,
@@ -87,7 +89,9 @@ final class DevicesModel {
         agentList: @escaping @MainActor () -> [AgentSummaryResponse] = { [] },
         refreshAgents: @escaping @MainActor () async -> Void = {},
         pinnedAgentIds: @escaping @MainActor () -> Set<String>? = { nil },
-        queuedOrders: @escaping @MainActor () -> [SecureQueuedOrder] = { [] }
+        queuedOrders: @escaping @MainActor () -> [SecureQueuedOrder] = { [] },
+        now: @escaping @Sendable () -> Date = { Date() },
+        sleeper: any Sleeper = ContinuousSleeper()
     ) {
         self.deviceRepository = deviceRepository
         self.currentDeviceId = deviceIdentityStore.getOrCreateDeviceId()
@@ -96,6 +100,8 @@ final class DevicesModel {
         self.refreshAgents = refreshAgents
         self.pinnedAgentIds = pinnedAgentIds
         self.queuedOrders = queuedOrders
+        self.now = now
+        self.sleeper = sleeper
     }
 
     var isEmpty: Bool { devices.isEmpty && !isLoading }
@@ -133,6 +139,22 @@ final class DevicesModel {
     func observeWaitingOrders<Change: Sendable>(_ changes: AsyncStream<Change>) async {
         loadWaitingOrders()
         for await _ in changes {
+            loadWaitingOrders()
+        }
+    }
+
+    /// Reads the queue again when its oldest entry grows too old for it, so
+    /// that the row goes also when nothing else changes. The screen starts it
+    /// again for each new list of waiting orders.
+    func expireWaitingOrders() async {
+        while let oldest = waitingOrders.map(\.since).min() {
+            let left = oldest.addingTimeInterval(SecureOrderQueue.maxAge).timeIntervalSince(now())
+            do {
+                try await sleeper.sleep(for: .seconds(max(left, 0) + 1))
+            } catch {
+                return
+            }
+            if Task.isCancelled { return }
             loadWaitingOrders()
         }
     }

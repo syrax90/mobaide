@@ -6,6 +6,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import {
+  MAX_ORDER_AGE_MS,
   ORDER_QUEUE_KEY,
   type OrderPath,
   type OrderQueueStore,
@@ -56,9 +57,41 @@ export function queuedOrdersSnapshot(): readonly QueuedOrder[] {
   return snapshot.orders;
 }
 
+// A browser runs a longer timer at once.
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * {@link onOrderQueueChange}, and also when the oldest entry grows too old
+ * for the queue, so that its row goes when nothing else changes.
+ */
+function onOrderQueueOrAgeChange(listener: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = (): void => {
+    clearTimeout(timer);
+    timer = undefined;
+    const orders = queuedOrdersSnapshot();
+    if (orders.length === 0) return;
+    const oldest = Math.min(...orders.map((order) => order.created_at));
+    const wait = Math.max(oldest + MAX_ORDER_AGE_MS - Date.now(), 0) + 1;
+    timer = setTimeout(() => {
+      listener();
+      arm();
+    }, Math.min(wait, MAX_TIMER_MS));
+  };
+  const stop = onOrderQueueChange(() => {
+    listener();
+    arm();
+  });
+  arm();
+  return () => {
+    stop();
+    clearTimeout(timer);
+  };
+}
+
 /** The orders that wait in the queue of the signed-in account, kept in step with it. */
 export function useQueuedOrders(): readonly QueuedOrder[] {
-  return useSyncExternalStore(onOrderQueueChange, queuedOrdersSnapshot);
+  return useSyncExternalStore(onOrderQueueOrAgeChange, queuedOrdersSnapshot);
 }
 
 // One run of the queue for each account and agent: two runs would send the
