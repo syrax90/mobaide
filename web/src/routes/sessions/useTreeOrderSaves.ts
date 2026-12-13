@@ -11,7 +11,6 @@
  * drop order, and a save that a later drop replaced is skipped; if it was
  * already sent, its failure is not shown.
  */
-import { useRef } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 import { onlineFirst, reorderAgents, type Agent } from '../../api/agentRepository';
@@ -95,12 +94,14 @@ export function useWorkspaceOrderOverrides(): Readonly<Record<string, string[]>>
 /** Saves the account's whole agent order, first to last. */
 export function useSaveAgentOrder(): (agentIds: string[]) => void {
   const queryClient = useQueryClient();
-  const latest = useRef<string[] | null>(null);
+  // "Latest" is the shared override, not a ref: the panel mounts this hook
+  // only while Reorder is open, so a save may outlive the copy that queued it.
+  const isLatest = (agentIds: string[]) => useOrderOverrides.getState().agents === agentIds;
   const save = useMutation({
     // Also skipped once the account changed: the queued save would otherwise
     // write this account's order with the next account's token.
     mutationFn: ({ agentIds, userId }: { agentIds: string[]; userId: string | null }) =>
-      latest.current === agentIds && currentUserId() === userId
+      isLatest(agentIds) && currentUserId() === userId
         ? reorderAgents(agentIds)
         : Promise.resolve(null),
     // A constant id: TanStack copies the current options into a pending
@@ -111,17 +112,16 @@ export function useSaveAgentOrder(): (agentIds: string[]) => void {
       queryClient.setQueryData<Agent[]>(queryKeys.agents(), next);
     },
     onError: (_cause, { agentIds }) => {
-      if (latest.current !== agentIds) return;
+      if (!isLatest(agentIds)) return;
       void queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
       useToastStore.getState().show(REORDER_FAILED, 'error');
     },
     onSettled: (_data, _error, { agentIds }) => {
-      if (latest.current === agentIds) useOrderOverrides.getState().setAgents(null);
+      if (isLatest(agentIds)) useOrderOverrides.getState().setAgents(null);
     },
   });
   return (agentIds) => {
     useOrderOverrides.getState().setAgents(agentIds);
-    latest.current = agentIds;
     save.mutate({ agentIds, userId: currentUserId() });
   };
 }
@@ -132,9 +132,11 @@ export function useSaveAgentOrder(): (agentIds: string[]) => void {
  */
 export function useSaveWorkspaceOrder(): (agentId: string, moved: string[]) => void {
   const queryClient = useQueryClient();
-  // Keyed by agent: a save queued for one agent must not be skipped because
-  // the user then dropped on another.
-  const latest = useRef(new Map<string, string[]>());
+  // Per agent, "latest" is the shared override, which the panel and the
+  // Sessions screen both read: a copy of this hook mounted after a drop must
+  // build on that drop, and must not have its override cleared by an older copy.
+  const pendingOf = (agentId: string): string[] | undefined =>
+    useOrderOverrides.getState().workspaces[agentId];
   const save = useMutation({
     // The save carries its agent: the options of a pending mutation follow the
     // current render. It also carries the list it was sent against: a
@@ -142,7 +144,7 @@ export function useSaveWorkspaceOrder(): (agentId: string, moved: string[]) => v
     // another device) is newer than the answer, so it wins. An equal snapshot
     // keeps the cached array, so it does not count.
     mutationFn: async ({ agentId, names }: { agentId: string; names: string[] }) => {
-      if (latest.current.get(agentId) !== names) return null;
+      if (pendingOf(agentId) !== names) return null;
       const before = queryClient.getQueryData<WorkspaceInfo[]>(queryKeys.workspaces(agentId));
       return { before, saved: await reorderWorkspaces(agentId, names) };
     },
@@ -154,14 +156,12 @@ export function useSaveWorkspaceOrder(): (agentId: string, moved: string[]) => v
       queryClient.setQueryData<WorkspaceInfo[]>(key, result.saved);
     },
     onError: (_cause, { agentId, names }) => {
-      if (latest.current.get(agentId) !== names) return;
+      if (pendingOf(agentId) !== names) return;
       void queryClient.invalidateQueries({ queryKey: queryKeys.workspaces(agentId) });
       useToastStore.getState().show(REORDER_FAILED, 'error');
     },
     onSettled: (_data, _error, { agentId, names }) => {
-      if (latest.current.get(agentId) !== names) return;
-      latest.current.delete(agentId);
-      useOrderOverrides.getState().setWorkspaces(agentId, null);
+      if (pendingOf(agentId) === names) useOrderOverrides.getState().setWorkspaces(agentId, null);
     },
   });
   return (agentId, moved) => {
@@ -170,12 +170,11 @@ export function useSaveWorkspaceOrder(): (agentId: string, moved: string[]) => v
     // On top of a save still running, so two quick drops build on each other;
     // from the cached names, so a workspace created meanwhile is not dropped.
     const cachedNames = cached.map((workspace) => workspace.name);
-    const pending = latest.current.get(agentId);
+    const pending = pendingOf(agentId);
     const base = pending === undefined ? cachedNames : rankedBy(cachedNames, pending, (name) => name);
     const names = mergeWorkspaceOrder(base, moved);
     if (names.every((name, index) => name === base[index])) return;
     useOrderOverrides.getState().setWorkspaces(agentId, names);
-    latest.current.set(agentId, names);
     save.mutate({ agentId, names });
   };
 }

@@ -68,9 +68,13 @@ const { queryKeys } = await import('../../lib/queryKeys');
 const { useSessionStore } = await import('../../auth/sessionStore');
 const { applyWorkspacesSnapshot } = await import('../../realtime/workspacesCache');
 const { useToastStore } = await import('../../stores/toastStore');
-const { useOrderedWorkspaces, useSaveAgentOrder, useSaveWorkspaceOrder } = await import(
-  './useTreeOrderSaves'
-);
+const {
+  useOrderedAgents,
+  useOrderedWorkspaces,
+  useSaveAgentOrder,
+  useSaveWorkspaceOrder,
+  useWorkspaceOrderOverrides,
+} = await import('./useTreeOrderSaves');
 
 function agent(agentId: string, online: boolean): Agent {
   return {
@@ -292,6 +296,97 @@ describe('useSaveWorkspaceOrder replaced saves', () => {
     ]);
     expect(errorToasts()).toEqual([]);
     expect(refetch).not.toHaveBeenCalled();
+  });
+});
+
+// The panel mounts these hooks only while Reorder is open, and the Sessions
+// screen has its own copy: a save can outlive the copy that queued it.
+describe('saves that outlive the hook copy that queued them', () => {
+  it('builds a second copy\'s workspace drop on the first copy\'s running save, and keeps its order shown', async () => {
+    client.setQueryData(queryKeys.workspaces('a1'), rows(['a', 'b', 'c', 'd']));
+    api.hold = true;
+    const overrides = renderHook(() => useWorkspaceOrderOverrides(), { wrapper });
+    const first = renderHook(() => useSaveWorkspaceOrder(), { wrapper });
+
+    act(() => {
+      first.result.current('a1', ['b', 'a']);
+    });
+    await waitFor(() => {
+      expect(api.release).toHaveLength(1);
+    });
+    // Reorder closes while the save is out, then opens again.
+    first.unmount();
+    const second = renderHook(() => useSaveWorkspaceOrder(), { wrapper });
+    act(() => {
+      second.result.current('a1', ['d', 'b']);
+    });
+    expect(overrides.result.current.a1).toEqual(['d', 'a', 'c', 'b']);
+
+    await act(async () => {
+      api.release.shift()?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(api.workspaceSaves).toHaveLength(2);
+    });
+    // Built on b, a, c, d (the running save), not on the cached a, b, c, d.
+    expect(api.workspaceSaves.map((save) => save.names)).toEqual([
+      ['b', 'a', 'c', 'd'],
+      ['d', 'a', 'c', 'b'],
+    ]);
+    // The first save settled without clearing the second one's order.
+    expect(overrides.result.current.a1).toEqual(['d', 'a', 'c', 'b']);
+
+    await act(async () => {
+      api.release.shift()?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(overrides.result.current.a1).toBeUndefined();
+    });
+    expect(cachedNames('a1')).toEqual(['d', 'a', 'c', 'b']);
+  });
+
+  it('keeps a second copy\'s agent order shown when the first copy\'s save settles', async () => {
+    const listed = [agent('a', true), agent('b', true), agent('c', true)];
+    client.setQueryData(queryKeys.agents(), listed);
+    api.hold = true;
+    const shown = renderHook(() => useOrderedAgents(listed)?.map((a) => a.agentId), { wrapper });
+    const first = renderHook(() => useSaveAgentOrder(), { wrapper });
+
+    act(() => {
+      first.result.current(['b', 'a', 'c']);
+    });
+    await waitFor(() => {
+      expect(api.release).toHaveLength(1);
+    });
+    first.unmount();
+    const second = renderHook(() => useSaveAgentOrder(), { wrapper });
+    act(() => {
+      second.result.current(['c', 'b', 'a']);
+    });
+
+    await act(async () => {
+      api.release.shift()?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(api.agentSaves).toHaveLength(2);
+    });
+    expect(shown.result.current).toEqual(['c', 'b', 'a']);
+
+    await act(async () => {
+      api.release.shift()?.();
+      await Promise.resolve();
+    });
+    // Back to the list as given once the newest save settled.
+    await waitFor(() => {
+      expect(shown.result.current).toEqual(['a', 'b', 'c']);
+    });
+    expect(api.agentSaves).toEqual([
+      ['b', 'a', 'c'],
+      ['c', 'b', 'a'],
+    ]);
   });
 });
 
