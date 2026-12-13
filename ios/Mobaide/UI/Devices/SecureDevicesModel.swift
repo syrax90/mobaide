@@ -189,7 +189,8 @@ final class SecureDevicesModel {
                 agentId: agentId,
                 path: SecureDeviceOrders.removePath,
                 body: body,
-                online: online
+                online: online,
+                deviceName: device.name
             )
             switch outcome {
             case .answered(let response) where (200...299).contains(response.status):

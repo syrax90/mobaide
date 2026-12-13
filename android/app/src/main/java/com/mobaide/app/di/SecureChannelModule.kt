@@ -10,6 +10,7 @@ import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.securechannel.ApprovalRefusal
 import com.mobaide.app.data.securechannel.ApprovalRequest
 import com.mobaide.app.data.securechannel.DeviceApproval
+import com.mobaide.app.data.securechannel.EnrolmentPrompt
 import com.mobaide.app.data.securechannel.PrefsPendingKeyDeletes
 import com.mobaide.app.data.securechannel.SecureChannelAccountStore
 import com.mobaide.app.data.securechannel.SecureDeviceRepository
@@ -195,6 +196,15 @@ object SecureChannelModule {
         @Named("secureChannel") scope: CoroutineScope,
     ): ApprovalRequest =
         ApprovalRequest(manager, centralApi, userIdentityStore, deviceIdentityStore, agentRepository, scope)
+
+    @Provides
+    @Singleton
+    fun provideEnrolmentPrompt(
+        manager: SecureChannelManager,
+        agentRepository: AgentRepository,
+        accountState: SecureChannelAccountStore,
+        userIdentityStore: UserIdentityStore,
+    ): EnrolmentPrompt = EnrolmentPrompt(manager, agentRepository, accountState, userIdentityStore::getUserId)
 
     @Provides
     @Singleton

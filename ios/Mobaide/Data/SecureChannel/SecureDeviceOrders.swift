@@ -135,12 +135,23 @@ actor SecureDeviceOrders {
     // MARK: - Queued orders
 
     /// Stores the order, then sends the agent's entries in order when it is
-    /// online. An offline agent gets it from the queue later.
+    /// online. An offline agent gets it from the queue later. `deviceName`
+    /// stays in the entry on this device, for the list of waiting orders.
     func order(
-        agentId: String, path: String, body: Data, online: Bool, supportsDeviceOrders: Bool? = nil
+        agentId: String,
+        path: String,
+        body: Data,
+        online: Bool,
+        supportsDeviceOrders: Bool? = nil,
+        deviceName: String? = nil
     ) async -> OrderOutcome {
         await placeOrder(
-            agentId: agentId, path: path, body: body, online: online, supportsDeviceOrders: supportsDeviceOrders
+            agentId: agentId,
+            path: path,
+            body: body,
+            online: online,
+            supportsDeviceOrders: supportsDeviceOrders,
+            deviceName: deviceName
         ).outcome
     }
 
@@ -152,7 +163,12 @@ actor SecureDeviceOrders {
     /// False: no order goes out and none is queued (PROTOCOL.md, "Secure
     /// channel device management", Capability).
     func placeOrder(
-        agentId: String, path: String, body: Data, online: Bool, supportsDeviceOrders: Bool? = nil
+        agentId: String,
+        path: String,
+        body: Data,
+        online: Bool,
+        supportsDeviceOrders: Bool? = nil,
+        deviceName: String? = nil
     ) async -> (requestId: String?, outcome: OrderOutcome) {
         if supportsDeviceOrders == false { return (nil, .agentOutdated) }
         guard let userId = keyring.userId, case .channel = requests.route(agentId: agentId) else {
@@ -163,7 +179,8 @@ actor SecureDeviceOrders {
             path: path,
             body: body,
             request_id: requests.newRequestId(),
-            created_at: now()
+            created_at: now(),
+            device_name: deviceName
         )
         do {
             try queue.append(entry, userId: userId)
@@ -198,7 +215,12 @@ actor SecureDeviceOrders {
     /// account has pinned. `agents` is the account's list; when it is empty,
     /// every pinned agent gets the order through the queue. Each agent gets
     /// one order, also when the list names it twice.
-    func removeEverywhere(deviceId: String, agents: [AgentSummaryResponse], orderedAt: Date) async -> [AgentOrderResult] {
+    func removeEverywhere(
+        deviceId: String,
+        deviceName: String? = nil,
+        agents: [AgentSummaryResponse],
+        orderedAt: Date
+    ) async -> [AgentOrderResult] {
         guard DeviceLink.isDeviceId(deviceId),
               let body = try? Self.removeOrderBody(deviceId: deviceId, orderedAt: orderedAt),
               let pins = try? keyring.pinnedAgentKeys()
@@ -216,7 +238,8 @@ actor SecureDeviceOrders {
                         path: Self.removePath,
                         body: body,
                         online: online[agentId] ?? false,
-                        supportsDeviceOrders: supports[agentId]
+                        supportsDeviceOrders: supports[agentId],
+                        deviceName: deviceName
                     )
                     return AgentOrderResult(agentId: agentId, outcome: outcome)
                 }

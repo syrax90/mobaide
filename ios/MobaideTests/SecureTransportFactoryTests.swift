@@ -37,6 +37,7 @@ final class SecureTransportFactoryTests: XCTestCase {
             keyring: keyring,
             device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") }
         )
+        factory.strictMode.hintsRead([])
     }
 
     private func url(_ string: String) throws -> URL {
@@ -147,6 +148,7 @@ final class SecureTransportFactoryTests: XCTestCase {
             device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") },
             now: { clock.now }
         )
+        factory.strictMode.hintsRead([])
         let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
 
         let first = factory.makeConnection(url: events)
@@ -185,6 +187,122 @@ final class SecureTransportFactoryTests: XCTestCase {
         _ = factory.makeConnection(url: events)
 
         XCTAssertEqual(plain.connections.count, 3)
+    }
+
+    /// PROTOCOL.md "Secure channel strict mode", The list hint: while the
+    /// agent list says strict mode, an agent with no pin gets no plaintext
+    /// socket at all, not even one each 30 seconds. A pin wins over it.
+    func testTheStrictHintOfTheAgentListOpensNoPlaintextSocketUntilItGoes() async throws {
+        let clock = TestClock()
+        let factory = SecureTransportFactory(
+            plain: plain,
+            keyring: keyring,
+            device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") },
+            now: { clock.now }
+        )
+        factory.strictMode.hintsRead([])
+        let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
+        factory.strictMode.setStrictHints([agent])
+
+        await assertRefused(factory.makeConnection(url: events), "while the hint holds")
+        clock.advance(by: .seconds(60))
+        await assertRefused(factory.makeConnection(url: events), "a minute later")
+
+        factory.strictMode.setStrictHints([])
+        _ = factory.makeConnection(url: events)
+        XCTAssertEqual(plain.connections.map(\.url), [events])
+
+        factory.strictMode.setStrictHints([agent])
+        try pin(for: user)
+        XCTAssertTrue(factory.makeConnection(url: events) is SecureWebSocketConnection)
+    }
+
+    /// A factory whose strict-hint timer ends only when the test releases the sleeper.
+    private func hintWaitFactory(sleeper: ManualSleeper) -> SecureTransportFactory {
+        SecureTransportFactory(
+            plain: plain,
+            keyring: keyring,
+            device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") },
+            sleeper: sleeper
+        )
+    }
+
+    private func firstEvent(of connection: any WebSocketTransportConnection) async -> WebSocketTransportEvent? {
+        for await event in connection.events {
+            return event
+        }
+        return nil
+    }
+
+    /// PROTOCOL.md "Secure channel strict mode": until the agent list of the
+    /// account answered once, a plaintext socket of an agent with no pin opens
+    /// nothing. Then the answer decides: a strict hint refuses the socket, no
+    /// hint opens it. The wait itself is no refusal.
+    func testAPlaintextSocketWaitsForTheFirstAgentListAndTheListDecides() async throws {
+        let sleeper = ManualSleeper()
+        defer { sleeper.release() }
+        let factory = hintWaitFactory(sleeper: sleeper)
+        let strict = try url("wss://relay.test/relay/ws/events/A1?token=t")
+        let notStrict = try url("wss://relay.test/relay/ws/events/A2?token=t")
+
+        let held = factory.makeConnection(url: strict)
+        let waiting = factory.makeConnection(url: notStrict)
+        held.start()
+        waiting.start()
+        XCTAssertFalse(factory.strictMode.hintsKnown)
+        XCTAssertTrue(plain.connections.isEmpty)
+
+        factory.strictMode.hintsRead([agent])
+
+        let refused = await firstEvent(of: held)
+        guard case .failed = refused else {
+            return XCTFail("expected a refused socket, got \(String(describing: refused))")
+        }
+        let socket = try await plain.connection(1)
+        XCTAssertEqual(socket.url, notStrict)
+        XCTAssertEqual(plain.connections.count, 1)
+    }
+
+    /// With no answer of the agent list, the wait ends after `maxHintWait` on
+    /// the gate's own timer: a list that cannot be read keeps no computer closed.
+    func testThePlaintextWaitEndsAfterFiveSecondsWithNoAgentList() async throws {
+        let sleeper = ManualSleeper()
+        let factory = hintWaitFactory(sleeper: sleeper)
+        let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
+        let waiting = factory.makeConnection(url: events)
+        waiting.start()
+
+        sleeper.release()
+
+        let socket = try await plain.connection(1)
+        XCTAssertEqual(socket.url, events)
+        XCTAssertEqual(sleeper.durations, [StrictModeGate.maxHintWait])
+        XCTAssertTrue(factory.strictMode.hintsKnown)
+    }
+
+    /// Another account signed in: its plaintext sockets wait again for its own
+    /// agent list, and that list decides.
+    func testAnotherAccountWaitsAgainForItsAgentList() async throws {
+        let sleeper = ManualSleeper()
+        defer { sleeper.release() }
+        let factory = hintWaitFactory(sleeper: sleeper)
+        let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
+        factory.strictMode.hintsRead([])
+
+        factory.strictMode.accountChanged()
+
+        XCTAssertFalse(factory.strictMode.hintsKnown)
+        let held = factory.makeConnection(url: events)
+        held.start()
+        guard plain.connections.isEmpty else {
+            return XCTFail("a plaintext socket opened before the list of the new account answered")
+        }
+        factory.strictMode.hintsRead([agent])
+        let refused = await firstEvent(of: held)
+        guard case .failed = refused else {
+            return XCTFail("expected a refused socket, got \(String(describing: refused))")
+        }
+        XCTAssertTrue(plain.connections.isEmpty)
     }
 
     /// Sign-out ends every wait: the next account starts with no held agent.

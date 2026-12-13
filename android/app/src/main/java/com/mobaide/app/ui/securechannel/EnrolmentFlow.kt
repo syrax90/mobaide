@@ -4,12 +4,15 @@ import com.mobaide.app.data.securechannel.EnrolResult
 import com.mobaide.app.data.securechannel.EnrolmentCodeCheck
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
 import com.mobaide.app.ui.agents.ParsedQrPairingPayload
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The dialog of one enrolment. No state holds a key or a secret. */
 sealed interface EnrolDialogState {
@@ -24,8 +27,13 @@ sealed interface EnrolDialogState {
         val newFingerprint: String,
     ) : EnrolDialogState
 
-    /** [afterPairing] is true when the same scan also paired the computer. */
-    data class Done(val agentName: String, val afterPairing: Boolean) : EnrolDialogState
+    /**
+     * [afterPairing] is true when the same scan also paired the computer.
+     * [otherDevices]: the account has other devices, which need an approval
+     * for this computer.
+     */
+    data class Done(val agentName: String, val afterPairing: Boolean, val otherDevices: Boolean = false) :
+        EnrolDialogState
 
     data class Failed(val message: String) : EnrolDialogState
 }
@@ -53,6 +61,7 @@ class EnrolmentFlow(
 
     private var pending: EnrolmentRequest? = null
     private var afterPairing = false
+    private var otherDevices: Deferred<Boolean>? = null
     private var job: Job? = null
 
     /** A scanned enrolment code: the code shown by `mobaide-agent devices add`. */
@@ -65,17 +74,22 @@ class EnrolmentFlow(
                 is EnrolmentCodeCheck.Accepted -> {
                     pending = EnrolmentRequest(code.agentId, check.agentName, code.agentKey, code.pairingSecret)
                     afterPairing = false
+                    otherDevices = null
                     run(replace = false)
                 }
             }
         }
     }
 
-    /** The second half of a pairing with a `MOBA2` code, when the computer is online. */
-    fun startAfterPairing(request: EnrolmentRequest) {
+    /**
+     * The second half of a pairing with a `MOBA2` code, when the computer is
+     * online. [otherDevices] reads whether the account has other devices.
+     */
+    fun startAfterPairing(request: EnrolmentRequest, otherDevices: Deferred<Boolean>? = null) {
         job?.cancel()
         pending = request
         afterPairing = true
+        this.otherDevices = otherDevices
         job = scope.launch { run(replace = false) }
     }
 
@@ -99,23 +113,51 @@ class EnrolmentFlow(
     private suspend fun run(replace: Boolean) {
         val request = pending ?: return
         _state.value = EnrolDialogState.Working(request.agentName)
-        val result = enrolment.enrol(request.agentId, request.agentKey, request.pairingSecret, replace)
-        _state.value = when (result) {
+        when (val result = enrolment.enrol(request.agentId, request.agentKey, request.pairingSecret, replace)) {
             EnrolResult.Enrolled -> {
                 pending = null
-                EnrolDialogState.Done(request.agentName, afterPairing)
+                showDone(request.agentName)
             }
-            is EnrolResult.ConfirmReplace -> EnrolDialogState.ConfirmReplace(
+            is EnrolResult.ConfirmReplace -> _state.value = EnrolDialogState.ConfirmReplace(
                 agentName = request.agentName,
                 savedFingerprint = result.savedFingerprint,
                 newFingerprint = result.newFingerprint,
             )
             is EnrolResult.Failed -> {
                 pending = null
-                EnrolDialogState.Failed(
+                _state.value = EnrolDialogState.Failed(
                     if (afterPairing) SecureChannelCopy.pairedNotEncrypted(result.message) else result.message,
                 )
             }
         }
+    }
+
+    /**
+     * The result never waits for the read of the other devices: it names
+     * them at once when the read is done, or later when it ends in time. A
+     * failed or slow read adds nothing.
+     */
+    private suspend fun showDone(agentName: String) {
+        val others = otherDevices.takeIf { afterPairing }
+        otherDevices = null
+        val done = EnrolDialogState.Done(agentName, afterPairing, others?.takeIf { it.isCompleted }?.answer() == true)
+        _state.value = done
+        if (others == null || others.isCompleted) return
+        scope.launch {
+            val found = withTimeoutOrNull(OTHER_DEVICES_WAIT_MS) { others.answer() } == true
+            if (found && _state.value == done) _state.value = done.copy(otherDevices = true)
+        }
+    }
+
+    private suspend fun Deferred<Boolean>.answer(): Boolean = try {
+        await()
+    } catch (e: CancellationException) {
+        if (isCancelled) false else throw e
+    } catch (e: Exception) {
+        false
+    }
+
+    private companion object {
+        const val OTHER_DEVICES_WAIT_MS = 5_000L
     }
 }

@@ -14,6 +14,20 @@ final class DeviceIdentityStoreTests: XCTestCase {
         XCTAssertNotNil(UUID(uuidString: first))
     }
 
+    /// The name goes to the relay, the device hello and "Approved by": a model
+    /// that the table does not know yet gets its generic name, never the raw
+    /// identifier.
+    func testADeviceNameIsAProductNameAndNeverTheModelIdentifier() {
+        XCTAssertEqual(DeviceModelNames.productName(for: "iPhone17,2"), "iPhone 16 Pro Max")
+        let unknown = [
+            ("iPhone99,1", "iPhone"), ("iPad99,1", "iPad"), ("iPod99,1", "iPod touch"),
+            ("arm64", "Apple device"), ("", "Apple device"),
+        ]
+        for (identifier, generic) in unknown {
+            XCTAssertEqual(DeviceModelNames.productName(for: identifier), generic, identifier)
+        }
+    }
+
     func testWiredAccessibilityIsThisDeviceOnly() {
         let keychain = InMemoryKeychainStore(accessibility: .afterFirstUnlockThisDeviceOnly)
         let store = DeviceIdentityStore(keychain: keychain)

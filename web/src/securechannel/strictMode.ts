@@ -12,8 +12,22 @@
  * After such an answer this device tries a plaintext connection to that agent
  * at most once in 30 seconds, for every connection and call together. Traffic
  * from the agent on a plaintext route, or a pin, ends the wait.
+ *
+ * The agent list also carries the mode that the relay stored, also for an
+ * agent that is offline (The list hint). While it says strict mode, this
+ * device opens no plaintext connection and sends no plaintext call to that
+ * agent, with no try every 30 seconds. With `false`, or no value from an
+ * older relay, the answers above decide again.
  */
+import {
+  QueryObserver,
+  hashKey,
+  type QueryClient,
+  type QueryObserverOptions,
+} from '@tanstack/react-query';
 import { create } from 'zustand';
+import { listAgents, type Agent } from '../api/agentRepository';
+import { queryKeys, wsBackedQueryOptions } from '../lib/queryKeys';
 import { onAgentSecurityChange, useSecureChannelStore } from './runtime';
 
 /** The `detail` of the relay's `403` on the proxy route. */
@@ -22,12 +36,20 @@ export const SECURE_CHANNEL_REQUIRED_DETAIL = 'secure_channel_required';
 /** At most one plaintext try to an agent in strict mode in this time. */
 export const PLAINTEXT_RETRY_MS = 30_000;
 
+/** At most this long a plaintext try waits for the first agent list of the account. */
+export const HINT_WAIT_MS = 5_000;
+
 interface StrictModeState {
   /** Agents that answered a plaintext try as an agent in strict mode. */
   refused: ReadonlySet<string>;
+  /** Agents whose entry in the agent list says `strict_mode: true`. */
+  hinted: ReadonlySet<string>;
 }
 
-export const useStrictModeStore = create<StrictModeState>()(() => ({ refused: new Set() }));
+export const useStrictModeStore = create<StrictModeState>()(() => ({
+  refused: new Set(),
+  hinted: new Set(),
+}));
 
 // Agent ID to the time from which the next plaintext try may go out.
 const nextTry = new Map<string, number>();
@@ -104,6 +126,156 @@ export function forgetStrictRefusals(agentId: string | null): void {
   }
   nextTry.delete(agentId);
   setRefused(agentId, false);
+}
+
+const hintListeners = new Set<(agentId: string) => void>();
+
+/**
+ * Called with the agent ID when the list hint of an agent that this device
+ * has no pin for changed, so that a channel that the hint held back connects
+ * again.
+ */
+export function onStrictHintChange(listener: (agentId: string) => void): () => void {
+  hintListeners.add(listener);
+  return () => {
+    hintListeners.delete(listener);
+  };
+}
+
+/** The agents whose entry in the agent list says strict mode. */
+export function setStrictModeHints(agentIds: Iterable<string>): void {
+  const next = new Set(agentIds);
+  const current = useStrictModeStore.getState().hinted;
+  const changed = [
+    ...[...next].filter((agentId) => !current.has(agentId)),
+    ...[...current].filter((agentId) => !next.has(agentId)),
+  ];
+  if (changed.length === 0) return;
+  useStrictModeStore.setState({ hinted: next });
+  for (const agentId of changed) {
+    if (pinnedOnThisDevice(agentId)) continue;
+    for (const listener of [...hintListeners]) listener(agentId);
+  }
+}
+
+/** Whether the list hint holds back an agent that this device has no pin for. */
+function holdsAnyHint(): boolean {
+  return [...useStrictModeStore.getState().hinted].some((agentId) => !pinnedOnThisDevice(agentId));
+}
+
+/**
+ * While a hint holds, the list is read again at this interval while the tab
+ * is visible, so a missed online notice cannot hold an agent back for long.
+ */
+const HINT_REFRESH_MS = 60_000;
+
+// Resolves once the agent list of the account was read, or the wait ended:
+// true when it waited.
+let hintWaiter: (() => Promise<boolean>) | null = null;
+
+/**
+ * Waits for the agent list of the account, at most `HINT_WAIT_MS`, so a page
+ * that just loaded does not try plaintext before it knows the hint. Resolves
+ * `true` when it waited: the caller then reads the pins again.
+ */
+export async function waitForStrictHints(): Promise<boolean> {
+  return (await hintWaiter?.()) ?? false;
+}
+
+/** Whether the list hint holds back every plaintext try to this agent: it says strict mode, and this device has no pin for it. */
+export function strictHintHolds(agentId: string): boolean {
+  return useStrictModeStore.getState().hinted.has(agentId) && !pinnedOnThisDevice(agentId);
+}
+
+/** {@link waitForStrictHints}, then {@link strictHintHolds}. */
+export async function strictHintHoldsBack(agentId: string): Promise<boolean> {
+  await waitForStrictHints();
+  return strictHintHolds(agentId);
+}
+
+/**
+ * Keep the list hints in step with the agent list in the query cache, which
+ * every screen reads. Until the list of the account has an answer, a
+ * plaintext try first asks for it, and waits at most `HINT_WAIT_MS`.
+ * Returns the stop; a new account gets a new watcher.
+ */
+export function watchAgentListForStrictHints(client: QueryClient): () => void {
+  const key = queryKeys.agents();
+  const hash = hashKey(key);
+  const apply = (): void => {
+    const agents = client.getQueryData<Agent[]>(key);
+    if (agents === undefined) return;
+    setStrictModeHints(agents.filter((agent) => agent.strictMode).map((agent) => agent.agentId));
+  };
+  apply();
+  let answered = client.getQueryData(key) !== undefined;
+  let first: Promise<void> | null = null;
+  const stopListening = client.getQueryCache().subscribe((event) => {
+    if (event.type !== 'updated' || event.query.queryHash !== hash) return;
+    if (event.action.type === 'success') {
+      answered = true;
+      apply();
+    } else if (event.action.type === 'error') {
+      answered = true;
+    }
+  });
+  // Keeps the list active while a hint holds (and only then), so that the
+  // online notice that the relay sends after each mode change reads it again
+  // on any page, and a held-back channel connects when the hint goes.
+  const keeperOptions: QueryObserverOptions<Agent[]> = {
+    queryKey: key,
+    queryFn: listAgents,
+    ...wsBackedQueryOptions,
+    enabled: () => holdsAnyHint(),
+    refetchInterval: () => (holdsAnyHint() ? HINT_REFRESH_MS : false),
+    // A background read: a failure must not show the error toast each minute.
+    meta: { silent: true },
+  };
+  const keeper = new QueryObserver<Agent[]>(client, keeperOptions);
+  const stopKeeping = keeper.subscribe(() => undefined);
+  // The observer reads `enabled` and the interval only when the query
+  // changes; a hint or a pin can change after that, so set them again.
+  const resync = (): void => {
+    keeper.setOptions(keeperOptions);
+  };
+  const stopHintSync = useStrictModeStore.subscribe((state, previous) => {
+    if (state.hinted !== previous.hinted) resync();
+  });
+  const stopPinSync = useSecureChannelStore.subscribe((state, previous) => {
+    if (state.pinned !== previous.pinned || state.pinnedElsewhere !== previous.pinnedElsewhere) {
+      resync();
+    }
+  });
+  const loader = async (): Promise<boolean> => {
+    if (answered) return false;
+    first ??= client
+      .fetchQuery({ queryKey: key, queryFn: listAgents, meta: { silent: true } })
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        answered = true;
+      });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      first,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, HINT_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    return true;
+  };
+  hintWaiter = loader;
+  return () => {
+    stopListening();
+    stopHintSync();
+    stopPinSync();
+    stopKeeping();
+    if (hintWaiter === loader) hintWaiter = null;
+    setStrictModeHints([]);
+  };
 }
 
 let stopWatching: (() => void) | null = null;

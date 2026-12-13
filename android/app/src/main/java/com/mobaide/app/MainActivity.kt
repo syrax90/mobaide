@@ -17,6 +17,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
@@ -43,6 +44,8 @@ import com.mobaide.app.notifications.SessionEventService
 import com.mobaide.app.ui.common.AppNotices
 import com.mobaide.app.ui.navigation.AppNavigation
 import com.mobaide.app.ui.review.InAppReviewManager
+import com.mobaide.app.ui.securechannel.EnrolmentPromptBlockers
+import com.mobaide.app.ui.securechannel.LocalEnrolmentPromptBlockers
 import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
 import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -231,9 +234,11 @@ class MainActivity : ComponentActivity() {
             }
             val secureChannelBlock by secureChannelLifecycle.connectedAgentBlock
                 .collectAsStateWithLifecycle(initialValue = null)
+            val enrolmentPromptBlockers = remember { EnrolmentPromptBlockers() }
             MobaideTheme(darkTheme = darkTheme) {
                 CompositionLocalProvider(
                     LocalSecureChannelBlock provides secureChannelBlock?.let(SecureChannelCopy::line),
+                    LocalEnrolmentPromptBlockers provides enrolmentPromptBlockers,
                 ) {
                     AppNotices(notices = chatForkWatcher.notices) {
                         AppNavigation(

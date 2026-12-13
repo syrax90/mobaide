@@ -9,6 +9,7 @@ import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.MobileTokenResponse
 import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.data.repository.DeviceRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
 import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
@@ -72,6 +73,7 @@ class AgentListViewModelSwitchTest {
                 every { it.snapshot } returns MutableStateFlow(SecureChannelSnapshot())
             },
             mockk<SecureChannelEnrolment>(relaxed = true),
+            mockk<DeviceRepository>(relaxed = true),
         )
     }
 

@@ -164,6 +164,28 @@ class TestDeviceList:
 
         assert DeviceList(tmp_path).all() == []
 
+    def test_a_new_hello_name_renames_the_record_at_once_and_returns_the_old_name(
+        self, tmp_path
+    ):
+        device_key = _device_key()
+        running_agent = DeviceList(tmp_path)
+        _enrol(running_agent, device_key, name="Apple iPhone17,2")
+        # A first touch: the next ones fall inside the write interval.
+        assert running_agent.touch(device_key, device_id=DEVICE_ID) is None
+
+        renamed = running_agent.touch(
+            device_key, device_id=DEVICE_ID, name="iPhone 16 Pro Max"
+        )
+        same_name = running_agent.touch(
+            device_key, device_id=DEVICE_ID, name="iPhone 16 Pro Max"
+        )
+        no_name = running_agent.touch(device_key, device_id=DEVICE_ID)
+
+        assert (renamed, same_name, no_name) == ("Apple iPhone17,2", None, None)
+        assert [record.name for record in DeviceList(tmp_path).all()] == [
+            "iPhone 16 Pro Max"
+        ]
+
     def test_a_device_that_pairs_again_keeps_one_record(self, tmp_path):
         device_key = _device_key()
         devices = DeviceList(tmp_path)

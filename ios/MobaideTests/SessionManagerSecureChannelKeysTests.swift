@@ -72,6 +72,36 @@ final class SessionManagerSecureChannelKeysTests: XCTestCase {
         }
     }
 
+    /// The computers that the enrolment prompt named and the notification name
+    /// cache (session titles, computer names) belong to the account: the
+    /// teardown that deletes the keys deletes them, a rejected token keeps them.
+    func testOnlyTheTeardownThatDeletesTheKeysDeletesThePromptNamesAndTheNotificationNames() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NotificationCache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = NotificationNameCacheFiles(folder: folder)
+        let sessionManager = SessionManager(
+            tokenStore: TokenStore(keychain: InMemoryKeychainStore()),
+            userIdentityStore: identity,
+            preferencesStore: SessionHarness.isolatedPreferencesStore(),
+            connectionStore: ConnectionStore(keychain: InMemoryKeychainStore()),
+            secureChannelKeys: keyring,
+            notificationNameCache: files
+        )
+        try makeKeys()
+        try keyring.addEnrolmentAsked(["A2"], userId: user)
+        try files.write(NotificationNameCache(agents: [agent: "Studio Mac"]), userId: user, onlyIf: { true })
+
+        await sessionManager.invalidateUserSession(.tokenRejected)
+        XCTAssertEqual(try keyring.enrolmentAskedAgents(userId: user), ["A2"])
+        XCTAssertEqual(files.read(userId: user)?.agents, [agent: "Studio Mac"])
+
+        await sessionManager.userLogout(rememberedUserId: user)
+
+        XCTAssertEqual(try keyring.enrolmentAskedAgents(userId: user), [])
+        XCTAssertNil(files.read(userId: user))
+    }
+
     /// After the server accepts an account deletion, the relay can close the
     /// user socket with 4010 before the app logs out. The identity is gone
     /// then, so the logout gets the user ID that was read before the request.

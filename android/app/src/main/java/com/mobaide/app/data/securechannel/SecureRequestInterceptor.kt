@@ -1,6 +1,7 @@
 package com.mobaide.app.data.securechannel
 
 import java.io.IOException
+import java.io.InterruptedIOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -89,6 +90,7 @@ class SecureRequestInterceptor(
             AgentRoute.Malformed -> return answer(request, SecureResponse.detail(503, BAD_ROUTE_DETAIL))
             is AgentRoute.Call -> route
         }
+        awaitStrictModeHints(chain, call.agentId)
         val params = try {
             dialer.paramsFor(call.agentId, Purpose.REQUESTS)
         } catch (e: SecureChannelBlockedException) {
@@ -135,6 +137,21 @@ class SecureRequestInterceptor(
             }
         } ?: throw IOException("Canceled")
         return answer(request, explained(secureRequest, response))
+    }
+
+    // The pins are read after this wait: a pin can come meanwhile.
+    private fun awaitStrictModeHints(chain: Interceptor.Chain, agentId: String) {
+        val gate = strictMode ?: return
+        while (true) {
+            val wait = gate.strictHintWaitMs(agentId)
+            if (wait <= 0L) return
+            if (chain.call().isCanceled()) throw IOException("Canceled")
+            try {
+                Thread.sleep(minOf(wait, CANCEL_POLL_MS))
+            } catch (e: InterruptedException) {
+                throw InterruptedIOException("Canceled")
+            }
+        }
     }
 
     private fun plaintext(chain: Interceptor.Chain, agentId: String): Response {

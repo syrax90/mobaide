@@ -2244,6 +2244,41 @@ class TestAgentApprovalTicketsMigration:
         await db.close()
 
 
+class TestAgentStrictModeMigration:
+    async def test_v29_adds_the_column_and_keeps_the_agents(self, tmp_path):
+        db_path = str(tmp_path / "pre_v29.db")
+        db = Database(db_path)
+        await db.connect()
+        owner = await _create_test_user(db)
+        agent_id, raw_token = await db.register_agent("legacy", owner)
+        await db.update_agent_handshake_info(
+            agent_id, "0.9.0", 8, supports_device_orders=True,
+            supports_approval_tickets=True,
+        )
+        # Simulate a v28 on-disk schema: drop the new column and roll
+        # user_version back so reopening replays the v29 block.
+        await db.conn.execute("ALTER TABLE agents DROP COLUMN strict_mode")
+        await db.conn.execute("PRAGMA user_version = 28")
+        await db.conn.commit()
+        await db.close()
+
+        db = Database(db_path)
+        await db.connect()
+        cursor = await db.conn.execute("PRAGMA user_version")
+        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path)
+        agent = await db.get_agent(agent_id)
+        # Pre-existing agents are listed as compatible until their next
+        # handshake or mode notice says otherwise.
+        assert (
+            agent["name"], agent["agent_version"], agent["supports_device_orders"],
+            agent["supports_approval_tickets"], agent["strict_mode"],
+        ) == ("legacy", "0.9.0", 1, 1, 0)
+        assert await db.verify_agent_token(agent_id, raw_token) is True
+        await db.set_agent_strict_mode(agent_id, True)
+        assert (await db.get_agent(agent_id))["strict_mode"] == 1
+        await db.close()
+
+
 class TestDeviceTokenRevocationMigration:
     async def test_v22_creates_and_backfills_the_revocation_table(self, tmp_path):
         db_path = str(tmp_path / "pre_v22.db")

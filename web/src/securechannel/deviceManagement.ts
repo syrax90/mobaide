@@ -153,12 +153,14 @@ function removeOutcome(result: OrderResult): RemoveOutcome {
  * Remove one device key from this agent's list. Like every remove order, it
  * waits in the queue when it gets no answer, or an answer that keeps it. No
  * capability gate here: the agent served this list, so it takes orders.
+ * `deviceName` (the name of that record) names a waiting order.
  */
 export async function removeSecureDevice(
   agentId: string,
   deviceKey: string,
   orderedAt: number,
   online: boolean,
+  deviceName?: string | null,
 ): Promise<RemoveOutcome> {
   if (!HEX_KEY_PATTERN.test(deviceKey) || !Number.isSafeInteger(orderedAt)) {
     throw new RangeError('device_key or ordered_at has a wrong form');
@@ -169,6 +171,8 @@ export async function removeSecureDevice(
       ORDER_PATHS.remove,
       { device_key: deviceKey, ordered_at: orderedAt },
       online,
+      undefined,
+      deviceName,
     ),
   );
 }
@@ -270,6 +274,8 @@ export function removedEverywhere(results: readonly ComputerRemoval<unknown>[]):
  * A computer that can use the secure channel (`canSecure`) and has no pinned
  * key here, also when the keys cannot be read, gets no order and the result
  * `notPinned`: it can still list the device.
+ *
+ * `deviceName` (the name in the account's device list) names a waiting order.
  */
 export async function orderAccountDeviceRemoval<
   T extends { agentId: string; online: boolean; supportsDeviceOrders?: boolean; canSecure?: boolean },
@@ -278,6 +284,7 @@ export async function orderAccountDeviceRemoval<
   ownDeviceId: string,
   computers: readonly T[],
   orderedAt: number,
+  deviceName?: string | null,
 ): Promise<ComputerRemoval<T>[]> {
   const target = deviceId.toLowerCase();
   if (target === ownDeviceId.toLowerCase() || !isValidDeviceId(target)) return [];
@@ -301,6 +308,7 @@ export async function orderAccountDeviceRemoval<
           { device_id: target, ordered_at: orderedAt },
           computer.online,
           computer.supportsDeviceOrders,
+          deviceName,
         );
         return { computer, outcome: removeOutcome(result) };
       } catch {

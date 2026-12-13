@@ -269,6 +269,24 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
         try? store?.removeApprovalTicket(userId: userId, agentId: agentId, matching: ticket)
     }
 
+    // MARK: - Enrolment prompt
+
+    /// The agents that the enrolment prompt of one account already named.
+    /// Stored next to the keys, so the sign-out that deletes them deletes it too.
+    func enrolmentAskedAgents(userId: String) throws -> Set<String> {
+        guard let store, WireID.isValidUserId(userId), finishPendingDeletions() else {
+            throw SecureChannelKeyStore.StoreError.unreadable
+        }
+        return try store.enrolmentAsked(userId: userId)
+    }
+
+    func addEnrolmentAsked(_ agentIds: Set<String>, userId: String) throws {
+        guard let store, WireID.isValidUserId(userId), finishPendingDeletions() else {
+            throw SecureChannelKeyStore.StoreError.unreadable
+        }
+        try store.addEnrolmentAsked(agentIds, userId: userId)
+    }
+
     /// While an agent is in this set, `access` blocks every other connection to it.
     func beginEnrolment(agentId: String) {
         enrolling.withLock { _ = $0.insert(agentId) }
@@ -322,7 +340,8 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
             guard try store.deviceKey(userId: userId) == nil,
                   try store.pinnedAgentKeys(userId: userId).isEmpty,
                   try store.approvalTickets(userId: userId).isEmpty,
-                  store.orderStateDeleted(userId: userId)
+                  store.orderStateDeleted(userId: userId),
+                  store.enrolmentAskedDeleted(userId: userId)
             else { return false }
             let owners = try pinOwners()
             let remaining = owners.mapValues { $0.filter { $0 != userId } }.filter { !$0.value.isEmpty }

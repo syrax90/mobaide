@@ -190,6 +190,11 @@
             "title": "Online",
             "type": "boolean"
           },
+          "strict_mode": {
+            "default": false,
+            "title": "Strict Mode",
+            "type": "boolean"
+          },
           "supports_approval_tickets": {
             "default": false,
             "title": "Supports Approval Tickets",

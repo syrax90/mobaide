@@ -18,6 +18,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -73,6 +77,21 @@ enum class RemovalStatus {
 
     /** This device has no pinned key for the computer under this account: no order went to it. */
     NO_KEY,
+}
+
+/**
+ * One entry of the order queue of the signed-in account, ready to show.
+ * [deviceName] is null for an entry from before the name was kept, and
+ * [agentName] for a computer that the agent list does not name.
+ */
+data class WaitingOrder(
+    val requestId: String,
+    val kind: Kind,
+    val deviceName: String?,
+    val agentName: String?,
+    val createdAtMs: Long,
+) {
+    enum class Kind { ADD, REMOVE }
 }
 
 /** What one computer did with the remove order of an account device removal. */
@@ -212,11 +231,32 @@ class SecureOrders(
     }
 
     /**
+     * The order queue of the signed-in account, in queue order, with the
+     * names of the computers from the agent list. It follows the queue: an
+     * entry leaves when it is sent, dropped or too old. An entry with an
+     * order path that is not an add or a remove is left out.
+     */
+    fun waitingOrders(): Flow<List<WaitingOrder>> =
+        combine(store.changes, agentRepository.observeAgents()) { _, agents ->
+            val userId = validUserId() ?: return@combine emptyList()
+            val names = agents.associate { it.agent_id to it.name }
+            liveOrders(userId).mapNotNull { entry ->
+                val kind = when (entry.path) {
+                    SecureOrderPaths.DEVICES -> WaitingOrder.Kind.ADD
+                    SecureOrderPaths.REMOVE -> WaitingOrder.Kind.REMOVE
+                    else -> return@mapNotNull null
+                }
+                WaitingOrder(entry.request_id, kind, entry.device_name, names[entry.agent_id], entry.created_at)
+            }
+        }.flowOn(io).distinctUntilChanged()
+
+    /**
      * Puts an add or remove order in the queue of the signed-in account and
      * sends the queue of [agentId] when the agent is online. [OrderResult.Queued]
      * when the order is still in the queue after that. [checkCapability] is
      * false only for a remove from the device list that the agent served
-     * itself: that agent takes orders.
+     * itself: that agent takes orders. [deviceName] names the device of the
+     * order in the list of waiting orders; it is never sent.
      */
     suspend fun sendOrQueue(
         agentId: String,
@@ -224,11 +264,12 @@ class SecureOrders(
         body: JsonElement,
         requestId: String = newRequestId(),
         checkCapability: Boolean = true,
+        deviceName: String? = null,
     ): OrderResult {
         val userId = validUserId() ?: return OrderResult.NotSent(SecureRequestInterceptor.NO_ACCOUNT_DETAIL)
         // Such an agent cannot read the order, now or later. An agent with no entry in the list counts as before.
         if (checkCapability && cannotReadOrdersAfterRefresh(agentId)) return OrderResult.UpdateComputer
-        val entry = QueuedOrder(agentId, path, body, requestId, nowMs())
+        val entry = QueuedOrder(agentId, path, body, requestId, nowMs(), deviceName?.takeIf { it.isNotBlank() })
         val answer = CompletableDeferred<SecureResponse>()
         answers[entry.request_id] = answer
         try {
@@ -249,13 +290,16 @@ class SecureOrders(
     }
 
     /**
-     * The account removed the relay device [deviceId]: each agent with a pinned
-     * key of this account gets a remove order, now or from the queue.
-     * [orderedAt] is when the user gave the order (Unix seconds). It runs on
-     * the app scope, so it ends also when the screen that asked closes; the
-     * result is the outcome for each computer.
+     * The account removed the relay device [deviceId], named [deviceName]:
+     * each agent with a pinned key of this account gets a remove order, now or
+     * from the queue. [orderedAt] is Unix seconds. It runs on the app scope,
+     * so it also ends when the screen closes.
      */
-    fun removeFromAgents(deviceId: String, orderedAt: Long): Deferred<List<ComputerRemoval>> = scope.async {
+    fun removeFromAgents(
+        deviceId: String,
+        orderedAt: Long,
+        deviceName: String? = null,
+    ): Deferred<List<ComputerRemoval>> = scope.async {
         if (!isRelayDeviceId(deviceId)) return@async emptyList()
         val body = buildJsonObject {
             put("device_id", deviceId.lowercase(Locale.ROOT))
@@ -277,7 +321,7 @@ class SecureOrders(
             .map { ComputerRemoval(it.agent_id, it.name, RemovalStatus.NO_KEY) }
         agentIds.map { agentId ->
             async {
-                val result = sendOrQueue(agentId, SecureOrderPaths.REMOVE, body)
+                val result = sendOrQueue(agentId, SecureOrderPaths.REMOVE, body, deviceName = deviceName)
                 removalOf(agentId, names[agentId] ?: agentId, result)
             }
         }.awaitAll() + noKey

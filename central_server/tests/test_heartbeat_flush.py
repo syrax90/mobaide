@@ -174,7 +174,8 @@ class TestDisconnectFlush:
         broadcasts: list[tuple[str, bool]] = []
 
         def _record_status(
-            routing, user_id, agent_id, *, online, agent_protocol_version=None
+            routing, user_id, agent_id, *, online, agent_protocol_version=None,
+            strict_mode=False,
         ):
             broadcasts.append((agent_id, online))
 

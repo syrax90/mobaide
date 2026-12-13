@@ -809,6 +809,50 @@ export async function accountDeviceKey(): Promise<
 }
 
 /**
+ * The agents that the prompt of a device without a key already named for the
+ * signed-in account (PROTOCOL.md "Secure channel client rules"). `null` when
+ * the keys are not loaded, cannot be read, or the read fails: then no prompt.
+ */
+export async function readAskedAgents(): Promise<{
+  userId: string;
+  asked: ReadonlySet<string>;
+} | null> {
+  const keys = await accountDeviceKey();
+  if (keys.kind !== 'ready') return null;
+  try {
+    const asked = await keys.store.askedAgents(keys.userId);
+    return signedInUserId() === keys.userId ? { userId: keys.userId, asked } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Add agents to that set, next to the keys of the account. `false` when the
+ * account signed out or changed meanwhile, or the store refused the write.
+ */
+export async function markAgentsAsked(userId: string, agentIds: readonly string[]): Promise<boolean> {
+  const active = runtime;
+  if (active === null) return false;
+  const keys = await accountDeviceKey();
+  if (keys.kind !== 'ready' || keys.userId !== userId) return false;
+  const stillThisAccount = accountGuard(active, userId);
+  return queued(async () => {
+    if (!stillThisAccount()) return false;
+    try {
+      await keys.store.addAskedAgents(
+        userId,
+        agentIds.filter((agentId) => isValidAgentId(agentId)),
+        keys.deviceKey.publicKey,
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
  * Hold every other connection to an agent until its enrolment connection is
  * complete. Returns the release; call it exactly once.
  */

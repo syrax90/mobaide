@@ -44,6 +44,9 @@ protocol AgentRequestSecuring: Sendable {
         relayServerURL: String,
         token: String
     ) async throws -> AgentChannelResponse
+    /// For the proxy route: waits until the strict mode hints of the agent
+    /// list are known. True when it waited.
+    func waitForStrictHints() async -> Bool
     /// For the proxy route: false while an agent in strict mode waits for its
     /// next plaintext attempt (`StrictModeGate`).
     func claimPlaintextAttempt(agentId: String) -> Bool
@@ -52,6 +55,7 @@ protocol AgentRequestSecuring: Sendable {
 }
 
 extension AgentRequestSecuring {
+    func waitForStrictHints() async -> Bool { false }
     func claimPlaintextAttempt(agentId: String) -> Bool { true }
     func notePlaintextAnswer(agentId: String, refused: Bool) {}
 }
@@ -434,6 +438,10 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
         token: String
     ) async throws -> AgentChannelResponse {
         try await channel(agentId: agentId, relayServerURL: relayServerURL).send(request, token: token)
+    }
+
+    func waitForStrictHints() async -> Bool {
+        await transports.strictMode.waitForHints()
     }
 
     func claimPlaintextAttempt(agentId: String) -> Bool {

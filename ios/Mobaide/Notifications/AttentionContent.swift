@@ -2,16 +2,20 @@ import Foundation
 
 /// Attention reason → notification copy (port of Android
 /// `AttentionNotifier.contentFor`). The label fallback and per-reason strings
-/// mirror Android byte-for-byte so both platforms alert identically.
+/// mirror Android byte-for-byte so both platforms alert identically. The words
+/// themselves live in `AttentionText`, which the notification service
+/// extension shares.
 enum AttentionContent {
-    static let fallbackLabel = "Claude session"
+    static let fallbackLabel = AttentionText.fallbackLabel
 
     /// `title` (non-blank) → `project_name` (non-blank) → a label naming the
     /// session's kind ("Codex session", …).
     static func label(for session: SessionResponse) -> String {
-        if let title = session.title, !title.isBlank { return title }
-        if let workspaceName = session.workspace_name, !workspaceName.isBlank { return workspaceName }
-        return kindFallbackLabel(session)
+        AttentionText.label(
+            title: session.title,
+            workspaceName: session.workspace_name,
+            kindLabel: kindFallbackLabel(session)
+        )
     }
 
     /// An absent `kind` decodes as `.claude`, which is right: an agent too old
@@ -38,46 +42,13 @@ enum AttentionContent {
     /// is absent/unrecognized — in which case no notification is posted
     /// (parity with `AttentionNotifier` returning null).
     static func content(for session: SessionResponse) -> (title: String, body: String)? {
-        let label = label(for: session)
-        switch session.attention {
-        case "awaiting_permission":
-            return ("Permission needed", permissionBody(label: label, request: session.attention_request))
-        case "awaiting_os_permission":
-            return (
-                "Action needed on your Mac",
-                "\(label) is paused — your Mac is asking to allow file access. Approve it on the Mac to continue."
-            )
-        case "turn_finished":
-            return ("Your move", "\(label) finished its turn — tap to continue")
-        case "turn_failed":
-            return ("Turn failed", "\(label) hit an error — tap to see what happened")
-        case "ended":
-            let suffix = session.exit_reason.flatMap { $0.isBlank ? nil : " (\($0))" } ?? ""
-            return ("Session ended\(suffix)", label)
-        default:
-            return nil
-        }
-    }
-
-    /// What a chat request asks for, by its ACP tool kind. The server's
-    /// `push/content.py` sends the same words over APNs.
-    static let permissionPhrases: [String: String] = [
-        "execute": "wants to run a command",
-        "edit": "wants to edit files",
-        "delete": "wants to delete files",
-        "move": "wants to move files",
-        "read": "wants to read files",
-        "search": "wants to search files",
-        "fetch": "wants to fetch from the web",
-    ]
-
-    /// "<label> wants to run a command", then the request's own title on a
-    /// second line. A local alert only: an APNs alert never carries the title.
-    static func permissionBody(label: String, request: AttentionRequest?) -> String {
-        guard let request else { return "\(label) is waiting for your approval" }
-        let phrase = permissionPhrases[request.tool_kind] ?? "is waiting for your approval"
-        let title = request.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return title.isEmpty ? "\(label) \(phrase)" : "\(label) \(phrase)\n\(title)"
+        AttentionText.content(
+            reason: session.attention,
+            label: label(for: session),
+            toolKind: session.attention_request?.tool_kind,
+            requestTitle: session.attention_request?.title,
+            exitReason: session.exit_reason
+        )
     }
 
     /// Sessions whose attention warrants a notification — the "attention set"

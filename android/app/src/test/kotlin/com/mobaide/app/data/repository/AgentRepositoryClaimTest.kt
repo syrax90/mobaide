@@ -50,6 +50,7 @@ class AgentRepositoryClaimTest {
         val centralApi = mockk<CentralApi>(relaxed = true)
         val userIdentityStore = mockk<UserIdentityStore>()
         every { userIdentityStore.getUserAccessToken() } returns userToken
+        every { userIdentityStore.getUserId() } returns "user-1"
         return Fixture(
             repo = AgentRepository(centralApi, userIdentityStore),
             centralApi = centralApi,

@@ -2,6 +2,7 @@
  * The one encryption state that the app shows for a computer, from the keys of
  * this device and from what its connections learned inside the channel.
  */
+import { useMemo } from 'react';
 import {
   useSecureChannelStore,
   KEY_CHANGED_AFTER_FAILURES,
@@ -74,6 +75,8 @@ export interface EncryptionFacts {
   handshakeFailures: ReadonlyMap<string, number>;
   /** Agents with no pin whose relay said "strict mode" (a hint: it selects text only). */
   strictRequired?: ReadonlySet<string>;
+  /** Agents whose entry in the agent list says strict mode (a hint: a pin wins). */
+  strictHinted?: ReadonlySet<string>;
 }
 
 const SECURE_CHANNEL_MIN_PROTOCOL_VERSION = 8;
@@ -89,7 +92,12 @@ export function agentEncryption(agent: EncryptionSubject, facts: EncryptionFacts
   const fingerprint = facts.pinned.get(agent.agentId);
   if (fingerprint === undefined) {
     if (facts.pinnedElsewhere?.has(agent.agentId) === true) return { kind: 'otherAccount' };
-    if (facts.strictRequired?.has(agent.agentId) === true) return { kind: 'strictRequired' };
+    if (
+      facts.strictRequired?.has(agent.agentId) === true ||
+      facts.strictHinted?.has(agent.agentId) === true
+    ) {
+      return { kind: 'strictRequired' };
+    }
     return supportsSecureChannel(agent.agentProtocolVersion)
       ? { kind: 'canSecure' }
       : { kind: 'updateComputer' };
@@ -147,7 +155,8 @@ export function isBlockingEncryption(state: AgentEncryption): boolean {
   );
 }
 
-export function useAgentEncryption(agent: EncryptionSubject): AgentEncryption {
+/** What this device knows about every computer, for `agentEncryption`. */
+export function useEncryptionFacts(): EncryptionFacts {
   const keys = useSecureChannelStore((state) => state.keys);
   const pinned = useSecureChannelStore((state) => state.pinned);
   const pinnedElsewhere = useSecureChannelStore((state) => state.pinnedElsewhere);
@@ -158,16 +167,37 @@ export function useAgentEncryption(agent: EncryptionSubject): AgentEncryption {
   const approvalRefused = useSecureChannelStore((state) => state.approvalRefused);
   const handshakeFailures = useSecureChannelStore((state) => state.handshakeFailures);
   const strictRequired = useStrictModeStore((state) => state.refused);
-  return agentEncryption(agent, {
-    keys,
-    pinned,
-    pinnedElsewhere,
-    notEnrolled,
-    browsersRefused,
-    approvalPending,
-    approvalTickets,
-    approvalRefused,
-    handshakeFailures,
-    strictRequired,
-  });
+  const strictHinted = useStrictModeStore((state) => state.hinted);
+  return useMemo(
+    () => ({
+      keys,
+      pinned,
+      pinnedElsewhere,
+      notEnrolled,
+      browsersRefused,
+      approvalPending,
+      approvalTickets,
+      approvalRefused,
+      handshakeFailures,
+      strictRequired,
+      strictHinted,
+    }),
+    [
+      keys,
+      pinned,
+      pinnedElsewhere,
+      notEnrolled,
+      browsersRefused,
+      approvalPending,
+      approvalTickets,
+      approvalRefused,
+      handshakeFailures,
+      strictRequired,
+      strictHinted,
+    ],
+  );
+}
+
+export function useAgentEncryption(agent: EncryptionSubject): AgentEncryption {
+  return agentEncryption(agent, useEncryptionFacts());
 }

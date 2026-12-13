@@ -81,6 +81,8 @@ import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.securechannel.stateOf
 import com.mobaide.app.ui.securechannel.AgentSecurityAction
 import com.mobaide.app.ui.securechannel.AgentSecurityLine
+import com.mobaide.app.ui.securechannel.BlockEnrolmentPrompt
+import com.mobaide.app.ui.securechannel.EnrolDialogState
 import com.mobaide.app.ui.securechannel.EnrolmentDialogs
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -144,6 +146,19 @@ fun AgentListScreen(
             viewModel.clearError()
         }
     }
+
+    BlockEnrolmentPrompt(
+        active = uiState.qrPairing != QrPairingState.Idle ||
+            uiState.deviceCodePairing != DeviceCodePairingState.Idle ||
+            uiState.enrol != EnrolDialogState.Hidden ||
+            uiState.isScannerLaunching ||
+            secureSteps != null ||
+            showPasteBox ||
+            uiState.addDialogState != AddAgentDialogState.Hidden ||
+            uiState.reRegisterDialogState != ReRegisterDialogState.Hidden ||
+            uiState.deleteConfirmAgent != null ||
+            uiState.showInstallSheet,
+    )
 
     PixelScaffold(
         topBar = {
@@ -821,7 +836,7 @@ private fun AgentCard(
                 }
             }
 
-            if (isConnected) {
+            if (isConnected && agent.online && security?.isBlocking != true) {
                 Icon(
                     Icons.Default.CheckCircle,
                     contentDescription = "Connected",

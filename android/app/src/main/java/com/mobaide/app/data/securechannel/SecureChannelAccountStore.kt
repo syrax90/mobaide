@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.mobaide.app.data.auth.EncryptedPrefsFiles
 import com.mobaide.app.data.auth.openEncryptedPrefs
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -16,7 +20,9 @@ import kotlinx.serialization.json.JsonElement
  * One order that did not reach its agent ("Secure channel order queue" in
  * PROTOCOL.md). [created_at] is in Unix milliseconds. It goes out again with
  * the same [request_id], so an order that the agent ran before its answer was
- * lost gets `409` and leaves the queue.
+ * lost gets `409` and leaves the queue. [device_name] names the device that
+ * the order adds or removes, for the list of waiting orders: it stays on this
+ * device and is never sent.
  */
 @Serializable
 data class QueuedOrder(
@@ -25,13 +31,15 @@ data class QueuedOrder(
     val body: JsonElement,
     val request_id: String,
     val created_at: Long,
+    val device_name: String? = null,
 )
 
 /**
  * The secure channel state of each account that is not a key: the order
- * queue, the agents that wait for an approval ("Approval on the way") and the
- * reasons of refused approvals. It holds no secret and no ticket, but device
- * keys and device IDs, so it is an encrypted file too.
+ * queue, the agents that wait for an approval ("Approval on the way"), the
+ * reasons of refused approvals and the computers that the enrolment prompt
+ * named already. It holds no secret and no ticket, but device keys and device
+ * IDs, so it is an encrypted file too.
  *
  * An explicit sign-out and an account deletion delete an account's state
  * together with its keys (see [SecureChannelManager.deleteAccountKeys]).
@@ -46,6 +54,11 @@ class SecureChannelAccountStore(open: () -> SharedPreferences) {
     private val json = Json { ignoreUnknownKeys = true }
     private val ordersSerializer = ListSerializer(QueuedOrder.serializer())
     private val marksSerializer = MapSerializer(String.serializer(), String.serializer())
+    private val askedSerializer = ListSerializer(String.serializer())
+    private val _changes = MutableStateFlow(0L)
+
+    /** Moves after each write of the queue or of the asked computers: a reader of them reads again. */
+    val changes: StateFlow<Long> = _changes.asStateFlow()
 
     /** The queue of the account. An entry that does not parse is dropped; the others stay. */
     fun orders(userId: String): List<QueuedOrder> = synchronized(lock) {
@@ -65,6 +78,7 @@ class SecureChannelAccountStore(open: () -> SharedPreferences) {
         val editor = prefs.edit()
         if (orders.isEmpty()) editor.remove(name) else editor.putString(name, json.encodeToString(ordersSerializer, orders))
         if (!editor.commit()) throw IllegalStateException("the order queue could not be written")
+        _changes.update { it + 1 }
     }
 
     /** Agent ID → the name of the device whose approval has not reached that agent yet. */
@@ -92,9 +106,40 @@ class SecureChannelAccountStore(open: () -> SharedPreferences) {
         editor.apply()
     }
 
+    /**
+     * The agent IDs that the enrolment prompt of the account named already.
+     * Null when the stored value does not parse: then no prompt shows.
+     */
+    fun askedAgents(userId: String): Set<String>? = synchronized(lock) {
+        val stored = prefs.getString(askedName(userId), null) ?: return emptySet()
+        try {
+            json.decodeFromString(askedSerializer, stored).toSet()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Adds agents to the asked set of the account. Synchronous: a computer
+     * that the prompt named must not be named again after a restart. Throws
+     * when the set cannot be read or written.
+     */
+    fun addAskedAgents(userId: String, agentIds: Collection<String>): Unit = synchronized(lock) {
+        val asked = checkNotNull(askedAgents(userId)) { "the asked computers cannot be read" }
+        val editor = prefs.edit().putString(askedName(userId), json.encodeToString(askedSerializer, (asked + agentIds).sorted()))
+        if (!editor.commit()) throw IllegalStateException("the asked computers could not be written")
+        _changes.update { it + 1 }
+    }
+
     /** Synchronous: a sign-out must not leave an account's orders behind. */
     fun deleteAccount(userId: String): Boolean = synchronized(lock) {
-        prefs.edit().remove(ordersName(userId)).remove(marksName(userId)).remove(refusalsName(userId)).commit()
+        prefs.edit()
+            .remove(ordersName(userId))
+            .remove(marksName(userId))
+            .remove(refusalsName(userId))
+            .remove(askedName(userId))
+            .commit()
+            .also { _changes.update { it + 1 } }
     }
 
     // A value that does not parse is dropped: the queue can lose an order, never block the app.
@@ -112,6 +157,7 @@ class SecureChannelAccountStore(open: () -> SharedPreferences) {
         fun ordersName(userId: String) = "orders\n" + checked(userId)
         fun marksName(userId: String) = "approvals\n" + checked(userId)
         fun refusalsName(userId: String) = "refusals\n" + checked(userId)
+        fun askedName(userId: String) = "asked\n" + checked(userId)
 
         fun checked(id: String): String {
             require(id.isNotEmpty() && '\n' !in id) { "an ID is not empty and holds no line feed" }

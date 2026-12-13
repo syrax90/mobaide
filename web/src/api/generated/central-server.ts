@@ -1302,6 +1302,11 @@ export interface components {
             /** Online */
             online: boolean;
             /**
+             * Strict Mode
+             * @default false
+             */
+            strict_mode: boolean;
+            /**
              * Supports Approval Tickets
              * @default false
              */

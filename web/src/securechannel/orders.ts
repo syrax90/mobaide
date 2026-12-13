@@ -4,13 +4,63 @@
  * One that the agent cannot take now waits in the queue of the account, and
  * goes out in order when a `requests` connection to that agent opens.
  */
-import type { OrderPath, OrderQueueStore, QueuedOrder } from './orderQueue';
+import { useSyncExternalStore } from 'react';
+import {
+  ORDER_QUEUE_KEY,
+  type OrderPath,
+  type OrderQueueStore,
+  type QueuedOrder,
+} from './orderQueue';
 import { isAgentAnswer, randomRequestId, type AgentResponse } from './requestChannel';
 import { onRequestChannelOpen, sendAgentRequest } from './requestTransport';
-import { signedInUserId } from './runtime';
+import { signedInUserId, useSecureChannelStore } from './runtime';
 
 let queue: OrderQueueStore | null = null;
 let stopListening: (() => void) | null = null;
+let stopQueueEvents: (() => void) | null = null;
+const queueListeners = new Set<() => void>();
+
+function queueChanged(): void {
+  for (const listener of [...queueListeners]) listener();
+}
+
+/**
+ * Called each time the queue of the signed-in account may have changed: an
+ * entry came or went on this page or in another tab, or the account changed.
+ */
+export function onOrderQueueChange(listener: () => void): () => void {
+  queueListeners.add(listener);
+  // Another account loads its own keys, and has its own queue.
+  const stopAccount = useSecureChannelStore.subscribe((state, previous) => {
+    if (state.keys !== previous.keys) listener();
+  });
+  return () => {
+    queueListeners.delete(listener);
+    stopAccount();
+  };
+}
+
+let snapshot: { userId: string | null; ids: string; orders: readonly QueuedOrder[] } | null =
+  null;
+
+/**
+ * The entries of the signed-in account, oldest first. The same array while
+ * the entries stay the same, so a screen can follow it with
+ * `onOrderQueueChange`.
+ */
+export function queuedOrdersSnapshot(): readonly QueuedOrder[] {
+  const userId = signedInUserId();
+  const orders = queue === null || userId === null ? [] : queue.read(userId);
+  const ids = orders.map((order) => order.request_id).join('\n');
+  if (snapshot?.userId !== userId || snapshot.ids !== ids) snapshot = { userId, ids, orders };
+  return snapshot.orders;
+}
+
+/** The orders that wait in the queue of the signed-in account, kept in step with it. */
+export function useQueuedOrders(): readonly QueuedOrder[] {
+  return useSyncExternalStore(onOrderQueueChange, queuedOrdersSnapshot);
+}
+
 // One run of the queue for each account and agent: two runs would send the
 // same request ID at once, and the second would read as "duplicate".
 const flushing = new Set<string>();
@@ -23,6 +73,16 @@ export function installOrderQueue(store: OrderQueueStore | null): void {
   stopListening = onRequestChannelOpen((agentId) => {
     void flushOrders(agentId);
   });
+  // Another tab of this browser changed the queue.
+  stopQueueEvents?.();
+  const onStorage = (event: StorageEvent): void => {
+    if (event.key === null || event.key === ORDER_QUEUE_KEY) queueChanged();
+  };
+  if (typeof window !== 'undefined') window.addEventListener('storage', onStorage);
+  stopQueueEvents = () => {
+    if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage);
+  };
+  queueChanged();
 }
 
 /**
@@ -60,6 +120,7 @@ export function onOrderKept(listener: (agentId: string) => void): () => void {
 function keep(userId: string, order: QueuedOrder): boolean {
   const saved = queue !== null && queue.append(userId, order);
   if (saved) {
+    queueChanged();
     for (const listener of [...keptListeners]) listener(order.agent_id);
   }
   return saved;
@@ -86,6 +147,9 @@ export type OrderResult =
  * `supportsDeviceOrders` is the agent's entry in the agent list; leave it out
  * when the list has no entry for the agent. `false`: that agent cannot read the
  * order, now or later, so none is sent or queued.
+ *
+ * `deviceName` names the device that the order adds or removes in the list of
+ * waiting orders. It stays in the queue entry and is never sent.
  */
 export async function sendOrder(
   agentId: string,
@@ -93,6 +157,7 @@ export async function sendOrder(
   body: Record<string, unknown>,
   online: boolean,
   supportsDeviceOrders?: boolean,
+  deviceName?: string | null,
 ): Promise<OrderResult> {
   if (supportsDeviceOrders === false) return { kind: 'updateComputer' };
   const userId = signedInUserId();
@@ -102,6 +167,9 @@ export async function sendOrder(
     body,
     request_id: randomRequestId(),
     created_at: Date.now(),
+    ...(deviceName === undefined || deviceName === null || deviceName.trim() === ''
+      ? {}
+      : { device_name: deviceName }),
   };
   if (!online) {
     if (userId === null) return { kind: 'answered', response: { status: 503 } };
@@ -162,6 +230,7 @@ export async function flushOrders(agentId: string): Promise<void> {
         userId,
         store.read(userId).filter((entry) => entry.request_id !== order.request_id),
       );
+      queueChanged();
     }
   } finally {
     flushing.delete(key);

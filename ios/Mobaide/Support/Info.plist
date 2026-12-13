@@ -10,6 +10,8 @@
 	<string>$(MIN_SERVER_PROTOCOL_VERSION)</string>
 	<key>CentralServerURL</key>
 	<string>$(CENTRAL_SERVER_URL)</string>
+	<key>MobaideAppGroup</key>
+	<string>$(MOBAIDE_APP_GROUP)</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Mobaide connects to a Mobaide relay server on your local network when the app is set up to use one.</string>
 	<key>NSCameraUsageDescription</key>

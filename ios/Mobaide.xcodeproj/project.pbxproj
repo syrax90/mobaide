@@ -12,6 +12,7 @@
 		CA9700000000000000000105 /* GoogleSignInSwift in Frameworks */ = {isa = PBXBuildFile; productRef = CA9700000000000000000104 /* GoogleSignInSwift */; };
 		CA9700000000000000000203 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = CA9700000000000000000202 /* SwiftTerm */; };
 		CA9700000000000000000303 /* FirebaseAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = CA9700000000000000000302 /* FirebaseAnalytics */; };
+		CA9700000000000000000405 /* MobaideNotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CA9700000000000000000401 /* MobaideNotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -22,13 +23,35 @@
 			remoteGlobalIDString = CA9700000000000000000011;
 			remoteInfo = Mobaide;
 		};
+		CA9700000000000000000407 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = CA9700000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CA9700000000000000000411;
+			remoteInfo = MobaideNotificationService;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CA9700000000000000000406 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				CA9700000000000000000405 /* MobaideNotificationService.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		CA9700000000000000000021 /* Mobaide.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Mobaide.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CA9700000000000000000022 /* MobaideTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MobaideTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		CA9700000000000000000041 /* Protocol.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Protocol.xcconfig; sourceTree = "<group>"; };
 		CA9700000000000000000042 /* protocol_fixtures */ = {isa = PBXFileReference; lastKnownFileType = folder; name = protocol_fixtures; path = ../tests/protocol_fixtures; sourceTree = SOURCE_ROOT; };
+		CA9700000000000000000401 /* MobaideNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MobaideNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -39,11 +62,20 @@
 			);
 			target = CA9700000000000000000011 /* Mobaide */;
 		};
+		CA9700000000000000000403 /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = CA9700000000000000000411 /* MobaideNotificationService */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		CA9700000000000000000031 /* Mobaide */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (CA9700000000000000000033 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Mobaide; sourceTree = "<group>"; };
 		CA9700000000000000000032 /* MobaideTests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = MobaideTests; sourceTree = "<group>"; };
+		CA9700000000000000000402 /* MobaideNotificationService */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (CA9700000000000000000403 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = MobaideNotificationService; sourceTree = "<group>"; };
+		CA9700000000000000000404 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Shared; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -65,6 +97,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CA9700000000000000000413 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -72,6 +111,8 @@
 			isa = PBXGroup;
 			children = (
 				CA9700000000000000000031 /* Mobaide */,
+				CA9700000000000000000402 /* MobaideNotificationService */,
+				CA9700000000000000000404 /* Shared */,
 				CA9700000000000000000032 /* MobaideTests */,
 				CA9700000000000000000004 /* Config */,
 				CA9700000000000000000042 /* protocol_fixtures */,
@@ -84,6 +125,7 @@
 			children = (
 				CA9700000000000000000021 /* Mobaide.app */,
 				CA9700000000000000000022 /* MobaideTests.xctest */,
+				CA9700000000000000000401 /* MobaideNotificationService.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -107,13 +149,16 @@
 				CA9700000000000000000051 /* Sources */,
 				CA9700000000000000000052 /* Frameworks */,
 				CA9700000000000000000053 /* Resources */,
+				CA9700000000000000000406 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				CA9700000000000000000408 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				CA9700000000000000000031 /* Mobaide */,
+				CA9700000000000000000404 /* Shared */,
 			);
 			name = Mobaide;
 			packageProductDependencies = (
@@ -147,6 +192,27 @@
 			productReference = CA9700000000000000000022 /* MobaideTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		CA9700000000000000000411 /* MobaideNotificationService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CA9700000000000000000414 /* Build configuration list for PBXNativeTarget "MobaideNotificationService" */;
+			buildPhases = (
+				CA9700000000000000000412 /* Sources */,
+				CA9700000000000000000413 /* Frameworks */,
+				CA9700000000000000000415 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				CA9700000000000000000402 /* MobaideNotificationService */,
+				CA9700000000000000000404 /* Shared */,
+			);
+			name = MobaideNotificationService;
+			productName = MobaideNotificationService;
+			productReference = CA9700000000000000000401 /* MobaideNotificationService.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -159,6 +225,9 @@
 				TargetAttributes = {
 					CA9700000000000000000012 = {
 						TestTargetID = CA9700000000000000000011;
+					};
+					CA9700000000000000000411 = {
+						CreatedOnToolsVersion = 26.0;
 					};
 				};
 			};
@@ -183,6 +252,7 @@
 			targets = (
 				CA9700000000000000000011 /* Mobaide */,
 				CA9700000000000000000012 /* MobaideTests */,
+				CA9700000000000000000411 /* MobaideNotificationService */,
 			);
 		};
 /* End PBXProject section */
@@ -200,6 +270,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				CA9700000000000000000043 /* protocol_fixtures in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CA9700000000000000000415 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -243,6 +320,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CA9700000000000000000412 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -250,6 +334,11 @@
 			isa = PBXTargetDependency;
 			target = CA9700000000000000000011 /* Mobaide */;
 			targetProxy = CA9700000000000000000061 /* PBXContainerItemProxy */;
+		};
+		CA9700000000000000000408 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CA9700000000000000000411 /* MobaideNotificationService */;
+			targetProxy = CA9700000000000000000407 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -474,6 +563,58 @@
 			};
 			name = Release;
 		};
+		CA9700000000000000000416 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = MobaideNotificationService/MobaideNotificationService.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 5NNN5NQNYW;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MobaideNotificationService/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Mobaide;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.mobaide.app.NotificationService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		CA9700000000000000000417 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = MobaideNotificationService/MobaideNotificationService.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 5NNN5NQNYW;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MobaideNotificationService/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Mobaide;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.mobaide.app.NotificationService;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -500,6 +641,15 @@
 			buildConfigurations = (
 				CA9700000000000000000085 /* Debug */,
 				CA9700000000000000000086 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CA9700000000000000000414 /* Build configuration list for PBXNativeTarget "MobaideNotificationService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CA9700000000000000000416 /* Debug */,
+				CA9700000000000000000417 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

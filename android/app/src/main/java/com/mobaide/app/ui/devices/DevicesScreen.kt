@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.mobaide.app.ui.common.pixel.PixelButton
+import com.mobaide.app.ui.common.pixel.PixelButtonStyle
 import com.mobaide.app.ui.common.pixel.PixelScaffold
 import com.mobaide.app.ui.common.pixel.PixelSnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -48,10 +49,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.mobaide.app.data.securechannel.ComputerRemoval
 import com.mobaide.app.data.securechannel.RemovalStatus
+import com.mobaide.app.data.securechannel.WaitingOrder
+import android.text.format.DateFormat
+import java.util.Date
 import com.mobaide.app.ui.theme.pixel
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.mobaide.app.ui.chat.parseIsoMillis
 import com.mobaide.app.ui.securechannel.DeviceApprovalCopy
 import com.mobaide.app.ui.securechannel.DeviceApprovalHost
 import com.mobaide.app.ui.securechannel.DeviceApprovalViewModel
@@ -101,6 +109,7 @@ fun DevicesScreen(
             currentDeviceId = uiState.currentDeviceId,
             isLoading = uiState.isLoading,
             removalSending = uiState.removalSending,
+            waitingOrders = uiState.waitingOrders,
             onRefresh = viewModel::refresh,
             onRevokeClick = viewModel::showRevokeConfirm,
             header = {
@@ -137,9 +146,11 @@ fun DevicesScreen(
                 )
             },
             confirmButton = {
-                PixelTextButton(onClick = { viewModel.confirmRevoke(target) }) {
-                    Text("Revoke")
-                }
+                PixelButton(
+                    text = "Revoke",
+                    onClick = { viewModel.confirmRevoke(target) },
+                    style = PixelButtonStyle.Danger,
+                )
             },
             dismissButton = {
                 PixelTextButton(onClick = viewModel::dismissRevokeConfirm) {
@@ -160,6 +171,7 @@ private fun DevicesContent(
     onRefresh: () -> Unit,
     onRevokeClick: (DeviceResponse) -> Unit,
     removalSending: Boolean = false,
+    waitingOrders: List<WaitingOrder> = emptyList(),
     header: @Composable () -> Unit = {},
 ) {
     PullToRefreshBox(
@@ -173,6 +185,9 @@ private fun DevicesContent(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "encryption") { header() }
+            if (waitingOrders.isNotEmpty()) {
+                item(key = "waiting_orders") { WaitingOrdersCard(waitingOrders) }
+            }
             if (removalSending) {
                 item(key = "removal_sending") {
                     Row(
@@ -301,6 +316,82 @@ internal fun EncryptionApprovalCard(
     }
 }
 
+/**
+ * The orders of this device that have not reached their computers yet, in
+ * queue order. A row goes when its order leaves the queue.
+ */
+@Composable
+internal fun WaitingOrdersCard(orders: List<WaitingOrder>, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    Card(
+        modifier = modifier.fillMaxWidth().testTag("devices_waiting_orders"),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = DeviceApprovalCopy.WAITING_TITLE,
+                modifier = Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            orders.forEach { order ->
+                Column(modifier = Modifier.testTag("devices_waiting_order")) {
+                    Text(
+                        text = when (order.kind) {
+                            WaitingOrder.Kind.REMOVE -> DeviceApprovalCopy.waitingRemove(order.deviceName)
+                            WaitingOrder.Kind.ADD -> DeviceApprovalCopy.waitingApprove(order.deviceName)
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = order.agentName ?: DeviceApprovalCopy.WAITING_UNKNOWN_COMPUTER,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = DeviceApprovalCopy.waitingSince(shortDateTime(context, order.createdAtMs)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                text = DeviceApprovalCopy.WAITING_NOTE,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** The short local date and time of the device, with its 12- or 24-hour setting. */
+private fun shortDateTime(context: android.content.Context, timeMs: Long): String {
+    val date = Date(timeMs)
+    return "${DateFormat.getDateFormat(context).format(date)} ${DateFormat.getTimeFormat(context).format(date)}"
+}
+
+private fun relayDateTime(context: android.content.Context, iso: String): String =
+    parseIsoMillis(iso)?.let { shortDateTime(context, it) } ?: iso
+
+private val PREVIEW_WAITING_ORDERS = listOf(
+    WaitingOrder("r1", WaitingOrder.Kind.REMOVE, "Pixel 7", "workstation", 1_765_000_000_000L),
+    WaitingOrder("r2", WaitingOrder.Kind.ADD, null, null, 1_765_100_000_000L),
+)
+
+@Preview(name = "Waiting orders light", showBackground = true)
+@Composable
+private fun WaitingOrdersCardPreviewLight() {
+    MobaideTheme(darkTheme = false) { WaitingOrdersCard(PREVIEW_WAITING_ORDERS, Modifier.padding(16.dp)) }
+}
+
+@Preview(name = "Waiting orders dark", showBackground = true, backgroundColor = 0xFF121212)
+@Composable
+private fun WaitingOrdersCardPreviewDark() {
+    MobaideTheme(darkTheme = true) { WaitingOrdersCard(PREVIEW_WAITING_ORDERS, Modifier.padding(16.dp)) }
+}
+
 @Preview(name = "Encryption card light", showBackground = true)
 @Composable
 private fun EncryptionApprovalCardPreviewLight() {
@@ -319,6 +410,7 @@ private fun DeviceCard(
     isCurrent: Boolean,
     onRevokeClick: () -> Unit,
 ) {
+    val context = LocalContext.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
@@ -339,7 +431,7 @@ private fun DeviceCard(
                         )
                     }
                 }
-                PixelButton(onClick = onRevokeClick) {
+                PixelButton(onClick = onRevokeClick, style = PixelButtonStyle.DangerOutline) {
                     Text("Revoke")
                 }
             }
@@ -358,12 +450,12 @@ private fun DeviceCard(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Added: ${device.created_at}",
+                text = "Added: ${relayDateTime(context, device.created_at)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "Last seen: ${device.last_seen_at ?: "—"}",
+                text = "Last seen: ${device.last_seen_at?.let { relayDateTime(context, it) } ?: "—"}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -28,6 +28,12 @@ import {
 import { supportsSecureChannel } from '../../securechannel/encryptionState';
 import { useToastStore } from '../../stores/toastStore';
 import { RequestApprovalDialog } from '../pair/RequestApproval';
+import { shortDateTime, WaitingOrders } from './WaitingOrders';
+
+function relayDateTime(iso: string): string {
+  const time = Date.parse(iso);
+  return Number.isNaN(time) ? iso : shortDateTime(time);
+}
 
 function removalText(outcome: AccountRemoveOutcome): string {
   switch (outcome.kind) {
@@ -89,6 +95,7 @@ export function Devices() {
   const removeFromComputers = async (
     deviceId: string,
     orderedAt: number,
+    deviceName: string | null,
   ): Promise<Removal | null> => {
     let computers: readonly RemovalComputer[];
     try {
@@ -112,6 +119,7 @@ export function Devices() {
         currentDeviceId,
         computers,
         orderedAt,
+        deviceName,
       );
       return results.length === 0 ? null : { kind: 'done', results };
     } catch {
@@ -120,17 +128,18 @@ export function Devices() {
   };
 
   const revoke = useMutation({
-    mutationFn: ({ deviceId }: { deviceId: string; orderedAt: number }) => revokeDevice(deviceId),
+    mutationFn: ({ deviceId }: { deviceId: string; orderedAt: number; deviceName: string | null }) =>
+      revokeDevice(deviceId),
     // Refetch rather than removing the row locally: revoking is idempotent
     // server-side (a second attempt 404s), so the list is the only honest
     // source of what is still active.
-    onSuccess: async (_result, { deviceId, orderedAt }) => {
+    onSuccess: async (_result, { deviceId, orderedAt, deviceName }) => {
       setTarget(null);
       // The encrypted computers keep their own device lists: each gets a
       // remove order, from the queue when it is offline, and shows its result.
       if (deviceId !== currentDeviceId) {
         setRemoval({ kind: 'sending' });
-        void removeFromComputers(deviceId, orderedAt).then(setRemoval, () => {
+        void removeFromComputers(deviceId, orderedAt, deviceName).then(setRemoval, () => {
           setRemoval({ kind: 'failed' });
         });
       }
@@ -238,6 +247,8 @@ export function Devices() {
         </section>
       )}
 
+      <WaitingOrders />
+
       {devices.isPending && <p className="page-note state-loading">Loading devices…</p>}
       {devices.isError && (
         <ErrorState
@@ -281,11 +292,11 @@ export function Devices() {
               </div>
               <div>
                 <dt>Added</dt>
-                <dd>{device.createdAt}</dd>
+                <dd>{relayDateTime(device.createdAt)}</dd>
               </div>
               <div>
                 <dt>Last seen</dt>
-                <dd>{device.lastSeenAt ?? '—'}</dd>
+                <dd>{device.lastSeenAt === null ? '—' : relayDateTime(device.lastSeenAt)}</dd>
               </div>
             </dl>
           </li>
@@ -315,7 +326,11 @@ export function Devices() {
               className="button button-danger"
               disabled={revoke.isPending}
               onClick={() => {
-                revoke.mutate({ deviceId: target.deviceId, orderedAt: orderedAtNow() });
+                revoke.mutate({
+                  deviceId: target.deviceId,
+                  orderedAt: orderedAtNow(),
+                  deviceName: target.name,
+                });
               }}
             >
               Revoke

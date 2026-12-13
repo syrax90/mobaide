@@ -30,6 +30,10 @@ function ticketId(userId: string, agentId: string): IDBValidKey {
   return [userId, 'ticket', agentId];
 }
 
+function askedId(userId: string): IDBValidKey {
+  return [userId, 'asked'];
+}
+
 /** PROTOCOL.md "Secure channel approval ticket": a ticket goes 30 days after it was stored. */
 export const APPROVAL_TICKET_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -369,7 +373,46 @@ export class SecureChannelKeyStore {
     });
   }
 
-  /** Deletes the device key, every pinned agent key and every ticket of one account. */
+  /**
+   * The agents that the prompt of a device without a key named for one
+   * account (PROTOCOL.md "Secure channel client rules"). Kept with the keys,
+   * so the sign-out that deletes them deletes this set too.
+   */
+  async askedAgents(userId: string): Promise<Set<string>> {
+    const stored: unknown = await this.run('readonly', (store) =>
+      settled(store.get(askedId(userId))),
+    );
+    if (stored === undefined) return new Set();
+    const agentIds = Array.isArray(stored) ? (stored as unknown[]).filter(isValidAgentId) : null;
+    if (agentIds === null || agentIds.length !== (stored as unknown[]).length) {
+      throw new KeyStoreError('the stored asked agents are not valid');
+    }
+    return new Set(agentIds);
+  }
+
+  /**
+   * Adds agents to that set, in one transaction. Rejects with `KeyStoreError`
+   * when the account no longer holds that device key: the set never outlives
+   * the keys that it was stored with.
+   */
+  async addAskedAgents(
+    userId: string,
+    agentIds: readonly string[],
+    devicePublicKey: Bytes,
+  ): Promise<void> {
+    agentIds.forEach(checkAgentId);
+    await this.run('readwrite', async (store) => {
+      const device = asKeyPair(await settled(store.get(deviceKeyId(userId))));
+      if (device === null || !sameBytes(device.publicKey, devicePublicKey)) {
+        throw new KeyStoreError('the device key of this account is gone');
+      }
+      const stored: unknown = await settled(store.get(askedId(userId)));
+      const current = Array.isArray(stored) ? (stored as unknown[]).filter(isValidAgentId) : [];
+      await settled(store.put([...new Set([...current, ...agentIds])], askedId(userId)));
+    });
+  }
+
+  /** Deletes the device key, every pinned agent key, every ticket and the asked agents of one account. */
   async deleteAccount(userId: string): Promise<void> {
     // Every key of this account is an array that starts with the user ID, and
     // an array sorts after every string, so this range holds exactly those keys.

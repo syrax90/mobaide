@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, NamedTuple, Protocol
 
+from mobaide.agent.logging.audit import audit_event
+
 from .approval_ticket import (
     REASON_APPROVER_IS_BROWSER,
     REASON_APPROVER_NOT_ENROLLED,
@@ -801,7 +803,17 @@ class SecureConnections:
                     return _Refusal("device_not_enrolled", CLOSE_DEVICE_NOT_ENROLLED)
             elif record.platform == "web" and self._settings.refuse_browsers:
                 return _Refusal("browsers_refused", CLOSE_OPEN_REFUSED)
-            self._devices.touch(conn.device_key, device_id=device_id)
+            old_name = self._devices.touch(
+                conn.device_key, device_id=device_id, name=conn.device_name
+            )
+            if old_name is not None:
+                logger.info("secure.device_renamed device=%s", conn.device_label)
+                audit_event(
+                    "secure_channel.device_renamed",
+                    actor=f"device:{conn.device_key[:16]}",
+                    target=conn.device_name,
+                    previous=old_name,
+                )
         except SecureStoreError as exc:
             logger.error("secure.device_list_unusable: %s", exc)
             return _Refusal("open_refused", CLOSE_OPEN_REFUSED)

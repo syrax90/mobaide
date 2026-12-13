@@ -25,7 +25,11 @@ import {
 } from '../protocol/terminalCodec';
 import { WS_CLOSE } from '../protocol/closeCodes';
 import { onAgentSecurityChange } from '../securechannel/runtime';
-import { notePlaintextAnswer, noteStrictRefusal } from '../securechannel/strictMode';
+import {
+  notePlaintextAnswer,
+  noteStrictRefusal,
+  onStrictHintChange,
+} from '../securechannel/strictMode';
 import { Purpose } from '../securechannel/secureChannel';
 import { agentChannelTarget } from '../securechannel/secureConnect';
 import { useConnectionStore } from './connectionStore';
@@ -64,12 +68,23 @@ type ChannelOverrides = Partial<
   Pick<WebSocketChannelOptions, 'socketFactory' | 'scheduler' | 'random'>
 >;
 
-/** Connect again when the route of this agent changed between plaintext and secure. */
+/**
+ * Connect again when the route of this agent changed between plaintext and
+ * secure, or when the list hint of strict mode changed for it.
+ */
 function agentResumeSignal(agentId: string): (listener: () => void) => () => void {
-  return (listener) =>
-    onAgentSecurityChange((changed) => {
+  return (listener) => {
+    const stopSecurity = onAgentSecurityChange((changed) => {
       if (changed === null || changed === agentId) listener();
     });
+    const stopHint = onStrictHintChange((changed) => {
+      if (changed === agentId) listener();
+    });
+    return () => {
+      stopSecurity();
+      stopHint();
+    };
+  };
 }
 
 /**

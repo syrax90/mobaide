@@ -42,6 +42,7 @@ const agent = (agentId: string): Agent => ({
   agentProtocolVersion: 8,
   supportsUninstall: false,
   supportsDeviceOrders: false,
+  strictMode: false,
 });
 
 function renderSessionRoute(client = new QueryClient()) {

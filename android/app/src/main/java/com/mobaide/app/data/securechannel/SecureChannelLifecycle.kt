@@ -2,6 +2,7 @@ package com.mobaide.app.data.securechannel
 
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.repository.AgentRepository
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -17,7 +18,8 @@ import kotlinx.coroutines.launch
 /**
  * Ties the secure channel to the session: the device key of an account is
  * made at its first sign-in after the update and read at each later start,
- * and the request channels close when the agent connection ends.
+ * the request channels close when the agent connection ends, and the strict
+ * mode hints of the agent list reach the gate of the plaintext paths.
  */
 @Singleton
 class SecureChannelLifecycle(
@@ -25,7 +27,7 @@ class SecureChannelLifecycle(
     private val tokenStore: TokenStore,
     private val manager: SecureChannelManager,
     private val requestChannels: SecureRequestChannels,
-    agentRepository: AgentRepository,
+    private val agentRepository: AgentRepository,
     io: CoroutineDispatcher,
 ) {
     @Inject
@@ -61,11 +63,23 @@ class SecureChannelLifecycle(
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
+        manager.attachAgentListReads()
         scope.launch {
             sessionManager.authState.collect { state ->
                 if (state != SessionManager.AuthState.FullyConnected) requestChannels.close()
                 if (sessionManager.isUserAuthenticated()) manager.load()
             }
         }
+        scope.launch {
+            agentRepository.observeAgents().collect { agents -> manager.setStrictModeHints(agents.strictAgentIds()) }
+        }
+        scope.launch {
+            agentRepository.observeListReads().collect { userId ->
+                manager.agentListRead(userId, agentRepository.observeAgents().value.strictAgentIds())
+            }
+        }
     }
+
+    private fun List<AgentSummaryResponse>.strictAgentIds(): Set<String> =
+        filter { it.strict_mode }.mapTo(HashSet()) { it.agent_id }
 }

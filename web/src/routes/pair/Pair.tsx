@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { claimPairing, fetchTrustPin, listAgents } from '../../api/agentRepository';
+import { listDevices } from '../../api/deviceRepository';
 import { isAuthenticated } from '../../auth/authState';
+import { getDeviceId } from '../../auth/deviceIdentity';
 import { useSessionStore } from '../../auth/sessionStore';
 import { TextAreaField } from '../../components/form/TextAreaField';
 import { queryKeys } from '../../lib/queryKeys';
 import { decodePairingFragment, type ParsedPairingPayload } from '../../protocol/pairingPayload';
 import { readApprovalInput } from '../../securechannel/deviceLink';
-import { BROWSER_CANNOT_APPROVE, ENCRYPTION_COPY } from '../../securechannel/encryptionCopy';
+import {
+  BROWSER_CANNOT_APPROVE,
+  ENCRYPTION_COPY,
+  PAIRED_OTHER_DEVICES_LINE,
+} from '../../securechannel/encryptionCopy';
 import { enrolDevice, type EnrolResult } from '../../securechannel/enrol';
 import { holdAgentConnections } from '../../securechannel/runtime';
 import { useSelectedAgentStore } from '../../stores/selectedAgentStore';
@@ -308,6 +314,29 @@ export function Pair() {
     state.kind === 'waitingForOnline' ? state.agentId : null,
     state.kind === 'waitingForOnline' ? state.attempt : 0,
   );
+
+  // A new computer that a pairing code pinned: the other devices of the
+  // account do not get it by themselves. A read that fails or is slow shows
+  // no line, and the result never waits for it.
+  const pairedNewComputer =
+    state.kind === 'success' &&
+    state.encrypted === true &&
+    state.enrolOnly !== true &&
+    state.enrolNotice === undefined;
+  const accountDevices = useQuery({
+    queryKey: queryKeys.devices(),
+    queryFn: listDevices,
+    enabled: pairedNewComputer,
+    staleTime: 0,
+    retry: false,
+    meta: { silent: true },
+  });
+  const otherDevices =
+    pairedNewComputer &&
+    accountDevices.data !== undefined &&
+    accountDevices.data.some(
+      (device) => device.deviceId.toLowerCase() !== getDeviceId().toLowerCase(),
+    );
 
   useEffect(() => {
     if (state.kind !== 'waitingForOnline') return;
@@ -650,6 +679,7 @@ export function Pair() {
           {state.encrypted === true && (
             <p className="page-note">{ENCRYPTION_COPY.encryptedDetail}</p>
           )}
+          {otherDevices && <p className="page-note">{PAIRED_OTHER_DEVICES_LINE}</p>}
           <div className="button-row">
             <Link className="button button-primary" to="/">
               Open sessions

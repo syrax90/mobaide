@@ -9,7 +9,7 @@ import { SIGN_OUT_COPY } from '../../securechannel/encryptionCopy';
 import { useSecureChannelStore } from '../../securechannel/runtime';
 import { useToastStore } from '../../stores/toastStore';
 import { DeleteAccountPanel } from './DeleteAccountPanel';
-import { useSignOut } from './useSignOut';
+import { SignOutOrdersNote, useSignOut } from './useSignOut';
 
 export function Account() {
   const session = useSessionStore((state) => state.session);
@@ -95,6 +95,7 @@ export function Account() {
             and tablets stay signed in.
           </p>
           {hasPins && <p>{SIGN_OUT_COPY.body}</p>}
+          <SignOutOrdersNote />
           <div className="button-row">
             <button
               type="button"

@@ -48,6 +48,7 @@ import com.mobaide.app.ui.theme.pixel
 fun DeviceApprovalHost(viewModel: DeviceApprovalViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scanner = rememberQrPairingScanner()
+    BlockEnrolmentPrompt(active = state != ApprovalDialogState.Hidden)
     DeviceApprovalDialogs(
         state = state,
         onScan = { scanner.launchText(viewModel::onScanResult) },

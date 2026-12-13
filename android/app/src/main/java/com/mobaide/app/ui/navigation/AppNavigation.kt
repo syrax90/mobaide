@@ -23,6 +23,7 @@ import androidx.navigation.NavController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.mobaide.app.data.securechannel.AgentSecurityState
@@ -48,7 +49,9 @@ import com.mobaide.app.ui.register.RegisterScreen
 import com.mobaide.app.ui.register.VerifyEmailScreen
 import com.mobaide.app.ui.sessions.CreateSessionScreen
 import com.mobaide.app.ui.sessions.SessionListScreen
+import com.mobaide.app.ui.securechannel.EnrolmentPromptHost
 import com.mobaide.app.ui.securechannel.GetApprovalScreen
+import com.mobaide.app.ui.securechannel.LocalEnrolmentPromptBlockers
 import com.mobaide.app.ui.securechannel.SecureChannelNoticeSection
 import com.mobaide.app.ui.securechannel.strictModeBlocks
 import com.mobaide.app.ui.settings.AgentSettingsScreen
@@ -149,6 +152,8 @@ fun AppNavigation(
     val openGetApproval: () -> Unit = {
         navController.navigate(Routes.GET_APPROVAL) { launchSingleTop = true }
     }
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val promptBlockers = LocalEnrolmentPromptBlockers.current
 
     NavHost(navController = navController, startDestination = startDestination) {
         composable(Routes.LOGIN) {
@@ -589,7 +594,18 @@ fun AppNavigation(
             )
         }
     }
+
+    // Only over a home screen, never over a session, a pairing, an enrolment or an approval.
+    EnrolmentPromptHost(
+        allowed = authState != SessionManager.AuthState.Unauthenticated &&
+            backStackEntry?.destination?.route in PROMPT_ROUTES &&
+            promptBlockers.count == 0,
+        onGetApproval = openGetApproval,
+    )
 }
+
+/** The home screens after sign-in: the prompt "Encrypt this device" shows only over them. */
+private val PROMPT_ROUTES = setOf(Routes.AGENT_LIST, Routes.SESSION_LIST)
 
 /**
  * Leaves a finished create flow on `route` with the sessions list beneath it.

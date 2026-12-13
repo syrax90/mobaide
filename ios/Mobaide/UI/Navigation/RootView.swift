@@ -67,7 +67,7 @@ struct RootView: View {
         case .unauthenticated:
             LoginScreen()
         case .userOnly, .fullyConnected, .incompatibleServer:
-            AgentListScreen()
+            AgentListScreen(isRoot: true)
         }
     }
 

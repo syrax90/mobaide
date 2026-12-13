@@ -58,6 +58,7 @@ const AGENT: Agent = {
   agentProtocolVersion: null,
   supportsUninstall: false,
   supportsDeviceOrders: false,
+  strictMode: false,
 };
 
 const NOT_INSTALLED = voiceStatusSchema.parse({

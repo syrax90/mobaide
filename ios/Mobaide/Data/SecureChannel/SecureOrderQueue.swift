@@ -11,6 +11,9 @@ struct SecureQueuedOrder: Codable, Equatable, Sendable {
     let body: Data
     let request_id: String
     let created_at: Date
+    /// The name of the device that the order adds or removes, for the list of
+    /// waiting orders. Kept on this device only; an older entry has none.
+    var device_name: String? = nil
 }
 
 /// The per-account state of device management that is not secret: the order
@@ -28,6 +31,7 @@ final class SecureOrderQueue: Sendable {
 
     private let keychain: any KeychainStoring
     private let now: @Sendable () -> Date
+    private let changes = Broadcaster<Void>()
     // One lock for the process: every read-then-write of these items.
     private static let lock = OSAllocatedUnfairLock()
 
@@ -44,6 +48,16 @@ final class SecureOrderQueue: Sendable {
     static func refusalsItem(_ userId: String) -> String { "approval_refusals:\(userId)" }
 
     // MARK: - Orders
+
+    /// A value after each write of an order queue: an entry came or went.
+    func queueChanges() -> AsyncStream<Void> {
+        changes.subscribe(replayLatest: false)
+    }
+
+    /// Every entry of the account, in queue order.
+    func allEntries(userId: String) throws -> [SecureQueuedOrder] {
+        try Self.lock.withLock { try live(userId: userId) }
+    }
 
     /// The entries of one agent, oldest first.
     func entries(userId: String, agentId: String) throws -> [SecureQueuedOrder] {
@@ -64,7 +78,7 @@ final class SecureOrderQueue: Sendable {
             var entries = try live(userId: userId)
             guard entries.count < Self.maxEntries else { throw Full() }
             entries.append(order)
-            try save(entries, as: Self.queueItem(userId))
+            try saveQueue(entries, userId: userId)
         }
     }
 
@@ -73,7 +87,7 @@ final class SecureOrderQueue: Sendable {
             let entries = try live(userId: userId)
             let kept = entries.filter { $0.request_id != requestId }
             guard kept.count != entries.count else { return }
-            try save(kept, as: Self.queueItem(userId))
+            try saveQueue(kept, userId: userId)
         }
     }
 
@@ -87,9 +101,14 @@ final class SecureOrderQueue: Sendable {
         let oldest = now().addingTimeInterval(-Self.maxAge)
         let kept = entries.filter { $0.created_at >= oldest }
         if kept.count != entries.count {
-            try? save(kept, as: Self.queueItem(userId))
+            try? saveQueue(kept, userId: userId)
         }
         return kept
+    }
+
+    private func saveQueue(_ entries: [SecureQueuedOrder], userId: String) throws {
+        try save(entries, as: Self.queueItem(userId))
+        changes.emit(())
     }
 
     // MARK: - Approval on the way
