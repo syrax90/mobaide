@@ -31,7 +31,8 @@ import {
   claimPlaintextTry,
   notePlaintextAnswer,
   noteStrictRefusal,
-  strictHintHoldsBack,
+  strictHintHolds,
+  waitForStrictHints,
 } from './strictMode';
 import { Purpose } from './secureChannel';
 import { wrapSecureSocket } from './secureConnect';
@@ -248,12 +249,11 @@ async function isSecureChannelRequired(response: Response): Promise<boolean> {
 /**
  * The proxy route, for an agent with no pinned key. An agent in strict mode
  * gets one try in 30 s; the calls between get the same `403` from this client.
- * While the agent list says strict mode, every call gets it and none goes
- * out. All carry the user text: the relay's code is read here, before the
- * body is replaced.
+ * All carry the user text: the relay's code is read here, before the body is
+ * replaced.
  */
 async function plaintextCall(agentId: string, request: Request): Promise<Response> {
-  if ((await strictHintHoldsBack(agentId)) || claimPlaintextTry(agentId) > 0) {
+  if (claimPlaintextTry(agentId) > 0) {
     return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
   }
   const response = await globalThis.fetch(request);
@@ -277,8 +277,16 @@ async function plaintextCall(agentId: string, request: Request): Promise<Respons
 export async function secureAgentTransport(agentId: string, request: Request): Promise<Response> {
   const path = agentApiPath(request.url, agentId);
   if (path === null) return jsonResponse(503, { detail: ROUTE_REFUSED_DETAIL });
-  const security = await resolveAgentSecurity(agentId);
-  if (security.mode === 'plaintext') return plaintextCall(agentId, request);
+  let security = await resolveAgentSecurity(agentId);
+  // A pin that came during the wait for the agent list takes the secure route.
+  if (security.mode === 'plaintext' && (await waitForStrictHints())) {
+    security = await resolveAgentSecurity(agentId);
+  }
+  if (security.mode === 'plaintext') {
+    // While the agent list says strict mode, no call goes out.
+    if (strictHintHolds(agentId)) return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
+    return plaintextCall(agentId, request);
+  }
   if (security.mode === 'blocked') {
     return jsonResponse(503, { detail: BLOCKED_DETAIL[security.reason] });
   }

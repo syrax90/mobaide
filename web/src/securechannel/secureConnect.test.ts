@@ -1,6 +1,8 @@
 // @vitest-environment node
+import { QueryClient } from '@tanstack/react-query';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Agent } from '../api/agentRepository';
 import { FakeSocket, settle } from '../realtime/__testing__/fakeSocket';
 import type { ChannelTarget } from '../realtime/webSocketChannel';
 
@@ -21,6 +23,8 @@ const built = vi.hoisted((): { deviceId: string; openRequests: unknown[] } => ({
   openRequests: [],
 }));
 
+vi.mock('../api/agentRepository', () => ({ listAgents: vi.fn() }));
+
 vi.mock('../auth/deviceIdentity', () => ({
   DEVICE_PLATFORM: 'web',
   getDeviceId: () => built.deviceId,
@@ -37,6 +41,7 @@ vi.mock('./secureSocket', async (importOriginal) => {
   return { ...actual, SecureSocket: RecordedSocket };
 });
 
+const { listAgents } = await import('../api/agentRepository');
 const { SecureChannelKeyStore } = await import('./keyStore');
 const { generateKeyPair } = await import('./noiseIk');
 const {
@@ -47,7 +52,7 @@ const {
 } = await import('./runtime');
 const { Purpose } = await import('./secureChannel');
 const { agentChannelTarget, wrapSecureSocket } = await import('./secureConnect');
-const { setStrictModeHints } = await import('./strictMode');
+const { setStrictModeHints, watchAgentListForStrictHints } = await import('./strictMode');
 
 const BASE = 'https://app.test';
 const USER = 'user-1';
@@ -55,6 +60,7 @@ const AGENT = 'agent-1';
 
 let store: InstanceType<typeof SecureChannelKeyStore>;
 let userId: string | null;
+let stopHints: (() => void) | null = null;
 
 beforeEach(() => {
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);
@@ -70,6 +76,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  stopHints?.();
+  stopHints = null;
   setStrictModeHints([]);
   setApprovalTicketCarrier(null);
   installSecureChannelRuntime(null);
@@ -122,6 +130,35 @@ describe('agentChannelTarget', () => {
       throw new Error(`a pinned agent got ${String(pinned)}`);
     }
     expect(pinned.url).toBe('wss://app.test/relay/ws/secure/agent-1/events?token=agent-token');
+  });
+
+  it.each([
+    { name: 'says no strict mode', strictMode: false },
+    { name: 'says strict mode', strictMode: true },
+  ])('gives the secure route to an agent pinned while the connection waited for the first agent list that $name', async ({ strictMode }) => {
+    const list = [{ agentId: AGENT, strictMode }] as Agent[];
+    let answer: (agents: Agent[]) => void = () => undefined;
+    vi.mocked(listAgents)
+      .mockClear()
+      .mockResolvedValue(list)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+    stopHints = watchAgentListForStrictHints(new QueryClient());
+
+    // The page just loaded: the connection found no pin and waits for the agent list.
+    const pending = agentChannelTarget(BASE, { agentId: AGENT, purpose: Purpose.events });
+    await vi.waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1), { interval: 2 });
+    await pin(USER);
+    answer(list);
+    const target = await pending;
+
+    if (target === null || typeof target === 'string') {
+      throw new Error(`an agent pinned during the wait got ${String(target)}`);
+    }
+    expect(target.url).toBe('wss://app.test/relay/ws/secure/agent-1/events?token=agent-token');
   });
 
   it('opens nothing when another account of this device pinned the agent', async () => {

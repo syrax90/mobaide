@@ -11,9 +11,11 @@ import {
   notePlaintextAnswer,
   noteStrictRefusal,
   setStrictModeHints,
+  strictHintHolds,
   strictHintHoldsBack,
   useStrictModeStore,
   waitForPlaintextTurn,
+  waitForStrictHints,
   watchAgentListForStrictHints,
 } from './strictMode';
 
@@ -122,6 +124,32 @@ describe('the strict mode hint of the agent list', () => {
     stop();
 
     expect([heldByTheList, withAPin, afterTheModeChange]).toEqual([true, false, false]);
+  });
+
+  it('says that a try waited only while the first agent list had no answer, and reads the hint itself with no wait', async () => {
+    let answer: (agents: Agent[]) => void = () => undefined;
+    vi.mocked(listAgents)
+      .mockResolvedValue(listed(true))
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+    const stop = watchAgentListForStrictHints(new QueryClient());
+
+    const firstTry = waitForStrictHints();
+    const heldBeforeTheList = strictHintHolds(AGENT);
+    answer(listed(true));
+    const firstTryWaited = await firstTry;
+    const laterTryWaited = await waitForStrictHints();
+    const heldByTheList = strictHintHolds(AGENT);
+    useSecureChannelStore.setState({ pinned: new Map([[AGENT, 'aaaa bbbb']]) });
+    const heldWithAPin = strictHintHolds(AGENT);
+    stop();
+    const waitedAfterTheStop = await waitForStrictHints();
+
+    expect([firstTryWaited, laterTryWaited, waitedAfterTheStop]).toEqual([true, false, false]);
+    expect([heldBeforeTheList, heldByTheList, heldWithAPin]).toEqual([false, true, false]);
   });
 
   it('reads the agent list again on an online notice only while a hint holds back an agent with no pin', async () => {

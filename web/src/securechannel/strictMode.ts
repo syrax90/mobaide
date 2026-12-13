@@ -169,18 +169,28 @@ function holdsAnyHint(): boolean {
  */
 const HINT_REFRESH_MS = 60_000;
 
-// Resolves once the agent list of the account was read, or the wait ended.
-let hintsKnown: (() => Promise<void>) | null = null;
+// Resolves once the agent list of the account was read, or the wait ended:
+// true when it waited.
+let hintWaiter: (() => Promise<boolean>) | null = null;
 
 /**
- * Whether the list hint holds back every plaintext try to this agent: it says
- * strict mode, and this device has no pin for it. It first waits for the
- * agent list of the account, so a page that just loaded does not try
- * plaintext before it knows the hint.
+ * Waits for the agent list of the account, at most `HINT_WAIT_MS`, so a page
+ * that just loaded does not try plaintext before it knows the hint. Resolves
+ * `true` when it waited: the caller then reads the pins again.
  */
-export async function strictHintHoldsBack(agentId: string): Promise<boolean> {
-  await hintsKnown?.();
+export async function waitForStrictHints(): Promise<boolean> {
+  return (await hintWaiter?.()) ?? false;
+}
+
+/** Whether the list hint holds back every plaintext try to this agent: it says strict mode, and this device has no pin for it. */
+export function strictHintHolds(agentId: string): boolean {
   return useStrictModeStore.getState().hinted.has(agentId) && !pinnedOnThisDevice(agentId);
+}
+
+/** {@link waitForStrictHints}, then {@link strictHintHolds}. */
+export async function strictHintHoldsBack(agentId: string): Promise<boolean> {
+  await waitForStrictHints();
+  return strictHintHolds(agentId);
 }
 
 /**
@@ -236,8 +246,8 @@ export function watchAgentListForStrictHints(client: QueryClient): () => void {
       resync();
     }
   });
-  const loader = async (): Promise<void> => {
-    if (answered) return;
+  const loader = async (): Promise<boolean> => {
+    if (answered) return false;
     first ??= client
       .fetchQuery({ queryKey: key, queryFn: listAgents, meta: { silent: true } })
       .then(
@@ -255,14 +265,15 @@ export function watchAgentListForStrictHints(client: QueryClient): () => void {
       }),
     ]);
     clearTimeout(timer);
+    return true;
   };
-  hintsKnown = loader;
+  hintWaiter = loader;
   return () => {
     stopListening();
     stopHintSync();
     stopPinSync();
     stopKeeping();
-    if (hintsKnown === loader) hintsKnown = null;
+    if (hintWaiter === loader) hintWaiter = null;
     setStrictModeHints([]);
   };
 }
