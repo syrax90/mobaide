@@ -169,7 +169,6 @@ final class DeviceLinkModel {
                 guard !Task.isCancelled else { return }
                 step = .applying
                 outcome = replace ? await linking.pin(agent, link: link, replacing: true) : .failed
-                if !replace { continue }
             }
             switch outcome {
             case .pinned, .unchanged:

@@ -19,6 +19,7 @@ import {
   createCustomAgentType,
   deleteAgentCustomAgentType,
   deleteCustomAgentType,
+  listCustomAgentTypes,
 } from '../../../api/customAgentTypeRepository';
 import {
   listWorkspaces,
@@ -299,6 +300,20 @@ export function NewSession() {
   const computerName = useAgentName(resolvedAgentId);
   // The name of the computer that keeps the types, for the editor's note.
   const typesComputer = customTypes.scope === 'agent' ? computerName : null;
+  // The computer keeps its own list and it is empty: the account list (no
+  // persisted cache on the web, so it is read here) only says whether to show
+  // the hint. Its types are never offered for this computer.
+  const formerAccountTypes = useQuery({
+    queryKey: queryKeys.customAgentTypes(),
+    queryFn: listCustomAgentTypes,
+    enabled: customTypes.scope === 'agent' && customTypes.types?.length === 0,
+    meta: { silent: true },
+    ...wsBackedQueryOptions,
+  });
+  const showReAddTypesHint =
+    customTypes.scope === 'agent' &&
+    customTypes.types?.length === 0 &&
+    (formerAccountTypes.data?.length ?? 0) > 0;
 
   const location = useMemo(() => parseWizardLocation(searchParams), [searchParams]);
 
@@ -1069,6 +1084,7 @@ export function NewSession() {
             go({ step: 'workspace', mode: null });
           }}
           localCustomTypes={customTypes.scope === 'agent'}
+          reAddTypesHint={showReAddTypesHint}
         />
       ) : location.mode !== null ? (
         <ConfigStep

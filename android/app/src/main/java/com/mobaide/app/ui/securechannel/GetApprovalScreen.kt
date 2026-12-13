@@ -129,23 +129,26 @@ fun GetApprovalContent(
                 PixelTextButton(onClick = onCancel) { Text(DeviceApprovalCopy.CANCEL) }
             }
             is GetApprovalUiState.Done -> {
+                // With no usable computer the reason is the result, never "0 computers".
+                val noComputer = state.computers == 0 && state.waiting == 0
                 Heading(
                     when {
                         state.shared == 0 -> DeviceApprovalCopy.doneNone(state.approverName)
-                        state.computers == 0 && state.waiting > 0 -> DeviceApprovalCopy.DONE_ALL_QUEUED
+                        noComputer -> state.error ?: DeviceApprovalCopy.doneNone(state.approverName)
+                        state.computers == 0 -> DeviceApprovalCopy.doneAllQueued(state.approverName)
                         else -> DeviceApprovalCopy.doneTitle(state.computers)
                     },
                 )
                 if (state.computers > 0 && state.waiting > 0) {
                     Text(
-                        text = DeviceApprovalCopy.doneWaiting(state.waiting),
+                        text = DeviceApprovalCopy.doneWaiting(state.waiting, state.approverName),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.pixel.warning,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().testTag("approval_done_waiting"),
                     )
                 }
-                state.error?.let {
+                state.error?.takeUnless { noComputer }?.let {
                     Text(
                         text = it,
                         style = MaterialTheme.typography.bodyMedium,

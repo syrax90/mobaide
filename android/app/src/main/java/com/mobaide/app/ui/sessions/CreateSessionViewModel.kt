@@ -409,6 +409,8 @@ data class CreateSessionUiState(
     // is its list, and the editor and the delete act on it, not on the account.
     val computerTypes: Boolean = false,
     val computerName: String = "",
+    // The computer keeps its own list, has no type yet, and the account list has some: say to add them again.
+    val addTypesAgainHint: Boolean = false,
 )
 
 /** The mode-picker cards, built-in and custom, in the account's order. */
@@ -1108,9 +1110,15 @@ class CreateSessionViewModel @Inject constructor(
                 agents.firstOrNull { it.agent_id == tokenStore.getAgentId() }?.name?.takeIf { it.isNotBlank() }
                     ?: DEFAULT_AGENT_NAME
             }
-            combine(computerCustomTypes.state, agentName, ::Pair).collect { (computer, name) ->
+            combine(
+                computerCustomTypes.state,
+                agentName,
+                customAgentTypesRepository.observeAccountTypes(),
+            ) { computer, name, accountTypes ->
                 val onComputer = computer != null && computer.agentId == tokenStore.getAgentId()
-                _uiState.update { it.copy(computerTypes = onComputer, computerName = name) }
+                Triple(onComputer, name, onComputer && computer?.types.isNullOrEmpty() && accountTypes.isNotEmpty())
+            }.collect { (onComputer, name, hint) ->
+                _uiState.update { it.copy(computerTypes = onComputer, computerName = name, addTypesAgainHint = hint) }
             }
         }
 

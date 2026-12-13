@@ -12,7 +12,7 @@ import { BROWSER_CANNOT_APPROVE, ENCRYPTION_COPY } from '../../securechannel/enc
 import { enrolDevice, type EnrolResult } from '../../securechannel/enrol';
 import { holdAgentConnections } from '../../securechannel/runtime';
 import { useSelectedAgentStore } from '../../stores/selectedAgentStore';
-import { SecureSteps } from '../agents/AgentEncryption';
+import { BrowsersRefusedSteps, SecureSteps } from '../agents/AgentEncryption';
 import { checkTrustPin, pinTrustKey } from '../../stores/trustPinStore';
 import {
   ENROLMENT_KEY_KEPT_MESSAGE,
@@ -215,11 +215,15 @@ export function Pair() {
         result.kind === 'cancelled'
           ? ENROLMENT_KEY_KEPT_MESSAGE
           : enrolFailureMessage(result.reason);
+      const refused =
+        result.kind === 'failed' && result.reason === 'browsersRefused'
+          ? { browsersRefused: true as const }
+          : {};
       if (input.paired) {
         useSelectedAgentStore.getState().setSelectedAgent(agentId);
-        setState({ kind: 'success', agentId, friendlyName, enrolNotice: message });
+        setState({ kind: 'success', agentId, friendlyName, enrolNotice: message, ...refused });
       } else {
-        setState({ kind: 'error', message, enrolOnly: true });
+        setState({ kind: 'error', message, enrolOnly: true, ...refused });
       }
     },
     onError: (_error: unknown, input) => {
@@ -616,6 +620,7 @@ export function Pair() {
             &lsquo;{state.friendlyName}&rsquo; {ENCRYPTION_COPY.pairedNotEncrypted}
           </h2>
           <p className="auth-error">{state.enrolNotice}</p>
+          {state.browsersRefused === true && <BrowsersRefusedSteps />}
           <p className="page-note">
             The computer is in your account and you can use it. To encrypt its traffic,
             secure this computer:
@@ -660,6 +665,7 @@ export function Pair() {
         <div role="alert">
           <h2>{securing ? ENCRYPTION_COPY.notEncrypted : 'Pairing failed'}</h2>
           <p className="auth-error">{state.message}</p>
+          {state.browsersRefused === true && <BrowsersRefusedSteps />}
           <div className="button-row">
             <button type="button" className="button button-primary" onClick={reset}>
               Try again

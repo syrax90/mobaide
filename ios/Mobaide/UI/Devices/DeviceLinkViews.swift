@@ -104,11 +104,13 @@ struct DeviceLinkFlowView: View {
     }
 
     /// Counts only the computers that this device can use now: a computer
-    /// whose approval is still queued is not one of them yet.
+    /// whose approval is still queued is not one of them yet. With none, the
+    /// reason is the result.
     private func headline(_ result: DeviceLinkModel.Result) -> String {
         if result.shared == 0 { return DeviceLinkCopy.noComputers(result.approvedBy) }
-        if result.usableNow == 0, !result.waiting.isEmpty { return DeviceLinkCopy.allQueued }
-        return DeviceLinkCopy.canUse(result.usableNow)
+        if result.usableNow > 0 { return DeviceLinkCopy.canUse(result.usableNow) }
+        if !result.waiting.isEmpty { return DeviceLinkCopy.allQueued(result.approvedBy) }
+        return DeviceLinkCopy.pinFailed(result.notSaved)
     }
 
     private func done(_ result: DeviceLinkModel.Result) -> some View {
@@ -124,18 +126,18 @@ struct DeviceLinkFlowView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(colors.text)
             if result.usableNow > 0, !result.waiting.isEmpty {
-                Text(DeviceLinkCopy.stillToReach(result.waiting.count))
+                Text(DeviceLinkCopy.stillToReach(result.waiting.count, approvedBy: result.approvedBy))
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(colors.warning)
             }
             if result.usableNow == 0, !result.waiting.isEmpty {
-                Text(DeviceLinkCopy.waitingNote(result.waiting, approvedBy: result.approvedBy))
+                Text(DeviceLinkCopy.waitingNote(result.waiting))
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(colors.textMuted)
             }
-            if !result.notSaved.isEmpty {
+            if !result.notSaved.isEmpty, result.usableNow > 0 || !result.waiting.isEmpty {
                 Text(DeviceLinkCopy.pinFailed(result.notSaved))
                     .font(.footnote)
                     .multilineTextAlignment(.center)

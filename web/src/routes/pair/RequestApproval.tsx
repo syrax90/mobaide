@@ -8,11 +8,13 @@ import { queryKeys } from '../../lib/queryKeys';
 import {
   ENCRYPTION_COPY,
   GET_APPROVAL_COPY,
+  allQueuedLine,
   approvalPendingDetail,
   approvedComputersLine,
   waitingComputersLine,
   expiresInLabel,
   noComputerApprovedLine,
+  notIncludedLine,
 } from '../../securechannel/encryptionCopy';
 import {
   endLink,
@@ -23,6 +25,8 @@ import {
   type PendingLink,
   type PinOutcome,
 } from '../../securechannel/linkDevice';
+import { supportsSecureChannel } from '../../securechannel/encryptionState';
+import { reloadAccountKeys, useSecureChannelStore } from '../../securechannel/runtime';
 import { ReplaceKeyDialog, type ReplaceKeyPrompt } from './ReplaceKeyDialog';
 
 /** PROTOCOL.md "Secure channel device approval", new device step 3. */
@@ -31,13 +35,21 @@ const LOCAL_EXPIRY_GRACE_SECONDS = 60;
 
 type Step =
   | { kind: 'idle' }
-  | { kind: 'starting' }
-  | { kind: 'startFailed'; message: string }
+  /** `reloadKeys`: after "cannot read the keys", read them again before the link starts. */
+  | { kind: 'starting'; reloadKeys?: true }
+  | { kind: 'startFailed'; message: string; reloadKeys?: true }
   | { kind: 'showing'; link: PendingLink }
   | { kind: 'expired' }
   | { kind: 'checking' }
   | { kind: 'checkFailed' }
-  | { kind: 'done'; approverName: string; outcomes: PinOutcome[]; names: Map<string, string> };
+  | {
+      kind: 'done';
+      approverName: string;
+      outcomes: PinOutcome[];
+      names: Map<string, string>;
+      /** Computers that could be encrypted, have no pin here, and that the approval did not name. */
+      leftOut: Agent[];
+    };
 
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
@@ -108,10 +120,11 @@ export function RequestApprovalFlow({
   }, []);
 
   const starting = step.kind === 'starting';
+  const reloadKeys = step.kind === 'starting' && step.reloadKeys === true;
   useEffect(() => {
     if (!starting) return;
     let stale = false;
-    void startLink().then(
+    void (reloadKeys ? reloadAccountKeys() : Promise.resolve()).then(startLink).then(
       (result) => {
         if (stale) {
           if (result.kind === 'started') endLink(result.link);
@@ -123,7 +136,11 @@ export function RequestApprovalFlow({
             setStep({ kind: 'showing', link: result.link });
             return;
           case 'keysUnavailable':
-            setStep({ kind: 'startFailed', message: keysMessage(result.reason) });
+            setStep({
+              kind: 'startFailed',
+              message: keysMessage(result.reason),
+              ...(result.reason === 'keysUnreadable' ? { reloadKeys: true as const } : {}),
+            });
             return;
           case 'tooMany':
             setStep({ kind: 'startFailed', message: GET_APPROVAL_COPY.tooMany });
@@ -139,7 +156,7 @@ export function RequestApprovalFlow({
     return () => {
       stale = true;
     };
-  }, [starting]);
+  }, [starting, reloadKeys]);
 
   const link = step.kind === 'showing' ? step.link : null;
 
@@ -233,11 +250,19 @@ export function RequestApprovalFlow({
           }
           await queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
           if (!mountedRef.current) return;
+          const included = new Set(pinned.outcomes.map((outcome) => outcome.agentId));
+          const pinnedNow = useSecureChannelStore.getState().pinned;
           setStep({
             kind: 'done',
             approverName: pinned.approverName,
             outcomes: pinned.outcomes,
             names,
+            leftOut: agents.filter(
+              (agent) =>
+                !included.has(agent.agentId) &&
+                !pinnedNow.has(agent.agentId) &&
+                supportsSecureChannel(agent.agentProtocolVersion),
+            ),
           });
         }
       }
@@ -276,16 +301,24 @@ export function RequestApprovalFlow({
     case 'starting':
       body = (
         <p className="page-note" role="status" aria-live="polite">
-          {GET_APPROVAL_COPY.waiting}
+          {GET_APPROVAL_COPY.starting}
         </p>
       );
       break;
-    case 'startFailed':
+    case 'startFailed': {
+      const again: Step =
+        step.reloadKeys === true ? { kind: 'starting', reloadKeys: true } : { kind: 'starting' };
       body = (
         <div role="alert">
           <p className="auth-error">{step.message}</p>
           <div className="button-row">
-            <button type="button" className="button button-primary" onClick={newCode}>
+            <button
+              type="button"
+              className="button button-primary"
+              onClick={() => {
+                setStep(again);
+              }}
+            >
               {ENCRYPTION_COPY.tryAgain}
             </button>
             {cancel}
@@ -293,6 +326,7 @@ export function RequestApprovalFlow({
         </div>
       );
       break;
+    }
     case 'showing':
       body = (
         <>
@@ -353,17 +387,24 @@ export function RequestApprovalFlow({
       );
       const waiting = approved.filter((outcome) => outcome.queued).length;
       const usableNow = approved.length - waiting;
+      // With no usable computer, the reason is the result.
+      const resultTitle =
+        usableNow > 0
+          ? approvedComputersLine(usableNow)
+          : waiting > 0
+            ? allQueuedLine(step.approverName)
+            : step.outcomes.length === 0
+              ? noComputerApprovedLine(step.approverName)
+              : step.outcomes.every((outcome) => outcome.status === 'kept')
+                ? GET_APPROVAL_COPY.keptKey
+                : GET_APPROVAL_COPY.pinFailed;
       body = (
         <div role="status">
-          <p className="encryption-title">
-            {step.outcomes.length === 0
-              ? noComputerApprovedLine(step.approverName)
-              : usableNow === 0 && waiting > 0
-                ? GET_APPROVAL_COPY.allQueued
-                : approvedComputersLine(usableNow)}
-          </p>
+          <p className="encryption-title">{resultTitle}</p>
           {usableNow > 0 && waiting > 0 && (
-            <p className="page-note approval-result-waiting">{waitingComputersLine(waiting)}</p>
+            <p className="page-note approval-result-waiting">
+              {waitingComputersLine(waiting, step.approverName)}
+            </p>
           )}
           {step.outcomes.length > 0 && (
             <ul className="approval-results">
@@ -387,6 +428,11 @@ export function RequestApprovalFlow({
               ))}
             </ul>
           )}
+          {step.leftOut.map((agent) => (
+            <p key={agent.agentId} className="page-note">
+              {notIncludedLine(agent.name, step.approverName)}
+            </p>
+          ))}
           {finish !== undefined && (
             <div className="button-row">
               <button type="button" className="button button-primary" onClick={finish}>

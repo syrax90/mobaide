@@ -26,7 +26,16 @@ sealed interface ApprovalCodeCheck {
     data class Refused(val message: String) : ApprovalCodeCheck
 }
 
-enum class ComputerApprovalStatus { APPROVED, WAITING, BROWSERS_REFUSED, UPDATE_COMPUTER, FAILED }
+enum class ComputerApprovalStatus {
+    APPROVED,
+    WAITING,
+    BROWSERS_REFUSED,
+    UPDATE_COMPUTER,
+    FAILED,
+
+    /** This device has no pinned key for the computer under this account: no order went to it. */
+    NOT_INCLUDED,
+}
 
 /** What one computer did with the add order. [detail] is set for [ComputerApprovalStatus.FAILED]. */
 data class ComputerApproval(
@@ -42,8 +51,10 @@ sealed interface ApprovalResult {
     /** This device has no pinned computer under the account: nothing was sent and nothing sealed. */
     data object NoComputers : ApprovalResult
 
-    /** [computers] is not empty when the orders went out but the relay did not take the sealed keys. */
     data class Failed(val message: String, val computers: List<ComputerApproval> = emptyList()) : ApprovalResult
+
+    /** Orders went out or wait in the queue, but the relay did not take the sealed keys. */
+    data class KeysNotDelivered(val computers: List<ComputerApproval>) : ApprovalResult
 }
 
 /**
@@ -78,6 +89,12 @@ class DeviceApproval(
         ApprovalCodeCheck.Accepted(code)
     }
 
+    /** False when the keys were read and the signed-in account has no pinned computer on this device. */
+    fun hasComputers(): Boolean {
+        val snapshot = manager.snapshot.value
+        return !snapshot.ready || snapshot.keysUnreadable || snapshot.pins.isNotEmpty()
+    }
+
     suspend fun approve(code: ApprovalCode): ApprovalResult = withContext(io) {
         // The time of the user's approval goes into each add order, also a queued one.
         val orderedAt = nowSeconds()
@@ -102,13 +119,17 @@ class DeviceApproval(
         } catch (e: Exception) {
             return ApprovalResult.Failed(SecureChannelEnrolment.SERVER_UNREACHABLE)
         }
-        val agents = agentRepository.observeAgents().value
+        val listed = agentRepository.observeAgents().value
             .filter { isValidAgentId(it.agent_id) }
             // One order and one sealed key for each agent ID, also when the relay names an agent twice.
             .distinctBy { it.agent_id }
-            .mapNotNull { agent -> manager.pinnedKey(agent.agent_id)?.let { agent to it } }
-            .take(MAX_SEALED_AGENTS)
+        val pinned = listed.mapNotNull { agent -> manager.pinnedKey(agent.agent_id)?.let { agent to it } }
+        val agents = pinned.take(MAX_SEALED_AGENTS)
         if (agents.isEmpty()) return ApprovalResult.NoComputers
+        val pinnedIds = pinned.mapTo(HashSet()) { (agent, _) -> agent.agent_id }
+        val notIncluded = listed
+            .filter { it.agent_id !in pinnedIds && (it.agent_protocol_version ?: 0) >= SECURE_CHANNEL_MIN_AGENT_PROTOCOL }
+            .map { ComputerApproval(it.agent_id, it.name, ComputerApprovalStatus.NOT_INCLUDED) }
 
         // An agent whose open result says that this device cannot use it gets no order.
         val before = manager.snapshot.value
@@ -152,6 +173,7 @@ class DeviceApproval(
             } ?: continue
             linked += LinkedAgent(agent.agent_id, key.toByteString().hex(), linkOrder)
         }
+        computers += notIncluded
 
         val sealed = sealLinkedAgents(
             LinkedAgents(cleanDeviceName(deviceIdentityStore.getDeviceName()), DeviceHello.PLATFORM_ANDROID, linked),
@@ -169,12 +191,15 @@ class DeviceApproval(
                 409 -> LINK_USED
                 else -> SecureChannelEnrolment.SERVER_UNREACHABLE
             }
-            return ApprovalResult.Failed(message, computers)
+            return sealFailed(message, linked, computers)
         } catch (e: Exception) {
-            return ApprovalResult.Failed(SecureChannelEnrolment.SERVER_UNREACHABLE, computers)
+            return sealFailed(SecureChannelEnrolment.SERVER_UNREACHABLE, linked, computers)
         }
         return ApprovalResult.Done(computers)
     }
+
+    private fun sealFailed(message: String, linked: List<LinkedAgent>, computers: List<ComputerApproval>) =
+        if (linked.isEmpty()) ApprovalResult.Failed(message, computers) else ApprovalResult.KeysNotDelivered(computers)
 
     private fun statusOf(result: OrderResult): Pair<ComputerApprovalStatus, String?> = when (result) {
         OrderResult.Queued -> ComputerApprovalStatus.WAITING to null

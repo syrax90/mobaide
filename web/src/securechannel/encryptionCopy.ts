@@ -60,11 +60,14 @@ export const ENCRYPTION_COPY = {
     'Approve this browser from a phone that this computer already accepts.',
   strictRequiredStepCode:
     'Or run mobaide-agent devices add on the computer, then paste the code line here or open its link.',
+  /** A browser that is not enrolled cannot know the browser setting of the computer. */
+  strictRequiredBrowsersNote:
+    'If this computer refuses browsers, first turn on Allow browsers from a phone, or run mobaide-agent devices browsers allow on the computer.',
 } as const;
 
 /** Under "Waiting for the approval to reach this computer". */
 export function approvalPendingDetail(approverName: string): string {
-  return `It arrives when ${approverName} next connects to this computer while the computer is online.`;
+  return `It arrives when ${approverName} next connects to this computer while the computer is online. Or run mobaide-agent devices add on the computer, then paste the code line here or open its link.`;
 }
 
 /** The device list of one computer (PROTOCOL.md "Secure channel device management"). */
@@ -83,6 +86,12 @@ export const DEVICE_LIST_COPY = {
   allowBrowsers: 'Allow browsers',
   allowBrowsersHint:
     'The Mobaide server sends the code of the web client. Turn this off to let only the phone apps connect to this computer.',
+  /** While the computer is not in strict mode: a browser without a key still connects. */
+  allowBrowsersHintCompatible:
+    'When this is off, browsers cannot connect with encryption. To keep every browser out, also turn on Encrypted devices only.',
+  /** A browser cannot send add orders (PROTOCOL.md "Secure channel device management"). */
+  browserCannotApprove:
+    'A browser cannot approve new devices. Use a phone, or run mobaide-agent devices add on the computer.',
   browsersOffTitle: 'Turn off browsers?',
   browsersOffConfirm: 'Turn off',
   olderAgent: 'Update Mobaide on this computer to manage its devices here.',
@@ -98,13 +107,18 @@ export const DEVICE_LIST_COPY = {
     'A browser cannot turn this off. Use a phone that this computer accepts, or run mobaide-agent mode compatible on the computer.',
   strictOnTitle: 'Turn on encrypted devices only?',
   strictOnConfirm: 'Turn on',
+  /** The confirm button while "Also refuse browsers" is checked. */
+  strictOnConfirmDisconnect: 'Turn on and disconnect this browser',
+  strictOnBrowserLosesAccess: 'This browser loses access too.',
+  strictOnNoPhone:
+    'No phone is enrolled on this computer. With browsers refused, no device can reach it until you run mobaide-agent devices add on the computer.',
   strictOnNoOthers: 'Every device of your account is on this list.',
   strictOnDevicesLoading: 'Loading the devices of your account…',
   strictOnDevicesFailed: 'Could not read the devices of your account.',
   strictOnBrowser: 'This browser cannot turn it off again.',
   strictOnRefuseBrowsers: 'Also refuse browsers',
   strictOnRefuseBrowsersHint:
-    'A browser runs code that the Mobaide server sends, so "Encrypted devices only" cannot protect it. This browser loses access too.',
+    'A browser runs code that the Mobaide server sends, so "Encrypted devices only" cannot protect it.',
   unnamedDevice: 'Unnamed device',
 } as const;
 
@@ -136,8 +150,12 @@ export function browsersSaveFailed(computerName: string, reached: boolean): stri
     : `Could not reach ${computerName}. The setting did not change.`;
 }
 
-export function removeDeviceBody(deviceName: string, computerName: string): string {
-  return `${deviceName} can no longer connect to ${computerName}. To use it there again, approve it again or pair it at the computer.`;
+/** `strict`: the device list of the computer says `strict_mode: true`. */
+export function removeDeviceBody(deviceName: string, computerName: string, strict: boolean): string {
+  const body = `${deviceName} can no longer connect to ${computerName}. To use it there again, approve it again or pair it at the computer.`;
+  return strict
+    ? body
+    : `${body} This computer still accepts connections that are not encrypted. To block the device fully, also revoke it in My devices, or turn on Encrypted devices only.`;
 }
 
 export function strictOnBody(computerName: string): string {
@@ -163,7 +181,12 @@ export const REMOVE_COPY = {
   sendingTitle: 'Removing from your computers…',
   sending: 'Sending the remove order…',
   sent: 'Removed',
-  queued: 'Waits until the computer is online',
+  /** The queue lives in this browser only. */
+  queued:
+    'Waits until the computer is online. This browser sends the order then, so keep Mobaide on it.',
+  /** A computer that can use the secure channel, and this browser has no pinned key for it. */
+  notPinned:
+    'Not removed. This browser does not use this computer with encryption. Remove it in the devices of that computer from a phone that does, or run mobaide-agent devices remove on the computer.',
   notSaved: 'Not saved: too many orders wait. Remove it in the devices of this computer later.',
   refused: 'Not removed. The computer refused the order.',
   olderAgent: 'Not removed. Update Mobaide on this computer.',
@@ -171,11 +194,6 @@ export const REMOVE_COPY = {
   failed: 'The remove orders could not be saved. Remove it in the devices of each computer.',
   done: 'Done',
 } as const;
-
-/** A remove from a computer's device list that waits in the queue. */
-export function removeQueuedLine(deviceName: string, computerName: string): string {
-  return `${deviceName} will be removed when ${computerName} is back online.`;
-}
 
 /** The encryption entries of the account's devices screen. */
 export const ACCOUNT_DEVICES_COPY = {
@@ -202,6 +220,7 @@ export const GET_APPROVAL_COPY = {
   codeLabel: 'Approval code',
   qrLabel: 'Approval code as a QR code',
   waiting: 'Waiting for the approval…',
+  starting: 'Making a code…',
   expired: 'This code expired.',
   newCode: 'Make a new code',
   checkFailed: 'The approval could not be checked. Make a new code and try again.',
@@ -214,8 +233,12 @@ export const GET_APPROVAL_COPY = {
   ready: 'Ready',
   checking: 'Checking the approval…',
   signedOut: 'Sign in again, then try again.',
-  allQueued: 'Approval sent. This device can use your computers when they are online.',
 } as const;
+
+/** Every computer of the approval waits in the queue of the approving device. */
+export function allQueuedLine(approverName: string): string {
+  return `Approval sent. ${approverName} sends it to each computer when the computer is online and Mobaide is open on ${approverName}.`;
+}
 
 export function expiresInLabel(secondsLeft: number): string {
   const left = Math.max(0, secondsLeft);
@@ -231,11 +254,26 @@ export function approvedComputersLine(count: number): string {
 }
 
 /** The approval has not reached these computers yet: they are offline, or did not answer. */
-export function waitingComputersLine(count: number): string {
-  return count === 1
-    ? 'The approval still has to reach 1 computer. It arrives when that computer is online.'
-    : `The approval still has to reach ${String(count)} computers. It arrives when they are online.`;
+export function waitingComputersLine(count: number, approverName: string): string {
+  const reach =
+    count === 1
+      ? 'The approval still has to reach 1 computer.'
+      : `The approval still has to reach ${String(count)} computers.`;
+  return `${reach} ${approverName} sends it when the computer is online and Mobaide is open on ${approverName}.`;
 }
+
+/** A computer that could be encrypted, has no pin here, and that the approval did not name. */
+export function notIncludedLine(computerName: string, approverName: string): string {
+  return `Not included: ${computerName}. ${approverName} does not use it with encryption, or could not add this browser there.`;
+}
+
+/** Before a sign-out while this account has a pinned computer: the sign-out deletes the keys. */
+export const SIGN_OUT_COPY = {
+  title: 'Sign out?',
+  body: 'This browser loses its encrypted access to your computers. To get it back, approve this browser from a phone, or run mobaide-agent devices add on the computer and paste the code line.',
+  confirm: 'Sign out',
+  cancel: 'Cancel',
+} as const;
 
 export function noComputerApprovedLine(approverName: string): string {
   return `${approverName} could not add this device to any computer. ${approverName} shows the reason for each computer.`;

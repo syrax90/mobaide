@@ -70,6 +70,9 @@ enum class RemovalStatus {
 
     /** The computer answered with an error. */
     REFUSED,
+
+    /** This device has no pinned key for the computer under this account: no order went to it. */
+    NO_KEY,
 }
 
 /** What one computer did with the remove order of an account device removal. */
@@ -255,13 +258,19 @@ class SecureOrders(
                 emptySet()
             }
         }
-        val names = agentRepository.observeAgents().value.associate { it.agent_id to it.name }
+        val agents = agentRepository.observeAgents().value
+        val names = agents.associate { it.agent_id to it.name }
+        // A computer that can use the secure channel but has no pin here keeps the device: the report says so.
+        val noKey = agents
+            .filter { it.agent_id !in agentIds && (it.agent_protocol_version ?: 0) >= SECURE_CHANNEL_MIN_AGENT_PROTOCOL }
+            .distinctBy { it.agent_id }
+            .map { ComputerRemoval(it.agent_id, it.name, RemovalStatus.NO_KEY) }
         agentIds.map { agentId ->
             async {
                 val result = sendOrQueue(agentId, SecureOrderPaths.REMOVE, body)
                 removalOf(agentId, names[agentId] ?: agentId, result)
             }
-        }.awaitAll()
+        }.awaitAll() + noKey
     }
 
     private fun removalOf(agentId: String, agentName: String, result: OrderResult): ComputerRemoval = when (result) {

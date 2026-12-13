@@ -124,14 +124,20 @@ struct DeviceApprovalFlowView: View {
     }
 
     private func resultsView(_ results: [SecureDeviceApproval.ComputerResult], note: String?) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: note == nil ? "checkmark.square.fill" : "exclamationmark.triangle.fill")
+        // The keys of a computer travel only for an approved or a waiting row.
+        let taken = results.contains { $0.outcome == .approved || $0.outcome == .waiting }
+        let delivered = taken && note == nil
+        let title = !taken
+            ? DeviceApprovalCopy.notApprovedTitle
+            : (note == nil ? DeviceApprovalCopy.resultsTitle : DeviceApprovalCopy.notFinishedTitle)
+        return VStack(spacing: 16) {
+            Image(systemName: delivered ? "checkmark.square.fill" : "exclamationmark.triangle.fill")
                 .font(.system(size: 40))
-                .foregroundStyle(note == nil ? colors.ok : colors.warning)
-            Text(DeviceApprovalCopy.resultsTitle)
+                .foregroundStyle(delivered ? colors.ok : colors.warning)
+            Text(title)
                 .font(MobaideTypography.dialogTitle)
                 .foregroundStyle(colors.accent)
-            if let note {
+            if let note, taken {
                 Text(note)
                     .font(.callout)
                     .multilineTextAlignment(.center)
@@ -153,6 +159,7 @@ struct DeviceApprovalFlowView: View {
         case .approved: ("checkmark.square.fill", colors.ok, DeviceApprovalCopy.approved)
         case .waiting: ("clock", colors.warning, DeviceApprovalCopy.waiting)
         case .refused(let refusal): ("xmark.square.fill", colors.danger, DeviceApprovalCopy.refused(refusal))
+        case .notIncluded: ("minus.square", colors.textMuted, DeviceApprovalCopy.notIncluded)
         }
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: icon)

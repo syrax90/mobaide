@@ -34,8 +34,8 @@ import org.junit.Test
 
 /**
  * The strict mode switch of [ComputerDevicesViewModel]: on only after a question
- * that names the refused account devices, off at once; it reverts when the
- * order fails.
+ * that names the refused account devices, off only after a question too; it
+ * reverts when the order fails.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ComputerDevicesViewModelTest {
@@ -96,7 +96,7 @@ class ComputerDevicesViewModelTest {
     }
 
     @Test
-    fun turningStrictModeOff_showsAtOnce_andShowsTheComputersValueAgainWhenTheOrderFails() = runTest {
+    fun turningStrictModeOff_asksFirst_andShowsTheComputersValueAgainWhenTheOrderFails() = runTest {
         showList(strict = true)
         val answer = CompletableDeferred<String?>()
         coEvery { repository.setStrictMode(AGENT, false, false) } coAnswers { answer.await() }
@@ -104,6 +104,12 @@ class ComputerDevicesViewModelTest {
         advanceUntilIdle()
 
         vm.setStrictMode(false)
+        runCurrent()
+        assertEquals(true, vm.strictSwitch())
+        assertTrue(vm.uiState.value.strictOffConfirm)
+        coVerify(exactly = 0) { repository.setStrictMode(any(), any(), any()) }
+
+        vm.confirmStrictModeOff()
         runCurrent()
         assertEquals(false, vm.strictSwitch())
         assertTrue(vm.uiState.value.busy)

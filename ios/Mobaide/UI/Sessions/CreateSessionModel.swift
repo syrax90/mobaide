@@ -159,6 +159,10 @@ final class CreateSessionModel {
     /// The connected computer keeps its own custom agent types: the cards,
     /// the editor and the launch use its list, not the account list.
     private(set) var typesAreLocal = false
+    /// The account list of the relay has types. With an empty list on a
+    /// computer that keeps its own, the picker says to add them again.
+    private(set) var accountHasCustomTypes = false
+    var showsCustomTypesMovedHint: Bool { typesAreLocal && customTypes.isEmpty && accountHasCustomTypes }
 
     private(set) var claudeAvailable: Bool?
     private(set) var codexAvailable: Bool?
@@ -421,6 +425,7 @@ final class CreateSessionModel {
         self.autoScanTipsHidden = preferencesStore.isAutoScanTipsHidden()
         self.customTypes = customAgentTypesRepository.currentTypes
         self.typesAreLocal = customAgentTypesRepository.isAgentLocal
+        self.accountHasCustomTypes = !customAgentTypesRepository.accountTypes.isEmpty
         self.modeOrder = customAgentTypesRepository.currentModeOrder
         self.activeScans = autoScanRepository.currentScans
         applyPrefill()
@@ -887,6 +892,7 @@ final class CreateSessionModel {
         Task { [weak self, customAgentTypesRepository] in
             await customAgentTypesRepository.applyAgentCapability(version)
             self?.typesAreLocal = customAgentTypesRepository.isAgentLocal
+            self?.accountHasCustomTypes = !customAgentTypesRepository.accountTypes.isEmpty
         }
         worktreeBaseSupported = version.gitCapability("worktree_base")
         claudeAvailable = version.cliAvailable("claude")
@@ -971,6 +977,7 @@ final class CreateSessionModel {
         for await types in customAgentTypesRepository.types() {
             customTypes = types
             typesAreLocal = customAgentTypesRepository.isAgentLocal
+            accountHasCustomTypes = !customAgentTypesRepository.accountTypes.isEmpty
         }
     }
 
@@ -983,6 +990,7 @@ final class CreateSessionModel {
             try? await customAgentTypesRepository.refreshCustomTypes()
         }
         typesAreLocal = customAgentTypesRepository.isAgentLocal
+        accountHasCustomTypes = !customAgentTypesRepository.accountTypes.isEmpty
     }
 
     // MARK: - Reorder

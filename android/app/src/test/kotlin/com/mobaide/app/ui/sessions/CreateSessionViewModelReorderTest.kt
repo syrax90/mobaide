@@ -118,6 +118,7 @@ class CreateSessionViewModelReorderTest {
         val modeOrderFlow = MutableStateFlow(modeOrder)
         val customTypesRepo = mockk<CustomAgentTypesRepository>()
         every { customTypesRepo.observeTypes() } returns customTypesFlow
+        every { customTypesRepo.observeAccountTypes() } returns MutableStateFlow(emptyList())
         every { customTypesRepo.observeModeOrder() } returns modeOrderFlow
         coEvery { customTypesRepo.refreshTypes() } just Runs
         coEvery { customTypesRepo.refreshModeOrder() } just Runs

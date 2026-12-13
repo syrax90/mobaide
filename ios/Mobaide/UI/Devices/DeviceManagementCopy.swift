@@ -19,11 +19,16 @@ enum DeviceApprovalCopy {
     static let approve = "Approve"
     static let approving = "Approving…"
     static let resultsTitle = "Approval sent"
+    static let notApprovedTitle = "Not approved"
+    static let notFinishedTitle = "Approval not finished"
     static let approved = "Approved"
-    static let waiting = "Waits until this computer is online"
+    static let waiting = "Waits until this computer is online. Keep Mobaide on this phone until then: "
+        + "this phone sends the approval."
+    static let notIncluded = "Not included. This phone does not use this computer with encryption."
     static let noComputers = "This device has no encrypted computer in your account, so it cannot approve "
         + "another device. Secure a computer on this device first."
-    static let notDelivered = "The new device did not get the approval. On the new device, make a new code and try again."
+    static let notDelivered = "The computers took the new device, but the keys did not reach it. "
+        + "Make a new code on the new device and approve again."
     static let linkGone = "The code on the new device expired or was cancelled. Make a new code and try again."
     static let linkUsed = "This code was used already. On the new device, make a new code."
     static let scanAgain = "Scan again"
@@ -84,13 +89,17 @@ enum DeviceLinkCopy {
         return String(format: "Expires in %d:%02d", left / 60, left % 60)
     }
 
-    static let allQueued = "Approval sent. This device can use your computers when they are online."
+    static func allQueued(_ approvedBy: String) -> String {
+        "Approval sent. \(approvedBy) sends it to each computer when the computer is online and "
+            + "Mobaide is open on \(approvedBy)."
+    }
 
     /// The approval has not reached these computers yet: they are offline, or did not answer.
-    static func stillToReach(_ count: Int) -> String {
-        count == 1
-            ? "The approval still has to reach 1 computer. It arrives when that computer is online."
-            : "The approval still has to reach \(count) computers. It arrives when they are online."
+    static func stillToReach(_ count: Int, approvedBy: String) -> String {
+        (count == 1
+            ? "The approval still has to reach 1 computer. "
+            : "The approval still has to reach \(count) computers. ")
+            + "\(approvedBy) sends it when the computer is online and Mobaide is open on \(approvedBy)."
     }
 
     static func canUse(_ count: Int) -> String {
@@ -98,12 +107,11 @@ enum DeviceLinkCopy {
     }
 
     static func noComputers(_ approvedBy: String) -> String {
-        "\(approvedBy) shared no encrypted computer with this device."
+        "\(approvedBy) could not add this device to any computer. \(approvedBy) shows the reason for each computer."
     }
 
-    static func waitingNote(_ names: [String], approvedBy: String) -> String {
-        "\(names.joined(separator: ", ")): the approval arrives when \(approvedBy) next connects to the computer "
-            + "while it is online."
+    static func waitingNote(_ names: [String]) -> String {
+        "Waiting: \(names.joined(separator: ", "))."
     }
 
     static func pinFailed(_ names: [String]) -> String {
@@ -121,6 +129,9 @@ enum SecureDevicesCopy {
     static let removeTitle = "Remove this device?"
     static let allowBrowsers = "Allow browsers"
     static let allowBrowsersHint = "Browsers of your account can use this computer."
+    /// While the computer is not in strict mode.
+    static let allowBrowsersHintCompatible = "When this is off, browsers cannot connect with encryption. "
+        + "To keep every browser out, also turn on Encrypted devices only."
     static let browserOffTitle = "Turn off browsers?"
     static let browserOffSelf = "This browser loses access to this computer."
     static let turnOff = "Turn off"
@@ -142,7 +153,11 @@ enum SecureDevicesCopy {
     static let removalPartialTitle = "Not removed from every computer yet"
     static let removalSending = "Sending the remove order…"
     static let removalRemoved = "Removed"
-    static let removalWaiting = "Waits until this computer is online"
+    static let removalWaiting = "Waits until the computer is online. This device sends the order then, "
+        + "so keep Mobaide on it."
+    static let removalNotPinned = "Not removed. This device does not use this computer with encryption. "
+        + "Remove it in the devices of that computer from a phone that does, "
+        + "or run mobaide-agent devices remove on the computer."
     static let removalNotSaved = "Not saved: too many orders wait for your computers."
     static let removalNotSent = "Not sent: this device could not save the order."
     static let removalOutdated = "Not removed: update Mobaide on this computer."
@@ -156,16 +171,19 @@ enum SecureDevicesCopy {
         "Each computer forgets \(device) when the order reaches it."
     }
 
-    static func removeQueued(_ device: String) -> String {
-        "The computer did not answer. \(device) will be removed when the computer is back."
-    }
     static func settingFailed(_ reason: String) -> String { "Could not change the setting: \(reason)" }
+    static let changeNotTaken = "The computer did not take the change. Try again."
 
     static let strictMode = "Encrypted devices only"
     static let strictModeHint = "This computer refuses every connection that is not encrypted end to end."
     static let strictOnTitle = "Turn on encrypted devices only?"
     /// The name of an account device without one, as on the Devices screen.
     static let unnamedDevice = "Unnamed device"
+    static let strictOffTitle = "Turn off encrypted devices only?"
+    static func strictOffMessage(computer: String) -> String {
+        "\(computer) will again accept connections that are not encrypted. "
+            + "The Mobaide server can read them and can send this computer its own requests."
+    }
     static let turnOn = "Turn on"
     static let turnOnKeepBrowsers = "Turn on, keep browsers"
     static let checkingDevices = "Checking the devices of your account…"
@@ -208,7 +226,11 @@ enum SecureDevicesCopy {
             + (enrolled ? " Enrolled browsers lose access to this computer." : "")
     }
 
-    static func removeMessage(device: String, computer: String) -> String {
+    /// `strict`: the computer is in strict mode. Else a removed device can
+    /// still reach the plaintext paths.
+    static func removeMessage(device: String, computer: String, strict: Bool) -> String {
         "\(device) can no longer use \(computer). To use it again, it needs a new approval or a new pairing."
+            + (strict ? "" : " This computer still accepts connections that are not encrypted. "
+                + "To block the device fully, also revoke it in My devices, or turn on Encrypted devices only.")
     }
 }

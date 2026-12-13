@@ -26,7 +26,10 @@ private struct DevicesContent: View {
             deviceIdentityStore: container.deviceIdentityStore,
             secureOrders: container.secureDeviceOrders,
             agentList: { [agentRepository = container.agentRepository] in agentRepository.currentAgents },
-            refreshAgents: { [agentRepository = container.agentRepository] in try? await agentRepository.refreshAgents() }
+            refreshAgents: { [agentRepository = container.agentRepository] in try? await agentRepository.refreshAgents() },
+            pinnedAgentIds: { [keyring = container.secureChannelKeyring] in
+                (try? keyring.pinnedAgentKeys()).map { Set($0.keys) }
+            }
         ))
     }
 
@@ -192,7 +195,7 @@ private struct RemovalReportSheet: View {
 
     @Environment(\.mobaideColors) private var colors
 
-    private var allRemoved: Bool { report.computers.allSatisfy { $0.status == .removed } }
+    private var allRemoved: Bool { report.allRemoved }
 
     var body: some View {
         NavigationStack {
@@ -235,6 +238,7 @@ private struct RemovalReportSheet: View {
         case .notSent: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalNotSent)
         case .outdated: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalOutdated)
         case .refused: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalRefused)
+        case .notPinned: ("xmark.square.fill", colors.danger, SecureDevicesCopy.removalNotPinned)
         }
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: icon)

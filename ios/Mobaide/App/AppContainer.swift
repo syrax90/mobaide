@@ -415,7 +415,14 @@ final class AppContainer {
         )
         let permissionActionHandler = PermissionActionHandler(
             send: { action in try await permissionAnswerSender.send(action) },
-            presenter: notificationService
+            presenter: notificationService,
+            secureBlock: { [secureChannelStatus = self.secureChannelStatus, agentRepository, tokenStore] action in
+                guard let agentId = action.agentId ?? tokenStore.getAgentId() else { return nil }
+                let state = secureChannelStatus.state(
+                    agentId: agentId, protocolVersion: agentRepository.agent(id: agentId)?.agent_protocol_version
+                )
+                return state.isBlocking ? state : nil
+            }
         )
         notificationService.setOnAction { action in
             await permissionActionHandler.handle(action)

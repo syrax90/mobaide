@@ -161,6 +161,7 @@ class CreateSessionViewModelTest {
         val customTypesFlow = MutableStateFlow<List<CustomAgentTypeDto>>(emptyList())
         val customTypesRepo = mockk<CustomAgentTypesRepository>()
         every { customTypesRepo.observeTypes() } returns customTypesFlow
+        every { customTypesRepo.observeAccountTypes() } returns MutableStateFlow(emptyList())
         every { customTypesRepo.observeModeOrder() } returns MutableStateFlow(emptyList())
         coEvery { customTypesRepo.refreshTypes() } just Runs
         coEvery { customTypesRepo.refreshModeOrder() } just Runs

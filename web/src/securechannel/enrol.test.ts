@@ -140,6 +140,7 @@ describe('enrolDevice', () => {
   it.each([
     { name: 'the agent refused the secret', error: 'pairing_refused', reason: 'pairingRefused' },
     { name: 'the agent refused the open request', error: 'open_refused', reason: 'refused' },
+    { name: 'the agent refuses browsers', error: 'browsers_refused', reason: 'browsersRefused' },
   ])('pins nothing when $name', async ({ error, reason }) => {
     const result = enrol(bytesToHex(await newKey()));
     const { socket, request } = await connection();

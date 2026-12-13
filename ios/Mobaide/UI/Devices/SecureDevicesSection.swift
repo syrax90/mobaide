@@ -40,7 +40,9 @@ struct SecureDevicesSection: View {
                 Button(SecureDevicesCopy.remove, role: .destructive) { model.confirmRemove(device) }
                 Button(SecureChannelCopy.cancel, role: .cancel) { model.removeTarget = nil }
             } message: { device in
-                Text(SecureDevicesCopy.removeMessage(device: device.name, computer: model.agentName))
+                Text(SecureDevicesCopy.removeMessage(
+                    device: device.name, computer: model.agentName, strict: model.strictMode == true
+                ))
             }
             .alert(
                 SecureDevicesCopy.strictOnTitle,
@@ -59,6 +61,12 @@ struct SecureDevicesSection: View {
                 Button(SecureChannelCopy.cancel, role: .cancel) { model.strictConfirmation = nil }
             } message: { confirmation in
                 Text(strictOnMessage(confirmation))
+            }
+            .alert(SecureDevicesCopy.strictOffTitle, isPresented: $model.confirmStrictOff) {
+                Button(SecureDevicesCopy.turnOff, role: .destructive) { model.turnStrictModeOffConfirmed() }
+                Button(SecureChannelCopy.cancel, role: .cancel) {}
+            } message: {
+                Text(SecureDevicesCopy.strictOffMessage(computer: model.agentName))
             }
             .alert(SecureDevicesCopy.browserOffTitle, isPresented: $model.confirmBrowsersOff) {
                 Button(SecureDevicesCopy.turnOff, role: .destructive) { model.turnBrowsersOffConfirmed() }
@@ -154,7 +162,10 @@ struct SecureDevicesSection: View {
         )) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(SecureDevicesCopy.allowBrowsers)
-                Text(SecureDevicesCopy.allowBrowsersHint)
+                Text(
+                    model.strictMode == true
+                        ? SecureDevicesCopy.allowBrowsersHint : SecureDevicesCopy.allowBrowsersHintCompatible
+                )
                     .font(.caption)
                     .foregroundStyle(colors.textMuted)
             }

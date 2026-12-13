@@ -33,6 +33,7 @@ final class SecureDevicesModel {
     /// The account's device list is being read for the question before strict mode.
     private(set) var checkingAccountDevices = false
     var strictConfirmation: StrictConfirmation?
+    var confirmStrictOff = false
     private(set) var removing: Set<String> = []
     var removeTarget: SecureDeviceRecord?
     var confirmBrowsersOff = false
@@ -198,7 +199,7 @@ final class SecureDevicesModel {
                     ? SecureDevicesCopy.outdated
                     : SecureDevicesCopy.removeFailed(SecureDevicesCopy.refusedReason)
             case .queued:
-                notice = SecureDevicesCopy.removeQueued(device.name)
+                notice = SecureDevicesCopy.removalWaiting
             case .queueFull:
                 message = SecureDevicesCopy.orderNotSaved
             case .notSent:
@@ -234,7 +235,7 @@ final class SecureDevicesModel {
             do {
                 refuseBrowsers = try await orders.setRefuseBrowsers(agentId: agentId, refuse)
             } catch {
-                message = SecureDevicesCopy.settingFailed(Self.reason(error))
+                message = Self.settingFailure(error)
             }
             savingRefuseBrowsers = nil
         }
@@ -242,11 +243,11 @@ final class SecureDevicesModel {
 
     /// Turning strict mode on always asks first, with the devices of the
     /// account that lose access, and while browsers are allowed, whether to
-    /// refuse them too. Turning it off needs no question and keeps browsers.
+    /// refuse them too. Turning it off asks too, and keeps browsers.
     func setStrictMode(_ on: Bool) {
         guard savingStrictMode == nil, !checkingAccountDevices, on != strictMode else { return }
         guard on else {
-            save(strictMode: false)
+            confirmStrictOff = true
             return
         }
         checkingAccountDevices = true
@@ -269,6 +270,12 @@ final class SecureDevicesModel {
     func turnStrictModeOnConfirmed(refuseBrowsers refuse: Bool = false) {
         strictConfirmation = nil
         save(strictMode: true, refuseBrowsers: refuse)
+    }
+
+    func turnStrictModeOffConfirmed() {
+        confirmStrictOff = false
+        guard savingStrictMode == nil, strictMode == true else { return }
+        save(strictMode: false)
     }
 
     /// The names of the account's devices whose `device_id` is not on the
@@ -297,19 +304,24 @@ final class SecureDevicesModel {
                 strictMode = answer.strictMode
                 if let refused = answer.refuseBrowsers { refuseBrowsers = refused }
             } catch {
-                message = SecureDevicesCopy.settingFailed(Self.reason(error))
+                message = Self.settingFailure(error)
             }
             savingStrictMode = nil
             if refuse { savingRefuseBrowsers = nil }
         }
     }
 
-    /// The `detail` of the computer's answer when it has one.
-    private static func reason(_ error: any Error) -> String {
-        if let apiError = error as? APIError, let detail = ConflictDetail.stringOrNil(from: apiError.errorBody) {
-            return detail
+    /// The text of a settings change that failed. A `detail` that is a wire
+    /// code (`invalid_settings`) is not shown.
+    private static func settingFailure(_ error: any Error) -> String {
+        guard let apiError = error as? APIError, let detail = ConflictDetail.stringOrNil(from: apiError.errorBody) else {
+            return SecureDevicesCopy.settingFailed(ErrorText.message(for: error))
         }
-        return ErrorText.message(for: error)
+        let isWireCode = !detail.isEmpty && detail.utf8.allSatisfy { byte in
+            byte == UInt8(ascii: "_") || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+                || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+        }
+        return isWireCode ? SecureDevicesCopy.changeNotTaken : SecureDevicesCopy.settingFailed(detail)
     }
 
     func clearMessage() {

@@ -31,7 +31,6 @@ import {
   deviceListOffline,
   deviceListTitle,
   removeDeviceBody,
-  removeQueuedLine,
   strictOnBody,
   strictOnOthersIntro,
 } from '../../securechannel/encryptionCopy';
@@ -44,16 +43,12 @@ function reachedAgent(error: unknown): boolean {
 }
 
 /** The line under the list after a remove, or `null` when it went through. */
-function removeNote(
-  outcome: RemoveOutcome,
-  deviceName: string,
-  computerName: string,
-): { text: string; alert: boolean } | null {
+function removeNote(outcome: RemoveOutcome): { text: string; alert: boolean } | null {
   switch (outcome.kind) {
     case 'sent':
       return null;
     case 'queued':
-      return { text: removeQueuedLine(deviceName, computerName), alert: false };
+      return { text: REMOVE_COPY.queued, alert: false };
     case 'notSaved':
       return { text: REMOVE_COPY.notSaved, alert: true };
     case 'refused':
@@ -185,6 +180,11 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
 
   // Only while this computer allows browsers.
   const offerRefuseBrowsers = list.data?.refuseBrowsers === false;
+  // With no phone on the list and browsers refused, no device reaches the computer.
+  const hasPhone =
+    list.data?.devices.some(
+      (device) => device.platform === 'android' || device.platform === 'ios',
+    ) === true;
 
   const browsers = useMutation({
     mutationFn: (refuse: boolean) => setRefuseBrowsers(agent.agentId, refuse),
@@ -235,10 +235,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
     );
   } else {
     const data = list.data;
-    const removed =
-      remove.data === undefined
-        ? null
-        : removeNote(remove.data, remove.variables.device.name, agent.name);
+    const removed = remove.data === undefined ? null : removeNote(remove.data);
     const allowBrowsers = browsers.isPending
       ? !(browsers.variables ?? data.refuseBrowsers)
       : !data.refuseBrowsers && !(strict.isPending && strict.variables?.refuseBrowsers === true);
@@ -288,9 +285,14 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
             );
           })}
         </ul>
+        <p className="page-note">{DEVICE_LIST_COPY.browserCannotApprove}</p>
         <CheckboxField
           label={DEVICE_LIST_COPY.allowBrowsers}
-          hint={DEVICE_LIST_COPY.allowBrowsersHint}
+          hint={
+            data.strictMode === true
+              ? DEVICE_LIST_COPY.allowBrowsersHint
+              : DEVICE_LIST_COPY.allowBrowsersHintCompatible
+          }
           checked={allowBrowsers}
           disabled={browsers.isPending}
           onChange={(allow) => {
@@ -315,7 +317,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
             // A browser cannot turn it off: the agent answers 403.
             disabled={strict.isPending || strictOn}
             onChange={(on) => {
-              if (on) setDialog({ kind: 'strictOn', refuseBrowsers: true });
+              if (on) setDialog({ kind: 'strictOn', refuseBrowsers: hasPhone });
             }}
           />
         )}
@@ -371,7 +373,9 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
           }}
         >
           <h2 id={`${titleId}-remove`}>{DEVICE_LIST_COPY.removeTitle}</h2>
-          <p>{removeDeviceBody(dialog.device.name, agent.name)}</p>
+          <p>
+            {removeDeviceBody(dialog.device.name, agent.name, list.data?.strictMode === true)}
+          </p>
           <div className="button-row">
             <button
               type="button"
@@ -475,6 +479,9 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
           <p>
             {DEVICE_LIST_COPY.strictOnBrowser} {DEVICE_LIST_COPY.strictModeOffWeb}
           </p>
+          {offerRefuseBrowsers && !hasPhone && (
+            <p className="agent-settings-error">{DEVICE_LIST_COPY.strictOnNoPhone}</p>
+          )}
           {offerRefuseBrowsers && (
             <CheckboxField
               label={DEVICE_LIST_COPY.strictOnRefuseBrowsers}
@@ -485,6 +492,11 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
                 setDialog({ kind: 'strictOn', refuseBrowsers: refuse });
               }}
             />
+          )}
+          {offerRefuseBrowsers && dialog.refuseBrowsers && (
+            <p className="agent-settings-error" role="status">
+              {DEVICE_LIST_COPY.strictOnBrowserLosesAccess}
+            </p>
           )}
           <div className="button-row">
             <button
@@ -498,7 +510,9 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
                 });
               }}
             >
-              {DEVICE_LIST_COPY.strictOnConfirm}
+              {offerRefuseBrowsers && dialog.refuseBrowsers
+                ? DEVICE_LIST_COPY.strictOnConfirmDisconnect
+                : DEVICE_LIST_COPY.strictOnConfirm}
             </button>
             <button
               type="button"

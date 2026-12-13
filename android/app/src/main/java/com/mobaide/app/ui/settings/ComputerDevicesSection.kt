@@ -54,7 +54,11 @@ fun ComputerDevicesSection(
     onConfirmStrictMode: () -> Unit,
     onDismissStrictMode: () -> Unit,
     modifier: Modifier = Modifier,
+    computerName: String = "",
+    onConfirmStrictModeOff: () -> Unit = {},
 ) {
+    // While the computer still takes plaintext, a removal and the browser switch stop only the encrypted way in.
+    val strict = (state.content as? ComputerDevicesContent.Loaded)?.strictMode == true
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -89,7 +93,11 @@ fun ComputerDevicesSection(
                 }
                 SettingSwitchRow(
                     title = DeviceApprovalCopy.ALLOW_BROWSERS,
-                    hint = DeviceApprovalCopy.ALLOW_BROWSERS_HINT,
+                    hint = if (strict) {
+                        DeviceApprovalCopy.ALLOW_BROWSERS_HINT
+                    } else {
+                        DeviceApprovalCopy.ALLOW_BROWSERS_HINT_NOT_STRICT
+                    },
                     checked = content.allowBrowsers,
                     enabled = !state.busy,
                     onCheckedChange = onAllowBrowsersChange,
@@ -118,7 +126,16 @@ fun ComputerDevicesSection(
         PixelAlertDialog(
             onDismissRequest = onDismissRemove,
             title = { Text(DeviceApprovalCopy.removeTitle(target.name)) },
-            text = { Text(DeviceApprovalCopy.REMOVE_TEXT) },
+            text = {
+                Text(
+                    if (strict) {
+                        DeviceApprovalCopy.REMOVE_TEXT
+                    } else {
+                        "${DeviceApprovalCopy.REMOVE_TEXT} ${DeviceApprovalCopy.REMOVE_TEXT_NOT_STRICT}"
+                    },
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
                 PixelButton(
                     text = DeviceApprovalCopy.REMOVE,
@@ -138,6 +155,29 @@ fun ComputerDevicesSection(
             onRefuseBrowsersChange = onStrictRefuseBrowsersChange,
             onConfirm = onConfirmStrictMode,
             onDismiss = onDismissStrictMode,
+        )
+    }
+    if (state.strictOffConfirm) {
+        PixelAlertDialog(
+            onDismissRequest = onDismissStrictMode,
+            title = { Text(DeviceApprovalCopy.STRICT_OFF_TITLE) },
+            text = {
+                Text(
+                    text = DeviceApprovalCopy.strictOffText(computerName.ifBlank { "This computer" }),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                PixelButton(
+                    text = DeviceApprovalCopy.STRICT_OFF_CONFIRM,
+                    onClick = onConfirmStrictModeOff,
+                    style = PixelButtonStyle.Danger,
+                    modifier = Modifier.testTag("computer_devices_strict_off_confirm"),
+                )
+            },
+            dismissButton = {
+                PixelTextButton(onClick = onDismissStrictMode) { Text(DeviceApprovalCopy.CANCEL) }
+            },
         )
     }
 }

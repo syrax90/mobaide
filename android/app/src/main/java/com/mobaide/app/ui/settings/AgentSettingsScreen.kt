@@ -136,6 +136,8 @@ fun AgentSettingsScreen(
                     onStrictRefuseBrowsersChange = devicesViewModel::setStrictRefuseBrowsers,
                     onConfirmStrictMode = devicesViewModel::confirmStrictMode,
                     onDismissStrictMode = devicesViewModel::dismissStrictMode,
+                    computerName = agentName.takeUnless { it == DEFAULT_AGENT_NAME }.orEmpty(),
+                    onConfirmStrictModeOff = devicesViewModel::confirmStrictModeOff,
                 )
                 HorizontalDivider(thickness = 2.dp)
             }

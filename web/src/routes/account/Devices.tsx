@@ -16,15 +16,23 @@ import {
   accountPinnedAgentIds,
   orderAccountDeviceRemoval,
   orderedAtNow,
+  removedEverywhere,
+  type AccountRemoveOutcome,
   type ComputerRemoval,
-  type RemoveOutcome,
 } from '../../securechannel/deviceManagement';
-import { ACCOUNT_DEVICES_COPY, REMOVE_COPY } from '../../securechannel/encryptionCopy';
+import {
+  ACCOUNT_DEVICES_COPY,
+  DEVICE_LIST_COPY,
+  REMOVE_COPY,
+} from '../../securechannel/encryptionCopy';
+import { supportsSecureChannel } from '../../securechannel/encryptionState';
 import { useToastStore } from '../../stores/toastStore';
 import { RequestApprovalDialog } from '../pair/RequestApproval';
 
-function removalText(outcome: RemoveOutcome): string {
+function removalText(outcome: AccountRemoveOutcome): string {
   switch (outcome.kind) {
+    case 'notPinned':
+      return REMOVE_COPY.notPinned;
     case 'sent':
       return REMOVE_COPY.sent;
     case 'queued':
@@ -38,7 +46,10 @@ function removalText(outcome: RemoveOutcome): string {
 
 // `supportsDeviceOrders` is missing when the agent list could not be read.
 type RemovalComputer = Pick<Agent, 'agentId' | 'name' | 'online'> &
-  Partial<Pick<Agent, 'supportsDeviceOrders'>>;
+  Partial<Pick<Agent, 'supportsDeviceOrders'>> & {
+    /** The computer can use the secure channel: without a pinned key here, it gets no order. */
+    canSecure?: boolean;
+  };
 
 /**
  * The remove orders of an account device removal: sending, one result for
@@ -81,11 +92,15 @@ export function Devices() {
   ): Promise<Removal | null> => {
     let computers: readonly RemovalComputer[];
     try {
-      computers = await queryClient.fetchQuery({
+      const agents = await queryClient.fetchQuery({
         queryKey: queryKeys.agents(),
         queryFn: listAgents,
         staleTime: 0,
       });
+      computers = agents.map((agent) => ({
+        ...agent,
+        canSecure: supportsSecureChannel(agent.agentProtocolVersion),
+      }));
     } catch {
       const pinned = await accountPinnedAgentIds();
       if (pinned === null) return { kind: 'failed' };
@@ -142,6 +157,7 @@ export function Devices() {
       <section className="account-approval" aria-labelledby="account-approval-title">
         <h2 id="account-approval-title">{ACCOUNT_DEVICES_COPY.title}</h2>
         <p className="page-note">{ACCOUNT_DEVICES_COPY.body}</p>
+        <p className="page-note">{DEVICE_LIST_COPY.browserCannotApprove}</p>
         <div className="button-row">
           <button
             type="button"
@@ -172,8 +188,7 @@ export function Devices() {
           <h2 id="account-removal-title" ref={removalTitleRef} tabIndex={-1}>
             {removal.kind === 'sending'
               ? REMOVE_COPY.sendingTitle
-              : removal.kind === 'done' &&
-                  removal.results.every(({ outcome }) => outcome.kind === 'sent')
+              : removal.kind === 'done' && removedEverywhere(removal.results)
                 ? REMOVE_COPY.resultTitleAll
                 : REMOVE_COPY.resultTitleNotAll}
           </h2>

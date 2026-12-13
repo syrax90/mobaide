@@ -11,6 +11,7 @@ import { validateCustomAgentType } from '../../../api/customAgentTypeRepository'
 export const CUSTOM_TYPES_COPY = {
   addHintAccount: 'Name + launch command, synced to your account',
   addHintLocal: 'Name + launch command, saved on this computer',
+  reAddHint: 'Custom agents are now saved on each computer. Add yours again here.',
 } as const;
 
 /** The line that says a type belongs to one computer. */

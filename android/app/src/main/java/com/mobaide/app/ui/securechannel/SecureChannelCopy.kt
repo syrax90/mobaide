@@ -46,7 +46,8 @@ object SecureChannelCopy {
     const val APPROVAL_PENDING = "Waiting for the approval to reach this computer."
 
     fun approvalPendingDetail(approverName: String) =
-        "It arrives when $approverName next connects to this computer while the computer is online."
+        "It arrives when $approverName next connects to this computer while the computer is online. " +
+            "Or run mobaide-agent devices add on the computer and scan the code."
 
     const val BROWSERS_REFUSED = "This computer does not accept browsers."
     const val BROWSERS_REFUSED_STEPS =
@@ -64,6 +65,11 @@ object SecureChannelCopy {
     const val STRICT_MODE_STEPS = "Approve this device from a phone that already uses this computer, " +
         "or run mobaide-agent devices add on the computer and scan the code."
     const val TRY_AGAIN = "Try again"
+
+    const val LOGOUT_TITLE = "Log out?"
+    const val LOGOUT_TEXT = "This device loses its encrypted access to your computers. To get it back, " +
+        "approve this device from another phone, or run mobaide-agent devices add on the computer."
+    const val LOGOUT_CONFIRM = "Log out"
 
     const val REPLACE_TITLE = "This computer has a new key. Replace the saved key?"
     const val REPLACE_TEXT = "Only continue if you ran the command on your own computer."
@@ -115,6 +121,8 @@ object DeviceApprovalCopy {
     const val LOADING = "Loading devices…"
     const val ALLOW_BROWSERS = "Allow browsers"
     const val ALLOW_BROWSERS_HINT = "When this is off, browsers cannot connect to this computer."
+    const val ALLOW_BROWSERS_HINT_NOT_STRICT = "When this is off, browsers cannot connect with encryption. " +
+        "To keep every browser out, also turn on Encrypted devices only."
     const val STRICT_MODE = "Encrypted devices only"
     const val STRICT_MODE_HINT = "This computer refuses every connection that is not encrypted end to end."
     const val STRICT_CONFIRM_TITLE = "Turn on encrypted devices only?"
@@ -130,6 +138,10 @@ object DeviceApprovalCopy {
         "A browser runs code that the Mobaide server sends, so \"Encrypted devices only\" cannot protect it."
     const val STRICT_BROWSERS_LOSE_ACCESS = "Enrolled browsers lose access to this computer."
     const val STRICT_CONFIRM = "Turn on"
+    const val STRICT_OFF_TITLE = "Turn off encrypted devices only?"
+    fun strictOffText(computer: String) = "$computer will again accept connections that are not encrypted. " +
+        "The Mobaide server can read them and can send this computer its own requests."
+    const val STRICT_OFF_CONFIRM = "Turn off"
     const val UNNAMED_DEVICE = "Unnamed device"
 
     /**
@@ -141,7 +153,10 @@ object DeviceApprovalCopy {
 
     const val REMOVE = "Remove"
     const val REMOVE_TEXT = "This device can then no longer connect to this computer with encryption."
-    const val REMOVE_WAITING = "The device will be removed when the computer is back online."
+    const val REMOVE_TEXT_NOT_STRICT = "This computer still accepts connections that are not encrypted. " +
+        "To block the device fully, also revoke it in My devices, or turn on Encrypted devices only."
+    const val REMOVE_WAITING = "Waits until the computer is online. This device sends the order then, " +
+        "so keep Mobaide on it."
     const val REMOVE_REFUSED = "The computer did not remove the device."
     const val RETRY = "Try again"
     const val CANCEL = "Cancel"
@@ -185,7 +200,12 @@ object DeviceApprovalCopy {
     const val RESULT_TITLE = "Approval sent"
     const val NO_COMPUTERS = "This device has no encrypted computer in this account, so it cannot approve another device."
     const val STATUS_APPROVED = "Approved"
-    const val STATUS_WAITING = "Waits until the computer is online"
+    const val STATUS_WAITING = "Waits until this computer is online. Keep Mobaide on this phone until then: " +
+        "this phone sends the approval."
+    const val STATUS_NOT_INCLUDED = "Not included. This phone does not use this computer with encryption."
+    const val NOT_FINISHED_TITLE = "Approval not finished"
+    const val KEYS_NOT_DELIVERED = "The computers took the new device, but the keys did not reach it. " +
+        "Make a new code on the new device and approve again."
     const val STATUS_BROWSERS_REFUSED = "Not approved. This computer does not accept browsers."
     const val STATUS_UPDATE_COMPUTER = "Not approved. Update Mobaide on this computer."
     fun statusFailed(detail: String?) = if (detail.isNullOrBlank()) "Not approved." else "Not approved. $detail"
@@ -195,7 +215,10 @@ object DeviceApprovalCopy {
     const val REMOVAL_TITLE_PARTIAL = "Not removed from every computer yet"
     const val REMOVAL_SENDING = "Sending the remove order…"
     const val REMOVAL_SENT = "Removed"
-    const val REMOVAL_QUEUED = "Waits until the computer is online"
+    const val REMOVAL_QUEUED = REMOVE_WAITING
+    const val REMOVAL_NO_KEY = "Not removed. This device does not use this computer with encryption. " +
+        "Remove it in the devices of that computer from a phone that does, " +
+        "or run mobaide-agent devices remove on the computer."
     fun removalNotSaved(detail: String?) = if (detail.isNullOrBlank()) "Not saved." else "Not saved. $detail"
     fun removalRefused(detail: String?) = if (detail.isNullOrBlank()) "Not removed. $REMOVE_REFUSED" else "Not removed. $detail"
     const val FAILED_TITLE = "Not approved"
@@ -212,13 +235,13 @@ object DeviceApprovalCopy {
     const val STARTING = "Making a code…"
     const val CHECKING = "Checking the approval…"
     fun doneTitle(count: Int) = if (count == 1) "This device can now use 1 computer" else "This device can now use $count computers"
-    fun doneNone(approverName: String) = "$approverName shared no encrypted computer with this device."
-    const val DONE_ALL_QUEUED = "Approval sent. This device can use your computers when they are online."
-    fun doneWaiting(count: Int) = if (count == 1) {
-        "The approval still has to reach 1 computer. It arrives when that computer is online."
-    } else {
-        "The approval still has to reach $count computers. It arrives when they are online."
-    }
+    fun doneNone(approverName: String) =
+        "$approverName could not add this device to any computer. $approverName shows the reason for each computer."
+    fun doneAllQueued(approverName: String) = "Approval sent. $approverName sends it to each computer " +
+        "when the computer is online and Mobaide is open on $approverName."
+    fun doneWaiting(count: Int, approverName: String) =
+        "The approval still has to reach $count ${if (count == 1) "computer" else "computers"}. " +
+            "$approverName sends it when the computer is online and Mobaide is open on $approverName."
     const val DONE_ACTION = "Done"
     const val QR_DESCRIPTION = "QR code of the approval code"
 }

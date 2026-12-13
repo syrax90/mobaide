@@ -12,6 +12,7 @@ import com.mobaide.app.data.local.ThemeMode
 import com.mobaide.app.data.repository.AuthRepository
 import com.mobaide.app.data.repository.DeleteAccountResult
 import com.mobaide.app.data.repository.DeletionMode
+import com.mobaide.app.data.securechannel.SecureChannelManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -76,6 +77,7 @@ sealed interface DeleteAccountDialogState {
 class SettingsViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val preferencesStore: PreferencesStore,
+    private val secureChannelManager: SecureChannelManager,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -115,6 +117,9 @@ class SettingsViewModel @Inject constructor(
         val clamped = columns.coerceIn(TERMINAL_STATIC_COLUMNS_MIN, TERMINAL_STATIC_COLUMNS_MAX)
         viewModelScope.launch { preferencesStore.setTerminalStaticColumns(clamped) }
     }
+
+    /** True when the signed-in account has a pinned computer on this device: a sign-out deletes its keys. */
+    fun logoutLosesEncryption(): Boolean = secureChannelManager.snapshot.value.pins.isNotEmpty()
 
     fun logout() {
         authRepository.userLogout()

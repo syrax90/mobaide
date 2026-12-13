@@ -88,6 +88,8 @@ data class ComputerDevicesUiState(
     val content: ComputerDevicesContent = ComputerDevicesContent.Loading,
     val removeTarget: ComputerDeviceRow? = null,
     val strictConfirm: StrictModeConfirm? = null,
+    /** The question before strict mode goes off. */
+    val strictOffConfirm: Boolean = false,
     /** An order is on its way: the controls wait. */
     val busy: Boolean = false,
 )
@@ -135,6 +137,7 @@ class ComputerDevicesViewModel @Inject constructor(
             content = content,
             removeTarget = local.removeTarget,
             strictConfirm = local.strictConfirm,
+            strictOffConfirm = local.strictOffConfirm,
             busy = local.busy,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ComputerDevicesUiState())
@@ -196,11 +199,11 @@ class ComputerDevicesViewModel @Inject constructor(
     /**
      * Strict mode goes on only after a question that names the account
      * devices this computer will refuse, and offers to refuse browsers too
-     * while the computer allows them; it goes off at once.
+     * while the computer allows them; it goes off only after a question too.
      */
     fun setStrictMode(strict: Boolean) {
         if (!strict) {
-            sendStrictMode(false)
+            local.update { it.copy(strictOffConfirm = true) }
             return
         }
         val id = agentId ?: return
@@ -242,9 +245,15 @@ class ComputerDevicesViewModel @Inject constructor(
         sendStrictMode(true, refuseBrowsers = ready.refuseBrowsers == true)
     }
 
+    fun confirmStrictModeOff() {
+        if (!local.value.strictOffConfirm) return
+        local.update { it.copy(strictOffConfirm = false) }
+        sendStrictMode(false)
+    }
+
     fun dismissStrictMode() {
         strictCheckJob?.cancel()
-        local.update { it.copy(strictConfirm = null) }
+        local.update { it.copy(strictConfirm = null, strictOffConfirm = false) }
     }
 
     /**
@@ -284,6 +293,7 @@ class ComputerDevicesViewModel @Inject constructor(
         /** The value of the strict mode switch while its order is on its way. */
         val strictMode: Boolean? = null,
         val strictConfirm: StrictModeConfirm? = null,
+        val strictOffConfirm: Boolean = false,
     )
 
     companion object {
