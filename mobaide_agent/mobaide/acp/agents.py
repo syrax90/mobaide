@@ -306,6 +306,7 @@ class ChatLaunchPlan:
     # ``session/fork`` keeps the conversation up to a chosen answer (see
     # :mod:`.fork`). An agent may advertise ``fork`` and still copy the whole
     # conversation (OpenCode does): only agents known to read the point say so.
+    # The others offer only the latest finished answer, where their copy ends.
     fork_at_answer: bool = False
     # ``session/fork`` runs in a process of its own that exits once the fork
     # is made. Codex keeps every thread its app-server opened locked to that

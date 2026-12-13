@@ -435,6 +435,8 @@ class ChatSession:
         self._fork_opener = fork_opener
         # ACP ``messageId`` of each agent item of this epoch: names a fork point.
         self._acp_message_ids: dict[str, str] = {}
+        # The one fork point of an agent that copies the whole conversation.
+        self._latest_fork_point: str | None = None
         # A ``fork`` command runs: messages sent meanwhile wait in the queue.
         self._forking = False
         # A ``session/fork`` that outlived its command: its copy is closed when it comes.
@@ -859,7 +861,9 @@ class ChatSession:
                 and self._session_cap("close")
             )
             tl.patch_state(
-                fork={"chat": can_fork, "at_answer": can_fork and self._plan.fork_at_answer},
+                # An agent that copies the whole conversation still forks at
+                # the latest answer: there the copy ends.
+                fork={"chat": can_fork, "at_answer": can_fork},
                 agent={
                     "name": str(info.get("name") or ""),
                     "title": str(info.get("title") or self._agent_title),
@@ -1354,6 +1358,7 @@ class ChatSession:
     ) -> None:
         self._note_prompt_source(auto)
         self._close_streaming_items()
+        self._withdraw_latest_fork_point()
         self._show_user_message(text, images, mentions)
         blocks = self._prompt_blocks(text, images, mentions)
         self._clear_attention()
@@ -2314,11 +2319,22 @@ class ChatSession:
             if not fork_state.get("at_answer"):
                 raise ChatCommandError(f"{self._agent_title} can only fork the whole chat")
             item = self._timeline.get(item_id)
-            message_id = self._acp_message_ids.get(item_id)
-            if item is None or message_id is None or not item.get("fork_point"):
+            if item is None or not item.get("fork_point"):
                 raise ChatCommandError(fk.STALE_POINT)
-            answer = fk.answer_fingerprint(item.get("text") or "")
-            meta = fk.fork_point_meta(message_id, answer, self._answer_occurrence(item_id, answer))
+            if self._plan.fork_at_answer:
+                message_id = self._acp_message_ids.get(item_id)
+                if message_id is None:
+                    raise ChatCommandError(fk.STALE_POINT)
+                answer = fk.answer_fingerprint(item.get("text") or "")
+                meta = fk.fork_point_meta(message_id, answer, self._answer_occurrence(item_id, answer))
+            else:
+                # The agent copies the whole conversation: only the answer it
+                # ends with keeps this promise.
+                latest = self._turn_answer()
+                if latest is None or latest["id"] != item_id:
+                    # Something came after it (a late update): drop the button.
+                    self._withdraw_latest_fork_point()
+                    raise ChatCommandError(fk.STALE_POINT)
         elif not self._has_turns and self._load_session_id is None:
             raise ChatCommandError("Send a message first: there is nothing to fork yet.")
         params: dict[str, Any] = {"sessionId": source, "cwd": self._plan.cwd, "mcpServers": []}
@@ -2363,7 +2379,7 @@ class ChatSession:
             logger.info(
                 "chat.forked session=%s at_answer=%s fork_ms=%d close_ms=%d",
                 self.session_id,
-                meta is not None,
+                item_id is not None,
                 (forked - started) * 1000,
                 (time.monotonic() - forked) * 1000,
             )
@@ -2479,24 +2495,39 @@ class ChatSession:
 
     def _mark_fork_point(self, *, unless: str | None = None) -> None:
         """Offer the answer that ended a turn as a fork point; ``unless`` is
-        an answer that ended an earlier turn."""
+        an answer that ended an earlier turn.
+
+        An agent that does not read the fork point copies the whole
+        conversation, so only the latest answer is one: the mark moves to it."""
         if not (self._timeline.state.get("fork") or {}).get("at_answer"):
             return
         item = self._turn_answer()
         if (
             item is None
             or item["id"] == unless
-            or item["id"] not in self._acp_message_ids
+            or (self._plan.fork_at_answer and item["id"] not in self._acp_message_ids)
             or item.get("fork_point")
         ):
             return
+        if not self._plan.fork_at_answer:
+            self._withdraw_latest_fork_point()
+            self._latest_fork_point = item["id"]
         item["fork_point"] = True
         self._timeline.touch(item["id"])
+
+    def _withdraw_latest_fork_point(self) -> None:
+        """A turn starts: for an agent that copies the whole conversation, the
+        answer before it no longer ends that copy."""
+        item_id, self._latest_fork_point = self._latest_fork_point, None
+        item = self._timeline.get(item_id) if item_id is not None else None
+        if item is not None and item.pop("fork_point", None) is not None:
+            self._timeline.touch(item["id"])
 
     def _forget_fork_points(self) -> None:
         """The agent session changed under the items shown: none of them is
         in the new one."""
         self._acp_message_ids.clear()
+        self._latest_fork_point = None
         for item in self._timeline.items():
             if item.pop("fork_point", None) is not None:
                 self._timeline.touch(item["id"])
@@ -2778,6 +2809,7 @@ class ChatSession:
                 self._cancel_limit_wait()
             before = self._turn_answer()
             self._external_floor_id = before["id"] if before is not None else None
+            self._withdraw_latest_fork_point()
             self._external_turn = True
             self._self_turn = self_started
             self._close_streaming_items()
@@ -3232,9 +3264,10 @@ class ChatSession:
         self._last_user_message_id = message_id
         if item is None:
             interrupted = part["type"] == "text" and part["text"].startswith(INTERRUPT_MARKER)
-            if self._replaying and not interrupted:
+            if self._replaying and not interrupted and self._plan.fork_at_answer:
                 # A replayed turn ends where the next message starts.
                 self._mark_fork_point()
+            self._withdraw_latest_fork_point()
             self._current_agent_item = self._current_thought_item = None
             item = {"id": self._next_id("u"), "type": "user", "text": "", "attachments": []}
             self._current_user_item = item["id"]
