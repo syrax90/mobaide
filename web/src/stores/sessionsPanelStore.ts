@@ -13,8 +13,11 @@ interface SessionsPanelState {
   pinned: boolean;
   setPinned: (value: boolean) => void;
   /**
-   * The tree nodes the user folded: an agent id, or `<agentId>/<group key>`
-   * for one of its workspace groups. Everything else shows expanded.
+   * The tree nodes the user flipped from how they start: an agent id, or
+   * `<agentId>/<group key>` for one of its workspace groups, both folded
+   * when listed. The "Other workspaces" node (`<agentId>/idle`) starts
+   * folded, so its key here means the user opened it. The Sessions screen
+   * shares these folds for its one agent.
    */
   collapsed: string[];
   toggleCollapsed: (key: string) => void;

@@ -114,7 +114,7 @@ struct ChatScreen: View {
             if !model.isLive && !model.sessionClosed {
                 ChatOverlayChip(text: container.reconnectingText())
             }
-            SideDrawer(isOpen: $drawerOpen, dragTranslation: drawerDrag) {
+            SideDrawer(isOpen: $drawerOpen, dragTranslation: drawerDrag, swipeToClose: !panel.showReorder) {
                 SessionsPanel(
                     model: panel,
                     currentSessionId: sessionId,

@@ -144,12 +144,12 @@ function stageAccount() {
 }
 
 /**
- * Both agents' sessions and workspaces have arrived: an empty workspace's link
- * needs both lists. A label query, since role queries over the whole tree are
- * slow enough to outlast a `findBy` on a busy runner.
+ * Both agents' sessions and workspaces have arrived: a workspace's link needs
+ * both lists. A label query, since role queries over the whole tree are slow
+ * enough to outlast a `findBy` on a busy runner.
  */
 async function treeLoaded() {
-  await screen.findByLabelText('New session in docs');
+  await screen.findByLabelText('New session in app');
   await screen.findByLabelText('New session in web');
 }
 
@@ -222,13 +222,24 @@ describe('SessionsPanel tree', () => {
     await treeLoaded();
 
     // Not in `legacy` or the other folders, which the wizard cannot start in,
-    // and nothing on the offline laptop.
+    // and nothing on the offline laptop. `docs` has no session, so it waits
+    // under the folded "Other workspaces" until the user opens it.
     expect(linksOf(/^New session in /)).toEqual([
       ['New session in app', '/agents/a1/new-session?step=mode&workspace=app'],
-      ['New session in docs', '/agents/a1/new-session?step=mode&workspace=docs'],
       ['New session in api', '/agents/a1/new-session?step=mode&workspace=api'],
       ['New session in web', '/agents/a3/new-session?step=mode&workspace=web'],
     ]);
+
+    fireEvent.click(screen.getByRole('button', { name: /Other workspaces/, expanded: false }));
+
+    expect(linksOf(/^New session in /)).toEqual([
+      ['New session in app', '/agents/a1/new-session?step=mode&workspace=app'],
+      ['New session in api', '/agents/a1/new-session?step=mode&workspace=api'],
+      ['New session in docs', '/agents/a1/new-session?step=mode&workspace=docs'],
+      ['New session in web', '/agents/a3/new-session?step=mode&workspace=web'],
+    ]);
+    // The one fold that starts closed: listed means the user opened it.
+    expect(useSessionsPanelStore.getState().collapsed).toEqual(['a1/idle']);
     expect(linksOf(/^New session on /)).toEqual([
       ['New session on desktop', '/agents/a1/new-session'],
       ['New session on server', '/agents/a3/new-session'],

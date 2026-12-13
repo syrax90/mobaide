@@ -12,6 +12,15 @@ final class AgentRepository: AgentStatusApplying {
     private let broadcaster = Broadcaster<[AgentSummaryResponse]>.stateFlow()
 
     private(set) var currentAgents: [AgentSummaryResponse] = []
+    /// Bumped on each order save: a save that a later drop replaced neither
+    /// sends nor lands.
+    private var orderGeneration = 0
+    private var orderSave: Task<Void, Never>?
+    /// Order saves started and not yet settled (see `applyAgentOrder`).
+    private var orderSavesInFlight = 0
+    /// The order the server last confirmed, which a failed save falls back to
+    /// when it cannot reload the list (offline).
+    private var savedOrder: [String] = []
 
     init(centralAPI: CentralAPI, userIdentityStore: UserIdentityStore) {
         self.centralAPI = centralAPI
@@ -39,11 +48,35 @@ final class AgentRepository: AgentStatusApplying {
         guard userIdentityStore.getUserId() == requestUserId else { return }
         // An agent whose ID is not valid is not shown: nothing may pin it,
         // connect to it or call it.
-        setAgents(list.filter { WireID.isValidAgentId($0.agent_id) })
+        let agents = list.filter { WireID.isValidAgentId($0.agent_id) }
+        setAgents(agents)
+        savedOrder = agents.map(\.agent_id)
     }
 
     func clear() async {
         setAgents([])
+    }
+
+    /// `agent_order.updated` from the server. Skipped while this device saves an
+    /// order: the echo of an earlier drop would undo a later one for a round
+    /// trip, and the save in flight writes last on the server anyway.
+    func applyAgentOrder(_ agentIds: [String]) async {
+        guard orderSavesInFlight == 0 else { return }
+        savedOrder = agentIds
+        sortAgents(by: agentIds)
+    }
+
+    /// Puts the cached list in the order of `agentIds`. An agent the order does
+    /// not name goes last; the sort is stable.
+    private func sortAgents(by agentIds: [String]) {
+        let rank = Dictionary(agentIds.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let sorted = currentAgents.enumerated().sorted { lhs, rhs in
+            let left = rank[lhs.element.agent_id] ?? Int.max
+            let right = rank[rhs.element.agent_id] ?? Int.max
+            return left != right ? left < right : lhs.offset < rhs.offset
+        }.map(\.element)
+        guard sorted != currentAgents else { return }
+        setAgents(sorted)
     }
 
     /// Cached agent for `id`, or nil when the account does not own one by that
@@ -95,6 +128,49 @@ final class AgentRepository: AgentStatusApplying {
     }
 
     // MARK: - Mutations
+
+    /// Saves the account's order of its agents, first to last, one save at a
+    /// time in drop order. The cached list takes the new order at once, and the
+    /// server's answer when it comes. A failed save reloads the list and
+    /// throws, unless a later drop replaced it.
+    func reorderAgents(_ agentIds: [String]) async throws {
+        orderGeneration += 1
+        let generation = orderGeneration
+        sortAgents(by: agentIds)
+        orderSavesInFlight += 1
+        defer { orderSavesInFlight -= 1 }
+        let previous = orderSave
+        let requestUserId = userIdentityStore.getUserId()
+        let save = Task<Result<[AgentSummaryResponse]?, any Error>, Never> { [centralAPI] in
+            await previous?.value
+            // Replaced by a later drop, or queued under an account that has since signed out.
+            guard generation == self.orderGeneration,
+                  self.userIdentityStore.getUserId() == requestUserId else { return .success(nil) }
+            do {
+                let token = try self.userToken()
+                return .success(try await centralAPI.putAgentOrder(userToken: token, agentIds: agentIds))
+            } catch {
+                return .failure(error)
+            }
+        }
+        orderSave = Task { _ = await save.value }
+        switch await save.value {
+        case .success(let list):
+            guard let list, generation == orderGeneration,
+                  userIdentityStore.getUserId() == requestUserId else { return }
+            let agents = list.filter { WireID.isValidAgentId($0.agent_id) }
+            setAgents(agents)
+            savedOrder = agents.map(\.agent_id)
+        case .failure(let error):
+            guard generation == orderGeneration else { return }
+            do {
+                try await refreshAgents()
+            } catch {
+                sortAgents(by: savedOrder)
+            }
+            throw error
+        }
+    }
 
     @discardableResult
     func createAgent(name: String) async throws -> CreateAgentResponse {

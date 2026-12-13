@@ -2,6 +2,7 @@ package com.mobaide.app.data.repository
 
 import app.cash.turbine.test
 import com.mobaide.app.data.auth.UserIdentityStore
+import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.CentralApi
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.CreateAgentResponse
@@ -10,6 +11,10 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,6 +22,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 
 /**
  * Unit tests for [AgentRepository] -- exercises the [CentralApi] delegation,
@@ -28,6 +34,7 @@ import org.junit.Test
  * dispatchers internally beyond what the caller provides, so plain
  * `runTest { }` is sufficient.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class AgentRepositoryTest {
 
     // ---- Helpers ---------------------------------------------------------------
@@ -56,6 +63,7 @@ class AgentRepositoryTest {
         val centralApi = mockk<CentralApi>(relaxed = true)
         val userIdentityStore = mockk<UserIdentityStore>()
         every { userIdentityStore.getUserAccessToken() } returns userToken
+        every { userIdentityStore.getUserId() } returns "u1"
         return Fixture(
             repo = AgentRepository(centralApi, userIdentityStore),
             centralApi = centralApi,
@@ -273,5 +281,188 @@ class AgentRepositoryTest {
                 },
             )
         }
+    }
+
+    // ---- agent order -----------------------------------------------------------
+
+    @Test
+    fun reorderAgents_showsTheNewOrderAtOnce_thenTakesTheServersAnswer() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents("tok-user-123") } returns listOf(agent("a"), agent("b"), agent("c"))
+        repo.refreshAgents()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.putAgentOrder("tok-user-123", listOf("c", "a", "b")) } coAnswers {
+            gate.await()
+            listOf(agent("c"), agent("a"), agent("b", online = false))
+        }
+
+        val save = async { repo.reorderAgents(listOf("c", "a", "b")) }
+        runCurrent()
+        assertEquals(listOf("c", "a", "b"), repo.observeAgents().value.map { it.agent_id })
+
+        gate.complete(Unit)
+        save.await()
+        assertEquals(listOf(true, true, false), repo.observeAgents().value.map { it.online })
+    }
+
+    @Test
+    fun reorderAgents_aDropReplacedWhileQueued_isNeverSent_andALateAnswerDoesNotLand() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a"), agent("b"), agent("c"))
+        repo.refreshAgents()
+        val gate = CompletableDeferred<Unit>()
+        val sent = mutableListOf<List<String>>()
+        coEvery { api.putAgentOrder(any(), any()) } coAnswers {
+            val ids = secondArg<List<String>>()
+            sent += ids
+            if (sent.size == 1) gate.await()
+            ids.map { agent(it) }
+        }
+
+        val first = async { repo.reorderAgents(listOf("b", "a", "c")) }
+        runCurrent()
+        val second = async { repo.reorderAgents(listOf("c", "b", "a")) }
+        runCurrent()
+        val third = async { repo.reorderAgents(listOf("a", "c", "b")) }
+        runCurrent()
+        gate.complete(Unit)
+        first.await()
+        second.await()
+        third.await()
+
+        assertEquals(listOf(listOf("b", "a", "c"), listOf("a", "c", "b")), sent)
+        assertEquals(listOf("a", "c", "b"), repo.observeAgents().value.map { it.agent_id })
+    }
+
+    @Test
+    fun reorderAgents_failure_reloadsTheListAndThrows() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a"), agent("b"), agent("c"))
+        repo.refreshAgents()
+        coEvery { api.putAgentOrder(any(), any()) } throws ApiException(503, "relay down")
+
+        try {
+            repo.reorderAgents(listOf("c", "b", "a"))
+            fail("expected ApiException")
+        } catch (e: ApiException) {
+            assertEquals(503, e.code)
+        }
+
+        assertEquals(listOf("a", "b", "c"), repo.observeAgents().value.map { it.agent_id })
+        coVerify(exactly = 2) { api.listAgents(any()) }
+    }
+
+    @Test
+    fun reorderAgents_aFailedSaveThatALaterDropReplaced_neitherReloadsNorThrows() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a"), agent("b"), agent("c"))
+        repo.refreshAgents()
+        val gate = CompletableDeferred<Unit>()
+        val sent = mutableListOf<List<String>>()
+        coEvery { api.putAgentOrder(any(), any()) } coAnswers {
+            val ids = secondArg<List<String>>()
+            sent += ids
+            if (sent.size == 1) {
+                gate.await()
+                throw ApiException(503, "relay down")
+            }
+            ids.map { agent(it) }
+        }
+
+        val first = async { runCatching { repo.reorderAgents(listOf("b", "a", "c")) } }
+        runCurrent()
+        val second = async { repo.reorderAgents(listOf("c", "b", "a")) }
+        runCurrent()
+        gate.complete(Unit)
+        second.await()
+
+        assertTrue(first.await().isSuccess)
+        assertEquals(listOf(listOf("b", "a", "c"), listOf("c", "b", "a")), sent)
+        assertEquals(listOf("c", "b", "a"), repo.observeAgents().value.map { it.agent_id })
+        coVerify(exactly = 1) { api.listAgents(any()) }
+    }
+
+    @Test
+    fun reorderAgents_queuedUnderAnAccountThatThenSignedOut_isNeverSent() = runTest {
+        val (repo, api, store) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a"), agent("b"), agent("c"))
+        repo.refreshAgents()
+        val gate = CompletableDeferred<Unit>()
+        val sent = mutableListOf<List<String>>()
+        coEvery { api.putAgentOrder(any(), any()) } coAnswers {
+            val ids = secondArg<List<String>>()
+            sent += ids
+            gate.await()
+            ids.map { agent(it) }
+        }
+
+        val first = async { repo.reorderAgents(listOf("b", "a", "c")) }
+        runCurrent()
+        val second = async { repo.reorderAgents(listOf("c", "b", "a")) }
+        runCurrent()
+        // Another account signs in while the first save is out.
+        every { store.getUserId() } returns "u2"
+        gate.complete(Unit)
+        first.await()
+        second.await()
+
+        assertEquals(listOf(listOf("b", "a", "c")), sent)
+    }
+
+    @Test
+    fun applyRemoteAgentOrder_isSkippedWhileASaveIsOut_andAppliedOnceItSettles() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a"), agent("b"), agent("c"))
+        repo.refreshAgents()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.putAgentOrder(any(), any()) } coAnswers {
+            gate.await()
+            secondArg<List<String>>().map { agent(it) }
+        }
+
+        val save = async { repo.reorderAgents(listOf("c", "a", "b")) }
+        runCurrent()
+        // The echo of an earlier save lands while this one is out.
+        repo.applyRemoteAgentOrder(listOf("b", "c", "a"))
+        assertEquals(listOf("c", "a", "b"), repo.observeAgents().value.map { it.agent_id })
+
+        gate.complete(Unit)
+        save.await()
+        assertEquals(listOf("c", "a", "b"), repo.observeAgents().value.map { it.agent_id })
+
+        // Another device's order, with nothing saving here.
+        repo.applyRemoteAgentOrder(listOf("b", "c", "a"))
+        assertEquals(listOf("b", "c", "a"), repo.observeAgents().value.map { it.agent_id })
+    }
+
+    @Test
+    fun reorderAgents_failureWhileOffline_putsTheLastSavedOrderBack_andThrows() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a"), agent("b"), agent("c")) andThenThrows IOException("offline")
+        repo.refreshAgents()
+        // The relay is out of reach: the save fails, and so does the reload.
+        coEvery { api.putAgentOrder(any(), any()) } throws IOException("offline")
+
+        try {
+            repo.reorderAgents(listOf("c", "a", "b"))
+            fail("expected IOException")
+        } catch (e: IOException) {
+            assertEquals("offline", e.message)
+        }
+
+        assertEquals(listOf("a", "b", "c"), repo.observeAgents().value.map { it.agent_id })
+        coVerify(exactly = 2) { api.listAgents(any()) }
+    }
+
+    @Test
+    fun applyAgentOrder_putsAgentsTheOrderDoesNotNameLast_inTheirOldOrder() = runTest {
+        val (repo, api) = newFixture()
+        coEvery { api.listAgents(any()) } returns listOf(agent("a"), agent("b"), agent("c"), agent("d"))
+        repo.refreshAgents()
+
+        // Another device saved an order before `b` and `d` were paired here.
+        repo.applyAgentOrder(listOf("c", "gone", "a"))
+
+        assertEquals(listOf("c", "a", "b", "d"), repo.observeAgents().value.map { it.agent_id })
     }
 }

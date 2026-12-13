@@ -230,12 +230,25 @@ A left-edge swipe on the terminal (or the top-bar `terminal-sessions-button`)
 opens a `SideDrawer` with a tree: agent → workspace → session. It mirrors the
 web panel (see "Route and sessions panel" in [web-client.md](web-client.md)).
 
-- **Agents.** Every agent of the account is a node, in `AgentRepository`
-  order. Online agents and the connected agent expand. Another offline agent
+- **Agents.** Every agent of the account is a node: online agents first, then
+  offline ones, each part in `AgentRepository` order (the account's saved
+  order). Online agents and the connected agent expand. Another offline agent
   is a muted header with no "+".
 - **Groups.** `SessionsTree` (`UI/Sessions/Panel/SessionsTree.swift`) is a 1:1
-  port of web `sessionsTree.ts`: configured workspaces in order (empty ones
-  too), then names that only sessions keep, then "Other folders".
+  port of web `sessionsTree.ts`: configured workspaces in order, then names
+  that only sessions keep, then "Other folders". `splitIdle` moves the
+  workspaces with no session under an "Other workspaces (N)" row, folded until
+  the user opens it (its fold key `<agentId>/idle` is inverted).
+- **Reorder.** The header's reorder button swaps the tree for
+  `TreeReorderList` (a `List` in edit mode, one `onMove` per section).
+  `SessionsPanelModel.reorder(sectionId:ids:)` saves the agent order through
+  `AgentRepository.reorderAgents` (`PUT /api/agents/order`, cache sorted at
+  once) and a workspace order through `mergeWorkspaceOrder` and
+  `WorkspacesRepository` or `OtherAgentChannels.reorderWorkspaces`, both of
+  which take the agent's answer into their cache. `SideDrawer(swipeToClose:)`
+  is off while the reorder view shows. `agent_order.updated` sorts the cached
+  agents (`AgentStatusApplying.applyAgentOrder`). The Sessions screen shows the
+  same tree for its agent, with a Reorder toolbar action for its workspaces.
 - **Other agents' lists.** `OtherAgentChannels` (`Data/Events`) opens the
   `ws/events` channel of each other online agent while the drawer is open.
   - It mints a token for that agent (`POST /api/agents/{id}/token`) and keeps

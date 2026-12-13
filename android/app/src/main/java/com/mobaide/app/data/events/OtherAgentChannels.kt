@@ -7,6 +7,7 @@ import com.mobaide.app.data.network.WebSocketConnection
 import com.mobaide.app.data.network.WsEvent
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.WorkspaceInfo
+import com.mobaide.app.data.network.dto.WorkspaceOrderRequest
 import com.mobaide.app.data.repository.upsert
 import com.mobaide.app.data.securechannel.isValidAgentId
 import java.util.Base64
@@ -43,6 +44,8 @@ data class OtherAgentState(
     val synced: Boolean = false,
     val sessions: List<SessionResponse> = emptyList(),
     val workspaces: List<WorkspaceInfo> = emptyList(),
+    /** Counts the workspace snapshots the socket pushed (see [OtherAgentChannels.reorderWorkspaces]). */
+    val workspaceSnapshots: Int = 0,
 )
 
 /** The events socket of one other agent, as [OtherAgentChannels] drives it. */
@@ -264,7 +267,9 @@ class OtherAgentChannels(
             is WsEvent.Message -> when (val typed = AgentEnvelopes.parse(event.text)) {
                 is AgentEvent.SessionsChanged -> publish { it.copy(sessions = typed.sessions, synced = true) }
                 is AgentEvent.SessionUpdated -> publish { it.copy(sessions = it.sessions.upsert(typed.session)) }
-                is AgentEvent.WorkspacesChanged -> publish { it.copy(workspaces = typed.workspaces) }
+                is AgentEvent.WorkspacesChanged -> publish {
+                    it.copy(workspaces = typed.workspaces, workspaceSnapshots = it.workspaceSnapshots + 1)
+                }
                 else -> Unit
             }
             is WsEvent.Binary -> Unit
@@ -297,21 +302,49 @@ class OtherAgentChannels(
      * [ApiException].
      */
     suspend fun stopSession(agentId: String, sessionId: String, force: Boolean, removeWorktree: Boolean) {
+        try {
+            withAgentApi(agentId) { it.deleteSession(sessionId, force, removeWorktree) }
+        } catch (e: ApiException) {
+            if (e.code != 404) throw e
+        }
+    }
+
+    /**
+     * Saves the whole workspace order of [agentId] (`PATCH /api/projects/order`)
+     * the way [stopSession] reaches that agent. The answer, the agent's
+     * re-sorted list, goes into its open channel's state at once rather than
+     * waiting for the `projects.changed` echo, unless a snapshot landed
+     * meanwhile: it may be newer, and the save's own echo follows.
+     */
+    suspend fun reorderWorkspaces(agentId: String, names: List<String>): List<WorkspaceInfo> {
+        val before = _states.value[agentId]?.workspaceSnapshots
+        val saved = withAgentApi(agentId) { it.reorderWorkspaces(WorkspaceOrderRequest(names)) }
+        synchronized(lock) {
+            _states.update { states ->
+                val state = states[agentId] ?: return@update states
+                if (state.workspaceSnapshots != before) return@update states
+                states + (agentId to state.copy(workspaces = saved))
+            }
+        }
+        return saved
+    }
+
+    /**
+     * Runs [call] on the [RestApi] of [agentId]: that agent's own token, at its
+     * relay address. A 401 mints a new token and tries once more; any other
+     * refusal throws [ApiException].
+     */
+    private suspend fun <T> withAgentApi(agentId: String, call: suspend (RestApi) -> T): T {
         // The ID goes into the base URL, which RestApi does not check.
         if (!isValidAgentId(agentId)) throw ApiException(400, """{"detail":"Invalid agent ID"}""")
         val relay = relayUrl()?.trimEnd('/') ?: throw IllegalStateException("No relay server URL")
-        suspend fun delete(token: String) =
-            RestApi(http.withBearer(token)) { "$relay/proxy/$agentId" }.deleteSession(sessionId, force, removeWorktree)
-        try {
-            try {
-                delete(tokenFor(agentId))
-            } catch (e: ApiException) {
-                if (e.code != 401) throw e
-                tokens.remove(agentId)
-                delete(tokenFor(agentId))
-            }
+        suspend fun attempt(token: String) = call(RestApi(http.withBearer(token)) { "$relay/proxy/$agentId" })
+        return try {
+            attempt(tokenFor(agentId))
         } catch (e: ApiException) {
-            if (e.code != 404) throw e
+            if (e.code != 401) throw e
+            tokens.remove(agentId)
+            attempt(tokenFor(agentId))
         }
     }
 

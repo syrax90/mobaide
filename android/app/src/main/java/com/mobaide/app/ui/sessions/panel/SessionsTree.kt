@@ -92,6 +92,60 @@ fun groupSessionsByWorkspace(
     return groups
 }
 
+/**
+ * The key of the "Other workspaces" node, which holds the workspaces with no
+ * session. Folded by default, so its fold key in the fold store means the user
+ * opened it. Workspace keys start with `w:`, so it cannot clash.
+ */
+const val IDLE_GROUP_KEY = "idle"
+
+/**
+ * The tree's two parts under one agent: [active] holds the groups with at
+ * least one row, in the tree's order; [idle] the agent's workspaces with no
+ * session, in its order. A row that is still fading out keeps its group in
+ * [active] until it is gone.
+ */
+data class WorkspaceSections(val active: List<SessionGroup>, val idle: List<SessionGroup>)
+
+/**
+ * Puts the workspaces where the user works now first and folds the rest away
+ * under "Other workspaces", so a long list of unused workspaces does not push
+ * the sessions off screen.
+ */
+fun splitIdleWorkspaces(groups: List<SessionGroup>): WorkspaceSections {
+    val (active, idle) = groups.partition { it.sessions.isNotEmpty() }
+    return WorkspaceSections(active, idle)
+}
+
+/** The workspace names of the groups the user can drag into a new order. */
+fun reorderableWorkspaces(groups: List<SessionGroup>): List<String> =
+    groups.mapNotNull { group -> group.workspace.takeIf { group.configured } }
+
+/**
+ * The agent's whole workspace order after the user dragged some of them: the
+ * names in [moved] take the places those names held in [all], in their new
+ * order, and every other workspace keeps its place. `PATCH
+ * /api/projects/order` takes only the complete list.
+ */
+fun mergeWorkspaceOrder(all: List<String>, moved: List<String>): List<String> {
+    val known = all.toHashSet()
+    val placed = moved.filter { it in known }
+    val movedSet = placed.toHashSet()
+    var next = 0
+    return all.map { name ->
+        if (name !in movedSet) return@map name
+        val replacement = placed.getOrNull(next) ?: name
+        next += 1
+        replacement
+    }
+}
+
+/** `items` ranked by [order]; an item the order does not name keeps its place after the named ones. */
+fun <T> rankedBy(items: List<T>, order: List<String>, keyOf: (T) -> String): List<T> {
+    val rank = order.withIndex().associate { (index, key) -> key to index }
+    return items.sortedBy { rank[keyOf(it)] ?: Int.MAX_VALUE }
+}
+
 /** The sessions in the order the panel shows them, for "the nearest row". */
 fun displayOrder(groups: List<SessionGroup>): List<SessionResponse> = groups.flatMap { it.sessions }
 

@@ -88,4 +88,48 @@ class SessionsTreeTest {
             assertEquals(case, key, groups.first { it.sessions.isNotEmpty() }.key)
         }
     }
+
+    @Test
+    fun splitIdleWorkspaces_keepsTheGroupsInUseFirst_andFoldsTheEmptyWorkspacesAway() {
+        val groups = groupSessionsByWorkspace(
+            listOf(
+                session("s1", workspace = "api"),
+                session("s2", workspace = "legacy"),
+                session("s3", cwd = "/tmp/scratch"),
+            ),
+            listOf(
+                WorkspaceInfo(name = "web", path = "/srv/web"),
+                WorkspaceInfo(name = "api", path = "/srv/api"),
+                WorkspaceInfo(name = "docs", path = "/srv/docs"),
+            ),
+        )
+
+        val (active, idle) = splitIdleWorkspaces(groups)
+
+        assertEquals(
+            listOf(
+                Triple("w:api", true, listOf("s1")),
+                Triple("w:legacy", false, listOf("s2")),
+                Triple(OTHER_GROUP_KEY, false, listOf("s3")),
+            ),
+            layout(active),
+        )
+        assertEquals(listOf(Triple("w:web", true, emptyList<String>()), Triple("w:docs", true, emptyList())), layout(idle))
+        // Only configured workspaces can be saved in a new order.
+        assertEquals(listOf("api"), reorderableWorkspaces(active))
+    }
+
+    @Test
+    fun mergeWorkspaceOrder_putsTheMovedWorkspacesIntoThePlacesTheyHeld_andIgnoresUnknownNames() {
+        // b, c and d hold sessions; a and e are under "Other workspaces".
+        assertEquals(listOf("a", "d", "b", "c", "e"), mergeWorkspaceOrder(listOf("a", "b", "c", "d", "e"), listOf("d", "b", "c")))
+        // `gone` was deleted on another device while the user dragged.
+        assertEquals(listOf("c", "b", "a"), mergeWorkspaceOrder(listOf("a", "b", "c"), listOf("c", "gone", "a")))
+        assertEquals(listOf("a", "b"), mergeWorkspaceOrder(listOf("a", "b"), emptyList()))
+    }
+
+    @Test
+    fun rankedBy_putsNamedItemsInTheirOrder_andKeepsTheRestAfterThemInPlace() {
+        assertEquals(listOf("c", "a", "b", "d"), rankedBy(listOf("a", "b", "c", "d"), listOf("c", "a")) { it })
+    }
 }

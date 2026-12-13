@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { sessionResponseSchema, type SessionResponse } from '../../protocol/dto/session';
-import { groupSessionsByWorkspace, OTHER_GROUP_KEY, type SessionGroup } from './sessionsTree';
+import {
+  groupSessionsByWorkspace,
+  mergeWorkspaceOrder,
+  OTHER_GROUP_KEY,
+  reorderableWorkspaces,
+  splitIdleWorkspaces,
+  type SessionGroup,
+} from './sessionsTree';
 
 const session = (sessionId: string, over: Record<string, unknown> = {}): SessionResponse =>
   sessionResponseSchema.parse({
@@ -76,5 +83,55 @@ describe('groupSessionsByWorkspace', () => {
     );
 
     expect(groups.find((group) => group.sessions.length > 0)?.key).toBe(key);
+  });
+});
+
+describe('splitIdleWorkspaces', () => {
+  it('keeps the groups in use first and folds the empty workspaces away, each in its order', () => {
+    const groups = groupSessionsByWorkspace(
+      [
+        session('s1', { project_name: 'api' }),
+        session('s2', { project_name: 'legacy' }),
+        session('s3', { cwd: '/tmp/scratch' }),
+      ],
+      [
+        { name: 'web', path: '/srv/web' },
+        { name: 'api', path: '/srv/api' },
+        { name: 'docs', path: '/srv/docs' },
+      ],
+    );
+
+    const { active, idle } = splitIdleWorkspaces(groups);
+
+    expect(layout(active)).toEqual([
+      ['w:api', true, ['s1']],
+      ['w:legacy', false, ['s2']],
+      [OTHER_GROUP_KEY, false, ['s3']],
+    ]);
+    expect(layout(idle)).toEqual([
+      ['w:web', true, []],
+      ['w:docs', true, []],
+    ]);
+    // Only configured workspaces can be saved in a new order.
+    expect(reorderableWorkspaces(active)).toEqual(['api']);
+  });
+});
+
+describe('mergeWorkspaceOrder', () => {
+  it('puts the moved workspaces into the places they held and leaves the rest where they were', () => {
+    // b, c and d hold sessions; a and e are under "Other workspaces".
+    expect(mergeWorkspaceOrder(['a', 'b', 'c', 'd', 'e'], ['d', 'b', 'c'])).toEqual([
+      'a',
+      'd',
+      'b',
+      'c',
+      'e',
+    ]);
+  });
+
+  it('ignores a moved name the agent no longer has, so the list it sends stays complete', () => {
+    // `gone` was deleted on another device while the user dragged.
+    expect(mergeWorkspaceOrder(['a', 'b', 'c'], ['c', 'gone', 'a'])).toEqual(['c', 'b', 'a']);
+    expect(mergeWorkspaceOrder(['a', 'b'], [])).toEqual(['a', 'b']);
   });
 });

@@ -70,4 +70,30 @@ final class SessionsTreeTests: XCTestCase {
             XCTAssertEqual(groups.first { !$0.sessions.isEmpty }?.key, key, name)
         }
     }
+
+    func testSplitIdleKeepsTheGroupsInUseFirstAndFoldsTheEmptyWorkspacesAway() {
+        let groups = SessionsTree.group([
+            session("s1", workspace: "api"),
+            session("s2", workspace: "legacy"),
+            session("s3", cwd: "/tmp/scratch"),
+        ], workspaces: [
+            WorkspaceInfo(name: "web", path: "/srv/web"),
+            WorkspaceInfo(name: "api", path: "/srv/api"),
+            WorkspaceInfo(name: "docs", path: "/srv/docs"),
+        ])
+
+        let (active, idle) = SessionsTree.splitIdle(groups)
+
+        XCTAssertEqual(layout(active), [#"w:api true ["s1"]"#, #"w:legacy false ["s2"]"#, #"other false ["s3"]"#])
+        XCTAssertEqual(layout(idle), [#"w:web true []"#, #"w:docs true []"#])
+        XCTAssertEqual(SessionsTree.reorderableWorkspaces(active), ["api"], "only configured workspaces can be saved")
+    }
+
+    func testMergeWorkspaceOrderPutsTheMovedWorkspacesIntoThePlacesTheyHeld() {
+        // b, c and d hold sessions; a and e are under "Other workspaces".
+        XCTAssertEqual(SessionsTree.mergeWorkspaceOrder(["a", "b", "c", "d", "e"], moved: ["d", "b", "c"]), ["a", "d", "b", "c", "e"])
+        // `gone` was deleted on another device while the user dragged.
+        XCTAssertEqual(SessionsTree.mergeWorkspaceOrder(["a", "b", "c"], moved: ["c", "gone", "a"]), ["c", "b", "a"])
+        XCTAssertEqual(SessionsTree.mergeWorkspaceOrder(["a", "b"], moved: []), ["a", "b"])
+    }
 }

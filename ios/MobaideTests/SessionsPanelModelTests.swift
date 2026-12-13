@@ -15,6 +15,7 @@ final class SessionsPanelModelTests: XCTestCase {
         let channels: OtherAgentChannels
         let bus: AgentEventBus
         let factory: FakeWebSocketTransportFactory
+        let workspaceOrderSaves: WorkspaceOrderSaves
     }
 
     override func setUp() {
@@ -56,6 +57,7 @@ final class SessionsPanelModelTests: XCTestCase {
             relayServerURL: { "https://relay.example.com" },
             mintToken: { _ in "minted" }
         )
+        let workspaceOrderSaves = WorkspaceOrderSaves()
         let model = SessionsPanelModel(
             sessionRepository: sessionRepository,
             agentEventBus: bus,
@@ -67,7 +69,8 @@ final class SessionsPanelModelTests: XCTestCase {
             agentRepository: agentRepository,
             otherAgentChannels: channels,
             folds: SessionsPanelFolds(preferences: TerminalTestSupport.isolatedPreferencesStore()),
-            connectedAgentId: connectedAgentId
+            connectedAgentId: connectedAgentId,
+            workspaceOrderSaves: workspaceOrderSaves
         )
         return Stack(
             model: model,
@@ -76,7 +79,8 @@ final class SessionsPanelModelTests: XCTestCase {
             workspacesRepository: workspacesRepository,
             channels: channels,
             bus: bus,
-            factory: factory
+            factory: factory,
+            workspaceOrderSaves: workspaceOrderSaves
         )
     }
 
@@ -366,5 +370,115 @@ final class SessionsPanelModelTests: XCTestCase {
         let snapshot = [row("a", "stopped"), row("b")]
 
         XCTAssertNil(nearest(snapshot, [row("a", "stopped"), row("z")], "b"))
+    }
+
+    // MARK: - Order and "Other workspaces"
+
+    private func observeAll(_ stack: Stack) -> [Task<Void, Never>] {
+        [
+            Task { await stack.model.observeAgents() },
+            Task { await stack.model.observeSessions() },
+            Task { await stack.model.observeSessionsSynced() },
+            Task { await stack.model.observeConnection() },
+            Task { await stack.model.observeWorkspaces() },
+        ]
+    }
+
+    func testTheTreeListsOnlineAgentsFirstAndFoldsTheEmptyWorkspacesAway() async throws {
+        let stack = makeStack(connectedAgentId: "a1")
+        let observers = observeAll(stack)
+        defer { observers.forEach { $0.cancel() } }
+        StubURLProtocol.enqueue(status: 200, body: agentsJSON([("a3", false), ("a1", true), ("a2", true)]))
+        await stack.model.refreshAgents()
+        try await pushLiveLists(
+            stack,
+            workspaces: [
+                workspaceJSON("api", path: "/srv/api"),
+                workspaceJSON("web", path: "/srv/web"),
+                workspaceJSON("docs", path: "/srv/docs"),
+            ].joined(separator: ","),
+            sessions: sessionJSON("s1", workspace: "web")
+        )
+        await waitUntil { stack.model.synced && stack.model.workspaces.count == 3 && stack.model.agents.count == 3 }
+
+        XCTAssertEqual(stack.model.rows(departingSessionId: nil).map(\.id), [
+            "agent:a1",
+            "group:a1/w:web", "session:a1/s1",
+            "idle:a1",
+            "agent:a2", "note:a2",
+            "agent:a3",
+        ])
+
+        // The one fold that starts closed: toggled means open.
+        stack.model.toggleFold("a1/idle")
+        XCTAssertEqual(stack.model.rows(departingSessionId: nil).map(\.id), [
+            "agent:a1",
+            "group:a1/w:web", "session:a1/s1",
+            "idle:a1", "idle:a1/api", "idle:a1/docs",
+            "agent:a2", "note:a2",
+            "agent:a3",
+        ])
+    }
+
+    func testReorderSavesTheAccountsWholeOrderOnlineThenOffline() async throws {
+        let stack = makeStack(connectedAgentId: "a1")
+        let observe = Task { await stack.model.observeAgents() }
+        defer { observe.cancel() }
+        StubURLProtocol.enqueue(status: 200, body: agentsJSON([("o1", false), ("a1", true), ("o2", false), ("a2", true)]))
+        await stack.model.refreshAgents()
+        await waitUntil { stack.model.agents.count == 4 }
+        XCTAssertEqual(stack.model.reorderSections.map(\.id), [
+            SessionsPanelModel.onlineAgentsSection, SessionsPanelModel.offlineAgentsSection,
+        ])
+        StubURLProtocol.enqueue(status: 200, body: agentsJSON([("a2", true), ("a1", true), ("o1", false), ("o2", false)]))
+
+        stack.model.reorder(sectionId: SessionsPanelModel.onlineAgentsSection, ids: ["a2", "a1"])
+        await waitUntil { StubURLProtocol.requests.contains { $0.httpMethod == "PUT" } }
+
+        let put = try XCTUnwrap(zip(StubURLProtocol.requests, StubURLProtocol.bodies).first { $0.0.httpMethod == "PUT" })
+        XCTAssertEqual(put.0.url?.path, "/api/agents/order")
+        XCTAssertEqual(try JSONDecoder().decode(AgentOrderRequest.self, from: put.1).agent_ids, ["a2", "a1", "o1", "o2"])
+    }
+
+    func testWorkspaceReorderSendsTheWholeListWithTheIdleWorkspacesInTheirPlaces() async throws {
+        let stack = makeStack(connectedAgentId: "a1")
+        let observers = observeAll(stack)
+        defer { observers.forEach { $0.cancel() } }
+        StubURLProtocol.enqueue(status: 200, body: agentsJSON([("a1", true)]))
+        await stack.model.refreshAgents()
+        // b, c and d hold sessions; a and e sit under "Other workspaces".
+        try await pushLiveLists(
+            stack,
+            workspaces: ["a", "b", "c", "d", "e"].map { workspaceJSON($0, path: "/w/\($0)") }.joined(separator: ","),
+            sessions: [
+                sessionJSON("s1", workspace: "b"), sessionJSON("s2", workspace: "c"), sessionJSON("s3", workspace: "d"),
+            ].joined(separator: ",")
+        )
+        await waitUntil { stack.model.synced && stack.model.workspaces.count == 5 && stack.model.agents.count == 1 }
+        let sectionId = SessionsPanelModel.workspacesSectionId(agentId: "a1")
+        XCTAssertEqual(stack.model.reorderSections.first { $0.id == sectionId }?.entries.map(\.id), ["b", "c", "d"])
+        StubURLProtocol.hold = { $0.httpMethod == "PATCH" }
+        StubURLProtocol.enqueue(
+            status: 200,
+            body: "[" + ["a", "d", "b", "c", "e"].map { workspaceJSON($0, path: "/w/\($0)") }.joined(separator: ",") + "]"
+        )
+
+        stack.model.reorder(sectionId: sectionId, ids: ["d", "b", "c"])
+        await waitUntil { StubURLProtocol.requests.contains { $0.httpMethod == "PATCH" } }
+
+        let patch = try XCTUnwrap(zip(StubURLProtocol.requests, StubURLProtocol.bodies).first { $0.0.httpMethod == "PATCH" })
+        XCTAssertEqual(patch.0.url?.path, "/api/projects/order")
+        XCTAssertEqual(try JSONDecoder().decode(WorkspaceOrderRequest.self, from: patch.1).names, ["a", "d", "b", "c", "e"])
+        // Shown at once, while the agent has not answered.
+        XCTAssertEqual(
+            stack.model.rows(departingSessionId: nil).compactMap { row -> String? in
+                if case .group(let header) = row { return header.key }
+                return nil
+            },
+            ["w:d", "w:b", "w:c"]
+        )
+        StubURLProtocol.releaseHeld()
+        await waitUntil { stack.workspaceOrderSaves.overrides.isEmpty }
+        XCTAssertNil(stack.model.reorderError)
     }
 }

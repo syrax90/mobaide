@@ -3,7 +3,9 @@ import Observation
 
 /// The sessions panel's folded nodes (web `sessionsPanelStore.collapsed`): an
 /// agent id, or `<agentId>/<group key>` for one of its workspace groups.
-/// Everything else shows expanded. App-scoped and persisted, so a fold
+/// Everything else shows expanded. The one inverted key is `<agentId>/idle`,
+/// "Other workspaces": it starts folded, so listed here means open.
+/// App-scoped and persisted, so a fold
 /// outlives the screen that hosts the panel and an app restart.
 @MainActor
 @Observable

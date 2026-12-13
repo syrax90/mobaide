@@ -1,0 +1,7 @@
+{
+  "type": "AgentOrderUpdatedPayload",
+  "cases": [
+    { "name": "two_agents", "wire": { "agent_ids": ["0f9e8d7c6b5a", "a1b2c3d4e5f6"] } },
+    { "name": "no_agents", "wire": { "agent_ids": [] } }
+  ]
+}

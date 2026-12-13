@@ -293,6 +293,9 @@ fun AppNavigation(
                 onAutoScanClick = { workspaceName ->
                     navController.navigate(Routes.autoScanDetail(workspaceName))
                 },
+                onCreateInWorkspace = { workspace ->
+                    navController.navigate(Routes.createSession(workspace))
+                },
                 onBack = { navController.popBackStack() },
                 connectionNotice = { SecureChannelNoticeSection() },
             )

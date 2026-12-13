@@ -96,6 +96,61 @@ export function groupSessionsByWorkspace(
   return groups;
 }
 
+/**
+ * The key of the "Other workspaces" node, which holds the workspaces with no
+ * session. Folded by default, so its fold key in the panel store means the
+ * user opened it. Workspace keys start with `w:`, so it cannot clash.
+ */
+export const IDLE_GROUP_KEY = 'idle';
+
+export interface WorkspaceSections {
+  /** The groups with at least one row, in the tree's order. */
+  active: SessionGroup[];
+  /** The agent's workspaces with no session, in its order. */
+  idle: SessionGroup[];
+}
+
+/**
+ * The tree's two parts under one agent: the workspaces where the user works
+ * now first, and the rest folded away under "Other workspaces", so a long
+ * list of unused workspaces does not push the sessions off screen. A row that
+ * is still fading out keeps its group in the first part until it is gone.
+ */
+export function splitIdleWorkspaces(groups: readonly SessionGroup[]): WorkspaceSections {
+  const active: SessionGroup[] = [];
+  const idle: SessionGroup[] = [];
+  for (const group of groups) {
+    (group.sessions.length > 0 ? active : idle).push(group);
+  }
+  return { active, idle };
+}
+
+/** The workspace names of the groups the user can drag into a new order. */
+export function reorderableWorkspaces(groups: readonly SessionGroup[]): string[] {
+  return groups.flatMap((group) =>
+    group.configured && group.workspace !== null ? [group.workspace] : [],
+  );
+}
+
+/**
+ * The agent's whole workspace order after the user dragged some of them:
+ * the names in `moved` take the places those names held in `all`, in their
+ * new order, and every other workspace keeps its place. `PATCH
+ * /api/projects/order` takes only the complete list.
+ */
+export function mergeWorkspaceOrder(all: readonly string[], moved: readonly string[]): string[] {
+  const known = new Set(all);
+  const placed = moved.filter((name) => known.has(name));
+  const movedSet = new Set(placed);
+  let next = 0;
+  return all.map((name) => {
+    if (!movedSet.has(name)) return name;
+    const replacement = placed[next] ?? name;
+    next += 1;
+    return replacement;
+  });
+}
+
 /** The sessions in the order the panel shows them, for "the nearest row". */
 export function displayOrder(groups: readonly SessionGroup[]): SessionResponse[] {
   return groups.flatMap((group) => group.sessions);

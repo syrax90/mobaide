@@ -18,6 +18,8 @@ final class WorkspacesRepository {
     /// Bumped when the caches are emptied, so a REST answer of the computer
     /// before never lands in the caches of the next one.
     private var computerEpoch = 0
+    /// Counts the pushed snapshots, so a reorder answer never lands over a newer one.
+    private var snapshots = 0
 
     // In-session Linear metadata cache keyed by workspace name, feeding the form's
     // auto-scan filter subform so reopening a workspace does not refetch.
@@ -64,6 +66,7 @@ final class WorkspacesRepository {
 
     private func apply(_ event: AgentEvent) {
         guard case .workspacesChanged(let list) = event else { return }
+        snapshots += 1
         setWorkspaces(list)
     }
 
@@ -86,7 +89,7 @@ final class WorkspacesRepository {
         return list
     }
 
-    // MARK: - Mutations (no local patch — the `projects.changed` echo reconciles)
+    // MARK: - Mutations (no local patch but the reorder's — the `projects.changed` echo reconciles)
 
     @discardableResult
     func createWorkspace(_ body: WorkspaceWrite) async throws -> WorkspaceInfo {
@@ -102,9 +105,19 @@ final class WorkspacesRepository {
         try await mapConflict { try await agentAPI.deleteWorkspace(name: name) }
     }
 
+    /// The one mutation that takes its answer into the cache: the answer is
+    /// the agent's whole re-sorted list, and a tree that shows the new order
+    /// must not wait for the `projects.changed` echo, which a down events
+    /// socket would never deliver. A snapshot that lands while the request
+    /// runs may be newer (a workspace added on another device), so it wins;
+    /// the save's own echo follows it.
     @discardableResult
     func reorderWorkspaces(_ names: [String]) async throws -> [WorkspaceInfo] {
-        try await mapConflict { try await agentAPI.reorderWorkspaces(WorkspaceOrderRequest(names: names)) }
+        let epoch = computerEpoch
+        let before = snapshots
+        let saved = try await mapConflict { try await agentAPI.reorderWorkspaces(WorkspaceOrderRequest(names: names)) }
+        if epoch == computerEpoch, snapshots == before { setWorkspaces(saved) }
+        return saved
     }
 
     // MARK: - Linear metadata (form auto-scan filter subform)

@@ -189,6 +189,8 @@ actor UserEventBus {
             await agentStatusApplier.updateAgentOnline(
                 agentId: agentId, online: online, protocolVersion: protocolVersion
             )
+        case .agentOrderUpdated(let agentIds):
+            await agentStatusApplier.applyAgentOrder(agentIds)
         case .templateUpserted(let template):
             await templateSync.applyUpserted(template)
         case .templateDeleted(let templateId):
@@ -255,6 +257,7 @@ actor UserEventBus {
 enum UserEnvelopeDemux {
     enum Action: Equatable, Sendable {
         case agentStatusChanged(agentId: String, online: Bool, protocolVersion: Int?)
+        case agentOrderUpdated(agentIds: [String])
         case templateUpserted(TemplateDto)
         case templateDeleted(templateId: String)
         case shortcutUpserted(ShortcutDto)
@@ -280,6 +283,11 @@ enum UserEnvelopeDemux {
             return .agentStatusChanged(
                 agentId: payload.agent_id, online: payload.online, protocolVersion: payload.agent_protocol_version
             )
+        case "agent_order.updated":
+            guard let payload = try? WireJSON.decoder().decode(AgentOrderUpdatedPayload.self, from: data) else {
+                return .none
+            }
+            return .agentOrderUpdated(agentIds: payload.agent_ids)
         case "template.created", "template.updated":
             guard let template = try? WireJSON.decoder().decode(TemplateDto.self, from: data) else {
                 return .none

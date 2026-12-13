@@ -22,7 +22,8 @@ fun expandedFolds(collapsed: List<String>, keys: Collection<String>): List<Strin
 
 /**
  * The sessions panel's fold state for the whole app: which agents and
- * workspace groups the user folded (everything else shows expanded). Held in
+ * workspace groups the user folded (everything else shows expanded). The one inverted key is `<agentId>/idle`, "Other
+ * workspaces": it starts folded, so listed here means open. Held in
  * memory so every new panel renders its first frame with it, and written
  * through to [PreferencesStore] so it survives a restart.
  */

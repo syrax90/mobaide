@@ -376,7 +376,7 @@ private struct TerminalScreenContent: View {
             // not move with the keyboard. It is dismissed on open instead,
             // because `.ignoresSafeArea(.keyboard)` would let it cover the
             // panel's lower rows.
-            SideDrawer(isOpen: $drawerOpen, dragTranslation: drawerDrag) {
+            SideDrawer(isOpen: $drawerOpen, dragTranslation: drawerDrag, swipeToClose: !panel.showReorder) {
                 SessionsPanel(
                     model: panel,
                     currentSessionId: handOff?.nextId ?? sessionId,

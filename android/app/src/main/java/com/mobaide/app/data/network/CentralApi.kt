@@ -1,5 +1,6 @@
 package com.mobaide.app.data.network
 
+import com.mobaide.app.data.network.dto.AgentOrderRequest
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.CancelAccountDeletionResponse
 import com.mobaide.app.data.network.dto.CloudVoiceEngineRequest
@@ -176,6 +177,17 @@ class CentralApi(
         val request = Request.Builder()
             .url("${baseUrl()}/api/agents")
             .get()
+            .header("Authorization", "Bearer $userToken")
+            .build()
+        return execute(request)
+    }
+
+    /** Saves the account's order of its agents; answers with the list in that order. */
+    suspend fun putAgentOrder(userToken: String, agentIds: List<String>): List<AgentSummaryResponse> {
+        val payload = json.encodeToString(AgentOrderRequest(agentIds)).toRequestBody(jsonMediaType)
+        val request = Request.Builder()
+            .url("${baseUrl()}/api/agents/order")
+            .put(payload)
             .header("Authorization", "Bearer $userToken")
             .build()
         return execute(request)

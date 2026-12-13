@@ -32,6 +32,7 @@ final class AppContainer {
     /// sessions panel.
     let otherAgentChannels: OtherAgentChannels
     let sessionsPanelFolds: SessionsPanelFolds
+    let workspaceOrderSaves = WorkspaceOrderSaves()
     let autoResumeClaim: AutoResumeClaim
     let agentPairedConversion: AgentPairedConversion
     let authRepository: AuthRepository

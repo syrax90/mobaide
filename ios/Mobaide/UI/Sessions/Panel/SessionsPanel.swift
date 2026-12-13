@@ -1,9 +1,10 @@
 import SwiftUI
 
 /// The terminal's left drawer: a tree of the account's agents with their
-/// sessions by workspace. Stateless apart from the model: the host owns
-/// open/closed and navigation. `departingSessionId` is a stopped session whose
-/// row may still be listed: dimmed and inert, as is a stop in flight.
+/// sessions by workspace, the workspaces with no session folded under "Other
+/// workspaces". Stateless apart from the model: the host owns open/closed and
+/// navigation. `departingSessionId` is a stopped session whose row may still
+/// be listed: dimmed and inert, as is a stop in flight.
 struct SessionsPanel: View {
     let model: SessionsPanelModel
     let currentSessionId: String
@@ -38,60 +39,70 @@ struct SessionsPanel: View {
     static let settleDelay = Duration.milliseconds(350)
 
     var body: some View {
-        let rows = model.rows(departingSessionId: departingSessionId)
         VStack(spacing: 0) {
             header
             PixelDivider()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    // Not lazy: a lazy stack re-estimates row heights when rows
-                    // change during a scroll and can loop its layout forever.
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(rows) { row in
-                            rowView(row)
-                        }
-                    }
-                    .padding(EdgeInsets(top: 4, leading: 12, bottom: 16, trailing: 12))
-                    // A stopped row fades out and its neighbours close the gap; a
-                    // fold, the selection frame and dimming follow the same curve.
-                    .animation(Self.selectionAnimation, value: rows.map(\.id))
-                    .animation(Self.selectionAnimation, value: currentSessionId)
-                    .animation(Self.selectionAnimation, value: departingSessionId)
-                    .animation(Self.selectionAnimation, value: model.stopping)
+            if model.showReorder {
+                TreeReorderList(sections: model.reorderSections, error: model.reorderError) { sectionId, ids in
+                    model.reorder(sectionId: sectionId, ids: ids)
                 }
-                // The selection can move without a tap (a stop hands it to the
-                // nearest session), and the tree may hold other agents above it.
-                // Centred, so the headers above the row show too.
-                .onChange(of: currentSessionId) { _, id in
-                    recentreOnSettle = false
-                    withAnimation(Self.selectionAnimation) { proxy.scrollTo(currentRowId(id), anchor: .center) }
-                }
-                .onChange(of: isOpen, initial: true) { _, open in
-                    recentreOnSettle = false
-                    guard open else { return }
-                    draggedSinceOpen = false
-                    proxy.scrollTo(currentRowId(currentSessionId), anchor: .center)
-                }
-                // Another agent's list can arrive after the drawer opens and
-                // push the row down the tree. The row is centred again once the
-                // new rows have finished their animation, not while they move.
-                .onChange(of: model.agentListings) { _, _ in
-                    if isOpen, !draggedSinceOpen { recentreOnSettle = true }
-                }
-                .task(id: recentreOnSettle ? rows.map(\.id) : nil) {
-                    guard recentreOnSettle else { return }
-                    do { try await Task.sleep(for: Self.settleDelay) } catch { return }
-                    recentreOnSettle = false
-                    if !draggedSinceOpen { proxy.scrollTo(currentRowId(currentSessionId), anchor: .center) }
-                }
-                // iOS 18 and later only: the drawer closes with a drag over this list.
-                .modifier(UserScrollPhase(onStart: { draggedSinceOpen = true }, onEnd: { _ in }, dragFallback: false))
+            } else {
+                tree
             }
         }
         .onChange(of: currentSessionId, initial: true) { _, id in
             model.reveal(sessionId: id)
         }
         .accessibilityIdentifier("sessions-panel")
+    }
+
+    private var tree: some View {
+        let rows = model.rows(departingSessionId: departingSessionId)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                // Not lazy: a lazy stack re-estimates row heights when rows
+                // change during a scroll and can loop its layout forever.
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(rows) { row in
+                        rowView(row)
+                    }
+                }
+                .padding(EdgeInsets(top: 4, leading: 12, bottom: 16, trailing: 12))
+                // A stopped row fades out and its neighbours close the gap; a
+                // fold, the selection frame and dimming follow the same curve.
+                .animation(Self.selectionAnimation, value: rows.map(\.id))
+                .animation(Self.selectionAnimation, value: currentSessionId)
+                .animation(Self.selectionAnimation, value: departingSessionId)
+                .animation(Self.selectionAnimation, value: model.stopping)
+            }
+            // The selection can move without a tap (a stop hands it to the
+            // nearest session), and the tree may hold other agents above it.
+            // Centred, so the headers above the row show too.
+            .onChange(of: currentSessionId) { _, id in
+                recentreOnSettle = false
+                withAnimation(Self.selectionAnimation) { proxy.scrollTo(currentRowId(id), anchor: .center) }
+            }
+            .onChange(of: isOpen, initial: true) { _, open in
+                recentreOnSettle = false
+                guard open else { return }
+                draggedSinceOpen = false
+                proxy.scrollTo(currentRowId(currentSessionId), anchor: .center)
+            }
+            // Another agent's list can arrive after the drawer opens and
+            // push the row down the tree. The row is centred again once the
+            // new rows have finished their animation, not while they move.
+            .onChange(of: model.agentListings) { _, _ in
+                if isOpen, !draggedSinceOpen { recentreOnSettle = true }
+            }
+            .task(id: recentreOnSettle ? rows.map(\.id) : nil) {
+                guard recentreOnSettle else { return }
+                do { try await Task.sleep(for: Self.settleDelay) } catch { return }
+                recentreOnSettle = false
+                if !draggedSinceOpen { proxy.scrollTo(currentRowId(currentSessionId), anchor: .center) }
+            }
+            // iOS 18 and later only: the drawer closes with a drag over this list.
+            .modifier(UserScrollPhase(onStart: { draggedSinceOpen = true }, onEnd: { _ in }, dragFallback: false))
+        }
     }
 
     private func create(on agentId: String, workspace: String?) {
@@ -112,6 +123,25 @@ struct SessionsPanel: View {
                 .font(MobaideTypography.dialogTitle)
                 .foregroundStyle(colors.accent)
             Spacer()
+            if model.showReorder {
+                Button("Done") { model.setReordering(false) }
+                    .fontWeight(.semibold)
+                    .foregroundStyle(colors.accent)
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 8)
+                    .accessibilityIdentifier("sessions-panel-reorder-done")
+            } else if !model.reorderSections.isEmpty {
+                Button { model.setReordering(true) } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(colors.text)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reorder agents and workspaces")
+                .accessibilityIdentifier("sessions-panel-reorder")
+            }
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 15, weight: .semibold))
@@ -139,7 +169,41 @@ struct SessionsPanel: View {
             groupHeader(group)
         case .session(let agentId, let session, let connected):
             sessionRow(session, agentId: agentId, connected: connected)
+        case .idle(let agentId, let count, let expanded):
+            idleHeader(agentId: agentId, count: count, expanded: expanded)
+        case .idleWorkspace(let agentId, let workspace, let canCreate):
+            idleWorkspaceRow(agentId: agentId, workspace: workspace, canCreate: canCreate)
         }
+    }
+
+    /// "Other workspaces", folded until the user opens it.
+    private func idleHeader(agentId: String, count: Int, expanded: Bool) -> some View {
+        Button {
+            model.toggleFold(SessionsPanelFolds.groupKey(agentId: agentId, groupKey: SessionsTree.idleGroupKey))
+        } label: {
+            TreeGroupLabel(title: "Other workspaces", count: count, expanded: expanded, muted: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("sessions-panel-idle-\(agentId)")
+        .padding(.leading, 16)
+    }
+
+    /// A workspace with no session: its name and a "+", one level deeper.
+    private func idleWorkspaceRow(agentId: String, workspace: String, canCreate: Bool) -> some View {
+        HStack(spacing: 0) {
+            TreeGroupLabel(title: workspace, count: nil, expanded: nil)
+            if canCreate {
+                TreeAddButton(
+                    label: "New session in \(workspace)",
+                    identifier: "sessions-panel-idle-add-\(agentId)-\(workspace)"
+                ) {
+                    create(on: agentId, workspace: workspace)
+                }
+                .disabled(crossAgentBlocked(agentId))
+            }
+        }
+        .padding(.leading, 38)
     }
 
     /// Another agent's actions connect to it first; none starts while a
@@ -155,7 +219,7 @@ struct SessionsPanel: View {
                 model.toggleFold(node.agentId)
             } label: {
                 HStack(spacing: 8) {
-                    chevron(expanded: node.expandable ? expanded : nil)
+                    TreeChevron(expanded: node.expandable ? expanded : nil)
                     PixelStatusSquare(tone: node.online ? .ok : .muted)
                     Text(node.name)
                         .font(.body.weight(.semibold))
@@ -175,7 +239,7 @@ struct SessionsPanel: View {
             .accessibilityValue(node.expandable ? (expanded ? "Expanded" : "Collapsed") : "")
             .accessibilityIdentifier("sessions-panel-agent-\(node.agentId)")
             if node.online {
-                addButton(
+                TreeAddButton(
                     label: "New session on \(node.name)",
                     identifier: "sessions-panel-agent-add-\(node.agentId)"
                 ) {
@@ -193,17 +257,17 @@ struct SessionsPanel: View {
                     Button {
                         model.toggleFold(SessionsPanelFolds.groupKey(agentId: group.agentId, groupKey: group.key))
                     } label: {
-                        groupLabel(group, expanded: group.expanded)
+                        TreeGroupLabel(title: group.label, count: group.count, expanded: group.expanded)
                     }
                     .buttonStyle(.plain)
                     .accessibilityValue(group.expanded ? "Expanded" : "Collapsed")
                 } else {
-                    groupLabel(group, expanded: nil)
+                    TreeGroupLabel(title: group.label, count: nil, expanded: nil)
                 }
             }
             .accessibilityIdentifier("sessions-panel-group-\(group.agentId)-\(group.key)")
             if group.canCreate, let workspace = group.workspace {
-                addButton(
+                TreeAddButton(
                     label: "New session in \(group.label)",
                     identifier: "sessions-panel-group-add-\(group.agentId)-\(group.key)"
                 ) {
@@ -214,48 +278,6 @@ struct SessionsPanel: View {
         }
         // Labels start under the agent name: the header's status square + gap.
         .padding(.leading, 16)
-    }
-
-    /// A group with rows folds; an empty one is a plain label.
-    private func groupLabel(_ group: SessionsPanelModel.GroupHeader, expanded: Bool?) -> some View {
-        HStack(spacing: 8) {
-            chevron(expanded: expanded)
-            Text(group.label)
-                .foregroundStyle(colors.text)
-                .lineLimit(1)
-            if group.count > 0 {
-                Text("(\(group.count))")
-                    .foregroundStyle(colors.textMuted)
-            }
-            Spacer(minLength: 4)
-        }
-        .font(MobaideTypography.chromeBody)
-        .frame(minHeight: 44)
-        .padding(.horizontal, 4)
-        .contentShape(Rectangle())
-    }
-
-    /// nil: the node does not fold, and the space keeps the names aligned.
-    private func chevron(expanded: Bool?) -> some View {
-        Image(systemName: expanded == true ? "chevron.down" : "chevron.right")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(colors.textMuted)
-            .frame(width: 14)
-            .opacity(expanded == nil ? 0 : 1)
-            .accessibilityHidden(true)
-    }
-
-    private func addButton(label: String, identifier: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: "plus")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(colors.accent)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(identifier)
     }
 
     private func note(_ text: String) -> some View {

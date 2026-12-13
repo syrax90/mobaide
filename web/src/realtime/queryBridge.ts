@@ -64,6 +64,7 @@ import { applyVoiceSnapshot } from './voiceCache';
 import { applyAgentSettingsSnapshot } from './agentSettingsCache';
 import { markSessionsSnapshotApplied } from './sessionsSyncStore';
 import {
+  agentOrderUpdatedSchema,
   agentStatusChangedSchema,
   customAgentTypeSchema,
   customTypeDeletedSchema,
@@ -104,6 +105,13 @@ const USER_EVENT_RULES: Readonly<Record<string, UserEventRule>> = {
   },
   'agent.status_changed': {
     schema: agentStatusChangedSchema,
+    keys: constantKeys(queryKeys.agents()),
+  },
+  // The user reordered the agents on a device: the list answers in the new
+  // order. A refetch, not a write: the cached rows carry each agent's live
+  // online flag, which the payload does not.
+  'agent_order.updated': {
+    schema: agentOrderUpdatedSchema,
     keys: constantKeys(queryKeys.agents()),
   },
   'template.created': { schema: templateSchema, keys: constantKeys(queryKeys.templates()) },

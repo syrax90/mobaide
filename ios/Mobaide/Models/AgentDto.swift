@@ -44,6 +44,16 @@ extension AgentSummaryResponse {
     }
 }
 
+/// Body of `PUT /api/agents/order`: every agent of the account, first to last.
+struct AgentOrderRequest: Codable, Equatable, Sendable {
+    let agent_ids: [String]
+}
+
+/// `agent_order.updated`: every agent of the account in the user's new order.
+struct AgentOrderUpdatedPayload: Codable, Equatable, Sendable {
+    let agent_ids: [String]
+}
+
 struct CreateAgentRequest: Codable, Equatable, Sendable {
     let name: String
 }

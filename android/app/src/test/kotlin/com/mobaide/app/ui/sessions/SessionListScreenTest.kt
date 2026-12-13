@@ -10,19 +10,23 @@ import androidx.compose.ui.test.performClick
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.local.PreferencesStore
+import com.mobaide.app.data.local.SessionsPanelFolds
 import com.mobaide.app.data.network.dto.AutoScanListResponse
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionResponse
+import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.repository.AgentUpdateRepository
 import com.mobaide.app.data.repository.AgentVersionMonitor
 import com.mobaide.app.data.repository.AutoResumeClaim
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.SessionRepository
+import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.review.ReviewPromptCoordinator
 import com.mobaide.app.ui.sessions.panel.STOP_SESSION_DIALOG_FORCE_TAG
 import com.mobaide.app.ui.sessions.panel.STOP_SESSION_DIALOG_STOP_TAG
+import com.mobaide.app.ui.sessions.panel.WorkspaceOrderSaves
 import com.mobaide.app.ui.theme.MobaideTheme
 import io.mockk.Runs
 import io.mockk.coEvery
@@ -95,6 +99,14 @@ class SessionListScreenTest {
             sessionRepo, autoScanRepo, prefs, bus, versionMonitor,
             mockk<AgentUpdateRepository>(relaxed = true), customTypesRepo,
             mockk<ReviewPromptCoordinator>(relaxed = true),
+            // The agent's workspaces, in its order: the screen groups the cards under them.
+            mockk<WorkspacesRepository>(relaxed = true).also {
+                every { it.observeWorkspaces() } returns MutableStateFlow(
+                    listOf(WorkspaceInfo(name = "app", path = "/w/app"), WorkspaceInfo(name = "api", path = "/w/api", order = 1)),
+                )
+            },
+            mockk<SessionsPanelFolds>().also { every { it.collapsed } returns MutableStateFlow(emptyList()) },
+            WorkspaceOrderSaves(),
             AutoResumeClaim(),
             mockk<TokenStore>(relaxed = true),
         )

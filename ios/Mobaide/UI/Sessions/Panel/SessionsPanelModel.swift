@@ -15,6 +15,9 @@ final class SessionsPanelModel {
         let online: Bool
         /// The agent of the session on screen.
         let connected: Bool
+        /// In the account's list, so its place can be saved; false for the
+        /// stand-in of the connected agent before the list has it.
+        var listed = true
 
         /// Another agent that is offline is a header only: no channel, no
         /// sessions, no "+". The agent on screen keeps its node while offline,
@@ -42,6 +45,10 @@ final class SessionsPanelModel {
         case note(agentId: String, text: String)
         case group(GroupHeader)
         case session(agentId: String, session: SessionResponse, connected: Bool)
+        /// "Other workspaces": the agent's workspaces with no session.
+        case idle(agentId: String, count: Int, expanded: Bool)
+        /// One workspace under "Other workspaces".
+        case idleWorkspace(agentId: String, workspace: String, canCreate: Bool)
 
         var id: String {
             switch self {
@@ -49,6 +56,8 @@ final class SessionsPanelModel {
             case .note(let agentId, _): "note:\(agentId)"
             case .group(let header): "group:\(header.agentId)/\(header.key)"
             case .session(let agentId, let session, _): Self.sessionRowId(agentId: agentId, sessionId: session.session_id)
+            case .idle(let agentId, _, _): "idle:\(agentId)"
+            case .idleWorkspace(let agentId, let workspace, _): "idle:\(agentId)/\(workspace)"
             }
         }
 
@@ -56,6 +65,27 @@ final class SessionsPanelModel {
             "session:\(agentId)/\(sessionId)"
         }
     }
+
+    /// One list of the reorder view: its rows only move inside it.
+    struct ReorderSection: Equatable, Identifiable {
+        let id: String
+        let title: String
+        let entries: [ReorderEntry]
+    }
+
+    /// A row of the reorder view; `online` is set for an agent, so its status shows.
+    struct ReorderEntry: Equatable, Identifiable {
+        let id: String
+        let label: String
+        var online: Bool?
+    }
+
+    static let onlineAgentsSection = "agents:online"
+    static let offlineAgentsSection = "agents:offline"
+    private static let workspacesSectionPrefix = "workspaces:"
+    static let reorderFailed = "Reorder failed — reverted."
+
+    static func workspacesSectionId(agentId: String) -> String { workspacesSectionPrefix + agentId }
 
     struct StopTarget: Equatable {
         let agentId: String
@@ -79,6 +109,10 @@ final class SessionsPanelModel {
     /// control of the panel is disabled while it is set.
     private(set) var stopping: StopTarget?
     let connectedAgentId: String?
+    /// The user is dragging the agents and workspaces into a new order.
+    private(set) var isReordering = false
+    /// Why the last reorder did not save; it shows in the reorder view.
+    private(set) var reorderError: String?
 
     private let sessionRepository: SessionRepository
     private let agentEventBus: AgentEventBus
@@ -87,6 +121,7 @@ final class SessionsPanelModel {
     private let agentRepository: AgentRepository
     private let otherAgentChannels: OtherAgentChannels
     private let folds: SessionsPanelFolds
+    private let workspaceOrderSaves: WorkspaceOrderSaves
     @ObservationIgnored private var listSynced = false
     @ObservationIgnored private var busConnected = false
     @ObservationIgnored private var isOpen = false
@@ -103,8 +138,10 @@ final class SessionsPanelModel {
         agentRepository: AgentRepository,
         otherAgentChannels: OtherAgentChannels,
         folds: SessionsPanelFolds,
-        connectedAgentId: String?
+        connectedAgentId: String?,
+        workspaceOrderSaves: WorkspaceOrderSaves = WorkspaceOrderSaves()
     ) {
+        self.workspaceOrderSaves = workspaceOrderSaves
         self.sessionRepository = sessionRepository
         self.agentEventBus = agentEventBus
         self.workspacesRepository = workspacesRepository
@@ -134,22 +171,25 @@ final class SessionsPanelModel {
             agentRepository: container.agentRepository,
             otherAgentChannels: container.otherAgentChannels,
             folds: container.sessionsPanelFolds,
-            connectedAgentId: container.tokenStore.getAgentId()
+            connectedAgentId: container.tokenStore.getAgentId(),
+            workspaceOrderSaves: container.workspaceOrderSaves
         )
     }
 
     // MARK: - Tree
 
-    /// The account's agents in the account's order, so the tree does not
-    /// reshuffle as the user moves between them. The agent on screen is listed
-    /// even before the account's list has it.
+    /// The account's agents, online ones first, each part in the user's order
+    /// (the account list's), so the tree does not reshuffle as the user moves
+    /// between them. The agent on screen is listed even before the account's
+    /// list has it.
     var tree: [AgentNode] {
-        var nodes = agents.map {
+        let ordered = agents.filter(\.online) + agents.filter { !$0.online }
+        var nodes = ordered.map {
             AgentNode(agentId: $0.agent_id, name: $0.name, online: $0.online, connected: $0.agent_id == connectedAgentId)
         }
         if let connectedAgentId, !nodes.contains(where: \.connected) {
             nodes.insert(
-                AgentNode(agentId: connectedAgentId, name: "Connected agent", online: true, connected: true),
+                AgentNode(agentId: connectedAgentId, name: "Connected agent", online: true, connected: true, listed: false),
                 at: 0
             )
         }
@@ -181,32 +221,44 @@ final class SessionsPanelModel {
         return rows
     }
 
-    private func body(of node: AgentNode, departingSessionId: String?) -> [Row] {
+    /// The agent's groups once its list has arrived, in its workspace order
+    /// or the order a save is writing; nil while it has not.
+    private func groups(of node: AgentNode) -> [SessionGroup]? {
         let listed: [SessionResponse]
         let listedWorkspaces: [WorkspaceInfo]
         if node.connected {
-            guard synced else {
-                let text = otherAgentChannels.blockMessage(for: node.agentId) ?? "Reconnecting…"
-                return [.note(agentId: node.agentId, text: text)]
-            }
+            guard synced else { return nil }
             listed = sessions
             listedWorkspaces = workspaces
         } else {
-            guard let state = otherAgentChannels.states[node.agentId], state.synced else {
-                let text = otherAgentChannels.blockMessage(for: node.agentId) ?? "Connecting…"
-                return [.note(agentId: node.agentId, text: text)]
-            }
+            guard let state = otherAgentChannels.states[node.agentId], state.synced else { return nil }
             listed = state.sessions
             listedWorkspaces = state.workspaces
         }
-        let groups = SessionsTree.group(listed, workspaces: listedWorkspaces)
+        return SessionsTree.group(
+            listed,
+            workspaces: SessionsTree.ordered(listedWorkspaces, by: workspaceOrderSaves.overrides[node.agentId])
+        )
+    }
+
+    private func body(of node: AgentNode, departingSessionId: String?) -> [Row] {
+        guard let groups = groups(of: node) else {
+            let text = otherAgentChannels.blockMessage(for: node.agentId)
+                ?? (node.connected ? "Reconnecting…" : "Connecting…")
+            return [.note(agentId: node.agentId, text: text)]
+        }
         guard !groups.isEmpty else { return [.note(agentId: node.agentId, text: "No active sessions")] }
+        // The workspaces in use first; the rest fold away under "Other workspaces".
+        let (active, idle) = SessionsTree.splitIdle(groups)
+        // A group that only a departing row still names has nothing left to
+        // show or start.
+        let shown = active.filter { group in
+            group.configured || group.sessions.contains { $0.session_id != departingSessionId }
+        }
         var rows: [Row] = []
-        for group in groups {
+        if shown.isEmpty { rows.append(.note(agentId: node.agentId, text: "No active sessions")) }
+        for group in shown {
             let count = group.sessions.filter { $0.session_id != departingSessionId }.count
-            // A group that only a departing row still names has nothing left
-            // to show or start.
-            if !group.configured && count == 0 { continue }
             let foldKey = SessionsPanelFolds.groupKey(agentId: node.agentId, groupKey: group.key)
             // A workspace whose last row is departing reads as empty at once,
             // while the row stays for its fade.
@@ -223,7 +275,107 @@ final class SessionsPanelModel {
                 rows += group.sessions.map { .session(agentId: node.agentId, session: $0, connected: node.connected) }
             }
         }
+        if !idle.isEmpty {
+            // Folded until the user opens it, unlike every other node.
+            let expanded = folds.isCollapsed(
+                SessionsPanelFolds.groupKey(agentId: node.agentId, groupKey: SessionsTree.idleGroupKey)
+            )
+            rows.append(.idle(agentId: node.agentId, count: idle.count, expanded: expanded))
+            if expanded {
+                rows += idle.compactMap { group in
+                    group.workspace.map { .idleWorkspace(agentId: node.agentId, workspace: $0, canCreate: node.online) }
+                }
+            }
+        }
         return rows
+    }
+
+    // MARK: - Reorder
+
+    /// The lists the reorder view offers, each only reordered inside itself:
+    /// the online agents, the offline agents, then each online agent's
+    /// workspaces that hold a session. A list with fewer than two rows is left out.
+    var reorderSections: [ReorderSection] {
+        let nodes = tree
+        let listed = nodes.filter(\.listed)
+        var sections: [ReorderSection] = []
+        func agentSection(_ id: String, _ title: String, _ part: [AgentNode]) {
+            guard part.count > 1 else { return }
+            sections.append(ReorderSection(
+                id: id,
+                title: title,
+                entries: part.map { ReorderEntry(id: $0.agentId, label: $0.name, online: $0.online) }
+            ))
+        }
+        agentSection(Self.onlineAgentsSection, "Online agents", listed.filter(\.online))
+        agentSection(Self.offlineAgentsSection, "Offline agents", listed.filter { !$0.online })
+        for node in nodes where node.online {
+            guard let groups = groups(of: node) else { continue }
+            let names = SessionsTree.reorderableWorkspaces(SessionsTree.splitIdle(groups).active)
+            guard names.count > 1 else { continue }
+            sections.append(ReorderSection(
+                id: Self.workspacesSectionId(agentId: node.agentId),
+                title: "Workspaces on \(node.name)",
+                entries: names.map { ReorderEntry(id: $0, label: $0) }
+            ))
+        }
+        return sections
+    }
+
+    /// The reorder view is up: asked for, with something to reorder.
+    var showReorder: Bool { isReordering && !reorderSections.isEmpty }
+
+    func setReordering(_ on: Bool) {
+        isReordering = on
+        reorderError = nil
+    }
+
+    /// Saves the order the user dropped in one list of the reorder view:
+    /// `ids` is the whole list in its new order.
+    func reorder(sectionId: String, ids: [String]) {
+        reorderError = nil
+        if sectionId == Self.onlineAgentsSection || sectionId == Self.offlineAgentsSection {
+            saveAgentOrder(sectionId: sectionId, ids: ids)
+        } else if sectionId.hasPrefix(Self.workspacesSectionPrefix) {
+            saveWorkspaceOrder(agentId: String(sectionId.dropFirst(Self.workspacesSectionPrefix.count)), moved: ids)
+        }
+    }
+
+    /// The account's whole order: the online agents, then the offline ones,
+    /// as the tree lists them.
+    private func saveAgentOrder(sectionId: String, ids: [String]) {
+        let listed = tree.filter(\.listed)
+        let online = listed.filter(\.online).map(\.agentId)
+        let offline = listed.filter { !$0.online }.map(\.agentId)
+        let next = sectionId == Self.onlineAgentsSection ? ids + offline : online + ids
+        guard next != online + offline else { return }
+        Task {
+            do {
+                try await agentRepository.reorderAgents(next)
+            } catch {
+                reorderError = Self.reorderFailed
+            }
+        }
+    }
+
+    /// `moved` is the agent's workspaces that hold a session, in their new
+    /// order; the others keep their places.
+    private func saveWorkspaceOrder(agentId: String, moved: [String]) {
+        guard let node = tree.first(where: { $0.agentId == agentId }), let groups = groups(of: node) else { return }
+        let base = groups.filter(\.configured).compactMap(\.workspace)
+        let names = SessionsTree.mergeWorkspaceOrder(base, moved: moved)
+        guard names != base else { return }
+        let connected = agentId == connectedAgentId
+        let save = workspaceOrderSaves.save(agentId: agentId, names: names) { [workspacesRepository, otherAgentChannels] in
+            if connected {
+                try await workspacesRepository.reorderWorkspaces(names)
+            } else {
+                try await otherAgentChannels.reorderWorkspaces(agentId: agentId, names: names)
+            }
+        }
+        Task {
+            if await save.value != nil { reorderError = Self.reorderFailed }
+        }
     }
 
     /// The agent's session list as the panel knows it; the stop dialog reads
@@ -262,11 +414,13 @@ final class SessionsPanelModel {
 
     /// Each other online agent's channel is held only while the drawer shows,
     /// and let go when it closes (the channel lingers for a quick reopen).
+    /// A closed drawer leaves the reorder view.
     func setOpen(_ open: Bool) {
         if open && !isOpen {
             revealedKey = nil
             revealIfKnown()
         }
+        if !open { setReordering(false) }
         isOpen = open
         syncHolds()
     }
@@ -365,7 +519,10 @@ final class SessionsPanelModel {
             // the stopped row before the stop resolves.
             let snapshot = SessionsTree.displayOrder(SessionsTree.group(
                 sessionRepository.currentSessions,
-                workspaces: workspacesRepository.currentWorkspaces
+                workspaces: SessionsTree.ordered(
+                    workspacesRepository.currentWorkspaces,
+                    by: connectedAgentId.flatMap { workspaceOrderSaves.overrides[$0] }
+                )
             ))
             do {
                 try await sessionRepository.deleteSession(id: id, force: force, removeWorktree: removeWorktree)

@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -119,7 +117,11 @@ import com.mobaide.app.data.network.dto.AUTO_SCAN_UI_CHAT
 import com.mobaide.app.data.network.dto.ChatSupport
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.ui.common.pathBrowseHint
-import com.mobaide.app.ui.common.DragHandleIcon
+import com.mobaide.app.ui.common.REORDER_HANDLE_SIZE
+import com.mobaide.app.ui.common.ReorderDragHandle
+import com.mobaide.app.ui.common.REORDER_HINT
+import com.mobaide.app.ui.common.moveActions
+import com.mobaide.app.ui.common.movedByKey
 import com.mobaide.app.ui.common.PathSuggestionsUi
 import com.mobaide.app.ui.common.PathTextField
 import com.mobaide.app.ui.common.SecretTextField
@@ -595,32 +597,6 @@ private fun CodexLoginDialog(
 
 private const val WORKSPACE_KEY = "workspace:"
 private const val MODE_KEY = "mode:"
-private val HANDLE_WIDTH = 48.dp
-private const val REORDER_HINT = "Drag a handle to reorder — the order syncs to all your devices."
-
-/** [this] with the item keyed [fromKey] moved to where [toKey] is. */
-private fun <T> List<T>.movedByKey(fromKey: Any?, toKey: Any?, keyOf: (T) -> String): List<T> {
-    val from = indexOfFirst { keyOf(it) == fromKey }
-    val to = indexOfFirst { keyOf(it) == toKey }
-    if (from < 0 || to < 0 || from == to) return this
-    return toMutableList().apply { add(to, removeAt(from)) }
-}
-
-/**
- * TalkBack's way to reorder: "Move up" / "Move down" actions on the row's card,
- * since a screen-reader user cannot drag the handle.
- */
-private fun Modifier.moveActions(index: Int, count: Int, onMove: (Int, Int) -> Unit): Modifier =
-    if (count < 2) this else semantics {
-        customActions = buildList {
-            if (index > 0) {
-                add(CustomAccessibilityAction("Move up") { onMove(index, index - 1); true })
-            }
-            if (index < count - 1) {
-                add(CustomAccessibilityAction("Move down") { onMove(index, index + 1); true })
-            }
-        }
-    }
 
 /**
  * A wizard row: the drag handle in a gutter left of the card.
@@ -639,28 +615,9 @@ private fun HandleRow(
     ) {
         when {
             handle != null -> handle()
-            reserveHandle -> Spacer(Modifier.width(HANDLE_WIDTH))
+            reserveHandle -> Spacer(Modifier.width(REORDER_HANDLE_SIZE))
         }
         Box(modifier = Modifier.weight(1f)) { content() }
-    }
-}
-
-/**
- * The grip a row is dragged by. Outside the card on purpose: a tap here hits
- * nothing, so a press that never turns into a drag cannot pick the card.
- */
-@Composable
-private fun WizardDragHandle(label: String, dragging: Boolean, modifier: Modifier) {
-    Box(
-        modifier = modifier
-            .width(HANDLE_WIDTH)
-            .height(48.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        DragHandleIcon(
-            contentDescription = "Reorder $label",
-            tint = if (dragging) MaterialTheme.pixel.brand2 else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -738,7 +695,7 @@ private fun WorkspaceSelectStep(
                 )
                 HandleRow(
                     handle = if (reorderable) {
-                        { WizardDragHandle(workspace.name, isDragging, handleModifier) }
+                        { ReorderDragHandle(workspace.name, isDragging, handleModifier) }
                     } else {
                         null
                     },
@@ -1098,7 +1055,7 @@ private fun ModePickerStep(
                 }
                 val title = customType?.name ?: builtInModeTitle(mode)
                 HandleRow(
-                    handle = { WizardDragHandle(title, isDragging, handleModifier) },
+                    handle = { ReorderDragHandle(title, isDragging, handleModifier) },
                     reserveHandle = true,
                 ) {
                     val cardModifier = Modifier.moveActions(index, display.size, onMove)

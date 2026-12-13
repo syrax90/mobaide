@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,12 +50,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.ui.common.pixel.PixelIconButton
 import com.mobaide.app.ui.common.pixel.PixelStatusDot
+import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.pixelFrame
 import com.mobaide.app.ui.securechannel.reconnectingText
 import com.mobaide.app.ui.sessions.SessionAttentionChip
@@ -71,6 +74,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 const val SESSIONS_PANEL_TAG = "sessions_panel"
 const val SESSIONS_PANEL_CLOSE_TAG = "sessions_panel_close"
+const val SESSIONS_PANEL_REORDER_TAG = "sessions_panel_reorder"
+const val SESSIONS_PANEL_REORDER_DONE_TAG = "sessions_panel_reorder_done"
 
 fun sessionsPanelRowTag(sessionId: String) = "sessions_panel_row_$sessionId"
 fun sessionsPanelStopTag(sessionId: String) = "sessions_panel_stop_$sessionId"
@@ -78,6 +83,7 @@ fun sessionsPanelAgentTag(agentId: String) = "sessions_panel_agent_$agentId"
 fun sessionsPanelAgentAddTag(agentId: String) = "sessions_panel_agent_add_$agentId"
 fun sessionsPanelGroupTag(agentId: String, groupKey: String) = "sessions_panel_group_${agentId}_$groupKey"
 fun sessionsPanelGroupAddTag(agentId: String, groupKey: String) = "sessions_panel_group_add_${agentId}_$groupKey"
+fun sessionsPanelIdleTag(agentId: String) = "sessions_panel_idle_$agentId"
 
 /** How long the selection frame takes to move to another row. */
 const val SESSIONS_PANEL_SELECTION_MS = 250
@@ -109,6 +115,15 @@ private sealed interface PanelItem {
     data class SessionItem(val node: PanelAgentNode, val session: SessionResponse, val selected: Boolean) : PanelItem {
         override val key get() = "row/${node.agentId}/${session.session_id}"
     }
+
+    /** The "Other workspaces" node: the agent's workspaces with no session. */
+    data class IdleHeader(val node: PanelAgentNode, val count: Int, val expanded: Boolean) : PanelItem {
+        override val key get() = "idle/${node.agentId}"
+    }
+
+    data class IdleWorkspace(val node: PanelAgentNode, val group: SessionGroup) : PanelItem {
+        override val key get() = "idle/${node.agentId}/${group.key}"
+    }
 }
 
 private fun panelItems(
@@ -125,15 +140,16 @@ private fun panelItems(
             add(PanelItem.Note(node.agentId, if (node.current) reconnecting else node.blockMessage ?: "Connecting…"))
             continue
         }
-        if (node.groups.isEmpty()) {
-            add(PanelItem.Note(node.agentId, "No active sessions"))
-            continue
+        // The workspaces in use first; the rest fold away under "Other workspaces".
+        val (active, idle) = splitIdleWorkspaces(node.groups)
+        // A group that only a stopped row still names has nothing left to show
+        // or start.
+        val shown = active.filter { group ->
+            group.configured || group.sessions.any { it.session_id != departingSessionId }
         }
-        for (group in node.groups) {
+        if (shown.isEmpty()) add(PanelItem.Note(node.agentId, "No active sessions"))
+        for (group in shown) {
             val count = group.sessions.count { it.session_id != departingSessionId }
-            // A group that only a stopped row still names has nothing left to
-            // show or start.
-            if (!group.configured && count == 0) continue
             // A workspace whose last row is fading out reads as empty at once.
             val groupExpanded = count == 0 ||
                 sessionsPanelGroupFoldKey(node.agentId, group.key) !in state.collapsed
@@ -142,6 +158,12 @@ private fun panelItems(
             group.sessions.forEach { session ->
                 add(PanelItem.SessionItem(node, session, node.current && session.session_id == currentSessionId))
             }
+        }
+        if (idle.isNotEmpty()) {
+            // Folded until the user opens it, unlike every other node.
+            val idleExpanded = sessionsPanelGroupFoldKey(node.agentId, IDLE_GROUP_KEY) in state.collapsed
+            add(PanelItem.IdleHeader(node, idle.size, idleExpanded))
+            if (idleExpanded) idle.forEach { add(PanelItem.IdleWorkspace(node, it)) }
         }
     }
 }
@@ -178,6 +200,8 @@ fun SessionsPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     departingSessionId: String? = null,
+    onSetReordering: (Boolean) -> Unit = {},
+    onReorder: (sectionKey: String, keys: List<String>) -> Unit = { _, _ -> },
 ) {
     val reconnecting = reconnectingText()
     val items = panelItems(state, currentSessionId, departingSessionId, reconnecting)
@@ -251,6 +275,23 @@ fun SessionsPanel(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
             )
+            if (state.showReorder) {
+                PixelTextButton(
+                    onClick = { onSetReordering(false) },
+                    modifier = Modifier.testTag(SESSIONS_PANEL_REORDER_DONE_TAG),
+                ) {
+                    Text("Done")
+                }
+            } else if (state.reorderSections.isNotEmpty()) {
+                PixelIconButton(
+                    imageVector = Icons.Default.SwapVert,
+                    contentDescription = "Reorder agents and workspaces",
+                    onClick = { onSetReordering(true) },
+                    compact = true,
+                    modifier = Modifier.testTag(SESSIONS_PANEL_REORDER_TAG),
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
             PixelIconButton(
                 imageVector = Icons.Default.Close,
                 contentDescription = "Close sessions panel",
@@ -260,6 +301,18 @@ fun SessionsPanel(
             )
         }
         Rule()
+
+        if (state.showReorder) {
+            TreeReorderList(
+                sections = state.reorderSections,
+                onReorder = onReorder,
+                error = state.reorderError,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            )
+            return@Column
+        }
 
         LazyColumn(
             state = listState,
@@ -290,6 +343,23 @@ fun SessionsPanel(
                         addEnabled = item.node.current || !switching,
                         onToggle = { onToggleFold(sessionsPanelGroupFoldKey(item.node.agentId, item.group.key)) },
                         onAdd = { create(item.node, item.group.workspace) },
+                    )
+                    is PanelItem.IdleHeader -> IdleHeader(
+                        agentId = item.node.agentId,
+                        count = item.count,
+                        expanded = item.expanded,
+                        onToggle = { onToggleFold(sessionsPanelGroupFoldKey(item.node.agentId, IDLE_GROUP_KEY)) },
+                    )
+                    is PanelItem.IdleWorkspace -> GroupHeader(
+                        agentId = item.node.agentId,
+                        group = item.group,
+                        count = 0,
+                        expanded = false,
+                        canAdd = item.node.online && item.group.workspace != null,
+                        addEnabled = item.node.current || !switching,
+                        onToggle = {},
+                        onAdd = { create(item.node, item.group.workspace) },
+                        indent = 40.dp,
                     )
                     is PanelItem.SessionItem -> {
                         val session = item.session
@@ -443,7 +513,7 @@ private fun AgentHeader(
 }
 
 @Composable
-private fun GroupHeader(
+internal fun GroupHeader(
     agentId: String,
     group: SessionGroup,
     count: Int,
@@ -452,12 +522,14 @@ private fun GroupHeader(
     addEnabled: Boolean,
     onToggle: () -> Unit,
     onAdd: () -> Unit,
+    modifier: Modifier = Modifier,
+    indent: Dp = 16.dp,
 ) {
     val label = group.workspace ?: "Other folders"
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(start = 16.dp),
+            .padding(start = indent),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -507,6 +579,46 @@ private fun GroupHeader(
                 modifier = Modifier.testTag(sessionsPanelGroupAddTag(agentId, group.key)),
             )
         }
+    }
+}
+
+/** The "Other workspaces" node, folded until the user opens it. */
+@Composable
+internal fun IdleHeader(
+    agentId: String,
+    count: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    indent: Dp = 16.dp,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = indent)
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onToggle)
+            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+            .testTag(sessionsPanelIdleTag(agentId)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Chevron(expanded)
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+            text = "Other workspaces",
+            style = MaterialTheme.typography.labelLarge,
+            fontFamily = ChromeFontFamily,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = "($count)",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

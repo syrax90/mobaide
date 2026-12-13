@@ -101,6 +101,8 @@ internal object DtoFixtureRegistry {
     )
 
     private val central: Map<String, KSerializer<*>> = mapOf(
+        "AgentOrderRequest" to AgentOrderRequest.serializer(),
+        "AgentOrderUpdatedPayload" to AgentOrderUpdatedPayload.serializer(),
         "AgentSummaryResponse" to AgentSummaryResponse.serializer(),
         "CancelAccountDeletionResponse" to CancelAccountDeletionResponse.serializer(),
         "CloudVoiceChangedPayload" to CloudVoiceChangedPayload.serializer(),

@@ -28,6 +28,7 @@ import {
   piOptionsSchema,
 } from './dto/sessionCreate';
 import {
+  agentOrderUpdatedSchema,
   customAgentTypeSchema,
   customTypeDeletedSchema,
   firstAgentPairedSchema,
@@ -75,6 +76,7 @@ const REGISTRY: Readonly<Record<string, z.ZodType>> = {
   ChatStoredSessionsResponse: chatStoredSessionsResponseSchema,
   CloudVoiceStatus: cloudVoiceSchema,
   CloudVoiceChangedPayload: cloudVoiceChangedSchema,
+  AgentOrderUpdatedPayload: agentOrderUpdatedSchema,
 };
 
 const dtoFiles = COVERED_FIXTURES.filter((path) => path.startsWith('dto/'));

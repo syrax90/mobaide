@@ -1190,4 +1190,23 @@ class UserEventBusTest {
 
         fx.bus.stop()
     }
+
+    // ---- parse(): agent_order.updated -> applyRemoteAgentOrder ---------------
+
+    @Test
+    fun message_agentOrderUpdated_appliesTheOrder_andSkipsOneItCannotRead() = runTest {
+        val (bus, connEvents, _, _, repo) = newBus()
+        every { repo.applyRemoteAgentOrder(any()) } just Runs
+        bus.start()
+        awaitSubscribed(connEvents)
+
+        emit(connEvents, WsEvent.Message("""{"type":"agent_order.updated","payload":{"agent_ids":"a-1"}}"""))
+        emit(connEvents, WsEvent.Message("""{"type":"agent_order.updated","payload":{"agent_ids":["a-2","a-1"]}}"""))
+
+        // Messages are handled in order, so the first was skipped by now.
+        verify(timeout = 2000, exactly = 1) { repo.applyRemoteAgentOrder(listOf("a-2", "a-1")) }
+        verify(exactly = 1) { repo.applyRemoteAgentOrder(any()) }
+
+        bus.stop()
+    }
 }

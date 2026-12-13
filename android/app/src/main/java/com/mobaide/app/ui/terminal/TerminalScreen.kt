@@ -329,6 +329,8 @@ fun TerminalScreen(
                 onToggleFold = panelViewModel::toggleFold,
                 onRevealGroup = panelViewModel::reveal,
                 onClose = closeDrawer,
+                onSetReordering = panelViewModel::setReordering,
+                onReorder = panelViewModel::reorder,
             )
         },
     ) {

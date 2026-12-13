@@ -284,21 +284,12 @@ private struct CreateSessionContent: View {
     private var workspaceSelectStep: some View {
         Section {
             ForEach(model.workspaces, id: \.name) { workspace in
-                selectableRow(workspace.name, selected: isStoredSelected(workspace.name)) {
-                    guard !isReordering else { return }
-                    model.selectStoredWorkspace(workspace.name)
-                }
+                workspaceRow(workspace)
             }
             .onMove { source, destination in
                 model.moveWorkspaces(fromOffsets: source, toOffset: destination)
             }
-            selectableRow(
-                "Custom path…",
-                subtitle: "Run once — no workspace is created",
-                selected: isCustomPathSelected
-            ) {
-                model.selectCustomPath()
-            }
+            customPathRow
             Button {
                 workspaceSheet = .create
             } label: {
@@ -355,6 +346,71 @@ private struct CreateSessionContent: View {
                 .disabled(!model.canContinueWorkspace)
             }
         }
+    }
+
+    /// A tap picks the workspace and moves on, as a mode row does, so the row
+    /// looks like one: a disclosure chevron, not a radio.
+    private func workspaceRow(_ workspace: WorkspaceInfo) -> some View {
+        Button {
+            guard !isReordering else { return }
+            model.selectStoredWorkspace(workspace.name)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(workspace.name)
+                        .foregroundStyle(colors.text)
+                        .lineLimit(1)
+                    Text(workspace.path)
+                        .font(.caption)
+                        .foregroundStyle(colors.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                    if !workspace.path_exists {
+                        Text("Folder not found on the agent")
+                            .font(.caption)
+                            .foregroundStyle(colors.warning)
+                    }
+                }
+                Spacer()
+                if !isReordering {
+                    modeChevron
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(isStoredSelected(workspace.name) ? .isSelected : [])
+    }
+
+    /// The one workspace choice that does not move on: it opens the path field
+    /// below, so it shows a check when chosen rather than a chevron.
+    private var customPathRow: some View {
+        Button {
+            model.selectCustomPath()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "folder")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(colors.accent)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Custom path…")
+                        .foregroundStyle(colors.text)
+                    Text("Run once — no workspace is created")
+                        .font(.caption)
+                        .foregroundStyle(colors.textMuted)
+                }
+                Spacer()
+                if isCustomPathSelected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(colors.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(isCustomPathSelected ? .isSelected : [])
     }
 
     // MARK: - Mode pick
@@ -437,8 +493,8 @@ private struct CreateSessionContent: View {
         }
     }
 
-    /// Trailing disclosure chevron: tapping a mode row commits and moves on
-    /// (the mode step has no confirm button). Not shown on "Add custom
+    /// Trailing disclosure chevron: tapping a workspace or mode row commits and
+    /// moves on (neither step has a confirm button). Not shown on "Add custom
     /// agent…", which opens the editor rather than advancing the wizard.
     private var modeChevron: some View {
         Image(systemName: "chevron.right")
@@ -1255,15 +1311,6 @@ private struct CreateSessionContent: View {
     }
 
     // MARK: - Helpers
-
-    private func selectableRow(
-        _ title: String,
-        subtitle: String? = nil,
-        selected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        SelectableRow(title: title, subtitle: subtitle, selected: selected, action: action)
-    }
 
     /// Tap picks the path and moves on; swipe forgets it. Head truncation keeps the
     /// tail visible — the trailing folder is what tells two long paths apart.

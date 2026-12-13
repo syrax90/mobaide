@@ -164,6 +164,23 @@ final class UserEventBusTests: XCTestCase {
         XCTAssertEqual(versioned, .agentStatusChanged(agentId: "A1", online: true, protocolVersion: 8))
     }
 
+    func testAgentOrderUpdatedFixtureDemux() throws {
+        for fixtureCase in try EnvelopeFixtures.cases(fixture: "dto/central/AgentOrderUpdatedPayload.json") {
+            let envelope = try EnvelopeFixtures.envelope(type: "agent_order.updated", payload: fixtureCase.wire)
+            guard case .agentOrderUpdated = UserEnvelopeDemux.demux(envelope) else {
+                return XCTFail("\(fixtureCase.name) did not demux")
+            }
+        }
+        XCTAssertEqual(
+            UserEnvelopeDemux.demux(#"{"type":"agent_order.updated","payload":{"agent_ids":["b","a"]}}"#),
+            .agentOrderUpdated(agentIds: ["b", "a"])
+        )
+        XCTAssertEqual(
+            UserEnvelopeDemux.demux(#"{"type":"agent_order.updated","payload":{"agent_ids":"a"}}"#),
+            .none
+        )
+    }
+
     func testFirstAgentPairedFixtureDemux() throws {
         for fixtureCase in try EnvelopeFixtures.cases(fixture: "dto/central/FirstAgentPairedPayload.json") {
             let envelope = try EnvelopeFixtures.envelope(type: "account.first_agent_paired", payload: fixtureCase.wire)
