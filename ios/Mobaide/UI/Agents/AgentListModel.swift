@@ -92,6 +92,7 @@ final class AgentListModel {
     private let router: Router
     private let secureEnrolment: SecureEnrolment?
     private let secureChannelStatus: SecureChannelStatus?
+    private let autoResumeClaim: AutoResumeClaim?
     private let relayServerURL: String
     private let sleeper: any Sleeper
     private let now: @Sendable () -> Date
@@ -105,12 +106,14 @@ final class AgentListModel {
         router: Router,
         secureEnrolment: SecureEnrolment? = nil,
         secureChannelStatus: SecureChannelStatus? = nil,
+        autoResumeClaim: AutoResumeClaim? = nil,
         relayServerURL: String = AppConfig.centralServerURL,
         sleeper: any Sleeper = ContinuousSleeper(),
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.secureEnrolment = secureEnrolment
         self.secureChannelStatus = secureChannelStatus
+        self.autoResumeClaim = autoResumeClaim
         self.relayServerURL = relayServerURL
         self.agentRepository = agentRepository
         self.authRepository = authRepository
@@ -177,6 +180,9 @@ final class AgentListModel {
             return
         }
         isConnecting = true
+        // This switch opens nothing over the new agent's sessions list, so a
+        // drawer's earlier claim must not stop that list from resuming.
+        autoResumeClaim?.clear()
         Task { [weak self] in
             guard let self else { return }
             defer { self.isConnecting = false }

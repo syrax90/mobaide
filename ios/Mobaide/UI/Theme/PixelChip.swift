@@ -73,19 +73,27 @@ struct PixelWorkingSquare: View {
 
     @Environment(\.mobaideColors) private var colors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pixelMotionPaused) private var motionPaused
 
     /// Cells as (column, row), in the clockwise order the lit cell walks.
     private static let cells: [(column: Int, row: Int)] = [(0, 0), (1, 0), (1, 1), (0, 1)]
     private static let stepSeconds: TimeInterval = 0.2
 
     var body: some View {
-        if reduceMotion {
-            grid(Self.cells.indices.map { $0 % 2 == 0 ? 1 : 0.25 })
-        } else {
-            TimelineView(.periodic(from: .now, by: Self.stepSeconds)) { context in
-                grid(Self.opacities(at: context.date))
+        Group {
+            if reduceMotion {
+                grid(Self.cells.indices.map { $0 % 2 == 0 ? 1 : 0.25 })
+            } else if motionPaused {
+                grid(Self.opacities(at: .now))
+            } else {
+                TimelineView(.periodic(from: .now, by: Self.stepSeconds)) { context in
+                    grid(Self.opacities(at: context.date))
+                }
             }
         }
+        // The pause flips inside the drawer's slide animation: swap at once,
+        // since a cross-fade would tween the hard steps.
+        .transaction(value: motionPaused) { $0.animation = nil }
     }
 
     private static func opacities(at date: Date) -> [Double] {

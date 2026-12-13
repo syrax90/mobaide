@@ -101,13 +101,6 @@ class SessionRepository(
         _sessions.update { it.upsert(session) }
     }
 
-    private fun List<SessionResponse>.upsert(session: SessionResponse): List<SessionResponse> =
-        if (any { it.session_id == session.session_id }) {
-            map { if (it.session_id == session.session_id) session else it }
-        } else {
-            this + session
-        }
-
     suspend fun listSessions(): List<SessionResponse> = restApi.listSessions()
 
     /** Sessions the agent [kind] stored on the PC (a stateless read, like [listSessions]). */
@@ -159,3 +152,11 @@ class SessionRepository(
     fun createSessionIoConnection(sessionId: String): WebSocketConnection =
         webSocketManager.createConnection("ws/session/$sessionId")
 }
+
+/** [session] in place of the row with its ID, or added at the end. */
+internal fun List<SessionResponse>.upsert(session: SessionResponse): List<SessionResponse> =
+    if (any { it.session_id == session.session_id }) {
+        map { if (it.session_id == session.session_id) session else it }
+    } else {
+        this + session
+    }

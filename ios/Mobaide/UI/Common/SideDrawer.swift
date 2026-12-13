@@ -45,6 +45,8 @@ struct SideDrawer<Panel: View>: View {
                 .offset(x: offset)
                 .gesture(closeGesture)
                 .accessibilityHidden(progress == 0)
+                // The hidden panel stays built: its rows must not animate.
+                .environment(\.pixelMotionPaused, progress == 0)
         }
         // Fill the host and pin to its leading edge: a parent that centres
         // its children would otherwise place the hidden panel half on screen.

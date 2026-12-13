@@ -36,7 +36,9 @@ final class SessionListModel {
         agentEventBus: AgentEventBus,
         preferencesStore: PreferencesStore,
         autoScanRepository: AutoScanRepository,
-        customAgentTypesRepository: CustomAgentTypesRepository
+        customAgentTypesRepository: CustomAgentTypesRepository,
+        autoResumeClaim: AutoResumeClaim? = nil,
+        agentId: String? = nil
     ) {
         self.repository = repository
         self.agentEventBus = agentEventBus
@@ -46,6 +48,11 @@ final class SessionListModel {
         self.sessions = repository.currentSessions
         self.activeScans = autoScanRepository.currentScans
         self.customTypeNames = Self.typeNames(customAgentTypesRepository.currentTypes)
+        // This list opened beneath a session or the wizard that an agent
+        // switch put on top: the user is already in its sessions.
+        if autoResumeClaim?.take(agentId: agentId) == true {
+            didAttemptAutoResume = true
+        }
     }
 
     var isEmpty: Bool { sessions.isEmpty && !isReconnecting }

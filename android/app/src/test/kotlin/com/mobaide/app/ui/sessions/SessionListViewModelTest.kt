@@ -1,6 +1,7 @@
 package com.mobaide.app.ui.sessions
 
 import app.cash.turbine.test
+import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.ApiException
@@ -11,6 +12,7 @@ import com.mobaide.app.data.network.dto.ForceUpdateResponse
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.repository.AgentUpdateRepository
 import com.mobaide.app.data.repository.AgentVersionMonitor
+import com.mobaide.app.data.repository.AutoResumeClaim
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.autoScanNotRunningMessage
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
@@ -149,10 +151,12 @@ class SessionListViewModelTest {
 
     private fun Fixture.buildVm(
         reviewPromptCoordinator: ReviewPromptCoordinator = mockk(relaxed = true),
+        autoResumeClaim: AutoResumeClaim = AutoResumeClaim(),
     ): SessionListViewModel =
         SessionListViewModel(
             sessionRepo, autoScanRepo, prefs, bus, versionMonitor, updateRepo,
-            customTypesRepo, reviewPromptCoordinator,
+            customTypesRepo, reviewPromptCoordinator, autoResumeClaim,
+            mockk<TokenStore>().also { every { it.getAgentId() } returns CONNECTED_AGENT },
         )
 
     /**
@@ -220,6 +224,25 @@ class SessionListViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
         coVerify(exactly = 0) { fx.prefs.setLastUsedSessionId(null) }
+    }
+
+    @Test
+    fun maybeAutoResume_isSkipped_forTheAgentASwitchOpenedAScreenOn_andOnlyForIt() = runTest {
+        for ((claimedAgent, resumes) in listOf("other-agent" to true, CONNECTED_AGENT to false)) {
+            val fx = newFixture()
+            coEvery { fx.prefs.getLastUsedSessionId() } returns "s-running"
+            val vm = fx.buildVm(autoResumeClaim = AutoResumeClaim().apply { claim(claimedAgent) })
+
+            vm.autoResumeSessionId.test {
+                fx.sessionsFlow.value = listOf(session("s-running"))
+                advanceUntilIdle()
+
+                // A session or the wizard opened over this list by a switch:
+                // Back to the list must stay on it.
+                if (resumes) assertEquals(claimedAgent, "s-running", awaitItem()) else expectNoEvents()
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
     }
 
     @Test
@@ -568,5 +591,9 @@ class SessionListViewModelTest {
         advanceUntilIdle()
 
         assertEquals(emptyMap<String, String>(), vm.uiState.value.customTypeNames)
+    }
+
+    private companion object {
+        const val CONNECTED_AGENT = "agent-1"
     }
 }

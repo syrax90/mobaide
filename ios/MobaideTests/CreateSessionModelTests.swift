@@ -63,7 +63,8 @@ final class CreateSessionModelTests: XCTestCase {
     private func stubbedModel(
         prefs: PreferencesStore? = nil,
         typesRepo: CustomAgentTypesRepository? = nil,
-        tokenStore: TokenStore? = nil
+        tokenStore: TokenStore? = nil,
+        workspace: String? = nil
     ) -> CreateSessionModel {
         let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
         let bus = AgentEventBus(
@@ -80,8 +81,34 @@ final class CreateSessionModelTests: XCTestCase {
             preferencesStore: prefs ?? isolatedPrefs(),
             tokenStore: tokenStore ?? harness.tokenStore,
             customAgentTypesRepository: typesRepo ?? makeTypesRepo(),
-            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager)
+            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager),
+            workspace: workspace
         )
+    }
+
+    /// The sessions drawer's "+" on a workspace: the wizard opens on the mode
+    /// step with that workspace, over the last-used one. A name the agent no
+    /// longer lists leaves the wizard on its first step.
+    func testAnInitialWorkspaceTheAgentListsOpensTheModeStep() async {
+        let workspaces = #"[{"name":"a","path":"/p","is_git":true},{"name":"b","path":"/q","is_git":true}]"#
+        let prefs = isolatedPrefs()
+        prefs.setLastUsedWorkspaceName("a")
+        StubURLProtocol.reset()
+        StubURLProtocol.enqueue(status: 200, body: workspaces)
+        let model = stubbedModel(prefs: prefs, workspace: "b")
+
+        await model.load()
+
+        XCTAssertEqual(model.step, .modePick)
+        XCTAssertEqual(model.selection, .stored("b"))
+
+        StubURLProtocol.reset()
+        StubURLProtocol.enqueue(status: 200, body: workspaces)
+        let renamed = stubbedModel(prefs: prefs, workspace: "gone")
+
+        await renamed.load()
+
+        XCTAssertEqual(renamed.step, .workspaceSelect)
     }
 
     private func modelWithWorkspaces(_ workspacesJSON: String) async -> CreateSessionModel {

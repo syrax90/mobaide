@@ -17,7 +17,8 @@ final class SessionListModelTests: XCTestCase {
     }
 
     private func makeStack(
-        prefs: PreferencesStore
+        prefs: PreferencesStore,
+        autoResumeClaim: AutoResumeClaim? = nil
     ) -> (SessionListModel, SessionRepository, AgentEventBus, FakeWebSocketTransportFactory) {
         let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
         let factory = FakeWebSocketTransportFactory()
@@ -34,7 +35,9 @@ final class SessionListModelTests: XCTestCase {
             agentEventBus: bus,
             preferencesStore: prefs,
             autoScanRepository: autoScanRepo,
-            customAgentTypesRepository: makeTypesRepo(harness: harness)
+            customAgentTypesRepository: makeTypesRepo(harness: harness),
+            autoResumeClaim: autoResumeClaim,
+            agentId: "agent-1"
         )
         return (model, repo, bus, factory)
     }
@@ -294,6 +297,29 @@ final class SessionListModelTests: XCTestCase {
 
         let resumed = try await collector.next()
         XCTAssertEqual(resumed, "a")
+    }
+
+    /// The sessions drawer switched to this agent to open one of its sessions
+    /// (or its wizard) over this list: Back from it must land on the list,
+    /// not bounce into the last-used session. The claim is spent once.
+    func testAListBeneathADrawerSwitchDoesNotAutoResume() async throws {
+        let prefs = isolatedPrefs()
+        prefs.setLastUsedSessionId("a")
+        let claim = AutoResumeClaim()
+        claim.claim(agentId: "agent-1")
+        let (model, repo, bus, factory) = makeStack(prefs: prefs, autoResumeClaim: claim)
+        let collector = StreamCollector(model.autoResumeEvents())
+        let observe = Task { await model.observeSessions() }
+        defer { observe.cancel() }
+        repo.start()
+        await bus.start()
+        let connection = try await factory.connection(1)
+        connection.emit(.opened)
+        connection.emit(.text(snapshot("a", "running")))
+
+        let noResume = await collector.expectNoElement(within: .milliseconds(300))
+        XCTAssertTrue(noResume)
+        XCTAssertFalse(claim.take(agentId: "agent-1"), "the next list of the agent resumes as usual")
     }
 
     func testAutoResumeClearsStoredIdWhenNotRunning() async throws {

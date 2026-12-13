@@ -9,7 +9,7 @@ object Routes {
     const val AGENT_LIST = "agent_list"
     const val SESSION_LIST = "session_list"
     const val SESSION_DETAIL = "session_detail/{sessionId}?stopped={stopped}"
-    const val CREATE_SESSION = "create_session"
+    const val CREATE_SESSION = "create_session?workspace={workspace}"
     const val SETTINGS = "settings"
     const val AGENT_SETTINGS = "agent_settings"
     const val SUPPORT = "support"
@@ -34,6 +34,10 @@ object Routes {
     fun sessionDetail(sessionId: String, stoppedSessionId: String? = null) =
         if (stoppedSessionId == null) "session_detail/$sessionId"
         else "session_detail/$sessionId?stopped=${Uri.encode(stoppedSessionId)}"
+    /** [workspace] opens the wizard at its mode step in that workspace (a
+     *  workspace's "+" in the sessions panel); null starts at the workspace step. */
+    fun createSession(workspace: String? = null) =
+        if (workspace == null) "create_session" else "create_session?workspace=${Uri.encode(workspace)}"
     fun autoScanDetail(workspaceName: String) =
         "auto_scan_detail/${Uri.encode(workspaceName)}"
     fun verifyEmail(email: String) = "verify_email/${Uri.encode(email)}"

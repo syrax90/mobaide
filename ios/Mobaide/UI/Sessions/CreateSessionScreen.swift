@@ -7,12 +7,15 @@ struct CreateSessionScreen: View {
     /// Stored workspace to open directly in Auto Scan config (the Workspaces
     /// screen's "Start Auto Scan…" shortcut); nil for the normal wizard.
     var autoScanWorkspace: String?
+    /// Stored workspace to open the wizard on, at the mode step (the sessions
+    /// drawer's "+" on a workspace); nil for the normal wizard.
+    var workspace: String?
 
     @Environment(\.appContainer) private var container
 
     var body: some View {
         if let container {
-            CreateSessionContent(container: container, autoScanWorkspace: autoScanWorkspace)
+            CreateSessionContent(container: container, autoScanWorkspace: autoScanWorkspace, workspace: workspace)
         }
     }
 }
@@ -52,7 +55,7 @@ private struct CreateSessionContent: View {
 
     private let container: AppContainer
 
-    init(container: AppContainer, autoScanWorkspace: String?) {
+    init(container: AppContainer, autoScanWorkspace: String?, workspace: String?) {
         self.container = container
         _model = State(initialValue: CreateSessionModel(
             agentAPI: container.agentAPI,
@@ -62,7 +65,8 @@ private struct CreateSessionContent: View {
             customAgentTypesRepository: container.customAgentTypesRepository,
             autoScanRepository: container.autoScanRepository,
             workspacesRepository: container.workspacesRepository,
-            autoScanWorkspace: autoScanWorkspace
+            autoScanWorkspace: autoScanWorkspace,
+            workspace: workspace
         ))
         _pathSuggestions = State(initialValue: PathSuggestionsModel(repository: container.pathSuggestionRepository))
     }
@@ -385,7 +389,9 @@ private struct CreateSessionContent: View {
                 }
             }
         } header: {
-            PixelSectionHeader("Mode")
+            // The step before is skipped when the wizard opens on a chosen
+            // workspace, so this step names it.
+            PixelSectionHeader(model.chosenWorkspaceLabel.map { "Mode · \($0)" } ?? "Mode")
         } footer: {
             PixelSectionFooter(reorderFooter)
         }

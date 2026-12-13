@@ -42,7 +42,7 @@ import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
 import com.mobaide.app.ui.theme.PxDarkText
 import com.mobaide.app.ui.theme.chromeCaps
-import com.mobaide.app.data.network.dto.SessionResponse
+import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.ui.common.pixel.PixelFab
 import com.mobaide.app.ui.common.pixel.PixelIconButton
 import com.mobaide.app.ui.common.pixel.PixelStatusDot
@@ -54,6 +54,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import com.mobaide.app.ui.common.pixel.PixelTopBar
 import com.mobaide.app.ui.sessions.panel.SessionsDrawer
+import com.mobaide.app.ui.sessions.panel.PanelStopTarget
 import com.mobaide.app.ui.sessions.panel.SessionsPanel
 import com.mobaide.app.ui.sessions.panel.SessionsPanelEvent
 import com.mobaide.app.ui.sessions.panel.SessionsPanelViewModel
@@ -92,6 +93,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.withResumed
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.ui.theme.TerminalBackground
 import kotlinx.coroutines.launch
@@ -122,7 +124,8 @@ fun TerminalScreen(
     onSwitchAfterStop: (sessionId: String, stoppedSessionId: String) -> Unit = { id, _ -> onSwitchSession(id) },
     /** Set when this terminal is the target of such a hand-off. */
     stoppedSessionId: String? = null,
-    onCreateSession: () -> Unit = {},
+    /** Opens the create wizard on this agent, at the mode step in [workspace] when given. */
+    onCreateSession: (workspace: String?) -> Unit = {},
     onOpenGitChanges: () -> Unit = {},
     onOpenGitCommit: () -> Unit = {},
     onOpenGitSync: () -> Unit = {},
@@ -161,7 +164,7 @@ fun TerminalScreen(
     val panelState by panelViewModel.uiState.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(if (stoppedSessionId != null) DrawerValue.Open else DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
-    var stopTarget by remember { mutableStateOf<SessionResponse?>(null) }
+    var stopTarget by remember { mutableStateOf<PanelStopTarget?>(null) }
     // Set while the panel hands the selection from this stopped session to the
     // next one, before the terminals swap.
     var handOff by remember { mutableStateOf<StopHandOff?>(null) }
@@ -221,6 +224,11 @@ fun TerminalScreen(
                 }
                 is SessionsPanelEvent.StopFailed -> {
                     viewModel.noteReviewError()
+                    drawerScope.launch { snackbarHostState.showSnackbar(event.message) }
+                }
+                // The drawer would cover the snackbar, and the user stays on this screen.
+                is SessionsPanelEvent.SwitchFailed -> {
+                    drawerScope.launch { drawerState.close() }
                     drawerScope.launch { snackbarHostState.showSnackbar(event.message) }
                 }
             }
@@ -288,6 +296,12 @@ fun TerminalScreen(
         Unit
     }
 
+    // Other agents' channels are held only while the drawer is up on a visible
+    // screen: each is a socket and a token mint on that agent.
+    val panelOpen = drawerState.targetValue == DrawerValue.Open
+    val screenStarted = lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(panelOpen, screenStarted) { panelViewModel.setPanelOpen(panelOpen && screenStarted) }
+
     val stateColor = MaterialTheme.pixel.sessionStateColor(sessionState)
 
     SessionsDrawer(
@@ -296,14 +310,24 @@ fun TerminalScreen(
             SessionsPanel(
                 state = panelState,
                 currentSessionId = handOff?.nextId ?: viewModel.sessionId,
+                open = panelOpen,
                 departingSessionId = handOff?.stoppedId ?: stoppedSessionId,
                 onSelectSession = onSwitchSession,
-                onStopSession = { stopTarget = it },
-                onCreateSession = {
-                    closeDrawer()
-                    onCreateSession()
+                // Another agent's actions keep the drawer up: its header shows
+                // "Connecting…" until the switch replaces this screen.
+                onOpenOtherSession = { agentId, sessionId ->
+                    panelViewModel.openOnAgent(agentId, SwitchDestination.Sessions, sessionId)
                 },
-                onSelectAgent = panelViewModel::switchAgent,
+                onStopSession = { agentId, session -> stopTarget = PanelStopTarget(agentId, session) },
+                onCreateSession = { workspace ->
+                    closeDrawer()
+                    onCreateSession(workspace)
+                },
+                onCreateOnOtherAgent = { agentId, workspace ->
+                    panelViewModel.openOnAgent(agentId, SwitchDestination.CreateSession(workspace))
+                },
+                onToggleFold = panelViewModel::toggleFold,
+                onRevealGroup = panelViewModel::reveal,
                 onClose = closeDrawer,
             )
         },
@@ -559,13 +583,13 @@ fun TerminalScreen(
         )
     }
 
-    stopTarget?.let { target ->
+    stopTarget?.let { (agentId, target) ->
         StopSessionDialog(
             label = sessionTitle(target, sessionKindLabel(target, panelState.customTypeNames)),
             worktreeBranch = target.worktree_branch,
-            worktreeInUse = worktreeInUse(target.session_id, target.cwd, panelState.sessions),
+            worktreeInUse = worktreeInUse(target.session_id, target.cwd, panelState.sessionsOf(agentId)),
             onStop = { force, removeWorktree ->
-                panelViewModel.stopSession(target.session_id, force, removeWorktree)
+                panelViewModel.stopSession(target.session_id, force, removeWorktree, agentId)
                 stopTarget = null
             },
             onDismiss = { stopTarget = null },

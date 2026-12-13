@@ -74,13 +74,15 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.chat.ChatConfigOption
 import com.mobaide.app.data.chat.ChatRequest
 import com.mobaide.app.data.chat.ChatUsage
 import com.mobaide.app.data.chat.ChatStatus
 import com.mobaide.app.data.network.dto.SessionFileEntry
-import com.mobaide.app.data.network.dto.SessionResponse
+import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.ui.common.dismissKeyboardOnTap
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
@@ -91,6 +93,7 @@ import com.mobaide.app.ui.common.pixel.PixelStatusDot
 import com.mobaide.app.ui.common.pixel.PixelTopBar
 import com.mobaide.app.ui.common.pixel.pixelFrame
 import com.mobaide.app.ui.sessions.panel.SessionsDrawer
+import com.mobaide.app.ui.sessions.panel.PanelStopTarget
 import com.mobaide.app.ui.sessions.panel.SessionsPanel
 import com.mobaide.app.ui.sessions.panel.SessionsPanelEvent
 import com.mobaide.app.ui.sessions.panel.SessionsPanelViewModel
@@ -132,7 +135,8 @@ fun ChatScreen(
     onSwitchSession: (sessionId: String) -> Unit = {},
     onSwitchAfterStop: (sessionId: String, stoppedSessionId: String) -> Unit = { id, _ -> onSwitchSession(id) },
     stoppedSessionId: String? = null,
-    onCreateSession: () -> Unit = {},
+    /** Opens the create wizard on this agent, at the mode step in [workspace] when given. */
+    onCreateSession: (workspace: String?) -> Unit = {},
     onOpenGitChanges: () -> Unit = {},
     onOpenGitCommit: () -> Unit = {},
     onOpenGitSync: () -> Unit = {},
@@ -161,7 +165,7 @@ fun ChatScreen(
     var showSaveTemplate by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
     var showFullScreenInput by remember { mutableStateOf(false) }
-    var stopTarget by remember { mutableStateOf<SessionResponse?>(null) }
+    var stopTarget by remember { mutableStateOf<PanelStopTarget?>(null) }
     var closeSelf by remember { mutableStateOf(false) }
     var confirmNewConversation by remember { mutableStateOf(false) }
     var forkRequest by remember { mutableStateOf<ForkRequest?>(null) }
@@ -185,6 +189,11 @@ fun ChatScreen(
                 }
                 is SessionsPanelEvent.StopFailed -> {
                     viewModel.noteReviewError()
+                    scope.launch { snackbarHostState.showSnackbar(event.message) }
+                }
+                // The drawer would cover the snackbar, and the user stays on this screen.
+                is SessionsPanelEvent.SwitchFailed -> {
+                    scope.launch { drawerState.close() }
                     scope.launch { snackbarHostState.showSnackbar(event.message) }
                 }
             }
@@ -272,20 +281,36 @@ fun ChatScreen(
         Unit
     }
 
+    // Other agents' channels are held only while the drawer is up on a visible
+    // screen: each is a socket and a token mint on that agent.
+    val panelOpen = drawerState.targetValue == DrawerValue.Open
+    val screenStarted = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(panelOpen, screenStarted) { panelViewModel.setPanelOpen(panelOpen && screenStarted) }
+
     SessionsDrawer(
         drawerState = drawerState,
         drawerContent = {
             SessionsPanel(
                 state = panelState,
                 currentSessionId = viewModel.sessionId,
+                open = panelOpen,
                 departingSessionId = stoppedSessionId,
                 onSelectSession = onSwitchSession,
-                onStopSession = { stopTarget = it },
-                onCreateSession = {
-                    closeDrawer()
-                    onCreateSession()
+                // Another agent's actions keep the drawer up: its header shows
+                // "Connecting…" until the switch replaces this screen.
+                onOpenOtherSession = { agentId, sessionId ->
+                    panelViewModel.openOnAgent(agentId, SwitchDestination.Sessions, sessionId)
                 },
-                onSelectAgent = panelViewModel::switchAgent,
+                onStopSession = { agentId, session -> stopTarget = PanelStopTarget(agentId, session) },
+                onCreateSession = { workspace ->
+                    closeDrawer()
+                    onCreateSession(workspace)
+                },
+                onCreateOnOtherAgent = { agentId, workspace ->
+                    panelViewModel.openOnAgent(agentId, SwitchDestination.CreateSession(workspace))
+                },
+                onToggleFold = panelViewModel::toggleFold,
+                onRevealGroup = panelViewModel::reveal,
                 onClose = closeDrawer,
             )
         },
@@ -618,13 +643,13 @@ fun ChatScreen(
         )
     }
 
-    stopTarget?.let { target ->
+    stopTarget?.let { (agentId, target) ->
         StopSessionDialog(
             label = sessionTitle(target, sessionKindLabel(target, panelState.customTypeNames)),
             worktreeBranch = target.worktree_branch,
-            worktreeInUse = worktreeInUse(target.session_id, target.cwd, panelState.sessions),
+            worktreeInUse = worktreeInUse(target.session_id, target.cwd, panelState.sessionsOf(agentId)),
             onStop = { force, removeWorktree ->
-                panelViewModel.stopSession(target.session_id, force, removeWorktree)
+                panelViewModel.stopSession(target.session_id, force, removeWorktree, agentId)
                 stopTarget = null
             },
             onDismiss = { stopTarget = null },

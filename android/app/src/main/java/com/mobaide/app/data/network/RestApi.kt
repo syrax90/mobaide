@@ -85,10 +85,17 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.net.URLEncoder
 
+/**
+ * An agent's REST API at the address [agentBaseUrl] gives for each call. The
+ * app's instance serves the connected agent; another agent's calls build one
+ * on that agent's relay address and token ([com.mobaide.app.data.events.OtherAgentChannels]).
+ */
 class RestApi(
     private val client: OkHttpClient,
-    private val tokenStore: TokenStore,
+    private val agentBaseUrl: () -> String?,
 ) {
+    constructor(client: OkHttpClient, tokenStore: TokenStore) : this(client, tokenStore::getEffectiveBaseUrl)
+
     // coerceInputValues no longer touches unknown SessionKind strings (they
     // decode verbatim via SessionKindSerializer's STRING descriptor, proto-v7);
     // it is kept so an explicit `"kind": null` still falls back to
@@ -108,7 +115,7 @@ class RestApi(
     }
     private val jsonMediaType = "application/json".toMediaType()
 
-    private fun baseUrl(): String = tokenStore.getEffectiveBaseUrl()
+    private fun baseUrl(): String = agentBaseUrl()
         ?: throw IllegalStateException("Agent URL not configured")
 
     /**

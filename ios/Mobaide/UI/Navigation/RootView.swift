@@ -57,7 +57,20 @@ struct RootView: View {
                 }
         }
         .onChange(of: authStateModel.state) { previous, next in
-            router.handleTransition(from: previous, to: next)
+            // UIKit finishes this clear in a later layout pass, and SwiftUI
+            // then writes the cleared stack back over any screen pushed before
+            // that, leaving blank screens. So the clear is not animated, and
+            // the coordinator pushes only once the root is back (`rootDidAppear`),
+            // or after `DeepLinkCoordinator.rootWaitLimit` if it never reports.
+            guard deepLink.isSwitchingAgent else {
+                router.handleTransition(from: previous, to: next)
+                return
+            }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                router.handleTransition(from: previous, to: next)
+            }
         }
     }
 
@@ -66,8 +79,12 @@ struct RootView: View {
         switch authStateModel.state {
         case .unauthenticated:
             LoginScreen()
+                .onAppear { deepLink.rootDidAppear(.login) }
+                .onDisappear { deepLink.rootDidDisappear(.login) }
         case .userOnly, .fullyConnected, .incompatibleServer:
             AgentListScreen()
+                .onAppear { deepLink.rootDidAppear(.agentList) }
+                .onDisappear { deepLink.rootDidDisappear(.agentList) }
         }
     }
 
@@ -86,8 +103,8 @@ struct RootView: View {
             SessionListScreen()
         case .sessionDetail(let sessionId):
             SessionDetailScreen(sessionId: sessionId)
-        case .createSession:
-            CreateSessionScreen()
+        case .createSession(let workspace):
+            CreateSessionScreen(workspace: workspace)
         case .createAutoScan(let workspaceName):
             CreateSessionScreen(autoScanWorkspace: workspaceName)
         case .settings:

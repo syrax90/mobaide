@@ -113,6 +113,26 @@ class WorkspacesRepositoryTest {
         }
     }
 
+    @Test
+    fun seedIfEmpty_fillsAListTheBusMissed_butNeverReplacesASnapshot() = runTest {
+        val (repo, restApi, _, eventFlow) = newRepo()
+        coEvery { restApi.getWorkspaces() } returns listOf(workspace("alpha"))
+
+        // Built after the connect snapshot went by: the REST list fills it.
+        repo.seedIfEmpty()
+        assertEquals(listOf(workspace("alpha")), repo.observeWorkspaces().value)
+
+        repo.observeWorkspaces().test {
+            awaitItem()
+            eventFlow.emit(AgentEvent.WorkspacesChanged(listOf(workspace("beta"))))
+            assertEquals(listOf(workspace("beta")), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        // The snapshot is the source of truth: a later seed keeps it.
+        repo.seedIfEmpty()
+        assertEquals(listOf(workspace("beta")), repo.observeWorkspaces().value)
+    }
+
     // ---- mutations: conflict mapping ---------------------------------------
 
     @Test

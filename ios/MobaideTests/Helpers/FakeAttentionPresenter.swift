@@ -116,7 +116,8 @@ func makeSessionResponse(
     kind: SessionKind = .claude,
     kindLabel: String? = nil,
     activity: String? = nil,
-    attentionRequest: AttentionRequest? = nil
+    attentionRequest: AttentionRequest? = nil,
+    cwd: String? = nil
 ) -> SessionResponse {
     SessionResponse(
         session_id: id,
@@ -124,7 +125,7 @@ func makeSessionResponse(
         created_at: "2026-01-01T00:00:00Z",
         pid: nil,
         command: [],
-        cwd: nil,
+        cwd: cwd,
         title: title,
         workspace_name: workspaceName,
         kind: kind,

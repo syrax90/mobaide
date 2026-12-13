@@ -25,11 +25,17 @@ import javax.inject.Singleton
 class SignedOutException : IllegalStateException("Signed out while connecting")
 
 /** The screen a successful switch opens. */
-enum class SwitchDestination {
-    Sessions,
+sealed interface SwitchDestination {
+    data object Sessions : SwitchDestination
 
     /** The agent's own settings, from the agent list's Settings action. */
-    AgentSettings,
+    data object AgentSettings : SwitchDestination
+
+    /**
+     * The create-session wizard over the agent's sessions list, from the
+     * sessions panel's "+": at the mode step in [workspace] when given.
+     */
+    data class CreateSession(val workspace: String?) : SwitchDestination
 }
 
 /**
@@ -50,6 +56,7 @@ class AgentSwitchCoordinator @Inject constructor(
     private val sessionManager: SessionManager,
     private val agentEventBus: AgentEventBus,
     private val deviceIdentityStore: DeviceIdentityStore,
+    private val autoResumeClaim: AutoResumeClaim,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -84,7 +91,11 @@ class AgentSwitchCoordinator @Inject constructor(
     /**
      * Switches to [agent] and, on success, asks `AppNavigation` to open
      * [destination] for it, and then [sessionId] when given (a tapped alert
-     * of that agent). No-op while another switch is in flight.
+     * of that agent, or a session tapped in the sessions panel). No-op while
+     * another switch is in flight.
+     *
+     * A screen opened over the new agent's list spends that list's one
+     * auto-resume, so Back to it does not bounce the user into a session.
      */
     fun switchAndOpen(
         agent: AgentSummaryResponse,
@@ -96,12 +107,21 @@ class AgentSwitchCoordinator @Inject constructor(
             try {
                 _pendingSessionId.value = sessionId
                 _pendingDestination.value = destination
+                if (sessionId != null || destination is SwitchDestination.CreateSession) {
+                    autoResumeClaim.claim(agent.agent_id)
+                } else {
+                    autoResumeClaim.clear()
+                }
                 switchTo(agent)
             } catch (e: SignedOutException) {
                 // The user is on the login screen; a message buffered for the
                 // next sign-in would read as an error on a session that had none.
+                autoResumeClaim.clear()
                 consumePendingDestination()
             } catch (e: Exception) {
+                // The user lands on the agent list: a later connect to this
+                // agent must still resume.
+                autoResumeClaim.clear()
                 consumePendingDestination()
                 // Same rule when the mint itself failed because the central
                 // session expired (401 → forced sign-out): no message for the

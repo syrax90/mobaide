@@ -22,6 +22,7 @@ struct PreferencesStore: @unchecked Sendable {
     static let keyVoiceCleanupNoticeSeen = "voice_cleanup_notice_seen"
     static let keyChatFocusView = "chat_focus_view"
     static let keyAutoScanTipsHidden = "autoscan_tips_hidden"
+    static let keySessionsPanelCollapsed = "sessions_panel_collapsed"
     // Device-local, not account-scoped (device backups carry them): no sign-out
     // sweep touches them, since the store's quota follows the device's store
     // account, not the Mobaide one.
@@ -236,6 +237,16 @@ struct PreferencesStore: @unchecked Sendable {
 
     func setAutoScanTipsHidden(_ hidden: Bool) {
         defaults.set(hidden, forKey: Self.keyAutoScanTipsHidden)
+    }
+
+    /// The sessions panel's folded tree nodes, oldest first. Stored data is
+    /// untrusted: only the string entries survive.
+    func getSessionsPanelCollapsed() -> [String] {
+        (defaults.array(forKey: Self.keySessionsPanelCollapsed) ?? []).compactMap { $0 as? String }
+    }
+
+    func setSessionsPanelCollapsed(_ keys: [String]) {
+        defaults.set(keys, forKey: Self.keySessionsPanelCollapsed)
     }
 
     func getCachedLinearLabels(workspaceName: String) -> [LinearLabelDto] {
