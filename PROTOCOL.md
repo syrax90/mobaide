@@ -208,6 +208,7 @@ The first message in each direction opens the connection. Both are JSON objects 
 |-------|------|------|
 | ``device_id`` | string | The relay device ID of this device: 36 characters in the form ``xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`` with hex digits. The agent stores it in the device list. A different form gives ``open_refused``. |
 | ``pairing_secret`` | string, optional | The one-time pairing secret, 64 hex characters. Allowed only on a ``requests`` connection, and only when the device enrols at pairing. |
+| ``approval_ticket`` | string, optional | An [approval ticket](#secure-channel-approval-ticket) for this agent, 1 to 1,024 characters. The agent reads it only on a ``requests`` connection, and only when the device key is not on the device list. A request never has both a pairing secret and a ticket. |
 
 **Open result** (agent → device, the first agent message):
 
@@ -215,17 +216,21 @@ The first message in each direction opens the connection. Both are JSON objects 
 |-------|------|------|
 | ``ok`` | boolean | ``true`` when the agent accepts the connection. |
 | ``error`` | string | Present when ``ok`` is ``false``. One of the codes below. |
+| ``reason`` | string | Present with the error ``approval_refused``. One of the reasons in [Secure channel approval ticket](#secure-channel-approval-ticket). |
 
 | ``error`` | The agent then closes with | Meaning |
 |---------|----------------------------|---------|
-| ``device_not_enrolled`` | ``4022`` | The device key is not on the device list, and the request has no pairing secret. |
+| ``device_not_enrolled`` | ``4022`` | The device key is not on the device list, and the request has no pairing secret and no approval ticket that the agent reads. |
 | ``pairing_refused`` | ``4023`` | The pairing secret is wrong, used or expired, or it came on a connection that is not a ``requests`` connection. |
+| ``approval_refused`` | ``4023`` | The approval ticket is not valid for this device at this agent. ``reason`` says why. |
 | ``browsers_refused`` | ``4024`` | The agent refuses browsers, and this device is a browser (see [Secure channel browser setting](#secure-channel-browser-setting)). |
-| ``open_refused`` | ``4024``, or ``4020`` when the handshake used an agent key that ``key replace`` replaced since | The open request is not valid, or the agent cannot serve this connection (for example Auto Scan is not configured). |
+| ``open_refused`` | ``4024``, or ``4020`` when the handshake used an agent key that ``key replace`` replaced since | The open request is not valid (for example, it has a pairing secret and an approval ticket), or the agent cannot serve this connection (for example Auto Scan is not configured, or the device list is full). |
 
 Rules:
 
 * The agent enrols a device and uses up the pairing secret only after the open request with that secret opened correctly. The agent keeps only a hash of the secret.
+* The agent enrols a device with an approval ticket only after the open request with that ticket opened correctly and the ticket passed every check. The agent keeps no record of a ticket.
+* An agent from before approval tickets does not know ``approval_ticket`` and ignores it. Its answer to a device that is not on the list is ``device_not_enrolled``.
 * The agent sends the open result before any other message. After a refusal it sends nothing more and closes.
 * A device can send messages directly after the open request. The agent drops them when it refuses the connection.
 * The open result arrives inside the channel, so the device can trust it. A close code comes from the relay and is only a hint (see [Secure channel close codes](#secure-channel-close-codes)).
@@ -276,11 +281,11 @@ The agent keeps one record for each enrolled device. The agent's list is the aut
 | ``platform`` | string | ``android``, ``ios`` or ``web``. |
 | ``device_id`` | string | The relay device ID from the open request. |
 | ``added_at`` | string | When the agent enrolled the device. ISO 8601, UTC. |
-| ``added_by`` | string | ``pairing`` (a QR scan or a pairing link at the computer) or ``approval`` (an order from an enrolled device). |
-| ``approved_by`` | string or null | For ``approval``, the ``device_key`` of the device that gave the order. Else ``null``. |
+| ``added_by`` | string | ``pairing`` (a QR scan or a pairing link at the computer) or ``approval`` (an add order or an [approval ticket](#secure-channel-approval-ticket) from an enrolled device). |
+| ``approved_by`` | string or null | For ``approval``, the ``device_key`` of the device that gave the order or made the ticket. Else ``null``. |
 | ``last_seen_at`` | string or null | The time of the last valid open request from this device. ISO 8601, UTC. |
 
-When a device is removed from the list, the agent closes every connection of that device key at once. The agent also checks the list again before it runs each request, so a removed device cannot finish work on a connection that the relay keeps open. The file also keeps [removal records](#secure-channel-device-management), so a late add order cannot bring a removed device back.
+When a device is removed from the list, the agent closes every connection of that device key at once. The agent also checks the list again before it runs each request, so a removed device cannot finish work on a connection that the relay keeps open. The file also keeps [removal records](#secure-channel-device-management), so a late add order or an approval ticket from before the removal cannot bring a removed device back.
 
 ### Secure channel close codes
 
@@ -291,7 +296,7 @@ These codes are in the application-private range, next to the codes in [Applicat
 | 4020 | ``SECURE_CHANNEL_HANDSHAKE_FAILED`` | Device or agent | A handshake message has a wrong length, cannot be decrypted, has a hello that is not valid, or did not arrive in time. Causes include a different agent key, a different prologue and a different channel version. Also: the agent closes the connections whose handshake used an agent key that ``key replace`` replaced. |
 | 4021 | ``SECURE_CHANNEL_RECORD_INVALID`` | Device or agent | A record failed its tag check, is too long, broke a rule for fragments, pings or the first record, or holds a message that is not valid JSON where JSON is required. |
 | 4022 | ``SECURE_CHANNEL_DEVICE_NOT_ENROLLED`` | Agent | Open result ``device_not_enrolled``. |
-| 4023 | ``SECURE_CHANNEL_PAIRING_REFUSED`` | Agent | Open result ``pairing_refused``. |
+| 4023 | ``SECURE_CHANNEL_PAIRING_REFUSED`` | Agent | Open result ``pairing_refused`` or ``approval_refused``. |
 | 4024 | ``SECURE_CHANNEL_OPEN_REFUSED`` | Agent | Open result ``open_refused``. Also: the agent closed a new connection because too many connections wait for an open request. That case has no open result, and the device tries again later. |
 | 4025 | ``SECURE_CHANNEL_QUEUE_FULL`` | Relay or agent | A queue of this secure connection is full. No record is dropped. |
 | 4026 | ``SECURE_CHANNEL_REQUIRED`` | Relay | The agent is in [strict mode](#secure-channel-strict-mode) and refuses a connection that is not a secure channel. The relay closes such a plaintext connection for the agent. |
@@ -333,12 +338,15 @@ The vectors are in ``tests/protocol_fixtures/secure_channel/``. Every key in the
 | ``handshake.json`` | Mobaide vectors: prologues, complete handshakes with the first records, handshake messages that each side must refuse, and device names before and after the cleaning steps. |
 | ``records.json`` | Mobaide vectors: one stream of messages and a ping with their records and fragments, and record sequences that the receiver must refuse. |
 | ``device_link.json`` | Mobaide vectors for [device approval](#secure-channel-device-approval): approval codes to encode and to parse, sealed agent keys, and sealed values that the new device must refuse. |
+| ``approval_ticket.json`` | Mobaide vectors for the [approval ticket](#secure-channel-approval-ticket): ticket keys, tickets with their open requests, and open requests with the open result that the agent must give. |
 
 The handshake vectors also hold pings with their counts.
 
-``mobaide_agent/tests/secure_channel_vectors.py`` builds the two Mobaide files from the Python implementation. An independent Noise implementation checked that output during development. A change to this chapter changes the vectors in the same pull request.
+``mobaide_agent/tests/secure_channel_vectors.py`` builds the Mobaide files from the Python implementation. An independent Noise implementation checked that output during development. A change to this chapter changes the vectors in the same pull request.
 
 The agent implements both sides of the handshake. A client implements only the device side, so it skips the list ``rejected_message_1``.
+
+Only the agent opens a ticket, so a client skips the list ``agent_cases`` of ``approval_ticket.json``. The fixed nonce of the ticket vectors exists only there: a device makes a new random nonce for each ticket. A browser makes no ticket. The web client checks the form of each ticket and builds each open request.
 
 ### Secure channel version constants
 
@@ -455,11 +463,12 @@ A device keeps, for each agent ID, at most one pinned agent key. These rules giv
 * **Device key.** The device makes its key at the first sign-in after the update, one key for each account. An explicit sign-out and an account deletion that the user asks for on this device delete the key and the pinned agent keys of that account. An expired session keeps them. A close code or a server message alone never deletes them. Enrolment reads the device key and never makes one. Before an explicit sign-out of an account that has a pinned agent key, the client asks first. It says that the device loses its encrypted access to the computers, and how to get it back: an approval from a phone, or a code from ``mobaide-agent devices add`` at the computer.
 * **One decision for the whole device.** The relay supplies the user ID at sign-in. So a pin for an agent ID under any account on this device forbids plaintext to that agent. When the signed-in account has no pin for it, the device opens no connection to that agent and shows "This computer is secured by another account on this device." with the steps to scan a code. A user ID that is missing or not valid, or keys that are not loaded yet, also mean that the device opens no agent connection.
 * **IDs.** A client treats an agent ID and a session ID as values. It refuses an agent ID that does not match ``[A-Za-z0-9_-]{1,64}``. It percent-encodes a session ID in a path and refuses one that is empty, is ``.`` or ``..``, has more than 255 bytes, or holds ``/``, ``?``, ``#`` or a control character. A user ID is valid when it matches ``[A-Za-z0-9_-]{1,64}``. A client that decides between the secure route and the plaintext route from a URL refuses a URL that it cannot read. It never sends such a request in plaintext.
-* **Pairing order.** After a pairing code or an enrolment code, the device completes the ``requests`` connection with the pairing secret before it opens any other connection to that agent.
+* **Pairing order.** After a pairing code or an enrolment code, the device completes the ``requests`` connection with the pairing secret before it opens any other connection to that agent. While a device holds an [approval ticket](#secure-channel-approval-ticket) for an agent, it completes the ``requests`` connection with the ticket in the same way.
 * **Pin.** The device pins the agent key from a code only after the open result ``ok`` of that connection. A key from a [device approval](#secure-channel-device-approval) is pinned at once. When a different key is already pinned for the agent ID, under any account on this device, the device asks the user before it pins the new key. The question names the computer and shows the fingerprint of the saved key and of the new key.
 * **Browsers refused.** The open result ``browsers_refused`` means that the agent refuses browsers. The device keeps its pin, opens no plaintext connection, and shows "This computer does not accept browsers" with the steps to allow them: from an enrolled phone, or with ``mobaide-agent devices browsers allow`` at the computer.
 * **Paste box.** Android, iOS and the web each have a field that takes a pairing code, an enrolment code or a pairing link as text (decision D10). On Android and iOS it also takes an [approval code](#secure-channel-device-approval). The web field explains that a browser cannot approve.
-* **Refused.** The open result ``device_not_enrolled`` means that the agent no longer lists this device. The device keeps its pin, opens no plaintext connection, and shows "This device was removed from this computer" with the steps to scan a new code.
+* **Refused.** The open result ``device_not_enrolled`` means that the agent no longer lists this device. The device keeps its pin, opens no plaintext connection, and shows "This device was removed from this computer" with the steps to scan a new code. A device that holds an approval ticket for the agent, or waits for a queued approval, shows the text of [Secure channel device approval](#secure-channel-device-approval) instead.
+* **Approval refused.** The open result ``approval_refused`` means that the ticket of this device does not work at this agent. The device deletes the ticket, keeps its pin, opens no plaintext connection, and shows the reason in plain words with two ways in: a new approval from a phone, or a code from ``mobaide-agent devices add`` at the computer.
 * **Key changed.** A handshake that fails three times in a row while the agent is online means that the device cannot prove the agent. The device shows "This computer's key changed" with the steps to pair again at the computer. It keeps trying with its normal backoff. Before the third failure it shows only its normal reconnect text.
 * **Custom agent types.** An agent with the capability ``custom_agent_types`` starts its own types on the request channel (see [Custom agent types on the agent](#custom-agent-types-on-the-agent)). An older agent answers a session create for a custom agent type with ``400`` and the detail ``Custom agent types can only be launched through the relay`` on the request channel. For exactly this answer the client shows "Update Mobaide on this computer to start custom agent types." It does not send that request in plaintext.
 * **Strict mode.** A device without a pin for an agent in strict mode follows the client rules of [Secure channel strict mode](#secure-channel-strict-mode).
@@ -545,10 +554,10 @@ The body has exactly one of ``device_key`` (64 lowercase hex characters) and ``d
 **Removal records.** A queued add order can reach the agent after a removal of the same device. So ``devices.json`` also keeps a removal record for each remove order and for each removal at the computer:
 
 * A remove order by ``device_key`` records that key. A remove order by ``device_id`` records that device ID and the key of each record that it removed. Both record what they name, also when no record matched.
-* The time of the record is ``ordered_at``, but never later than the clock of the agent. For a removal at the computer, it is the clock of the agent.
-* The agent keeps a record for 31 days, and at most 512 records.
-* An add order for a key or a device ID that has a record with a time at or after ``ordered_at`` gets ``409`` ``device_removed_later``.
-* A remove order always runs. A late remove can only remove too much, and the user can approve the device again.
+* The time of the record is ``ordered_at``, but never later than the clock of the agent. For a removal at the computer, it is the clock of the agent. One rule comes first: the time is never earlier than the ``ordered_at`` of the approval that enrolled a record that the removal removed. The agent keeps that ``ordered_at`` with the device record for this purpose, and a later pairing of the same key keeps it. So the clock of an approving device that is ahead cannot keep an approval valid after the removal.
+* The agent keeps a record for 31 days, and at most 512 records. When it holds 512 records, it also refuses each approval whose ``ordered_at`` is not after the time of the oldest record that it holds: a record that left the list could have refused that approval.
+* An add order for a key or a device ID that has a record with a time at or after ``ordered_at`` gets ``409`` ``device_removed_later``. An [approval ticket](#secure-channel-approval-ticket) for such a key or device ID gets ``approval_refused`` with the reason ``device_removed_later``.
+* A remove order always runs. A late remove can only remove too much, and the user can approve the device again. When the clock of the approving device was ahead, the time of the removal record can be ahead of the clock of the agent. A new approval with an ``ordered_at`` at or before that time then gets ``device_removed_later``, and the user approves again after that time. A pairing at the computer reads no removal record.
 
 **Change the settings:** ``PUT /api/secure/settings`` with one or both of ``refuse_browsers`` and ``strict_mode``, each ``true`` or ``false``. The answer is ``200`` with ``{"refuse_browsers": …, "strict_mode": …}``. A body with neither key, or with a value that is not a boolean, gets ``400`` ``{"detail": "invalid_settings"}``. A browser that turns strict mode off gets ``403`` ``{"detail": "browsers_cannot_weaken"}``, and nothing changes. See [Secure channel browser setting](#secure-channel-browser-setting) and [Secure channel strict mode](#secure-channel-strict-mode). An agent from before strict mode answers a body without ``refuse_browsers`` with ``400`` ``invalid_settings``. So a client sends ``strict_mode`` only to an agent whose device list has the key ``strict_mode``.
 
@@ -573,14 +582,14 @@ The payload has the same ``devices``, ``refuse_browsers`` and ``strict_mode`` as
 
 The agent setting ``refuse_browsers`` (decision D6 of the rollout plan) is ``false`` by default. While it is ``true``:
 
-* The agent refuses the open request of a device whose record has the platform ``web``. For a device that is not on the list yet (a pairing secret), the platform of its hello decides. The open result is ``browsers_refused``, and the agent closes with ``4024``. A pairing secret stays unused.
+* The agent refuses the open request of a device whose record has the platform ``web``. For a device that is not on the list yet (a pairing secret or an approval ticket), the platform of its hello decides. The open result is ``browsers_refused``, and the agent closes with ``4024``. A pairing secret stays unused, and a ticket stays valid.
 * Within a few seconds, the agent closes each open connection of such a device with ``4024``.
 * The agent answers an add order for the platform ``web`` with ``403`` ``browsers_refused``.
 * The agent keeps the records of browsers. When the setting goes back to ``false``, they connect again.
 
 The record decides, not the hello: a browser that enrolled as a browser stays refused, also when a later web client says that it is a phone. A new pairing of a key whose record has the platform ``web`` keeps the platform ``web``.
 
-The platform is what a device says about itself, in its hello or in its approval code. The setting refuses the devices that said that they are browsers. It cannot find a browser that says that it is a phone. So the approving device shows the platform, and the user checks it against the device in hand.
+The platform is what a device says about itself, in its hello or in its approval code. An approval ticket holds the platform that the approving device showed, and the agent refuses a ticket whose platform is not the platform of the hello. The setting refuses the devices that said that they are browsers. It cannot find a browser that says that it is a phone. So the approving device shows the platform, and the user checks it against the device in hand.
 
 The setting lives in ``<prefix>/secure_channel/settings.json``, next to the device list. ``mobaide-agent key replace`` does not change it. The command at the computer and an order from an enrolled device change it.
 
@@ -588,24 +597,30 @@ The same file holds the agent [mode](#secure-channel-strict-mode). The agent's d
 
 ### Secure channel device approval
 
-An enrolled device can approve a new device of the same account. The new device then gets the keys of the agents, and each agent gets an add order. The relay carries the agent keys from the approving device to the new device, but it cannot read or change them.
+An enrolled device can approve a new device of the same account. The new device then gets the keys of the agents, and an [approval ticket](#secure-channel-approval-ticket) for each agent that reads tickets. The new device brings each ticket to its agent itself. So the work of the approving device ends when the user approves, also for a computer that is offline. An agent that reads no tickets gets an add order from the approving device. The relay carries the agent keys and the tickets from the approving device to the new device, but it cannot read or change them.
 
 ```text
 new device                     relay                      approving device           agent
   | POST /api/device-links ---> |                                 |                        |
   | <-- link_id --------------- |                                 |                        |
   | shows the approval code (QR and text) ===== scan or paste ===> |                        |
-  |                             |                                 | -- add order --------> |
-  |                             | <-- PUT sealed agent keys ----- |   (request channel)    |
+  |                             | <-- PUT sealed agent keys ----- |                        |
+  |                             |     and tickets                 |                        |
   | GET /api/device-links/{id}  |                                 |                        |
   | <-- sealed agent keys ----- |                                 |                        |
-  | opens them with the link secret, pins each agent key, connects ---------------------> |
+  | opens them with the link secret, pins each agent key, stores each ticket               |
+  | -- requests connection: open request with approval_ticket ---------------------------> |
+  | <-- open result ok -------------------------------------------- device enrolled ------ |
 ```
+
+The new device tries the last two steps again with its normal reconnect backoff until the computer is online. For an agent that reads no tickets, the approving device sends an add order on its own request channel before the ``PUT`` (step 3 of **Approving device**).
+
+**Capability.** An agent that reads tickets sends ``"approval_tickets": true`` in the ``capabilities`` of its tunnel ``auth`` message, next to ``"device_orders": true``. The relay stores it as ``agents.supports_approval_tickets`` and writes it again on every handshake, so a downgrade clears it. ``GET /api/agents`` returns it as ``supports_approval_tickets`` (default ``false``). The relay controls this value, and that gives it no access: only the agent decides whether a ticket is valid. When the relay hides the capability for an agent that is up to date, the approving device sends an add order, as for an older agent. When the relay shows the capability for an older agent, that agent ignores the ticket and answers ``device_not_enrolled`` (see step 7 of **New device**).
 
 **Approval code.** The new device shows it as a QR and as text that the user can copy.
 
 ```text
-MOBAD|{link_id}|{exp_unix}|{device_key}|{link_secret}|{device_id}|{platform}|{name}
+MOBAE|{link_id}|{exp_unix}|{device_key}|{link_secret}|{device_id}|{platform}|{name}|{caps}
 ```
 
 | Field | Rule |
@@ -617,8 +632,10 @@ MOBAD|{link_id}|{exp_unix}|{device_key}|{link_secret}|{device_id}|{platform}|{na
 | ``device_id`` | The relay device ID of the new device, in the form of the open request. A client reads it in lower case. |
 | ``platform`` | ``android``, ``ios`` or ``web``. |
 | ``name`` | base64url of the UTF-8 device name, with no padding. The name follows the rule of the [device hello](#secure-channel-device-hello). |
+| ``caps`` | What the new device can read: 1 to 8 names with ``,`` between them. A name has 1 to 16 characters from ``[a-z0-9_]`` and occurs once. The name ``ticket`` means that the device reads approval tickets. A client ignores a name that it does not know. |
 
-* The text has exactly eight fields. A client refuses a text that breaks a rule. ``tests/protocol_fixtures/secure_channel/device_link.json`` pins the parse rules.
+* The text has exactly nine fields. A client refuses a text that breaks a rule. ``tests/protocol_fixtures/secure_channel/device_link.json`` pins the parse rules.
+* **Code without caps.** A client from before approval tickets shows ``MOBAD|…`` with the same first eight fields and no ``caps``. That text has exactly eight fields. A phone reads both texts. A ``MOBAD`` code is a code with no caps, so its device gets no ticket. Each client of this version shows ``MOBAE`` with the name ``ticket``. The approving device reads the caps from the code in hand, not from the relay.
 * The code holds a secret. No component writes it to a log or sends it to a server.
 * A phone app accepts an approval code in its paste box for a pairing code.
 
@@ -634,7 +651,7 @@ MOBAD|{link_id}|{exp_unix}|{device_key}|{link_secret}|{device_id}|{platform}|{na
 * A link lives 10 minutes from its start.
 * A link belongs to the account that made it. For another account, and for an unknown or expired link, the answer is ``404`` ``{"detail": "link_not_found"}``.
 * A link takes one sealed value. A second ``PUT`` gets ``409`` ``{"detail": "link_used"}``.
-* ``sealed`` has 1 to 65,536 characters of base64url with no padding. Another value gets ``422``.
+* ``sealed`` has 1 to 131,072 characters of base64url with no padding. Another value gets ``422``.
 * An account has at most 5 links at one time, waiting or ready. One more gets ``429`` ``{"detail": "too_many_links"}``.
 * The relay never writes a sealed value to a log.
 
@@ -647,22 +664,26 @@ MOBAD|{link_id}|{exp_unix}|{device_key}|{link_secret}|{device_id}|{platform}|{na
 | Associated data | ASCII ``MobaideDeviceLink`` (17 bytes), the byte ``0x01``, the 32 ASCII characters of ``link_id``, and the 32 bytes of ``device_key``. |
 | ``sealed`` | base64url with no padding of the nonce, then the ciphertext with its 16-byte tag. |
 
-The plaintext is one UTF-8 JSON object of at most 32,768 bytes:
+The plaintext is one UTF-8 JSON object of at most 65,536 bytes:
 
 | Field | Type | Rule |
 |-------|------|------|
 | ``approved_by`` | object | ``name`` and ``platform`` of the approving device, under the rules of the device hello. |
-| ``agents`` | array | 0 to 64 objects. Each has ``agent_id`` (the agent ID rule), ``agent_key`` (64 lowercase hex characters) and ``order`` (``sent`` or ``queued``). An ``agent_id`` occurs once. |
+| ``agents`` | array | 0 to 64 objects. Each has ``agent_id`` (the agent ID rule), ``agent_key`` (64 lowercase hex characters) and ``order`` (``ticket``, ``sent`` or ``queued``). An object with the order ``ticket`` also has ``ticket``: the [approval ticket](#secure-channel-approval-ticket) for that agent, 1 to 1,024 characters of base64url with no padding. With another order, the new device ignores ``ticket``. An ``agent_id`` occurs once. |
 
-Both sides ignore keys that they do not know. The new device refuses the whole value when it cannot open it or when a rule fails. It then pins nothing. So a value that the relay made or changed has no effect.
+Both sides ignore keys that they do not know. The new device refuses the whole value when it cannot open it or when a rule fails. It then pins nothing and stores no ticket. So a value that the relay made or changed has no effect. The new device cannot check a ticket itself. Only the agent can.
 
 **Approving device.** The device must be enrolled with at least one agent of the account. It cannot be a browser (see [device management](#secure-channel-device-management)).
 
 1. It reads the code from its camera or from its paste box. It refuses a code that breaks a rule, a code whose ``exp_unix`` passed more than 60 seconds ago, and a code with its own device key.
 2. It shows the name and the platform of the new device, and asks the user to approve. For the platform ``web`` it first warns: the Mobaide server sends the code of the web client, so a person who controls that server could use the browser to reach the user's computers. The user approves only a browser that they use.
-3. For each agent of the account that has a pinned key under this account, it sends an add order with the values of the code and ``ordered_at``. It sends one order for each agent ID, also when the agent list of the relay names an agent twice. It sends no order to an agent whose open result already says that this device cannot use it (removed, key changed, or its own approval on the way), and it removes such an order from the queue when the order attempt shows it. It reports that agent as not approved and leaves it out of the sealed value. It sends and queues no order to an agent whose list entry has ``supports_device_orders: false`` (see [capability](#secure-channel-device-management)). It reports that agent as not approved with "Update Mobaide on this computer" and leaves it out of the sealed value. When the agent is offline, or the order gets no answer, it keeps the order (see [order queue](#secure-channel-order-queue)) and marks the agent ``queued``. An order that gets ``200`` or ``201`` marks the agent ``sent``. An order that gets any other answer leaves the agent out of the sealed value.
-4. It seals the agents with their pinned keys and sends the value with ``PUT``.
-5. It shows the result for each computer: approved, waiting until the computer is online, or not approved with the reason. It names each computer of the account that can use the secure channel and that it has no pinned key for as not included.
+3. It handles each agent of the account that has a pinned key under this account, one time for each agent ID, also when the agent list of the relay names an agent twice. The first rule that fits decides:
+   * **Not usable.** The open result of the agent already says that this device cannot use it: removed, key changed, or its own approval on the way (a queued order, or a ticket of its own that the agent did not take yet). The device makes no ticket and sends no order, and it removes such an order from the queue when the order attempt shows it. It reports that agent as not approved and leaves it out of the sealed value.
+   * **Ticket.** The code has the cap ``ticket``, and the list entry of the agent has ``supports_approval_tickets: true``. The device makes a ticket from the values of the code and ``ordered_at``, and marks the agent ``ticket``. It sends no add order and puts nothing in the [order queue](#secure-channel-order-queue). The agent can be offline.
+   * **Add order.** The list entry of the agent has ``supports_device_orders: true``. The device sends an add order with the values of the code and ``ordered_at``. When the agent is offline, or the order gets no answer, it keeps the order (see [order queue](#secure-channel-order-queue)) and marks the agent ``queued``. An order that gets ``200`` or ``201`` marks the agent ``sent``. An order that gets any other answer leaves the agent out of the sealed value.
+   * **Neither.** The device sends and queues nothing (see [capability](#secure-channel-device-management)). It reports that agent as not approved with "Update Mobaide on this computer" and leaves it out of the sealed value.
+4. It seals the agents with their pinned keys and their tickets, and sends the value with ``PUT``.
+5. It shows the result for each computer: approved, waiting until the computer is online (a queued order), or not approved with the reason. For a ticket it shows "Approved. The device connects when this computer is online." and does not say that Mobaide must stay on this device. It names each computer of the account that can use the secure channel and that it has no pinned key for as not included.
 
 **New device.**
 
@@ -670,19 +691,76 @@ Both sides ignore keys that they do not know. The new device refuses the whole v
 2. It starts a link, makes the link secret, and shows the code. It asks for the link every 2 seconds until it is ready, the user cancels, or the answer is ``404`` (the code expired).
 3. It opens the value and checks every rule.
 4. For each agent, it compares the key with the pin of the signed-in account. Pins of other accounts on this device do not count. With no pin, it pins the key at once: the key came from an enrolled device, so the open result ``ok`` is not needed first. With the same key, nothing changes. With a different key, it asks the user first, as for a pairing.
-5. It deletes the link.
-6. For an agent with the order ``queued``, the open result ``device_not_enrolled`` means that the order has not reached the computer yet. Until the first open result ``ok`` from that agent, the device shows "Waiting for the approval to reach this computer" with the name of the approving device, and not "This device was removed from this computer".
+5. It stores the ticket of each agent whose key is now pinned, with the name of the approving device and the time. It stores no ticket for an agent whose different key the user did not accept. It follows the rules of [Secure channel approval ticket](#secure-channel-approval-ticket) for each stored ticket.
+6. It deletes the link.
+7. While the device holds a ticket for an agent, it shows "Approved by <name of the approving device>. Connecting…" when the computer is online, and "Approved by <name of the approving device>. Waiting for this computer to come online" when it is not. It does not say that Mobaide must stay on the approving device. The open result ``device_not_enrolled`` then means that the agent cannot read tickets (an older version). The device keeps the ticket and shows "Update Mobaide on this computer", and also offers the code from ``mobaide-agent devices add`` at the computer.
+8. For an agent with the order ``queued``, the open result ``device_not_enrolled`` means that the order has not reached the computer yet. Until the first open result ``ok`` from that agent, the device shows "Waiting for the approval to reach this computer" with the name of the approving device, and not "This device was removed from this computer".
+
+### Secure channel approval ticket
+
+Introduced: 2026-12-13, no version change. A ticket is the approval of one new device for one agent, in a form that the new device carries to the agent. The agent trusts an add order because of the channel that it arrives on. A ticket has its own proof, so any connection of the new device can deliver it, at any later time.
+
+Device keys and agent keys are X25519 keys, so there is no signature. The proof is a tag with a key that only the approving device and the agent can compute:
+
+| Part | Value |
+|------|-------|
+| Shared secret | X25519 of the private key of the approving device and the agent public key. The agent gets the same value from its private key and the approver key. An all-zero result is refused. |
+| Ticket key | HKDF-SHA256 (RFC 5869) of the shared secret, with an empty salt, the info ASCII ``MobaideApprovalTicket``, and 32 bytes of output. |
+| Cipher | AES-256-GCM with a 16-byte tag. |
+| Nonce | 12 random bytes, new for each ticket. |
+| Associated data | ASCII ``MobaideApprovalTicket`` (21 bytes), the byte ``0x01``, one byte with the length of the agent ID, the agent ID as UTF-8, the 32 bytes of the approver key, and the 32 bytes of the key of the new device. |
+| Plaintext | One UTF-8 JSON object: ``{"v":1,"platform":"web","device_id":"<relay device ID>","ordered_at":<unix seconds>}``. ``platform``, ``device_id`` (in lower case) and ``ordered_at`` have the rules of the [add order](#secure-channel-device-management). |
+| Ticket | base64url with no padding of: the byte ``0x01`` (the ticket version), the 32 bytes of the approver key, the nonce, and the ciphertext with its tag. About 210 characters, and at most 1,024. |
+
+What this gives:
+
+* **Authentic.** Only the holder of the approver private key or of the agent private key can make the tag. The agent is the only side that checks a ticket, so this is as strong as a signature here. The relay and the new device cannot make or change a ticket.
+* **Bound to the new device.** The key of the new device is in the associated data. The agent takes that key from handshake message 1, which the device proved with its private key. So a ticket that another device presents does not open.
+* **Bound to one agent.** The agent ID is in the associated data, and the shared secret belongs to one agent key. A ticket for one computer does not open at another. After ``mobaide-agent key replace``, no older ticket opens.
+* **Bound to what the user saw.** The platform is in the ticket, and the hello must say the same platform. The name is not in the ticket. The agent takes it from the hello, as at pairing.
+* **No state on the agent.** The agent keeps nothing for a ticket. A ticket that arrives again after the enrolment changes nothing: the device is on the list, and the agent does not read the ticket. After a removal, the removal record refuses it.
+
+**Agent checks.** The agent reads ``approval_ticket`` of an open request only on a ``requests`` connection, and only when the device key is not on the device list and the request has no pairing secret. It then runs these checks in order. The first one that fails decides the answer.
+
+| Step | Check | Fails with |
+|------|-------|------------|
+| 1 | The ticket is a string of 1 to 1,024 characters of base64url with no padding. It decodes to at least 61 bytes, and its first byte is ``0x01``. | ``ticket_invalid`` |
+| 2 | The approver key is on the device list. | ``approver_not_enrolled`` |
+| 3 | The record of the approver has a platform other than ``web``. | ``approver_is_browser`` |
+| 4 | The ticket opens with the ticket key and the associated data. The agent reads the plaintext only after this step. | ``ticket_invalid`` |
+| 5 | The plaintext is a JSON object. ``v`` is ``1``. ``platform`` is the platform of the hello. ``device_id`` is the device ID of the open request. ``ordered_at`` is an integer. | ``ticket_invalid`` |
+| 6 | ``ordered_at`` is at most 30 days before and at most 1 day after the clock of the agent. | ``order_out_of_date`` |
+| 7 | No [removal record](#secure-channel-device-management) of the device key or of the device ID has a time at or after ``ordered_at``. | ``device_removed_later`` |
+| 8 | ``platform`` is not ``web``, or the agent accepts browsers. | Open result ``browsers_refused``, close code ``4024`` |
+
+After the last check the agent enrols the device: ``added_by`` is ``approval``, ``approved_by`` is the approver key, and the name comes from the hello. It writes the audit log line of an add order, with the key prefix of the approver and of the new device, and sends the [device list notice](#secure-channel-device-management).
+
+* A failure of step 1 to 7 gives the open result ``{"ok": false, "error": "approval_refused", "reason": "<the code of the step>"}`` and the close code ``4023``. A client treats a reason that it does not know as ``ticket_invalid``.
+* A removed approver cannot leave working tickets behind (step 2). A browser cannot approve (step 3), for the same reason as ``browsers_cannot_approve`` of the add order.
+* A full device list gives ``open_refused``, as at pairing. The ticket stays valid.
+* The ticket costs the agent one X25519, one HKDF and one AES-GCM step, inside a handshake that the device already paid for. The limit of 64 waiting connections bounds this work.
+* The agent does not show or log a ticket.
+
+**Approving device.** It makes one ticket for each agent (see step 3 of [Secure channel device approval](#secure-channel-device-approval)), with a new nonce each time. ``ordered_at`` is the time when the user approved. It keeps no copy of a ticket. A browser makes no ticket.
+
+**New device.**
+
+* It stores each ticket next to the pin of its agent, in the same protected store, for the signed-in account. It never writes a ticket to a log and never sends it to the relay outside a secure channel.
+* While it holds a ticket for an agent, each open request of its ``requests`` connection to that agent has ``approval_ticket``. It opens that connection before any other connection to the agent, and it can open it only for the ticket when the agent list shows that the agent is online.
+* It deletes the ticket after the first open result ``ok`` of such a connection, after the open result ``approval_refused``, 30 days after it stored the ticket, when the pin of the agent changes or goes away, and at the sign-out that deletes the keys.
+* It keeps the ticket after every other open result (``browsers_refused``, ``open_refused``, ``device_not_enrolled``), after a failed handshake, and after any close code. A close code alone never deletes a ticket.
+* The reasons in plain words: ``approver_not_enrolled`` "The device that approved this one is no longer on this computer's list." ``approver_is_browser`` "A browser cannot approve a device." ``order_out_of_date`` "The approval is too old." ``device_removed_later`` "This device was removed from this computer after the approval." ``ticket_invalid`` and unknown reasons "This computer did not accept the approval."
 
 ### Secure channel order queue
 
 A client keeps each order that did not reach its agent, and sends it later.
 
 * The queue is stored on the device, one for each account. An entry holds the agent ID, the order path, the body, the request ID, and the time it was made. The queue holds at most 200 entries. When it is full, the client keeps no new entry and tells the user that the order was not saved. An entry older than 30 days goes away.
-* Add orders and remove orders go into the queue, also a remove from the device list of a computer. A change of the browser setting does not: when it fails, the switch goes back and the client says why. An order for an agent whose list entry has ``supports_device_orders: false`` does not go into the queue.
+* Add orders and remove orders go into the queue, also a remove from the device list of a computer. A change of the browser setting does not: when it fails, the switch goes back and the client says why. An order for an agent whose list entry has ``supports_device_orders: false`` does not go into the queue. An approval with an [approval ticket](#secure-channel-approval-ticket) sends no order, so it puts nothing in the queue.
 * When a ``requests`` connection to an agent opens, the client sends the entries for that agent in order, each with its stored request ID. When the agent list shows that the agent is online and the queue has entries for it, the client can open that connection for them.
 * An entry goes away only after an answer from the agent, inside the secure channel, with ``2xx``, ``400``, ``403``, ``404`` or ``409``. Any other answer (for example ``401``, ``429``, ``503``, ``504``) keeps it. A close code, an open result, and an error that the client makes itself count as no answer, and no answer keeps it too.
 * **Account device removal.** When the user removes a device from the account, the client also sends a remove order with that ``device_id`` to each agent with a pinned key under this account. An agent that is offline gets it from the queue. An agent whose list entry has ``supports_device_orders: false`` gets no order, and its result tells the user to update Mobaide on that computer. The client shows the result for each computer. The relay supplies the device ID and the online state, so this path depends on the relay. The device list of each computer, and ``mobaide-agent devices remove`` at the computer, do not. A computer of the account that can use the secure channel, and that this device has no pinned key for, gets no order. The client shows that computer in the result as not removed, with the two ways to remove the device there. The result says that the computers removed the device only when each one did.
-* **Where the queue lives.** The queue is only on the device that made the order. Where an order waits, the client says that this device sends it when the computer is online, so Mobaide must stay on this device. The new device of a queued approval names the approving device in the same way, and also offers the code from ``mobaide-agent devices add`` at the computer.
+* **Where the queue lives.** The queue is only on the device that made the order. Where an order waits, the client says that this device sends it when the computer is online, so Mobaide must stay on this device. The new device of a queued approval names the approving device in the same way, and also offers the code from ``mobaide-agent devices add`` at the computer. A ticket does not wait in a queue: the new device holds it, and no client says that Mobaide must stay on the approving device.
 
 ### Secure channel strict mode
 
@@ -708,7 +786,7 @@ The running agent applies a change within a few seconds, also when the command a
 | ``resolved_command`` and ``resolved_name`` | Never reach a session create, because no plaintext path runs. |
 
 * The agent drops every other control message of the relay before a handler runs, unless it is one of ``ping``, ``secure_open``, ``secure_close``, ``close_autoscan``, ``mobile_session_detach``, ``agent_manifest_update`` and ``agent_uninstall``. So a message type that a later version adds is refused in strict mode until this section allows it.
-* The secure connections do not change. The agent accepts the open request of an enrolled device, and of a device that brings a valid pairing secret from a code that this computer showed.
+* The secure connections do not change. The agent accepts the open request of an enrolled device, of a device that brings a valid pairing secret from a code that this computer showed, and of a device that brings a valid [approval ticket](#secure-channel-approval-ticket) of an enrolled phone.
 * The device-code pairing at the computer (``mobaide-agent pair --code``) stays refused (decision D10).
 * The update notice, the credential push at pairing, ``ping`` and ``agent_uninstall`` do not change in this step.
 * The agent sends only the wake notice of each alert (see [Secure channel alerts](#secure-channel-alerts)).

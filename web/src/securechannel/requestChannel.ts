@@ -11,6 +11,7 @@
 import { realScheduler, type Scheduler } from '../realtime/webSocketChannel';
 import { elapsedNow } from './clock';
 import {
+  APPROVAL_REFUSED_DETAIL,
   BROWSERS_REFUSED_DETAIL,
   DEVICE_REMOVED_DETAIL,
   KEY_NOT_PROVED_DETAIL,
@@ -227,6 +228,25 @@ export class AgentRequestChannel {
     }
   }
 
+  /**
+   * Open the connection with no request, for what its open request carries
+   * (an approval ticket). Resolves when the attempt ended, with whether the
+   * connection is open, or with `false` after 30 seconds: the attempt then
+   * goes on for the next caller. A connection that nothing uses closes after
+   * the quiet time.
+   */
+  open(): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const cancelTimeout = this.scheduler.schedule(() => {
+        resolve(false);
+      }, REQUEST_TIMEOUT_MS);
+      void this.connect().then((connected) => {
+        cancelTimeout();
+        resolve(connected.kind === 'open');
+      });
+    });
+  }
+
   /** Close the connection. Each open request gets `503`. The channel can be used again. */
   reset(): void {
     this.refusal = null;
@@ -388,6 +408,12 @@ export class AgentRequestChannel {
           // The same kind of fact: the pin stays and nothing goes out in plaintext.
           this.refusal = { detail: BROWSERS_REFUSED_DETAIL, until: this.now() + REFUSAL_HOLD_MS };
           resolve({ kind: 'closed', detail: BROWSERS_REFUSED_DETAIL });
+          return;
+        }
+        if (refused === 'approval_refused') {
+          // The ticket of this device is gone now, so the next open request
+          // has none, and its answer starts the hold above.
+          resolve({ kind: 'closed', detail: APPROVAL_REFUSED_DETAIL });
           return;
         }
         if (handshakeFailed) {

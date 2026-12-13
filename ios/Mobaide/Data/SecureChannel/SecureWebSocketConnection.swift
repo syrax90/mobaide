@@ -24,6 +24,8 @@ enum SecureChannelCloseCode {
 enum SecureOpenRefusal: String, Sendable, Equatable {
     case deviceNotEnrolled = "device_not_enrolled"
     case pairingRefused = "pairing_refused"
+    /// The approval ticket of this device does not work at this agent.
+    case approvalRefused = "approval_refused"
     /// The agent refuses browsers, and its record of this device says browser.
     case browsersRefused = "browsers_refused"
     case openRefused = "open_refused"
@@ -31,7 +33,7 @@ enum SecureOpenRefusal: String, Sendable, Equatable {
     var closeCode: UInt16 {
         switch self {
         case .deviceNotEnrolled: SecureChannelCloseCode.deviceNotEnrolled
-        case .pairingRefused: SecureChannelCloseCode.pairingRefused
+        case .pairingRefused, .approvalRefused: SecureChannelCloseCode.pairingRefused
         case .browsersRefused, .openRefused: SecureChannelCloseCode.openRefused
         }
     }
@@ -60,6 +62,8 @@ enum SecureChannelReport: Sendable, Equatable {
     case handshakeCompleted(agentId: String)
     case opened(agentId: String)
     case refused(agentId: String, SecureOpenRefusal)
+    /// The open result `approval_refused`, in place of `refused`, with its reason.
+    case approvalRefused(agentId: String, reason: ApprovalTicket.Refusal)
     case keysUnreadable
     /// The key store answered again after `keysUnreadable`.
     case keysReadable
@@ -85,6 +89,20 @@ struct SecureConnectionParameters: Sendable {
     let deviceName: String
     /// Only on the `requests` connection that enrols this device.
     var pairingSecret: String?
+    /// Only on a `requests` connection, while this device holds an approval
+    /// ticket for the agent.
+    var approvalTicket: String?
+
+    /// The open request. It never has both a pairing secret and a ticket.
+    var openRequest: [String: String] {
+        var request = ["device_id": deviceId]
+        if let pairingSecret {
+            request["pairing_secret"] = pairingSecret
+        } else if let approvalTicket {
+            request["approval_ticket"] = approvalTicket
+        }
+        return request
+    }
 }
 
 struct SecureConnectionTiming: Sendable {
@@ -307,11 +325,7 @@ final class SecureWebSocketConnection: TerminableTransportConnection, Sendable {
     /// Message 2 is valid: send the open request as the first record, then
     /// start the liveness timers.
     private func beginOpen(_ channel: SecureChannel) -> Bool {
-        var request = ["device_id": parameters.deviceId]
-        if let secret = parameters.pairingSecret {
-            request["pairing_secret"] = secret
-        }
-        guard let encoded = try? JSONEncoder().encode(request) else {
+        guard let encoded = try? JSONEncoder().encode(parameters.openRequest) else {
             fail(code: SecureChannelCloseCode.recordInvalid)
             return false
         }
@@ -342,7 +356,12 @@ final class SecureWebSocketConnection: TerminableTransportConnection, Sendable {
         guard ok else {
             let refusal = (result["error"] as? String).flatMap(SecureOpenRefusal.init(rawValue:)) ?? .openRefused
             state.withLock { $0.refusal = refusal }
-            reporter?.report(.refused(agentId: parameters.agentId, refusal))
+            if refusal == .approvalRefused {
+                let reason = ApprovalTicket.Refusal(reason: result["reason"] as? String)
+                reporter?.report(.approvalRefused(agentId: parameters.agentId, reason: reason))
+            } else {
+                reporter?.report(.refused(agentId: parameters.agentId, refusal))
+            }
             fail(code: refusal.closeCode, closingWith: WebSocketCore.normalCloseCode)
             return false
         }

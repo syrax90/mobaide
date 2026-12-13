@@ -102,7 +102,8 @@ class WebSocketConnection(
     /**
      * How long the next attempt must wait before it opens anything, asked
      * before each attempt: an agent in strict mode takes at most one plaintext
-     * try in 30 seconds.
+     * try in 30 seconds, and an agent that has not answered the approval ticket
+     * of this device takes only the connection that brings the ticket.
      */
     private val holdMs: () -> Long = { 0L },
 ) {
@@ -606,7 +607,15 @@ class WebSocketManager(
                 }
             },
             holdMs = {
-                tokenStore.getAgentId()?.takeIf(::isValidAgentId)?.let { strictModeGate?.claimPlaintextTry(it) } ?: 0L
+                tokenStore.getAgentId()?.takeIf(::isValidAgentId)?.let { agentId ->
+                    // Pairing order: the requests connection brings the approval
+                    // ticket first, and no other connection opens before its result.
+                    if (secureDialer?.holdsApprovalTicket(agentId) == true) {
+                        TICKET_HOLD_MS
+                    } else {
+                        strictModeGate?.claimPlaintextTry(agentId)
+                    }
+                } ?: 0L
             },
         ).also(agentConnections::add)
     }
@@ -715,5 +724,10 @@ class WebSocketManager(
                 )
             },
         )
+    }
+
+    private companion object {
+        /** A connection that waits for the answer to an approval ticket asks again after this time at the earliest. */
+        const val TICKET_HOLD_MS = 1_000L
     }
 }

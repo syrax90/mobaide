@@ -21,8 +21,9 @@ struct SecureChannelStateLine: View {
         switch state {
         case .encrypted: "lock.fill"
         case .notEncrypted, .updateComputer: "lock.open"
-        case .approvalPending: "hourglass"
-        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused, .encryptedOnly:
+        case .approvalPending, .approvalCarried: "hourglass"
+        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused, .encryptedOnly,
+             .approvalUnread, .approvalRefused:
             "lock.slash"
         }
     }
@@ -30,8 +31,9 @@ struct SecureChannelStateLine: View {
     private var color: Color {
         switch state {
         case .encrypted: colors.ok
-        case .notEncrypted, .updateComputer, .approvalPending: colors.warning
-        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused, .encryptedOnly:
+        case .notEncrypted, .updateComputer, .approvalPending, .approvalCarried, .approvalUnread: colors.warning
+        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused, .encryptedOnly,
+             .approvalRefused:
             colors.danger
         }
     }
@@ -62,14 +64,15 @@ struct SecureChannelDetail: View {
         switch state {
         case .notEncrypted, .deviceRemoved, .securedByOtherAccount:
             SecureChannelSteps()
-        case .encrypted, .keyChanged, .browsersRefused, .approvalPending, .encryptedOnly:
+        case .encrypted, .keyChanged, .browsersRefused, .approvalPending, .approvalUnread, .approvalRefused,
+             .encryptedOnly:
             if let detail = SecureChannelCopy.detail(state) {
                 Text(detail)
                     .font(.footnote)
                     .foregroundStyle(colors.textMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-        case .updateComputer, .keysUnreadable:
+        case .updateComputer, .keysUnreadable, .approvalCarried:
             EmptyView()
         }
     }
@@ -297,25 +300,35 @@ struct SecureChannelBlockBanner: View {
 
     var body: some View {
         if let state = container.connectedAgentSecureBlock, only(state) {
-            VStack(alignment: .leading, spacing: 8) {
-                SecureChannelStateLine(state: state)
-                SecureChannelDetail(state: state)
-                SecureChannelActionButton(
-                    state: state,
-                    onSecure: {
-                        if let agentId = container.tokenStore.getAgentId() {
-                            container.secureChannelStatus.requestScan(agentId: agentId)
-                        }
-                        router.popToRoot()
-                    },
-                    onRetry: { container.secureChannelStatus.retry() }
-                )
+            Group {
+                // An approval on its way to the computer is a wait, not a fault.
+                if case .approvalCarried = state {
+                    notice(state).pixelInfoBanner()
+                } else {
+                    notice(state).pixelDangerPanel()
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .pixelDangerPanel()
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
+    }
+
+    private func notice(_ state: SecureChannelState) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SecureChannelStateLine(state: state)
+            SecureChannelDetail(state: state)
+            SecureChannelActionButton(
+                state: state,
+                onSecure: {
+                    if let agentId = container.tokenStore.getAgentId() {
+                        container.secureChannelStatus.requestScan(agentId: agentId)
+                    }
+                    router.popToRoot()
+                },
+                onRetry: { container.secureChannelStatus.retry() }
+            )
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

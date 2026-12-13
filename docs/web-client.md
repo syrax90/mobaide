@@ -685,7 +685,7 @@ Every agent connection and agent API call for a computer with a pinned key goes 
 | `routes/pair/pairPaths.ts` | "Secure this computer" opens `/pair?secure`. That mode shows only the `mobaide-agent devices add` steps. Plain `/pair` shows only the `show-qr` pairing steps. Both modes accept any code. |
 | `securechannel/orders.ts`, `orderQueue.ts`, `orderQueueWatcher.ts`, `deviceManagement.ts` | Device list, remove and "Allow browsers" orders on the request channel, and the persistent queue for orders that got no answer from the agent. |
 | `routes/account/useSignOut.tsx` | The "Sign out" action of the Account and Settings screens. A sign-out deletes the keys of this browser, so it asks first while the account has a pinned computer here. |
-| `securechannel/deviceLink.ts`, `linkDevice.ts`, `routes/pair/RequestApproval.tsx` | The new-device side of approval: a `MOBAD` code as QR and text (`src/lib/qrCode.ts`), a poll of the relay link, then open, verify and pin. `/pair?secure` offers "Approve this browser from your phone" first. The web client cannot approve another device. |
+| `securechannel/deviceLink.ts`, `linkDevice.ts`, `routes/pair/RequestApproval.tsx` | The new-device side of approval: a `MOBAE` code as QR and text (`src/lib/qrCode.ts`), a poll of the relay link, then open, verify and pin. For a computer that reads approval tickets, the browser stores the ticket next to the pin and brings it in the open request of its requests connection ("Approved by <name>. Connecting…", "Approval received."). `/pair?secure` offers "Approve this browser from your phone" first. The web client cannot approve another device. |
 | `src/protocol/ids.ts` | Checks agent, session and user IDs where they enter. |
 
 ## Workspaces, git & templates (WEB-09)

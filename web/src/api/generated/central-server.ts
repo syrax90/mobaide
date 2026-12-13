@@ -1302,6 +1302,11 @@ export interface components {
             /** Online */
             online: boolean;
             /**
+             * Supports Approval Tickets
+             * @default false
+             */
+            supports_approval_tickets: boolean;
+            /**
              * Supports Device Orders
              * @default false
              */

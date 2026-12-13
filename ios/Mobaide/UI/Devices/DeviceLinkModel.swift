@@ -2,22 +2,27 @@ import Foundation
 import Observation
 
 /// The new device's side of a device approval: the approval code as a QR
-/// and as text, a wait for the sealed agent keys, then the pins.
+/// and as text, a wait for the sealed agent keys, then the pins and the
+/// approval tickets.
 @MainActor
 @Observable
 final class DeviceLinkModel {
     struct Result: Equatable {
         let approvedBy: String
-        /// The computers that this device can use now: newly pinned, or pinned already.
+        /// The computers whose key this device has now: newly pinned, or pinned already.
         let usable: Int
         let shared: Int
         /// The computers whose add order waits in the approving device's queue.
         let waiting: [String]
         let notSaved: [String]
+        /// The computers of `usable` for which this device holds an approval
+        /// ticket: it connects when such a computer is online.
+        let carried: Int
 
-        /// The computers that this device can use at once: pinned, and their
-        /// approval reached them.
-        var usableNow: Int { usable - waiting.count }
+        /// The computers that took the approval already. One that waits for
+        /// this device's ticket (`carried`) is not among them: it must be
+        /// online first, and it can still refuse the ticket.
+        var usableNow: Int { usable - waiting.count - carried }
     }
 
     enum Step: Equatable {
@@ -159,23 +164,29 @@ final class DeviceLinkModel {
         var usable = 0
         var waiting: [String] = []
         var notSaved: [String] = []
+        var carried = 0
         for agent in linked.agents {
             let name = agentName(agent.agentId) ?? agent.agentId
-            var outcome = await linking.pin(agent, link: link, replacing: false)
+            let approvedBy = linked.approvedByName
+            var outcome = await linking.pin(agent, approvedBy: approvedBy, link: link, replacing: false)
             if case .confirmReplacement(let saved, let new) = outcome {
                 step = .confirmReplacement(computer: name, savedFingerprint: saved, newFingerprint: new)
                 let replace = await withCheckedContinuation { self.answer = $0 }
                 // Closed while the question was open: pin nothing more.
                 guard !Task.isCancelled else { return }
                 step = .applying
-                outcome = replace ? await linking.pin(agent, link: link, replacing: true) : .failed
+                outcome = replace
+                    ? await linking.pin(agent, approvedBy: approvedBy, link: link, replacing: true)
+                    : .failed
             }
             switch outcome {
             case .pinned, .unchanged:
                 usable += 1
-                await linking.rememberOrder(agent, approvedBy: linked.approvedByName, link: link)
                 if agent.order == .queued {
                     waiting.append(name)
+                }
+                if agent.order == .ticket {
+                    carried += 1
                 }
                 secureChannelStatus.pinChanged(agentId: agent.agentId)
             case .failed, .confirmReplacement:
@@ -184,12 +195,16 @@ final class DeviceLinkModel {
         }
         await linking.delete(linkId: link.code.linkId)
         secureChannelStatus.refresh()
+        if carried > 0 {
+            await linking.presentTickets()
+        }
         step = .done(Result(
             approvedBy: linked.approvedByName,
             usable: usable,
             shared: linked.agents.count,
             waiting: waiting,
-            notSaved: notSaved
+            notSaved: notSaved,
+            carried: carried
         ))
     }
 

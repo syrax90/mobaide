@@ -81,6 +81,12 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
         case .blocked(let block):
             return RefusedTransportConnection(reason: "secure channel: \(block)")
         case .secure(let deviceKey, let agentKey):
+            // Pairing order: while this device holds an approval ticket for
+            // the agent, the `requests` connection that carries it completes
+            // before any other connection to the agent opens.
+            guard channel.purpose == .requests || keyring.heldApprovalTicket(agentId: channel.agentId) == nil else {
+                return RefusedTransportConnection(reason: "secure channel: approval ticket first")
+            }
             guard let secureURL = RelayRouting.secureWebSocketURL(for: channel, replacing: url) else {
                 return RefusedTransportConnection(reason: "secure channel: no secure route")
             }
@@ -94,13 +100,15 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
                 deviceId: identity.id,
                 deviceName: identity.name
             )
-            return secureConnection(parameters, url: secureURL)
+            return secureConnection(parameters, url: secureURL, reporter: reporter)
         }
     }
 
     /// The `requests` connection of one agent. With `enrolment`, the key
     /// comes from a pairing code and the open request carries its secret;
     /// else the key is the pinned one, and nil means that none is usable.
+    /// While this device holds an approval ticket for the agent, the open
+    /// request carries it.
     func makeRequestsConnection(
         agentId: String,
         relayServerURL: String,
@@ -112,6 +120,9 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
         ), let url = URL(string: urlString) else { return nil }
         let identity = device()
         var parameters: SecureConnectionParameters
+        // A connection that enrols proves the key of a code, not the pinned
+        // key: what it learns says nothing about the pinned key.
+        var connectionReporter: (any SecureChannelReporting)?
         if let enrolment {
             parameters = SecureConnectionParameters(
                 agentId: agentId,
@@ -134,10 +145,15 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
                 deviceId: identity.id,
                 deviceName: identity.name
             )
+            connectionReporter = reporter
+            if let held = keyring.heldApprovalTicket(agentId: agentId) {
+                parameters.approvalTicket = held.ticket.ticket
+                connectionReporter = TicketOutcomeReporter(
+                    keyring: keyring, userId: held.userId, ticket: held.ticket.ticket, inner: reporter
+                )
+            }
         }
-        // A connection that enrols proves the key of a code, not the pinned
-        // key: what it learns says nothing about the pinned key.
-        return secureConnection(parameters, url: url, reporting: enrolment == nil)
+        return secureConnection(parameters, url: url, reporter: connectionReporter)
     }
 
     /// Ends every realtime connection to one agent that this factory made, as
@@ -153,7 +169,7 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
     private func secureConnection(
         _ parameters: SecureConnectionParameters,
         url: URL,
-        reporting: Bool = true
+        reporter: (any SecureChannelReporting)?
     ) -> SecureWebSocketConnection {
         let connection = SecureWebSocketConnection(
             parameters: parameters,
@@ -161,7 +177,7 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
             timing: timing,
             sleeper: sleeper,
             now: now,
-            reporter: reporting ? reporter : nil
+            reporter: reporter
         )
         if parameters.purpose != .requests {
             remember(connection, agentId: parameters.agentId)
@@ -206,6 +222,27 @@ final class SecureTransportFactory: WebSocketTransportFactory, Sendable {
             entries.append(Live(connection: connection))
             live[agentId] = entries
         }
+    }
+}
+
+/// The reporter of a `requests` connection that carries an approval ticket (PROTOCOL.md, "Secure
+/// channel approval ticket", "New device"). Only the open results `ok` and `approval_refused`
+/// delete the ticket, before the report goes on; every other report (another open result, a failed
+/// handshake, a close code) keeps it.
+private struct TicketOutcomeReporter: SecureChannelReporting {
+    let keyring: SecureChannelKeyring
+    let userId: String
+    let ticket: String
+    let inner: (any SecureChannelReporting)?
+
+    func report(_ report: SecureChannelReport) {
+        switch report {
+        case .opened(let agentId), .approvalRefused(let agentId, _):
+            keyring.removeApprovalTicket(ticket, userId: userId, agentId: agentId)
+        default:
+            break
+        }
+        inner?.report(report)
     }
 }
 

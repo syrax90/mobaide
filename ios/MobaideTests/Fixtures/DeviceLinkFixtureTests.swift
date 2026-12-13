@@ -15,6 +15,7 @@ private struct DeviceLinkVectorFile: Decodable {
         let device_id: String
         let platform: String
         let device_name: String
+        let caps: [String]
     }
 
     struct EncodeCase: Decodable {
@@ -26,6 +27,7 @@ private struct DeviceLinkVectorFile: Decodable {
         let device_id: String
         let platform: String
         let device_name: String
+        let caps: [String]
         let expect: String
     }
 
@@ -49,6 +51,7 @@ private struct DeviceLinkVectorFile: Decodable {
         let agent_id: String
         let agent_key: String
         let order: String
+        let ticket: String?
     }
 
     struct SealCase: Decodable {
@@ -91,14 +94,17 @@ final class DeviceLinkFixtureTests: XCTestCase {
             link_secret: code.linkSecret,
             device_id: code.deviceId,
             platform: code.platform,
-            device_name: code.name
+            device_name: code.name,
+            caps: code.caps
         )
     }
 
     private func json(of linked: LinkedAgents) -> DeviceLinkVectorFile.Linked {
         DeviceLinkVectorFile.Linked(
             approved_by: .init(name: linked.approvedByName, platform: linked.approvedByPlatform),
-            agents: linked.agents.map { .init(agent_id: $0.agentId, agent_key: $0.agentKey, order: $0.order.rawValue) }
+            agents: linked.agents.map {
+                .init(agent_id: $0.agentId, agent_key: $0.agentKey, order: $0.order.rawValue, ticket: $0.ticket)
+            }
         )
     }
 
@@ -114,7 +120,8 @@ final class DeviceLinkFixtureTests: XCTestCase {
                 linkSecret: entry.link_secret,
                 deviceId: entry.device_id,
                 platform: entry.platform,
-                name: entry.device_name
+                name: entry.device_name,
+                caps: entry.caps
             )
             XCTAssertEqual(try code.encoded(), entry.expect, entry.name)
         }

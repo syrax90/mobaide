@@ -216,7 +216,7 @@ struct SecureEnrolment: Sendable {
         switch refusal {
         case .pairingRefused: return .pairingRefused
         case .browsersRefused: return .browsersRefused
-        case .deviceNotEnrolled, .openRefused: return .refused
+        case .deviceNotEnrolled, .openRefused, .approvalRefused: return .refused
         case nil: break
         }
         switch closeCode {

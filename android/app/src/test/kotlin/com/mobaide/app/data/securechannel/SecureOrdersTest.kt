@@ -42,6 +42,10 @@ class SecureOrdersTest {
     /** A whole response for a request ID, in place of the status in [answers]. */
     private val replies = HashMap<String, SecureResponse>()
     private val sent = ArrayList<String>()
+
+    /** The approval ticket of each open of the request channel that sent no call. */
+    private val opened = ArrayList<String?>()
+    private val managerState = MutableStateFlow(SecureChannelSnapshot())
     private val agents = MutableStateFlow(listOf(agent(online = true)))
 
     @Before
@@ -52,12 +56,16 @@ class SecureOrdersTest {
         store = SecureChannelAccountStore { prefs }
     }
 
-    private fun TestScope.orders(pinned: Set<String> = emptySet()): SecureOrders {
+    private fun TestScope.orders(pinned: Set<String> = emptySet(), ticket: String? = null): SecureOrders {
         val channels = mockk<SecureRequestChannels>()
         coEvery { channels.execute(AGENT, any(), any(), any(), any()) } answers {
             val requestId = arg<String?>(4).orEmpty()
             sent += requestId
             replies[requestId] ?: SecureResponse(answers[requestId] ?: 503, null, fromAgent = true)
+        }
+        coEvery { channels.open(AGENT, any(), any()) } answers {
+            opened += thirdArg<SecureConnectionParams>().approvalTicket
+            SecureResponse.detail(503, "Agent is offline")
         }
         val dialer = mockk<SecureDialer>()
         every { dialer.paramsFor(AGENT, Purpose.REQUESTS, any()) } returns SecureConnectionParams(
@@ -68,6 +76,7 @@ class SecureOrdersTest {
             agentKey = ByteArray(32),
             hello = DeviceHello("Pixel 9"),
             deviceId = DEVICE_ID,
+            approvalTicket = ticket,
         )
         val agentRepository = mockk<AgentRepository>()
         every { agentRepository.observeAgents() } returns agents
@@ -77,7 +86,10 @@ class SecureOrdersTest {
         return SecureOrders(
             channels = channels,
             dialer = dialer,
-            manager = mockk { every { pinnedAgentIds() } returns pinned },
+            manager = mockk {
+                every { pinnedAgentIds() } returns pinned
+                every { snapshot } returns managerState
+            },
             agentRepository = agentRepository,
             deviceIdentityStore = mockk(relaxed = true),
             store = store,
@@ -172,6 +184,31 @@ class SecureOrdersTest {
         assertEquals(emptyList<String>(), queued())
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun drain_opensTheRequestChannelForAHeldTicket_withNoOrderInTheQueue_andAgainAfter30SecondsWhileTheTicketWaits() = runTest {
+        val orders = orders(ticket = TICKET)
+
+        orders.drain(AGENT)
+        val withNoTicket = opened.toList()
+        managerState.value = SecureChannelSnapshot(approvalTickets = mapOf(AGENT to "Pixel 8"))
+        orders.drain(AGENT)
+        val afterThePass = opened.toList()
+        advanceTimeBy(RETRY_MS)
+        runCurrent()
+        val afterTheRetry = opened.toList()
+        // The agent answered the ticket: the manager holds none.
+        managerState.value = SecureChannelSnapshot()
+        advanceTimeBy(2 * RETRY_MS)
+        runCurrent()
+
+        assertEquals(emptyList<String?>(), withNoTicket)
+        assertEquals(listOf<String?>(TICKET), afterThePass)
+        assertEquals(listOf<String?>(TICKET, TICKET), afterTheRetry)
+        assertEquals(listOf<String?>(TICKET, TICKET), opened)
+        assertEquals(emptyList<String>(), sent)
+    }
+
     @Test
     fun sendOrQueue_keepsAnOrderForAnOfflineAgent_butNoNewOneInAFullQueue() = runTest {
         agents.value = listOf(agent(online = false))
@@ -237,6 +274,7 @@ class SecureOrdersTest {
         const val NOW = 1_700_000_000_000L
         const val PREFS = "secure-orders-test"
         const val RETRY_MS = 30_000L
+        const val TICKET = "dGlja2V0LTE"
         val ENDS = listOf(200, 201, 400, 403, 404, 409)
         val KEEPS = listOf(401, 405, 408, 422, 429, 500, 503, 504)
 

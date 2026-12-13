@@ -12,7 +12,7 @@ struct CodePasteBox: View {
     @Environment(\.mobaideColors) private var colors
 
     static let label = "Or paste a code"
-    static let placeholder = "MOBA2|…, MOBAD|… or a pairing link"
+    static let placeholder = "MOBA2|…, MOBAE|… or a pairing link"
     static let use = "Use code"
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }

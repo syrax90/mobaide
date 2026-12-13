@@ -103,21 +103,26 @@ struct DeviceLinkFlowView: View {
         }
     }
 
-    /// Counts only the computers that this device can use now: a computer
-    /// whose approval is still queued is not one of them yet. With none, the
-    /// reason is the result.
+    /// Counts the computers that took the approval already, as Android and the web do. A computer
+    /// that waits for this device's ticket can still refuse it, so the headline makes no promise
+    /// for it; the note under the headline says it must be online first.
     private func headline(_ result: DeviceLinkModel.Result) -> String {
         if result.shared == 0 { return DeviceLinkCopy.noComputers(result.approvedBy) }
         if result.usableNow > 0 { return DeviceLinkCopy.canUse(result.usableNow) }
+        if result.carried > 0 { return DeviceLinkCopy.received }
         if !result.waiting.isEmpty { return DeviceLinkCopy.allQueued(result.approvedBy) }
         return DeviceLinkCopy.pinFailed(result.notSaved)
     }
 
     private func done(_ result: DeviceLinkModel.Result) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: result.usableNow > 0 ? "lock.fill" : "lock.open")
+        // The green lock is only for a computer that took the approval
+        // already. One that waits for this device's ticket can be offline.
+        let connectsNow = result.usableNow > 0
+        let icon = connectsNow ? "lock.fill" : (result.carried > 0 ? "hourglass" : "lock.open")
+        return VStack(spacing: 16) {
+            Image(systemName: icon)
                 .font(.system(size: 44))
-                .foregroundStyle(result.usableNow > 0 ? colors.ok : colors.warning)
+                .foregroundStyle(connectsNow ? colors.ok : colors.warning)
             Text(DeviceLinkCopy.doneTitle)
                 .font(MobaideTypography.dialogTitle)
                 .foregroundStyle(colors.accent)
@@ -125,19 +130,25 @@ struct DeviceLinkFlowView: View {
                 .font(.callout)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(colors.text)
-            if result.usableNow > 0, !result.waiting.isEmpty {
+            if result.carried > 0 {
+                Text(DeviceLinkCopy.connectsWhenOnline)
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(colors.textMuted)
+            }
+            if result.usableNow > 0 || result.carried > 0, !result.waiting.isEmpty {
                 Text(DeviceLinkCopy.stillToReach(result.waiting.count, approvedBy: result.approvedBy))
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(colors.warning)
             }
-            if result.usableNow == 0, !result.waiting.isEmpty {
+            if result.usableNow == 0, result.carried == 0, !result.waiting.isEmpty {
                 Text(DeviceLinkCopy.waitingNote(result.waiting))
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(colors.textMuted)
             }
-            if !result.notSaved.isEmpty, result.usableNow > 0 || !result.waiting.isEmpty {
+            if !result.notSaved.isEmpty, result.usableNow > 0 || result.carried > 0 || !result.waiting.isEmpty {
                 Text(DeviceLinkCopy.pinFailed(result.notSaved))
                     .font(.footnote)
                     .multilineTextAlignment(.center)

@@ -100,12 +100,24 @@ class RequestIdMemory:
 
 
 def record_device_enrolled(record: DeviceRecord) -> None:
+    """The audit line of a device that enrolled in its open request: with a
+    pairing secret, or with the approval ticket of ``approved_by``."""
+    if record.approved_by is None:
+        audit_event(
+            "secure_channel.device_enrolled",
+            actor=_device_actor(record.device_key),
+            target=record.name,
+            platform=record.platform,
+            added_by=record.added_by,
+        )
+        return
     audit_event(
         "secure_channel.device_enrolled",
-        actor=_device_actor(record.device_key),
+        actor=_device_actor(record.approved_by),
         target=record.name,
         platform=record.platform,
         added_by=record.added_by,
+        device=_device_actor(record.device_key),
     )
 
 

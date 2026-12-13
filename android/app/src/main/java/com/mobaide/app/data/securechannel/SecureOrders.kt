@@ -95,6 +95,10 @@ data class ComputerRemoval(
  * order, one at a time, each with its stored request ID: when a request
  * channel to the agent opens, when the agent list shows the agent online, and
  * again 30 seconds after a pass that left orders of an agent that is online.
+ *
+ * An approval ticket that this device holds for an agent goes the same way:
+ * a pass opens the request channel of the agent, whose open request brings
+ * the ticket, also when no order waits.
  */
 class SecureOrders(
     private val channels: SecureRequestChannels,
@@ -134,6 +138,11 @@ class SecureOrders(
             if (drainLocks[agentId]?.isLocked == true) return@addOpenListener
             scope.launch { if (hasOrders(agentId)) drain(agentId) }
         }
+        // A pin with a new ticket, or a pairing while a ticket waits, changes no agent list: start a pass here.
+        // The request channel hears the same change first and closes, so the pass opens it again with the ticket.
+        manager.addPolicyListener { agentId ->
+            if (agentId != null && holdsTicket(agentId) && isOnline(agentId)) scope.launch { drain(agentId) }
+        }
         scope.launch {
             agentRepository.observeAgents().collect { agents ->
                 val userId = validUserId()
@@ -146,7 +155,8 @@ class SecureOrders(
                 for (agentId in retryJobs.keys) {
                     if (agentId !in online) retryJobs.remove(agentId)?.cancel()
                 }
-                val waiting = withContext(io) { liveOrders(userId) }.mapTo(HashSet()) { it.agent_id }
+                val waiting = withContext(io) { liveOrders(userId) }.mapTo(HashSet()) { it.agent_id } +
+                    manager.snapshot.value.approvalTickets.keys
                 for (agent in agents) {
                     if (!agent.online || agent.agent_id !in waiting) continue
                     // A running pass schedules its own retry when it ends.
@@ -291,18 +301,47 @@ class SecureOrders(
         withContext(io) { removeOrder(userId, requestId) }
     }
 
-    /** Sends the queue of [agentId] in order, and stops at the first order that does not get an answer. */
+    /**
+     * Sends the queue of [agentId] in order, and stops at the first order that
+     * does not get an answer. Then it brings the approval ticket for the
+     * agent, when this device holds one that no order of this pass brought.
+     */
     suspend fun drain(agentId: String) {
         val lock = drainLocks.getOrPut(agentId) { Mutex() }
-        lock.withLock {
+        val ticketWaits = lock.withLock {
             // The gap to the next pass counts from the end of this one, as on web and iOS.
             try {
                 sendQueued(agentId)
+                bringTicket(agentId)
             } finally {
                 lastDrainMs[agentId] = nowMs()
             }
         }
-        if (isOnline(agentId) && hasOrders(agentId)) scheduleRetry(agentId)
+        if (isOnline(agentId) && (ticketWaits || hasOrders(agentId))) scheduleRetry(agentId)
+    }
+
+    /**
+     * Opens the request channel of [agentId] only for the approval ticket that
+     * this device holds for it: the open request brings the ticket. True when
+     * the ticket still waits after that.
+     */
+    private suspend fun bringTicket(agentId: String): Boolean = withContext(io) {
+        if (!holdsTicket(agentId)) return@withContext false
+        val params = try {
+            dialer.paramsFor(agentId, Purpose.REQUESTS)
+        } catch (e: SecureChannelBlockedException) {
+            null
+        }
+        if (params?.approvalTicket == null) return@withContext false
+        var answer = open(agentId, params, freshToken = false)
+        if (answer?.status == 401) answer = open(agentId, params, freshToken = true)
+        // An open result ok and the refusal of the ticket both end it. Every other answer keeps it.
+        holdsTicket(agentId)
+    }
+
+    private suspend fun open(agentId: String, params: SecureConnectionParams, freshToken: Boolean): SecureResponse? {
+        val token = token(agentId, freshToken) ?: return SecureResponse.detail(503, OFFLINE_DETAIL)
+        return channels.open(agentId, secureRelayUrl(relayUrl, agentId, Purpose.REQUESTS, token), params)
     }
 
     private suspend fun sendQueued(agentId: String) {
@@ -324,7 +363,9 @@ class SecureOrders(
             delay(delayMs)
             retryJobs.remove(agentId, coroutineContext.job)
             if (drainLocks[agentId]?.isLocked == true) return@launch
-            if (validUserId() == userId && isOnline(agentId) && hasOrders(agentId)) drain(agentId)
+            if (validUserId() == userId && isOnline(agentId) && (hasOrders(agentId) || holdsTicket(agentId))) {
+                drain(agentId)
+            }
         }
         if (retryJobs.putIfAbsent(agentId, job) == null) job.start() else job.cancel()
     }
@@ -332,6 +373,8 @@ class SecureOrders(
     private fun cancelRetries() {
         for (agentId in retryJobs.keys) retryJobs.remove(agentId)?.cancel()
     }
+
+    private fun holdsTicket(agentId: String): Boolean = agentId in manager.snapshot.value.approvalTickets
 
     private suspend fun hasOrders(agentId: String): Boolean {
         val userId = validUserId() ?: return false

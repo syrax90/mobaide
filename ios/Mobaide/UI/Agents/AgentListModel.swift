@@ -333,7 +333,7 @@ final class AgentListModel {
     /// expiry → TOFU → confirm. The pairing sheet stays open; only its
     /// content swaps.
     func onScanResult(_ raw: String) {
-        if raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(DeviceLink.codeTag + "|") {
+        if DeviceLink.hasCodeTag(raw) {
             guard let makeDeviceApproval else {
                 qrPairing = .error("This code needs a newer Mobaide app.")
                 return

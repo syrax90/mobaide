@@ -28,9 +28,10 @@ data class QueuedOrder(
 )
 
 /**
- * The secure channel state of each account that is not a key: the order queue
- * and the agents that wait for an approval ("Approval on the way"). It holds
- * no secret, but device keys and device IDs, so it is an encrypted file too.
+ * The secure channel state of each account that is not a key: the order
+ * queue, the agents that wait for an approval ("Approval on the way") and the
+ * reasons of refused approvals. It holds no secret and no ticket, but device
+ * keys and device IDs, so it is an encrypted file too.
  *
  * An explicit sign-out and an account deletion delete an account's state
  * together with its keys (see [SecureChannelManager.deleteAccountKeys]).
@@ -78,9 +79,22 @@ class SecureChannelAccountStore(open: () -> SharedPreferences) {
         editor.apply()
     }
 
+    /** Agent ID → the reason code of the open result `approval_refused` for the ticket of this device. */
+    fun approvalRefusals(userId: String): Map<String, String> = synchronized(lock) {
+        read(refusalsName(userId)) { json.decodeFromString(marksSerializer, it) }.orEmpty()
+    }
+
+    /** Only the reason code goes to disk, never the ticket. */
+    fun saveApprovalRefusals(userId: String, reasons: Map<String, String>): Unit = synchronized(lock) {
+        val name = refusalsName(userId)
+        val editor = prefs.edit()
+        if (reasons.isEmpty()) editor.remove(name) else editor.putString(name, json.encodeToString(marksSerializer, reasons))
+        editor.apply()
+    }
+
     /** Synchronous: a sign-out must not leave an account's orders behind. */
     fun deleteAccount(userId: String): Boolean = synchronized(lock) {
-        prefs.edit().remove(ordersName(userId)).remove(marksName(userId)).commit()
+        prefs.edit().remove(ordersName(userId)).remove(marksName(userId)).remove(refusalsName(userId)).commit()
     }
 
     // A value that does not parse is dropped: the queue can lose an order, never block the app.
@@ -97,6 +111,7 @@ class SecureChannelAccountStore(open: () -> SharedPreferences) {
         // The line feed keeps the names of one account apart from another's.
         fun ordersName(userId: String) = "orders\n" + checked(userId)
         fun marksName(userId: String) = "approvals\n" + checked(userId)
+        fun refusalsName(userId: String) = "refusals\n" + checked(userId)
 
         fun checked(id: String): String {
             require(id.isNotEmpty() && '\n' !in id) { "an ID is not empty and holds no line feed" }

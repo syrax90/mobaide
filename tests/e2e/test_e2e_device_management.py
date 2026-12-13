@@ -1,6 +1,6 @@
 """End-to-end tests of device management (PROTOCOL.md, proto-v8: "Secure
-channel device management", "Secure channel device approval" and "Secure
-channel order queue").
+channel device management", "Secure channel device approval", "Secure channel
+approval ticket" and "Secure channel order queue").
 
 The real relay and the real agent run as subprocesses; the devices are the
 mock client on ``mobaide.secure_channel``.
@@ -38,6 +38,7 @@ OFFLINE_CLOSE_CODES = (
     else {AGENT_OFFLINE_FOR_A_MOMENT}
 )
 DEVICE_NOT_ENROLLED = 4022
+APPROVAL_REFUSED = 4023
 OPEN_REFUSED = 4024
 DEVICES = "/api/secure/devices"
 REMOVE = "/api/secure/devices/remove"
@@ -72,6 +73,17 @@ def _approve(client, agent_id: str, approver, approver_token: str, device):
     sealed = client.seal_for(code_text, approver, {agent_id: "sent"})
     assert client.put_sealed(code.link_id, sealed).status_code == 204
     return added, client.receive_approval(device, code)
+
+
+def _approve_by_ticket(client, agent_id: str, approver, device):
+    """The whole approval of ``device`` with an approval ticket: the approving
+    device sends nothing to the agent, and the new device gets the ticket in
+    the sealed value."""
+    code = client.request_approval(device)
+    code_text = encode_approval_code(code)
+    sealed = client.seal_for(code_text, approver, {agent_id: "ticket"})
+    assert client.put_sealed(code.link_id, sealed).status_code == 204
+    return client.receive_approval(device, code)
 
 
 @pytest.mark.parametrize("platform", ["ios", "web"])
@@ -307,3 +319,84 @@ def test_an_add_order_that_waited_while_the_device_was_removed_is_refused(e2e_st
     assert (sent.status, sent.body) == (409, {"detail": "device_removed_later"})
     assert refused.value.error == "device_not_enrolled"
     assert phone.key.public_key.hex() not in _listed(client, approver, agent_id, approver_token)
+
+
+def test_a_ticket_enrols_the_new_device_at_a_computer_that_was_offline_at_the_approval(
+    e2e_stack, spawn_agent
+):
+    """The approving device makes the ticket while the computer is off and
+    does nothing more: it opens no connection and keeps no add order. The new
+    device enrols by itself when the computer is back."""
+    client = e2e_stack.client
+    approver = MockDevice(name="e2e-ticket-approver")
+    agent = spawn_agent("e2e-offline-ticket", claimed_by=approver)
+    approver_token = client.mint_mobile_token(agent.agent_id, device=approver)
+    asyncio.run(
+        client.enrol(approver, e2e_stack.enrolment_code(agent.prefix), mobile_token=approver_token)
+    )
+    phone = MockDevice(name="e2e-phone-with-ticket", platform="ios")
+    phone_token = client.mint_mobile_token(agent.agent_id, device=phone)
+    # A phone makes a ticket only for an agent whose list entry has this flag.
+    listed_agent = {a["agent_id"]: a for a in client.list_agents()}[agent.agent_id]
+
+    agent._stop()
+    _wait_offline(client, agent.agent_id)
+    linked = _approve_by_ticket(client, agent.agent_id, approver, phone)
+    held = dict(phone.tickets)
+    agent.log_path = agent._boot()
+    client.wait_agent_online(agent.agent_id)
+    sessions = asyncio.run(
+        client.secure_request(phone, agent.agent_id, phone_token, "GET", "/api/sessions")
+    )
+    record = _listed(client, phone, agent.agent_id, phone_token)[phone.key.public_key.hex()]
+
+    assert listed_agent["supports_approval_tickets"] is True
+    assert [(a.agent_id, a.order) for a in linked.agents] == [(agent.agent_id, "ticket")]
+    assert held.keys() == {agent.agent_id}
+    assert sessions.status == 200
+    assert (record["added_by"], record["approved_by"], record["platform"], record["name"]) == (
+        "approval", approver.key.public_key.hex(), "ios", phone.name,
+    )
+    # The first open result ok used the ticket up on the device.
+    assert phone.tickets == {}
+
+
+@pytest.mark.parametrize(
+    ("removed", "reason"),
+    [("new_device", "device_removed_later"), ("approver", "approver_not_enrolled")],
+)
+def test_a_ticket_from_before_a_removal_is_refused_with_its_reason(e2e_stack, removed, reason):
+    """The user removes the new device from the account, or the device that
+    approved it, before the new device reached the computer. Its ticket must
+    not enrol it then."""
+    client, agent_id, owner = e2e_stack.client, e2e_stack.agent_id, e2e_stack.device
+    owner_token = client.mint_mobile_token(agent_id, device=owner)
+    approver = MockDevice(name=f"e2e-ticket-approver-{removed}", platform="ios")
+    approver_token = client.mint_mobile_token(agent_id, device=approver)
+    asyncio.run(client.enrol(approver, e2e_stack.enrolment_code(), mobile_token=approver_token))
+    phone = MockDevice(name=f"e2e-ticket-phone-{removed}", platform="android")
+    phone_token = client.mint_mobile_token(agent_id, device=phone)
+
+    _approve_by_ticket(client, agent_id, approver, phone)
+    target = phone if removed == "new_device" else approver
+    removal = asyncio.run(
+        client.secure_request(
+            owner, agent_id, owner_token, "POST", REMOVE,
+            {"device_id": target.device_id, "ordered_at": int(time.time())},
+        )
+    )
+    with pytest.raises(SecureOpenRefused) as refused:
+        asyncio.run(client.secure_connect(phone, agent_id, "requests", phone_token))
+    # The device deleted the refused ticket and comes without one.
+    with pytest.raises(SecureOpenRefused) as without_the_ticket:
+        asyncio.run(client.secure_connect(phone, agent_id, "requests", phone_token))
+
+    assert (removal.status, removal.body) == (200, {"removed": int(removed == "approver")})
+    assert (refused.value.error, refused.value.reason, refused.value.close_code) == (
+        "approval_refused", reason, APPROVAL_REFUSED,
+    )
+    assert phone.tickets == {}
+    assert (without_the_ticket.value.error, without_the_ticket.value.close_code) == (
+        "device_not_enrolled", DEVICE_NOT_ENROLLED,
+    )
+    assert phone.key.public_key.hex() not in _listed(client, owner, agent_id, owner_token)

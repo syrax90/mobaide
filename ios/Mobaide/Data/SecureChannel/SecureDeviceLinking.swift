@@ -4,7 +4,8 @@ import Security
 /// The new device's side of a device approval (PROTOCOL.md, "Secure channel
 /// device approval", "New device"): a link at the relay, an approval code
 /// with a link secret that stays in memory, and the agent keys from the
-/// sealed value, pinned under the signed-in account.
+/// sealed value, pinned under the signed-in account, each with its approval
+/// ticket when the approving device made one.
 ///
 /// A key is pinned only from a value that opened with the link secret and
 /// passed every rule; the relay cannot make or change one.
@@ -54,6 +55,7 @@ struct SecureDeviceLinking: Sendable {
     let orderQueue: SecureOrderQueue
     let transports: SecureTransportFactory
     let requests: SecureRequestRouter
+    let orders: SecureDeviceOrders
     let deviceId: @Sendable () -> String
     let deviceName: @Sendable () -> String
     var randomBytes: @Sendable (Int) -> Data? = SecureDeviceLinking.secureRandomBytes
@@ -96,7 +98,8 @@ struct SecureDeviceLinking: Sendable {
             linkSecret: DeviceLink.hex(secret),
             deviceId: deviceId(),
             platform: DeviceHello.platformIOS,
-            name: DeviceHello.cleanName(deviceName())
+            name: DeviceHello.cleanName(deviceName()),
+            caps: [DeviceLink.ticketCap]
         )
         guard let text = try? code.encoded() else {
             await delete(linkId: created.link_id)
@@ -131,11 +134,10 @@ struct SecureDeviceLinking: Sendable {
         return try? DeviceLink.open(sealed, secret: secret, linkId: link.code.linkId, deviceKey: deviceKey)
     }
 
-    /// Step 4 for one agent. Only the pin of the signed-in account counts;
-    /// pins of other accounts on this device do not. No pin: the key is pinned
-    /// at once. The same key: nothing changes. A different key: the user
-    /// answers first.
-    func pin(_ agent: LinkedAgents.Agent, link: Link, replacing: Bool) async -> PinOutcome {
+    /// Pins one agent. Only the pin of the signed-in account counts. No pin: the key is pinned at
+    /// once. A different key needs the user's yes first, and without it no ticket is stored.
+    /// `failed` also when the ticket was not saved: without it this device cannot enrol.
+    func pin(_ agent: LinkedAgents.Agent, approvedBy: String, link: Link, replacing: Bool) async -> PinOutcome {
         guard let key = DeviceLink.bytes(hex: agent.agentKey), key.count == Noise.dhLength else { return .failed }
         let userId = link.userId
         let current: Data?
@@ -144,7 +146,15 @@ struct SecureDeviceLinking: Sendable {
         } catch {
             return .failed
         }
-        if current == key { return .unchanged }
+        if current == key {
+            guard await rememberOrder(agent, approvedBy: approvedBy, link: link) else { return .failed }
+            if agent.order == .ticket {
+                // The next `requests` connection carries the ticket: an open
+                // one goes, and a hold after `device_not_enrolled` ends.
+                await requests.close(agentId: agent.agentId)
+            }
+            return .unchanged
+        }
         if let current, !replacing {
             return .confirmReplacement(
                 savedFingerprint: SecureChannelKeyring.fingerprint(of: current),
@@ -156,23 +166,45 @@ struct SecureDeviceLinking: Sendable {
             (try? keyring.pinAgentKey(key, userId: userId, agentId: agent.agentId, replacing: replacesPin)) != nil
         }
         guard saved == true else { return .failed }
+        // The ticket is stored before a connection opens with the new pin, so
+        // the first open request to the agent carries it.
+        let remembered = await rememberOrder(agent, approvedBy: approvedBy, link: link)
         transports.rerouteConnections(agentId: agent.agentId)
         await requests.close(agentId: agent.agentId)
-        return .pinned
+        return remembered ? .pinned : .failed
     }
 
-    /// Step 6: an agent whose add order waits in the approving device's queue
-    /// shows "Waiting for the approval" instead of "removed" until it opens.
-    func rememberOrder(_ agent: LinkedAgents.Agent, approvedBy: String, link: Link) async {
+    /// For an agent whose key is pinned now. The ticket of the agent is stored
+    /// next to its pin. An agent whose add order waits in the approving
+    /// device's queue shows "Waiting for the approval" instead of "removed"
+    /// until it opens. False when the ticket was not saved.
+    private func rememberOrder(_ agent: LinkedAgents.Agent, approvedBy: String, link: Link) async -> Bool {
         let userId = link.userId
-        _ = await sessionManager.persistForAccount(expectedUserId: userId) { [orderQueue] in
+        let saved = await sessionManager.persistForAccount(expectedUserId: userId) { [orderQueue, keyring] in
             switch agent.order {
+            case .ticket:
+                try? orderQueue.clearApprovalMark(agentId: agent.agentId, userId: userId)
+                guard let ticket = agent.ticket,
+                      (try? keyring.storeApprovalTicket(
+                          ticket, approvedBy: approvedBy, userId: userId, agentId: agent.agentId
+                      )) != nil
+                else { return false }
             case .queued:
                 try? orderQueue.setApprovalMark(agentId: agent.agentId, approvedBy: approvedBy, userId: userId)
             case .sent:
                 try? orderQueue.clearApprovalMark(agentId: agent.agentId, userId: userId)
             }
+            // The new approval takes the place of one that the computer refused.
+            try? orderQueue.clearApprovalRefusal(agentId: agent.agentId, userId: userId)
+            return true
         }
+        return saved == true || agent.order != .ticket
+    }
+
+    /// After the tickets of an approval were stored: the computers that are
+    /// online get theirs at once.
+    func presentTickets() async {
+        await orders.presentTickets()
     }
 
     /// Step 5, and the cancel action. `204` also for a link that is gone.

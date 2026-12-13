@@ -18,6 +18,11 @@ data class AgentSummaryResponse(
      */
     val supports_device_orders: Boolean = false,
     /**
+     * The build that last connected reads approval tickets. A hint of the
+     * relay: only the agent decides whether a ticket is valid.
+     */
+    val supports_approval_tickets: Boolean = false,
+    /**
      * The wire protocol of the build that last connected, or null when the
      * relay does not know it. A hint only: 8 or higher selects the "Secure
      * this computer" text. It never selects plaintext for a pinned agent.

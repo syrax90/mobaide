@@ -23,7 +23,7 @@ class PendingApproval internal constructor(
     val linkId: String,
     /** When the link ends, on the clock of this device (milliseconds). */
     val expiresAtMs: Long,
-    /** The `MOBAD` text for the QR and the Copy button. It holds the secret. */
+    /** The `MOBAE` text for the QR and the Copy button. It holds the secret. */
     val code: String,
     private val linkSecret: ByteArray,
     /** The public device key of the account that started the link. */
@@ -72,9 +72,10 @@ sealed interface ApprovalPin {
 /**
  * The new device's side of "Secure channel device approval": start a link,
  * show the code, ask for the sealed agent keys, open them with the link
- * secret, and pin each key. A key from an approval is pinned at once: it came
- * from an enrolled device of the account, inside a value that only the link
- * secret opens. It reads the device key and never makes one.
+ * secret, pin each key, and store the approval ticket that came with it. A
+ * key from an approval is pinned at once: it came from an enrolled device of
+ * the account, inside a value that only the link secret opens. It reads the
+ * device key and never makes one.
  */
 class ApprovalRequest(
     private val manager: SecureChannelManager,
@@ -115,6 +116,7 @@ class ApprovalRequest(
                 deviceId = deviceIdentityStore.getOrCreateDeviceId(),
                 platform = DeviceHello.PLATFORM_ANDROID,
                 name = cleanDeviceName(deviceIdentityStore.getDeviceName()),
+                caps = listOf(APPROVAL_CAP_TICKET),
             ),
         )
         // The relay's clock gives the end; a clock that differs from it falls back to the link's 10 minutes.
@@ -146,30 +148,42 @@ class ApprovalRequest(
 
     /**
      * Pins the key of one approved computer for the account that started
-     * [pending]. Only the pin of that account counts: pins of other accounts
-     * on this device do not. [replace] is true only after the user confirmed
-     * that a different pinned key must go, as for a pairing.
+     * [pending], and stores the approval ticket of [agent] in the same write.
+     * Only the pin of that account counts: pins of other accounts on this
+     * device do not. [replace] is true only after the user confirmed that a
+     * different pinned key must go, as for a pairing: a key that the user did
+     * not accept stores no ticket. [approverName] is the device that approved.
      */
     suspend fun pin(
         pending: PendingApproval,
-        agentId: String,
-        agentKeyHex: String,
+        agent: LinkedAgent,
+        approverName: String,
         replace: Boolean,
     ): ApprovalPin = withContext(io) {
         try {
-            val agentKey = agentKeyHex.decodeHex().toByteArray()
+            val agentId = agent.agentId
+            val agentKey = agent.agentKey.decodeHex().toByteArray()
             // Another account signed in since the code was shown: pin nothing.
             if (!manager.deviceKey().publicKey.contentEquals(pending.deviceKey)) {
                 return@withContext ApprovalPin.Failed(ACCOUNT_CHANGED)
             }
+            val ticket = agent.ticket?.takeIf { agent.order == LINK_ORDER_TICKET }
+                ?.let { HeldTicket(it, approverName, nowMs()) }
             val own = manager.pinnedKey(agentId)
-            if (own?.contentEquals(agentKey) == true) return@withContext ApprovalPin.Same
-            if (own != null && !replace) {
+            val same = own?.contentEquals(agentKey) == true
+            if (same && ticket == null) return@withContext ApprovalPin.Same
+            if (own != null && !same && !replace) {
                 return@withContext ApprovalPin.ConfirmReplace(agentKeyFingerprint(own), agentKeyFingerprint(agentKey))
             }
             // The device key is checked again under the manager's lock, at the write.
-            manager.pinForDevice(agentId, agentKey, replace = own != null, devicePublicKey = pending.deviceKey)
-            ApprovalPin.Pinned
+            manager.pinForDevice(
+                agentId,
+                agentKey,
+                replace = own != null && !same,
+                devicePublicKey = pending.deviceKey,
+                ticket = ticket,
+            )
+            if (same) ApprovalPin.Same else ApprovalPin.Pinned
         } catch (e: CancellationException) {
             throw e
         } catch (e: SecureChannelBlockedException) {

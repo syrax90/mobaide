@@ -171,6 +171,55 @@ class SecureChannelKeyStoreTest {
         assertArrayEquals(theirPinnedKey, reopened.pinnedAgentKey(OTHER_USER, "agent-1"))
     }
 
+    private fun SecureChannelKeyStore.ticketsOf(userId: String): Map<String, String> =
+        approvalTickets(userId).mapValues { it.value.ticket }
+
+    @Test
+    fun anApprovalTicket_isStoredOnlyWithAPinThatTheStoreTakes_andGoesAwayWithThatPin() {
+        val store = SecureChannelKeyStore(context)
+        val pinned = agentKey()
+        val other = agentKey()
+        store.pinAgentKey(USER, "agent-1", pinned)
+
+        // The same key was pinned already: the ticket is stored all the same.
+        store.pinAgentKey(USER, "agent-1", pinned, HeldTicket("dGlja2V0LTE", "Pixel 8", 1_700_000_000_000L))
+        val held = SecureChannelKeyStore(context).approvalTickets(USER).getValue("agent-1")
+        assertEquals(
+            listOf("dGlja2V0LTE", "Pixel 8", 1_700_000_000_000L),
+            listOf(held.ticket, held.approved_by, held.stored_at),
+        )
+
+        // A different key needs the answer of the user: neither the key nor its ticket is stored.
+        assertThrows(SecureChannelKeyStoreException::class.java) {
+            store.pinAgentKey(USER, "agent-1", other, HeldTicket("dGlja2V0LTI", "Pixel 8", 1L))
+        }
+        assertArrayEquals(pinned, store.pinnedAgentKey(USER, "agent-1"))
+        assertEquals(mapOf("agent-1" to "dGlja2V0LTE"), store.ticketsOf(USER))
+
+        // The ticket was for the key that goes away.
+        store.replacePinnedAgentKey(USER, "agent-1", other)
+        assertEquals(emptyMap<String, String>(), SecureChannelKeyStore(context).ticketsOf(USER))
+
+        store.replacePinnedAgentKey(USER, "agent-1", pinned, HeldTicket("dGlja2V0LTM", "Pixel 8", 1L))
+        assertEquals(mapOf("agent-1" to "dGlja2V0LTM"), store.ticketsOf(USER))
+        store.unpinAgentKey(USER, "agent-1")
+        assertEquals(emptyMap<String, String>(), SecureChannelKeyStore(context).ticketsOf(USER))
+    }
+
+    @Test
+    fun deleteAccount_removesTheApprovalTicketsOfThatAccountOnly() {
+        val store = SecureChannelKeyStore(context)
+        store.pinAgentKey(OTHER_USER, "agent-1", agentKey(), HeldTicket("dGhlaXJz", "Pixel 7", 1L))
+        store.pinAgentKey(USER, "agent-1", agentKey(), HeldTicket("bWluZS0x", "Pixel 8", 1L))
+        store.pinAgentKey(USER, "agent-2", agentKey(), HeldTicket("bWluZS0y", "Pixel 8", 1L))
+
+        store.deleteAccount(USER)
+
+        val reopened = SecureChannelKeyStore(context)
+        assertEquals(emptyMap<String, String>(), reopened.ticketsOf(USER))
+        assertEquals(mapOf("agent-1" to "dGhlaXJz"), reopened.ticketsOf(OTHER_USER))
+    }
+
     @Test
     fun deletedAccount_getsANewDeviceKey() {
         val store = SecureChannelKeyStore(context)

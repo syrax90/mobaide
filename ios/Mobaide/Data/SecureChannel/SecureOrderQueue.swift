@@ -14,8 +14,9 @@ struct SecureQueuedOrder: Codable, Equatable, Sendable {
 }
 
 /// The per-account state of device management that is not secret: the order
-/// queue, and the agents whose approval is on the way (agent ID to the name of
-/// the approving device). Both live in the keychain items of the secure
+/// queue, the agents whose approval is on the way (agent ID to the name of
+/// the approving device), and the agents that refused an approval ticket
+/// (agent ID to the reason code). All live in the keychain items of the secure
 /// channel, next to the pins, and an explicit sign-out deletes them with the
 /// keys (`SecureChannelKeyStore.deleteAccount`).
 ///
@@ -40,6 +41,7 @@ final class SecureOrderQueue: Sendable {
 
     static func queueItem(_ userId: String) -> String { "order_queue:\(userId)" }
     static func marksItem(_ userId: String) -> String { "approval_marks:\(userId)" }
+    static func refusalsItem(_ userId: String) -> String { "approval_refusals:\(userId)" }
 
     // MARK: - Orders
 
@@ -97,20 +99,42 @@ final class SecureOrderQueue: Sendable {
     }
 
     func setApprovalMark(agentId: String, approvedBy: String, userId: String) throws {
-        try Self.lock.withLock {
-            var marks: [String: String] = try decode(from: Self.marksItem(userId)) ?? [:]
-            guard marks[agentId] != approvedBy else { return }
-            marks[agentId] = approvedBy
-            try save(marks, as: Self.marksItem(userId))
-        }
+        try Self.lock.withLock { try set(approvedBy, for: agentId, in: Self.marksItem(userId)) }
     }
 
     func clearApprovalMark(agentId: String, userId: String) throws {
-        try Self.lock.withLock {
-            var marks: [String: String] = try decode(from: Self.marksItem(userId)) ?? [:]
-            guard marks.removeValue(forKey: agentId) != nil else { return }
-            try save(marks, as: Self.marksItem(userId))
-        }
+        try Self.lock.withLock { try clear(agentId, in: Self.marksItem(userId)) }
+    }
+
+    // MARK: - Approval refused
+
+    /// Agent ID to the reason code of the open result `approval_refused`.
+    /// Only the code is stored, never the ticket.
+    func approvalRefusals(userId: String) throws -> [String: String] {
+        try Self.lock.withLock { try decode(from: Self.refusalsItem(userId)) ?? [:] }
+    }
+
+    func setApprovalRefusal(agentId: String, reason: String, userId: String) throws {
+        try Self.lock.withLock { try set(reason, for: agentId, in: Self.refusalsItem(userId)) }
+    }
+
+    func clearApprovalRefusal(agentId: String, userId: String) throws {
+        try Self.lock.withLock { try clear(agentId, in: Self.refusalsItem(userId)) }
+    }
+
+    /// Call with the lock held.
+    private func set(_ value: String, for agentId: String, in item: String) throws {
+        var values: [String: String] = try decode(from: item) ?? [:]
+        guard values[agentId] != value else { return }
+        values[agentId] = value
+        try save(values, as: item)
+    }
+
+    /// Call with the lock held.
+    private func clear(_ agentId: String, in item: String) throws {
+        var values: [String: String] = try decode(from: item) ?? [:]
+        guard values.removeValue(forKey: agentId) != nil else { return }
+        try save(values, as: item)
     }
 
     // MARK: - Items

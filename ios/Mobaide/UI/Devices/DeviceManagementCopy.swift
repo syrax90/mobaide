@@ -22,12 +22,15 @@ enum DeviceApprovalCopy {
     static let notApprovedTitle = "Not approved"
     static let notFinishedTitle = "Approval not finished"
     static let approved = "Approved"
+    static let carried = "Approved. The device connects when this computer is online."
     static let waiting = "Waits until this computer is online. Keep Mobaide on this phone until then: "
         + "this phone sends the approval."
     static let notIncluded = "Not included. This phone does not use this computer with encryption."
     static let noComputers = "This device has no encrypted computer in your account, so it cannot approve "
         + "another device. Secure a computer on this device first."
     static let notDelivered = "The computers took the new device, but the keys did not reach it. "
+        + "Make a new code on the new device and approve again."
+    static let ticketsNotDelivered = "The approval did not reach the new device. "
         + "Make a new code on the new device and approve again."
     static let linkGone = "The code on the new device expired or was cancelled. Make a new code and try again."
     static let linkUsed = "This code was used already. On the new device, make a new code."
@@ -51,6 +54,8 @@ enum DeviceApprovalCopy {
         case .orderOutOfDate: "Not approved: the order is out of date. Check the clock of this device and of the computer."
         case .removedLater: "Not approved: this computer removed the device at or after the time of this approval. Try again."
         case .notEnrolledHere: "Not approved: this device cannot reach this computer."
+        case .ticketNotMade: "Not approved: this device could not make the approval for this computer."
+        case .ticketNotDelivered: "Not approved: the approval did not reach the new device."
         case .other("device_list_full"): "Not approved: the device list of this computer is full."
         case .other: "Not approved: the computer refused the order."
         }
@@ -105,6 +110,9 @@ enum DeviceLinkCopy {
     static func canUse(_ count: Int) -> String {
         count == 1 ? "This device can now use 1 computer." : "This device can now use \(count) computers."
     }
+
+    static let received = "Approval received."
+    static let connectsWhenOnline = "This device connects to a computer when that computer is online."
 
     static func noComputers(_ approvedBy: String) -> String {
         "\(approvedBy) could not add this device to any computer. \(approvedBy) shows the reason for each computer."

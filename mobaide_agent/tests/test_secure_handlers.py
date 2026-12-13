@@ -29,6 +29,7 @@ from mobaide.relay import secure_handlers
 from mobaide.relay.envelope import CH_CONTROL, CH_SECURE, decode, encode
 from mobaide.relay.secure_handlers import RequestIdMemory
 from mobaide.secure_channel import connections
+from mobaide.secure_channel.approval_ticket import make_ticket
 from mobaide.secure_channel.channel import (
     DeviceHandshake,
     DeviceHello,
@@ -111,7 +112,7 @@ class _Device:
             if message is not None:
                 return message
 
-    async def open(self) -> dict:
+    async def open(self, **request) -> dict:
         notice = {
             "type": "secure_open",
             "connection_id": self.connection_id,
@@ -131,7 +132,7 @@ class _Device:
         self.channel = handshake.finish(
             await asyncio.wait_for(self.tunnel.secure[self.connection_id].get(), _WAIT)
         )
-        await self.send(json.dumps({"device_id": self.device_id}).encode())
+        await self.send(json.dumps({"device_id": self.device_id, **request}).encode())
         return json.loads(await self.receive())
 
     async def request(self, **request) -> dict:
@@ -298,7 +299,7 @@ class TestRequestIdMemory:
 
 
 class TestTunnelAuth:
-    async def test_the_agent_says_that_it_serves_secure_connections_and_takes_device_orders(
+    async def test_the_agent_says_that_it_serves_secure_connections_orders_and_tickets(
         self, agent
     ):
         ws = AsyncMock()
@@ -308,7 +309,8 @@ class TestTunnelAuth:
 
         sent = json.loads(ws.send.call_args[0][0])
         assert sent["capabilities"] == {
-            "secure_channel": True, "device_orders": True, "custom_agent_types": True,
+            "secure_channel": True, "device_orders": True, "approval_tickets": True,
+            "custom_agent_types": True,
         }
 
     async def test_an_agent_without_a_key_store_does_not_and_refuses_a_connection(
@@ -1144,3 +1146,46 @@ class TestOrders:
         # An order that ran keeps its ID: the repeat learns that it ran.
         assert (repeat["status"], repeat["body"]) == (409, {"detail": "duplicate_request"})
         assert newcomer.key.public_key.hex() in DeviceList(agent.state.directory).keys()
+
+
+class TestApprovalTicket:
+    """PROTOCOL.md, "Secure channel approval ticket"."""
+
+    async def test_a_device_that_enrols_with_a_ticket_is_audited_under_the_approving_device(
+        self, agent, monkeypatch
+    ):
+        # The new device presents the ticket, but the user approved it on
+        # another device: the audit line must name that one, as for an add order.
+        audited: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            secure_handlers, "audit_event",
+            lambda action, **fields: audited.append((action, fields)),
+        )
+        approver = agent.device("c1")
+        agent.enrol(approver)
+        newcomer = agent.device("c2", device_id=NEW_DEVICE_ID)
+        ticket = make_ticket(
+            approver_key=approver.key,
+            agent_public_key=agent.state.agent_key.public_key,
+            agent_id=agent.client._config.agent_id,
+            device_key=newcomer.key.public_key,
+            platform="android",
+            device_id=NEW_DEVICE_ID,
+            ordered_at=int(time.time()),
+        )
+
+        opened = await newcomer.open(approval_ticket=ticket)
+
+        assert opened == {"ok": True}
+        assert audited == [
+            (
+                "secure_channel.device_enrolled",
+                {
+                    "actor": f"device:{approver.key.public_key.hex()[:16]}",
+                    "target": "Pixel 8",
+                    "platform": "android",
+                    "added_by": "approval",
+                    "device": f"device:{newcomer.key.public_key.hex()[:16]}",
+                },
+            )
+        ]

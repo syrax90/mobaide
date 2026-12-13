@@ -181,6 +181,7 @@ class TestTunnelAuth:
             "custom_agent_types": True,
             "secure_channel": True,
             "device_orders": True,
+            "approval_tickets": True,
             "strict_mode": True,
         }
 

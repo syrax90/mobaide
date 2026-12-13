@@ -7,7 +7,7 @@
  */
 import { setAgentTransport } from '../api/clients';
 import { useSessionStore } from '../auth/sessionStore';
-import { approvalMarksStore } from './approvalMarks';
+import { APPROVAL_REFUSALS_KEY, approvalMarksStore } from './approvalMarks';
 import { SecureChannelKeyStore } from './keyStore';
 import { orderQueueStore } from './orderQueue';
 import { installOrderQueue } from './orders';
@@ -60,9 +60,9 @@ function openRemovedAgents(key?: string): RemovedAgentsStore | null {
   }
 }
 
-function openApprovalMarks(): ApprovalMarksStore | null {
+function openApprovalMarks(key?: string): ApprovalMarksStore | null {
   try {
-    return approvalMarksStore(localStorage);
+    return approvalMarksStore(localStorage, key);
   } catch {
     return null;
   }
@@ -129,6 +129,7 @@ export function installSecureChannel(): void {
     removedAgents: openRemovedAgents(),
     browsersRefusedAgents: openRemovedAgents(BROWSERS_REFUSED_AGENTS_KEY),
     approvalMarks: openApprovalMarks(),
+    approvalRefusals: openApprovalMarks(APPROVAL_REFUSALS_KEY),
     orderQueue,
   });
   setAgentTransport(secureAgentTransport);

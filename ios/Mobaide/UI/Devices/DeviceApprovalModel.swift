@@ -42,8 +42,7 @@ final class DeviceApprovalModel {
         case .valid(let code):
             step = code.platform == "web" ? .browserWarning(code) : .confirm(code)
         case .invalid:
-            let isApprovalCode = text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(DeviceLink.codeTag + "|")
-            step = .refused(isApprovalCode ? DeviceApprovalCopy.invalidCode : DeviceApprovalCopy.notApprovalCode)
+            step = .refused(DeviceLink.hasCodeTag(text) ? DeviceApprovalCopy.invalidCode : DeviceApprovalCopy.notApprovalCode)
         case .expired:
             step = .refused(DeviceApprovalCopy.expired)
         case .ownKey:

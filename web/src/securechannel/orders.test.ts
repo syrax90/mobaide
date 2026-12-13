@@ -22,10 +22,18 @@ const agent = vi.hoisted(() => ({
   answers: new Map<string, number>(),
   /** When set, the request channel that carries each request instead of `answers`. */
   channel: null as { request: (request: AgentRequest) => Promise<AgentResponse> } | null,
+  /** The agents that this device holds an approval ticket for. */
+  tickets: new Set<string>(),
+  /** Each `requests` connection that was opened only for a ticket. */
+  ticketOpens: [] as string[],
 }));
 
 vi.mock('./requestTransport', () => ({
   onRequestChannelOpen: () => () => undefined,
+  openRequestChannelForTicket: (agentId: string) => {
+    if (agent.tickets.has(agentId)) agent.ticketOpens.push(agentId);
+    return Promise.resolve();
+  },
   sendAgentRequest: (_agentId: string, request: AgentRequest) => {
     const requestId = request.requestId ?? '';
     agent.sent.push(requestId);
@@ -34,7 +42,12 @@ vi.mock('./requestTransport', () => ({
   },
 }));
 
-vi.mock('./runtime', () => ({ signedInUserId: () => USER }));
+vi.mock('./runtime', () => ({
+  signedInUserId: () => USER,
+  anyApprovalTicketHeld: () => agent.tickets.size > 0,
+  holdsApprovalTicket: (agentId: string) => agent.tickets.has(agentId),
+  onApprovalTicketsChange: () => () => undefined,
+}));
 
 const { MAX_QUEUED_ORDERS, ORDER_PATHS, orderQueueStore } = await import('./orderQueue');
 const { flushOrders, installOrderQueue, sendOrder } = await import('./orders');
@@ -100,6 +113,8 @@ beforeEach(() => {
   agent.sent.length = 0;
   agent.answers.clear();
   agent.channel = null;
+  agent.tickets.clear();
+  agent.ticketOpens.length = 0;
   store = orderQueueStore(fakeStorage());
   installOrderQueue(store);
 });
@@ -224,5 +239,31 @@ describe('order queue watcher', () => {
     expect(afterRetry).toEqual(['r-1', 'r-1']);
     expect(agent.sent).toEqual(['r-1', 'r-1']);
     expect(queued()).toEqual(['r-1']);
+  });
+
+  it('opens the requests connection for a held approval ticket when the agent comes online, and again each 30 s until the ticket is gone', async () => {
+    agent.tickets.add('agent-1');
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    client.setQueryData(queryKeys.agents(), agentList(false));
+
+    const stop = watchAgentListForOrders(client);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS * 2);
+    const whileOffline = [...agent.ticketOpens];
+    client.setQueryData(queryKeys.agents(), agentList(true));
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS - 1);
+    const whenOnline = [...agent.ticketOpens];
+    await vi.advanceTimersByTimeAsync(1);
+    const afterRetry = [...agent.ticketOpens];
+    // The agent took the ticket.
+    agent.tickets.clear();
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS * 3);
+    stop();
+
+    expect(whileOffline).toEqual([]);
+    expect(whenOnline).toEqual(['agent-1']);
+    expect(afterRetry).toEqual(['agent-1', 'agent-1']);
+    expect(agent.ticketOpens).toEqual(['agent-1', 'agent-1']);
+    // A ticket is no order: nothing goes out on the order paths.
+    expect(agent.sent).toEqual([]);
   });
 });

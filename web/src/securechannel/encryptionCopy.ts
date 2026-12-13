@@ -1,3 +1,5 @@
+import type { ApprovalRefusalReason } from './runtime';
+
 /**
  * The text of each encryption state of a computer. Android, iOS and web show
  * the same words (PROTOCOL.md "Secure channel client rules").
@@ -48,6 +50,11 @@ export const ENCRYPTION_COPY = {
   browsersRefusedStepComputer: 'Or run on the computer:',
   browsersAllowCommand: 'mobaide-agent devices browsers allow',
   approvalPending: 'Waiting for the approval to reach this computer.',
+  /** This device holds an approval ticket, and the computer is too old to read one. */
+  approvalNeedsUpdate: 'Update Mobaide on this computer.',
+  /** Under the reason of a refused approval: the two ways in. */
+  approvalRefusedDetail:
+    'Approve this browser again from a phone that this computer already accepts, or run mobaide-agent devices add on the computer, then paste the code line here or open its link.',
   approveFromOtherDevice: 'Approve from another device',
   /** The first option of "Secure this computer" in a browser. */
   approveThisBrowser: 'Approve this browser from your phone',
@@ -64,6 +71,32 @@ export const ENCRYPTION_COPY = {
   strictRequiredBrowsersNote:
     'If this computer refuses browsers, first turn on Allow browsers from a phone, or run mobaide-agent devices browsers allow on the computer.',
 } as const;
+
+/**
+ * While this device holds an approval ticket for a computer (PROTOCOL.md
+ * "Secure channel device approval", new device step 7). The device brings the
+ * ticket itself, so nothing here says that Mobaide must stay on the approving
+ * device.
+ */
+export function approvedByTicketLine(approverName: string, online: boolean): string {
+  return online
+    ? `Approved by ${approverName}. Connecting…`
+    : `Approved by ${approverName}. Waiting for this computer to come online.`;
+}
+
+/** The reason of the open result `approval_refused`, in plain words (PROTOCOL.md "Secure channel approval ticket"). */
+export const APPROVAL_REFUSED_COPY: Readonly<Record<ApprovalRefusalReason, string>> = {
+  approver_not_enrolled: "The device that approved this one is no longer on this computer's list.",
+  approver_is_browser: 'A browser cannot approve a device.',
+  order_out_of_date: 'The approval is too old.',
+  device_removed_later: 'This device was removed from this computer after the approval.',
+  ticket_invalid: 'This computer did not accept the approval.',
+};
+
+/** Under "Update Mobaide on this computer", while this device holds a ticket that the computer cannot read. */
+export function approvalNeedsUpdateDetail(approverName: string): string {
+  return `${approverName} approved this browser, but this computer runs a Mobaide that cannot read the approval. After the update, this browser connects by itself. Or run mobaide-agent devices add on the computer, then paste the code line here or open its link.`;
+}
 
 /** Under "Waiting for the approval to reach this computer". */
 export function approvalPendingDetail(approverName: string): string {
@@ -232,6 +265,8 @@ export const GET_APPROVAL_COPY = {
   pinFailed: 'Could not save the key',
   ready: 'Ready',
   checking: 'Checking the approval…',
+  /** The title when this device brings every approval itself: each row shows how far it is. */
+  received: 'Approval received.',
   signedOut: 'Sign in again, then try again.',
 } as const;
 

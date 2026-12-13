@@ -28,6 +28,12 @@ sealed interface ApprovalCodeCheck {
 
 enum class ComputerApprovalStatus {
     APPROVED,
+
+    /**
+     * The new device got an approval ticket for the computer and brings it
+     * there itself. No order went out and none waits on this device.
+     */
+    TICKET,
     WAITING,
     BROWSERS_REFUSED,
     UPDATE_COMPUTER,
@@ -37,7 +43,7 @@ enum class ComputerApprovalStatus {
     NOT_INCLUDED,
 }
 
-/** What one computer did with the add order. [detail] is set for [ComputerApprovalStatus.FAILED]. */
+/** What the approval did for one computer. [detail] is set for [ComputerApprovalStatus.FAILED]. */
 data class ComputerApproval(
     val agentId: String,
     val agentName: String,
@@ -53,15 +59,18 @@ sealed interface ApprovalResult {
 
     data class Failed(val message: String, val computers: List<ComputerApproval> = emptyList()) : ApprovalResult
 
-    /** Orders went out or wait in the queue, but the relay did not take the sealed keys. */
+    /** Add orders went out or wait in the queue, but the relay did not take the sealed keys. */
     data class KeysNotDelivered(val computers: List<ComputerApproval>) : ApprovalResult
 }
 
 /**
  * The approving device's side of "Secure channel device approval": check the
- * code, send an add order to each computer of the account that this device
- * has a pinned key for (or queue it), seal those keys with the link secret of
- * the code, and leave the sealed value at the relay.
+ * code, then handle each computer of the account that this device has a
+ * pinned key for. A computer that reads approval tickets gets none of this
+ * device's work: the new device gets a ticket for it and brings it there
+ * itself. Another computer gets an add order, sent now or queued. Then seal
+ * the keys and the tickets with the link secret of the code, and leave the
+ * sealed value at the relay.
  *
  * The code and its secret go nowhere else: not to a log and not to storage.
  */
@@ -111,7 +120,7 @@ class DeviceApproval(
 
     private suspend fun run(code: ApprovalCode, orderedAt: Long): ApprovalResult {
         // An approving device must be able to read its keys.
-        manager.deviceKey()
+        val approverKey = manager.deviceKey()
         try {
             agentRepository.refreshAgents()
         } catch (e: CancellationException) {
@@ -131,9 +140,11 @@ class DeviceApproval(
             .filter { it.agent_id !in pinnedIds && (it.agent_protocol_version ?: 0) >= SECURE_CHANNEL_MIN_AGENT_PROTOCOL }
             .map { ComputerApproval(it.agent_id, it.name, ComputerApprovalStatus.NOT_INCLUDED) }
 
-        // An agent whose open result says that this device cannot use it gets no order.
+        // An agent whose open result says that this device cannot use it gets no ticket and no order.
         val before = manager.snapshot.value
-        val (blockedBefore, reachable) = agents.partition { (agent, _) -> before.cannotUse(agent.agent_id) }
+        val (blockedBefore, usable) = agents.partition { (agent, _) -> before.cannotUse(agent.agent_id) }
+        // The caps come from the code in hand, the capability of the agent from the list of the relay.
+        val (ticketed, reachable) = usable.partition { (agent, _) -> code.readsTickets && agent.supports_approval_tickets }
 
         val order = buildJsonObject {
             put("device_key", code.deviceKey)
@@ -157,6 +168,20 @@ class DeviceApproval(
         for ((agent, _) in blockedBefore) {
             computers += ComputerApproval(agent.agent_id, agent.name, ComputerApprovalStatus.FAILED, NOT_ENROLLED_HERE)
         }
+        // A ticket needs no connection: the agent can be offline. No order goes out and none is queued.
+        val newDeviceKey = code.deviceKey.decodeHex().toByteArray()
+        for ((agent, key) in ticketed) {
+            val ticket = try {
+                makeApprovalTicket(
+                    approverKey, key, agent.agent_id, newDeviceKey, code.platform, code.deviceId, orderedAt,
+                )
+            } catch (e: NoiseException) {
+                computers += ComputerApproval(agent.agent_id, agent.name, ComputerApprovalStatus.FAILED, TICKET_FAILED)
+                continue
+            }
+            computers += ComputerApproval(agent.agent_id, agent.name, ComputerApprovalStatus.TICKET)
+            linked += LinkedAgent(agent.agent_id, key.toByteString().hex(), LINK_ORDER_TICKET, ticket)
+        }
         for ((agent, key, result, requestId) in outcomes) {
             val (status, detail) = statusOf(result)
             // The attempt showed that this device cannot use the agent: the order leaves the queue.
@@ -179,7 +204,7 @@ class DeviceApproval(
             LinkedAgents(cleanDeviceName(deviceIdentityStore.getDeviceName()), DeviceHello.PLATFORM_ANDROID, linked),
             linkSecret = code.linkSecret.decodeHex().toByteArray(),
             linkId = code.linkId,
-            deviceKey = code.deviceKey.decodeHex().toByteArray(),
+            deviceKey = newDeviceKey,
         )
         try {
             centralApi.sealDeviceLink(userIdentityStore.requireAccessToken(), code.linkId, sealed)
@@ -198,8 +223,21 @@ class DeviceApproval(
         return ApprovalResult.Done(computers)
     }
 
-    private fun sealFailed(message: String, linked: List<LinkedAgent>, computers: List<ComputerApproval>) =
-        if (linked.isEmpty()) ApprovalResult.Failed(message, computers) else ApprovalResult.KeysNotDelivered(computers)
+    // A ticket that did not reach the new device approved nothing. An add order that went out did.
+    private fun sealFailed(message: String, linked: List<LinkedAgent>, computers: List<ComputerApproval>): ApprovalResult {
+        val result = computers.map {
+            if (it.status == ComputerApprovalStatus.TICKET) {
+                it.copy(status = ComputerApprovalStatus.FAILED, detail = TICKET_NOT_DELIVERED)
+            } else {
+                it
+            }
+        }
+        return if (linked.any { it.order != LINK_ORDER_TICKET }) {
+            ApprovalResult.KeysNotDelivered(result)
+        } else {
+            ApprovalResult.Failed(message, result)
+        }
+    }
 
     private fun statusOf(result: OrderResult): Pair<ComputerApprovalStatus, String?> = when (result) {
         OrderResult.Queued -> ComputerApprovalStatus.WAITING to null
@@ -230,9 +268,14 @@ class DeviceApproval(
         val requestId: String,
     )
 
-    /** Removed from the agent, its key changed, or this device's own approval is on the way to it. */
+    /**
+     * Removed from the agent, its key changed, or this device's own approval
+     * is on the way to it: a queued order, or a ticket of its own that the
+     * agent did not take yet or refused.
+     */
     private fun SecureChannelSnapshot.cannotUse(agentId: String): Boolean =
-        agentId in removed || agentId in keyChanged || agentId in approvalPending
+        agentId in removed || agentId in keyChanged || agentId in approvalPending ||
+            agentId in approvalTickets || agentId in approvalRefused
 
     companion object {
         /** A code whose time passed this long ago is refused. */
@@ -252,6 +295,8 @@ class DeviceApproval(
             "Make a new code on the new device."
         const val LINK_USED = "This approval code was used already. Make a new code on the new device."
         const val NOT_ENROLLED_HERE = "This device cannot reach this computer."
+        const val TICKET_FAILED = "The approval for this computer could not be made."
+        const val TICKET_NOT_DELIVERED = "The approval did not reach the new device."
         const val DEVICE_LIST_FULL = "This computer has the most devices it allows. Remove one first."
         const val REFUSED = "The computer refused the new device."
         const val BROWSERS_CANNOT_APPROVE = "This computer lists this device as a browser, and a browser cannot approve."

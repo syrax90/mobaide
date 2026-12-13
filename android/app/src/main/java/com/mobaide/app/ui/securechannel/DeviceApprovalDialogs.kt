@@ -250,7 +250,7 @@ private fun ResultDialog(
     )
 }
 
-/** One line for each computer: its name and what it did with the add order. */
+/** One line for each computer: its name and what the approval did for it. */
 @Composable
 fun ComputerApprovalList(computers: List<ComputerApproval>, modifier: Modifier = Modifier) {
     Column(modifier = modifier.testTag("approval_results"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -261,7 +261,7 @@ fun ComputerApprovalList(computers: List<ComputerApproval>, modifier: Modifier =
                     text = approvalStatusText(computer),
                     style = MaterialTheme.typography.bodySmall,
                     color = when (computer.status) {
-                        ComputerApprovalStatus.APPROVED -> MaterialTheme.pixel.ok
+                        ComputerApprovalStatus.APPROVED, ComputerApprovalStatus.TICKET -> MaterialTheme.pixel.ok
                         ComputerApprovalStatus.WAITING -> MaterialTheme.pixel.warning
                         ComputerApprovalStatus.NOT_INCLUDED -> MaterialTheme.colorScheme.onSurfaceVariant
                         else -> MaterialTheme.colorScheme.error
@@ -273,9 +273,13 @@ fun ComputerApprovalList(computers: List<ComputerApproval>, modifier: Modifier =
     }
 }
 
-/** "Approval sent" when at least one computer took the new device or waits for it. */
+/** "Approval sent" when at least one computer took the new device, waits for it, or gets its ticket. */
 internal fun approvalTitle(computers: List<ComputerApproval>): String =
-    if (computers.any { it.status == ComputerApprovalStatus.APPROVED || it.status == ComputerApprovalStatus.WAITING }) {
+    if (computers.any {
+            it.status == ComputerApprovalStatus.APPROVED || it.status == ComputerApprovalStatus.WAITING ||
+                it.status == ComputerApprovalStatus.TICKET
+        }
+    ) {
         DeviceApprovalCopy.RESULT_TITLE
     } else {
         DeviceApprovalCopy.FAILED_TITLE
@@ -283,6 +287,7 @@ internal fun approvalTitle(computers: List<ComputerApproval>): String =
 
 fun approvalStatusText(computer: ComputerApproval): String = when (computer.status) {
     ComputerApprovalStatus.APPROVED -> DeviceApprovalCopy.STATUS_APPROVED
+    ComputerApprovalStatus.TICKET -> DeviceApprovalCopy.STATUS_TICKET
     ComputerApprovalStatus.WAITING -> DeviceApprovalCopy.STATUS_WAITING
     ComputerApprovalStatus.BROWSERS_REFUSED -> DeviceApprovalCopy.STATUS_BROWSERS_REFUSED
     ComputerApprovalStatus.UPDATE_COMPUTER -> DeviceApprovalCopy.STATUS_UPDATE_COMPUTER
@@ -291,7 +296,7 @@ fun approvalStatusText(computer: ComputerApproval): String = when (computer.stat
 }
 
 private val previewComputers = listOf(
-    ComputerApproval("a1", "Work laptop", ComputerApprovalStatus.APPROVED),
+    ComputerApproval("a1", "Work laptop", ComputerApprovalStatus.TICKET),
     ComputerApproval("a2", "Home desktop", ComputerApprovalStatus.WAITING),
     ComputerApproval("a3", "Build box", ComputerApprovalStatus.BROWSERS_REFUSED),
 )

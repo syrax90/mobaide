@@ -202,10 +202,15 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         isinstance(capabilities, dict)
         and capabilities.get("device_orders") is True
     )
+    supports_approval_tickets = (
+        isinstance(capabilities, dict)
+        and capabilities.get("approval_tickets") is True
+    )
     await db.update_agent_handshake_info(
         agent_id, reported_version, client_protocol_version,
         supports_uninstall=supports_uninstall,
         supports_device_orders=supports_device_orders,
+        supports_approval_tickets=supports_approval_tickets,
     )
 
     manifest_record = _read_manifest(websocket.app)

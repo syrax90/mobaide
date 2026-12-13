@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.google.android.gms.common.moduleinstall.ModuleInstall
 import com.mobaide.app.data.securechannel.APPROVAL_CODE_TAG
+import com.mobaide.app.data.securechannel.APPROVAL_CODE_TAG_CAPS
 import com.mobaide.app.data.securechannel.isValidAgentId
 import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -117,8 +118,12 @@ fun parsePairingCode(raw: String): ParsedQrPairingPayload? {
     return parseMoba1(text) ?: parseMoba2(text)
 }
 
-/** True for the text of a device approval code (`MOBAD`): it goes to the approval flow, not to a pairing. */
-fun isApprovalCodeText(raw: String): Boolean = raw.trim().startsWith(APPROVAL_CODE_TAG + "|")
+/**
+ * True for the text of a device approval code (`MOBAE`, or the `MOBAD` of an
+ * older client): it goes to the approval flow, not to a pairing.
+ */
+fun isApprovalCodeText(raw: String): Boolean =
+    raw.trim().let { it.startsWith("$APPROVAL_CODE_TAG_CAPS|") || it.startsWith("$APPROVAL_CODE_TAG|") }
 
 class QrScanLauncher internal constructor(
     private val scanner: GmsBarcodeScanner,

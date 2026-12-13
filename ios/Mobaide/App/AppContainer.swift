@@ -516,6 +516,7 @@ final class AppContainer {
                 orderQueue: secureOrderQueue,
                 transports: secureTransports,
                 requests: secureRequests,
+                orders: secureDeviceOrders,
                 deviceId: { [deviceIdentityStore] in deviceIdentityStore.getOrCreateDeviceId() },
                 deviceName: { [deviceIdentityStore] in deviceIdentityStore.getDeviceName() }
             ),

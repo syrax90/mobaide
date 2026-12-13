@@ -121,6 +121,9 @@ class AgentSummary(BaseModel):
     # Whether the build that last connected takes secure channel device
     # orders; clients send and queue no order to an agent without it.
     supports_device_orders: bool = False
+    # Whether the build that last connected reads approval tickets; an
+    # approving phone then gives the new device a ticket and sends no order.
+    supports_approval_tickets: bool = False
 
 
 class ReregisterAgentResponse(BaseModel):

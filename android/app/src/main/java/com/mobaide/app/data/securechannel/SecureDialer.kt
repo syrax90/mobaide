@@ -27,8 +27,19 @@ class SecureDialer(
         when (val keys = manager.lookup(agentId)) {
             AgentKeyLookup.NotPinned -> null
             is AgentKeyLookup.Blocked -> throw SecureChannelBlockedException(keys.reason)
-            is AgentKeyLookup.Pinned -> build(agentId, purpose, sessionId, keys.deviceKey, keys.agentKey, null)
+            // While the account holds an approval ticket for the agent, each requests connection brings it.
+            is AgentKeyLookup.Pinned -> build(
+                agentId, purpose, sessionId, keys.deviceKey, keys.agentKey, null,
+                approvalTicket = keys.approvalTicket.takeIf { purpose == Purpose.REQUESTS },
+            )
         }
+
+    /**
+     * True while an approval ticket waits for the agent: the `requests`
+     * connection completes with the ticket before any other connection to
+     * that agent opens.
+     */
+    fun holdsApprovalTicket(agentId: String): Boolean = manager.holdsApprovalTicket(agentId)
 
     /**
      * The values of the one connection that enrols this device with the agent
@@ -46,6 +57,7 @@ class SecureDialer(
         deviceKey: X25519KeyPair,
         agentKey: ByteArray,
         pairingSecret: String?,
+        approvalTicket: String? = null,
     ) = SecureConnectionParams(
         purpose = purpose,
         agentId = agentId,
@@ -55,6 +67,7 @@ class SecureDialer(
         hello = DeviceHello(cleanDeviceName(deviceIdentityStore.getDeviceName())),
         deviceId = relayDeviceId(),
         pairingSecret = pairingSecret,
+        approvalTicket = approvalTicket,
     )
 
     /** The UUID that the app sends to the relay as `mobile_device_id`. */

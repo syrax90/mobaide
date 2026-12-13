@@ -24,6 +24,7 @@ class DeviceLinkVectorTest {
         val device_id: String,
         val platform: String,
         val device_name: String,
+        val caps: List<String>,
     )
 
     @Serializable
@@ -36,6 +37,7 @@ class DeviceLinkVectorTest {
         val device_id: String,
         val platform: String,
         val device_name: String,
+        val caps: List<String>,
         val expect: String,
     )
 
@@ -46,7 +48,7 @@ class DeviceLinkVectorTest {
     private data class ApprovedBy(val name: String, val platform: String)
 
     @Serializable
-    private data class AgentEntry(val agent_id: String, val agent_key: String, val order: String)
+    private data class AgentEntry(val agent_id: String, val agent_key: String, val order: String, val ticket: String? = null)
 
     @Serializable
     private data class Linked(val approved_by: ApprovedBy, val agents: List<AgentEntry>)
@@ -85,11 +87,11 @@ class DeviceLinkVectorTest {
     private fun String.bytes(): ByteArray = decodeHex().toByteArray()
 
     private fun ApprovalCode.fields() =
-        CodeFields(linkId, expUnix, deviceKey, linkSecret, deviceId, platform, name)
+        CodeFields(linkId, expUnix, deviceKey, linkSecret, deviceId, platform, name, caps)
 
     private fun LinkedAgents.json() = Linked(
         ApprovedBy(approvedByName, approvedByPlatform),
-        agents.map { AgentEntry(it.agentId, it.agentKey, it.order) },
+        agents.map { AgentEntry(it.agentId, it.agentKey, it.order, it.ticket) },
     )
 
     @Test
@@ -104,6 +106,7 @@ class DeviceLinkVectorTest {
                 case.device_id,
                 case.platform,
                 case.device_name,
+                case.caps,
             )
 
             assertEquals(case.name, case.expect, encodeApprovalCode(code))

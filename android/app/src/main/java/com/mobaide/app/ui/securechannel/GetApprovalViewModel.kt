@@ -8,6 +8,7 @@ import com.mobaide.app.data.securechannel.ApprovalPoll
 import com.mobaide.app.data.securechannel.ApprovalRequest
 import com.mobaide.app.data.securechannel.ApprovalStart
 import com.mobaide.app.data.securechannel.LINK_ORDER_QUEUED
+import com.mobaide.app.data.securechannel.LINK_ORDER_TICKET
 import com.mobaide.app.data.securechannel.LinkedAgents
 import com.mobaide.app.data.securechannel.PendingApproval
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -39,8 +40,11 @@ sealed interface GetApprovalUiState {
     ) : GetApprovalUiState
 
     /**
-     * [computers] got a key and took the approval: usable now. [waiting] got a
-     * key, but the approval still waits in the queue of the approving device.
+     * [computers] got a key and took the approval. For [carried] computers
+     * this device holds an approval ticket: it connects when such a computer
+     * is online, and the computer can still refuse the ticket, so they are
+     * not in [computers]. [waiting] got a key, but the approval still waits
+     * in the queue of the approving device.
      * [shared] is the number of computers in the approval. [error] tells why a
      * key could not be saved.
      */
@@ -50,6 +54,7 @@ sealed interface GetApprovalUiState {
         val approverName: String,
         val waiting: Int,
         val error: String? = null,
+        val carried: Int = 0,
     ) : GetApprovalUiState
 
     data object Expired : GetApprovalUiState
@@ -62,7 +67,7 @@ sealed interface GetApprovalUiState {
 
 /**
  * "Approve from another device" on the new device: show the approval code,
- * wait for the approval, and pin the keys that it brings. The relay must be
+ * wait for the approval, and pin the keys and store the tickets that it brings. The relay must be
  * asked every 2 seconds (PROTOCOL.md, "Secure channel device approval"): no
  * event tells that a link is ready.
  */
@@ -163,9 +168,10 @@ class GetApprovalViewModel @Inject constructor(
         val names = agentRepository.observeAgents().value.associate { it.agent_id to it.name }
         var computers = 0
         var waiting = 0
+        var carried = 0
         var error: String? = null
         for (agent in linked.agents) {
-            var result = request.pin(link, agent.agentId, agent.agentKey, replace = false)
+            var result = request.pin(link, agent, linked.approvedByName, replace = false)
             if (result is ApprovalPin.ConfirmReplace) {
                 val answer = CompletableDeferred<Boolean>()
                 replaceAnswer = answer
@@ -178,14 +184,17 @@ class GetApprovalViewModel @Inject constructor(
                 replaceAnswer = null
                 _state.value = GetApprovalUiState.Checking
                 if (!replace) continue
-                result = request.pin(link, agent.agentId, agent.agentKey, replace = true)
+                result = request.pin(link, agent, linked.approvedByName, replace = true)
             }
             when (result) {
-                ApprovalPin.Pinned, ApprovalPin.Same -> {
-                    if (agent.order == LINK_ORDER_QUEUED) {
+                ApprovalPin.Pinned, ApprovalPin.Same -> when (agent.order) {
+                    LINK_ORDER_QUEUED -> {
                         request.markWaiting(link, agent.agentId, linked.approvedByName)
                         waiting++
-                    } else {
+                    }
+                    // The ticket was stored with the pin: this device brings it to the computer.
+                    LINK_ORDER_TICKET -> carried++
+                    else -> {
                         if (result == ApprovalPin.Same) request.forgetFaults(link, agent.agentId)
                         computers++
                     }
@@ -202,6 +211,7 @@ class GetApprovalViewModel @Inject constructor(
             approverName = linked.approvedByName,
             waiting = waiting,
             error = error,
+            carried = carried,
         )
     }
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -579,13 +580,15 @@ def build_record_vectors() -> dict:
 
 DEVICE_LINK_DESCRIPTION = (
     "Mobaide device approval vectors (PROTOCOL.md, 'Secure channel device "
-    "approval'). code_encode_cases: encode the fields into the MOBAD text "
-    "'expect' (device_name is the name before base64url). code_parse_cases: "
-    "parse 'raw'; 'expect' is the parsed fields, or null when a client must "
-    "refuse the text. seal_cases: the approving device seals plaintext_json "
+    "approval'). code_encode_cases: encode the fields into the MOBAE text "
+    "'expect' (device_name is the name before base64url, caps the names of "
+    "the ninth field). code_parse_cases: parse 'raw', a MOBAE or a MOBAD text; "
+    "'expect' is the parsed fields (caps is empty for MOBAD), or null when a "
+    "client must refuse the text. seal_cases: the approving device seals plaintext_json "
     "(the exact UTF-8 bytes) with link_secret_hex as the AES-256-GCM key, "
     "nonce_hex, and the associated data of link_id and device_key_hex; the "
-    "result is 'sealed'; the new device opens 'sealed' and gets 'expect'. "
+    "result is 'sealed'; the new device opens 'sealed' and gets 'expect' "
+    "(an agent has 'ticket' only with the order ticket). "
     "rejected_sealed: the new device must refuse 'sealed' for link_id, "
     "device_key_hex and link_secret_hex, and pin nothing."
 )
@@ -598,6 +601,27 @@ LINK_NONCE = _secret("link nonce")[:12]
 NEW_DEVICE = _key("new device static")
 OTHER_AGENT_ID = "agent-test-0002"
 
+APPROVAL_TICKET_DESCRIPTION = (
+    "Mobaide approval ticket vectors (PROTOCOL.md, 'Secure channel approval "
+    "ticket'). ticket_keys: X25519 of private_key_hex and public_key_hex gives "
+    "shared_secret_hex, and HKDF-SHA256 of it gives ticket_key_hex; the approving "
+    "device and the agent get the same key. tickets: the approving device with "
+    "approver_private_hex makes 'ticket' for agent_id, agent_public_hex and "
+    "device_key_hex from platform, device_id and ordered_at, with nonce_hex; "
+    "plaintext_json is the exact UTF-8 plaintext and associated_data_hex the "
+    "associated data; the new device sends 'open_request' on its requests "
+    "connection. agent_cases (agent side only): an agent with agent_id and "
+    "agent_private_hex, the clock 'now' (Unix seconds), the device list "
+    "'devices', the removal records 'removals' and the setting refuse_browsers "
+    "gets 'open_request' on a requests connection from the device key "
+    "device_key_hex, which is not on the list, with the platform hello_platform "
+    "in its hello; it answers the open result 'expect'."
+)
+TICKET_NONCE = _secret("ticket nonce")[:12]
+TICKET_NOW = 1_700_000_000
+OTHER_DEVICE = _key("other device static")
+OTHER_DEVICE_ID = "00000000-0000-4000-8000-000000000002"
+
 
 def build_device_link_vectors() -> dict:
     from mobaide.secure_channel.device_link import (
@@ -606,6 +630,7 @@ def build_device_link_vectors() -> dict:
         LinkedAgents,
         b64url_encode,
         encode_approval_code,
+        linked_agent_json,
         linked_agents_json,
         open_linked_agents,
         parse_approval_code,
@@ -624,25 +649,34 @@ def build_device_link_vectors() -> dict:
             "device_id": code.device_id,
             "platform": code.platform,
             "device_name": code.name,
+            "caps": list(code.caps),
         }
 
+    ticket = ("ticket",)
     codes = [
-        ("web_browser", ApprovalCode(LINK_ID, 1_700_000_600, device_key_hex, secret_hex, DEVICE_ID, "web", "Chrome on Mac")),
-        ("unicode_name", ApprovalCode(LINK_ID, 1_700_000_600, device_key_hex, secret_hex, DEVICE_ID, "android", "Pixel 8 · Ünïcode 🚀")),
-        ("name_with_bar", ApprovalCode(LINK_ID, 1_700_000_600, device_key_hex, secret_hex, DEVICE_ID, "ios", "Anna|iPhone")),
+        ("web_browser", ApprovalCode(LINK_ID, 1_700_000_600, device_key_hex, secret_hex, DEVICE_ID, "web", "Chrome on Mac", ticket)),
+        ("unicode_name", ApprovalCode(LINK_ID, 1_700_000_600, device_key_hex, secret_hex, DEVICE_ID, "android", "Pixel 8 · Ünïcode 🚀", ticket)),
+        ("name_with_bar", ApprovalCode(LINK_ID, 1_700_000_600, device_key_hex, secret_hex, DEVICE_ID, "ios", "Anna|iPhone", ticket)),
+        ("two_caps", ApprovalCode(LINK_ID, 1_700_000_600, device_key_hex, secret_hex, DEVICE_ID, "ios", "iPhone", ("ticket", "later_2"))),
     ]
     encode_cases = []
     for name, code in codes:
         case = {"name": name, **code_fields(code), "expect": encode_approval_code(code)}
         encode_cases.append(case)
 
-    good = encode_approval_code(codes[0][1])
+    # The rules of the first eight fields are the same for both tags. Their
+    # cases use the code of older clients, which has no ninth field.
+    good_caps = encode_approval_code(codes[0][1])
+    good = encode_approval_code(replace(codes[0][1], caps=()))
     parts = good.split("|")
 
     def with_part(index: int, value: str) -> str:
         changed = list(parts)
         changed[index] = value
         return "|".join(changed)
+
+    def with_caps(value: str) -> str:
+        return "|".join([*good_caps.split("|")[:8], value])
 
     def parse_case(name: str, raw: str) -> dict:
         parsed = parse_approval_code(raw)
@@ -654,9 +688,25 @@ def build_device_link_vectors() -> dict:
 
     lettered_device_id = "0a1b2c3d-4e5f-4a6b-8c7d-8e9fa0b1c2d3"
     parse_cases = [
-        parse_case("web_browser", good),
+        parse_case("web_browser", good_caps),
         parse_case("unicode_name", encode_cases[1]["expect"]),
         parse_case("name_with_bar", encode_cases[2]["expect"]),
+        parse_case("two_caps", encode_cases[3]["expect"]),
+        parse_case("caps_without_ticket", with_caps("later_2")),
+        parse_case("eight_caps", with_caps(",".join(f"cap{i}" for i in range(8)))),
+        parse_case("cap_of_16_characters", with_caps("ticket,abcdefghij012345")),
+        parse_case("older_code_without_caps", good),
+        parse_case("caps_empty", with_caps("")),
+        parse_case("caps_upper_case", with_caps("Ticket")),
+        parse_case("caps_name_twice", with_caps("ticket,ticket")),
+        parse_case("caps_comma_at_the_end", with_caps("ticket,")),
+        parse_case("caps_with_space", with_caps("ticket, later_2")),
+        parse_case("cap_of_17_characters", with_caps("abcdefghij0123456")),
+        parse_case("nine_caps", with_caps(",".join(f"cap{i}" for i in range(9)))),
+        parse_case("caps_tag_with_eight_fields", "|".join(good_caps.split("|")[:8])),
+        parse_case("caps_tag_with_ten_fields", good_caps + "|ticket"),
+        parse_case("older_tag_with_caps", "|".join(["MOBAD", *good_caps.split("|")[1:]])),
+        parse_case("lower_case_caps_tag", "|".join(["mobae", *good_caps.split("|")[1:]])),
         parse_case("device_id_upper_case_reads_lower", with_part(5, lettered_device_id.upper())),
         parse_case("negative_exp_unix", with_part(2, "-5")),
         parse_case("exp_unix_zero", with_part(2, "0")),
@@ -699,6 +749,15 @@ def build_device_link_vectors() -> dict:
     )
     none_linked = LinkedAgents("Firefox", "web", ())
     device_key = NEW_DEVICE.public_key
+    ticket_text = _ticket(AGENT_ID, AGENT_STATIC, "web")
+    ticket_linked = LinkedAgents(
+        approved_by_name="Pixel 8",
+        approved_by_platform="android",
+        agents=(
+            LinkedAgent(AGENT_ID, AGENT_STATIC.public_key.hex(), "ticket", ticket_text),
+            LinkedAgent(OTHER_AGENT_ID, OTHER_AGENT_STATIC.public_key.hex(), "queued"),
+        ),
+    )
 
     def seal(plaintext: bytes, *, secret: bytes = LINK_SECRET, link_id: str = LINK_ID,
              key: bytes = device_key) -> str:
@@ -712,15 +771,24 @@ def build_device_link_vectors() -> dict:
                 "name": value.approved_by_name,
                 "platform": value.approved_by_platform,
             },
-            "agents": [
-                {"agent_id": a.agent_id, "agent_key": a.agent_key, "order": a.order}
-                for a in value.agents
-            ],
+            "agents": [linked_agent_json(a) for a in value.agents],
         }
 
+    # A ticket next to another order is a key that the new device ignores.
+    stray_ticket = json.dumps(
+        {
+            "approved_by": {"name": "Pixel 8", "platform": "android"},
+            "agents": [{**linked_agent_json(linked.agents[0]), "ticket": ticket_text}],
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
     seal_cases = []
-    for name, value in (("two_agents", linked), ("no_agents", none_linked)):
-        plaintext = linked_agents_json(value)
+    for name, value, plaintext in (
+        ("two_agents", linked, linked_agents_json(linked)),
+        ("no_agents", none_linked, linked_agents_json(none_linked)),
+        ("ticket_and_queued", ticket_linked, linked_agents_json(ticket_linked)),
+        ("ticket_with_another_order_is_ignored", replace(linked, agents=linked.agents[:1]), stray_ticket),
+    ):
         sealed = seal(plaintext)
         opened = open_linked_agents(
             sealed, link_secret=LINK_SECRET, link_id=LINK_ID, device_key=device_key
@@ -777,7 +845,13 @@ def build_device_link_vectors() -> dict:
         ("unknown_order", seal(agents_json([{**agent, "order": "maybe"}]))),
         ("agent_entry_not_an_object", seal(agents_json(["agent-test-0001"]))),
         ("sixty_five_agents", seal(agents_json(many))),
-        ("plaintext_over_the_limit", seal(agents_json([agent]) + b" " * 32_768)),
+        ("plaintext_over_the_limit", seal(agents_json([agent]) + b" " * 65_536)),
+        ("order_ticket_without_ticket", seal(agents_json([{**agent, "order": "ticket"}]))),
+        ("ticket_not_a_string", seal(agents_json([{**agent, "order": "ticket", "ticket": 7}]))),
+        ("ticket_empty", seal(agents_json([{**agent, "order": "ticket", "ticket": ""}]))),
+        ("ticket_standard_base64", seal(agents_json([{**agent, "order": "ticket", "ticket": "Pz8/"}]))),
+        ("ticket_not_canonical", seal(agents_json([{**agent, "order": "ticket", "ticket": "QR"}]))),
+        ("ticket_over_the_limit", seal(agents_json([{**agent, "order": "ticket", "ticket": "A" * 1028}]))),
     ]
     rejected_cases = []
     for name, sealed in rejected:
@@ -807,11 +881,244 @@ def build_device_link_vectors() -> dict:
     }
 
 
+def _ticket(
+    agent_id: str,
+    agent_key: KeyPair,
+    platform: str,
+    *,
+    device_id: str = DEVICE_ID,
+    ordered_at: int = TICKET_NOW,
+) -> str:
+    """A ticket of the approving device ``DEVICE_STATIC`` for ``NEW_DEVICE``."""
+    from mobaide.secure_channel.approval_ticket import make_ticket
+
+    return make_ticket(
+        approver_key=DEVICE_STATIC,
+        agent_public_key=agent_key.public_key,
+        agent_id=agent_id,
+        device_key=NEW_DEVICE.public_key,
+        platform=platform,
+        device_id=device_id,
+        ordered_at=ordered_at,
+        nonce=TICKET_NONCE,
+    )
+
+
+def build_approval_ticket_vectors() -> dict:
+    from mobaide.secure_channel.approval_ticket import (
+        associated_data,
+        open_ticket,
+        parse_ticket,
+        seal_ticket_plaintext,
+        ticket_key,
+        ticket_plaintext,
+    )
+    from mobaide.secure_channel.device_link import b64url_encode
+    from mobaide.secure_channel.noise import dh
+
+    approver, device = DEVICE_STATIC, NEW_DEVICE
+    approver_hex = approver.public_key.hex()
+    device_hex = device.public_key.hex()
+
+    def key_case(name: str, private: KeyPair, public: KeyPair) -> dict:
+        return {
+            "name": name,
+            "private_key_hex": private.private_key.hex(),
+            "public_key_hex": public.public_key.hex(),
+            "shared_secret_hex": dh(private.private_key, public.public_key).hex(),
+            "ticket_key_hex": ticket_key(private.private_key, public.public_key).hex(),
+        }
+
+    ticket_keys = [
+        key_case("approving_device_side", approver, AGENT_STATIC),
+        key_case("agent_side", AGENT_STATIC, approver),
+        key_case("other_agent", approver, OTHER_AGENT_STATIC),
+    ]
+    assert ticket_keys[0]["ticket_key_hex"] == ticket_keys[1]["ticket_key_hex"]
+    assert ticket_keys[0]["ticket_key_hex"] != ticket_keys[2]["ticket_key_hex"]
+
+    def ticket_case(name: str, agent_id: str, agent_key: KeyPair, platform: str) -> dict:
+        text = _ticket(agent_id, agent_key, platform)
+        grant = open_ticket(
+            parse_ticket(text), agent_key=agent_key, agent_id=agent_id,
+            device_key=device.public_key,
+        )
+        assert (grant.platform, grant.device_id, grant.ordered_at) == (
+            platform, DEVICE_ID, TICKET_NOW,
+        )
+        return {
+            "name": name,
+            "agent_id": agent_id,
+            "approver_private_hex": approver.private_key.hex(),
+            "approver_public_hex": approver_hex,
+            "agent_public_hex": agent_key.public_key.hex(),
+            "device_key_hex": device_hex,
+            "platform": platform,
+            "device_id": DEVICE_ID,
+            "ordered_at": TICKET_NOW,
+            "nonce_hex": TICKET_NONCE.hex(),
+            "associated_data_hex": associated_data(
+                agent_id, approver.public_key, device.public_key
+            ).hex(),
+            "plaintext_json": ticket_plaintext(
+                platform=platform, device_id=DEVICE_ID, ordered_at=TICKET_NOW
+            ).decode("utf-8"),
+            "ticket": text,
+            "open_request": {"device_id": DEVICE_ID, "approval_ticket": text},
+        }
+
+    tickets = [
+        ticket_case("web_browser", AGENT_ID, AGENT_STATIC, "web"),
+        ticket_case("android_phone_at_the_other_agent", OTHER_AGENT_ID, OTHER_AGENT_STATIC, "android"),
+        ticket_case("agent_id_of_64_characters", "A1_-" * 16, AGENT_STATIC, "ios"),
+    ]
+
+    phone = {"device_key": approver_hex, "platform": "android"}
+    def refused(reason: str) -> dict:
+        return {"ok": False, "error": "approval_refused", "reason": reason}
+
+    invalid = refused("ticket_invalid")
+    day = 24 * 3600
+
+    def agent_case(
+        name: str,
+        expect: dict,
+        *,
+        ticket: object = None,
+        platform: str = "web",
+        hello_platform: str | None = None,
+        device_key: KeyPair = device,
+        device_id: str = DEVICE_ID,
+        now: int = TICKET_NOW,
+        devices: list[dict] | None = None,
+        removals: list[dict] | None = None,
+        refuse_browsers: bool = False,
+        agent_id: str = AGENT_ID,
+        agent_key: KeyPair = AGENT_STATIC,
+        pairing_secret: str | None = None,
+    ) -> dict:
+        request: dict[str, object] = {
+            "device_id": device_id,
+            "approval_ticket": (
+                _ticket(AGENT_ID, AGENT_STATIC, platform) if ticket is None else ticket
+            ),
+        }
+        if pairing_secret is not None:
+            request["pairing_secret"] = pairing_secret
+        return {
+            "name": name,
+            "agent_id": agent_id,
+            "agent_private_hex": agent_key.private_key.hex(),
+            "now": now,
+            "devices": [phone] if devices is None else devices,
+            "removals": removals or [],
+            "refuse_browsers": refuse_browsers,
+            "device_key_hex": device_key.public_key.hex(),
+            "hello_platform": hello_platform or platform,
+            "open_request": request,
+            "expect": expect,
+        }
+
+    def sealed_plaintext(plaintext: bytes) -> str:
+        return seal_ticket_plaintext(
+            plaintext, approver_key=approver, agent_public_key=AGENT_STATIC.public_key,
+            agent_id=AGENT_ID, device_key=device.public_key, nonce=TICKET_NONCE,
+        )
+
+    def plain(**changes: object) -> bytes:
+        value = {"v": 1, "platform": "web", "device_id": DEVICE_ID, "ordered_at": TICKET_NOW}
+        value.update(changes)
+        return _json_bytes({k: v for k, v in value.items() if v is not None})
+
+    good = _ticket(AGENT_ID, AGENT_STATIC, "web")
+    raw = base64.urlsafe_b64decode(good + "=" * (-len(good) % 4))
+    other_phone = {"device_key": OTHER_DEVICE.public_key.hex(), "platform": "ios"}
+    ok = {"ok": True}
+    agent_cases = [
+        agent_case("web_browser", ok),
+        agent_case("android_phone", ok, platform="android"),
+        agent_case("phone_while_browsers_are_refused", ok, platform="ios", refuse_browsers=True),
+        agent_case("ordered_30_days_before", ok, now=TICKET_NOW + 30 * day),
+        agent_case("ordered_1_day_after", ok, now=TICKET_NOW - day),
+        agent_case(
+            "removal_before_the_order", ok,
+            removals=[{"removed_at": TICKET_NOW - 1, "device_key": device_hex}],
+        ),
+        agent_case("approver_not_on_the_list", refused("approver_not_enrolled"), devices=[]),
+        agent_case(
+            "approver_not_on_the_list_is_checked_before_the_tag",
+            refused("approver_not_enrolled"),
+            ticket=b64url_encode(raw[:50] + bytes([raw[50] ^ 0x01]) + raw[51:]),
+            devices=[other_phone],
+        ),
+        agent_case(
+            "approver_is_a_browser", refused("approver_is_browser"),
+            devices=[{"device_key": approver_hex, "platform": "web"}],
+        ),
+        agent_case("ticket_of_another_device_key", invalid, device_key=OTHER_DEVICE),
+        agent_case("ticket_for_another_agent_id", invalid, agent_id=OTHER_AGENT_ID),
+        agent_case("ticket_for_another_agent_key", invalid, agent_key=OTHER_AGENT_STATIC),
+        agent_case(
+            "approver_key_changed_to_another_listed_phone", invalid,
+            ticket=b64url_encode(raw[:1] + OTHER_DEVICE.public_key + raw[33:]),
+            devices=[phone, other_phone],
+        ),
+        agent_case(
+            "changed_byte", invalid,
+            ticket=b64url_encode(raw[:50] + bytes([raw[50] ^ 0x01]) + raw[51:]),
+        ),
+        agent_case("version_2", invalid, ticket=b64url_encode(b"\x02" + raw[1:])),
+        agent_case("cut_tag", invalid, ticket=b64url_encode(raw[:-1])),
+        agent_case("only_a_header", invalid, ticket=b64url_encode(raw[:45])),
+        agent_case("with_padding", invalid, ticket=good + "="),
+        agent_case("standard_base64", invalid, ticket=base64.b64encode(raw).decode("ascii")),
+        agent_case("over_the_limit", invalid, ticket="A" * 1028),
+        agent_case("empty", invalid, ticket=""),
+        agent_case("not_a_string", invalid, ticket=7),
+        agent_case("platform_differs_from_the_hello", invalid, platform="android", hello_platform="ios"),
+        agent_case("device_id_differs_from_the_open_request", invalid, device_id=OTHER_DEVICE_ID),
+        agent_case("plaintext_version_2", invalid, ticket=sealed_plaintext(plain(v=2))),
+        agent_case("plaintext_not_json", invalid, ticket=sealed_plaintext(b"not json")),
+        agent_case("plaintext_without_ordered_at", invalid, ticket=sealed_plaintext(plain(ordered_at=None))),
+        agent_case("ordered_at_not_an_integer", invalid, ticket=sealed_plaintext(plain(ordered_at=True))),
+        agent_case("plaintext_with_an_unknown_platform", invalid, ticket=sealed_plaintext(plain(platform="linux"))),
+        agent_case("ordered_more_than_30_days_before", refused("order_out_of_date"), now=TICKET_NOW + 30 * day + 1),
+        agent_case("ordered_more_than_1_day_after", refused("order_out_of_date"), now=TICKET_NOW - day - 1),
+        agent_case(
+            "key_removed_at_the_time_of_the_order", refused("device_removed_later"),
+            removals=[{"removed_at": TICKET_NOW, "device_key": device_hex}],
+        ),
+        agent_case(
+            "device_id_removed_after_the_order", refused("device_removed_later"),
+            removals=[{"removed_at": TICKET_NOW + 5, "device_id": DEVICE_ID}],
+        ),
+        agent_case(
+            "browser_while_browsers_are_refused",
+            {"ok": False, "error": "browsers_refused"},
+            refuse_browsers=True,
+        ),
+        agent_case(
+            "with_a_pairing_secret_too",
+            {"ok": False, "error": "open_refused"},
+            pairing_secret="00" * 32,
+        ),
+    ]
+
+    return {
+        "test_only": TEST_ONLY,
+        "description": APPROVAL_TICKET_DESCRIPTION,
+        "ticket_keys": ticket_keys,
+        "tickets": tickets,
+        "agent_cases": agent_cases,
+    }
+
+
 def build_vectors() -> dict[str, dict]:
     return {
         "handshake.json": build_handshake_vectors(),
         "records.json": build_record_vectors(),
         "device_link.json": build_device_link_vectors(),
+        "approval_ticket.json": build_approval_ticket_vectors(),
     }
 
 

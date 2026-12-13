@@ -7,6 +7,7 @@ import com.mobaide.app.data.auth.UserIdentityStore
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.CentralApi
 import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.data.securechannel.ApprovalRefusal
 import com.mobaide.app.data.securechannel.ApprovalRequest
 import com.mobaide.app.data.securechannel.DeviceApproval
 import com.mobaide.app.data.securechannel.PrefsPendingKeyDeletes
@@ -113,10 +114,13 @@ object SecureChannelModule {
         wake = wakeOf(appForegroundTracker),
         keyChanged = { agentId -> agentId in manager.snapshot.value.keyChanged },
         removedDetail = { agentId ->
-            if (agentId in manager.snapshot.value.approvalPending) {
-                SecureRequestChannels.APPROVAL_PENDING_DETAIL
-            } else {
-                SecureRequestChannels.DEVICE_REMOVED_DETAIL
+            val snapshot = manager.snapshot.value
+            when {
+                // The agent did not read the ticket of this device: it is from before approval tickets.
+                agentId in snapshot.approvalTickets -> SecureOrders.UPDATE_COMPUTER_DETAIL
+                agentId in snapshot.approvalRefused -> ApprovalRefusal.text(snapshot.approvalRefused.getValue(agentId))
+                agentId in snapshot.approvalPending -> SecureRequestChannels.APPROVAL_PENDING_DETAIL
+                else -> SecureRequestChannels.DEVICE_REMOVED_DETAIL
             }
         },
     ).also { channels ->

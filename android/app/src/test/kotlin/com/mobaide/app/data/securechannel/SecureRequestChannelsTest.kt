@@ -41,6 +41,14 @@ class SecureRequestChannelsTest {
         override fun refused(agentId: String, error: String) {
             calls += "refused:$error"
         }
+
+        override fun ticketAccepted(agentId: String, ticket: String) {
+            calls += "ticketAccepted:$ticket"
+        }
+
+        override fun ticketRefused(agentId: String, ticket: String, reason: String) {
+            calls += "ticketRefused:$ticket:$reason"
+        }
     }
 
     private class Harness(scope: TestScope) {
@@ -55,7 +63,11 @@ class SecureRequestChannelsTest {
             keyChanged = { keyChanged },
         )
 
-        fun params(agentKey: ByteArray = relay.agent.publicKey, pairingSecret: String? = null) =
+        fun params(
+            agentKey: ByteArray = relay.agent.publicKey,
+            pairingSecret: String? = null,
+            approvalTicket: String? = null,
+        ) =
             SecureConnectionParams(
                 purpose = Purpose.REQUESTS,
                 agentId = AGENT,
@@ -65,6 +77,7 @@ class SecureRequestChannelsTest {
                 hello = DeviceHello("Pixel 9"),
                 deviceId = DEVICE_ID,
                 pairingSecret = pairingSecret,
+                approvalTicket = approvalTicket,
             )
 
         suspend fun get(path: String = "/api/sessions", agentKey: ByteArray = relay.agent.publicKey) =
@@ -289,6 +302,59 @@ class SecureRequestChannelsTest {
     }
 
     @Test
+    fun anOpenWithAnApprovalTicket_bringsItInTheOpenRequest_sendsNoCall_andReportsTheOpenResultForThatTicket() = runTest {
+        val h = Harness(this)
+
+        val answer = h.channels.open(AGENT, URL, h.params(approvalTicket = TICKET))
+
+        assertEquals(null, answer)
+        assertEquals(
+            Json.parseToJsonElement("""{"device_id":"$DEVICE_ID","approval_ticket":"$TICKET"}"""),
+            h.relay.sockets.single().received.single(),
+        )
+        assertEquals(listOf("handshakeSucceeded", "opened", "ticketAccepted:$TICKET"), h.monitor.calls)
+
+        // The open channel serves the calls that follow: the ticket went one time.
+        assertEquals(200, h.get().status)
+        assertEquals(1, h.relay.sockets.size)
+        assertEquals(1, h.monitor.calls.count { it.startsWith("ticket") })
+    }
+
+    @Test
+    fun onlyTheRefusalOfTheTicket_isReportedForTheTicket_andNoOtherEndOfItsConnectionIs() = runTest {
+        val refusal = """{"ok":false,"error":"approval_refused","reason":"device_removed_later"}"""
+        val results = listOf(
+            refusal to "ticketRefused:$TICKET:device_removed_later",
+            // A reason that is missing reads as one that this app does not know.
+            """{"ok":false,"error":"approval_refused"}""" to "ticketRefused:$TICKET:ticket_invalid",
+            """{"ok":false,"error":"device_not_enrolled"}""" to null,
+            """{"ok":false,"error":"browsers_refused"}""" to null,
+            """{"ok":false,"error":"open_refused"}""" to null,
+        )
+        for ((openResult, reported) in results) {
+            val h = Harness(this)
+            h.relay.openResult = openResult
+
+            val answer = h.channels.open(AGENT, URL, h.params(approvalTicket = TICKET))
+
+            assertEquals(openResult, 503, answer?.status)
+            assertEquals(openResult, listOfNotNull(reported), h.monitor.calls.filter { it.startsWith("ticket") })
+        }
+
+        // The relay closed the connection: the agent did not read the ticket.
+        val closed = Harness(this)
+        closed.relay.refuseWith = SecureCloseCodes.UNAVAILABLE
+        assertEquals(503, closed.channels.open(AGENT, URL, closed.params(approvalTicket = TICKET))?.status)
+        assertTrue(closed.monitor.calls.isEmpty())
+
+        // The same refusal for a connection that brought no ticket ends no ticket.
+        val bare = Harness(this)
+        bare.relay.openResult = refusal
+        assertEquals(503, bare.get().status)
+        assertEquals(listOf("handshakeSucceeded", "refused:approval_refused"), bare.monitor.calls)
+    }
+
+    @Test
     fun anEnrolmentWithoutAPairingSecret_isAProgrammingError() = runTest {
         val h = Harness(this)
 
@@ -302,5 +368,6 @@ class SecureRequestChannelsTest {
         const val AGENT = "agent-1"
         const val DEVICE_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
         const val URL = "wss://relay.test/relay/ws/secure/agent-1/requests?token=t"
+        const val TICKET = "dGlja2V0LTE"
     }
 }

@@ -1,9 +1,12 @@
 package com.mobaide.app.data.securechannel
 
 import android.content.Context
+import com.mobaide.app.data.auth.DeviceIdentityStore
 import com.mobaide.app.data.auth.EncryptedPrefsFiles
 import com.mobaide.app.data.auth.openEncryptedPrefs
+import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import org.junit.After
@@ -41,6 +44,7 @@ class SecureChannelManagerTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         context.deleteSharedPreferences(EncryptedPrefsFiles.SECURE_CHANNEL)
+        context.deleteSharedPreferences(STATE_PREFS)
         val prefs = context.getSharedPreferences(EncryptedPrefsFiles.SECURE_CHANNEL, Context.MODE_PRIVATE)
         mockkStatic(ENCRYPTED_PREFS_FILE_CLASS)
         every { openEncryptedPrefs(any(), EncryptedPrefsFiles.SECURE_CHANNEL, any(), false) } returns prefs
@@ -50,6 +54,7 @@ class SecureChannelManagerTest {
     fun tearDown() {
         unmockkStatic(ENCRYPTED_PREFS_FILE_CLASS)
         context.deleteSharedPreferences(EncryptedPrefsFiles.SECURE_CHANNEL)
+        context.deleteSharedPreferences(STATE_PREFS)
     }
 
     private fun store() = SecureChannelKeyStore(context)
@@ -380,9 +385,281 @@ class SecureChannelManagerTest {
 
         assertEquals(0L, manager.claimPlaintextTry(AGENT))
     }
+
+    private fun SecureChannelManager.pinWithTicket(key: ByteArray, ticket: String, storedAt: Long) =
+        pinForDevice(AGENT, key, replace = false, deviceKey().publicKey, HeldTicket(ticket, "Pixel 8", storedAt))
+
+    private fun SecureChannelManager.ticketFor(agentId: String): String? =
+        (lookup(agentId) as AgentKeyLookup.Pinned).approvalTicket
+
+    private fun ticketsInTheStore(): Map<String, String> =
+        store().approvalTickets(USER).mapValues { it.value.ticket }
+
+    @Test
+    fun anApprovalTicket_goesOnTheRequestsConnectionOnly_andEndsOnlyWithTheAnswerToTheConnectionThatCarriedIt() {
+        val manager = managerAt { NOW }
+        manager.load()
+        val key = agentKey()
+        val fingerprint = agentKeyFingerprint(key)
+        val answered = ArrayList<String>()
+        manager.addTicketListener { answered += it }
+        val deviceIdentityStore = mockk<DeviceIdentityStore>()
+        every { deviceIdentityStore.getDeviceName() } returns "Pixel 9"
+        coEvery { deviceIdentityStore.getOrCreateDeviceId() } returns "0f8fad5b-d9cb-469f-a165-70867728950e"
+        val dialer = SecureDialer(manager, deviceIdentityStore)
+
+        manager.pinWithTicket(key, TICKET, storedAt = NOW)
+
+        for (purpose in Purpose.entries) {
+            val sessionId = if (purpose == Purpose.SESSION_IO) "s-1" else ""
+            assertEquals(
+                purpose.name,
+                TICKET.takeIf { purpose == Purpose.REQUESTS },
+                dialer.paramsFor(AGENT, purpose, sessionId)!!.approvalTicket,
+            )
+        }
+        assertTrue(dialer.holdsApprovalTicket(AGENT))
+        assertFalse(dialer.holdsApprovalTicket("agent-2"))
+        assertEquals(
+            AgentSecurityState.ApprovalCarried(fingerprint, "Pixel 8", online = true),
+            manager.snapshot.value.stateOf(AGENT, 8),
+        )
+
+        // None of these is the answer of the agent to this ticket.
+        manager.handshakeFailed(AGENT)
+        manager.refused(AGENT, OpenRefusal.OPEN_REFUSED)
+        manager.refused(AGENT, OpenRefusal.BROWSERS_REFUSED)
+        manager.refused(AGENT, OpenRefusal.APPROVAL_REFUSED)
+        manager.refused(AGENT, OpenRefusal.DEVICE_NOT_ENROLLED)
+        manager.ticketAccepted(AGENT, OLDER_TICKET)
+        manager.ticketRefused(AGENT, OLDER_TICKET, ApprovalRefusal.TICKET_INVALID)
+
+        assertEquals(mapOf(AGENT to TICKET), ticketsInTheStore())
+        assertEquals(TICKET, dialer.paramsFor(AGENT, Purpose.REQUESTS)!!.approvalTicket)
+        assertTrue(answered.isEmpty())
+        // device_not_enrolled for a connection with a ticket: the computer is too old to read it.
+        assertEquals(
+            AgentSecurityState.ApprovalNeedsUpdate(fingerprint, "Pixel 8"),
+            manager.snapshot.value.stateOf(AGENT, 8),
+        )
+
+        manager.ticketRefused(AGENT, TICKET, ApprovalRefusal.DEVICE_REMOVED_LATER)
+
+        assertEquals(emptyMap<String, String>(), ticketsInTheStore())
+        assertFalse(dialer.holdsApprovalTicket(AGENT))
+        // The pin stays: only the ticket is gone.
+        assertNull(manager.ticketFor(AGENT))
+        assertArrayEquals(key, store().pinnedAgentKey(USER, AGENT))
+        assertEquals(listOf(AGENT), answered)
+        assertEquals(
+            AgentSecurityState.ApprovalRefused(fingerprint, ApprovalRefusal.DEVICE_REMOVED_LATER),
+            manager.snapshot.value.stateOf(AGENT, 8),
+        )
+
+        // A new approval for the same key: the refusal is out of date, and the agent takes the new ticket.
+        manager.pinWithTicket(key, NEWER_TICKET, storedAt = NOW)
+        assertEquals(NEWER_TICKET, manager.ticketFor(AGENT))
+        manager.opened(AGENT)
+        manager.ticketAccepted(AGENT, NEWER_TICKET)
+
+        assertEquals(emptyMap<String, String>(), ticketsInTheStore())
+        assertNull(manager.ticketFor(AGENT))
+        assertEquals(listOf(AGENT, AGENT), answered)
+        assertEquals(AgentSecurityState.Encrypted(fingerprint), manager.snapshot.value.stateOf(AGENT, 8))
+    }
+
+    @Test
+    fun anApprovalTicket_isDeletedThirtyDaysAfterItWasStored_alsoWhenTheAppWasNotRunning() {
+        var now = NOW
+        val manager = managerAt { now }
+        manager.load()
+        val key = agentKey()
+        manager.pinWithTicket(key, TICKET, storedAt = NOW)
+
+        now = NOW + TICKET_MAX_AGE_MS - 1
+        // A new start of the app reads the ticket from the store.
+        assertEquals(TICKET, managerAt { now }.ticketFor(AGENT))
+        assertTrue(manager.holdsApprovalTicket(AGENT))
+
+        now = NOW + TICKET_MAX_AGE_MS
+        assertFalse(manager.holdsApprovalTicket(AGENT))
+        assertNull(manager.ticketFor(AGENT))
+        assertTrue(manager.snapshot.value.approvalTickets.isEmpty())
+        assertEquals(emptyMap<String, String>(), ticketsInTheStore())
+
+        // The time passed while no manager ran: the next start deletes the ticket.
+        manager.pinWithTicket(key, NEWER_TICKET, storedAt = now)
+        now += TICKET_MAX_AGE_MS
+        val restarted = managerAt { now }
+        assertNull(restarted.ticketFor(AGENT))
+        assertTrue(restarted.snapshot.value.approvalTickets.isEmpty())
+        assertEquals(emptyMap<String, String>(), ticketsInTheStore())
+        assertArrayEquals(key, store().pinnedAgentKey(USER, AGENT))
+    }
+
+    @Test
+    fun anApprovalTicket_belongsToOneAccountAndOnePinnedKey_andGoesWithEitherOfThem() {
+        val manager = managerAt { NOW }
+        manager.load()
+        manager.pinWithTicket(agentKey(), TICKET, storedAt = NOW)
+
+        // Another account on this device does not bring the ticket of this one.
+        userId = "user-2"
+        manager.load()
+        assertFalse(manager.holdsApprovalTicket(AGENT))
+        assertTrue(manager.snapshot.value.approvalTickets.isEmpty())
+        userId = USER
+        assertEquals(TICKET, manager.ticketFor(AGENT))
+
+        // The user paired the computer again with another key: the ticket was for the old key.
+        val paired = agentKey()
+        manager.pin(AGENT, paired, replace = true, enrolledWith = manager.deviceKey())
+        assertNull(manager.ticketFor(AGENT))
+        assertEquals(emptyMap<String, String>(), ticketsInTheStore())
+
+        manager.pinWithTicket(paired, NEWER_TICKET, storedAt = NOW)
+        assertTrue(manager.deleteAccountKeys(USER))
+
+        assertEquals(emptyMap<String, String>(), ticketsInTheStore())
+        assertTrue(manager.snapshot.value.approvalTickets.isEmpty())
+        manager.load()
+        assertFalse(manager.holdsApprovalTicket(AGENT))
+    }
+
+    private fun statePrefs() = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+
+    private fun accountStore() = SecureChannelAccountStore { statePrefs() }
+
+    /** A new start of the app: the manager and its account store read everything from the files. */
+    private fun startedManager() = SecureChannelManager(
+        openKeyStore = { store() },
+        currentUserId = { userId },
+        pendingDeletes = pendingDeletes,
+        accountState = accountStore(),
+        nowMs = { NOW },
+    ).also { it.load() }
+
+    private fun SecureChannelManager.refuseTicket(key: ByteArray, ticket: String, reason: String) {
+        pinWithTicket(key, ticket, storedAt = NOW)
+        ticketRefused(AGENT, ticket, reason)
+    }
+
+    @Test
+    fun theReasonOfARefusedApproval_staysOverARestart_andOnlyItsCodeIsStored() {
+        val key = agentKey()
+        val fingerprint = agentKeyFingerprint(key)
+        startedManager().refuseTicket(key, TICKET, ApprovalRefusal.DEVICE_REMOVED_LATER)
+
+        assertEquals(
+            AgentSecurityState.ApprovalRefused(fingerprint, ApprovalRefusal.DEVICE_REMOVED_LATER),
+            startedManager().snapshot.value.stateOf(AGENT, 8),
+        )
+        assertEquals(mapOf(AGENT to ApprovalRefusal.DEVICE_REMOVED_LATER), accountStore().approvalRefusals(USER))
+        assertFalse(statePrefs().all.toString().contains(TICKET))
+
+        // A reason of a newer agent that this client does not know: from the agent, then from the file.
+        startedManager().refuseTicket(key, NEWER_TICKET, UNKNOWN_REASON)
+        assertEquals(mapOf(AGENT to ApprovalRefusal.TICKET_INVALID), accountStore().approvalRefusals(USER))
+        accountStore().saveApprovalRefusals(USER, mapOf(AGENT to UNKNOWN_REASON))
+        assertEquals(
+            AgentSecurityState.ApprovalRefused(fingerprint, ApprovalRefusal.TICKET_INVALID),
+            startedManager().snapshot.value.stateOf(AGENT, 8),
+        )
+    }
+
+    @Test
+    fun theReasonOfARefusedApproval_leavesTheStore_whenAConnectionOpensOrAPinComes() {
+        val key = agentKey()
+        val manager = startedManager()
+        val ends = listOf<Pair<String, () -> Unit>>(
+            "an open result ok" to { manager.opened(AGENT) },
+            "a pairing" to { manager.pin(AGENT, key, replace = false, enrolledWith = manager.deviceKey()) },
+            "a new approval" to { manager.pinWithTicket(key, NEWER_TICKET, storedAt = NOW) },
+        )
+
+        for ((name, end) in ends) {
+            manager.refuseTicket(key, TICKET, ApprovalRefusal.APPROVER_NOT_ENROLLED)
+            assertEquals(
+                name,
+                mapOf(AGENT to ApprovalRefusal.APPROVER_NOT_ENROLLED),
+                accountStore().approvalRefusals(USER),
+            )
+
+            end()
+
+            assertEquals(name, emptyMap<String, String>(), manager.snapshot.value.approvalRefused)
+            assertEquals(name, emptyMap<String, String>(), accountStore().approvalRefusals(USER))
+            assertEquals(name, emptyMap<String, String>(), startedManager().snapshot.value.approvalRefused)
+        }
+        // The new approval is the last end: its ticket waits now.
+        assertEquals(
+            AgentSecurityState.ApprovalCarried(agentKeyFingerprint(key), "Pixel 8", online = true),
+            startedManager().snapshot.value.stateOf(AGENT, 8),
+        )
+    }
+
+    @Test
+    fun signOut_deletesTheRefusalReasonsOfThatAccountOnly() {
+        val manager = startedManager()
+        manager.refuseTicket(agentKey(), TICKET, ApprovalRefusal.ORDER_OUT_OF_DATE)
+        userId = "user-2"
+        manager.load()
+        manager.refuseTicket(agentKey(), OLDER_TICKET, ApprovalRefusal.APPROVER_IS_BROWSER)
+
+        // The other account signs in on this device: it reads its own reason, and changes neither.
+        userId = USER
+        manager.load()
+        assertEquals(mapOf(AGENT to ApprovalRefusal.ORDER_OUT_OF_DATE), manager.snapshot.value.approvalRefused)
+
+        assertTrue(manager.deleteAccountKeys(USER))
+
+        assertEquals(emptyMap<String, String>(), accountStore().approvalRefusals(USER))
+        manager.load()
+        assertEquals(emptyMap<String, String>(), manager.snapshot.value.approvalRefused)
+        userId = "user-2"
+        assertEquals(
+            mapOf(AGENT to ApprovalRefusal.APPROVER_IS_BROWSER),
+            startedManager().snapshot.value.approvalRefused,
+        )
+    }
+
+    @Test
+    fun aStart_keepsAStoredRefusalReason_onlyForAPinnedAgentThatHasNoTicket() {
+        val key = agentKey()
+        val manager = startedManager()
+        manager.pinWithTicket(key, TICKET, storedAt = NOW)
+        manager.pin(PINNED_AGENT, agentKey(), replace = false, enrolledWith = manager.deviceKey())
+        accountStore().saveApprovalRefusals(
+            USER,
+            mapOf(
+                AGENT to ApprovalRefusal.DEVICE_REMOVED_LATER,
+                "agent-2" to ApprovalRefusal.APPROVER_NOT_ENROLLED,
+                PINNED_AGENT to ApprovalRefusal.ORDER_OUT_OF_DATE,
+            ),
+        )
+
+        val restarted = startedManager()
+
+        val kept = mapOf(PINNED_AGENT to ApprovalRefusal.ORDER_OUT_OF_DATE)
+        assertEquals(kept, restarted.snapshot.value.approvalRefused)
+        assertEquals(kept, accountStore().approvalRefusals(USER))
+        // The ticket is newer than the reason: the agent has not answered it yet.
+        assertEquals(
+            AgentSecurityState.ApprovalCarried(agentKeyFingerprint(key), "Pixel 8", online = true),
+            restarted.snapshot.value.stateOf(AGENT, 8),
+        )
+    }
+
     private companion object {
         const val ENCRYPTED_PREFS_FILE_CLASS = "com.mobaide.app.data.auth.EncryptedPrefsKt"
+        const val STATE_PREFS = "secure-channel-manager-test-state"
+        const val PINNED_AGENT = "agent-3"
+        const val UNKNOWN_REASON = "reason_of_a_newer_agent"
         const val USER = "user-1"
         const val AGENT = "agent-1"
+        const val NOW = 1_800_000_000_000L
+        const val TICKET = "dGlja2V0LTI"
+        const val OLDER_TICKET = "dGlja2V0LTE"
+        const val NEWER_TICKET = "dGlja2V0LTM"
     }
 }

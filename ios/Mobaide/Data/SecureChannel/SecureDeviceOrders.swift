@@ -15,6 +15,10 @@ import Foundation
 /// each with its stored request ID. A connection that opens to an agent, and
 /// an agent that the list shows online, send its entries again
 /// (PROTOCOL.md, "Secure channel order queue").
+///
+/// An approval ticket that this device holds for an agent waits in the same
+/// way: the `requests` connection opens for it when the list shows the agent
+/// online, and its open request carries the ticket.
 actor SecureDeviceOrders {
     static let devicesPath = "/api/secure/devices"
     static let removePath = "/api/secure/devices/remove"
@@ -229,15 +233,14 @@ actor SecureDeviceOrders {
     /// can get no answer from it: one more try this long after the last one.
     static let retryAfter: TimeInterval = 30
 
-    /// The agents of the list that are online and have entries: their
-    /// `requests` connection opens now for them. An agent whose flush runs,
-    /// or whose last flush ended less than `retryAfter` ago, waits. While
-    /// such an agent stays online, this runs again without a new list.
+    /// The agents of the list that are online and have entries, or for which this device holds an
+    /// approval ticket: their `requests` connection opens now. An agent whose flush runs, or ended
+    /// less than `retryAfter` ago, waits; while it stays online, this runs again without a new list.
     func flushOnline(_ agents: [AgentSummaryResponse]) {
         lastAgents = agents
-        guard let userId = keyring.userId,
-              let waiting = try? queue.agentsWithEntries(userId: userId), !waiting.isEmpty
-        else { return }
+        guard let userId = keyring.userId, var waiting = try? queue.agentsWithEntries(userId: userId) else { return }
+        waiting.formUnion(((try? keyring.approvalTickets()) ?? [:]).keys)
+        guard !waiting.isEmpty else { return }
         let current = now()
         var retryIn = TimeInterval.infinity
         for agent in agents where agent.online && waiting.contains(agent.agent_id) {
@@ -255,6 +258,12 @@ actor SecureDeviceOrders {
         if retryIn.isFinite {
             scheduleRetry(after: max(retryIn, 1))
         }
+    }
+
+    /// This device stored an approval ticket: the agents that the last list
+    /// shows online get theirs now.
+    func presentTickets() {
+        flushOnline(lastAgents)
     }
 
     private func scheduleRetry(after delay: TimeInterval) {
@@ -319,6 +328,9 @@ actor SecureDeviceOrders {
         guard let userId = keyring.userId,
               let entries = try? queue.entries(userId: userId, agentId: agentId)
         else { return [:] }
+        if entries.isEmpty {
+            await presentTicket(agentId: agentId)
+        }
         var answers: [String: AgentChannelResponse] = [:]
         for entry in entries {
             guard keyring.userId == userId else { break }
@@ -339,6 +351,27 @@ actor SecureDeviceOrders {
             answers[entry.request_id] = response
         }
         return answers
+    }
+
+    /// Opens the `requests` connection of an agent for the approval ticket
+    /// alone. With entries, the first of them opens it. The open result
+    /// decides what becomes of the ticket, so nothing is read here.
+    private func presentTicket(agentId: String) async {
+        guard keyring.heldApprovalTicket(agentId: agentId) != nil,
+              case .channel = requests.route(agentId: agentId)
+        else { return }
+        let relay = relayServerURL()
+        for renew in [false, true] {
+            do {
+                let token = try await accessToken(agentId: agentId, renew: renew)
+                try await requests.connect(agentId: agentId, relayServerURL: relay, token: token)
+                return
+            } catch SecureRequestError.tokenRejected {
+                continue
+            } catch {
+                return
+            }
+        }
     }
 
     /// An entry goes away after `2xx`, `400`, `403`, `404` or `409`. Every

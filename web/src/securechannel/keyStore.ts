@@ -1,6 +1,7 @@
 /**
  * Where a browser keeps its secure channel keys: one device key for each
- * signed-in account, and the agent public keys pinned for that account.
+ * signed-in account, the agent public keys pinned for that account, and next
+ * to each pin the approval ticket that this device still holds for that agent.
  *
  * The device private key is a non-extractable WebCrypto key in IndexedDB, so
  * script can use it but cannot copy it. A browser that clears site data loses
@@ -23,6 +24,25 @@ function deviceKeyId(userId: string): IDBValidKey {
 
 function agentKeyId(userId: string, agentId: string): IDBValidKey {
   return [userId, 'agent', agentId];
+}
+
+function ticketId(userId: string, agentId: string): IDBValidKey {
+  return [userId, 'ticket', agentId];
+}
+
+/** PROTOCOL.md "Secure channel approval ticket": a ticket goes 30 days after it was stored. */
+export const APPROVAL_TICKET_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * An approval ticket that this device holds for one agent. The ticket is a
+ * secret until the agent took it: it stays in this store and in no log.
+ */
+export interface HeldApprovalTicket {
+  ticket: string;
+  /** The name of the device that approved this one. */
+  approverName: string;
+  /** When the ticket was stored, in Unix milliseconds. */
+  storedAt: number;
 }
 
 /** The store holds a value that it cannot use, or a call would replace a pinned key. */
@@ -59,6 +79,20 @@ function asPublicKey(value: unknown): Bytes | null {
     throw new KeyStoreError('the stored agent key is not valid');
   }
   return new Uint8Array(value);
+}
+
+/** `null` for no ticket, and for a stored value that is not one or is too old. */
+function asHeldTicket(value: unknown, now: number): HeldApprovalTicket | null {
+  const { ticket, approverName, storedAt } = (value ?? {}) as Partial<HeldApprovalTicket>;
+  if (
+    typeof ticket !== 'string' ||
+    typeof approverName !== 'string' ||
+    typeof storedAt !== 'number' ||
+    !(now - storedAt < APPROVAL_TICKET_LIFETIME_MS)
+  ) {
+    return null;
+  }
+  return { ticket, approverName, storedAt };
 }
 
 function checkPublicKey(publicKey: Bytes): void {
@@ -205,8 +239,10 @@ export class SecureChannelKeyStore {
         throw new KeyStoreError('the device key of this account is gone');
       }
       const pinned = asPublicKey(await settled(store.get(agentKeyId(userId, agentId))));
-      if (pinned !== null && !sameBytes(pinned, publicKey) && !replace) {
-        throw new KeyStoreError('a different key is pinned for this agent');
+      if (pinned !== null && !sameBytes(pinned, publicKey)) {
+        if (!replace) throw new KeyStoreError('a different key is pinned for this agent');
+        // A ticket belongs to the key that it was approved for.
+        await settled(store.delete(ticketId(userId, agentId)));
       }
       await settled(store.put(new Uint8Array(publicKey), agentKeyId(userId, agentId)));
     });
@@ -235,16 +271,105 @@ export class SecureChannelKeyStore {
   async replacePinnedAgentKey(userId: string, agentId: string, publicKey: Bytes): Promise<void> {
     checkAgentId(agentId);
     checkPublicKey(publicKey);
-    await this.run('readwrite', (store) =>
-      settled(store.put(new Uint8Array(publicKey), agentKeyId(userId, agentId))),
-    );
+    await this.run('readwrite', async (store) => {
+      const pinned = asPublicKey(await settled(store.get(agentKeyId(userId, agentId))));
+      if (pinned !== null && !sameBytes(pinned, publicKey)) {
+        await settled(store.delete(ticketId(userId, agentId)));
+      }
+      await settled(store.put(new Uint8Array(publicKey), agentKeyId(userId, agentId)));
+    });
   }
 
   async unpinAgentKey(userId: string, agentId: string): Promise<void> {
-    await this.run('readwrite', (store) => settled(store.delete(agentKeyId(userId, agentId))));
+    await this.run('readwrite', async (store) => {
+      await settled(store.delete(ticketId(userId, agentId)));
+      await settled(store.delete(agentKeyId(userId, agentId)));
+    });
   }
 
-  /** Deletes the device key and every pinned agent key of one account. */
+  /**
+   * Stores the approval ticket for an agent next to its pin, in one
+   * transaction. Rejects with `KeyStoreError` when the account no longer
+   * holds that device key, or does not pin exactly this agent key: a ticket
+   * never outlives the keys that it was approved for.
+   */
+  async holdApprovalTicket(
+    userId: string,
+    agentId: string,
+    agentPublicKey: Bytes,
+    devicePublicKey: Bytes,
+    held: HeldApprovalTicket,
+  ): Promise<void> {
+    checkAgentId(agentId);
+    await this.run('readwrite', async (store) => {
+      const device = asKeyPair(await settled(store.get(deviceKeyId(userId))));
+      if (device === null || !sameBytes(device.publicKey, devicePublicKey)) {
+        throw new KeyStoreError('the device key of this account is gone');
+      }
+      const pinned = asPublicKey(await settled(store.get(agentKeyId(userId, agentId))));
+      if (pinned === null || !sameBytes(pinned, agentPublicKey)) {
+        throw new KeyStoreError('the ticket is for a key that is not pinned');
+      }
+      await settled(store.put({ ...held }, ticketId(userId, agentId)));
+    });
+  }
+
+  /** The ticket that this device holds for one agent. One that is 30 days old goes. */
+  async approvalTicket(
+    userId: string,
+    agentId: string,
+    now: number = Date.now(),
+  ): Promise<HeldApprovalTicket | null> {
+    const stored: unknown = await this.run('readonly', (store) =>
+      settled(store.get(ticketId(userId, agentId))),
+    );
+    if (stored === undefined) return null;
+    const held = asHeldTicket(stored, now);
+    if (held === null) await this.dropApprovalTicket(userId, agentId);
+    return held;
+  }
+
+  /** Every ticket that one account holds, by agent ID. Those that are 30 days old go. */
+  async approvalTickets(
+    userId: string,
+    now: number = Date.now(),
+  ): Promise<Map<string, HeldApprovalTicket>> {
+    // The same kind of range as for the agent entries of an account.
+    const range = IDBKeyRange.bound([userId, 'ticket'], [userId, 'ticket', []]);
+    const [ids, values] = await this.run('readonly', (store) =>
+      Promise.all([
+        settled(store.getAllKeys(range)),
+        settled(store.getAll(range) as IDBRequest<unknown[]>),
+      ]),
+    );
+    const tickets = new Map<string, HeldApprovalTicket>();
+    for (const [index, id] of ids.entries()) {
+      const agentId: unknown = Array.isArray(id) ? id[2] : undefined;
+      if (typeof agentId !== 'string') continue;
+      const held = asHeldTicket(values[index], now);
+      if (held === null) await this.dropApprovalTicket(userId, agentId);
+      else tickets.set(agentId, held);
+    }
+    return tickets;
+  }
+
+  /**
+   * Deletes the ticket for one agent. With `ticket`, only that one: a newer
+   * ticket that took its place stays.
+   */
+  async dropApprovalTicket(userId: string, agentId: string, ticket?: string): Promise<void> {
+    await this.run('readwrite', async (store) => {
+      if (ticket !== undefined) {
+        const stored = (await settled(store.get(ticketId(userId, agentId)))) as
+          | Partial<HeldApprovalTicket>
+          | undefined;
+        if (stored?.ticket !== ticket) return;
+      }
+      await settled(store.delete(ticketId(userId, agentId)));
+    });
+  }
+
+  /** Deletes the device key, every pinned agent key and every ticket of one account. */
   async deleteAccount(userId: string): Promise<void> {
     // Every key of this account is an array that starts with the user ID, and
     // an array sorts after every string, so this range holds exactly those keys.
@@ -252,7 +377,7 @@ export class SecureChannelKeyStore {
     await this.run('readwrite', (store) => settled(store.delete(range)));
   }
 
-  /** Whether the store holds a device key or a pin of this account. */
+  /** Whether the store holds a device key, a pin or a ticket of this account. */
   async hasAccountKeys(userId: string): Promise<boolean> {
     const range = IDBKeyRange.bound([userId], [userId, []]);
     return (await this.run('readonly', (store) => settled(store.count(range)))) > 0;

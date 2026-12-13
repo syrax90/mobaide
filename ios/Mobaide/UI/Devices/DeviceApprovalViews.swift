@@ -124,8 +124,10 @@ struct DeviceApprovalFlowView: View {
     }
 
     private func resultsView(_ results: [SecureDeviceApproval.ComputerResult], note: String?) -> some View {
-        // The keys of a computer travel only for an approved or a waiting row.
-        let taken = results.contains { $0.outcome == .approved || $0.outcome == .waiting }
+        // The keys of a computer travel only for an approved, a carried or a waiting row.
+        let taken = results.contains { [.approved, .carried, .waiting].contains($0.outcome) }
+        // A ticket that did not reach the new device: the note tells what to do next.
+        let ticketLost = results.contains { $0.outcome == .refused(.ticketNotDelivered) }
         let delivered = taken && note == nil
         let title = !taken
             ? DeviceApprovalCopy.notApprovedTitle
@@ -137,7 +139,7 @@ struct DeviceApprovalFlowView: View {
             Text(title)
                 .font(MobaideTypography.dialogTitle)
                 .foregroundStyle(colors.accent)
-            if let note, taken {
+            if let note, taken || ticketLost {
                 Text(note)
                     .font(.callout)
                     .multilineTextAlignment(.center)
@@ -157,6 +159,7 @@ struct DeviceApprovalFlowView: View {
     private func resultRow(_ result: SecureDeviceApproval.ComputerResult) -> some View {
         let (icon, tone, text): (String, Color, String) = switch result.outcome {
         case .approved: ("checkmark.square.fill", colors.ok, DeviceApprovalCopy.approved)
+        case .carried: ("checkmark.square.fill", colors.ok, DeviceApprovalCopy.carried)
         case .waiting: ("clock", colors.warning, DeviceApprovalCopy.waiting)
         case .refused(let refusal): ("xmark.square.fill", colors.danger, DeviceApprovalCopy.refused(refusal))
         case .notIncluded: ("minus.square", colors.textMuted, DeviceApprovalCopy.notIncluded)
