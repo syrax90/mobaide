@@ -7,6 +7,7 @@ import com.mobaide.app.data.auth.UserIdentityStore
 import com.mobaide.app.data.network.WebSocketConnection
 import com.mobaide.app.data.network.WebSocketManager
 import com.mobaide.app.data.network.WsEvent
+import com.mobaide.app.data.network.dto.AgentOrderUpdatedPayload
 import com.mobaide.app.data.network.dto.CloudVoiceChangedPayload
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.CustomTypeDeletedPayload
@@ -222,6 +223,15 @@ class UserEventBus @Inject constructor(
                     return
                 }
                 agentRepository.updateAgentOnline(p.agent_id, p.online, p.agent_protocol_version)
+            }
+            "agent_order.updated" -> {
+                val p = try {
+                    json.decodeFromJsonElement(AgentOrderUpdatedPayload.serializer(), payload)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Malformed agent_order.updated payload", t)
+                    return
+                }
+                agentRepository.applyRemoteAgentOrder(p.agent_ids)
             }
             "template.created", "template.updated" -> {
                 val t = try {

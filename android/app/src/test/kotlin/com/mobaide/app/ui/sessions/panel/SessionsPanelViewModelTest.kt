@@ -73,6 +73,7 @@ class SessionsPanelViewModelTest {
         val held: MutableSet<String>,
         val coordinator: AgentSwitchCoordinator,
         val vm: SessionsPanelViewModel,
+        val workspacesRepo: WorkspacesRepository,
     )
 
     private fun build(
@@ -128,11 +129,11 @@ class SessionsPanelViewModelTest {
 
         val vm = SessionsPanelViewModel(
             sessionRepo, workspacesRepo, typesRepo, agentRepository, tokenStore, bus, coordinator,
-            channels, secureChannelManager, folds,
+            channels, secureChannelManager, folds, WorkspaceOrderSaves(workspacesRepo, channels, tokenStore),
         )
         return Fixture(
             sessionRepo, agentRepository, sessionsFlow, syncedFlow, connectionFlow, workspacesFlow,
-            agentsFlow, otherStates, channels, held, coordinator, vm,
+            agentsFlow, otherStates, channels, held, coordinator, vm, workspacesRepo,
         )
     }
 
@@ -467,5 +468,129 @@ class SessionsPanelViewModelTest {
         }
         coVerify(exactly = 1) { fx.channels.stopSession("a2", "s9", true, true) }
         coVerify(exactly = 0) { fx.sessionRepo.deleteSession(any(), any(), any()) }
+    }
+
+    // ---- Order: online first, the reorder view, saves -----------------------
+
+    private fun inWorkspace(id: String, workspace: String) =
+        SessionResponse(session_id = id, state = "running", created_at = "2026-04-11T00:00:00Z", workspace_name = workspace)
+
+    private fun workspaces(vararg names: String) =
+        names.mapIndexed { index, name -> WorkspaceInfo(name = name, path = "/w/$name", order = index) }
+
+    @Test
+    fun agents_listOnlineFirst_keepingTheAccountsOrderInsideEachPart() = runTest {
+        val fx = build(connectedAgentId = "a4")
+        fx.agentsFlow.value = listOf(agent("a1", online = false), agent("a2"), agent("a3", online = false), agent("a4"))
+        advanceUntilIdle()
+
+        fx.vm.uiState.test {
+            advanceUntilIdle()
+            assertEquals(listOf("a2", "a4", "a1", "a3"), expectMostRecentItem().agents.map { it.agentId })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun reorderAgents_savesTheAccountsWholeOrder_onlineThenOffline_withoutTheStandIn() = runTest {
+        // `a9` is on screen but not in the account's list yet: its stand-in node has no place to save.
+        val fx = build(connectedAgentId = "a9")
+        fx.agentsFlow.value = listOf(agent("o1", online = false), agent("a1"), agent("o2", online = false), agent("a2"))
+        val saved = mutableListOf<List<String>>()
+        coEvery { fx.agentRepository.reorderAgents(any()) } answers { saved += firstArg<List<String>>() }
+        advanceUntilIdle()
+
+        fx.vm.uiState.test {
+            advanceUntilIdle()
+            val sections = expectMostRecentItem().reorderSections
+            assertEquals(listOf(ONLINE_AGENTS_SECTION, OFFLINE_AGENTS_SECTION), sections.map { it.key })
+            assertEquals(listOf("a1", "a2"), sections[0].entries.map { it.key })
+
+            fx.vm.reorder(ONLINE_AGENTS_SECTION, listOf("a2", "a1"))
+            advanceUntilIdle()
+            fx.vm.reorder(OFFLINE_AGENTS_SECTION, listOf("o2", "o1"))
+            advanceUntilIdle()
+            // A drop that changes nothing saves nothing.
+            fx.vm.reorder(ONLINE_AGENTS_SECTION, listOf("a1", "a2"))
+            advanceUntilIdle()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(listOf(listOf("a2", "a1", "o1", "o2"), listOf("a1", "a2", "o2", "o1")), saved)
+    }
+
+    @Test
+    fun reorderAgents_failure_showsInTheReorderView_andClosingTheDrawerLeavesIt() = runTest {
+        val fx = build(connectedAgentId = "a1", initialAgents = listOf(agent("a1"), agent("a2")))
+        coEvery { fx.agentRepository.reorderAgents(any()) } throws RuntimeException("relay down")
+        advanceUntilIdle()
+
+        fx.vm.uiState.test {
+            advanceUntilIdle()
+            fx.vm.setReordering(true)
+            fx.vm.reorder(ONLINE_AGENTS_SECTION, listOf("a2", "a1"))
+            advanceUntilIdle()
+            val failed = expectMostRecentItem()
+            assertTrue(failed.showReorder)
+            assertEquals(REORDER_FAILED, failed.reorderError)
+
+            fx.vm.setPanelOpen(false)
+            advanceUntilIdle()
+            val closed = expectMostRecentItem()
+            assertFalse(closed.reordering)
+            assertNull(closed.reorderError)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun reorderWorkspaces_sendsEachAgentItsWholeList_withTheIdleWorkspacesInTheirPlaces() = runTest {
+        val fx = build(connectedAgentId = "a1", initialAgents = listOf(agent("a1"), agent("a2")))
+        // On a1, b, c and d hold sessions; a and e sit under "Other workspaces".
+        fx.workspacesFlow.value = workspaces("a", "b", "c", "d", "e")
+        fx.sessionsFlow.value = listOf(inWorkspace("s1", "b"), inWorkspace("s2", "c"), inWorkspace("s3", "d"))
+        fx.otherStates.value = mapOf(
+            "a2" to OtherAgentState(
+                connected = true,
+                synced = true,
+                sessions = listOf(inWorkspace("t1", "y"), inWorkspace("t2", "z")),
+                workspaces = workspaces("x", "y", "z"),
+            ),
+        )
+        val gate = CompletableDeferred<Unit>()
+        val local = mutableListOf<List<String>>()
+        coEvery { fx.workspacesRepo.reorderWorkspaces(any()) } coAnswers {
+            local += firstArg<List<String>>()
+            gate.await()
+            emptyList()
+        }
+        coEvery { fx.channels.reorderWorkspaces(any(), any()) } returns emptyList()
+        advanceUntilIdle()
+
+        fx.vm.uiState.test {
+            advanceUntilIdle()
+            val sections = expectMostRecentItem().reorderSections
+            assertEquals(
+                listOf(ONLINE_AGENTS_SECTION, workspacesSectionKey("a1"), workspacesSectionKey("a2")),
+                sections.map { it.key },
+            )
+            assertEquals(listOf("b", "c", "d"), sections[1].entries.map { it.key })
+            assertEquals(listOf("y", "z"), sections[2].entries.map { it.key })
+
+            fx.vm.reorder(workspacesSectionKey("a1"), listOf("d", "b", "c"))
+            advanceUntilIdle()
+            // Shown at once, while the agent has not answered.
+            assertEquals(
+                listOf("a", "d", "b", "c", "e"),
+                expectMostRecentItem().connectedAgent!!.groups.mapNotNull { it.workspace },
+            )
+
+            fx.vm.reorder(workspacesSectionKey("a2"), listOf("z", "y"))
+            advanceUntilIdle()
+            gate.complete(Unit)
+            advanceUntilIdle()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(listOf(listOf("a", "d", "b", "c", "e")), local)
+        coVerify(exactly = 1) { fx.channels.reorderWorkspaces("a2", listOf("x", "z", "y")) }
     }
 }

@@ -138,4 +138,177 @@ final class AgentRepositoryTests: XCTestCase {
 
         XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["a1"], "the guard keys on user id, not on the token")
     }
+
+    // MARK: - Agent order
+
+    private func orderedAgentsJSON(_ ids: [String], offline: Set<String> = []) -> String {
+        let items = ids.map { #"{"agent_id":"\#($0)","name":"\#($0)","online":\#(!offline.contains($0)),"created_at":"t"}"# }
+        return "[\(items.joined(separator: ","))]"
+    }
+
+    private func sentOrders() -> [[String]] {
+        zip(StubURLProtocol.requests, StubURLProtocol.bodies).compactMap { request, body in
+            guard request.httpMethod == "PUT" else { return nil }
+            return (try? JSONDecoder().decode(AgentOrderRequest.self, from: body))?.agent_ids
+        }
+    }
+
+    func testReorderShowsTheNewOrderAtOnceThenTakesTheServersAnswer() async throws {
+        let repo = makeRepo()
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["a", "b", "c"]))
+        try await repo.refreshAgents()
+        StubURLProtocol.hold = { $0.httpMethod == "PUT" }
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["c", "a", "b"], offline: ["b"]))
+
+        let save = Task { try await repo.reorderAgents(["c", "a", "b"]) }
+        await waitUntil { StubURLProtocol.requests.count == 2 }
+        XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["c", "a", "b"])
+        XCTAssertEqual(StubURLProtocol.requests.last?.url?.path, "/api/agents/order")
+        XCTAssertEqual(sentOrders(), [["c", "a", "b"]])
+
+        StubURLProtocol.releaseHeld()
+        try await save.value
+        XCTAssertEqual(repo.currentAgents.map(\.online), [true, true, false])
+    }
+
+    func testAReorderReplacedWhileQueuedIsNeverSentAndALateAnswerDoesNotLand() async throws {
+        let repo = makeRepo()
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["a", "b", "c"]))
+        try await repo.refreshAgents()
+        StubURLProtocol.hold = { $0.httpMethod == "PUT" }
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["b", "a", "c"]))
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["a", "c", "b"]))
+
+        let first = Task { try await repo.reorderAgents(["b", "a", "c"]) }
+        await waitUntil { StubURLProtocol.requests.count == 2 }
+        let second = Task { try await repo.reorderAgents(["c", "b", "a"]) }
+        await waitUntil { repo.currentAgents.map(\.agent_id) == ["c", "b", "a"] }
+        let third = Task { try await repo.reorderAgents(["a", "c", "b"]) }
+        await waitUntil { repo.currentAgents.map(\.agent_id) == ["a", "c", "b"] }
+        StubURLProtocol.hold = nil
+        StubURLProtocol.releaseHeld()
+        try await first.value
+        try await second.value
+        try await third.value
+
+        XCTAssertEqual(sentOrders(), [["b", "a", "c"], ["a", "c", "b"]], "the middle drop was replaced while it waited")
+        XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["a", "c", "b"])
+    }
+
+    func testAFailedReorderReloadsTheListAndThrows() async throws {
+        let repo = makeRepo()
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["a", "b", "c"]))
+        try await repo.refreshAgents()
+        StubURLProtocol.enqueue(status: 422, body: #"{"detail":"duplicate agent id"}"#)
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["a", "b", "c"]))
+
+        do {
+            try await repo.reorderAgents(["c", "b", "a"])
+            XCTFail("expected the save to throw")
+        } catch {}
+
+        XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["a", "b", "c"])
+        XCTAssertEqual(StubURLProtocol.requests.map(\.httpMethod), ["GET", "PUT", "GET"])
+    }
+
+    func testAFailedReorderThatALaterDropReplacedNeitherReloadsNorThrows() async throws {
+        let repo = makeRepo()
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["a", "b", "c"]))
+        try await repo.refreshAgents()
+        StubURLProtocol.hold = { $0.httpMethod == "PUT" }
+        StubURLProtocol.enqueue(status: 422, body: #"{"detail":"duplicate agent id"}"#)
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["c", "b", "a"]))
+
+        let first = Task { try await repo.reorderAgents(["b", "a", "c"]) }
+        await waitUntil { StubURLProtocol.requests.count == 2 }
+        let second = Task { try await repo.reorderAgents(["c", "b", "a"]) }
+        await waitUntil { repo.currentAgents.map(\.agent_id) == ["c", "b", "a"] }
+        StubURLProtocol.hold = nil
+        StubURLProtocol.releaseHeld()
+        let firstResult = await first.result
+        try await second.value
+
+        if case .failure(let error) = firstResult { XCTFail("a replaced save must not throw: \(error)") }
+        XCTAssertEqual(sentOrders(), [["b", "a", "c"], ["c", "b", "a"]])
+        XCTAssertEqual(StubURLProtocol.requests.map(\.httpMethod), ["GET", "PUT", "PUT"], "no reload for a replaced save")
+        XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["c", "b", "a"])
+    }
+
+    func testAReorderQueuedUnderAnAccountThatThenSignedOutIsNeverSent() async throws {
+        let session = SessionHarness(userLoggedIn: true)
+        let repo = AgentHarness(session: session).agentRepository
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["a", "b", "c"]))
+        try await repo.refreshAgents()
+        StubURLProtocol.hold = { $0.httpMethod == "PUT" }
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["b", "a", "c"]))
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["c", "b", "a"]))
+
+        let first = Task { try await repo.reorderAgents(["b", "a", "c"]) }
+        await waitUntil { StubURLProtocol.requests.count == 2 }
+        let second = Task { try await repo.reorderAgents(["c", "b", "a"]) }
+        await waitUntil { repo.currentAgents.map(\.agent_id) == ["c", "b", "a"] }
+        // Another account signs in while the first save is out.
+        session.userIdentityStore.saveUserSession(
+            accessToken: "other-token",
+            email: "other@example.com",
+            userId: "u2",
+            role: "user"
+        )
+        StubURLProtocol.hold = nil
+        StubURLProtocol.releaseHeld()
+        try await first.value
+        try await second.value
+
+        XCTAssertEqual(sentOrders(), [["b", "a", "c"]])
+    }
+
+    func testAnOrderFromTheServerIsSkippedWhileASaveIsOutAndAppliedOnceItSettles() async throws {
+        let repo = makeRepo()
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["a", "b", "c"]))
+        try await repo.refreshAgents()
+        StubURLProtocol.hold = { $0.httpMethod == "PUT" }
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["c", "a", "b"]))
+
+        let save = Task { try await repo.reorderAgents(["c", "a", "b"]) }
+        await waitUntil { StubURLProtocol.requests.count == 2 }
+        // The echo of an earlier save lands while this one is out.
+        await repo.applyAgentOrder(["b", "c", "a"])
+        XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["c", "a", "b"])
+
+        StubURLProtocol.releaseHeld()
+        try await save.value
+        XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["c", "a", "b"])
+
+        // Another device's order, with nothing saving here.
+        await repo.applyAgentOrder(["b", "c", "a"])
+        XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["b", "c", "a"])
+    }
+
+    func testAFailedReorderWhileOfflinePutsTheLastSavedOrderBackAndThrows() async throws {
+        let repo = makeRepo()
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["a", "b", "c"]))
+        try await repo.refreshAgents()
+        // The relay is out of reach: the save fails, and so does the reload.
+        StubURLProtocol.enqueue(status: 503, body: #"{"detail":"relay unreachable"}"#)
+        StubURLProtocol.enqueue(status: 503, body: #"{"detail":"relay unreachable"}"#)
+
+        do {
+            try await repo.reorderAgents(["c", "a", "b"])
+            XCTFail("expected the save to throw")
+        } catch {}
+
+        XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["a", "b", "c"])
+        XCTAssertEqual(StubURLProtocol.requests.map(\.httpMethod), ["GET", "PUT", "GET"])
+    }
+
+    func testApplyAgentOrderPutsAgentsItDoesNotNameLastInTheirOldOrder() async throws {
+        let repo = makeRepo()
+        StubURLProtocol.enqueue(status: 200, body: orderedAgentsJSON(["a", "b", "c", "d"]))
+        try await repo.refreshAgents()
+
+        // Another device saved an order before `b` and `d` were paired here.
+        await repo.applyAgentOrder(["c", "gone", "a"])
+
+        XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["c", "a", "b", "d"])
+    }
 }

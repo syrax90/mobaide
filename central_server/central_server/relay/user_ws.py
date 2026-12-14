@@ -30,6 +30,8 @@ of the shape ``{"type": "...", "payload": {...}}``. Current event types:
   already cascaded the type's kind-scoped saved shortcuts, so clients
   purge their local shortcut caches for ``custom_<id>`` on receipt (no
   companion ``shortcut.deleted`` events are sent)
+- ``agent_order.updated`` — payload: ``{"agent_ids": [str]}``; every agent
+  of the user in the user's new order (``PUT /api/agents/order``)
 - ``session_mode_order.updated`` — payload: ``{"order": [str], "version":
   int, "updated_at": str}``; the user's new create-session mode picker order
 - ``cloud_voice.changed`` — payload: ``{"engines": {agent_id: str}}``; the

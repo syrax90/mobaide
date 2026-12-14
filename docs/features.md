@@ -115,12 +115,17 @@ Claude Code, Codex and Cursor chats show each subagent as a card in the chat: it
 The sessions panel is on every session screen. Open it with the ☰ button in the top bar. On Android and iOS, a swipe from the left edge also opens it. The panel shows a tree: Mobaide agent → workspace → session.
 
 - **Agents.** Every agent of your account is a node. An online agent shows its sessions. An offline agent shows only its name, except the agent of the session on screen.
-- **Workspaces.** Under each agent, sessions are in groups by workspace. First come all workspaces of that agent in its order, also empty ones. Then come workspaces that only sessions still name (deleted or renamed). Last is "Other folders", for sessions outside every workspace. A session that you started in a typed folder goes under the deepest workspace that holds that folder.
+- **Agents order.** Online agents come first, then offline agents. Each part is in your own order.
+- **Workspaces.** Under each agent, sessions are in groups by workspace. First come the workspaces that have sessions, in the agent's order. Then come workspaces that only sessions still name (deleted or renamed). Then comes "Other folders", for sessions outside every workspace. A session that you started in a typed folder goes under the deepest workspace that holds that folder.
+- **Other workspaces.** The workspaces with no session are folded under "Other workspaces (N)" at the end of the agent. Each has a "+". The node stays folded until you open it.
+- **Reorder.** The reorder button in the panel header shows the agents and the workspaces as lists with drag handles: online agents, offline agents, and the workspaces with sessions of each online agent. A row moves only inside its list. The agent order is saved on the server for your account (`PUT /api/agents/order`) and reaches your other devices live (`agent_order.updated`). The workspace order is the agent's own order, as in the new-session wizard. On Android and iOS, a swipe does not close the panel while the reorder view shows. If a save fails, the list goes back and "Reorder failed — reverted." shows.
 - **New sessions.** The "+" on an agent opens the new-session flow on that agent. The "+" on a workspace opens it with that workspace already chosen, at the step where you pick the CLI agent.
 - **Folding.** Tap an agent or a workspace header to fold it. The app keeps your folds after a restart. The panel always unfolds the agent and the workspace of the session on screen.
 - **Other agents.** Tap a session of another agent to connect to that agent and open the session. Back then shows that agent's sessions list, and does not open a session by itself. The panel stays open while the app connects. If the agent went offline, you stay on your current session and the app tells you.
 - **Scroll.** When the panel opens, it scrolls the session on screen into view. Android and iOS put it in the middle of the list, and do so again when another agent's list arrives and moves the row, unless you have already scrolled the panel.
 - **Stop.** Each running session has a Stop button. When you stop the session on screen, the nearest open session of the same agent opens, in tree order.
+
+The Sessions screen shows the same tree for its one agent: the workspaces with sessions, "Other folders", then "Other workspaces". It shares the folds of the panel. Its Reorder action orders the workspaces that have sessions.
 
 To show the sessions of the other agents, the client keeps one live connection to each online agent. Android and iOS keep these connections while the panel is open and the app is in the foreground, and close them 30 s after that. The web client keeps them while a session screen is open.
 
@@ -286,7 +291,7 @@ The last 5 per-agent paths are offered again, and each can be forgotten. A path 
 
 ## Reorderable New-Session Lists
 
-In the new-session wizard, users can drag workspaces and agent modes into the order they want. For example, the most-used workspace or agent goes to the top.
+In the new-session wizard, users can drag workspaces and agent modes into the order they want. For example, the most-used workspace or agent goes to the top. The sessions panel and the Sessions screen also order the workspaces and the agents (see "Sessions panel").
 
 | List | Where the order is saved | Scope |
 |---|---|---|

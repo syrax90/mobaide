@@ -13,6 +13,8 @@ protocol AgentStatusApplying: Sendable {
     /// Drop the cached snapshot on sign-out so a different account signing in
     /// the same process never sees the previous user's agents.
     func clear() async
+    /// `agent_order.updated`: the account's agents in the user's new order.
+    func applyAgentOrder(_ agentIds: [String]) async
 }
 
 protocol TemplateSyncApplying: Sendable {
@@ -77,6 +79,7 @@ protocol FirstAgentPairedApplying: Sendable {
 
 struct NoOpAgentStatusApplier: AgentStatusApplying {
     func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async {}
+    func applyAgentOrder(_ agentIds: [String]) async {}
     func refreshAgents() async throws {}
     func clear() async {}
 }

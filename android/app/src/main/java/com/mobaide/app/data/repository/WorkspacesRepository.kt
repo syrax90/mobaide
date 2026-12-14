@@ -39,6 +39,11 @@ class WorkspacesRepository(
     // for one computer never fills the list of the next.
     private val computerEpoch = AtomicInteger()
 
+    // Counts the pushed snapshots, so a reorder answer never lands over a newer
+    // one; [snapshotLock] makes the count and the write one step.
+    private var snapshots = 0
+    private val snapshotLock = Any()
+
     // Lenient parser for `{"detail": "..."}` error bodies — used only to
     // extract the human-readable message. Never used for success decoding.
     private val errJson = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -46,7 +51,10 @@ class WorkspacesRepository(
     init {
         scope.launch {
             eventBus.stream<AgentEvent.WorkspacesChanged>().collect { ev ->
-                _workspaces.value = ev.workspaces
+                synchronized(snapshotLock) {
+                    snapshots++
+                    _workspaces.value = ev.workspaces
+                }
             }
         }
         // Same rule as SessionRepository: the previous computer's workspaces
@@ -85,7 +93,7 @@ class WorkspacesRepository(
         if (epoch == computerEpoch.get()) _workspaces.compareAndSet(emptyList(), list)
     }
 
-    // None of these mutate `_workspaces` directly: the server emits a
+    // None of these mutate `_workspaces` directly (the reorder below aside): the server emits a
     // `projects.changed` event after every successful mutation, which the
     // init-block collector above applies to the StateFlow. This keeps the
     // client strictly server-authoritative for create/update/delete.
@@ -100,8 +108,23 @@ class WorkspacesRepository(
         mapConflict { restApi.deleteWorkspace(name) }
     }
 
-    suspend fun reorderWorkspaces(names: List<String>): List<WorkspaceInfo> =
-        mapConflict { restApi.reorderWorkspaces(WorkspaceOrderRequest(names)) }
+    /**
+     * The one mutation that takes its answer into the list: the answer is the
+     * agent's whole re-sorted list, and a tree that shows the new order must
+     * not wait for the `projects.changed` echo, which a down events socket
+     * would never deliver. A snapshot that lands while the request runs may be
+     * newer (a workspace added on another device), so it wins; the save's own
+     * echo follows it.
+     */
+    suspend fun reorderWorkspaces(names: List<String>): List<WorkspaceInfo> {
+        val epoch = computerEpoch.get()
+        val before = synchronized(snapshotLock) { snapshots }
+        val saved = mapConflict { restApi.reorderWorkspaces(WorkspaceOrderRequest(names)) }
+        synchronized(snapshotLock) {
+            if (epoch == computerEpoch.get() && snapshots == before) _workspaces.value = saved
+        }
+        return saved
+    }
 
     private inline fun <T> mapConflict(block: () -> T): T =
         try {

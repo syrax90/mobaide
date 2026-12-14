@@ -6,9 +6,12 @@
  * the *same* query cache, so the two must agree field for field. Decoding both
  * through `workspaceInfoSchema` is what guarantees that.
  *
- * Mutations never patch the cache. The agent republishes the whole list after
- * every successful create/update/delete/reorder, and that echo is the truth —
- * the rule both mobile repositories state and this one inherits.
+ * These calls never patch the cache. The agent republishes the whole list after
+ * every successful create/update/delete/reorder, and that echo is the truth.
+ * The one exception is the sessions tree's reorder (`useTreeOrderSaves`), which
+ * writes the reorder's answer — the agent's whole re-sorted list — so the tree
+ * does not wait for an echo a down socket would never deliver; both mobile
+ * repositories do the same for a reorder.
  */
 import type { components } from './generated/agent';
 import { createAgentClient } from './clients';

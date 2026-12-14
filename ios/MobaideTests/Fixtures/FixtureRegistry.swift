@@ -41,6 +41,8 @@ enum FixtureRegistry {
     static let all: [String: Runner] = [
         // AgentDto.swift
         "AgentSummaryResponse": runner(AgentSummaryResponse.self),
+        "AgentOrderRequest": runner(AgentOrderRequest.self),
+        "AgentOrderUpdatedPayload": runner(AgentOrderUpdatedPayload.self),
         "CreateAgentRequest": runner(CreateAgentRequest.self),
         "CreateAgentResponse": runner(CreateAgentResponse.self),
         "ReRegisterAgentResponse": runner(ReRegisterAgentResponse.self),

@@ -17,6 +17,10 @@ final class SessionListModel {
     /// the second link of the label chain (`kind_label` snapshot → this →
     /// "Custom").
     private(set) var customTypeNames: [String: String] = [:]
+    private(set) var workspaces: [WorkspaceInfo] = []
+    /// The user is dragging the workspaces into a new order.
+    private(set) var isReordering = false
+    let agentId: String?
 
     private let repository: SessionRepository
     private let agentEventBus: AgentEventBus
@@ -30,6 +34,9 @@ final class SessionListModel {
     // re-navigate. It fires at most once per model instance (didAttemptAutoResume).
     private let navBroadcaster = Broadcaster<String>(replay: .latestClearable)
     private var didAttemptAutoResume = false
+    private let workspacesRepository: WorkspacesRepository?
+    private let folds: SessionsPanelFolds?
+    private let workspaceOrderSaves: WorkspaceOrderSaves?
 
     init(
         repository: SessionRepository,
@@ -38,9 +45,17 @@ final class SessionListModel {
         autoScanRepository: AutoScanRepository,
         customAgentTypesRepository: CustomAgentTypesRepository,
         autoResumeClaim: AutoResumeClaim? = nil,
-        agentId: String? = nil
+        agentId: String? = nil,
+        workspacesRepository: WorkspacesRepository? = nil,
+        folds: SessionsPanelFolds? = nil,
+        workspaceOrderSaves: WorkspaceOrderSaves? = nil
     ) {
         self.repository = repository
+        self.workspaceOrderSaves = workspaceOrderSaves
+        self.agentId = agentId
+        self.workspacesRepository = workspacesRepository
+        self.folds = folds
+        self.workspaces = workspacesRepository?.currentWorkspaces ?? []
         self.agentEventBus = agentEventBus
         self.preferencesStore = preferencesStore
         self.autoScanRepository = autoScanRepository
@@ -56,6 +71,67 @@ final class SessionListModel {
     }
 
     var isEmpty: Bool { sessions.isEmpty && !isReconnecting }
+
+    // MARK: - Tree
+
+    /// The agent's sessions under its workspaces, in the agent's order or the
+    /// order a save is writing.
+    var groups: [SessionGroup] {
+        let override = agentId.flatMap { workspaceOrderSaves?.overrides[$0] }
+        return SessionsTree.group(sessions, workspaces: SessionsTree.ordered(workspaces, by: override))
+    }
+
+    func foldKey(_ groupKey: String) -> String {
+        SessionsPanelFolds.groupKey(agentId: agentId ?? "", groupKey: groupKey)
+    }
+
+    func isCollapsed(_ key: String) -> Bool {
+        folds?.isCollapsed(key) ?? false
+    }
+
+    func toggleFold(_ key: String) {
+        folds?.toggle(key)
+    }
+
+    /// The workspaces in use the user can drag into a new order, as the
+    /// reorder view lists them; nil with fewer than two.
+    var reorderSection: SessionsPanelModel.ReorderSection? {
+        guard let agentId else { return nil }
+        let names = SessionsTree.reorderableWorkspaces(SessionsTree.splitIdle(groups).active)
+        guard names.count > 1 else { return nil }
+        return SessionsPanelModel.ReorderSection(
+            id: SessionsPanelModel.workspacesSectionId(agentId: agentId),
+            title: "Workspaces",
+            entries: names.map { SessionsPanelModel.ReorderEntry(id: $0, label: $0) }
+        )
+    }
+
+    var showReorder: Bool { isReordering && reorderSection != nil }
+
+    func setReordering(_ on: Bool) {
+        isReordering = on
+    }
+
+    /// Saves the agent's workspace order after the user dragged `moved` (its
+    /// workspaces that hold a session, in their new order); the others keep
+    /// their places. Saves run one at a time; a failed one puts the rows back.
+    func reorderWorkspaces(_ moved: [String]) {
+        guard let workspaceOrderSaves, let agentId else { return }
+        let base = groups.filter(\.configured).compactMap(\.workspace)
+        let names = SessionsTree.mergeWorkspaceOrder(base, moved: moved)
+        guard names != base else { return }
+        let save = workspaceOrderSaves.save(agentId: agentId, names: names)
+        Task {
+            if await save.value != nil { self.error = SessionsPanelModel.reorderFailed }
+        }
+    }
+
+    func observeWorkspaces() async {
+        guard let workspacesRepository else { return }
+        for await list in workspacesRepository.workspaces() {
+            workspaces = list
+        }
+    }
 
     func autoResumeEvents() -> AsyncStream<String> { navBroadcaster.subscribe() }
 
@@ -81,8 +157,11 @@ final class SessionListModel {
     /// Re-evaluates auto-resume when the snapshot becomes agent-authoritative:
     /// on a cold start the list often arrives before the flag flips.
     func observeSessionsSynced() async {
-        for await _ in repository.sessionsSyncedStates() {
+        for await synced in repository.sessionsSyncedStates() {
             maybeAutoResume(sessions)
+            // The workspaces cache is built on first use, which can be after
+            // the agent's connect snapshot went by.
+            if synced { await workspacesRepository?.seedIfEmpty() }
         }
     }
 

@@ -61,6 +61,51 @@ enum SessionsTree {
         return groups
     }
 
+    /// The key of the "Other workspaces" node, which holds the workspaces with
+    /// no session. Folded by default, so its fold key in the fold store means
+    /// the user opened it. Workspace keys start with `w:`, so it cannot clash.
+    static let idleGroupKey = "idle"
+
+    /// The tree's two parts under one agent: the workspaces where the user
+    /// works now (`active`, in the tree's order) and the rest, folded under
+    /// "Other workspaces" (`idle`, in the agent's order). A row that is still
+    /// fading out keeps its group in `active` until it is gone.
+    static func splitIdle(_ groups: [SessionGroup]) -> (active: [SessionGroup], idle: [SessionGroup]) {
+        (groups.filter { !$0.sessions.isEmpty }, groups.filter(\.sessions.isEmpty))
+    }
+
+    /// The workspace names of the groups the user can drag into a new order.
+    static func reorderableWorkspaces(_ groups: [SessionGroup]) -> [String] {
+        groups.compactMap { $0.configured ? $0.workspace : nil }
+    }
+
+    /// The agent's whole workspace order after the user dragged some of them:
+    /// the names in `moved` take the places those names held in `all`, in
+    /// their new order, and every other workspace keeps its place. `PATCH
+    /// /api/projects/order` takes only the complete list.
+    static func mergeWorkspaceOrder(_ all: [String], moved: [String]) -> [String] {
+        let known = Set(all)
+        let placed = moved.filter { known.contains($0) }
+        let movedSet = Set(placed)
+        var next = 0
+        return all.map { name in
+            guard movedSet.contains(name) else { return name }
+            defer { next += 1 }
+            return next < placed.count ? placed[next] : name
+        }
+    }
+
+    /// `workspaces` in the order a save is writing; one it does not name goes last.
+    static func ordered(_ workspaces: [WorkspaceInfo], by order: [String]?) -> [WorkspaceInfo] {
+        guard let order else { return workspaces }
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        return workspaces.enumerated().sorted { lhs, rhs in
+            let left = rank[lhs.element.name] ?? Int.max
+            let right = rank[rhs.element.name] ?? Int.max
+            return left != right ? left < right : lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
     /// The sessions in the order the panel shows them, for "the nearest row".
     static func displayOrder(_ groups: [SessionGroup]) -> [SessionResponse] {
         groups.flatMap(\.sessions)

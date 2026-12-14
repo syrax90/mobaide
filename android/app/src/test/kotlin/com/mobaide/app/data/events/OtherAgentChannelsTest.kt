@@ -220,4 +220,43 @@ class OtherAgentChannelsTest {
         }
         assertEquals(4, requests.size)
     }
+
+    @Test
+    fun reorderWorkspaces_patchesThatAgent_andPutsItsAnswerIntoTheOpenChannelOnly() = runTest {
+        val requests = CopyOnWriteArrayList<Request>()
+        val http = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                requests += chain.request()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("test")
+                    .body("""[{"name":"b","path":"/w/b","order":0},{"name":"a","path":"/w/a","order":1}]""".toResponseBody())
+                    .build()
+            }
+            .build()
+        val fx = Fixture(this, http)
+        val hold = fx.channels.acquire("a2")
+        runCurrent()
+        val socket = fx.sockets.single()
+        socket.events.emit(WsEvent.Connected)
+        socket.events.emit(
+            WsEvent.Message("""{"type":"projects.changed","payload":{"projects":[{"name":"a","path":"/w/a"},{"name":"b","path":"/w/b"}]}}"""),
+        )
+        runCurrent()
+        assertEquals(listOf("a", "b"), fx.channels.states.value.getValue("a2").workspaces.map { it.name })
+
+        val saved = fx.channels.reorderWorkspaces("a2", listOf("b", "a"))
+
+        assertEquals("https://relay.test/proxy/a2/api/projects/order", requests.single().url.toString())
+        assertEquals("PATCH", requests.single().method)
+        assertEquals(listOf("b", "a"), saved.map { it.name })
+        assertEquals(listOf("b", "a"), fx.channels.states.value["a2"]?.workspaces?.map { it.name })
+
+        // No open channel: the answer is returned, but no state is made up for it.
+        fx.channels.reorderWorkspaces("a3", listOf("b", "a"))
+        assertNull(fx.channels.states.value["a3"])
+        hold.release()
+    }
 }

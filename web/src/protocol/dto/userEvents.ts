@@ -86,6 +86,14 @@ export const sessionModeOrderSchema = z.looseObject({
   updated_at: optionalWireString(),
 });
 
+/**
+ * `agent_order.updated`: every agent of the account in the user's new order,
+ * after a `PUT /api/agents/order` on any device.
+ */
+export const agentOrderUpdatedSchema = z.looseObject({
+  agent_ids: z.array(z.string()),
+});
+
 export type Template = z.infer<typeof templateSchema>;
 export type CustomAgentType = z.infer<typeof customAgentTypeSchema>;
 export type AgentStatusChanged = z.infer<typeof agentStatusChangedSchema>;

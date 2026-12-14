@@ -12,6 +12,9 @@ struct OtherAgentState: Equatable, Sendable {
     var synced = false
     var sessions: [SessionResponse] = []
     var workspaces: [WorkspaceInfo] = []
+    /// Counts the workspace snapshots the socket pushed (see
+    /// `OtherAgentChannels.reorderWorkspaces`).
+    var workspaceSnapshots = 0
 }
 
 /// A hold on one agent's channel; `release()` ends it, and so does dropping it.
@@ -183,6 +186,30 @@ final class OtherAgentChannels {
     /// secure channel. A 404 means the session is already gone, so it counts
     /// as stopped. The row leaves through the agent's push.
     func stopSession(agentId: String, sessionId: String, force: Bool, removeWorktree: Bool) async throws {
+        let api = try await agentAPI(for: agentId)
+        do {
+            try await api.deleteSession(sessionId: sessionId, force: force, removeWorktree: removeWorktree)
+        } catch let error as APIError where error.code == 404 {}
+    }
+
+    /// Saves the whole workspace order of that agent (`PATCH
+    /// /api/projects/order`) the way `stopSession` reaches it. The answer, the
+    /// agent's re-sorted list, goes into its open channel's state at once
+    /// rather than waiting for the `projects.changed` echo, unless a snapshot
+    /// landed meanwhile: it may be newer, and the save's own echo follows.
+    @discardableResult
+    func reorderWorkspaces(agentId: String, names: [String]) async throws -> [WorkspaceInfo] {
+        let before = states[agentId]?.workspaceSnapshots
+        let api = try await agentAPI(for: agentId)
+        let saved = try await api.reorderWorkspaces(WorkspaceOrderRequest(names: names))
+        if let state = states[agentId], state.workspaceSnapshots == before {
+            update(agentId) { $0.workspaces = saved }
+        }
+        return saved
+    }
+
+    /// The API of another agent, on the path that honours its secure channel.
+    private func agentAPI(for agentId: String) async throws -> AgentAPI {
         guard WireID.isValidAgentId(agentId) else {
             throw APIError(code: -1, errorBody: "This agent ID is not valid")
         }
@@ -190,15 +217,12 @@ final class OtherAgentChannels {
         // bare 401 that a token provider can only answer with.
         _ = try await token(for: agentId)
         let relay = relayServerURL()
-        let api = AgentAPI(
+        return AgentAPI(
             agent: { RelayRouting.AgentAddress(relayServerURL: relay, agentId: agentId) },
             tokens: ChannelTokens(channels: self, agentId: agentId),
             client: client,
             secure: secure
         )
-        do {
-            try await api.deleteSession(sessionId: sessionId, force: force, removeWorktree: removeWorktree)
-        } catch let error as APIError where error.code == 404 {}
     }
 
     // MARK: - Holds
@@ -354,7 +378,10 @@ final class OtherAgentChannels {
                 }
             }
         case .workspacesChanged(let list):
-            update(agentId) { $0.workspaces = list }
+            update(agentId) {
+                $0.workspaces = list
+                $0.workspaceSnapshots += 1
+            }
         default:
             break
         }

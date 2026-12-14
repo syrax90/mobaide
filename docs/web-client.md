@@ -857,12 +857,30 @@ Sessions* in `features.md`.
 
 **Sessions panel.** A `☰` "Sessions" button in `.terminal-bar` opens a panel
 that is a tree: agent → workspace → session. Every agent of the account is a
-node (online first, then by name); online agents, and the route agent even when
-offline, expand to their sessions, while another offline agent is a disabled
-"Offline" header. Under each agent, sessions are grouped by workspace
-(`routes/terminal/sessionsTree.ts`): every configured workspace in server
-order, even an empty one, then workspaces that only sessions still name, then
-an "Other folders" group for sessions outside every workspace. A session row
+node (online first, then offline, each part in the account's saved order —
+`onlineFirst` in `api/agentRepository.ts`); online agents, and the route
+agent even when offline, expand to their sessions, while another offline agent
+is a disabled "Offline" header. Under each agent, sessions are grouped by
+workspace (`routes/terminal/sessionsTree.ts`): the configured workspaces that
+hold a session in server order, then workspaces that only sessions still name,
+then an "Other folders" group for sessions outside every workspace
+(`splitIdleWorkspaces`). The configured workspaces with no session fold under
+an "Other workspaces (N)" node, each with a "+"; its fold key
+`<agentId>/idle` is inverted (listed means open), so it starts folded.
+
+**Reorder.** A header button, shown when some list has two rows, swaps the
+tree for a reorder view (`TreeReorder` with `routes/sessions/SortableSection.tsx`):
+online agents, offline agents, and "Workspaces on <agent>" for each online
+agent's workspaces that hold a session. A row moves only inside its list. The
+saves live in `routes/sessions/useTreeOrderSaves.ts`: the agent order goes to
+`PUT /api/agents/order` (online keys then offline keys), and a workspace drop
+is merged into the agent's whole list (`mergeWorkspaceOrder`: the moved names
+take the slots they held, the idle ones stay) for `PATCH /api/projects/order`
+on that agent. While a save runs its order is an override over the cache, the
+answer is written into the cache, and a failure refetches and toasts "Reorder
+failed — reverted.". `agent_order.updated` invalidates the agents query. The
+Sessions screen (`SessionList.tsx`) shows the same tree for its agent, shares
+the folds, and has a Reorder toggle for that agent's workspaces. A session row
 shows a state dot or working square, title, kind label (plus the folder name
 when it has no workspace), and an attention or "Working" chip; the current row
 is highlighted and scrolled into view. A "+" on a workspace opens the create

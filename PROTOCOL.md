@@ -505,6 +505,25 @@ Android and iOS put ``0x01 0x0B`` (Ctrl+A, Ctrl+K) at the start of every submit 
 * The web client has no command field and sends no ``m`` frame.
 * An older agent passes the two bytes on: with it, cmd.exe still runs ``^A``.
 
+### Delta 2026-12-13: agent order in the sessions tree
+
+No version change: one additive ``central_server`` REST route and one additive user-event kind. The agent is untouched.
+
+The sessions panel and the Sessions screen let the user drag agents and workspaces into an order. The workspace order is the agent's own, saved with the existing ``PATCH /api/projects/order`` (Delta 2026-11-04). The agent order is per account:
+
+| Route | Body | Result and notes |
+|-------|------|------------------|
+| ``PUT /api/agents/order`` | ``{"agent_ids": [str]}`` | The account's agents (``AgentSummary``), in the new order. |
+
+* Dashboard/user JWT, non-admin.
+* Each ID matches ``^[A-Za-z0-9_-]{1,64}$``. At most 200 IDs, no duplicates → else ``422``.
+* An ID that the account does not own is skipped. An owned agent that the list does not name loses its place.
+* ``GET /api/agents`` lists the placed agents first, in their order, then the others, newest first. Clients show the online agents first and keep this order inside the online and the offline part, so a client sends the whole order: online agents, then offline agents.
+* A change pushes the user event ``agent_order.updated`` with ``{"agent_ids": [str]}``, the account's whole new order, to every user-events socket of the account. A ``PUT`` that changes nothing pushes nothing. Clients sort their cached list by it; an agent it does not name goes last.
+* Stored in ``agents.sort_position`` (``PRAGMA user_version`` 27, Alembic ``0025``). It goes with the agent row.
+
+Older clients ignore the event kind and never call the route; they list the agents in the server's order.
+
 ### Secure channel: not yet specified
 
 Later steps add these parts to this chapter:

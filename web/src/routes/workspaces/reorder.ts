@@ -11,6 +11,9 @@
  */
 import type { WorkspaceInfo } from '../../api/workspaceRepository';
 
+/** The toast after a reorder save failed and the list went back. */
+export const REORDER_FAILED = 'Reorder failed — reverted.';
+
 export function moveItem<T>(items: readonly T[], from: number, to: number): T[] {
   const next = [...items];
   if (from < 0 || from >= next.length || to < 0 || to >= next.length || from === to) {

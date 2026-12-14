@@ -199,6 +199,8 @@ class SessionsPanelTest {
                     laptop,
                     server,
                 ),
+                // `api` on a3 has no session: it waits under "Other workspaces", opened here.
+                collapsed = setOf(sessionsPanelGroupFoldKey("a3", IDLE_GROUP_KEY)),
             ),
         )
 
@@ -215,8 +217,8 @@ class SessionsPanelTest {
         composeRule.onNodeWithText("Other folders").assertIsDisplayed()
         composeRule.onNodeWithTag(sessionsPanelGroupAddTag("a1", OTHER_GROUP_KEY)).assertDoesNotExist()
         composeRule.onNodeWithTag(sessionsPanelGroupTag("a1", OTHER_GROUP_KEY)).assertIsEnabled()
-        // An empty configured workspace still offers "+", but has nothing to fold:
-        // a plain label, not a disabled control.
+        // An empty configured workspace, under the opened "Other workspaces",
+        // still offers "+", but has nothing to fold: a plain label, not a disabled control.
         composeRule.onNodeWithTag(sessionsPanelGroupTag("a3", "w:api"))
             .assertHasNoClickAction()
             .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Disabled))

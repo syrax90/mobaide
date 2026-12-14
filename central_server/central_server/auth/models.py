@@ -120,6 +120,26 @@ class AgentSummary(BaseModel):
     supports_uninstall: bool = False
 
 
+# Well past any real account; the list is the whole order in one request.
+MAX_AGENT_ORDER_ENTRIES = 200
+
+AgentId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+
+
+class AgentOrderRequest(BaseModel):
+    """The user's whole order of their agents, first to last. IDs the user
+    does not own are skipped; owned agents it does not name list after the
+    others, newest first."""
+
+    agent_ids: list[AgentId] = Field(max_length=MAX_AGENT_ORDER_ENTRIES)
+
+    @model_validator(mode="after")
+    def _reject_duplicates(self) -> "AgentOrderRequest":
+        if len(self.agent_ids) != len(set(self.agent_ids)):
+            raise ValueError("agent_ids must not contain duplicates")
+        return self
+
+
 class ReregisterAgentResponse(BaseModel):
     """Returned on credential rotation — includes new raw token."""
 

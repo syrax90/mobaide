@@ -4,12 +4,14 @@ import app.cash.turbine.test
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.local.PreferencesStore
+import com.mobaide.app.data.local.SessionsPanelFolds
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.AutoScanListResponse
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.ForceUpdateResponse
 import com.mobaide.app.data.network.dto.SessionResponse
+import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.repository.AgentUpdateRepository
 import com.mobaide.app.data.repository.AgentVersionMonitor
 import com.mobaide.app.data.repository.AutoResumeClaim
@@ -17,10 +19,13 @@ import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.autoScanNotRunningMessage
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.SessionRepository
+import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.review.ReviewPromptCoordinator
 import com.mobaide.app.data.review.ReviewPromptState
 import com.mobaide.app.notifications.ForegroundSessionTracker
 import com.mobaide.app.testing.MainDispatcherRule
+import com.mobaide.app.ui.sessions.panel.REORDER_FAILED
+import com.mobaide.app.ui.sessions.panel.WorkspaceOrderSaves
 import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -28,6 +33,7 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,6 +92,8 @@ class SessionListViewModelTest {
         val customTypesFlow: MutableStateFlow<List<CustomAgentTypeDto>>,
         val syncedFlow: MutableStateFlow<Boolean>,
         val endedNotices: MutableSharedFlow<String>,
+        val workspacesRepo: WorkspacesRepository,
+        val workspacesFlow: MutableStateFlow<List<WorkspaceInfo>>,
     )
 
     /**
@@ -142,22 +150,32 @@ class SessionListViewModelTest {
         every { customTypesRepo.observeTypes() } returns customTypesFlow
         coEvery { customTypesRepo.refreshTypes() } just Runs
 
+        val workspacesRepo = mockk<WorkspacesRepository>(relaxed = true)
+        val workspacesFlow = MutableStateFlow<List<WorkspaceInfo>>(emptyList())
+        every { workspacesRepo.observeWorkspaces() } returns workspacesFlow
+
         return Fixture(
             sessionRepo, autoScanRepo, prefs, bus, versionMonitor, updateRepo,
             sessionsFlow, scanListFlow, connectionFlow, outdatedFlow,
             customTypesRepo, customTypesFlow, syncedFlow, endedNotices,
+            workspacesRepo, workspacesFlow,
         )
     }
 
     private fun Fixture.buildVm(
         reviewPromptCoordinator: ReviewPromptCoordinator = mockk(relaxed = true),
         autoResumeClaim: AutoResumeClaim = AutoResumeClaim(),
-    ): SessionListViewModel =
-        SessionListViewModel(
+    ): SessionListViewModel {
+        val tokenStore = mockk<TokenStore>().also { every { it.getAgentId() } returns CONNECTED_AGENT }
+        return SessionListViewModel(
             sessionRepo, autoScanRepo, prefs, bus, versionMonitor, updateRepo,
-            customTypesRepo, reviewPromptCoordinator, autoResumeClaim,
-            mockk<TokenStore>().also { every { it.getAgentId() } returns CONNECTED_AGENT },
+            customTypesRepo, reviewPromptCoordinator, workspacesRepo,
+            mockk<SessionsPanelFolds>().also { every { it.collapsed } returns MutableStateFlow(emptyList()) },
+            WorkspaceOrderSaves(workspacesRepo, mockk(relaxed = true), tokenStore),
+            autoResumeClaim,
+            tokenStore,
         )
+    }
 
     /**
      * A real review coordinator over [Fixture.prefs] holding one healthy,
@@ -591,6 +609,70 @@ class SessionListViewModelTest {
         advanceUntilIdle()
 
         assertEquals(emptyMap<String, String>(), vm.uiState.value.customTypeNames)
+    }
+
+
+    // ---- Workspace order (the tree on the Sessions screen) -----------------
+
+    private fun inWorkspace(id: String, workspace: String) = SessionResponse(
+        session_id = id,
+        state = "running",
+        created_at = "2026-04-11T00:00:00Z",
+        workspace_name = workspace,
+    )
+
+    private fun workspaces(vararg names: String) =
+        names.mapIndexed { index, name -> WorkspaceInfo(name = name, path = "/w/$name", order = index) }
+
+    private fun SessionListViewModel.shownWorkspaces() = uiState.value.groups.mapNotNull { it.workspace }
+
+    @Test
+    fun reorderWorkspaces_savesTheWholeList_withTheIdleWorkspacesInTheirPlaces() = runTest {
+        // b, c and d hold sessions; a and e sit under "Other workspaces".
+        val fx = newFixture(
+            initialSessions = listOf(inWorkspace("s1", "b"), inWorkspace("s2", "c"), inWorkspace("s3", "d")),
+        )
+        fx.workspacesFlow.value = workspaces("a", "b", "c", "d", "e")
+        val gate = CompletableDeferred<Unit>()
+        val sent = mutableListOf<List<String>>()
+        coEvery { fx.workspacesRepo.reorderWorkspaces(any()) } coAnswers {
+            val names = firstArg<List<String>>()
+            sent += names
+            gate.await()
+            // The repository writes the agent's answer into its list.
+            workspaces(*names.toTypedArray()).also { fx.workspacesFlow.value = it }
+        }
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        assertEquals(listOf("b", "c", "d"), vm.uiState.value.reorderSection?.entries?.map { it.key })
+
+        vm.reorderWorkspaces(listOf("d", "b", "c"))
+        advanceUntilIdle()
+
+        assertEquals(listOf(listOf("a", "d", "b", "c", "e")), sent)
+        // Shown at once, while the agent has not answered.
+        assertEquals(listOf("a", "d", "b", "c", "e"), vm.shownWorkspaces())
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("a", "d", "b", "c", "e"), vm.shownWorkspaces())
+        assertNull(vm.uiState.value.error)
+    }
+
+    @Test
+    fun reorderWorkspaces_failure_putsTheRowsBack_andSaysSo() = runTest {
+        val fx = newFixture(initialSessions = listOf(inWorkspace("s1", "a"), inWorkspace("s2", "b")))
+        fx.workspacesFlow.value = workspaces("a", "b", "c")
+        coEvery { fx.workspacesRepo.reorderWorkspaces(any()) } throws ApiException(503, "agent offline")
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        vm.reorderWorkspaces(listOf("b", "a"))
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { fx.workspacesRepo.reorderWorkspaces(listOf("b", "a", "c")) }
+        assertEquals(REORDER_FAILED, vm.uiState.value.error)
+        assertEquals(listOf("a", "b", "c"), vm.shownWorkspaces())
     }
 
     private companion object {

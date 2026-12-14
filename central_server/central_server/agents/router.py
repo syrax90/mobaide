@@ -12,6 +12,7 @@ from ..auth.dependencies import (
     require_mintable_device,
 )
 from ..auth.models import (
+    AgentOrderRequest,
     AgentSummary,
     CreateAgentRequest,
     CreateAgentResponse,
@@ -51,6 +52,20 @@ async def list_agents(
     """List agents owned by the authenticated user, with online status."""
     agent_service = request.app.state.agent_service
     agents = await agent_service.list_user_agents(user.sub)
+    return [AgentSummary(**a) for a in agents]
+
+
+@router.put("/order", response_model=list[AgentSummary])
+async def set_agent_order(
+    request: Request,
+    body: AgentOrderRequest,
+    user: UserTokenPayload = Depends(get_non_admin_api_user),
+):
+    """Replace the user's order of their agents; answers with the list in
+    the new order. A change is pushed as ``agent_order.updated`` to the
+    user's devices."""
+    agent_service = request.app.state.agent_service
+    agents = await agent_service.set_agent_order(user.sub, body.agent_ids)
     return [AgentSummary(**a) for a in agents]
 
 

@@ -1,10 +1,10 @@
 import { type ReactNode, type Ref, useCallback, useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
 import { type Agent, listAgents } from '../../api/agentRepository';
 import { listCustomAgentTypes } from '../../api/customAgentTypeRepository';
 import { listSessions } from '../../api/sessionRepository';
-import { listWorkspaces } from '../../api/workspaceRepository';
+import { listWorkspaces, type WorkspaceInfo } from '../../api/workspaceRepository';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import type { SessionResponse } from '../../protocol/dto/session';
 import { useSessionsSynced } from '../../realtime';
@@ -15,6 +15,8 @@ import { type DepartingSession, useStopHandOffStore } from '../../stores/stopHan
 import { useToastStore } from '../../stores/toastStore';
 import { useAgentBlock } from '../agents/AgentEncryption';
 import { SessionStatusChip, SessionStatusIndicator } from '../sessions/SessionStatus';
+import { type SortableEntry, SortableSection } from '../sessions/SortableSection';
+import { REORDER_HINT } from '../sessions/create/DragHandle';
 import { StopSessionDialog } from '../sessions/StopSessionDialog';
 import { claimAutoResumeAttempt } from '../sessions/autoResume';
 import {
@@ -28,7 +30,24 @@ import {
 } from '../sessions/sessionDisplay';
 import { newSessionPath, terminalPath } from '../sessions/terminalPath';
 import { useStopSession } from '../sessions/useStopSession';
-import { displayOrder, folderName, groupSessionsByWorkspace } from './sessionsTree';
+import {
+  useOrderedAgents,
+  useOrderedWorkspaces,
+  useSaveAgentOrder,
+  useSaveWorkspaceOrder,
+  useWorkspaceOrderOverrides,
+  withWorkspaceOverride,
+} from '../sessions/useTreeOrderSaves';
+import { moveAnnouncement } from '../workspaces/reorder';
+import {
+  IDLE_GROUP_KEY,
+  displayOrder,
+  folderName,
+  groupSessionsByWorkspace,
+  reorderableWorkspaces,
+  splitIdleWorkspaces,
+} from './sessionsTree';
+import { TreeToggle } from './TreeToggle';
 
 /** Past the 240 ms `sessions-panel-item-leave` fold-out in global.css. */
 const LEAVE_MS = 300;
@@ -59,8 +78,10 @@ interface SessionsPanelProps {
  * The terminal's left panel (Herdr's sidebar): a tree of the account's agents,
  * each online one with its sessions grouped by workspace, for one-click
  * switching or stopping, and a way to start a session on any agent or in any
- * workspace. Both mobile clients render a flat panel for the connected agent
- * as a swipe-in drawer.
+ * workspace. The workspaces with no session fold away under "Other
+ * workspaces"; a reorder view sets the order of the agents and of the
+ * workspaces in use. Both mobile clients render the same tree as a swipe-in
+ * drawer.
  *
  * The session route keeps every online agent's events channel open
  * (`OnlineAgentChannels`), so each agent's lists here are the live caches
@@ -88,10 +109,10 @@ export function SessionsPanel({
   });
   const names = customTypeNameMap(customTypes.data);
 
-  // The account's order (online first, then by name), so the tree does not
-  // reshuffle as the user moves between agents. The agent on screen is listed
-  // even before the account's list arrives.
-  const listed = agents.data ?? [];
+  // The account's order (online first, then the user's own order), so the
+  // tree does not reshuffle as the user moves between agents. The agent on
+  // screen is listed even before the account's list arrives.
+  const listed = useOrderedAgents(agents.data) ?? [];
   const tree: { id: string; agent: Agent | undefined }[] = listed.map((agent) => ({
     id: agent.agentId,
     agent,
@@ -99,6 +120,16 @@ export function SessionsPanel({
   if (!listed.some((agent) => agent.agentId === agentId)) {
     tree.unshift({ id: agentId, agent: undefined });
   }
+
+  const [reordering, setReordering] = useState(false);
+  const workspaceTargets = useWorkspaceReorderTargets(
+    listed.filter((agent) => agent.online).map((agent) => agent.agentId),
+  );
+  const canReorder =
+    listed.filter((agent) => agent.online).length > 1 ||
+    listed.filter((agent) => !agent.online).length > 1 ||
+    [...workspaceTargets.values()].some((targets) => targets.length > 1);
+  const showReorder = reordering && canReorder;
 
   // The heading takes focus on open so a keyboard user lands inside the panel;
   // the docked rail is part of the page and must not steal it.
@@ -113,6 +144,31 @@ export function SessionsPanel({
         <h2 ref={headingRef} tabIndex={-1}>
           Sessions
         </h2>
+        {showReorder ? (
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setReordering(false);
+            }}
+          >
+            Done
+          </button>
+        ) : (
+          canReorder && (
+            <button
+              type="button"
+              className="button button-icon"
+              aria-label="Reorder"
+              title="Reorder agents and workspaces"
+              onClick={() => {
+                setReordering(true);
+              }}
+            >
+              <ReorderIcon />
+            </button>
+          )
+        )}
         <button
           type="button"
           className="button button-icon"
@@ -138,23 +194,132 @@ export function SessionsPanel({
       </header>
 
       <div className="sessions-panel-scroll">
-        <ul className="sessions-tree" aria-label="Agents">
-          {tree.map(({ id, agent }) => (
-            <AgentNode
-              key={id}
-              agentId={id}
-              agent={agent}
-              current={id === agentId}
-              sessionId={sessionId}
-              docked={docked}
-              names={names}
-              handOff={id === agentId ? handOff : null}
-              onPrepareSession={onPrepareSession}
-              onClose={onClose}
-            />
-          ))}
-        </ul>
+        {showReorder ? (
+          <TreeReorder agents={listed} workspaceTargets={workspaceTargets} />
+        ) : (
+          <ul className="sessions-tree" aria-label="Agents">
+            {tree.map(({ id, agent }) => (
+              <AgentNode
+                key={id}
+                agentId={id}
+                agent={agent}
+                current={id === agentId}
+                sessionId={sessionId}
+                docked={docked}
+                names={names}
+                handOff={id === agentId ? handOff : null}
+                onPrepareSession={onPrepareSession}
+                onClose={onClose}
+              />
+            ))}
+          </ul>
+        )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Per online agent, the workspaces the user can drag into a new order: the
+ * configured ones that hold a session, in the tree's order. Read from the
+ * caches the agents' nodes fill; no fetch of its own.
+ */
+function useWorkspaceReorderTargets(agentIds: readonly string[]): Map<string, string[]> {
+  const overrides = useWorkspaceOrderOverrides();
+  const results = useQueries({
+    queries: agentIds.flatMap((id) => [
+      {
+        queryKey: queryKeys.sessions(id),
+        queryFn: () => listSessions(id),
+        enabled: false,
+        ...wsBackedQueryOptions,
+      },
+      {
+        queryKey: queryKeys.workspaces(id),
+        queryFn: () => listWorkspaces(id),
+        enabled: false,
+        ...wsBackedQueryOptions,
+      },
+    ]),
+  });
+  const targets = new Map<string, string[]>();
+  agentIds.forEach((id, index) => {
+    const sessions = results[index * 2]?.data as SessionResponse[] | undefined;
+    const workspaces = results[index * 2 + 1]?.data as WorkspaceInfo[] | undefined;
+    if (sessions === undefined || workspaces === undefined) return;
+    const groups = groupSessionsByWorkspace(sessions, withWorkspaceOverride(workspaces, overrides[id]));
+    targets.set(id, reorderableWorkspaces(splitIdleWorkspaces(groups).active));
+  });
+  return targets;
+}
+
+interface TreeReorderProps {
+  agents: readonly Agent[];
+  workspaceTargets: ReadonlyMap<string, string[]>;
+}
+
+/**
+ * The panel's reorder view: the agents (online ones first, as the tree shows
+ * them), then each online agent's workspaces that hold a session. Each list
+ * only reorders inside itself; offline agents and the workspaces under "Other
+ * workspaces" always follow.
+ */
+function TreeReorder({ agents, workspaceTargets }: TreeReorderProps) {
+  const saveAgents = useSaveAgentOrder();
+  const saveWorkspaces = useSaveWorkspaceOrder();
+  const [announcement, setAnnouncement] = useState('');
+  const online = agents.filter((agent) => agent.online);
+  const offline = agents.filter((agent) => !agent.online);
+  const entry = (agent: Agent): SortableEntry => ({
+    key: agent.agentId,
+    label: agent.name,
+    online: agent.online,
+  });
+  const ids = (list: readonly Agent[]) => list.map((agent) => agent.agentId);
+  const announce = (moved: SortableEntry, to: number, total: number) => {
+    setAnnouncement(moveAnnouncement(moved.label, to, total));
+  };
+  return (
+    <div className="sessions-reorder">
+      <p className="sessions-panel-note">{REORDER_HINT}</p>
+      {online.length > 1 && (
+        <SortableSection
+          title="Online agents"
+          entries={online.map(entry)}
+          onReorder={(keys, moved, to) => {
+            saveAgents([...keys, ...ids(offline)]);
+            announce(moved, to, keys.length);
+          }}
+        />
+      )}
+      {offline.length > 1 && (
+        <SortableSection
+          title="Offline agents"
+          entries={offline.map(entry)}
+          onReorder={(keys, moved, to) => {
+            saveAgents([...ids(online), ...keys]);
+            announce(moved, to, keys.length);
+          }}
+        />
+      )}
+      {online.map((agent) => {
+        const names = workspaceTargets.get(agent.agentId) ?? [];
+        if (names.length < 2) return null;
+        return (
+          <SortableSection
+            key={agent.agentId}
+            title={`Workspaces on ${agent.name}`}
+            entries={names.map((name) => ({ key: name, label: name }))}
+            onReorder={(keys, moved, to) => {
+              saveWorkspaces(agent.agentId, keys);
+              announce(moved, to, keys.length);
+            }}
+          />
+        );
+      })}
+      <p className="visually-hidden" role="status" aria-live="polite">
+        {announcement}
+      </p>
     </div>
   );
 }
@@ -252,7 +417,7 @@ function AgentNode({
       if (current && stoppedId === sessionId) {
         adoptAgent();
         const order = displayOrder(
-          groupSessionsByWorkspace(stopSnapshot.current, workspaces.data ?? []),
+          groupSessionsByWorkspace(stopSnapshot.current, orderedWorkspaces),
         );
         const next = nearestOpenSession(order, sessions.data ?? [], stoppedId);
         if (next !== null) {
@@ -313,7 +478,12 @@ function AgentNode({
     !listed.some((session) => session.session_id === departingId)
       ? [...listed.slice(0, departing.index), departing.session, ...listed.slice(departing.index)]
       : listed;
-  const groups = groupSessionsByWorkspace(shown, workspaces.data ?? []);
+  const orderedWorkspaces = useOrderedWorkspaces(agentId, workspaces.data);
+  const groups = groupSessionsByWorkspace(shown, orderedWorkspaces);
+  const { active, idle } = splitIdleWorkspaces(groups);
+  const idleKey = `${agentId}/${IDLE_GROUP_KEY}`;
+  // Folded until the user opens it, unlike every other node.
+  const idleOpen = collapsed.includes(idleKey);
   const currentGroupKey = current
     ? (groups.find((group) => group.sessions.some((s) => s.session_id === sessionId))?.key ??
       null)
@@ -354,81 +524,119 @@ function AgentNode({
     body = <p className="sessions-panel-note">No active sessions</p>;
   } else {
     body = (
-      <ul className="sessions-tree-groups" aria-label={`Workspaces on ${name}`}>
-        {groups.map((group) => {
-          const label = group.workspace ?? 'Other folders';
-          const groupKey = `${agentId}/${group.key}`;
-          const count = group.sessions.filter((s) => s.session_id !== departingId).length;
-          // A group that only a stopped row still names has nothing left to
-          // show or start.
-          if (!group.configured && count === 0) return null;
-          // A workspace whose last row is fading out reads as empty at once,
-          // while its list stays mounted for the fold-out.
-          const groupExpanded = count === 0 || !collapsed.includes(groupKey);
-          return (
-            <li key={group.key} className="sessions-tree-group">
-              <div className="sessions-tree-head">
-                {count > 0 ? (
-                  <button
-                    type="button"
-                    className="sessions-tree-toggle"
-                    aria-expanded={groupExpanded}
-                    onClick={() => {
-                      toggleCollapsed(groupKey);
-                    }}
-                  >
-                    <span className="sessions-tree-chevron" aria-hidden="true">
-                      {groupExpanded ? '▾' : '▸'}
+      <>
+        {active.length === 0 && <p className="sessions-panel-note">No active sessions</p>}
+        <ul className="sessions-tree-groups" aria-label={`Workspaces on ${name}`}>
+          {active.map((group) => {
+            const label = group.workspace ?? 'Other folders';
+            const groupKey = `${agentId}/${group.key}`;
+            const count = group.sessions.filter((s) => s.session_id !== departingId).length;
+            // A group that only a stopped row still names has nothing left to
+            // show or start.
+            if (!group.configured && count === 0) return null;
+            // A workspace whose last row is fading out reads as empty at once,
+            // while its list stays mounted for the fold-out.
+            const groupExpanded = count === 0 || !collapsed.includes(groupKey);
+            return (
+              <li key={group.key} className="sessions-tree-group">
+                <div className="sessions-tree-head">
+                  {count > 0 ? (
+                    <TreeToggle
+                      label={label}
+                      count={count}
+                      expanded={groupExpanded}
+                      onToggle={() => {
+                        toggleCollapsed(groupKey);
+                      }}
+                    />
+                  ) : (
+                    <span className="sessions-tree-toggle sessions-tree-empty">
+                      <span className="sessions-tree-chevron" aria-hidden="true" />
+                      <span className="sessions-tree-name">{label}</span>
                     </span>
-                    <span className="sessions-tree-name">{label}</span>
-                    <span className="sessions-tree-count">({count})</span>
-                  </button>
-                ) : (
-                  <span className="sessions-tree-toggle sessions-tree-empty">
-                    <span className="sessions-tree-chevron" aria-hidden="true" />
-                    <span className="sessions-tree-name">{label}</span>
-                  </span>
+                  )}
+                  {online && group.configured && group.workspace !== null && (
+                    <Link
+                      className="button button-icon sessions-tree-add"
+                      to={newSessionPath(agentId, group.workspace)}
+                      aria-label={`New session in ${label}`}
+                      title={`New session in ${label}`}
+                      onClick={adoptAgent}
+                    >
+                      +
+                    </Link>
+                  )}
+                </div>
+                {groupExpanded && group.sessions.length > 0 && (
+                  <ul className="sessions-panel-list" aria-label={`Sessions in ${label}`}>
+                    {group.sessions.map((session) => {
+                      const selected = current && session.session_id === sessionId;
+                      return (
+                        <SessionRow
+                          key={session.session_id}
+                          ref={selected ? revealRow : undefined}
+                          session={session}
+                          kindLabel={sessionKindLabel(session, names)}
+                          selected={selected}
+                          arriving={selected && arriving}
+                          stopping={
+                            stop.isPending && stop.variables.sessionId === session.session_id
+                          }
+                          leaving={session.session_id === departingId}
+                          stopDisabled={stop.isPending}
+                          onOpen={open}
+                          onStop={setStopTarget}
+                        />
+                      );
+                    })}
+                  </ul>
                 )}
-                {online && group.configured && group.workspace !== null && (
-                  <Link
-                    className="button button-icon sessions-tree-add"
-                    to={newSessionPath(agentId, group.workspace)}
-                    aria-label={`New session in ${label}`}
-                    title={`New session in ${label}`}
-                    onClick={adoptAgent}
-                  >
-                    +
-                  </Link>
-                )}
+              </li>
+            );
+          })}
+          {idle.length > 0 && (
+            <li className="sessions-tree-group">
+              <div className="sessions-tree-head">
+                <TreeToggle
+                  label="Other workspaces"
+                  count={idle.length}
+                  expanded={idleOpen}
+                  onToggle={() => {
+                    toggleCollapsed(idleKey);
+                  }}
+                />
               </div>
-              {groupExpanded && group.sessions.length > 0 && (
-                <ul className="sessions-panel-list" aria-label={`Sessions in ${label}`}>
-                  {group.sessions.map((session) => {
-                    const selected = current && session.session_id === sessionId;
+              {idleOpen && (
+                <ul className="sessions-tree-groups" aria-label={`Other workspaces on ${name}`}>
+                  {idle.map((group) => {
+                    const label = group.workspace ?? '';
                     return (
-                      <SessionRow
-                        key={session.session_id}
-                        ref={selected ? revealRow : undefined}
-                        session={session}
-                        kindLabel={sessionKindLabel(session, names)}
-                        selected={selected}
-                        arriving={selected && arriving}
-                        stopping={
-                          stop.isPending && stop.variables.sessionId === session.session_id
-                        }
-                        leaving={session.session_id === departingId}
-                        stopDisabled={stop.isPending}
-                        onOpen={open}
-                        onStop={setStopTarget}
-                      />
+                      <li key={group.key} className="sessions-tree-group">
+                        <div className="sessions-tree-head">
+                          <span className="sessions-tree-toggle sessions-tree-empty">
+                            <span className="sessions-tree-name">{label}</span>
+                          </span>
+                          {online && (
+                            <Link
+                              className="button button-icon sessions-tree-add"
+                              to={newSessionPath(agentId, label)}
+                              aria-label={`New session in ${label}`}
+                              title={`New session in ${label}`}
+                              onClick={adoptAgent}
+                            >
+                              +
+                            </Link>
+                          )}
+                        </div>
+                      </li>
                     );
                   })}
                 </ul>
               )}
             </li>
-          );
-        })}
-      </ul>
+          )}
+        </ul>
+      </>
     );
   }
 
@@ -573,6 +781,27 @@ function SessionRow({
   );
 }
 
+/** An up arrow beside a down arrow, on the 16-unit pixel grid. */
+function ReorderIcon() {
+  return (
+    <svg
+      className="sessions-panel-header-icon"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect x="4" y="2" width="2" height="1" />
+      <rect x="3" y="3" width="4" height="1" />
+      <rect x="2" y="4" width="6" height="1" />
+      <rect x="4" y="5" width="2" height="9" />
+      <rect x="10" y="2" width="2" height="9" />
+      <rect x="8" y="11" width="6" height="1" />
+      <rect x="9" y="12" width="4" height="1" />
+      <rect x="10" y="13" width="2" height="1" />
+    </svg>
+  );
+}
+
 /** A filled square, the media "stop" glyph, on the same 16-unit pixel grid. */
 function StopIcon() {
   return (
@@ -602,7 +831,7 @@ const SLASH =
 function PinIcon({ pinned }: { pinned: boolean }) {
   return (
     <svg
-      className="sessions-panel-pin-icon"
+      className="sessions-panel-header-icon"
       viewBox="0 0 16 16"
       aria-hidden="true"
       focusable="false"

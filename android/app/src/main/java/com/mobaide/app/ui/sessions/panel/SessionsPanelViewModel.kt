@@ -26,6 +26,7 @@ import com.mobaide.app.data.securechannel.stateOf
 import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /** One agent of the panel's tree. */
@@ -54,6 +56,8 @@ data class PanelAgentNode(
     val blockMessage: String? = null,
     val sessions: List<SessionResponse> = emptyList(),
     val groups: List<SessionGroup> = emptyList(),
+    /** In the account's list, so its place can be saved; false for the stand-in of the connected agent. */
+    val listed: Boolean = true,
 ) {
     /** The connected agent keeps its node while offline: its list is what the screen was opened from. */
     val expandable: Boolean get() = current || online
@@ -68,9 +72,27 @@ data class SessionsPanelUiState(
     /** The session a panel-started stop is waiting on, if any; every row's
      *  stop control is disabled while it is set. */
     val stoppingSessionId: String? = null,
-    /** The folded tree nodes: an agent ID, or `<agentId>/<group key>`. */
+    /**
+     * The tree nodes flipped from how they start: an agent ID or
+     * `<agentId>/<group key>` is folded when listed; `<agentId>/idle`
+     * ("Other workspaces") starts folded, so listed means open.
+     */
     val collapsed: Set<String> = emptySet(),
+    /** The user is dragging the agents and workspaces into a new order. */
+    val reordering: Boolean = false,
+    /** Why the last reorder did not save; it shows in the reorder view. */
+    val reorderError: String? = null,
 ) {
+    /**
+     * The lists the reorder view offers, each only reordered inside itself:
+     * the online agents, the offline agents, then each online agent's
+     * workspaces that hold a session. A list with fewer than two rows is left out.
+     */
+    val reorderSections: List<ReorderSection> by lazy { reorderSectionsOf(agents) }
+
+    /** The reorder view is up: asked for, with something to reorder. */
+    val showReorder: Boolean get() = reordering && reorderSections.isNotEmpty()
+
     val connectedAgent: PanelAgentNode?
         get() = agents.firstOrNull { it.current }
 
@@ -80,6 +102,30 @@ data class SessionsPanelUiState(
 
     fun sessionsOf(agentId: String): List<SessionResponse> =
         agents.firstOrNull { it.agentId == agentId }?.sessions.orEmpty()
+}
+
+const val ONLINE_AGENTS_SECTION = "agents:online"
+const val OFFLINE_AGENTS_SECTION = "agents:offline"
+private const val WORKSPACES_SECTION_PREFIX = "workspaces:"
+
+fun workspacesSectionKey(agentId: String) = WORKSPACES_SECTION_PREFIX + agentId
+
+const val REORDER_FAILED = "Reorder failed — reverted."
+
+private fun reorderSectionsOf(agents: List<PanelAgentNode>): List<ReorderSection> = buildList {
+    val listed = agents.filter { it.listed }
+    fun agentSection(key: String, title: String, nodes: List<PanelAgentNode>) {
+        if (nodes.size < 2) return
+        add(ReorderSection(key, title, nodes.map { ReorderEntry(it.agentId, it.name, online = it.online) }))
+    }
+    agentSection(ONLINE_AGENTS_SECTION, "Online agents", listed.filter { it.online })
+    agentSection(OFFLINE_AGENTS_SECTION, "Offline agents", listed.filter { !it.online })
+    for (node in agents) {
+        if (!node.online || !node.synced) continue
+        val names = reorderableWorkspaces(splitIdleWorkspaces(node.groups).active)
+        if (names.size < 2) continue
+        add(ReorderSection(workspacesSectionKey(node.agentId), "Workspaces on ${node.name}", names.map { ReorderEntry(it, it) }))
+    }
 }
 
 /** A row whose stop the user is confirming, with the agent it runs on. */
@@ -114,6 +160,7 @@ class SessionsPanelViewModel @Inject constructor(
     private val otherAgentChannels: OtherAgentChannels,
     secureChannelManager: SecureChannelManager,
     private val folds: SessionsPanelFolds,
+    private val workspaceOrderSaves: WorkspaceOrderSaves,
 ) : ViewModel() {
 
     private val connectedAgentId = tokenStore.getAgentId()
@@ -126,6 +173,9 @@ class SessionsPanelViewModel @Inject constructor(
 
     private val panelOpen = MutableStateFlow(false)
     private val holds = HashMap<String, AgentChannelHold>()
+
+    private val reordering = MutableStateFlow(false)
+    private val reorderError = MutableStateFlow<String?>(null)
 
     private val _events = Channel<SessionsPanelEvent>(Channel.BUFFERED)
     val events: Flow<SessionsPanelEvent> = _events.receiveAsFlow()
@@ -150,6 +200,12 @@ class SessionsPanelViewModel @Inject constructor(
         ConnectedLists(sessions, isSynced(synced, connection), workspaces)
     }
 
+    /** The agent's own workspace order, as the create wizard shows it, or the order a save is writing. */
+    private fun orderedWorkspaces(workspaces: List<WorkspaceInfo>, override: List<String>?): List<WorkspaceInfo> {
+        val sorted = workspaces.sortedBy { it.order }
+        return if (override == null) sorted else rankedBy(sorted, override) { it.name }
+    }
+
     private fun node(
         agentId: String,
         agent: AgentSummaryResponse?,
@@ -159,6 +215,7 @@ class SessionsPanelViewModel @Inject constructor(
         blockMessage: String?,
         sessions: List<SessionResponse>,
         workspaces: List<WorkspaceInfo>,
+        override: List<String>?,
     ) = PanelAgentNode(
         agentId = agentId,
         name = agent?.name ?: "Connected agent",
@@ -167,8 +224,8 @@ class SessionsPanelViewModel @Inject constructor(
         synced = synced,
         blockMessage = blockMessage,
         sessions = sessions,
-        // The agent's own workspace order, as the create wizard shows it.
-        groups = if (synced) groupSessionsByWorkspace(sessions, workspaces.sortedBy { it.order }) else emptyList(),
+        groups = if (synced) groupSessionsByWorkspace(sessions, orderedWorkspaces(workspaces, override)) else emptyList(),
+        listed = agent != null,
     )
 
     private fun nodes(
@@ -176,12 +233,15 @@ class SessionsPanelViewModel @Inject constructor(
         agents: List<AgentSummaryResponse>,
         others: Map<String, OtherAgentState>,
         security: SecureChannelSnapshot,
+        overrides: Map<String, List<String>>,
     ): List<PanelAgentNode> {
-        val listed = agents.map { agent ->
+        // Online agents first, each part in the user's order (the server's list order).
+        val listed = agents.sortedBy { !it.online }.map { agent ->
             if (agent.agent_id == connectedAgentId) {
                 node(
                     agent.agent_id, agent, current = true, online = agent.online, synced = connected.synced,
                     blockMessage = null, sessions = connected.sessions, workspaces = connected.workspaces,
+                    override = overrides[agent.agent_id],
                 )
             } else {
                 val lists = others[agent.agent_id]?.takeIf { agent.online }
@@ -193,6 +253,7 @@ class SessionsPanelViewModel @Inject constructor(
                     agent.agent_id, agent, current = false, online = agent.online,
                     synced = lists?.synced == true, blockMessage = block,
                     sessions = lists?.sessions.orEmpty(), workspaces = lists?.workspaces.orEmpty(),
+                    override = overrides[agent.agent_id],
                 )
             }
         }
@@ -203,6 +264,7 @@ class SessionsPanelViewModel @Inject constructor(
             node(
                 connectedId, null, current = true, online = true, synced = connected.synced,
                 blockMessage = null, sessions = connected.sessions, workspaces = connected.workspaces,
+                override = overrides[connectedId],
             ),
         ) + listed
     }
@@ -212,6 +274,7 @@ class SessionsPanelViewModel @Inject constructor(
         agentRepository.observeAgents(),
         otherAgentChannels.states,
         secureChannelManager.snapshot,
+        workspaceOrderSaves.overrides,
         ::nodes,
     )
 
@@ -221,13 +284,18 @@ class SessionsPanelViewModel @Inject constructor(
         switching: String?,
         stopping: String?,
         collapsed: List<String>,
+        reorder: ReorderFlags = ReorderFlags(),
     ) = SessionsPanelUiState(
         agents = agents,
         customTypeNames = types.associate { "custom_${it.id}" to it.name },
         switchingAgentId = switching,
         stoppingSessionId = stopping,
         collapsed = collapsed.toSet(),
+        reordering = reorder.reordering,
+        reorderError = reorder.error,
     )
+
+    private data class ReorderFlags(val reordering: Boolean = false, val error: String? = null)
 
     // Seeded from the caches rather than empty: a terminal that opens with the
     // drawer already up (a stop hand-off) must not flash "Reconnecting…" or
@@ -238,10 +306,12 @@ class SessionsPanelViewModel @Inject constructor(
         combine(pendingSwitchAgentId, agentSwitchCoordinator.switchingAgentId) { pending, switching ->
             pending ?: switching
         },
-        stoppingSessionId,
-        folds.collapsed,
-        ::panelState,
-    ).stateIn(
+        combine(stoppingSessionId, folds.collapsed, reordering, reorderError) { stopping, collapsed, on, error ->
+            Triple(stopping, collapsed, ReorderFlags(on, error))
+        },
+    ) { agents, types, switching, (stopping, collapsed, reorder) ->
+        panelState(agents, types, switching, stopping, collapsed, reorder)
+    }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
         panelState(
@@ -257,6 +327,7 @@ class SessionsPanelViewModel @Inject constructor(
                 agentRepository.observeAgents().value,
                 otherAgentChannels.states.value,
                 secureChannelManager.snapshot.value,
+                workspaceOrderSaves.overrides.value,
             ),
             types = customAgentTypesRepository.observeTypes().value,
             switching = agentSwitchCoordinator.switchingAgentId.value,
@@ -306,9 +377,64 @@ class SessionsPanelViewModel @Inject constructor(
         holds.clear()
     }
 
-    /** The drawer is open, or about to be (its target state), or closed. */
+    /** The drawer is open, or about to be (its target state), or closed. A closed drawer leaves the reorder view. */
     fun setPanelOpen(open: Boolean) {
         panelOpen.value = open
+        if (!open) setReordering(false)
+    }
+
+    fun setReordering(on: Boolean) {
+        reordering.value = on
+        reorderError.value = null
+    }
+
+    /**
+     * Saves the order the user dropped in one list of the reorder view:
+     * [keys] is the whole list ([ReorderSection.entries]) in its new order.
+     */
+    fun reorder(sectionKey: String, keys: List<String>) {
+        reorderError.value = null
+        when {
+            sectionKey == ONLINE_AGENTS_SECTION || sectionKey == OFFLINE_AGENTS_SECTION -> saveAgentOrder(sectionKey, keys)
+            sectionKey.startsWith(WORKSPACES_SECTION_PREFIX) ->
+                saveWorkspaceOrder(sectionKey.removePrefix(WORKSPACES_SECTION_PREFIX), keys)
+        }
+    }
+
+    /** The account's whole order: the online agents, then the offline ones, as the tree lists them. */
+    private fun saveAgentOrder(sectionKey: String, keys: List<String>) {
+        val listed = uiState.value.agents.filter { it.listed }
+        val online = listed.filter { it.online }.map { it.agentId }
+        val offline = listed.filter { !it.online }.map { it.agentId }
+        val next = if (sectionKey == ONLINE_AGENTS_SECTION) keys + offline else online + keys
+        if (next == online + offline) return
+        viewModelScope.launch {
+            try {
+                // Finishes even when the user leaves the screen right after the drop.
+                withContext(NonCancellable) { agentRepository.reorderAgents(next) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reorderError.value = REORDER_FAILED
+            }
+        }
+    }
+
+    /** [moved] is the agent's workspaces that hold a session, in their new order; the others keep their places. */
+    private fun saveWorkspaceOrder(agentId: String, moved: List<String>) {
+        val node = uiState.value.agents.firstOrNull { it.agentId == agentId } ?: return
+        val base = node.groups.filter { it.configured }.mapNotNull { it.workspace }
+        val names = mergeWorkspaceOrder(base, moved)
+        if (names == base) return
+        viewModelScope.launch {
+            try {
+                workspaceOrderSaves.save(agentId, names)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reorderError.value = REORDER_FAILED
+            }
+        }
     }
 
     fun toggleFold(key: String) = folds.toggle(key)
@@ -343,7 +469,10 @@ class SessionsPanelViewModel @Inject constructor(
         val snapshot = displayOrder(
             groupSessionsByWorkspace(
                 sessionRepository.observeSessionList().value,
-                workspacesRepository.observeWorkspaces().value.sortedBy { it.order },
+                orderedWorkspaces(
+                    workspacesRepository.observeWorkspaces().value,
+                    connectedAgentId?.let { workspaceOrderSaves.overrides.value[it] },
+                ),
             ),
         )
         fun stopped() = SessionsPanelEvent.Stopped(

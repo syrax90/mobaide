@@ -56,7 +56,7 @@ import {
   writeSessionModeOrder,
 } from '../../../realtime/sessionModeOrderCache';
 import { WorkspaceFormDialog } from '../../workspaces/WorkspaceFormDialog';
-import { moveAnnouncement, moveItem, reconcileOrder } from '../../workspaces/reorder';
+import { REORDER_FAILED, moveAnnouncement, moveItem, reconcileOrder } from '../../workspaces/reorder';
 import { terminalPath } from '../terminalPath';
 import { CodexLoginDialog } from './CodexLoginDialog';
 import { ConfigStep, type WorktreeBasesView } from './ConfigStep';
@@ -427,7 +427,7 @@ export function NewSession() {
       setPendingWorkspaceOrder((current) =>
         current !== null && sameOrder(current, names) ? null : current,
       );
-      useToastStore.getState().show('Reorder failed — reverted.', 'error');
+      useToastStore.getState().show(REORDER_FAILED, 'error');
     },
   });
 
@@ -450,7 +450,7 @@ export function NewSession() {
       setPendingModeOrder((current) =>
         current !== null && sameOrder(current, order) ? null : current,
       );
-      useToastStore.getState().show('Reorder failed — reverted.', 'error');
+      useToastStore.getState().show(REORDER_FAILED, 'error');
     },
   });
 
