@@ -622,7 +622,10 @@ internal fun IdleHeader(
     }
 }
 
-/** The kind, then the folder a session outside every workspace runs in. */
+/**
+ * The kind, then the folder of a session that names no workspace: a typed
+ * folder or an Auto Scan worktree. The group already names the workspace.
+ */
 private fun rowDetail(session: SessionResponse, kindLabel: String): String {
     val cwd = session.cwd
     return if (session.workspace_name.isNullOrEmpty() && !cwd.isNullOrEmpty()) {
