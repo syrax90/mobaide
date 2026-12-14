@@ -397,6 +397,9 @@ class SessionResponse(BaseModel):
     # Local branch of the worktree the agent made for this session; null when
     # the session does not run in one.
     worktree_branch: str | None = None
+    # Workspace that owns the worktree an Auto Scan session runs in; null
+    # otherwise. Clients group the session under it.
+    worktree_workspace: str | None = None
 
     @classmethod
     def from_info(cls, info: SessionInfo) -> SessionResponse:

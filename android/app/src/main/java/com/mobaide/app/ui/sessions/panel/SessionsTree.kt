@@ -34,11 +34,13 @@ private fun holdsFolder(workspacePath: String, cwd: String): Boolean {
 
 /**
  * Which workspace a session belongs to. A session started from a workspace
- * names it; one started in a typed folder belongs to the deepest workspace
+ * names it, and an Auto Scan session names the workspace that owns its
+ * worktree; one started in a typed folder belongs to the deepest workspace
  * whose folder holds it, so a path typed by hand still lands with its project.
  */
 private fun workspaceOf(session: SessionResponse, workspaces: List<WorkspaceInfo>): String? {
     session.workspace_name?.takeIf { it.isNotEmpty() }?.let { return it }
+    session.worktree_workspace?.takeIf { it.isNotEmpty() }?.let { return it }
     val cwd = session.cwd?.takeIf { it.isNotEmpty() } ?: return null
     var owner: WorkspaceInfo? = null
     for (workspace in workspaces) {

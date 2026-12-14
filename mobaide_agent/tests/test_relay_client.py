@@ -566,6 +566,7 @@ class TestHandleRequestEventsSnapshot:
         sess_info.ui = "terminal"
         sess_info.activity = None
         sess_info.worktree_branch = None
+        sess_info.worktree_workspace = None
         sess_info.attention_request = None
         mock_session_manager.list_sessions = MagicMock(return_value=[sess_info])
 
@@ -598,6 +599,7 @@ class TestHandleRequestEventsSnapshot:
                     "ui": "terminal",
                     "activity": None,
                     "worktree_branch": None,
+                    "worktree_workspace": None,
                     "attention_request": None,
                 },
             ],
@@ -659,6 +661,7 @@ class TestHandleRequestEventsSnapshot:
         sess_info.ui = "terminal"
         sess_info.activity = None
         sess_info.worktree_branch = None
+        sess_info.worktree_workspace = None
         sess_info.attention_request = None
         mock_session_manager.list_sessions = MagicMock(return_value=[sess_info])
 
@@ -694,6 +697,7 @@ class TestHandleRequestEventsSnapshot:
                 "ui": "terminal",
                 "activity": None,
                 "worktree_branch": None,
+                "worktree_workspace": None,
                 "attention_request": None,
             },
         ]
@@ -3452,12 +3456,12 @@ class TestProxySessionsWireShape:
         assert len(body) == 2
 
         a, b = body
-        # Canonical 12-key shape, in any order — locks down session_to_wire_dict.
+        # Canonical shape, in any order — locks down session_to_wire_dict.
         expected_keys = {
             "session_id", "state", "created_at", "pid",
             "command", "cwd", "title", "project_name", "kind",
             "kind_label", "attention", "exit_reason", "ui", "activity", "worktree_branch",
-            "attention_request",
+            "worktree_workspace", "attention_request",
         }
         assert set(a.keys()) == expected_keys
         assert set(b.keys()) == expected_keys
@@ -3513,12 +3517,12 @@ class TestProxySessionsWireShape:
         body = result["body"]
         assert isinstance(body, dict)
 
-        # Canonical 12-key shape — the consolidation contract.
+        # Canonical shape — the consolidation contract.
         assert set(body.keys()) == {
             "session_id", "state", "created_at", "pid",
             "command", "cwd", "title", "project_name", "kind",
             "kind_label", "attention", "exit_reason", "ui", "activity", "worktree_branch",
-            "attention_request",
+            "worktree_workspace", "attention_request",
         }
         # The two new fields are present (even when title is None at create).
         assert body["title"] is None
@@ -3983,6 +3987,7 @@ class TestHandleProxyRequestCodex:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -4372,6 +4377,7 @@ class TestHandleProxyRequestAntigravity:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -4695,6 +4701,7 @@ class TestHandleProxyRequestCopilot:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -4891,6 +4898,7 @@ class TestHandleProxyRequestCursor:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -5055,6 +5063,7 @@ class TestHandleProxyRequestJunie:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -5400,6 +5409,7 @@ class TestHandleProxyRequestPi:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s

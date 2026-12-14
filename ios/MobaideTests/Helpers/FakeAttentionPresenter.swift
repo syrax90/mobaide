@@ -117,7 +117,8 @@ func makeSessionResponse(
     kindLabel: String? = nil,
     activity: String? = nil,
     attentionRequest: AttentionRequest? = nil,
-    cwd: String? = nil
+    cwd: String? = nil,
+    worktreeWorkspace: String? = nil
 ) -> SessionResponse {
     SessionResponse(
         session_id: id,
@@ -133,6 +134,7 @@ func makeSessionResponse(
         attention: attention,
         exit_reason: exitReason,
         activity: activity,
+        worktree_workspace: worktreeWorkspace,
         attention_request: attentionRequest
     )
 }

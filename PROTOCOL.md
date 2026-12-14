@@ -524,6 +524,18 @@ The sessions panel and the Sessions screen let the user drag agents and workspac
 
 Older clients ignore the event kind and never call the route; they list the agents in the server's order.
 
+### Delta 2026-12-14: the workspace of an Auto Scan worktree session
+
+No version change: one additive session field. ``central_server`` is untouched.
+
+| Where | Change |
+|-------|--------|
+| ``SessionResponse.worktree_workspace`` (REST list, ``sessions.changed``, ``session.updated``) | ``str \| null``. The workspace that owns the issue worktree an Auto Scan session runs in. ``null`` for every other session. Auto Scan starts its sessions without ``project_name``, and the worktree folder (``<worktrees_dir>/<workspace folder>/<slug>``) lies outside the workspace folder. |
+
+* The sessions tree puts a session under ``project_name`` first, then under ``worktree_workspace``, then under the deepest workspace whose folder holds its ``cwd``, else under "Other folders".
+* Only the grouping reads the field. Git menus and row labels still use ``project_name``, because the session does not run in the workspace folder.
+* Older agents never send the field, so their Auto Scan worktree sessions stay under "Other folders".
+
 ### Secure channel: not yet specified
 
 Later steps add these parts to this chapter:

@@ -11,12 +11,18 @@ import org.junit.Test
  */
 class SessionsTreeTest {
 
-    private fun session(id: String, workspace: String? = null, cwd: String? = null) = SessionResponse(
+    private fun session(
+        id: String,
+        workspace: String? = null,
+        cwd: String? = null,
+        worktreeWorkspace: String? = null,
+    ) = SessionResponse(
         session_id = id,
         state = "running",
         created_at = "2026-08-04T10:00:00Z",
         workspace_name = workspace,
         cwd = cwd,
+        worktree_workspace = worktreeWorkspace,
     )
 
     /** Each group as `[key, configured, session ids]`, in the order the panel shows them. */
@@ -76,6 +82,16 @@ class SessionsTreeTest {
         )
         val cases = listOf(
             Triple("names its workspace, whatever its folder", session("s1", workspace = "app", cwd = "/srv/app/web"), "w:app"),
+            Triple(
+                "runs in a worktree the workspace owns",
+                session("s1", cwd = "/home/me/.mobaide/worktrees/app/cla-1", worktreeWorkspace = "app"),
+                "w:app",
+            ),
+            Triple(
+                "names its workspace and a worktree owner",
+                session("s1", workspace = "web", cwd = "/srv/app/web", worktreeWorkspace = "app"),
+                "w:web",
+            ),
             Triple("ran inside a nested workspace", session("s1", cwd = "/srv/app/web/src"), "w:web"),
             Triple("ran in a workspace folder itself", session("s1", cwd = "/srv/app"), "w:app"),
             Triple("ran in a sibling that only shares a name prefix", session("s1", cwd = "/srv/app-old"), OTHER_GROUP_KEY),

@@ -4,8 +4,10 @@ import XCTest
 /// The panel's grouping rules, the same cases as web `sessionsTree.test.ts`:
 /// every client must put a session under the same workspace.
 final class SessionsTreeTests: XCTestCase {
-    private func session(_ id: String, workspace: String? = nil, cwd: String? = nil) -> SessionResponse {
-        makeSessionResponse(id: id, workspaceName: workspace, cwd: cwd)
+    private func session(
+        _ id: String, workspace: String? = nil, cwd: String? = nil, worktreeWorkspace: String? = nil
+    ) -> SessionResponse {
+        makeSessionResponse(id: id, workspaceName: workspace, cwd: cwd, worktreeWorkspace: worktreeWorkspace)
     }
 
     private func layout(_ groups: [SessionGroup]) -> [String] {
@@ -58,6 +60,16 @@ final class SessionsTreeTests: XCTestCase {
         ]
         let cases: [(String, SessionResponse, String)] = [
             ("names its workspace, whatever its folder", session("s1", workspace: "app", cwd: "/srv/app/web"), "w:app"),
+            (
+                "runs in a worktree the workspace owns",
+                session("s1", cwd: "/home/me/.mobaide/worktrees/app/cla-1", worktreeWorkspace: "app"),
+                "w:app"
+            ),
+            (
+                "names its workspace and a worktree owner",
+                session("s1", workspace: "web", cwd: "/srv/app/web", worktreeWorkspace: "app"),
+                "w:web"
+            ),
             ("ran inside a nested workspace", session("s1", cwd: "/srv/app/web/src"), "w:web"),
             ("ran in a workspace folder itself", session("s1", cwd: "/srv/app"), "w:app"),
             ("ran in a sibling that only shares a name prefix", session("s1", cwd: "/srv/app-old"), "other"),
