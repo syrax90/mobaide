@@ -77,11 +77,13 @@ final class PermissionActionHandler {
     /// The body of the "Could not answer" alert. Same words as Android's
     /// `PermissionActionReceiver`. nil: no answer in time.
     static func failureBody(for error: (any Error)?) -> String {
-        guard let error, !(error is URLError) else {
-            return "No connection to your computer. Tap to open."
-        }
+        // A computer that hangs may still apply an answer the relay already
+        // handed to it.
+        guard let error else { return "Your computer did not reply in time. Tap to open and check." }
+        if error is URLError { return "No connection to your computer. Tap to open." }
         // No agent connection is configured any more (Android: the same text).
         if error is AgentURLNotConfiguredError { return "Sign in to Mobaide again. Tap to open." }
+        if error is ComputerNotPairedError { return "This computer is no longer paired. Tap to open." }
         guard let api = error as? APIError else { return "Something went wrong. Tap to open." }
         switch api.code {
         case 409: return "The request was already answered. Tap to open."
@@ -92,6 +94,10 @@ final class PermissionActionHandler {
         }
     }
 }
+
+/// Another agent's alert names a computer that the account's agent list no
+/// longer has: no token is minted for it.
+struct ComputerNotPairedError: Error {}
 
 /// Sends the answer to the agent that raised the alert: through the agent
 /// connection in use, or, for another agent of the account, with a token
@@ -115,6 +121,10 @@ struct PermissionAnswerSender: Sendable {
         guard WireID.isValidAgentId(agentId) else {
             throw APIError(code: -1, errorBody: "This agent ID is not valid")
         }
+        // Removed since the alert: the mint would fail as "not the owner",
+        // which reads as a sign-in problem.
+        let agents = try await centralAPI.listAgents(userToken: userToken)
+        guard agents.contains(where: { $0.agent_id == agentId }) else { throw ComputerNotPairedError() }
         let tokens = try await centralAPI.getMobileTokens(
             userToken: userToken,
             agentId: agentId,

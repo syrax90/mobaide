@@ -1,6 +1,7 @@
 package com.mobaide.app.di
 
 import android.content.Context
+import com.mobaide.app.BuildConfig
 import com.mobaide.app.data.analytics.AgentPairedConversion
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
@@ -144,7 +145,10 @@ object RepositoryModule {
                 ).access_token
             },
             http = client,
-            relayUrl = { tokenStore.getRelayServerUrl() },
+            // No relay URL yet (signed in, never connected): the central
+            // server, as for the user-events socket. An alert's Allow or Deny
+            // can reach another computer then.
+            relayUrl = { tokenStore.getRelayServerUrl() ?: BuildConfig.CENTRAL_SERVER_URL },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         )
     }

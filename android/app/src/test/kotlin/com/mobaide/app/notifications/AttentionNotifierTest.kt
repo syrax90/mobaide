@@ -192,9 +192,12 @@ class AttentionNotifierTest {
     }
 
     @Test
-    fun otherComputersPermission_namesTheComputer_andOffersNoAnswer() {
-        // An answer can reach only the connected computer, and the user event
-        // never carries the request's title.
+    fun otherComputersPermission_namesTheComputer_andOffersAnswersThatGoToIt() {
+        // The user event never carries the request's title. The connected
+        // computer may have a request of the same ID: its answers stay its own.
+        notifier.notify(
+            session(attention = "awaiting_permission", title = "api refactor", attentionRequest = request()),
+        )
         notifier.notifyOtherComputer(otherComputerEvent())
 
         val notification = shownAlert("agent-b")
@@ -203,7 +206,25 @@ class AttentionNotifierTest {
             "api refactor wants to run a command",
             notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
         )
-        assertTrue(notification.actions.isNullOrEmpty())
+        assertEquals("r:3:a1b2c3", notifier.shownRequestId("agent-b", "s1"))
+        for (agentId in listOf("agent-a", "agent-b")) {
+            val actions = shownAlert(agentId).actions.orEmpty().toList()
+            assertEquals(listOf("Allow", "Deny"), actions.map { it.title.toString() })
+            val answers = actions.map { shadowOf(it.actionIntent).savedIntent }
+            assertEquals(listOf(agentId, agentId), answers.map { it.getStringExtra("agent_id") })
+            assertEquals(
+                listOf(ChatRespondRequest.ALLOW, ChatRespondRequest.DENY),
+                answers.map { it.getStringExtra("choice") },
+            )
+        }
+    }
+
+    @Test
+    fun otherComputersAlertThatIsNotAPermission_offersNoAnswer() {
+        // The event can name a request with any reason; only a permission is answered.
+        notifier.notifyOtherComputer(otherComputerEvent(reason = "turn_finished"))
+
+        assertTrue(shownAlert("agent-b").actions.isNullOrEmpty())
         assertEquals("", notifier.shownRequestId("agent-b", "s1"))
     }
 

@@ -101,7 +101,8 @@ are deferred (CLA-120).
   background: `PermissionActionHandler` calls `POST /api/sessions/{id}/chat/respond`
   with a 20 s timeout. On success it removes the alert; on failure it posts
   "Could not answer". For an alert from another agent, `PermissionAnswerSender`
-  mints a token with `CentralAPI.getMobileTokens` and uses it once.
+  checks that `CentralAPI.listAgents` still lists it, then mints a token with
+  `CentralAPI.getMobileTokens` and uses it once.
 
 iOS has no foreground-service equivalent. The events socket lives while the app
 runs, plus a ~30 s `beginBackgroundTask` grace (`AppLifecycleController`). Events

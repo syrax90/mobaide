@@ -6,10 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
+import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.events.OtherAgentChannels
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.ChatRespondRequest
+import com.mobaide.app.data.repository.AgentRepository
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -27,9 +30,11 @@ import java.io.IOException
 
 /**
  * Answers a chat permission from the Allow or Deny action of its alert
- * ([AttentionNotifier]) with one REST call through the current agent
- * connection. The alert goes at once, so a second tap cannot send a second
- * answer; when the answer fails, an alert says why. Neither touches the
+ * ([AttentionNotifier]) with one REST call to the computer that raised it:
+ * through the connected agent's connection, or, for another computer, with a
+ * token minted for that agent and kept in memory only ([OtherAgentChannels]),
+ * never in [TokenStore]. The alert goes at once, so a second tap cannot send
+ * a second answer; when the answer fails, an alert says why. Neither touches the
  * alert of another request of the session (the next one) when it shows.
  *
  * Allow is refused while the device stays locked, on every Android version.
@@ -47,8 +52,9 @@ class PermissionActionReceiver : BroadcastReceiver() {
         val requestId: String,
         val title: String,
         val body: String,
-        // The computer the alert is from, connected when it was posted: the
-        // only one the answer can go to. Also the alert's tag.
+        // The computer the alert is from, which the answer goes to. Also the
+        // alert's tag. Null only for an alert posted before alerts named
+        // their computer: the connected one.
         val agentId: String?,
     )
 
@@ -58,6 +64,9 @@ class PermissionActionReceiver : BroadcastReceiver() {
         fun restApi(): RestApi
         fun notifier(): AttentionNotifier
         fun tokenStore(): TokenStore
+        fun sessionManager(): SessionManager
+        fun agentRepository(): AgentRepository
+        fun otherAgentChannels(): OtherAgentChannels
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -67,15 +76,15 @@ class PermissionActionReceiver : BroadcastReceiver() {
             ?: return
         val deps = EntryPointAccessors.fromApplication(context.applicationContext, Dependencies::class.java)
         val notifier = deps.notifier()
+        val sessionManager = deps.sessionManager()
         val connected = deps.tokenStore().getAgentId()
-        if (connected == null) {
-            notifier.post(target.agentId, target.sessionId, FAILURE_TITLE, failureBody(401))
-            return
+        // Another computer's alert, or one whose computer is no longer the
+        // connected one: the answer goes to that computer on its own token.
+        val otherAgentId = target.agentId?.takeIf {
+            SessionEventService.isOtherComputer(sessionManager.authState.value, connected, it)
         }
-        if (target.agentId != connected) {
-            // Mobaide switched to another computer since: the answer would
-            // reach an agent that does not have this request.
-            notifier.post(target.agentId, target.sessionId, FAILURE_TITLE, OTHER_COMPUTER)
+        if (!sessionManager.isUserAuthenticated() || (otherAgentId == null && connected == null)) {
+            notifier.post(target.agentId, target.sessionId, FAILURE_TITLE, failureBody(401))
             return
         }
         val locked = choice == ChatRespondRequest.ALLOW && isLocked(context)
@@ -107,7 +116,11 @@ class PermissionActionReceiver : BroadcastReceiver() {
                     return@launch
                 }
                 val left = TIMEOUT_MS - (SystemClock.elapsedRealtime() - started)
-                val failure = answer(deps.restApi(), target, choice, left)
+                val failure = if (otherAgentId != null) {
+                    answerOnOtherComputer(deps.agentRepository(), deps.otherAgentChannels(), otherAgentId, target, choice, left)
+                } else {
+                    answer(deps.restApi(), target, choice, left)
+                }
                 // The alert of the next request may already show; the one
                 // this tap cancelled can still be listed for a moment.
                 val shown = notifier.shownRequestId(target.agentId, target.sessionId)
@@ -140,16 +153,15 @@ class PermissionActionReceiver : BroadcastReceiver() {
         private const val EXTRA_CHOICE = "choice"
         private const val EXTRA_AGENT_ID = "agent_id"
 
-        // The whole hold of the broadcast, the unlock wait included: well
-        // inside the time a goAsync() receiver may keep it.
+        // The whole hold of the broadcast, the unlock wait and, for another
+        // computer, the agent list and the token mint included: well inside
+        // the time a goAsync() receiver may keep it.
         private const val TIMEOUT_MS = 8_000L
         private const val UNLOCK_WAIT_MS = 2_000L
         private const val UNLOCK_POLL_MS = 100L
 
         private const val UNLOCK_FIRST = "Unlock your phone first, then tap Allow."
         private const val FAILURE_TITLE = "Could not answer"
-        private const val OTHER_COMPUTER =
-            "This alert is from another computer. Tap to switch to it and answer."
 
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -175,34 +187,65 @@ class PermissionActionReceiver : BroadcastReceiver() {
             )
         }
 
-        /** The answer sent, or the body of the "Could not answer" alert. */
+        /** The answer sent through the connected agent, or the body of the "Could not answer" alert. */
         internal suspend fun answer(
             restApi: RestApi,
             target: Target,
             choice: String,
             timeoutMs: Long = TIMEOUT_MS,
-        ): String? =
-            try {
-                withTimeout(timeoutMs) {
-                    restApi.respondToChatRequest(target.sessionId, ChatRespondRequest(target.requestId, choice))
-                }
+        ): String? = failureOf(timeoutMs) {
+            restApi.respondToChatRequest(target.sessionId, ChatRespondRequest(target.requestId, choice))
+            null
+        }
+
+        /**
+         * The answer sent to [agentId], another computer of the account, or
+         * the body of the "Could not answer" alert. The computer comes from a
+         * fresh agent list first: one removed since the alert mints no token.
+         */
+        internal suspend fun answerOnOtherComputer(
+            agentRepository: AgentRepository,
+            channels: OtherAgentChannels,
+            agentId: String,
+            target: Target,
+            choice: String,
+            timeoutMs: Long = TIMEOUT_MS,
+        ): String? = failureOf(timeoutMs) {
+            agentRepository.refreshAgents()
+            if (agentRepository.observeAgents().value.none { it.agent_id == agentId }) {
+                NOT_PAIRED
+            } else {
+                channels.respondToChatRequest(agentId, target.sessionId, ChatRespondRequest(target.requestId, choice))
                 null
+            }
+        }
+
+        /** What [block] gives within [timeoutMs], or the failure body of what it threw. */
+        private suspend fun failureOf(timeoutMs: Long, block: suspend () -> String?): String? =
+            try {
+                withTimeout(timeoutMs) { block() }
             } catch (e: ApiException) {
                 failureBody(e.code)
             } catch (_: TimeoutCancellationException) {
-                NO_CONNECTION
+                // A computer that hangs may still apply an answer the relay
+                // already handed to it.
+                NO_REPLY
             } catch (_: IOException) {
                 NO_CONNECTION
             } catch (e: CancellationException) {
                 throw e
             } catch (_: IllegalStateException) {
-                // No agent connection is configured any more.
+                // No agent connection is configured any more, or no user.
                 failureBody(401)
             } catch (_: Exception) {
                 failureBody(-1)
             }
 
         private const val NO_CONNECTION = "No connection to your computer. Tap to open."
+        private const val NO_REPLY = "Your computer did not reply in time. Tap to open and check."
+
+        /** Same words as iOS's `PermissionActionHandler.failureBody`. */
+        internal const val NOT_PAIRED = "This computer is no longer paired. Tap to open."
 
         /** Same words as iOS's `PermissionActionHandler.failureBody`. */
         internal fun failureBody(code: Int): String = when (code) {
