@@ -224,6 +224,26 @@ final class CustomAgentTypesRepositoryTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.requests.first?.url?.path, "/api/custom-agent-types")
     }
 
+    /// Another device deletes the type while this device's update is in
+    /// flight: the update's answer must not bring the deleted type back.
+    func testAnEventDuringAnUpdateOnTheComputerWins() async throws {
+        let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
+        let repo = makeLocalRepo(events: events)
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()])))
+        await waitUntil("the computer list") { repo.currentTypes.map(\.id) == ["ab12cd34ef56"] }
+        StubURLProtocol.enqueue(status: 200, body: typeJSON(id: "ab12cd34ef56", name: "Renamed"))
+        StubURLProtocol.hold = { _ in true }
+
+        let update = Task { try await repo.updateType(typeId: "ab12cd34ef56", name: "Renamed", command: "x") }
+        await waitUntil("the PATCH") { StubURLProtocol.requests.count == 1 }
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [])))
+        await waitUntil("the event") { repo.currentTypes.isEmpty }
+        StubURLProtocol.releaseHeld()
+        _ = try await update.value
+
+        XCTAssertEqual(repo.currentTypes, [])
+    }
+
     // MARK: - Push-driven cache mutations
 
     func testApplyUpsertedAppendsThenReplacesInPlacePreservingOrder() async {

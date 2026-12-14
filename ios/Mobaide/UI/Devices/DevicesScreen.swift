@@ -27,8 +27,10 @@ private struct DevicesContent: View {
             secureOrders: container.secureDeviceOrders,
             agentList: { [agentRepository = container.agentRepository] in agentRepository.currentAgents },
             refreshAgents: { [agentRepository = container.agentRepository] in try? await agentRepository.refreshAgents() },
+            // Unreadable keys count as no pin, as on Android and web: each
+            // secure-capable computer is then reported as not reached.
             pinnedAgentIds: { [keyring = container.secureChannelKeyring] in
-                (try? keyring.pinnedAgentKeys()).map { Set($0.keys) }
+                Set(((try? keyring.pinnedAgentKeys()) ?? [:]).keys)
             },
             queuedOrders: { [keyring = container.secureChannelKeyring, queue = container.secureOrderQueue] in
                 keyring.userId.flatMap { try? queue.allEntries(userId: $0) } ?? []

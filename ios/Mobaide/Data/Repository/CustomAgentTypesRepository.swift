@@ -275,8 +275,9 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
     @discardableResult
     func createType(name: String, command: String) async throws -> CustomAgentTypeDto {
         if let agentAPI, isAgentLocal, let agentId = connectedAgentId() {
+            let before = agentListEvents
             let created = try await agentAPI.createCustomAgentType(CreateCustomAgentTypeRequest(name: name, command: command))
-            applyAgentUpserted(created, agentId: agentId)
+            applyAgentUpserted(created, agentId: agentId, events: before)
             return created
         }
         let requestUserId = userIdentityStore.getUserId()
@@ -295,8 +296,9 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
     func updateType(typeId: String, name: String, command: String) async throws -> CustomAgentTypeDto {
         let update = UpdateCustomAgentTypeRequest(name: name, command: command)
         if let agentAPI, isAgentLocal, let agentId = connectedAgentId() {
+            let before = agentListEvents
             let updated = try await agentAPI.updateCustomAgentType(typeId: typeId, update: update)
-            applyAgentUpserted(updated, agentId: agentId)
+            applyAgentUpserted(updated, agentId: agentId, events: before)
             return updated
         }
         let requestUserId = userIdentityStore.getUserId()
@@ -315,8 +317,9 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
     /// another computer can have a type with the same ID.
     func deleteType(typeId: String) async throws {
         if let agentAPI, isAgentLocal, let agentId = connectedAgentId() {
+            let before = agentListEvents
             try await agentAPI.deleteCustomAgentType(typeId: typeId)
-            guard connectedAgentId() == agentId, var list = agentList, list.agentId == agentId else { return }
+            guard isCurrent(agentId: agentId, events: before), var list = agentList else { return }
             list.types = list.types?.filter { $0.id != typeId }
             agentList = list
             publish()
@@ -328,8 +331,10 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
         await applyDeleted(typeId: typeId)
     }
 
-    private func applyAgentUpserted(_ type: CustomAgentTypeDto, agentId: String) {
-        guard connectedAgentId() == agentId, var list = agentList, list.agentId == agentId else { return }
+    /// An event that arrived during the request is a newer whole list: the
+    /// agent sends one after each change, this one too, so it wins.
+    private func applyAgentUpserted(_ type: CustomAgentTypeDto, agentId: String, events: Int) {
+        guard isCurrent(agentId: agentId, events: events), var list = agentList else { return }
         list.types = Self.upserting(type, into: list.types ?? [])
         agentList = list
         publish()

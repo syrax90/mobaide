@@ -287,8 +287,8 @@ class TestMode:
 
     @pytest.mark.parametrize(
         "damaged",
-        [b"{not json", b"[]", b"\xff\xfe{"],
-        ids=["not json", "not an object", "not utf-8"],
+        [b"{not json", b"[]", b"null", b"\xff\xfe{"],
+        ids=["not json", "not an object", "json null", "not utf-8"],
     )
     def test_a_damaged_settings_file_reads_as_strict_and_the_command_can_still_leave_it(
         self, tmp_path, damaged, capsys

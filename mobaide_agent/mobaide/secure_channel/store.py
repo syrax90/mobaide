@@ -138,12 +138,12 @@ def _write_private(path: Path, value: object) -> None:
         restrict_perms(path)
 
 
-def _read_json(path: Path) -> object | None:
-    """The parsed file, or ``None`` when it does not exist."""
+def _read_json(path: Path, *, missing: object = None) -> object | None:
+    """The parsed file, or ``missing`` when it does not exist."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return None
+        return missing
     except UnicodeDecodeError as exc:
         raise SecureStoreError(f"{path.name} is damaged") from exc
     except OSError as exc:
@@ -595,6 +595,8 @@ def _removal_time(ordered_at: int | None, *removed: DeviceRecord | None) -> int:
 
 
 _SAFE_SETTINGS: dict[str, object] = {"refuse_browsers": True, "mode": MODE_STRICT}
+# Tells a missing settings file from a file that holds JSON ``null``.
+_NO_FILE = object()
 
 
 class SecureSettings:
@@ -617,10 +619,10 @@ class SecureSettings:
         if self._loaded and stamp == self._stamp:
             return self._values
         try:
-            raw = _read_json(path)
+            raw = _read_json(path, missing=_NO_FILE)
         except SecureStoreError:
             raw = _SAFE_SETTINGS
-        if raw is None:
+        if raw is _NO_FILE:
             raw = {}
         self._values = raw if isinstance(raw, dict) else _SAFE_SETTINGS
         self._stamp = stamp
@@ -645,10 +647,10 @@ class SecureSettings:
         """Apply ``changes``. True when a damaged file was set aside first."""
         path = self._directory / SETTINGS_FILE
         with _locked(self._directory):
-            raw: object = None
+            raw: object = _NO_FILE
             try:
-                raw = _read_json(path)
-                damaged = raw is not None and not isinstance(raw, dict)
+                raw = _read_json(path, missing=_NO_FILE)
+                damaged = raw is not _NO_FILE and not isinstance(raw, dict)
             except SecureStoreError as exc:
                 if not isinstance(exc.__cause__, ValueError):
                     raise
