@@ -1,5 +1,13 @@
 # central_server Changelog
 
+## [0.2.45](https://github.com/syrax90/mobaide/compare/server-v0.2.44...server-v0.2.45) (2026-12-14)
+
+
+### Features
+
+* **agent,server,android,ios,web:** dismiss another computer's alert when its attention clears ([#1092](https://github.com/syrax90/mobaide/issues/1092)) ([#1133](https://github.com/syrax90/mobaide/issues/1133)) ([947cc19](https://github.com/syrax90/mobaide/commit/947cc19d89d22a1f6be42c2adf7c7e32b3678d3d))
+* **agent,server,android,ios,web:** secure channel device approval, approval tickets and strict mode (E2E Stages 3-4) ([#1136](https://github.com/syrax90/mobaide/issues/1136)) ([2cf618f](https://github.com/syrax90/mobaide/commit/2cf618f8d311d31078f6812e1eb35085a450bfa4))
+
 ## [0.2.44](https://github.com/syrax90/mobaide/compare/server-v0.2.43...server-v0.2.44) (2026-12-14)
 
 

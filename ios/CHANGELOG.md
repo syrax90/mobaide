@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.22](https://github.com/syrax90/mobaide/compare/ios-v1.1.21...ios-v1.1.22) (2026-12-14)
+
+
+### Features
+
+* **agent,server,android,ios,web:** dismiss another computer's alert when its attention clears ([#1092](https://github.com/syrax90/mobaide/issues/1092)) ([#1133](https://github.com/syrax90/mobaide/issues/1133)) ([947cc19](https://github.com/syrax90/mobaide/commit/947cc19d89d22a1f6be42c2adf7c7e32b3678d3d))
+* **agent,server,android,ios,web:** secure channel device approval, approval tickets and strict mode (E2E Stages 3-4) ([#1136](https://github.com/syrax90/mobaide/issues/1136)) ([2cf618f](https://github.com/syrax90/mobaide/commit/2cf618f8d311d31078f6812e1eb35085a450bfa4))
+* **android,ios:** answer Allow/Deny on another computer's permission alert ([#1135](https://github.com/syrax90/mobaide/issues/1135)) ([fecf4fe](https://github.com/syrax90/mobaide/commit/fecf4feb3eeb980fc1fa6c308887f9eebdb11261))
+
+
+### Bug Fixes
+
+* **agent,web,android,ios:** group Auto Scan worktree sessions under their workspace ([#1132](https://github.com/syrax90/mobaide/issues/1132)) ([7af4ade](https://github.com/syrax90/mobaide/commit/7af4adeee86db5063c6e916b00487cc5fc33742b))
+
 ## [1.1.21](https://github.com/syrax90/mobaide/compare/ios-v1.1.20...ios-v1.1.21) (2026-12-14)
 
 
