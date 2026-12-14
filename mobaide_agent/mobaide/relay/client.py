@@ -249,6 +249,7 @@ from .envelope import (
     CH_SESSIONS_LIST,
     MIN_CLIENT_PROTOCOL_VERSION,
     PROTOCOL_VERSION,
+    SECURE_CHANNEL_REQUIRED_REASON,
     SUPPORTED_PROTOCOL_VERSIONS,
     decode,
     encode,
@@ -435,7 +436,7 @@ _STATE_MAP = {
 MAX_AUTOSCAN_STREAMS = 10
 
 # The answer of an agent in strict mode to a plaintext request of the relay.
-SECURE_CHANNEL_REQUIRED = "secure_channel_required"
+SECURE_CHANNEL_REQUIRED = SECURE_CHANNEL_REQUIRED_REASON
 # How often a tunnel reads the mode, so a change at the computer applies soon.
 MODE_WATCH_SECONDS = 2.0
 

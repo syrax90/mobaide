@@ -94,13 +94,18 @@ async def _plaintext_ends(client, agent_id: str, session_id: str, token: str) ->
     return ends
 
 
-async def _event(conn, event_type: str, timeout: float = 15.0) -> dict:
-    """The next event of ``event_type`` on a secure events connection."""
+async def _event(conn, event_type: str, timeout: float = 15.0, **payload) -> dict:
+    """The next event of ``event_type`` on a secure events connection whose
+    payload has the given values. The agent shares its device watch between
+    connections, so a change from an earlier test can still arrive first."""
 
     async def _loop() -> dict:
         while True:
             event = json.loads(await conn.recv(timeout))
-            if event.get("type") == event_type:
+            if event.get("type") != event_type:
+                continue
+            body = event.get("payload") or {}
+            if all(body.get(key) == value for key, value in payload.items()):
                 return event
 
     return await asyncio.wait_for(_loop(), timeout)
@@ -386,10 +391,10 @@ def test_the_mode_command_at_the_computer_reaches_the_running_agent_and_the_rela
                 await asyncio.wait_for(old_app.recv(), 15)
                 got["on"] = await mode("strict")
                 got["old_app_end"] = await _end_of(old_app)
-            got["on_event"] = await _event(events, "secure_devices.changed")
+            got["on_event"] = await _event(events, "secure_devices.changed", strict_mode=True)
             got["on_listed"] = await requests.request("GET", DEVICES)
             got["off"] = await mode("compatible")
-            got["off_event"] = await _event(events, "secure_devices.changed")
+            got["off_event"] = await _event(events, "secure_devices.changed", strict_mode=False)
             async with websockets.connect(old_app_url, open_timeout=15) as old_app:
                 got["old_app_again"] = await asyncio.wait_for(old_app.recv(), 15)
         return got
