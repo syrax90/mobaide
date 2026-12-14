@@ -1469,6 +1469,7 @@ if cd -P -- "\$PREFIX" 2>/dev/null && [ "\$(pwd -P)" = "\$PREFIX" ]; then
         rolled_back_from rolled_back_from.tmp agent.env \\
         agent.out.log agent.err.log users.json projects.json acp-adapters \\
         junie-trusted-folders.json autoscan_templates.json autoscan_templates.json.bak \\
+        custom_agent_types.json custom_agent_types.json.bak \\
         secure_channel voice voice-fake voice-cleanup voice-cleanup-cursor python
     cd /
     rmdir -- "\$PREFIX" 2>/dev/null || true
