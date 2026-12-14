@@ -4,8 +4,9 @@
  * Pinned by `tests/protocol_fixtures/dto/central/{TemplateDto,
  * TemplateDeletedPayload,CustomAgentTypeDto,CustomTypeDeletedPayload,
  * FirstAgentPairedPayload}.json`.
- * `agent.status_changed` and `session.attention` have no fixture file; their
- * shapes come from PROTOCOL.md and the Android/iOS payload structs.
+ * `agent.status_changed`, `session.attention` and `session.attention_cleared`
+ * have no fixture file; their shapes come from PROTOCOL.md and the Android/iOS
+ * payload structs.
  */
 import { z } from 'zod';
 import { optionalWireString } from '../wireSchema';
@@ -63,6 +64,15 @@ export const sessionAttentionSchema = z.looseObject({
   request_id: optionalWireString(),
   /** That request's ACP tool kind (`execute`, `edit`, …). */
   request_tool_kind: optionalWireString(),
+});
+
+/**
+ * The attention a `session.attention` announced is over: answered, or its
+ * session is gone. `agent_id` is stamped by the server, as above.
+ */
+export const sessionAttentionClearedSchema = z.looseObject({
+  session_id: z.string(),
+  agent_id: optionalWireString(),
 });
 
 /**

@@ -9,6 +9,7 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
     private var postedAgentIdsStorage: [String?] = []
     private var postedOtherStorage: [SessionAttentionUserEvent] = []
     private var removedStorage: [String] = []
+    private var removedOtherStorage: [OtherAlert] = []
     private var removedAgentsStorage: [String?] = []
     private var authRequestStorage = 0
     private var removeAllStorage = 0
@@ -29,6 +30,8 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
     /// Other computers' attention, in call order.
     var postedOther: [SessionAttentionUserEvent] { lock.withLock { postedOtherStorage } }
     var removed: [String] { lock.withLock { removedStorage } }
+    /// Each `removeAlert(sessionId:ofAgent:)`, in call order.
+    var removedOther: [OtherAlert] { lock.withLock { removedOtherStorage } }
     /// The agent of each `removeAlerts(ofAgent:)`, in call order.
     var removedAgents: [String?] { lock.withLock { removedAgentsStorage } }
     var authRequestCount: Int { lock.withLock { authRequestStorage } }
@@ -80,6 +83,10 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
         lock.withLock { removedStorage.append(sessionId) }
     }
 
+    func removeAlert(sessionId: String, ofAgent agentId: String) async {
+        lock.withLock { removedOtherStorage.append(OtherAlert(agentId: agentId, sessionId: sessionId)) }
+    }
+
     func deliveredAlerts() async -> [DeliveredAlert] {
         lock.withLock { deliveredStorage }
     }
@@ -101,6 +108,12 @@ final class FakeAttentionPresenter: AttentionPresenting, @unchecked Sendable {
             DeliveredAlert(sessionId: $0, agentId: nil, reason: nil, exitReason: nil, requestId: nil)
         }
     }
+}
+
+/// One alert of another computer, as `removeAlert(sessionId:ofAgent:)` names it.
+struct OtherAlert: Equatable {
+    let agentId: String
+    let sessionId: String
 }
 
 /// Builds a `SessionResponse` for notification/display tests (the wire

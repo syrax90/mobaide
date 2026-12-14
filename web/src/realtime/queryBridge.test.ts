@@ -201,6 +201,19 @@ describe('applyUserEvent', () => {
     });
   });
 
+  it('routes a cleared attention to the session list of the stamped agent', () => {
+    const outcome = applyUserEvent(
+      client,
+      frame('session.attention_cleared', { session_id: 's1', agent_id: 'a1' }),
+    );
+
+    expect(outcome).toEqual({
+      kind: 'invalidated',
+      type: 'session.attention_cleared',
+      keys: [['agent', 'a1', 'sessions']],
+    });
+  });
+
   it('invalidates nothing for an attention notice with no agent to attribute it to', () => {
     const outcome = applyUserEvent(
       client,

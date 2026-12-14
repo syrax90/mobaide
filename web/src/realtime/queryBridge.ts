@@ -69,6 +69,7 @@ import {
   customAgentTypeSchema,
   customTypeDeletedSchema,
   firstAgentPairedSchema,
+  sessionAttentionClearedSchema,
   sessionAttentionSchema,
   templateDeletedSchema,
   templateSchema,
@@ -97,6 +98,17 @@ const constantKeys =
   (...keys: readonly QueryKey[]) =>
   (): readonly QueryKey[] =>
     keys;
+
+/**
+ * The session list of the agent a slim attention event names. `agent_id` is
+ * stamped by the server from the authenticated tunnel, so it is the
+ * trustworthy way to find it. It is optional on the wire; without it there is
+ * nothing specific to invalidate.
+ */
+const agentSessionsKeys = (payload: unknown): readonly QueryKey[] => {
+  const agentId = (payload as { agent_id?: unknown }).agent_id;
+  return typeof agentId === 'string' && agentId !== '' ? [queryKeys.sessions(agentId)] : [];
+};
 
 const USER_EVENT_RULES: Readonly<Record<string, UserEventRule>> = {
   'account.first_agent_paired': {
@@ -140,15 +152,11 @@ const USER_EVENT_RULES: Readonly<Record<string, UserEventRule>> = {
   },
   'session.attention': {
     schema: sessionAttentionSchema,
-    // `agent_id` is stamped by the server from the authenticated tunnel, so it
-    // is the trustworthy way to find the affected session list. It is optional
-    // on the wire; without it there is nothing specific to invalidate.
-    keys: (payload) => {
-      const agentId = (payload as { agent_id?: unknown }).agent_id;
-      return typeof agentId === 'string' && agentId !== ''
-        ? [queryKeys.sessions(agentId)]
-        : [];
-    },
+    keys: agentSessionsKeys,
+  },
+  'session.attention_cleared': {
+    schema: sessionAttentionClearedSchema,
+    keys: agentSessionsKeys,
   },
 };
 

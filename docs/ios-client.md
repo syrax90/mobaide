@@ -74,7 +74,8 @@ are deferred (CLA-120).
 - `AttentionCoordinator` subscribes to the `AgentEventBus` and posts a
   `UNUserNotificationCenter` alert per `session.attention`, keyed by
   `session_id` so a re-post replaces in place. A `session.updated` that drops the
-  attention clears it.
+  attention clears it, and so does a `sessions.changed` that no longer lists
+  the session (compared with the same agent's previous list).
 - `ForegroundSessionTracker` suppresses foreground alerts for the on-screen
   session.
 - Other computers: `AttentionCoordinator` also subscribes to
@@ -85,7 +86,11 @@ are deferred (CLA-120).
   APNs push replaces it and Allow/Deny go through `PermissionAnswerSender`.
   Duplicates within 5 s are skipped; a later one replaces the alert and
   rings. The post is recorded in that computer's `AttentionSeenStore` bucket
-  once that bucket has a baseline. A tap resolves the agent from a fresh list before switching,
+  once that bucket has a baseline. The same stream carries
+  `session.attention_cleared`: it removes the alert that names that agent and
+  session (`removeAlert(sessionId:ofAgent:)`), forgets the 5 s entry and the
+  seen-store entry, and is skipped for the connected agent. It works only in
+  the foreground, since the relay never pushes it. A tap resolves the agent from a fresh list before switching,
   and switches at once when no agent is connected. An agent switch removes only
   the old agent's alerts (`removeAlerts(ofAgent:)`); sign-out removes all.
 - A tapped alert deep-links to the session's terminal once `.fullyConnected`

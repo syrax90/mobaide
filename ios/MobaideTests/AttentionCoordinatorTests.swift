@@ -31,7 +31,7 @@ final class AttentionCoordinatorTests: XCTestCase {
     private func makeCoordinator(
         presenter: FakeAttentionPresenter,
         events: AsyncStream<AgentEvent> = AsyncStream { $0.finish() },
-        others: AsyncStream<SessionAttentionUserEvent> = AsyncStream { $0.finish() },
+        others: AsyncStream<AttentionUserEvent> = AsyncStream { $0.finish() },
         authStates: AsyncStream<AuthState> = AsyncStream { $0.finish() },
         snapshot: @escaping @Sendable () async throws -> [SessionResponse] = { [] },
         environment: Environment = Environment()
@@ -191,6 +191,84 @@ final class AttentionCoordinatorTests: XCTestCase {
         XCTAssertTrue(presenter.removed.isEmpty)
     }
 
+    func testSessionMissingFromTheNextListLosesItsAlert() async {
+        // A removed session sends no session.updated: only the next full list
+        // of the same agent shows that it is gone.
+        markBaselineTaken()
+        let presenter = FakeAttentionPresenter()
+        let (events, continuation) = AsyncStream.makeStream(of: AgentEvent.self)
+        let coordinator = makeCoordinator(presenter: presenter, events: events)
+        coordinator.start()
+        let gone = makeSessionResponse(id: "gone", attention: "turn_finished")
+        continuation.yield(.sessionsChanged([gone, makeSessionResponse(id: "kept", attention: "turn_finished")]))
+        continuation.yield(.sessionAttention(gone))
+        continuation.yield(.sessionsChanged([makeSessionResponse(id: "kept", attention: "turn_finished")]))
+        continuation.finish()
+        await waitUntil { !presenter.removedOther.isEmpty }
+
+        XCTAssertEqual(presenter.removedOther, [OtherAlert(agentId: "agent-1", sessionId: "gone")])
+        XCTAssertTrue(presenter.removed.isEmpty, "only the alert that names this agent")
+        XCTAssertFalse(seen.hasSurfaced(gone), "a later session of that id may alert again")
+    }
+
+    /// Connected to agent-1, which listed `listed`, then switched to agent-2.
+    private func connectListAndSwitch(
+        listed: [String]
+    ) async -> (AttentionCoordinator, FakeAttentionPresenter, AsyncStream<AgentEvent>.Continuation, AsyncStream<AuthState>.Continuation) {
+        let presenter = FakeAttentionPresenter()
+        let environment = Environment()
+        let (events, eventContinuation) = AsyncStream.makeStream(of: AgentEvent.self)
+        let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
+        let coordinator = makeCoordinator(
+            presenter: presenter, events: events, authStates: authStates, environment: environment
+        )
+        coordinator.start()
+        authContinuation.yield(.fullyConnected)
+        await waitUntil { presenter.authRequestCount == 1 }
+        eventContinuation.yield(.sessionsChanged(listed.map { makeSessionResponse(id: $0, attention: "turn_finished") }))
+        // A marker: once it is removed, the list before it was applied.
+        eventContinuation.yield(.sessionUpdated(makeSessionResponse(id: "mark-1", attention: nil)))
+        await waitUntil { presenter.removed == ["mark-1"] }
+        environment.agentId = "agent-2"
+        authContinuation.yield(.userOnly)
+        await waitUntil { presenter.removedAgents.count == 1 }
+        return (coordinator, presenter, eventContinuation, authContinuation)
+    }
+
+    func testTheFirstListAfterAnAgentSwitchRemovesNothing() async {
+        // The new agent's list does not hold the previous agent's sessions;
+        // read as removals, it would take alerts that are not the new agent's.
+        let (coordinator, presenter, events, auth) = await connectListAndSwitch(listed: ["s1"])
+
+        events.yield(.sessionsChanged([makeSessionResponse(id: "s2", attention: nil)]))
+        events.yield(.sessionUpdated(makeSessionResponse(id: "mark-2", attention: nil)))
+        await waitUntil { presenter.removed.count == 2 }
+
+        XCTAssertEqual(presenter.removed, ["mark-1", "mark-2"])
+        XCTAssertTrue(presenter.removedOther.isEmpty)
+        withExtendedLifetime(coordinator) {}
+        events.finish()
+        auth.finish()
+    }
+
+    func testALateListOfThePreviousAgentNeverRemovesItsAlerts() async {
+        // Read as the new agent's, the late list makes its sessions look
+        // removed from the next one. iOS names every alert by session id alone,
+        // so only an alert that names the new agent may go.
+        let (coordinator, presenter, events, auth) = await connectListAndSwitch(listed: ["s1"])
+
+        events.yield(.sessionsChanged([makeSessionResponse(id: "s1", attention: "turn_finished")]))
+        events.yield(.sessionsChanged([makeSessionResponse(id: "s2", attention: nil)]))
+        events.yield(.sessionUpdated(makeSessionResponse(id: "mark-2", attention: nil)))
+        await waitUntil { presenter.removed.count == 2 }
+
+        XCTAssertEqual(presenter.removed, ["mark-1", "mark-2"], "never by session id alone")
+        XCTAssertTrue(presenter.removedOther.allSatisfy { $0.agentId == "agent-2" })
+        withExtendedLifetime(coordinator) {}
+        events.finish()
+        auth.finish()
+    }
+
     func testUnauthenticatedClearsAllDeliveredNotifications() async {
         // Logout drops every alert so the next account never sees the previous
         // user's session titles (cross-account isolation).
@@ -314,15 +392,15 @@ final class AttentionCoordinatorTests: XCTestCase {
         // request title; posting the user-event copy too would ring twice.
         let presenter = FakeAttentionPresenter()
         seenStore(agent: "agent-2").adoptBaseline([])
-        let (others, otherContinuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
+        let (others, otherContinuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
         let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
         let coordinator = makeCoordinator(presenter: presenter, others: others, authStates: authStates)
         coordinator.start()
         authContinuation.yield(.fullyConnected)
         await waitUntil { presenter.authRequestCount == 1 }
 
-        otherContinuation.yield(makeOtherAttention(agentId: "agent-1", sessionId: "own"))
-        otherContinuation.yield(makeOtherAttention(agentId: "agent-2", sessionId: "s9"))
+        otherContinuation.yield(.raised(makeOtherAttention(agentId: "agent-1", sessionId: "own")))
+        otherContinuation.yield(.raised(makeOtherAttention(agentId: "agent-2", sessionId: "s9")))
         await waitUntil { presenter.postedOther.count == 1 }
 
         XCTAssertEqual(presenter.postedOther.map(\.session_id), ["s9"])
@@ -340,11 +418,11 @@ final class AttentionCoordinatorTests: XCTestCase {
         // That computer's first reconcile adopts every latched attention
         // anyway; a record here would only make a bucket no reconcile prunes.
         let presenter = FakeAttentionPresenter()
-        let (others, continuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
+        let (others, continuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
         let coordinator = makeCoordinator(presenter: presenter, others: others)
         coordinator.start()
 
-        continuation.yield(makeOtherAttention(agentId: "agent-2", sessionId: "s9"))
+        continuation.yield(.raised(makeOtherAttention(agentId: "agent-2", sessionId: "s9")))
         continuation.finish()
         await waitUntil { presenter.postedOther.count == 1 }
 
@@ -358,14 +436,14 @@ final class AttentionCoordinatorTests: XCTestCase {
         let presenter = FakeAttentionPresenter()
         let gate = AsyncGate()
         presenter.setOtherPostGate(gate)
-        let (others, otherContinuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
+        let (others, otherContinuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
         let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
         let coordinator = makeCoordinator(presenter: presenter, others: others, authStates: authStates)
         coordinator.start()
         authContinuation.yield(.fullyConnected)
         await waitUntil { presenter.authRequestCount == 1 }
 
-        otherContinuation.yield(makeOtherAttention(agentId: "agent-2", sessionId: "s9"))
+        otherContinuation.yield(.raised(makeOtherAttention(agentId: "agent-2", sessionId: "s9")))
         await waitUntil { presenter.postedOther.count == 1 }
         authContinuation.yield(.unauthenticated)
         await waitUntil { presenter.removeAllCount == 1 }
@@ -391,7 +469,7 @@ final class AttentionCoordinatorTests: XCTestCase {
         let gate = AsyncGate()
         presenter.setOtherPostGate(gate)
         let environment = Environment()
-        let (others, otherContinuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
+        let (others, otherContinuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
         let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
         let coordinator = makeCoordinator(
             presenter: presenter, others: others, authStates: authStates, environment: environment
@@ -399,7 +477,7 @@ final class AttentionCoordinatorTests: XCTestCase {
         coordinator.start()
         authContinuation.yield(.userOnly)
 
-        otherContinuation.yield(makeOtherAttention(agentId: "agent-2", sessionId: "s9"))
+        otherContinuation.yield(.raised(makeOtherAttention(agentId: "agent-2", sessionId: "s9")))
         await waitUntil { presenter.postedOther.count == 1 }
         environment.agentId = "agent-2"
         authContinuation.yield(.fullyConnected)
@@ -429,7 +507,7 @@ final class AttentionCoordinatorTests: XCTestCase {
     func testAfterAnAgentSwitchThePreviousAgentsAttentionPosts() async {
         // Once disconnected, nothing else alerts for that computer.
         let presenter = FakeAttentionPresenter()
-        let (others, otherContinuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
+        let (others, otherContinuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
         let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
         let coordinator = makeCoordinator(presenter: presenter, others: others, authStates: authStates)
         coordinator.start()
@@ -437,7 +515,7 @@ final class AttentionCoordinatorTests: XCTestCase {
         authContinuation.yield(.userOnly)
         await waitUntil { presenter.removedAgents.count == 1 }
 
-        otherContinuation.yield(makeOtherAttention(agentId: "agent-1", sessionId: "s1"))
+        otherContinuation.yield(.raised(makeOtherAttention(agentId: "agent-1", sessionId: "s1")))
         await waitUntil { presenter.postedOther.count == 1 }
         XCTAssertEqual(presenter.postedOther.map(\.agent_id), ["agent-1"])
         otherContinuation.finish()
@@ -446,14 +524,14 @@ final class AttentionCoordinatorTests: XCTestCase {
 
     func testOtherAttentionAfterSignOutIsNotPosted() async {
         let presenter = FakeAttentionPresenter()
-        let (others, otherContinuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
+        let (others, otherContinuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
         let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
         let coordinator = makeCoordinator(presenter: presenter, others: others, authStates: authStates)
         coordinator.start()
         authContinuation.yield(.unauthenticated)
         await waitUntil { presenter.removeAllCount == 1 }
 
-        otherContinuation.yield(makeOtherAttention())
+        otherContinuation.yield(.raised(makeOtherAttention()))
         otherContinuation.finish()
         await waitUntil(timeout: .milliseconds(200)) { !presenter.postedOther.isEmpty }
         XCTAssertTrue(presenter.postedOther.isEmpty, "the next account must not see this one's alerts")
@@ -464,43 +542,43 @@ final class AttentionCoordinatorTests: XCTestCase {
         // Two relay tunnels of one agent for a moment deliver one attention twice.
         let presenter = FakeAttentionPresenter()
         let environment = Environment()
-        let (others, continuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
+        let (others, continuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
         let coordinator = makeCoordinator(presenter: presenter, others: others, environment: environment)
         coordinator.start()
         let first = makeOtherAttention(reason: "awaiting_permission", requestId: "r1")
 
-        continuation.yield(first)
+        continuation.yield(.raised(first))
         await waitUntil { presenter.postedOther.count == 1 }
         environment.now += AttentionCoordinator.recentWindow - 1
-        continuation.yield(first)
+        continuation.yield(.raised(first))
         // A new request of the same session is a new attention.
-        continuation.yield(makeOtherAttention(reason: "awaiting_permission", requestId: "r2"))
+        continuation.yield(.raised(makeOtherAttention(reason: "awaiting_permission", requestId: "r2")))
         await waitUntil { presenter.postedOther.count == 2 }
         XCTAssertEqual(presenter.postedOther.map(\.request_id), ["r1", "r2"])
 
         environment.now += AttentionCoordinator.recentWindow
-        continuation.yield(first)
+        continuation.yield(.raised(first))
         await waitUntil { presenter.postedOther.count == 3 }
         XCTAssertEqual(presenter.postedOther.map(\.request_id), ["r1", "r2", "r1"], "the window is not a lasting memory")
         continuation.finish()
     }
 
     func testIdenticalStillDeliveredAlertRingsAgainAfterTheWindow() async {
-        // Nothing clears another computer's alert, so a delivered-set check
-        // would mute every later turn of that session for good.
+        // A clear of another computer's alert can be lost, so a delivered-set
+        // check would mute every later turn of that session for good.
         let presenter = FakeAttentionPresenter()
         presenter.setDeliveredAlerts([
             DeliveredAlert(sessionId: "s9", agentId: "agent-2", reason: "turn_finished", exitReason: nil, requestId: nil),
         ])
         let environment = Environment()
-        let (others, continuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
+        let (others, continuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
         let coordinator = makeCoordinator(presenter: presenter, others: others, environment: environment)
         coordinator.start()
 
-        continuation.yield(makeOtherAttention(sessionId: "s9", reason: "turn_finished"))
+        continuation.yield(.raised(makeOtherAttention(sessionId: "s9", reason: "turn_finished")))
         await waitUntil { presenter.postedOther.count == 1 }
         environment.now += AttentionCoordinator.recentWindow
-        continuation.yield(makeOtherAttention(sessionId: "s9", reason: "turn_finished"))
+        continuation.yield(.raised(makeOtherAttention(sessionId: "s9", reason: "turn_finished")))
         continuation.finish()
         await waitUntil { presenter.postedOther.count == 2 }
         XCTAssertEqual(presenter.postedOther.map(\.reason), ["turn_finished", "turn_finished"])
@@ -509,20 +587,78 @@ final class AttentionCoordinatorTests: XCTestCase {
     func testSignOutForgetsRecentOtherAlerts() async {
         // The next account's identical attention must ring.
         let presenter = FakeAttentionPresenter()
-        let (others, otherContinuation) = AsyncStream.makeStream(of: SessionAttentionUserEvent.self)
+        let (others, otherContinuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
         let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
         let coordinator = makeCoordinator(presenter: presenter, others: others, authStates: authStates)
         coordinator.start()
-        otherContinuation.yield(makeOtherAttention())
+        otherContinuation.yield(.raised(makeOtherAttention()))
         await waitUntil { presenter.postedOther.count == 1 }
 
         authContinuation.yield(.unauthenticated)
         authContinuation.yield(.fullyConnected)
         await waitUntil { presenter.authRequestCount == 1 }
-        otherContinuation.yield(makeOtherAttention())
+        otherContinuation.yield(.raised(makeOtherAttention()))
         await waitUntil { presenter.postedOther.count == 2 }
         XCTAssertEqual(presenter.postedOther.count, 2)
         otherContinuation.finish()
+        authContinuation.finish()
+    }
+
+    func testOtherComputersClearRemovesItsAlertAndItsNextAttentionRingsAtOnce() async {
+        // Answered on that computer: its alert goes, and the next attention of
+        // the session is new even within the duplicate window.
+        seenStore(agent: "agent-2").adoptBaseline([])
+        let presenter = FakeAttentionPresenter()
+        let (others, continuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
+        let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
+        let coordinator = makeCoordinator(presenter: presenter, others: others, authStates: authStates)
+        coordinator.start()
+        authContinuation.yield(.fullyConnected)
+        await waitUntil { presenter.authRequestCount == 1 }
+        continuation.yield(.raised(makeOtherAttention(agentId: "agent-2", sessionId: "s9")))
+        // Session ids are unique only on one computer.
+        continuation.yield(.raised(makeOtherAttention(agentId: "agent-3", sessionId: "s9")))
+        await waitUntil { presenter.postedOther.count == 2 }
+        let posted = makeSessionResponse(id: "s9", attention: "turn_finished")
+        XCTAssertTrue(seenStore(agent: "agent-2").hasSurfaced(posted))
+
+        continuation.yield(.cleared(agentId: "agent-2", sessionId: "s9"))
+        await waitUntil { presenter.removedOther.count == 1 }
+        XCTAssertEqual(presenter.removedOther, [OtherAlert(agentId: "agent-2", sessionId: "s9")])
+        XCTAssertFalse(
+            seenStore(agent: "agent-2").hasSurfaced(posted),
+            "switching to that computer may post its next attention"
+        )
+
+        continuation.yield(.raised(makeOtherAttention(agentId: "agent-3", sessionId: "s9")))
+        continuation.yield(.raised(makeOtherAttention(agentId: "agent-2", sessionId: "s9")))
+        await waitUntil { presenter.postedOther.count == 3 }
+        await waitUntil(timeout: .milliseconds(200)) { presenter.postedOther.count > 3 }
+        XCTAssertEqual(
+            presenter.postedOther.map(\.agent_id),
+            ["agent-2", "agent-3", "agent-2"],
+            "the other computer's duplicate stays muted"
+        )
+        continuation.finish()
+        authContinuation.finish()
+    }
+
+    func testTheConnectedAgentsClearIsLeftToItsOwnSocket() async {
+        // Arriving after its socket posted the next alert, it would remove it.
+        let presenter = FakeAttentionPresenter()
+        let (others, continuation) = AsyncStream.makeStream(of: AttentionUserEvent.self)
+        let (authStates, authContinuation) = AsyncStream.makeStream(of: AuthState.self)
+        let coordinator = makeCoordinator(presenter: presenter, others: others, authStates: authStates)
+        coordinator.start()
+        authContinuation.yield(.fullyConnected)
+        await waitUntil { presenter.authRequestCount == 1 }
+
+        continuation.yield(.cleared(agentId: "agent-1", sessionId: "own"))
+        continuation.yield(.cleared(agentId: "agent-2", sessionId: "s9"))
+        await waitUntil { presenter.removedOther.count == 1 }
+
+        XCTAssertEqual(presenter.removedOther, [OtherAlert(agentId: "agent-2", sessionId: "s9")])
+        continuation.finish()
         authContinuation.finish()
     }
 

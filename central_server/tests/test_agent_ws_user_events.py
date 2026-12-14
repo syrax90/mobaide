@@ -252,6 +252,51 @@ class TestHandleUserEvent:
         assert {k: payload[k] for k in keys if k in payload} == relayed
         assert {k: pushed[k] for k in keys if k in pushed} == relayed
 
+    def test_attention_cleared_is_broadcast_with_stamped_ids_and_never_pushed(
+        self, routing
+    ):
+        # The owner's only other socket is bound to another device: a
+        # session.attention would push here, the clear must not (APNs cannot
+        # take a delivered alert back).
+        client = _make_user_client(bound_device_id="dev-a")
+        routing.register_user_client(OWNER, client)
+        dispatcher = _make_dispatcher()
+        ctrl = _ctrl(
+            kind="session.attention_cleared",
+            payload={
+                "session_id": "s1",
+                "agent_id": "spoofed-agent",
+                "title": "Fix the bug",
+            },
+        )
+
+        _handle_user_event(_make_ws(dispatcher), AGENT_ID, ctrl, routing)
+
+        envelope = json.loads(client.send_queue.get_nowait())
+        assert envelope == {
+            "type": "session.attention_cleared",
+            "payload": {"session_id": "s1", "agent_id": AGENT_ID},
+        }
+        assert dispatcher.method_calls == []
+
+    @pytest.mark.parametrize(
+        "payload",
+        [{}, {"session_id": 42}, {"session_id": ""}, {"session_id": None}],
+        ids=["missing", "not-a-string", "empty", "null"],
+    )
+    def test_attention_cleared_without_a_session_id_is_dropped(
+        self, routing, payload
+    ):
+        client = _make_user_client()
+        routing.register_user_client(OWNER, client)
+        dispatcher = _make_dispatcher()
+        ctrl = _ctrl(kind="session.attention_cleared", payload=payload)
+
+        _handle_user_event(_make_ws(dispatcher), AGENT_ID, ctrl, routing)
+
+        assert client.send_queue.empty()
+        assert dispatcher.method_calls == []
+
     def test_unknown_agent_connection_is_dropped(self):
         routing = RoutingTable()  # agent never registered → no owner
         dispatcher = _make_dispatcher()

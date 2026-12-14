@@ -165,9 +165,9 @@ export function connectAgentEvents(
         const envelope = decodeEventEnvelope(event.data);
         if (envelope === null) break;
         applyAgentEventEnvelope(client, agentId, envelope);
-        // The clearing half of the notification surface. Only this channel
-        // carries the full session row, so only this channel can tell that an
-        // attention has been answered.
+        // The clearing half of the notification surface, from the full session
+        // row. The user channel's `session.attention_cleared` also clears, but
+        // an older agent or relay sends none.
         dismissResolvedAttention(envelope);
         break;
       }
