@@ -80,6 +80,14 @@ fun cleanDeviceName(raw: String): String {
         .ifEmpty { FALLBACK_DEVICE_NAME }
 }
 
+/** The platforms that a device hello and a device list record can name. */
+val DEVICE_PLATFORMS: Set<String> = setOf(DeviceHello.PLATFORM_ANDROID, "ios", DeviceHello.PLATFORM_WEB)
+
+/** The name rule of the device hello: 1 to 100 code points, none of the forbidden categories. */
+fun isValidDeviceName(name: String): Boolean =
+    name.codePointCount(0, name.length) in 1..MAX_DEVICE_NAME_CODE_POINTS &&
+        name.codePoints().noneMatch(::isForbiddenInAName)
+
 /** The payload of the first handshake message. Make [name] with [cleanDeviceName]. */
 data class DeviceHello(val name: String, val platform: String = PLATFORM_ANDROID) {
 
@@ -90,7 +98,7 @@ data class DeviceHello(val name: String, val platform: String = PLATFORM_ANDROID
         require(name.codePoints().noneMatch(::isForbiddenInAName)) {
             "device name holds a character that is not allowed"
         }
-        require(platform in PLATFORMS) { "unknown device platform" }
+        require(platform in DEVICE_PLATFORMS) { "unknown device platform" }
         val payload = buildJsonObject {
             put("name", name)
             put("platform", platform)
@@ -101,7 +109,7 @@ data class DeviceHello(val name: String, val platform: String = PLATFORM_ANDROID
 
     companion object {
         const val PLATFORM_ANDROID = "android"
-        private val PLATFORMS = setOf(PLATFORM_ANDROID, "ios", "web")
+        const val PLATFORM_WEB = "web"
     }
 }
 

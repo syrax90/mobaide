@@ -118,6 +118,16 @@ class AgentSummary(BaseModel):
     # Whether the build that last connected can uninstall itself, i.e.
     # whether ``DELETE /api/agents/{id}?uninstall=true`` will take effect.
     supports_uninstall: bool = False
+    # Whether the build that last connected takes secure channel device
+    # orders; clients send and queue no order to an agent without it.
+    supports_device_orders: bool = False
+    # Whether the build that last connected reads approval tickets; an
+    # approving phone then gives the new device a ticket and sends no order.
+    supports_approval_tickets: bool = False
+    # The secure channel mode that the agent last reported, also while it is
+    # offline. Only a hint: it selects text and holds back a plaintext try of
+    # a device without a pin; it never opens a route.
+    strict_mode: bool = False
 
 
 # Well past any real account; the list is the whole order in one request.

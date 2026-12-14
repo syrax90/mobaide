@@ -42,3 +42,48 @@ struct TestSecureAgent {
         )
     }
 }
+
+extension TestSecureAgent {
+    /// Serves one `requests` connection: the handshake, the open answer
+    /// `{"ok":true}`, then for each request the status and body that
+    /// `answer` gives.
+    func serveRequests(
+        on socket: FakeWebSocketConnection,
+        agentId: String,
+        answer: (_ request: [String: Any]) throws -> (status: Int, body: Any)
+    ) async throws {
+        socket.emit(.opened)
+        try await Self.until { socket.sentBinaries.count >= 1 }
+        let accepted = try accept(
+            message1: socket.sentBinaries[0],
+            prologue: try SecureChannelWire.prologue(purpose: .requests, agentId: agentId, sessionId: "")
+        )
+        socket.emit(.binary(accepted.message2))
+        try await Self.until { socket.sentBinaries.count >= 2 }
+        _ = try accepted.channel.open(socket.sentBinaries[1])
+        socket.emit(.binary(try accepted.channel.seal(Data(#"{"ok":true}"#.utf8))[0]))
+        var read = 2
+        while true {
+            try await Self.until { socket.sentBinaries.count > read }
+            let record = socket.sentBinaries[read]
+            read += 1
+            guard let message = try accepted.channel.open(record),
+                  let request = try JSONSerialization.jsonObject(with: message) as? [String: Any],
+                  let requestId = request["request_id"] as? String
+            else { continue }
+            let (status, body) = try answer(request)
+            let response = try JSONSerialization.data(
+                withJSONObject: ["request_id": requestId, "status": status, "body": body]
+            )
+            for record in try accepted.channel.seal(response) {
+                socket.emit(.binary(record))
+            }
+        }
+    }
+
+    private static func until(_ condition: () -> Bool) async throws {
+        while !condition() {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+}

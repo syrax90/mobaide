@@ -1,4 +1,31 @@
-import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+
+let openModals = 0;
+const openModalListeners = new Set<() => void>();
+
+function countOpenModal(delta: number): void {
+  openModals += delta;
+  for (const listener of [...openModalListeners]) listener();
+}
+
+function subscribeOpenModals(listener: () => void): () => void {
+  openModalListeners.add(listener);
+  return () => {
+    openModalListeners.delete(listener);
+  };
+}
+
+/** Whether any `Modal` is open: a prompt that must not cover another flow waits for this. */
+export function useAnyModalOpen(): boolean {
+  return useSyncExternalStore(subscribeOpenModals, () => openModals > 0);
+}
 
 interface ModalProps {
   /** id of the element that names the dialog. */
@@ -35,6 +62,13 @@ export function Modal({
   children,
 }: ModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    countOpenModal(1);
+    return () => {
+      countOpenModal(-1);
+    };
+  }, []);
 
   // Layout effect, and the element captured in the closure: every caller
   // unmounts the Modal to dismiss it, and removing an open dialog skips the

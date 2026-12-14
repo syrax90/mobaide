@@ -25,6 +25,7 @@ object Routes {
     const val INCOMPATIBLE_SERVER = "incompatible_server"
     const val TEMPLATES = "templates"
     const val DEVICES = "devices"
+    const val GET_APPROVAL = "get_approval"
 
     const val FORGOT_PASSWORD = "forgot_password"
     const val RESET_PASSWORD = "reset_password/{email}"

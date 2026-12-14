@@ -190,7 +190,7 @@ final class RecordingAgentStatusApplier: AgentStatusApplying, @unchecked Sendabl
     var refreshCount: Int { lock.withLock { refreshCountStorage } }
     var clearCount: Int { lock.withLock { clearCountStorage } }
 
-    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async {
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?, strictMode: Bool?) async {
         lock.withLock { updatesStorage.append((agentId, online, protocolVersion)) }
     }
 

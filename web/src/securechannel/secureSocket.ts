@@ -61,7 +61,9 @@ export const PURPOSE_NAME = {
 const REFUSAL_CLOSE_CODE: Readonly<Record<string, number>> = {
   device_not_enrolled: WS_CLOSE.secureChannelDeviceNotEnrolled,
   pairing_refused: WS_CLOSE.secureChannelPairingRefused,
+  approval_refused: WS_CLOSE.secureChannelPairingRefused,
   open_refused: WS_CLOSE.secureChannelOpenRefused,
+  browsers_refused: WS_CLOSE.secureChannelOpenRefused,
 };
 
 export interface OpenRequest {
@@ -69,6 +71,21 @@ export interface OpenRequest {
   device_id: string;
   /** Only on a `requests` connection, and only when the device enrols. */
   pairing_secret?: string;
+  /**
+   * The approval ticket that this device holds for the agent. Only on a
+   * `requests` connection, and never with a pairing secret.
+   */
+  approval_ticket?: string;
+}
+
+/** The open request as the JSON text of the first record. It names only the fields that are set. */
+export function encodeOpenRequest(request: OpenRequest): string {
+  const { device_id, pairing_secret, approval_ticket } = request;
+  return JSON.stringify({
+    device_id,
+    ...(pairing_secret === undefined ? {} : { pairing_secret }),
+    ...(approval_ticket === undefined ? {} : { approval_ticket }),
+  });
 }
 
 /**
@@ -79,7 +96,8 @@ export interface OpenRequest {
 export type SecureSocketOutcome =
   | { kind: 'handshakeFailed' }
   | { kind: 'handshakeDone' }
-  | { kind: 'refused'; error: string }
+  /** `reason`: what the open result gave with the error `approval_refused`. */
+  | { kind: 'refused'; error: string; reason?: string }
   | { kind: 'opened' };
 
 export interface SecureSocketOptions {
@@ -346,11 +364,7 @@ export class SecureSocket implements WebSocketLike {
     this.phase = 'opening';
     this.options.onOutcome?.({ kind: 'handshakeDone' });
 
-    const { device_id, pairing_secret } = this.options.openRequest;
-    const openRequest = new TextEncoder().encode(
-      JSON.stringify(pairing_secret === undefined ? { device_id } : { device_id, pairing_secret }),
-    );
-    this.enqueue(openRequest);
+    this.enqueue(new TextEncoder().encode(encodeOpenRequest(this.options.openRequest)));
     const now = this.now();
     this.lastPingAt = now;
     this.lastTickAt = now;
@@ -374,7 +388,7 @@ export class SecureSocket implements WebSocketLike {
       return;
     }
     this.clearStepTimer();
-    const { ok, error } = result as { ok?: unknown; error?: unknown };
+    const { ok, error, reason } = result as { ok?: unknown; error?: unknown; reason?: unknown };
     if (ok === true) {
       this.phase = 'open';
       this.options.onOutcome?.({ kind: 'opened' });
@@ -382,7 +396,11 @@ export class SecureSocket implements WebSocketLike {
       return;
     }
     const refusal = typeof error === 'string' ? error : 'open_refused';
-    this.options.onOutcome?.({ kind: 'refused', error: refusal });
+    this.options.onOutcome?.({
+      kind: 'refused',
+      error: refusal,
+      ...(typeof reason === 'string' ? { reason } : {}),
+    });
     // The agent sends nothing more after a refusal, so the device closes at once.
     this.finish(
       REFUSAL_CLOSE_CODE[refusal] ?? WS_CLOSE.secureChannelOpenRefused,

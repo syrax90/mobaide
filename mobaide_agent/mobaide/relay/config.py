@@ -38,6 +38,9 @@ class RelayConfig(BaseSettings):
     agent_id: str = ""
     agent_token: str = ""
     heartbeat_interval: int = 15
+    # The relay pings at least every 30 s: a tunnel that brings no data for
+    # this many seconds is dead, and the client dials again. 0 turns it off.
+    read_timeout: float = 90.0
     # ``RELAY_RECONNECT_BASE`` / ``RELAY_RECONNECT_MAX`` env var names predate
     # CLA-48 and are documented in `.env.example`; explicit aliases keep the
     # contract stable while the field names follow the seconds-suffixed
@@ -55,10 +58,6 @@ class RelayConfig(BaseSettings):
     # field, so no legacy alias — env var is the derived
     # ``RELAY_RECONNECT_STABILITY_THRESHOLD``.
     reconnect_stability_threshold: float = 60.0
-    # Seconds the tunnel may stay silent before the agent treats it as dead
-    # and reconnects. The relay pings every 20 s (``WS_PING_INTERVAL``), so
-    # this must stay well above that cadence.
-    idle_timeout: float = Field(default=60.0, gt=0)
 
     model_config = SettingsConfigDict(
         env_prefix="RELAY_",

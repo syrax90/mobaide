@@ -277,6 +277,9 @@ dependencies {
     // separate process and only returns the scanned barcode value.
     implementation(libs.play.services.code.scanner)
 
+    // QR encoder (pure Java, no Android code): draws the device approval code.
+    implementation(libs.zxing.core)
+
     // Chrome Custom Tabs — used to open the privacy policy from the
     // login/register/settings screens with a native in-app browser tab.
     implementation(libs.androidx.browser)

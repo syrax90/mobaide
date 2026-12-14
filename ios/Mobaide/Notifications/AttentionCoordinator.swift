@@ -174,7 +174,7 @@ final class AttentionCoordinator {
         }
         recentOtherAlerts[key] = time
         // Switching to that computer later must not post this attention again.
-        seen.record(agentId: event.agent_id, sessionId: event.session_id, reason: event.reason, exitReason: event.exit_reason)
+        seen.record(agentId: event.agent_id, sessionId: event.session_id, reason: event.reason, exitReason: nil)
     }
 
     /// The attention cleared on that computer: answered there or elsewhere, or

@@ -38,14 +38,19 @@ data class ChatStatusLine(
     val spoken: String = text.substringBefore(" · "),
 )
 
-/** The top bar's second line: the first matching condition wins. [clock] formats a local time of day. */
+/**
+ * The top bar's second line: the first matching condition wins. [reconnecting]
+ * is the text while not live: the blocking state of the computer when there is
+ * one. [clock] formats a local time of day.
+ */
 fun chatStatusLine(
     live: Boolean,
     state: ChatState,
     nowMs: Long,
+    reconnecting: String = "Reconnecting…",
     clock: (Long) -> String,
 ): ChatStatusLine = when {
-    !live -> ChatStatusLine("Reconnecting…", ChatStatusTone.Muted)
+    !live -> ChatStatusLine(reconnecting, ChatStatusTone.Muted)
     state.requests.isNotEmpty() -> ChatStatusLine("Waiting for you", ChatStatusTone.Accent)
     state.status == ChatStatus.STARTING -> ChatStatusLine("Starting…", ChatStatusTone.Muted)
     state.status == ChatStatus.LOADING -> ChatStatusLine("Opening the session…", ChatStatusTone.Muted)

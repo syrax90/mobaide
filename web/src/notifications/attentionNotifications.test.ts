@@ -52,6 +52,7 @@ function sessionRow(sessionId: string, attention?: string): Record<string, unkno
     state: 'running',
     created_at: '2026-07-08T12:00:00Z',
     kind: 'claude',
+    title: 'api refactor',
     ...(attention !== undefined && { attention }),
   };
 }
@@ -100,6 +101,7 @@ afterEach(() => {
 
 describe('handleAttentionEvent', () => {
   it('posts a system notification for a hidden tab, carrying the agent for the deep link', () => {
+    cacheRow(sessionRow('s-1', 'awaiting_permission'));
     const outcome = handleAttentionEvent(
       envelope({
         session_id: 's-1',
@@ -158,12 +160,14 @@ describe('handleAttentionEvent', () => {
 
   it('posts a permission alert at once when this tab holds no list of that agent', () => {
     // No row can arrive here to name the request, so waiting would only delay.
+    // Without a row the alert has the reason-only text: the title in the
+    // user event passed the relay and is never shown.
     expect(handleAttentionEvent(permissionAlert('r:3:a1b2c3'))).toBe('system');
     expect(post).toHaveBeenCalledWith({
       sessionId: 's-1',
       agentId: 'agent-1',
       title: 'Permission needed',
-      body: 'api refactor wants to run a command',
+      body: 'A session wants to run a command',
     });
   });
 
@@ -191,15 +195,49 @@ describe('handleAttentionEvent', () => {
     ]);
   });
 
-  it('reads a null kind off the wire as a Claude session', () => {
+  it('names an alert from the row that arrives while it waits, never from the user event', () => {
+    // This tab holds the agent's list, so the row of a new session can still
+    // come on the agent socket.
+    vi.useFakeTimers();
+    cacheRow(sessionRow('s-0'));
+
+    expect(
+      handleAttentionEvent(
+        envelope({
+          session_id: 's-1',
+          reason: 'turn_finished',
+          title: 'from the relay',
+          agent_id: 'agent-1',
+        }),
+      ),
+    ).toBe('deferred');
+    cacheRow({ ...sessionRow('s-1'), title: 'from the agent' });
+    vi.advanceTimersByTime(REQUEST_TITLE_WAIT_MS);
+
+    expect(post.mock.calls.map(([notification]) => notification.body)).toEqual([
+      'from the agent finished its turn — tap to continue',
+    ]);
+  });
+
+  it('never takes the label from the user event', () => {
+    // PROTOCOL.md "Secure channel alerts": the account-wide event passes the
+    // relay, so only the agent's row names the session.
     handleAttentionEvent(
-      envelope({ session_id: 's-1', reason: 'turn_finished', kind: null, kind_label: null }),
+      envelope({
+        session_id: 's-1',
+        reason: 'ended',
+        title: 'from the relay',
+        project_name: 'relay workspace',
+        exit_reason: 'relay reason',
+        kind: 'custom_ab12cd34ef56',
+        kind_label: 'Relay agent',
+      }),
     );
 
     expect(post).toHaveBeenCalledWith({
       sessionId: 's-1',
-      title: 'Your move',
-      body: 'Claude session finished its turn — tap to continue',
+      title: 'Session ended',
+      body: 'A session ended',
     });
   });
 
@@ -211,7 +249,7 @@ describe('handleAttentionEvent', () => {
     );
     expect(post).not.toHaveBeenCalled();
     expect(useToastStore.getState().toasts[0]?.message).toBe(
-      'Your move — Claude session finished its turn — tap to continue',
+      'Your move — A session finished its turn — tap to continue',
     );
   });
 

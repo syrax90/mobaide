@@ -23,7 +23,13 @@ import {
   encodeTerminalFrame,
   type TerminalOutboundFrame,
 } from '../protocol/terminalCodec';
+import { WS_CLOSE } from '../protocol/closeCodes';
 import { onAgentSecurityChange } from '../securechannel/runtime';
+import {
+  notePlaintextAnswer,
+  noteStrictRefusal,
+  onStrictHintChange,
+} from '../securechannel/strictMode';
 import { Purpose } from '../securechannel/secureChannel';
 import { agentChannelTarget } from '../securechannel/secureConnect';
 import { useConnectionStore } from './connectionStore';
@@ -62,12 +68,41 @@ type ChannelOverrides = Partial<
   Pick<WebSocketChannelOptions, 'socketFactory' | 'scheduler' | 'random'>
 >;
 
-/** Connect again when the route of this agent changed between plaintext and secure. */
+/**
+ * Connect again when the route of this agent changed between plaintext and
+ * secure, or when the list hint of strict mode changed for it.
+ */
 function agentResumeSignal(agentId: string): (listener: () => void) => () => void {
-  return (listener) =>
-    onAgentSecurityChange((changed) => {
+  return (listener) => {
+    const stopSecurity = onAgentSecurityChange((changed) => {
       if (changed === null || changed === agentId) listener();
     });
+    const stopHint = onStrictHintChange((changed) => {
+      if (changed === agentId) listener();
+    });
+    return () => {
+      stopSecurity();
+      stopHint();
+    };
+  };
+}
+
+/**
+ * PROTOCOL.md "Secure channel strict mode": `4026` says that the agent takes
+ * only secure connections. Not an auth failure: the channel keeps its token
+ * and reconnects, and `agentChannelTarget` spaces the plaintext tries.
+ */
+function agentCloseHook(agentId: string): (code: number) => void {
+  return (code) => {
+    if (code === WS_CLOSE.secureChannelRequired) noteStrictRefusal(agentId);
+  };
+}
+
+/** Traffic from the agent proves that it is not in strict mode now. */
+function watchAgentTraffic(channel: WebSocketChannel, agentId: string): void {
+  channel.subscribe((event) => {
+    if (event.kind === 'message' || event.kind === 'binary') notePlaintextAnswer(agentId);
+  });
 }
 
 async function userToken(): Promise<string | null> {
@@ -119,7 +154,7 @@ export function createAgentEventsChannel(
   agentId: string,
   overrides: ChannelOverrides = {},
 ): WebSocketChannel {
-  return new WebSocketChannel({
+  const channel = new WebSocketChannel({
     name: agentEventsChannelName(agentId),
     axis: 'agent',
     buildUrl: () =>
@@ -132,8 +167,11 @@ export function createAgentEventsChannel(
     onClearAgentToken: () => {
       clearAgentToken(agentId);
     },
+    onClose: agentCloseHook(agentId),
     ...overrides,
   });
+  watchAgentTraffic(channel, agentId);
+  return channel;
 }
 
 export function sessionChannelName(agentId: string, sessionId: string): string {
@@ -184,8 +222,10 @@ export class SessionIoChannel {
       onClearAgentToken: () => {
         clearAgentToken(agentId);
       },
+      onClose: agentCloseHook(agentId),
       ...overrides,
     });
+    watchAgentTraffic(this.channel, agentId);
     registerDisposable(this);
   }
 
@@ -241,8 +281,10 @@ export class ChatSessionChannel {
       onClearAgentToken: () => {
         clearAgentToken(agentId);
       },
+      onClose: agentCloseHook(agentId),
       ...overrides,
     });
+    watchAgentTraffic(this.channel, agentId);
     registerDisposable(this);
   }
 
@@ -298,8 +340,10 @@ export class AutoScanChannel {
       onClearAgentToken: () => {
         clearAgentToken(agentId);
       },
+      onClose: agentCloseHook(agentId),
       ...overrides,
     });
+    watchAgentTraffic(this.channel, agentId);
     registerDisposable(this);
   }
 

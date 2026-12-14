@@ -3,9 +3,9 @@ package com.mobaide.app.data.events
 import com.mobaide.app.data.network.dto.AgentSettingsResponse
 import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.AutoScanListResponse
+import com.mobaide.app.data.network.dto.CustomAgentTypesResponse
 import com.mobaide.app.data.network.dto.GitJobResponse
 import com.mobaide.app.data.network.dto.WorkspaceInfo
-import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.TemplateDto
 import com.mobaide.app.data.network.dto.VoiceStatusResponse
@@ -106,6 +106,16 @@ sealed class AgentEvent {
      *  or loses its lock by itself, and on every connect. */
     data class AgentSettingsChanged(val settings: AgentSettingsResponse) : AgentEvent()
 
+    /** The agent's device list or browser setting changed (proto-v8, secure
+     *  `events` connections only). Only a trigger: the list is read again on
+     *  the request channel, never taken from this event. */
+    data object SecureDevicesChanged : AgentEvent()
+
+    /** The custom agent types that the connected computer keeps itself, as a
+     *  whole list: after each change, and in the snapshot of each events
+     *  connection. An agent without the capability never sends it. */
+    data class CustomAgentTypesChanged(val list: CustomAgentTypesResponse) : AgentEvent()
+
     /** Pushed by the server's user-scoped channel when any of the user's
      *  agents transitions between online and offline. */
     data class AgentStatusChanged(
@@ -161,6 +171,8 @@ data class AgentStatusChangedPayload(
     val agent_id: String,
     val online: Boolean,
     val agent_protocol_version: Int? = null,
+    /** Absent from an older relay: the cached value then stays. */
+    val strict_mode: Boolean? = null,
 )
 
 @Serializable
@@ -169,21 +181,16 @@ data class FirstAgentPairedPayload(
 )
 
 /**
- * `session.attention` on the user-events channel: the slim copy every paired
- * computer sends. It never carries the request's title; the relay stamps
- * `agent_id` from the agent's tunnel.
+ * `session.attention` on the user-events channel: a wake notice that every
+ * paired computer sends and the relay reads, which stamps `agent_id` from the
+ * agent's tunnel. Only these fields are read: a title, a workspace or a kind
+ * that an agent in compatible mode still adds is never decoded.
  */
 @Serializable
 data class SessionAttentionUserEvent(
     val session_id: String,
     val reason: String,
     val agent_id: String,
-    val title: String? = null,
-    @SerialName("project_name")
-    val workspace_name: String? = null,
-    val exit_reason: String? = null,
-    val kind: SessionKind = SessionKind.Claude,
-    val kind_label: String? = null,
     val request_id: String? = null,
     val request_tool_kind: String? = null,
 )

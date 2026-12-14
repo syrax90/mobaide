@@ -11,22 +11,30 @@ enum SecureChannelCloseCode {
     static let openRefused: UInt16 = 4024
     static let timeout: UInt16 = 4027
     static let unavailable: UInt16 = 4028
+    /// The agent is in strict mode: the relay closed a plaintext connection.
+    static let secureChannelRequired: UInt16 = 4026
     static let agentOffline: UInt16 = 4012
     /// Used by this client when it replaces a connection after a pin change.
     static let rerouted: UInt16 = 1012
 }
 
-/// The `error` of an open result. It arrives inside the channel, so it is a fact.
+/// The `error` of an open result. It arrives inside the channel, so it is a
+/// fact. An error that this client does not know reads as `openRefused`:
+/// a refusal, never a reason to open anything else.
 enum SecureOpenRefusal: String, Sendable, Equatable {
     case deviceNotEnrolled = "device_not_enrolled"
     case pairingRefused = "pairing_refused"
+    /// The approval ticket of this device does not work at this agent.
+    case approvalRefused = "approval_refused"
+    /// The agent refuses browsers, and its record of this device says browser.
+    case browsersRefused = "browsers_refused"
     case openRefused = "open_refused"
 
     var closeCode: UInt16 {
         switch self {
         case .deviceNotEnrolled: SecureChannelCloseCode.deviceNotEnrolled
-        case .pairingRefused: SecureChannelCloseCode.pairingRefused
-        case .openRefused: SecureChannelCloseCode.openRefused
+        case .pairingRefused, .approvalRefused: SecureChannelCloseCode.pairingRefused
+        case .browsersRefused, .openRefused: SecureChannelCloseCode.openRefused
         }
     }
 }
@@ -54,9 +62,16 @@ enum SecureChannelReport: Sendable, Equatable {
     case handshakeCompleted(agentId: String)
     case opened(agentId: String)
     case refused(agentId: String, SecureOpenRefusal)
+    /// The open result `approval_refused`, in place of `refused`, with its reason.
+    case approvalRefused(agentId: String, reason: ApprovalTicket.Refusal)
     case keysUnreadable
     /// The key store answered again after `keysUnreadable`.
     case keysReadable
+    /// The agent refused a plaintext connection (`4026`, or `403`
+    /// `secure_channel_required`): it serves only enrolled devices.
+    case secureChannelRequired(agentId: String)
+    /// A plaintext connection of that agent carried data again.
+    case plaintextServed(agentId: String)
 }
 
 protocol SecureChannelReporting: Sendable {
@@ -74,6 +89,20 @@ struct SecureConnectionParameters: Sendable {
     let deviceName: String
     /// Only on the `requests` connection that enrols this device.
     var pairingSecret: String?
+    /// Only on a `requests` connection, while this device holds an approval
+    /// ticket for the agent.
+    var approvalTicket: String?
+
+    /// The open request. It never has both a pairing secret and a ticket.
+    var openRequest: [String: String] {
+        var request = ["device_id": deviceId]
+        if let pairingSecret {
+            request["pairing_secret"] = pairingSecret
+        } else if let approvalTicket {
+            request["approval_ticket"] = approvalTicket
+        }
+        return request
+    }
 }
 
 struct SecureConnectionTiming: Sendable {
@@ -296,11 +325,7 @@ final class SecureWebSocketConnection: TerminableTransportConnection, Sendable {
     /// Message 2 is valid: send the open request as the first record, then
     /// start the liveness timers.
     private func beginOpen(_ channel: SecureChannel) -> Bool {
-        var request = ["device_id": parameters.deviceId]
-        if let secret = parameters.pairingSecret {
-            request["pairing_secret"] = secret
-        }
-        guard let encoded = try? JSONEncoder().encode(request) else {
+        guard let encoded = try? JSONEncoder().encode(parameters.openRequest) else {
             fail(code: SecureChannelCloseCode.recordInvalid)
             return false
         }
@@ -331,7 +356,12 @@ final class SecureWebSocketConnection: TerminableTransportConnection, Sendable {
         guard ok else {
             let refusal = (result["error"] as? String).flatMap(SecureOpenRefusal.init(rawValue:)) ?? .openRefused
             state.withLock { $0.refusal = refusal }
-            reporter?.report(.refused(agentId: parameters.agentId, refusal))
+            if refusal == .approvalRefused {
+                let reason = ApprovalTicket.Refusal(reason: result["reason"] as? String)
+                reporter?.report(.approvalRefused(agentId: parameters.agentId, reason: reason))
+            } else {
+                reporter?.report(.refused(agentId: parameters.agentId, refusal))
+            }
             fail(code: refusal.closeCode, closingWith: WebSocketCore.normalCloseCode)
             return false
         }

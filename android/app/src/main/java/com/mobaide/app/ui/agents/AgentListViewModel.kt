@@ -10,6 +10,7 @@ import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
+import com.mobaide.app.data.repository.DeviceRepository
 import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
 import com.mobaide.app.data.securechannel.SecureChannelManager
@@ -22,6 +23,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -171,6 +173,9 @@ data class AgentListUiState(
     val enrol: EnrolDialogState = EnrolDialogState.Hidden,
 )
 
+/** A scanned or pasted text that is no code of Mobaide. */
+internal const val NOT_A_CODE = "This is not a Mobaide pairing code."
+
 @HiltViewModel
 class AgentListViewModel @Inject constructor(
     private val agentRepository: AgentRepository,
@@ -182,6 +187,7 @@ class AgentListViewModel @Inject constructor(
     private val agentSwitchCoordinator: AgentSwitchCoordinator,
     private val secureChannelManager: SecureChannelManager,
     secureChannelEnrolment: SecureChannelEnrolment,
+    private val deviceRepository: DeviceRepository,
 ) : ViewModel() {
 
     private val enrolFlow = EnrolmentFlow(secureChannelEnrolment, viewModelScope)
@@ -214,6 +220,11 @@ class AgentListViewModel @Inject constructor(
 
     private val _scanRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val scanRequests: SharedFlow<Unit> = _scanRequests.asSharedFlow()
+
+    private val _approvalCodes = Channel<String>(Channel.BUFFERED)
+
+    /** Approval codes that were scanned or pasted here, for the approval flow. Memory only. */
+    val approvalCodes: Flow<String> = _approvalCodes.receiveAsFlow()
 
     /**
      * Watcher job for the [QrPairingState.WaitingForOnline] phase. Held on
@@ -705,6 +716,24 @@ class AgentListViewModel @Inject constructor(
     }
 
     /**
+     * A scanned or pasted text (decision D10): a pairing code, an enrolment
+     * code or a pairing link takes the path of a scan, and an approval code
+     * goes to [approvalCodes].
+     */
+    fun onCodeText(result: Result<String>) {
+        val raw = result.getOrElse { error ->
+            onScanResult(Result.failure(error))
+            return
+        }.trim()
+        if (isApprovalCodeText(raw)) {
+            _uiState.update { it.copy(isScannerLaunching = false, qrPairing = QrPairingState.Idle) }
+            _approvalCodes.trySend(raw)
+            return
+        }
+        onScanResult(pastedPairingCode(raw))
+    }
+
+    /**
      * Handle a scanned QR (or scan failure). Validates expiry, performs the
      * TOFS trust-key check, then transitions to [QrPairingState.Confirming]
      * so the user can confirm before the network call. Confirmation drives
@@ -928,7 +957,18 @@ class AgentListViewModel @Inject constructor(
             return
         }
         _uiState.update { it.copy(qrPairing = QrPairingState.Idle) }
-        enrolFlow.startAfterPairing(enrolment)
+        // Read while this device enrols, so that the result can name the step for the other devices at once.
+        enrolFlow.startAfterPairing(enrolment, otherDevices = viewModelScope.async { hasOtherDevices() })
+    }
+
+    /** True when `GET /api/devices` lists a device of the account that is not this one. False when the read fails. */
+    private suspend fun hasOtherDevices(): Boolean = try {
+        val own = deviceIdentityStore.getOrCreateDeviceId()
+        deviceRepository.listDevices().any { !it.device_id.equals(own, ignoreCase = true) }
+    } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
     }
 
     private fun isAgentOnline(agentId: String): Boolean =

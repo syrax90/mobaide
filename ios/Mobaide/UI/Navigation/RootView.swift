@@ -82,7 +82,7 @@ struct RootView: View {
                 .onAppear { deepLink.rootDidAppear(.login) }
                 .onDisappear { deepLink.rootDidDisappear(.login) }
         case .userOnly, .fullyConnected, .incompatibleServer:
-            AgentListScreen()
+            AgentListScreen(isRoot: true)
                 .onAppear { deepLink.rootDidAppear(.agentList) }
                 .onDisappear { deepLink.rootDidDisappear(.agentList) }
         }

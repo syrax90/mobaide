@@ -31,7 +31,7 @@ from .envelope import (
     encode,
 )
 from . import secure_ws
-from .mobile_ws import notify_plaintext_streams
+from .mobile_ws import close_plaintext_for_strict_agent, notify_plaintext_streams
 from .routing import (
     AGENT_UNINSTALL_TYPE,
     WS_CLOSE_AGENT_TRANSIENT_OFFLINE,
@@ -169,6 +169,17 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         isinstance(handshake_capabilities, dict)
         and handshake_capabilities.get("secure_channel") is True
     )
+    conn.strict_mode = (
+        isinstance(handshake_capabilities, dict)
+        and handshake_capabilities.get("strict_mode") is True
+    )
+    conn.custom_agent_types = (
+        isinstance(handshake_capabilities, dict)
+        and handshake_capabilities.get("custom_agent_types") is True
+    )
+    if conn.strict_mode:
+        # Plaintext clients that outlived the previous tunnel.
+        close_plaintext_for_strict_agent(routing, agent_id)
     # Secure connections that outlived the previous tunnel carry connection
     # IDs this one never saw: close them so each device runs a new handshake.
     secure_ws.close_all_for_agent(routing, agent_id)
@@ -187,9 +198,20 @@ async def agent_tunnel(websocket: WebSocket) -> None:
     supports_uninstall = (
         isinstance(capabilities, dict) and capabilities.get("uninstall") is True
     )
+    supports_device_orders = (
+        isinstance(capabilities, dict)
+        and capabilities.get("device_orders") is True
+    )
+    supports_approval_tickets = (
+        isinstance(capabilities, dict)
+        and capabilities.get("approval_tickets") is True
+    )
     await db.update_agent_handshake_info(
         agent_id, reported_version, client_protocol_version,
         supports_uninstall=supports_uninstall,
+        supports_device_orders=supports_device_orders,
+        supports_approval_tickets=supports_approval_tickets,
+        strict_mode=conn.strict_mode,
     )
 
     manifest_record = _read_manifest(websocket.app)
@@ -223,6 +245,7 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         _broadcast_status(
             routing, conn.owner_user_id, agent_id, online=True,
             agent_protocol_version=client_protocol_version,
+            strict_mode=conn.strict_mode,
         )
 
     # The previous agent tunnel may have died while mobiles stayed put.
@@ -275,7 +298,11 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         # flusher already wrote for it.
         if routing.get_agent(agent_id) is None:
             try:
-                await db.touch_agent_last_seen(agent_id, conn.last_heartbeat)
+                # A ``secure_mode`` message changed only the live value; the
+                # agent list shows the stored one while the agent is offline.
+                await db.touch_agent_last_seen(
+                    agent_id, conn.last_heartbeat, strict_mode=conn.strict_mode
+                )
             except Exception:
                 # A failed write (e.g. shutdown race after db.close()) must
                 # not suppress the offline broadcast below.
@@ -438,6 +465,28 @@ async def _handle_control_json(
 
     elif msg_type == "user_event":
         _handle_user_event(websocket, agent_id, ctrl, routing)
+
+    elif msg_type == "secure_mode":
+        strict = ctrl.get("strict")
+        conn = routing.get_agent(agent_id)
+        if (
+            isinstance(strict, bool)
+            and conn is not None
+            and conn.websocket is websocket
+            and strict != conn.strict_mode
+        ):
+            # Memory only: the agent list reads the live value of an online
+            # agent, and the teardown stores it for the offline one.
+            conn.strict_mode = strict
+            logger.info("agent_tunnel.secure_mode agent_id=%s strict=%s", agent_id, strict)
+            if strict:
+                close_plaintext_for_strict_agent(routing, agent_id)
+            if conn.owner_user_id:
+                _broadcast_status(
+                    routing, conn.owner_user_id, agent_id, online=True,
+                    agent_protocol_version=conn.protocol_version,
+                    strict_mode=strict,
+                )
 
     elif msg_type == "secure_close":
         secure_ws.close_from_agent(
@@ -626,12 +675,16 @@ def _broadcast_status(
     *,
     online: bool,
     agent_protocol_version: int | None = None,
+    strict_mode: bool | None = None,
 ) -> None:
-    # The protocol version rides on the online event: a computer that was just
-    # paired or updated has a stale version in every list the clients hold.
+    # The protocol version and the mode ride on the online event: a computer
+    # that was just paired, updated or switched has a stale value in every
+    # list the clients hold.
     payload: dict[str, object] = {"agent_id": agent_id, "online": online}
     if agent_protocol_version is not None:
         payload["agent_protocol_version"] = agent_protocol_version
+    if strict_mode is not None:
+        payload["strict_mode"] = strict_mode
     broadcast_user_event(routing, user_id, "agent.status_changed", payload)
 
 

@@ -24,6 +24,8 @@ vi.mock('../../api/agentRepository', () => ({
         agentVersion: null,
         agentProtocolVersion: 8,
         supportsUninstall: false,
+        supportsDeviceOrders: false,
+        strictMode: false,
       },
     ]),
   fetchTrustPin: () => Promise.reject(new Error('no pin')),

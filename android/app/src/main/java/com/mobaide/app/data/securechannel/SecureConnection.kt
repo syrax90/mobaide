@@ -40,6 +40,10 @@ object OpenRefusal {
     const val DEVICE_NOT_ENROLLED = "device_not_enrolled"
     const val PAIRING_REFUSED = "pairing_refused"
     const val OPEN_REFUSED = "open_refused"
+    const val BROWSERS_REFUSED = "browsers_refused"
+
+    /** The approval ticket of the open request is not valid for this device at this agent. */
+    const val APPROVAL_REFUSED = "approval_refused"
 }
 
 val Purpose.routeName: String get() = name.lowercase()
@@ -89,9 +93,28 @@ class SecureConnectionParams(
     val hello: DeviceHello,
     val deviceId: String,
     val pairingSecret: String? = null,
+    /** The approval ticket that this device holds for the agent. Only a `requests` connection brings one. */
+    val approvalTicket: String? = null,
 ) {
+    init {
+        require(pairingSecret == null || approvalTicket == null) {
+            "an open request never has both a pairing secret and an approval ticket"
+        }
+        require(approvalTicket == null || purpose == Purpose.REQUESTS) {
+            "only a requests connection brings an approval ticket"
+        }
+    }
+
     override fun toString(): String = "SecureConnectionParams(${purpose.routeName})"
 }
+
+/** The open request: the first message of the device inside the channel. */
+internal fun openRequestJson(deviceId: String, pairingSecret: String?, approvalTicket: String?): JsonObject =
+    buildJsonObject {
+        put("device_id", deviceId)
+        pairingSecret?.let { put("pairing_secret", it) }
+        approvalTicket?.let { put("approval_ticket", it) }
+    }
 
 /** Why this side ended a connection. [closeCode] goes to the relay. */
 sealed class SecureEnd(val closeCode: Int, val reason: String) {
@@ -101,8 +124,13 @@ sealed class SecureEnd(val closeCode: Int, val reason: String) {
 
     data object Timeout : SecureEnd(SecureCloseCodes.TIMEOUT, "secure_channel_timeout")
 
-    /** The agent refused the open request. The answer came inside the channel, so it is a fact. */
-    data class Refused(val error: String) : SecureEnd(1000, "secure_channel_refused")
+    /**
+     * The agent refused the open request. The answer came inside the channel,
+     * so it is a fact. [approvalReason] is the `reason` of the error
+     * `approval_refused`.
+     */
+    data class Refused(val error: String, val approvalReason: String? = null) :
+        SecureEnd(1000, "secure_channel_refused")
 
     data object SendFailed : SecureEnd(1001, "secure_channel_send_failed")
 }
@@ -300,7 +328,8 @@ class SecureConnection(
         stepTimer?.cancel()
         if (!ok) {
             val error = (result["error"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
-            end(SecureEnd.Refused(error))
+            val reason = (result["reason"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            end(SecureEnd.Refused(error, reason.takeIf { error == OpenRefusal.APPROVAL_REFUSED }))
             return
         }
         if (ended.get()) return
@@ -412,8 +441,7 @@ class SecureConnection(
         return overdue
     }
 
-    private fun openRequest(): ByteArray = buildJsonObject {
-        put("device_id", params.deviceId)
-        params.pairingSecret?.let { put("pairing_secret", it) }
-    }.toString().toByteArray(Charsets.UTF_8)
+    private fun openRequest(): ByteArray =
+        openRequestJson(params.deviceId, params.pairingSecret, params.approvalTicket)
+            .toString().toByteArray(Charsets.UTF_8)
 }

@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import { listCustomAgentTypes } from '../../api/customAgentTypeRepository';
 import { listSessions } from '../../api/sessionRepository';
 import { listWorkspaces } from '../../api/workspaceRepository';
 import { ErrorState } from '../../components/ErrorState';
@@ -37,6 +36,7 @@ import {
 import { newSessionPath } from './terminalPath';
 import { useAutoResume } from './useAutoResume';
 import { useStopSession } from './useStopSession';
+import { useCustomAgentTypes } from './useCustomAgentTypes';
 import { useOrderedWorkspaces, useSaveWorkspaceOrder } from './useTreeOrderSaves';
 import { moveAnnouncement } from '../workspaces/reorder';
 
@@ -67,11 +67,8 @@ export function SessionList({ agentId, online }: SessionListProps) {
     ...wsBackedQueryOptions,
   });
 
-  const customTypes = useQuery({
-    queryKey: queryKeys.customAgentTypes(),
-    queryFn: listCustomAgentTypes,
-    ...wsBackedQueryOptions,
-  });
+  // The list of this computer: its own for an agent that keeps one, else the account's.
+  const customTypes = useCustomAgentTypes(agentId);
 
   // Every connect pushes a `projects.changed` snapshot into this cache, as
   // for the sessions panel. Offline, the same 503 rule as the sessions query.
@@ -109,7 +106,7 @@ export function SessionList({ agentId, online }: SessionListProps) {
     },
   });
 
-  const names = customTypeNameMap(customTypes.data);
+  const names = customTypeNameMap(customTypes.types);
 
   return (
     <>

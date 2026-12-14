@@ -18,8 +18,12 @@ final class AppContainer {
     let trustKeyPinning: TrustKeyPinning
     let secureChannelKeyring: SecureChannelKeyring
     let secureChannelStatus: SecureChannelStatus
+    let enrolmentPrompt: EnrolmentPrompt
     let secureEnrolment: SecureEnrolment
     let secureRequests: SecureRequestRouter
+    let secureTransports: SecureTransportFactory
+    let secureOrderQueue: SecureOrderQueue
+    let secureDeviceOrders: SecureDeviceOrders
     let sessionManager: SessionManager
     let agentTokenProvider: SessionAgentTokenProvider
     let userTokenProvider: SessionUserTokenProvider
@@ -62,6 +66,7 @@ final class AppContainer {
     let deepLinkCoordinator: DeepLinkCoordinator
     let appLifecycleController: AppLifecycleController
     let pushRegistrationCoordinator: PushRegistrationCoordinator
+    let notificationNameCacheRecorder: NotificationNameCacheRecorder
 
     private let secureChannelReports: AsyncStream<SecureChannelReport>
     private var started = false
@@ -99,12 +104,14 @@ final class AppContainer {
             connectionStore.clear()
         }
         let secureChannelKeyring = SecureChannelKeyring(userIdentityStore: userIdentityStore)
+        let notificationNameCacheFiles = NotificationNameCacheFiles()
         let sessionManager = SessionManager(
             tokenStore: tokenStore,
             userIdentityStore: userIdentityStore,
             preferencesStore: preferencesStore,
             connectionStore: connectionStore,
             secureChannelKeys: secureChannelKeyring,
+            notificationNameCache: notificationNameCacheFiles,
             initialState: initialState
         )
         // Every WebSocket and every API call to an agent goes through these
@@ -121,6 +128,7 @@ final class AppContainer {
             reporter: secureChannelReporter
         )
         let secureRequests = SecureRequestRouter(keyring: secureChannelKeyring, transports: secureTransports)
+        let secureOrderQueue = SecureOrderQueue()
 
         let agentTokenProvider = SessionAgentTokenProvider(
             tokenStore: tokenStore,
@@ -158,7 +166,9 @@ final class AppContainer {
         )
         let customAgentTypesRepository = CustomAgentTypesRepository(
             centralAPI: centralAPI,
-            userIdentityStore: userIdentityStore
+            userIdentityStore: userIdentityStore,
+            agentAPI: agentAPI,
+            connectedAgentId: { [tokenStore] in tokenStore.getAgentId() }
         )
         let cloudVoiceRepository = CloudVoiceRepository(
             centralAPI: centralAPI,
@@ -216,13 +226,18 @@ final class AppContainer {
         self.secureChannelKeyring = secureChannelKeyring
         self.secureChannelReports = secureChannelReporter.reports
         self.secureRequests = secureRequests
+        self.secureTransports = secureTransports
+        self.secureOrderQueue = secureOrderQueue
         let secureChannelStatus = SecureChannelStatus(
             keyring: secureChannelKeyring,
+            orderQueue: secureOrderQueue,
             isAgentOnline: { [agentRepository] agentId in agentRepository.agent(id: agentId)?.online == true }
         )
         self.secureChannelStatus = secureChannelStatus
-        // The call an agent switch makes: a token for this device on that
-        // agent, which leaves this device's tokens for other agents valid.
+        self.enrolmentPrompt = EnrolmentPrompt(keyring: secureChannelKeyring, status: secureChannelStatus)
+        // A token for a computer that is not the connected one: an agent
+        // switch, the channels of other agents, the enrolment connection, and
+        // the order connections of device management.
         let mintAgentToken: @Sendable (_ userToken: String, _ agentId: String) async throws -> String = {
             [centralAPI, deviceIdentityStore] userToken, agentId in
             try await centralAPI.getMobileTokens(
@@ -235,11 +250,14 @@ final class AppContainer {
                 )
             ).access_token
         }
+        let secureRelayURL: @Sendable () -> String = { [tokenStore] in
+            tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL
+        }
         self.otherAgentChannels = OtherAgentChannels(
             webSocketFactory: webSocketFactory,
             authStates: { sessionManager.authStates() },
             isAuthenticated: { await sessionManager.isLoggedIn() },
-            relayServerURL: { [tokenStore] in tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL },
+            relayServerURL: secureRelayURL,
             // Not stored: the connected agent's credentials stay as they are.
             mintToken: { [userIdentityStore] agentId in
                 guard let userToken = userIdentityStore.getUserAccessToken() else {
@@ -269,8 +287,24 @@ final class AppContainer {
             tokenStore: tokenStore,
             agentTokens: agentTokenProvider,
             mintToken: mintAgentToken,
-            relayServerURL: { [tokenStore] in tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL }
+            relayServerURL: secureRelayURL
         )
+        let secureDeviceOrders = SecureDeviceOrders(
+            keyring: secureChannelKeyring,
+            requests: secureRequests,
+            queue: secureOrderQueue,
+            tokenStore: tokenStore,
+            agentTokens: agentTokenProvider,
+            userToken: { [userIdentityStore] in userIdentityStore.getUserAccessToken() },
+            mintToken: mintAgentToken,
+            relayServerURL: secureRelayURL
+        )
+        self.secureDeviceOrders = secureDeviceOrders
+        // Each requests connection that opens to an agent sends the orders
+        // that wait for it (PROTOCOL.md, "Secure channel order queue").
+        secureRequests.onRequestsConnectionOpened { [secureDeviceOrders] agentId, _, token in
+            secureDeviceOrders.requestsConnectionOpened(agentId: agentId, token: token)
+        }
         self.sessionManager = sessionManager
         self.agentTokenProvider = agentTokenProvider
         self.userTokenProvider = userTokenProvider
@@ -430,7 +464,14 @@ final class AppContainer {
         )
         let permissionActionHandler = PermissionActionHandler(
             send: { action in try await permissionAnswerSender.send(action) },
-            presenter: notificationService
+            presenter: notificationService,
+            secureBlock: { [secureChannelStatus = self.secureChannelStatus, agentRepository, tokenStore] action in
+                guard let agentId = action.agentId ?? tokenStore.getAgentId() else { return nil }
+                let state = secureChannelStatus.state(
+                    agentId: agentId, protocolVersion: agentRepository.agent(id: agentId)?.agent_protocol_version
+                )
+                return state.isBlocking ? state : nil
+            }
         )
         notificationService.setOnAction { action in
             await permissionActionHandler.handle(action)
@@ -456,6 +497,17 @@ final class AppContainer {
         notificationService.setOnAuthorizationGranted { [attentionCoordinator] in
             Task { @MainActor in attentionCoordinator.authorizationGranted() }
         }
+        self.notificationNameCacheRecorder = NotificationNameCacheRecorder(
+            writer: NotificationNameCacheWriter(
+                files: notificationNameCacheFiles,
+                signedInUserId: { [userIdentityStore] in userIdentityStore.getUserId() }
+            ),
+            authStates: { sessionManager.authStates() },
+            sessions: { [sessionRepository] in sessionRepository.sessions() },
+            agents: { [agentRepository] in agentRepository.agents() },
+            signedInUserId: { [userIdentityStore] in userIdentityStore.getUserId() },
+            connectedAgentId: { [tokenStore] in tokenStore.getAgentId() }
+        )
         self.appLifecycleController = AppLifecycleController(
             coordinator: attentionCoordinator,
             agentEventBus: agentEventBus,
@@ -501,6 +553,43 @@ final class AppContainer {
         UNUserNotificationCenter.current().delegate = notificationService
     }
 
+    /// The approving side of a device approval, for one sheet.
+    func makeDeviceApprovalModel() -> DeviceApprovalModel {
+        DeviceApprovalModel(approval: SecureDeviceApproval(
+            keyring: secureChannelKeyring,
+            orders: secureDeviceOrders,
+            centralAPI: centralAPI,
+            userIdentityStore: userIdentityStore,
+            deviceName: { [deviceIdentityStore] in deviceIdentityStore.getDeviceName() },
+            loadAgents: { [agentRepository] in
+                try await agentRepository.refreshAgents()
+                return await agentRepository.currentAgents
+            },
+            secureState: { [secureChannelStatus] agent in secureChannelStatus.state(of: agent) }
+        ))
+    }
+
+    /// The new device's side of a device approval, for one sheet.
+    func makeDeviceLinkModel() -> DeviceLinkModel {
+        DeviceLinkModel(
+            linking: SecureDeviceLinking(
+                keyring: secureChannelKeyring,
+                centralAPI: centralAPI,
+                userIdentityStore: userIdentityStore,
+                sessionManager: sessionManager,
+                orderQueue: secureOrderQueue,
+                transports: secureTransports,
+                requests: secureRequests,
+                orders: secureDeviceOrders,
+                deviceId: { [deviceIdentityStore] in deviceIdentityStore.getOrCreateDeviceId() },
+                deviceName: { [deviceIdentityStore] in deviceIdentityStore.getDeviceName() }
+            ),
+            secureChannelStatus: secureChannelStatus,
+            agentName: { [agentRepository] agentId in agentRepository.agent(id: agentId)?.name },
+            refreshAgents: { [agentRepository] in try? await agentRepository.refreshAgents() }
+        )
+    }
+
     /// Hands the APNs token callbacks to the registration coordinator. Called
     /// from the app entry point (the adaptor-backed delegate lives there);
     /// the delegate replays a token that arrived before this wiring.
@@ -521,9 +610,51 @@ final class AppContainer {
         // The device key of an account that signed in before this version.
         await sessionManager.prepareSecureChannelKeys()
         secureChannelStatus.start(reports: secureChannelReports, authStates: sessionManager.authStates())
-        Task { [sessionManager, secureRequests] in
+        Task { [sessionManager, secureRequests, secureDeviceOrders, secureTransports] in
             for await state in sessionManager.authStateChanges() where state == .unauthenticated {
+                secureTransports.strictMode.forgetAll()
+                await secureDeviceOrders.forgetTokens()
                 await secureRequests.closeAll()
+            }
+        }
+        // An agent that the list shows online gets the orders that wait for it.
+        // The strict mode hints of the list reach the gate and the status.
+        Task { [
+            agentRepository, secureDeviceOrders, secureTransports, secureChannelStatus, enrolmentPrompt,
+            agentEventBus, tokenStore,
+        ] in
+            var hinted: Set<String> = []
+            for await agents in agentRepository.agents() {
+                let strict = Set(agents.filter(\.strict_mode).map(\.agent_id))
+                secureTransports.strictMode.setStrictHints(strict)
+                secureChannelStatus.setStrictHints(strict)
+                enrolmentPrompt.update(agents: agents)
+                // The connected computer left strict mode: its events connection tries at once.
+                if let connected = tokenStore.getAgentId(), hinted.contains(connected), !strict.contains(connected) {
+                    await agentEventBus.forceReconnect()
+                }
+                hinted = strict
+                await secureDeviceOrders.flushOnline(agents)
+            }
+        }
+        // Until the list of the account answered once, a plaintext connection
+        // waits for its strict mode hints; a new account waits again.
+        Task { [agentRepository, secureTransports] in
+            for await read in agentRepository.listReads() where read {
+                let strict = Set(agentRepository.currentAgents.filter(\.strict_mode).map(\.agent_id))
+                secureTransports.strictMode.hintsRead(strict)
+            }
+        }
+        // Only a sign-in after a sign-out: the first state is the replayed one,
+        // and the gate's own timer already covers the cold start.
+        Task { [sessionManager, secureTransports] in
+            var previous: AuthState?
+            for await state in sessionManager.authStates() {
+                let nowSignedIn = state == .userOnly || state == .fullyConnected
+                if nowSignedIn, previous == .unauthenticated {
+                    secureTransports.strictMode.accountChanged()
+                }
+                previous = state
             }
         }
         // Launch-time version gate (pre-WebSocket, Android `onResume` parity):
@@ -536,8 +667,13 @@ final class AppContainer {
         voiceRepository.start()
         agentSettingsRepository.start()
         autoScanRepository.start()
+        customAgentTypesRepository.start(
+            agentEvents: agentEventBus.events(),
+            authStates: sessionManager.authStates()
+        )
         otherAgentChannels.start()
         attentionCoordinator.start()
+        notificationNameCacheRecorder.start()
         deepLinkCoordinator.start()
         pushRegistrationCoordinator.start()
         await agentEventBus.start()

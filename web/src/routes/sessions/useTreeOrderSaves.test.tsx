@@ -86,6 +86,8 @@ function agent(agentId: string, online: boolean): Agent {
     agentVersion: null,
     agentProtocolVersion: null,
     supportsUninstall: false,
+    supportsDeviceOrders: false,
+    strictMode: false,
   };
 }
 

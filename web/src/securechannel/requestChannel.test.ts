@@ -430,6 +430,51 @@ describe('AgentRequestChannel', () => {
     expect(h.sockets[0]?.sent).toEqual([]);
   });
 
+  // The connection that carries an approval ticket: `open()` sends no request.
+  it('gives up an open with no request after 30 seconds and leaves the attempt to the next caller', async () => {
+    const h = harness();
+    const first = h.channel.open();
+    await settle();
+    // Past the transport open, so the connect deadline is not what ends it.
+    h.hooks[0]?.onTransportOpen();
+
+    h.fire(REQUEST_TIMEOUT_MS);
+    expect(await first).toBe(false);
+
+    // The attempt still runs: a later caller waits its own 30 seconds, not forever.
+    const second = h.channel.open();
+    h.fire(REQUEST_TIMEOUT_MS);
+    expect(await second).toBe(false);
+
+    const pending = h.channel.request(GET_SESSIONS);
+    const socket = await h.open();
+    socket.respond({ request_id: 'id-1', status: 200, body: [] });
+
+    expect((await pending).status).toBe(200);
+    expect(h.sockets).toHaveLength(1);
+    expect(socket.closed).toBe(false);
+  });
+
+  it.each([
+    { name: 'opened', opened: true },
+    { name: 'closed before the open result', opened: false },
+  ])('ends an open with no request and its 30 second timer when the connection $name', async ({ opened }) => {
+    const h = harness();
+    const result = h.channel.open();
+
+    if (opened) {
+      await h.open();
+    } else {
+      await settle();
+      h.hooks[0]?.onTransportOpen();
+      h.sockets[0]?.drop(4012);
+    }
+
+    expect(await result).toBe(opened);
+    // Only the quiet-time close of the open connection is left.
+    expect(h.timers.pending.map((timer) => timer.delayMs)).toEqual(opened ? [IDLE_CLOSE_MS] : []);
+  });
+
   it('answers 503 for every call after it was disposed', async () => {
     const h = harness();
     h.channel.dispose();

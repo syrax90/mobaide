@@ -42,6 +42,7 @@ async def test_get_version(client) -> None:
             "junie": {"available": True},
             "pi": {"available": True},
         },
+        "custom_agent_types": {"local": True},
         "autoscan": {
             "sources": ["linear", "github"],
             "clis": [

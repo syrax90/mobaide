@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
@@ -43,7 +44,10 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.securechannel.AgentSecurityState
+import com.mobaide.app.ui.agents.PASTE_CODE_INSTEAD
 import com.mobaide.app.ui.agents.ParsedQrPairingPayload
+import com.mobaide.app.ui.agents.PasteCodeDialog
+import com.mobaide.app.ui.agents.pastedPairingCode
 import com.mobaide.app.ui.agents.rememberQrPairingScanner
 import com.mobaide.app.ui.common.pixel.PixelAlertDialog
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
@@ -54,10 +58,14 @@ import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.theme.pixel
 
+// An approval that the computer has not taken yet blocks the connection, but it is no fault.
+private val AgentSecurityState.isFault: Boolean
+    get() = isBlocking && this !is AgentSecurityState.ApprovalCarried
+
 @Composable
 private fun stateColor(state: AgentSecurityState): Color = when {
     state is AgentSecurityState.Encrypted -> MaterialTheme.pixel.statusRunning
-    state.isBlocking -> MaterialTheme.colorScheme.error
+    state.isFault -> MaterialTheme.colorScheme.error
     else -> MaterialTheme.pixel.warning
 }
 
@@ -72,7 +80,9 @@ fun AgentSecurityLine(state: AgentSecurityState, modifier: Modifier = Modifier) 
         Icon(
             imageVector = when {
                 state is AgentSecurityState.Encrypted -> Icons.Default.Lock
-                state.isBlocking -> Icons.Default.Warning
+                state.isFault -> Icons.Default.Warning
+                // The open lock means that plaintext is possible. A waiting approval sends none.
+                state is AgentSecurityState.ApprovalCarried -> Icons.Default.HourglassEmpty
                 else -> OpenLockIcon
             },
             contentDescription = null,
@@ -99,14 +109,22 @@ fun AgentSecurityAction(
     modifier: Modifier = Modifier,
 ) {
     when (state) {
-        is AgentSecurityState.Encrypted, AgentSecurityState.UpdateComputer -> Unit
+        is AgentSecurityState.Encrypted,
+        AgentSecurityState.UpdateComputer,
+        is AgentSecurityState.BrowsersRefused,
+        is AgentSecurityState.ApprovalCarried,
+        -> Unit
         AgentSecurityState.KeysUnreadable -> PixelTextButton(
             onClick = onRetryKeys,
             modifier = modifier.testTag("agent_security_retry"),
         ) { Text(SecureChannelCopy.TRY_AGAIN) }
         AgentSecurityState.NotEncrypted,
         AgentSecurityState.OtherAccount,
+        AgentSecurityState.StrictMode,
         is AgentSecurityState.DeviceRemoved,
+        is AgentSecurityState.ApprovalPending,
+        is AgentSecurityState.ApprovalNeedsUpdate,
+        is AgentSecurityState.ApprovalRefused,
         is AgentSecurityState.KeyChanged,
         -> PixelTextButton(
             onClick = onSecure,
@@ -115,31 +133,83 @@ fun AgentSecurityAction(
     }
 }
 
+/**
+ * The steps of "Secure this computer": scan an enrolment code, or, when
+ * [onGetApproval] is set, get the keys from another device of the account.
+ * A changed key needs a pairing at the computer, so it offers only the scan.
+ */
 @Composable
 fun SecureStepsDialog(
     state: AgentSecurityState,
     onScan: () -> Unit,
     onDismiss: () -> Unit,
+    onGetApproval: (() -> Unit)? = null,
+    onPaste: (() -> Unit)? = null,
 ) {
-    PixelAlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
+    val offerApproval = onGetApproval != null && state !is AgentSecurityState.KeyChanged
+    // No title slot for a long reason: a long title does not scroll, and in
+    // landscape it hid the steps and the actions. The reason is the heading
+    // of the scrolling body.
+    val reasonInBody =
+        state is AgentSecurityState.ApprovalNeedsUpdate || state is AgentSecurityState.ApprovalRefused
+    val title: (@Composable () -> Unit)? = if (reasonInBody) {
+        null
+    } else {
+        {
             Text(
                 when (state) {
                     is AgentSecurityState.DeviceRemoved -> SecureChannelCopy.DEVICE_REMOVED
+                    is AgentSecurityState.ApprovalPending -> SecureChannelCopy.APPROVAL_PENDING
                     is AgentSecurityState.KeyChanged -> SecureChannelCopy.KEY_CHANGED
                     AgentSecurityState.OtherAccount -> SecureChannelCopy.OTHER_ACCOUNT
+                    AgentSecurityState.StrictMode -> SecureChannelCopy.STRICT_MODE
                     else -> SecureChannelCopy.SECURE_ACTION
                 },
             )
-        },
+        }
+    }
+    PixelAlertDialog(
+        onDismissRequest = onDismiss,
+        title = title,
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (reasonInBody) {
+                    Text(
+                        text = SecureChannelCopy.line(state),
+                        modifier = Modifier
+                            .testTag("secure_steps_reason")
+                            .semantics { heading() },
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (state is AgentSecurityState.ApprovalPending) {
+                    Text(SecureChannelCopy.approvalPendingDetail(state.approverName))
+                }
+                if (state is AgentSecurityState.ApprovalNeedsUpdate) {
+                    Text(SecureChannelCopy.approvalNeedsUpdateDetail(state.approverName))
+                }
                 if (state is AgentSecurityState.KeyChanged) {
                     Text(SecureChannelCopy.KEY_CHANGED_STEPS)
                 } else {
                     Text(SecureChannelCopy.STEP_RUN)
                     Text(SecureChannelCopy.STEP_SCAN)
+                }
+                if (offerApproval) {
+                    Text(SecureChannelCopy.GET_APPROVAL_HINT)
+                    PixelTextButton(
+                        onClick = { onGetApproval?.invoke() },
+                        modifier = Modifier.testTag("secure_steps_get_approval"),
+                    ) { Text(SecureChannelCopy.GET_APPROVAL_ACTION) }
+                }
+                if (onPaste != null) {
+                    PixelTextButton(
+                        onClick = onPaste,
+                        modifier = Modifier.testTag("secure_steps_paste"),
+                    ) { Text(PASTE_CODE_INSTEAD) }
                 }
             }
         },
@@ -227,13 +297,26 @@ fun EnrolmentDialogs(
             onDismissRequest = onDismiss,
             title = { Text(SecureChannelCopy.ENCRYPTED) },
             text = {
-                Text(
-                    if (state.afterPairing) {
-                        SecureChannelCopy.pairedDone(state.agentName)
-                    } else {
-                        SecureChannelCopy.ENCRYPTED_DETAIL
-                    },
-                )
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        if (state.afterPairing) {
+                            SecureChannelCopy.pairedDone(state.agentName)
+                        } else {
+                            SecureChannelCopy.ENCRYPTED_DETAIL
+                        },
+                    )
+                    if (state.afterPairing && state.otherDevices) {
+                        Text(
+                            text = SecureChannelCopy.PAIRED_OTHER_DEVICES,
+                            modifier = Modifier
+                                .testTag("enrol_done_other_devices")
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                }
             },
             confirmButton = {
                 PixelTextButton(onClick = onDismiss) { Text("OK") }
@@ -284,12 +367,35 @@ fun AgentSecuritySection(
                 Note(SecureChannelCopy.STEP_RUN)
                 Note(SecureChannelCopy.STEP_SCAN)
             }
+            AgentSecurityState.StrictMode -> Note(SecureChannelCopy.STRICT_MODE_STEPS)
+            // An approval that never arrives must not leave the user without a path: the pairing steps stay.
+            is AgentSecurityState.ApprovalPending -> {
+                Note(SecureChannelCopy.approvalPendingDetail(state.approverName))
+                Note(SecureChannelCopy.STEP_RUN)
+                Note(SecureChannelCopy.STEP_SCAN)
+            }
+            // A computer that does not read the ticket still takes a code: the pairing steps stay.
+            is AgentSecurityState.ApprovalNeedsUpdate -> {
+                Note(SecureChannelCopy.approvalNeedsUpdateDetail(state.approverName))
+                Note(SecureChannelCopy.STEP_RUN)
+                Note(SecureChannelCopy.STEP_SCAN)
+            }
+            is AgentSecurityState.ApprovalRefused -> Note(SecureChannelCopy.APPROVAL_REFUSED_STEPS)
+            is AgentSecurityState.BrowsersRefused -> Note(SecureChannelCopy.BROWSERS_REFUSED_STEPS)
             is AgentSecurityState.KeyChanged -> Note(SecureChannelCopy.KEY_CHANGED_STEPS)
-            AgentSecurityState.UpdateComputer, AgentSecurityState.KeysUnreadable -> Unit
+            AgentSecurityState.UpdateComputer,
+            AgentSecurityState.KeysUnreadable,
+            is AgentSecurityState.ApprovalCarried,
+            -> Unit
         }
         val fingerprint = when (state) {
             is AgentSecurityState.Encrypted -> state.fingerprint
             is AgentSecurityState.DeviceRemoved -> state.fingerprint
+            is AgentSecurityState.ApprovalPending -> state.fingerprint
+            is AgentSecurityState.ApprovalCarried -> state.fingerprint
+            is AgentSecurityState.ApprovalNeedsUpdate -> state.fingerprint
+            is AgentSecurityState.ApprovalRefused -> state.fingerprint
+            is AgentSecurityState.BrowsersRefused -> state.fingerprint
             is AgentSecurityState.KeyChanged -> state.fingerprint
             else -> null
         }
@@ -366,11 +472,13 @@ fun SecureChannelNotice(
     modifier: Modifier = Modifier,
 ) {
     if (state == null || !state.isBlocking) return
+    val container = if (state.isFault) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer
+    val onContainer = if (state.isFault) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer
     // A column: at a large font scale a button beside the message would squeeze it.
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.errorContainer)
+            .background(container)
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .testTag("secure_channel_notice"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -378,9 +486,24 @@ fun SecureChannelNotice(
         Text(
             text = SecureChannelCopy.line(state),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onErrorContainer,
+            color = onContainer,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
+        val detail = when (state) {
+            is AgentSecurityState.ApprovalPending -> SecureChannelCopy.approvalPendingDetail(state.approverName)
+            is AgentSecurityState.ApprovalNeedsUpdate -> SecureChannelCopy.approvalNeedsUpdateDetail(state.approverName)
+            is AgentSecurityState.ApprovalRefused -> SecureChannelCopy.APPROVAL_REFUSED_STEPS
+            is AgentSecurityState.BrowsersRefused -> SecureChannelCopy.BROWSERS_REFUSED_STEPS
+            AgentSecurityState.StrictMode -> SecureChannelCopy.STRICT_MODE_STEPS
+            else -> null
+        }
+        if (detail != null) {
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = onContainer,
+            )
+        }
         AgentSecurityAction(
             state = state,
             onSecure = onSecure,
@@ -398,18 +521,23 @@ fun SecureChannelNotice(
 @Composable
 fun SecureChannelNoticeSection(
     modifier: Modifier = Modifier,
+    onGetApproval: (() -> Unit)? = null,
+    /** The states that this place shows; the others show nothing here. */
+    shows: (AgentSecurityState) -> Boolean = { true },
     viewModel: AgentSecurityViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val security = uiState.security?.takeIf(shows)
     AgentSecurityHost(
         uiState = uiState,
-        canScan = uiState.security?.isBlocking == true,
+        canScan = security?.isBlocking == true,
         onScanResult = viewModel::onScanResult,
         onConfirmReplace = viewModel::confirmReplace,
         onDismissEnrol = viewModel::dismissEnrol,
+        onGetApproval = onGetApproval,
     ) { onSecure ->
         SecureChannelNotice(
-            state = uiState.security,
+            state = security,
             onSecure = onSecure,
             onRetryKeys = viewModel::retryKeys,
             modifier = modifier,
@@ -430,10 +558,12 @@ fun AgentSecurityHost(
     onScanResult: (Result<ParsedQrPairingPayload>) -> Unit,
     onConfirmReplace: () -> Unit,
     onDismissEnrol: () -> Unit,
+    onGetApproval: (() -> Unit)? = null,
     content: @Composable (onSecure: () -> Unit) -> Unit,
 ) {
     val scanner = if (canScan) rememberQrPairingScanner() else null
     var showSteps by remember { mutableStateOf(false) }
+    var showPaste by remember { mutableStateOf(false) }
     // The steps close when the state that offered them is gone.
     LaunchedEffect(uiState.security) {
         if (uiState.security == null || uiState.security is AgentSecurityState.Encrypted) showSteps = false
@@ -442,6 +572,7 @@ fun AgentSecurityHost(
     content { showSteps = true }
 
     val security = uiState.security
+    BlockEnrolmentPrompt(active = (showSteps && security != null) || showPaste || uiState.enrol != EnrolDialogState.Hidden)
     if (showSteps && security != null) {
         SecureStepsDialog(
             state = security,
@@ -450,6 +581,25 @@ fun AgentSecurityHost(
                 scanner?.launch(onScanResult)
             },
             onDismiss = { showSteps = false },
+            onGetApproval = onGetApproval?.let { open ->
+                {
+                    showSteps = false
+                    open()
+                }
+            },
+            onPaste = {
+                showSteps = false
+                showPaste = true
+            },
+        )
+    }
+    if (showPaste) {
+        PasteCodeDialog(
+            onSubmit = { text ->
+                showPaste = false
+                onScanResult(pastedPairingCode(text))
+            },
+            onDismiss = { showPaste = false },
         )
     }
     EnrolmentDialogs(
@@ -470,6 +620,12 @@ private fun AgentSecurityPreviewContent() {
         AgentSecurityLine(AgentSecurityState.UpdateComputer)
         SecureChannelNotice(AgentSecurityState.KeyChanged(PREVIEW_FINGERPRINT), onSecure = {}, onRetryKeys = {})
         SecureChannelNotice(AgentSecurityState.KeysUnreadable, onSecure = {}, onRetryKeys = {})
+        SecureChannelNotice(AgentSecurityState.StrictMode, onSecure = {}, onRetryKeys = {})
+        SecureChannelNotice(
+            AgentSecurityState.ApprovalCarried(PREVIEW_FINGERPRINT, "Pixel 8", online = false),
+            onSecure = {},
+            onRetryKeys = {},
+        )
         AgentSecuritySection(AgentSecurityState.Encrypted(PREVIEW_FINGERPRINT), onSecure = {}, onRetryKeys = {})
         AgentSecuritySection(AgentSecurityState.NotEncrypted, onSecure = {}, onRetryKeys = {})
     }

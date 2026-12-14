@@ -2,6 +2,7 @@ package com.mobaide.app.ui.navigation
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -22,8 +23,10 @@ import androidx.navigation.NavController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
 import com.mobaide.app.data.repository.SwitchDestination
@@ -46,7 +49,11 @@ import com.mobaide.app.ui.register.RegisterScreen
 import com.mobaide.app.ui.register.VerifyEmailScreen
 import com.mobaide.app.ui.sessions.CreateSessionScreen
 import com.mobaide.app.ui.sessions.SessionListScreen
+import com.mobaide.app.ui.securechannel.EnrolmentPromptHost
+import com.mobaide.app.ui.securechannel.GetApprovalScreen
+import com.mobaide.app.ui.securechannel.LocalEnrolmentPromptBlockers
 import com.mobaide.app.ui.securechannel.SecureChannelNoticeSection
+import com.mobaide.app.ui.securechannel.strictModeBlocks
 import com.mobaide.app.ui.settings.AgentSettingsScreen
 import com.mobaide.app.ui.settings.SettingsScreen
 import com.mobaide.app.ui.support.SupportScreen
@@ -156,6 +163,12 @@ fun AppNavigation(
         agentSwitchCoordinator.consumePendingDestination()
     }
 
+    val openGetApproval: () -> Unit = {
+        navController.navigate(Routes.GET_APPROVAL) { launchSingleTop = true }
+    }
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val promptBlockers = LocalEnrolmentPromptBlockers.current
+
     NavHost(navController = navController, startDestination = startDestination) {
         composable(Routes.LOGIN) {
             LoginScreen(
@@ -260,6 +273,7 @@ fun AppNavigation(
                         launchSingleTop = true
                     }
                 },
+                onGetApproval = openGetApproval,
             )
         }
 
@@ -269,6 +283,14 @@ fun AppNavigation(
                 keepAwakeViewModel = hiltViewModel(),
                 antigravityKeyViewModel = hiltViewModel(),
                 securityViewModel = hiltViewModel(),
+                onBack = { navController.popBackStack() },
+                onGetApproval = openGetApproval,
+            )
+        }
+
+        composable(Routes.GET_APPROVAL) {
+            GetApprovalScreen(
+                viewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
             )
         }
@@ -297,7 +319,7 @@ fun AppNavigation(
                     navController.navigate(Routes.createSession(workspace))
                 },
                 onBack = { navController.popBackStack() },
-                connectionNotice = { SecureChannelNoticeSection() },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -308,7 +330,7 @@ fun AppNavigation(
                 onOpenGit = { name ->
                     navController.navigate(Routes.gitManagement(name))
                 },
-                connectionNotice = { SecureChannelNoticeSection() },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -411,6 +433,13 @@ fun AppNavigation(
             val onCreateSession: (workspace: String?) -> Unit = { workspace ->
                 navController.navigate(Routes.createSession(workspace))
             }
+            // A session screen shows the full notice only for strict mode; other blocks keep the pill alone.
+            val strictNotice: @Composable () -> Unit = {
+                SecureChannelNoticeSection(
+                    onGetApproval = openGetApproval,
+                    shows = { it is AgentSecurityState.StrictMode },
+                )
+            }
             when (screenKind) {
                 SessionScreenKind.Chat -> ChatScreen(
                     viewModel = hiltViewModel(),
@@ -426,6 +455,7 @@ fun AppNavigation(
                     onSwitchSession = onSwitchSession,
                     onSwitchAfterStop = onSwitchAfterStop,
                     onCreateSession = onCreateSession,
+                    connectionNotice = strictNotice,
                 )
                 SessionScreenKind.Terminal -> TerminalScreen(
                     viewModel = hiltViewModel(),
@@ -441,8 +471,9 @@ fun AppNavigation(
                     onSwitchSession = onSwitchSession,
                     onSwitchAfterStop = onSwitchAfterStop,
                     onCreateSession = onCreateSession,
+                    connectionNotice = strictNotice,
                 )
-                null -> SessionRouteLoading(onBack = onBack)
+                null -> SessionRouteLoading(onBack = onBack, notice = strictNotice)
             }
         }
 
@@ -576,6 +607,7 @@ fun AppNavigation(
             DevicesScreen(
                 viewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
+                onGetApproval = openGetApproval,
             )
         }
 
@@ -591,7 +623,18 @@ fun AppNavigation(
             )
         }
     }
+
+    // Only over a home screen, never over a session, a pairing, an enrolment or an approval.
+    EnrolmentPromptHost(
+        allowed = authState != SessionManager.AuthState.Unauthenticated &&
+            backStackEntry?.destination?.route in PROMPT_ROUTES &&
+            promptBlockers.count == 0,
+        onGetApproval = openGetApproval,
+    )
 }
+
+/** The home screens after sign-in: the prompt "Encrypt this device" shows only over them. */
+private val PROMPT_ROUTES = setOf(Routes.AGENT_LIST, Routes.SESSION_LIST)
 
 /**
  * Leaves a finished create flow on `route` with the sessions list beneath it.
@@ -619,7 +662,7 @@ private fun NavBackStackEntry.isStopHandOff(): Boolean =
 /** Shown for the moment a cold-started session route needs to learn which screen it is. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionRouteLoading(onBack: () -> Unit) {
+private fun SessionRouteLoading(onBack: () -> Unit, notice: @Composable () -> Unit = {}) {
     PixelScaffold(
         topBar = {
             PixelTopBar(
@@ -632,6 +675,10 @@ private fun SessionRouteLoading(onBack: () -> Unit) {
             )
         },
     ) { padding ->
-        LoadingIndicator(modifier = Modifier.padding(padding))
+        Column(modifier = Modifier.padding(padding)) {
+            notice()
+            // A computer in strict mode never opens the session for this device: no endless spinner.
+            if (!strictModeBlocks()) LoadingIndicator()
+        }
     }
 }

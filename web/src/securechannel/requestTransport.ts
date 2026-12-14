@@ -9,10 +9,13 @@ import { agentApiPath } from '../protocol/ids';
 import { buildSecureWebSocketUrl } from '../protocol/relayUrls';
 import { closePolicyFor } from '../realtime/closePolicy';
 import type { WebSocketLike } from '../realtime/webSocketChannel';
+import { isValidAgentId } from '../protocol/ids';
 import {
   AGENT_OFFLINE_DETAIL,
   AgentRequestChannel,
+  RequestChannelUnreachableError,
   type AgentRequest,
+  type AgentResponse,
   type RequestSocketHooks,
   type RequestSocketResult,
 } from './requestChannel';
@@ -20,8 +23,17 @@ import {
   noteSecureOutcome,
   onAgentSecurityChange,
   resolveAgentSecurity,
+  setApprovalTicketCarrier,
 } from './runtime';
-import { BLOCKED_DETAIL } from './refusals';
+import { BLOCKED_DETAIL, STRICT_REQUIRED_DETAIL } from './refusals';
+import {
+  SECURE_CHANNEL_REQUIRED_DETAIL,
+  claimPlaintextTry,
+  notePlaintextAnswer,
+  noteStrictRefusal,
+  strictHintHolds,
+  waitForStrictHints,
+} from './strictMode';
 import { Purpose } from './secureChannel';
 import { wrapSecureSocket } from './secureConnect';
 import { PURPOSE_NAME } from './secureSocket';
@@ -33,6 +45,12 @@ export { BLOCKED_DETAIL };
 
 /** The request is not exactly a call to this agent's API: nothing is sent. */
 export const ROUTE_REFUSED_DETAIL = 'The request is not a valid agent API call.';
+
+/** An order went to an agent that this device has no pinned key for: it never goes out. */
+export const NOT_PINNED_DETAIL = 'This computer is not encrypted on this device.';
+
+/** The relay was not reached: the order got no answer. */
+export const UNREACHABLE_DETAIL = 'Could not reach the server.';
 
 /** Failures to reach the relay in a row before the agent token is made again. */
 const UNREACHABLE_BEFORE_REMINT = 3;
@@ -70,15 +88,19 @@ async function openRequestSocket(
       token,
     }),
   );
+  // While this device holds an approval ticket for the agent, each open
+  // request of this connection carries it.
+  const { approvalTicket } = security;
   const socket = wrapSecureSocket({
     raw,
     agentId,
     purpose: Purpose.requests,
     deviceKey: security.deviceKey,
     agentKey: security.agentKey,
+    ...(approvalTicket === undefined ? {} : { approvalTicket }),
     validateJson: false,
     onOutcome: (outcome) => {
-      noteSecureOutcome(agentId, outcome);
+      noteSecureOutcome(agentId, outcome, approvalTicket);
       hooks.onOutcome(outcome);
     },
     onTransportOpen: () => {
@@ -107,6 +129,19 @@ function connectFailed(agentId: string, code: number, reason: string, opened: bo
   }
 }
 
+const openListeners = new Set<(agentId: string) => void>();
+
+/**
+ * Called each time a `requests` connection to an agent opens. The order
+ * queue sends what waits for that agent then.
+ */
+export function onRequestChannelOpen(listener: (agentId: string) => void): () => void {
+  openListeners.add(listener);
+  return () => {
+    openListeners.delete(listener);
+  };
+}
+
 function requestChannelFor(agentId: string): AgentRequestChannel {
   let channel = channels.get(agentId);
   if (channel === undefined) {
@@ -114,6 +149,9 @@ function requestChannelFor(agentId: string): AgentRequestChannel {
       openSocket: (hooks) => openRequestSocket(agentId, hooks),
       onConnectFailed: (code, reason, opened) => {
         connectFailed(agentId, code, reason, opened);
+      },
+      onOpen: () => {
+        for (const listener of [...openListeners]) listener(agentId);
       },
     });
     channels.set(agentId, channel);
@@ -130,12 +168,28 @@ export function resetRequestChannels(agentId: string | null = null): void {
   }
 }
 
+/**
+ * Open the `requests` connection of an agent only for the approval ticket
+ * that this device holds for it (PROTOCOL.md "Secure channel approval
+ * ticket"). Resolves when the attempt ended; nothing opens without a ticket.
+ */
+export async function openRequestChannelForTicket(agentId: string): Promise<void> {
+  if (!isValidAgentId(agentId)) return;
+  const security = await resolveAgentSecurity(agentId);
+  if (security.mode !== 'secure' || security.approvalTicket === undefined) return;
+  await requestChannelFor(agentId).open();
+}
+
 let stopWatching: (() => void) | null = null;
 
-/** A pin that changed, or another account: the open connection used the old keys. */
+/**
+ * A pin that changed, or another account: the open connection used the old
+ * keys. Also gives the runtime the connection that carries an approval ticket.
+ */
 export function watchRequestChannels(): void {
   stopWatching?.();
   stopWatching = onAgentSecurityChange(resetRequestChannels);
+  setApprovalTicketCarrier(openRequestChannelForTicket);
 }
 
 /**
@@ -179,6 +233,41 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
+async function isSecureChannelRequired(response: Response): Promise<boolean> {
+  try {
+    const body: unknown = await response.clone().json();
+    return (
+      typeof body === 'object' &&
+      body !== null &&
+      (body as { detail?: unknown }).detail === SECURE_CHANNEL_REQUIRED_DETAIL
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The proxy route, for an agent with no pinned key. An agent in strict mode
+ * gets one try in 30 s; the calls between get the same `403` from this client.
+ * All carry the user text: the relay's code is read here, before the body is
+ * replaced.
+ */
+async function plaintextCall(agentId: string, request: Request): Promise<Response> {
+  if (claimPlaintextTry(agentId) > 0) {
+    return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
+  }
+  const response = await globalThis.fetch(request);
+  if (response.status === 403) {
+    if (await isSecureChannelRequired(response)) {
+      noteStrictRefusal(agentId);
+      return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
+    }
+  } else if (response.ok) {
+    notePlaintextAnswer(agentId);
+  }
+  return response;
+}
+
 /**
  * The agent ID is a value from the caller. The URL is only checked against
  * it: a request that is not exactly `/proxy/{agentId}/api/…` is refused here
@@ -188,11 +277,48 @@ function jsonResponse(status: number, body: unknown): Response {
 export async function secureAgentTransport(agentId: string, request: Request): Promise<Response> {
   const path = agentApiPath(request.url, agentId);
   if (path === null) return jsonResponse(503, { detail: ROUTE_REFUSED_DETAIL });
-  const security = await resolveAgentSecurity(agentId);
-  if (security.mode === 'plaintext') return globalThis.fetch(request);
+  let security = await resolveAgentSecurity(agentId);
+  // A pin that came during the wait for the agent list takes the secure route.
+  if (security.mode === 'plaintext' && (await waitForStrictHints())) {
+    security = await resolveAgentSecurity(agentId);
+  }
+  if (security.mode === 'plaintext') {
+    // While the agent list says strict mode, no call goes out.
+    if (strictHintHolds(agentId)) return jsonResponse(403, { detail: STRICT_REQUIRED_DETAIL });
+    return plaintextCall(agentId, request);
+  }
   if (security.mode === 'blocked') {
     return jsonResponse(503, { detail: BLOCKED_DETAIL[security.reason] });
   }
   const response = await requestChannelFor(agentId).request(await toAgentRequest(request, path));
   return jsonResponse(response.status, response.body);
+}
+
+/**
+ * A call that exists only on the request channel: the device list and the
+ * orders of PROTOCOL.md "Secure channel device management". It never takes
+ * the proxy route. An agent with no pinned key, or keys that cannot be used,
+ * get nothing, and the answer is a `503` with the reason. A relay that was not
+ * reached is a `503` too: the order got no answer.
+ */
+export async function sendAgentRequest(
+  agentId: string,
+  request: AgentRequest,
+): Promise<AgentResponse> {
+  if (!isValidAgentId(agentId)) {
+    return { status: 503, body: { detail: BLOCKED_DETAIL.invalidAgent } };
+  }
+  const security = await resolveAgentSecurity(agentId);
+  if (security.mode === 'blocked') {
+    return { status: 503, body: { detail: BLOCKED_DETAIL[security.reason] } };
+  }
+  if (security.mode === 'plaintext') return { status: 503, body: { detail: NOT_PINNED_DETAIL } };
+  try {
+    return await requestChannelFor(agentId).request(request);
+  } catch (error) {
+    if (error instanceof RequestChannelUnreachableError) {
+      return { status: 503, body: { detail: UNREACHABLE_DETAIL } };
+    }
+    throw error;
+  }
 }

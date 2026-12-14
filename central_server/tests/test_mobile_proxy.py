@@ -386,6 +386,51 @@ class TestSessionCreateInterception:
         assert resp.status_code == 404
         assert captured == {}
 
+    async def test_an_id_the_account_lacks_goes_to_an_agent_with_its_own_types_without_a_command(
+        self, client, app, registered_agent
+    ):
+        """PROTOCOL.md "Custom agent types on the agent": that agent answers
+        for the ID from its own list. A client's ``resolved_*`` never reaches it."""
+        agent_id, _owner, headers, captured = await self._setup(
+            app, registered_agent
+        )
+        app.state.routing.get_agent(agent_id).custom_agent_types = True
+
+        resp = await client.post(
+            f"/proxy/{agent_id}/api/sessions",
+            json={
+                "cli": "custom_" + "a" * 12,
+                "resolved_command": "client-forged",
+                "resolved_name": "client-forged",
+                "rows": 30,
+            },
+            headers=headers,
+        )
+
+        assert resp.status_code == 201
+        assert captured["body"] == {"cli": "custom_" + "a" * 12, "rows": 30}
+
+    async def test_an_id_the_account_lacks_on_an_offline_agent_answers_503_not_404(
+        self, client, app, registered_agent
+    ):
+        """The relay cannot know whether an offline agent keeps that type
+        itself, so the answer is "offline", not "not found"."""
+        agent_id, _ = registered_agent
+        owner = await app.state.db.get_user_by_email("viewer@test.local")
+        access, _ = await app.state.auth_service.create_mobile_tokens(
+            owner["id"], agent_id, owner["id"]
+        )
+        app.state.mobile_proxy = MobileProxy(app.state.routing)
+
+        resp = await client.post(
+            f"/proxy/{agent_id}/api/sessions",
+            json={"cli": "custom_" + "a" * 12},
+            headers={"Authorization": f"Bearer {access}"},
+        )
+
+        assert resp.status_code == 503
+        assert "offline" in resp.json()["detail"].lower()
+
     async def test_foreign_custom_id_returns_404(
         self, client, app, registered_agent
     ):

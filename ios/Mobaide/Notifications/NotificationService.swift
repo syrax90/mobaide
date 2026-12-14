@@ -180,7 +180,7 @@ final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDe
             sessionId: event.session_id,
             agentId: event.agent_id,
             reason: event.reason,
-            exitReason: event.exit_reason,
+            exitReason: nil,
             requestId: event.alertRequestId,
             content: content
         )

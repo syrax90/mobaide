@@ -215,3 +215,145 @@ describe('SecureChannelKeyStore', () => {
     expect(await openStore().deviceKey(USER)).toBeNull();
   });
 });
+
+describe('the computers that the prompt of a device without a key named', () => {
+  it('are kept for each account next to its keys, go with them, and are never written over a new device key', async () => {
+    const store = openStore();
+    const mine = await store.getOrCreateDeviceKey(USER);
+    const theirs = await store.getOrCreateDeviceKey(OTHER_USER);
+    await store.addAskedAgents(USER, ['agent-1'], mine.publicKey);
+    await store.addAskedAgents(OTHER_USER, ['agent-2'], theirs.publicKey);
+    await store.addAskedAgents(USER, ['agent-3', 'agent-1'], mine.publicKey);
+    const beforeTheSignOut = await openStore().askedAgents(USER);
+
+    await store.deleteAccount(USER);
+    // A write that began before the sign-out lands after the next sign-in.
+    await store.getOrCreateDeviceKey(USER);
+    const late = store.addAskedAgents(USER, ['agent-1'], mine.publicKey);
+
+    await expect(late).rejects.toBeInstanceOf(KeyStoreError);
+    expect(beforeTheSignOut).toEqual(new Set(['agent-1', 'agent-3']));
+    expect(await openStore().askedAgents(USER)).toEqual(new Set());
+    expect(await openStore().askedAgents(OTHER_USER)).toEqual(new Set(['agent-2']));
+  });
+});
+
+describe('the approval ticket that a device holds for an agent', () => {
+  const STORED_AT = 1_800_000_000_000;
+  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+  const TICKET = 'dGlja2V0LW9uZQ';
+
+  const held = (ticket = TICKET) => ({ ticket, approverName: 'Pixel 8', storedAt: STORED_AT });
+
+  /** An account with a device key, one pinned agent, and the ticket for that agent. */
+  async function holding(userId = USER) {
+    const store = openStore();
+    const device = await store.getOrCreateDeviceKey(userId);
+    const pinned = await agentKey();
+    await store.pinAgentKey(userId, 'agent-1', pinned);
+    await store.holdApprovalTicket(userId, 'agent-1', pinned, device.publicKey, held());
+    return { store, device, pinned };
+  }
+
+  const ticketOf = async (userId: string): Promise<string | null> =>
+    (await openStore().approvalTicket(userId, 'agent-1', STORED_AT))?.ticket ?? null;
+
+  it('is stored only next to the exact agent key and device key that it was approved for', async () => {
+    const store = openStore();
+    const device = await store.getOrCreateDeviceKey(USER);
+    const pinned = await agentKey();
+    await store.pinAgentKey(USER, 'agent-1', pinned);
+    const other = await agentKey();
+
+    // Another key is pinned for the agent, the agent has no pin, the device key is another one.
+    await expect(
+      store.holdApprovalTicket(USER, 'agent-1', other, device.publicKey, held()),
+    ).rejects.toBeInstanceOf(KeyStoreError);
+    await expect(
+      store.holdApprovalTicket(USER, 'agent-2', pinned, device.publicKey, held()),
+    ).rejects.toBeInstanceOf(KeyStoreError);
+    await expect(
+      store.holdApprovalTicket(USER, 'agent-1', pinned, other, held()),
+    ).rejects.toBeInstanceOf(KeyStoreError);
+    expect(await store.approvalTickets(USER, STORED_AT)).toEqual(new Map());
+
+    await store.holdApprovalTicket(USER, 'agent-1', pinned, device.publicKey, held());
+
+    expect(await openStore().approvalTicket(USER, 'agent-1', STORED_AT)).toEqual(held());
+    expect(await openStore().approvalTickets(USER, STORED_AT)).toEqual(
+      new Map([['agent-1', held()]]),
+    );
+    expect(await ticketOf(OTHER_USER)).toBeNull();
+    // A ticket is no pin: the list of pins does not change.
+    expect(await store.devicePins()).toEqual([{ userId: USER, agentId: 'agent-1', key: pinned }]);
+  });
+
+  it.each([
+    [
+      'the read for one connection',
+      async (store: SecureChannelKeyStore, now: number) =>
+        (await store.approvalTicket(USER, 'agent-1', now))?.ticket ?? null,
+    ],
+    [
+      'the read of every ticket at a page load',
+      async (store: SecureChannelKeyStore, now: number) =>
+        (await store.approvalTickets(USER, now)).get('agent-1')?.ticket ?? null,
+    ],
+  ])('goes for good 30 days after it was stored, at %s', async (_name, read) => {
+    const { store } = await holding();
+    const lastMoment = STORED_AT + THIRTY_DAYS_MS - 1;
+
+    expect(await read(store, lastMoment)).toBe(TICKET);
+    expect(await read(store, lastMoment + 1)).toBeNull();
+
+    // Deleted, not hidden: a clock that goes back does not bring it back.
+    expect(await ticketOf(USER)).toBeNull();
+  });
+
+  it.each([
+    [
+      'another key takes the place of the pin',
+      async (store: SecureChannelKeyStore, _device: X25519KeyPair, other: Bytes) =>
+        store.replacePinnedAgentKey(USER, 'agent-1', other),
+    ],
+    [
+      'an enrolment replaces the pinned key',
+      async (store: SecureChannelKeyStore, device: X25519KeyPair, other: Bytes) =>
+        store.pinAgentKeyForDevice(USER, 'agent-1', other, device.publicKey, true),
+    ],
+    ['the pin is removed', async (store: SecureChannelKeyStore) => store.unpinAgentKey(USER, 'agent-1')],
+    [
+      'the keys of the account are deleted',
+      async (store: SecureChannelKeyStore) => store.deleteAccount(USER),
+    ],
+  ])('is deleted when %s, and the ticket of another account stays', async (_name, change) => {
+    await holding(OTHER_USER);
+    const { store, device } = await holding();
+
+    await change(store, device, await agentKey());
+
+    expect(await ticketOf(USER)).toBeNull();
+    expect(await ticketOf(OTHER_USER)).toBe(TICKET);
+  });
+
+  it('stays when the same key is pinned again', async () => {
+    const { store, device, pinned } = await holding();
+
+    await store.replacePinnedAgentKey(USER, 'agent-1', pinned);
+    await store.pinAgentKeyForDevice(USER, 'agent-1', pinned, device.publicKey, true);
+
+    expect(await ticketOf(USER)).toBe(TICKET);
+  });
+
+  it('drops only the ticket that a connection carried, never a newer one in its place', async () => {
+    const { store, device, pinned } = await holding();
+    const newer = 'dGlja2V0LXR3bw';
+    await store.holdApprovalTicket(USER, 'agent-1', pinned, device.publicKey, held(newer));
+
+    await store.dropApprovalTicket(USER, 'agent-1', TICKET);
+    expect(await ticketOf(USER)).toBe(newer);
+
+    await store.dropApprovalTicket(USER, 'agent-1', newer);
+    expect(await ticketOf(USER)).toBeNull();
+  });
+});

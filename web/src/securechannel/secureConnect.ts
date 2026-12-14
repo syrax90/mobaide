@@ -10,7 +10,8 @@ import { isValidAgentId, isValidSessionId } from '../protocol/ids';
 import { buildSecureWebSocketUrl, buildWebSocketUrl } from '../protocol/relayUrls';
 import type { ChannelTarget, Scheduler, WebSocketLike } from '../realtime/webSocketChannel';
 import type { Bytes, X25519KeyPair } from './noiseIk';
-import { noteSecureOutcome, resolveAgentSecurity } from './runtime';
+import { carryApprovalTicketFirst, noteSecureOutcome, resolveAgentSecurity } from './runtime';
+import { strictHintHolds, waitForPlaintextTurn, waitForStrictHints } from './strictMode';
 import { Purpose, cleanDeviceName } from './secureChannel';
 import {
   PURPOSE_NAME,
@@ -27,6 +28,8 @@ export interface SecureSocketRequest {
   agentKey: Bytes;
   /** Only for the enrolment connection. */
   pairingSecret?: string;
+  /** Only for a `requests` connection to an agent that this device holds a ticket for. */
+  approvalTicket?: string;
   /** Text messages that the consumer parses itself. */
   validateJson?: boolean;
   onOutcome: (outcome: SecureSocketOutcome) => void;
@@ -38,6 +41,9 @@ export interface SecureSocketRequest {
 /** Put a secure socket around a raw one. Closes the raw socket if it cannot. */
 export function wrapSecureSocket(request: SecureSocketRequest): SecureSocket {
   try {
+    if (request.pairingSecret !== undefined && request.approvalTicket !== undefined) {
+      throw new RangeError('an open request never has a pairing secret and an approval ticket');
+    }
     return new SecureSocket({
       raw: request.raw,
       purpose: request.purpose,
@@ -49,6 +55,7 @@ export function wrapSecureSocket(request: SecureSocketRequest): SecureSocket {
       openRequest: {
         device_id: getDeviceId(),
         ...(request.pairingSecret === undefined ? {} : { pairing_secret: request.pairingSecret }),
+        ...(request.approvalTicket === undefined ? {} : { approval_ticket: request.approvalTicket }),
       },
       messages: request.purpose === Purpose.sessionIo ? 'binary' : 'text',
       ...(request.validateJson === undefined ? {} : { validateJson: request.validateJson }),
@@ -105,7 +112,25 @@ export async function agentChannelTarget(
   if (!isValidAgentId(spec.agentId)) return null;
   const forSession = spec.purpose === Purpose.sessionIo;
   if (forSession ? !isValidSessionId(spec.sessionId) : spec.sessionId !== undefined) return null;
-  const security = await resolveAgentSecurity(spec.agentId);
+  let security = await resolveAgentSecurity(spec.agentId);
+  // A pin that came during the wait for the agent list takes the secure route.
+  if (security.mode === 'plaintext' && (await waitForStrictHints())) {
+    security = await resolveAgentSecurity(spec.agentId);
+  }
+  // The agent list says strict mode: no plaintext try at all while it does.
+  if (security.mode === 'plaintext' && strictHintHolds(spec.agentId)) return null;
+  // An agent in strict mode refused plaintext: one try in 30 s. A pin that
+  // came during the wait takes the secure route instead.
+  if (security.mode === 'plaintext' && (await waitForPlaintextTurn(spec.agentId))) {
+    security = await resolveAgentSecurity(spec.agentId);
+    if (security.mode === 'plaintext' && strictHintHolds(spec.agentId)) return null;
+  }
+  // Pairing order: while this device holds an approval ticket for the agent,
+  // the `requests` connection that carries it completes before this one opens.
+  if (security.mode === 'secure' && security.approvalTicket !== undefined) {
+    await carryApprovalTicketFirst(spec.agentId);
+    security = await resolveAgentSecurity(spec.agentId);
+  }
   if (security.mode === 'blocked') return null;
   const token = await ensureAgentToken(spec.agentId);
   if (token === null) return null;

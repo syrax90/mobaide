@@ -67,7 +67,8 @@ class KeyPair:
         return cls(key.private_bytes_raw(), key.public_key().public_bytes_raw())
 
 
-def _dh(private_key: bytes, public_key: bytes) -> bytes:
+def dh(private_key: bytes, public_key: bytes) -> bytes:
+    """X25519. Refuses a public key that gives the all-zero secret."""
     if len(public_key) != DH_LEN:
         raise NoiseError("public key has a wrong length")
     try:
@@ -207,9 +208,9 @@ class InitiatorHandshake(_Handshake):
         self._enter(0)
         state = self._state
         state.mix_hash(self._ephemeral.public_key)
-        state.mix_key(_dh(self._ephemeral.private_key, self._remote_static))
+        state.mix_key(dh(self._ephemeral.private_key, self._remote_static))
         encrypted_static = state.encrypt_and_hash(self._static.public_key)
-        state.mix_key(_dh(self._static.private_key, self._remote_static))
+        state.mix_key(dh(self._static.private_key, self._remote_static))
         encrypted_payload = state.encrypt_and_hash(payload)
         self._step = 1
         return self._ephemeral.public_key + encrypted_static + encrypted_payload
@@ -222,8 +223,8 @@ class InitiatorHandshake(_Handshake):
         state = self._state
         remote_ephemeral = message[:DH_LEN]
         state.mix_hash(remote_ephemeral)
-        state.mix_key(_dh(self._ephemeral.private_key, remote_ephemeral))
-        state.mix_key(_dh(self._static.private_key, remote_ephemeral))
+        state.mix_key(dh(self._ephemeral.private_key, remote_ephemeral))
+        state.mix_key(dh(self._static.private_key, remote_ephemeral))
         payload = state.decrypt_and_hash(message[DH_LEN:])
         self._finish()
         return payload
@@ -269,11 +270,11 @@ class ResponderHandshake(_Handshake):
         state = self._state
         remote_ephemeral = message[:DH_LEN]
         state.mix_hash(remote_ephemeral)
-        state.mix_key(_dh(self._static.private_key, remote_ephemeral))
+        state.mix_key(dh(self._static.private_key, remote_ephemeral))
         remote_static = state.decrypt_and_hash(
             message[DH_LEN : DH_LEN + _ENCRYPTED_KEY_LEN]
         )
-        state.mix_key(_dh(self._static.private_key, remote_static))
+        state.mix_key(dh(self._static.private_key, remote_static))
         payload = state.decrypt_and_hash(message[DH_LEN + _ENCRYPTED_KEY_LEN :])
         self._remote_ephemeral = remote_ephemeral
         self._remote_static = remote_static
@@ -286,8 +287,8 @@ class ResponderHandshake(_Handshake):
         self._enter(1)
         state = self._state
         state.mix_hash(self._ephemeral.public_key)
-        state.mix_key(_dh(self._ephemeral.private_key, self._remote_ephemeral))
-        state.mix_key(_dh(self._ephemeral.private_key, self._remote_static))
+        state.mix_key(dh(self._ephemeral.private_key, self._remote_ephemeral))
+        state.mix_key(dh(self._ephemeral.private_key, self._remote_static))
         encrypted_payload = state.encrypt_and_hash(payload)
         self._finish()
         return self._ephemeral.public_key + encrypted_payload

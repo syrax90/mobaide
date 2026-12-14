@@ -1,0 +1,964 @@
+{
+  "test_only": "TEST-ONLY. Every key and secret in this file is derived from a fixed label and protects nothing. Never use one outside tests.",
+  "description": "Mobaide approval ticket vectors (PROTOCOL.md, 'Secure channel approval ticket'). ticket_keys: X25519 of private_key_hex and public_key_hex gives shared_secret_hex, and HKDF-SHA256 of it gives ticket_key_hex; the approving device and the agent get the same key. tickets: the approving device with approver_private_hex makes 'ticket' for agent_id, agent_public_hex and device_key_hex from platform, device_id and ordered_at, with nonce_hex; plaintext_json is the exact UTF-8 plaintext and associated_data_hex the associated data; the new device sends 'open_request' on its requests connection. agent_cases (agent side only): an agent with agent_id and agent_private_hex, the clock 'now' (Unix seconds), the device list 'devices', the removal records 'removals' and the setting refuse_browsers gets 'open_request' on a requests connection from the device key device_key_hex, which is not on the list, with the platform hello_platform in its hello; it answers the open result 'expect'.",
+  "ticket_keys": [
+    {
+      "name": "approving_device_side",
+      "private_key_hex": "2f75b024036ed8bee3f44c464ac8493912313a5fe8ca31fdb5a400ab4a7e4ca9",
+      "public_key_hex": "908657d45c595bb08fceb44499b2f172151ec02131bbd165218dce1c7af10d08",
+      "shared_secret_hex": "ea1ce872fbc8518bf15111b75e7092713d0eb5838d2dd52efb1adfca77c6ac6a",
+      "ticket_key_hex": "cd62da3d9d78477b88247eba96fc8c20a063c498b96eaafd6e5a762eeb3de9ef"
+    },
+    {
+      "name": "agent_side",
+      "private_key_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "public_key_hex": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+      "shared_secret_hex": "ea1ce872fbc8518bf15111b75e7092713d0eb5838d2dd52efb1adfca77c6ac6a",
+      "ticket_key_hex": "cd62da3d9d78477b88247eba96fc8c20a063c498b96eaafd6e5a762eeb3de9ef"
+    },
+    {
+      "name": "other_agent",
+      "private_key_hex": "2f75b024036ed8bee3f44c464ac8493912313a5fe8ca31fdb5a400ab4a7e4ca9",
+      "public_key_hex": "d8598fede1a09efd021555d60c775f8fd39f3233c603b8b288e0a4be1f6ce560",
+      "shared_secret_hex": "001434be67b12222fa2bc130094c954238bb35c8a2d99a0971b7185891d56a33",
+      "ticket_key_hex": "bfe8578cfcb08929105d65da54ac69fe2f2ffa69d3995bb443a5dae10c12c0b7"
+    }
+  ],
+  "tickets": [
+    {
+      "name": "web_browser",
+      "agent_id": "agent-test-0001",
+      "approver_private_hex": "2f75b024036ed8bee3f44c464ac8493912313a5fe8ca31fdb5a400ab4a7e4ca9",
+      "approver_public_hex": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+      "agent_public_hex": "908657d45c595bb08fceb44499b2f172151ec02131bbd165218dce1c7af10d08",
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "platform": "web",
+      "device_id": "00000000-0000-4000-8000-000000000001",
+      "ordered_at": 1700000000,
+      "nonce_hex": "495c6848b2050518d1ea07f9",
+      "associated_data_hex": "4d6f6261696465417070726f76616c5469636b6574010f6167656e742d746573742d303030312aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed576d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "plaintext_json": "{\"v\":1,\"platform\":\"web\",\"device_id\":\"00000000-0000-4000-8000-000000000001\",\"ordered_at\":1700000000}",
+      "ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      }
+    },
+    {
+      "name": "android_phone_at_the_other_agent",
+      "agent_id": "agent-test-0002",
+      "approver_private_hex": "2f75b024036ed8bee3f44c464ac8493912313a5fe8ca31fdb5a400ab4a7e4ca9",
+      "approver_public_hex": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+      "agent_public_hex": "d8598fede1a09efd021555d60c775f8fd39f3233c603b8b288e0a4be1f6ce560",
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "platform": "android",
+      "device_id": "00000000-0000-4000-8000-000000000001",
+      "ordered_at": 1700000000,
+      "nonce_hex": "495c6848b2050518d1ea07f9",
+      "associated_data_hex": "4d6f6261696465417070726f76616c5469636b6574010f6167656e742d746573742d303030322aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed576d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "plaintext_json": "{\"v\":1,\"platform\":\"android\",\"device_id\":\"00000000-0000-4000-8000-000000000001\",\"ordered_at\":1700000000}",
+      "ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5ZX5AnMabUazP_NLYCfAqro4LrUC8NeaoRoemg2yayCVcfJnFnLOjA90wGLXxDFG59d8Jo0ZHN86oWPuaTwg4qPSmQO_UtZTW1EUy1j_sutMrdmNIqqPVK7VF-2NB0j16fLMDE2EljLUcWUxLojy07hlbgXiKw_E",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5ZX5AnMabUazP_NLYCfAqro4LrUC8NeaoRoemg2yayCVcfJnFnLOjA90wGLXxDFG59d8Jo0ZHN86oWPuaTwg4qPSmQO_UtZTW1EUy1j_sutMrdmNIqqPVK7VF-2NB0j16fLMDE2EljLUcWUxLojy07hlbgXiKw_E"
+      }
+    },
+    {
+      "name": "agent_id_of_64_characters",
+      "agent_id": "A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_-",
+      "approver_private_hex": "2f75b024036ed8bee3f44c464ac8493912313a5fe8ca31fdb5a400ab4a7e4ca9",
+      "approver_public_hex": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+      "agent_public_hex": "908657d45c595bb08fceb44499b2f172151ec02131bbd165218dce1c7af10d08",
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "platform": "ios",
+      "device_id": "00000000-0000-4000-8000-000000000001",
+      "ordered_at": 1700000000,
+      "nonce_hex": "495c6848b2050518d1ea07f9",
+      "associated_data_hex": "4d6f6261696465417070726f76616c5469636b6574014041315f2d41315f2d41315f2d41315f2d41315f2d41315f2d41315f2d41315f2d41315f2d41315f2d41315f2d41315f2d41315f2d41315f2d41315f2d41315f2d2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed576d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "plaintext_json": "{\"v\":1,\"platform\":\"ios\",\"device_id\":\"00000000-0000-4000-8000-000000000001\",\"ordered_at\":1700000000}",
+      "ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n6-GRy6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhpSwAvW0vD3GAF8f2LkSNu-w",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n6-GRy6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhpSwAvW0vD3GAF8f2LkSNu-w"
+      }
+    }
+  ],
+  "agent_cases": [
+    {
+      "name": "web_browser",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "android_phone",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "android",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n6eHUH7PhXUmFjPZQFU6Sd5e5a3Avn6vZYKsGJKhB9XsvGbCJEXpVQBJfXia9_hG4M12aoX8d9r0BQ0mNeDHzpxxGFFl0-PZYCMxRRF1oLgk0PCYIgwKOHkBDDDj5fBjrlFSVUg"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "phone_while_browsers_are_refused",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": true,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "ios",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n6-GRy6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhpb0Zqi-LvBAbVmLLP-XFg0g"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "ordered_30_days_before",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1702592000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "ordered_1_day_after",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1699913600,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "removal_before_the_order",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [
+        {
+          "removed_at": 1699999999,
+          "device_key": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c"
+        }
+      ],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "approver_not_on_the_list",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "approver_not_enrolled"
+      }
+    },
+    {
+      "name": "approver_not_on_the_list_is_checked_before_the_tag",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "94d24ad4710c201ab0b120878da8af8e9b24eaabcdef5a7f607f2fbfc851f535",
+          "platform": "ios"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMJ2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "approver_not_enrolled"
+      }
+    },
+    {
+      "name": "approver_is_a_browser",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "web"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "approver_is_browser"
+      }
+    },
+    {
+      "name": "ticket_of_another_device_key",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "94d24ad4710c201ab0b120878da8af8e9b24eaabcdef5a7f607f2fbfc851f535",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "ticket_for_another_agent_id",
+      "agent_id": "agent-test-0002",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "ticket_for_another_agent_key",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "deb42b5f19465c47cb654e7f53f9e1d3eec68178f28b41766380295850e1d9b1",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "approver_key_changed_to_another_listed_phone",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        },
+        {
+          "device_key": "94d24ad4710c201ab0b120878da8af8e9b24eaabcdef5a7f607f2fbfc851f535",
+          "platform": "ios"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "AZTSStRxDCAasLEgh42or46bJOqrze9af2B_L7_IUfU1SVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "changed_byte",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMJ2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "version_2",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "AiquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "cut_tag",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEi"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "only_a_header",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "with_padding",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ="
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "standard_base64",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9+VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K++vsEiPQ=="
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "over_the_limit",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "empty",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": ""
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "not_a_string",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": 7
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "platform_differs_from_the_hello",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "ios",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n6eHUH7PhXUmFjPZQFU6Sd5e5a3Avn6vZYKsGJKhB9XsvGbCJEXpVQBJfXia9_hG4M12aoX8d9r0BQ0mNeDHzpxxGFFl0-PZYCMxRRF1oLgk0PCYIgwKOHkBDDDj5fBjrlFSVUg"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "device_id_differs_from_the_open_request",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000002",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "plaintext_version_2",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIML2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhpfOfqQnePDSqrk5NeMTNI3A"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "plaintext_not_json",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5UN-XgtNKmdfxGrbfRkmrhUMUuAJ5iVps"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "plaintext_without_ordered_at",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsi54-kPh-lejQHChzx7rvLp6A"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "ordered_at_not_an_integer",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtvbfN3x9xq1VteuzrbUOE2eCC8CFmw"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "plaintext_with_an_unknown_platform",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n6qAWnnYzj0mXnTLTEA2ddJlrvPAtGyvZYKsGJK8B8jsvHvGOUHpSAhUdXiH9-VG4M12aoX8d9r1FxAmdrDM2YpxDmtg-KCXcy4wQhF1oLgk0L2NLqwk5H-dA5i2o-u3NHmg"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "ticket_invalid"
+      }
+    },
+    {
+      "name": "ordered_more_than_30_days_before",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1702592001,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "order_out_of_date"
+      }
+    },
+    {
+      "name": "ordered_more_than_1_day_after",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1699913599,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "order_out_of_date"
+      }
+    },
+    {
+      "name": "key_removed_at_the_time_of_the_order",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [
+        {
+          "removed_at": 1700000000,
+          "device_key": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c"
+        }
+      ],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "device_removed_later"
+      }
+    },
+    {
+      "name": "device_id_removed_after_the_order",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [
+        {
+          "removed_at": 1700000005,
+          "device_id": "00000000-0000-4000-8000-000000000001"
+        }
+      ],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "approval_refused",
+        "reason": "device_removed_later"
+      }
+    },
+    {
+      "name": "browser_while_browsers_are_refused",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": true,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ"
+      },
+      "expect": {
+        "ok": false,
+        "error": "browsers_refused"
+      }
+    },
+    {
+      "name": "with_a_pairing_secret_too",
+      "agent_id": "agent-test-0001",
+      "agent_private_hex": "c510bdb5bc4bae02c06a622c9c98ce64a08327462d4096107fa8cb7d364ee097",
+      "now": 1700000000,
+      "devices": [
+        {
+          "device_key": "2aae36f1d16f5c612b7f6b2306d6735a145c7561361f2f32ecd08b386b39ed57",
+          "platform": "android"
+        }
+      ],
+      "removals": [],
+      "refuse_browsers": false,
+      "device_key_hex": "6d4665b4c2bfb3e9b3a429ddc92d5105166c0de336ca4144d254f3e75d129c1c",
+      "hello_platform": "web",
+      "open_request": {
+        "device_id": "00000000-0000-4000-8000-000000000001",
+        "approval_ticket": "ASquNvHRb1xhK39rIwbWc1oUXHVhNh8vMuzQizhrOe1XSVxoSLIFBRjR6gf5RZKVgIMI2pvPxL8pYP3GWrw3n7GMVi6MznVhTHjeQHw6Tpk7rvnStGyvZYKsBZKhB8jxuGbCOVzhVQBUaHia9-VG4M12aoX8dsjoF1N2fafa2ZxLC0AjtrOacikwQhF1oLhp3Bn74u6IQd0f4K--vsEiPQ",
+        "pairing_secret": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "ok": false,
+        "error": "open_refused"
+      }
+    }
+  ]
+}

@@ -6,7 +6,6 @@ import com.mobaide.app.data.auth.UserIdentityStore
 import com.mobaide.app.data.network.WebSocketConnection
 import com.mobaide.app.data.network.WebSocketManager
 import com.mobaide.app.data.network.WsEvent
-import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionModeOrderDto
 import com.mobaide.app.data.network.dto.TemplateDto
 import com.mobaide.app.data.repository.AgentRepository
@@ -1149,9 +1148,6 @@ class UserEventBusTest {
                     session_id = "s-1",
                     reason = "awaiting_permission",
                     agent_id = "a1b2c3d4e5f6",
-                    title = "api refactor",
-                    workspace_name = "mobaide",
-                    kind = SessionKind.Codex,
                     request_id = "r:3:a1b2c3",
                     request_tool_kind = "execute",
                 ),

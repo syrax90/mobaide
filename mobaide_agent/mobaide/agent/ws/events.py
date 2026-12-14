@@ -9,6 +9,9 @@ from fastapi import APIRouter, WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from ..auth.dependencies import WebSocketAuthError, ws_authenticate
+from ..custom_types.models import CUSTOM_AGENT_TYPES_EVENT
+from ..custom_types.service import list_payload as custom_agent_types_payload
+from ..custom_types.store import CustomAgentTypesStore
 from ..events import EventBus
 from .session_list import _serialize_sessions
 
@@ -55,6 +58,7 @@ async def events_ws(websocket: WebSocket) -> None:
     autoscan_mgr = getattr(websocket.app.state, "autoscan_manager", None)
     voice = getattr(websocket.app.state, "voice", None)
     agent_settings = getattr(websocket.app.state, "agent_settings", None)
+    custom_types = getattr(websocket.app.state, "custom_agent_types", None)
 
     # Subscribed, then every snapshot built with no await in between, as on
     # the relay path: each queued event is newer than every snapshot, so a
@@ -80,6 +84,12 @@ async def events_ws(websocket: WebSocket) -> None:
                 snapshots, "agent_settings.changed",
                 lambda: agent_settings.status().model_dump(mode="json"),
                 "events_ws.agent_settings_snapshot_failed",
+            )
+        if isinstance(custom_types, CustomAgentTypesStore):
+            _add_optional(
+                snapshots, CUSTOM_AGENT_TYPES_EVENT,
+                lambda: custom_agent_types_payload(custom_types),
+                "events_ws.custom_agent_types_snapshot_failed",
             )
         for event_type, payload in snapshots:
             await websocket.send_json({"type": event_type, "payload": payload})

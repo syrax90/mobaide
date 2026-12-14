@@ -17,6 +17,7 @@ import io.mockk.verify
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -54,6 +55,7 @@ class WebSocketManagerSecureRouteTest {
         every { tokenStore.getAccessToken() } returns "t"
         every { tokenStore.getRelayServerUrl() } returns "https://relay.test"
         every { tokenStore.getAgentId() } returns AGENT
+        every { dialer.holdsApprovalTicket(any()) } returns false
         every { client.newWebSocket(any(), any()) } answers {
             plaintext += firstArg<Request>()
             mockk<WebSocket>(relaxed = true)
@@ -96,9 +98,9 @@ class WebSocketManagerSecureRouteTest {
         assertTrue(path, secure.isEmpty())
     }
 
-    private fun params(purpose: Purpose, sessionId: String = "") = SecureConnectionParams(
+    private fun params(purpose: Purpose, sessionId: String = "", agentId: String = AGENT) = SecureConnectionParams(
         purpose = purpose,
-        agentId = AGENT,
+        agentId = agentId,
         sessionId = sessionId,
         deviceKey = X25519KeyPair.generate(),
         agentKey = X25519KeyPair.generate().publicKey,
@@ -137,6 +139,34 @@ class WebSocketManagerSecureRouteTest {
         }
 
         assertEquals("https://relay.test/relay/ws/events/$AGENT?token=t", request.url.toString())
+        assertNull(secure.peek())
+    }
+
+    @Test
+    fun whileAnApprovalTicketWaitsForTheAgent_noAgentSocketOpens_andTheNextAttemptOpensItAfterTheAnswer() {
+        val pinned = params(Purpose.EVENTS)
+        every { dialer.paramsFor(AGENT, Purpose.EVENTS, "") } returns pinned
+        // At the first attempt the requests connection has not brought the ticket yet.
+        val attempts = AtomicInteger()
+        every { dialer.holdsApprovalTicket(AGENT) } answers { attempts.incrementAndGet() == 1 }
+        val attemptsAtTheOpen = AtomicInteger()
+        every { opener.open(any(), any(), any(), any()) } answers {
+            attemptsAtTheOpen.compareAndSet(0, attempts.get())
+            secure += secondArg<Request>() to thirdArg<SecureConnectionParams>()
+            mockk<WebSocket>(relaxed = true)
+        }
+
+        val connection = connect("ws/events")
+        val (request, used) = try {
+            checkNotNull(secure.poll(5, TimeUnit.SECONDS)) { "no secure socket was opened" }
+        } finally {
+            connection.disconnect()
+        }
+
+        assertEquals(2, attemptsAtTheOpen.get())
+        assertEquals("/relay/ws/secure/$AGENT/events", request.url.encodedPath)
+        assertSame(pinned, used)
+        assertTrue(plaintext.isEmpty())
         assertNull(secure.peek())
     }
 
@@ -195,6 +225,34 @@ class WebSocketManagerSecureRouteTest {
         }
         // That agent refused its own token: the user stays signed in.
         verify(exactly = 0) { sessionManager.invalidateUserSession(any()) }
+    }
+
+    @Test
+    fun anotherAgentsChannel_waitsForThatAgentsApprovalTicket_likeTheConnectedAgent() {
+        val pinned = params(Purpose.EVENTS, agentId = OTHER)
+        every { dialer.paramsFor(OTHER, Purpose.EVENTS, "") } returns pinned
+        val attempts = AtomicInteger()
+        every { dialer.holdsApprovalTicket(OTHER) } answers { attempts.incrementAndGet() == 1 }
+        val attemptsAtTheOpen = AtomicInteger()
+        every { opener.open(any(), any(), any(), any()) } answers {
+            attemptsAtTheOpen.compareAndSet(0, attempts.get())
+            secure += secondArg<Request>() to thirdArg<SecureConnectionParams>()
+            mockk<WebSocket>(relaxed = true)
+        }
+
+        val connection = manager(mockk(relaxed = true))
+            .createOtherAgentEventsConnection(OTHER, token = { "other-token" }, onStopped = {})
+        connection.connect()
+        val (request, used) = try {
+            checkNotNull(secure.poll(5, TimeUnit.SECONDS)) { "no secure socket was opened" }
+        } finally {
+            connection.disconnect()
+        }
+
+        assertEquals(2, attemptsAtTheOpen.get())
+        assertEquals("/relay/ws/secure/$OTHER/events", request.url.encodedPath)
+        assertSame(pinned, used)
+        assertTrue(plaintext.isEmpty())
     }
 
     @Test

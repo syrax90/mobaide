@@ -12,6 +12,7 @@ import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -172,5 +173,55 @@ class CustomAgentTypesRepositoryTest {
         repo.refreshTypes()
 
         assertTrue(repo.observeTypes().value.isEmpty())
+    }
+
+    @Test
+    fun seedComputerTypes_hidesTheAccountList_beforeTheComputerListLoads() = runTest {
+        // The capability alone sets the scope: while the computer's list is
+        // missing, the account types must not show for that computer.
+        val (repo) = newFixture()
+        repo.applyUpserted(type("acct-1"))
+
+        repo.observeTypes().test {
+            assertEquals(listOf("acct-1"), awaitItem().map { it.id })
+
+            repo.seedComputerTypes("agent-1")
+
+            assertEquals(emptyList<CustomAgentTypeDto>(), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(ComputerCustomTypes("agent-1", emptyList()), repo.observeComputerTypes().value)
+    }
+
+    @Test
+    fun seedComputerTypes_keepsTheSameAgentsList_andReplacesAnotherAgentsList() = runTest {
+        val (repo) = newFixture()
+        repo.setComputerTypes(ComputerCustomTypes("agent-1", listOf(type("pc-1"))))
+
+        // A second probe after the list loaded must not wipe it.
+        repo.seedComputerTypes("agent-1")
+        assertEquals(listOf("pc-1"), repo.observeTypes().value.map { it.id })
+
+        // Another computer must never show agent-1's list.
+        repo.seedComputerTypes("agent-2")
+        assertEquals(ComputerCustomTypes("agent-2", emptyList()), repo.observeComputerTypes().value)
+        assertTrue(repo.observeTypes().value.isEmpty())
+    }
+
+    @Test
+    fun dropComputerTypes_leavesAnotherAgentsList_andRestoresTheAccountListForItsOwnAgent() = runTest {
+        val (repo) = newFixture()
+        repo.applyUpserted(type("acct-1"))
+        repo.setComputerTypes(ComputerCustomTypes("agent-1", listOf(type("pc-1"))))
+
+        // A probe of another agent must not clear the list of agent-1.
+        repo.dropComputerTypes("agent-2")
+        assertEquals(ComputerCustomTypes("agent-1", listOf(type("pc-1"))), repo.observeComputerTypes().value)
+        assertEquals(listOf("pc-1"), repo.observeTypes().value.map { it.id })
+
+        // agent-1 lost the capability (rollback): the account list serves again.
+        repo.dropComputerTypes("agent-1")
+        assertNull(repo.observeComputerTypes().value)
+        assertEquals(listOf("acct-1"), repo.observeTypes().value.map { it.id })
     }
 }

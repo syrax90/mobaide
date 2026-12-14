@@ -491,9 +491,8 @@ purge asks peers one final time before running.
 ### Custom agent types and Auto Scan launch
 
 Custom agent types are listed, launched, created and deleted here; editing
-is CLA-231. A launch sends only `cli: "custom_<id>"` — the relay resolves the
-stored command server-side, and the agent-direct REST path rejects custom
-kinds outright. The Auto Scan branch posts to `/api/autoscan/start` and
+is CLA-231. Types are read from the agent (`/api/custom-agent-types`, `custom_agent_types.changed`). A launch sends only `cli: "custom_<id>"` — the agent resolves the
+command from its own list. The Auto Scan branch posts to `/api/autoscan/start` and
 returns to the list; its monitor screen is WEB-10. Agents with `capabilities.autoscan` get the source-and-agent wizard step described in [features.md](features.md#auto-scan-mode). Older agents keep the Linear + Claude panel.
 
 ## Agents and pairing (WEB-08)
@@ -690,6 +689,11 @@ Every agent connection and agent API call for a computer with a pinned key goes 
 | `enrol.ts`, `routes/pair/enrolmentCheck.ts` | Enrolment from a `MOBA2` code; an enrolment code must name an agent of the signed-in account. |
 | `encryptionState.ts`, `encryptionCopy.ts`, `routes/agents/AgentEncryption.tsx` | The state of each computer ("Encrypted" with its fingerprint, "Not encrypted", removed, key changed). |
 | `routes/pair/pairPaths.ts` | "Secure this computer" opens `/pair?secure`. That mode shows only the `mobaide-agent devices add` steps. Plain `/pair` shows only the `show-qr` pairing steps. Both modes accept any code. |
+| `securechannel/orders.ts`, `orderQueue.ts`, `orderQueueWatcher.ts`, `deviceManagement.ts` | Device list, remove and "Allow browsers" orders on the request channel, and the persistent queue for orders that got no answer from the agent. |
+| `routes/account/useSignOut.tsx` | The "Sign out" action of the Account and Settings screens. A sign-out deletes the keys of this browser, so it asks first while the account has a pinned computer here. The question names the count of waiting orders. |
+| `securechannel/strictMode.ts` | The strict-mode hint of `GET /api/agents` and `agent.status_changed`: a browser with no pin for such a computer shows "accepts only encrypted devices" and opens no plaintext connection. While a hint holds, it refetches the agent list every 60 s. |
+| `securechannel/enrolmentPrompt.ts`, `routes/agents/EnrolmentPrompt.tsx`, `routes/account/WaitingOrders.tsx` | The one-time "Encrypt this device" prompt (a browser offers the code from `mobaide-agent devices add`), and the "Waiting orders" list of the account Devices screen. |
+| `securechannel/deviceLink.ts`, `linkDevice.ts`, `routes/pair/RequestApproval.tsx` | The new-device side of approval: a `MOBAE` code as QR and text (`src/lib/qrCode.ts`), a poll of the relay link, then open, verify and pin. For a computer that reads approval tickets, the browser stores the ticket next to the pin and brings it in the open request of its requests connection ("Approved by <name>. Connecting…", "Approval received."). `/pair?secure` offers "Approve this browser from your phone" first. The web client cannot approve another device. |
 | `src/protocol/ids.ts` | Checks agent, session and user IDs where they enter. |
 
 ## Workspaces, git & templates (WEB-09)
@@ -1481,8 +1485,7 @@ a closed tab shows nothing, because there is no background delivery to reconcile
 against.
 
 It listens on the **user-events** channel, not the agent bus. That payload is
-the slim `{session_id, reason, title?, project_name?, exit_reason?, kind?, kind_label?, request_id?, request_tool_kind?, agent_id}`
-and the channel is account-wide, so a browser — the first client that
+the slim wake notice `{session_id, reason, request_id?, request_tool_kind?, agent_id}`: it carries no title or workspace name (compatible mode adds the old plaintext copy for old apps). Web builds the alert text from the agent's session row over the secure channel. The channel is account-wide, so a browser — the first client that
 routinely holds several agents — is alerted about all of them rather than
 only the one whose list is open. Consuming both channels would double-post.
 
@@ -1497,9 +1500,7 @@ field.
 
 `notifications/attentionContent.ts` is a byte-for-byte port of the same map iOS,
 Android and `central_server/push/content.py` carry, em dashes included.
-One exception: push text never names a custom agent type. Custom kinds read
-"Agent session" in APNs pushes, because the privacy policy lists only the CLI
-title and workspace name as alert content. Local notifications use the custom name.
+One exception: push text never names a custom agent type, or any title or workspace. The relay builds every push from the reason only, with the label "A session". Local notifications use the full text from the session row.
 With no title and no workspace, the label names the kind ("Codex session",
 "Terminal session"); no `kind` reads "Claude session".
 

@@ -141,6 +141,11 @@ export const queryKeys = {
    */
   agentSettings: (agentId: string) => ['agent', agentId, 'settings'] as const,
   /**
+   * The devices that one agent lets connect (`GET /api/secure/devices`, request
+   * channel only). `secure_devices.changed` is a pointer to it: invalidated.
+   */
+  secureDevices: (agentId: string) => ['agent', agentId, 'secure-devices'] as const,
+  /**
    * `capabilities.fs.dirs` for the path fields. Its own key rather than an
    * observer of `agentCapabilities`, whose wizard observer deliberately keeps
    * `gcTime: 0` — a second observer would stretch that entry's lifetime.
@@ -152,6 +157,19 @@ export const queryKeys = {
    */
   agentAutoScanSupport: (agentId: string) =>
     ['agent', agentId, 'capabilities', 'autoscan'] as const,
+  /**
+   * The custom agent types that one computer keeps (agents with
+   * `capabilities.custom_agent_types.local`). Written by
+   * `custom_agent_types.changed`, a full snapshot that is also in the snapshot
+   * of each new events connection.
+   */
+  agentCustomAgentTypes: (agentId: string) => ['agent', agentId, 'custom-agent-types'] as const,
+  /**
+   * Whether the agent keeps its own custom agent types, for the screens that
+   * only name a custom kind. Its own key for the reason `agentFsDirs` gives.
+   */
+  agentCustomTypesSupport: (agentId: string) =>
+    ['agent', agentId, 'capabilities', 'custom-agent-types'] as const,
   /** "Continue a session": one chat agent's stored sessions, in one folder or all (`null`). */
   chatStoredSessions: (agentId: string, kind: string, cwd: string | null) =>
     ['agent', agentId, 'chat-stored', kind, cwd] as const,

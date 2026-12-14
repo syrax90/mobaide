@@ -18,6 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
@@ -35,23 +36,32 @@ import com.mobaide.app.data.local.ThemeMode
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
+import com.mobaide.app.data.repository.ComputerCustomTypesRepository
 import com.mobaide.app.data.repository.ServerCompatibility
 import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.repository.VersionGateRepository
 import com.mobaide.app.data.review.ReviewPromptCoordinator
 import com.mobaide.app.data.securechannel.SecureChannelLifecycle
+import com.mobaide.app.data.securechannel.SecureChannelManager
+import com.mobaide.app.data.securechannel.SecureOrders
 import com.mobaide.app.data.securechannel.isValidAgentId
 import com.mobaide.app.data.securechannel.isValidSessionId
 import com.mobaide.app.notifications.SessionEventService
 import com.mobaide.app.ui.common.AppNotices
 import com.mobaide.app.ui.navigation.AppNavigation
 import com.mobaide.app.ui.review.InAppReviewManager
+import com.mobaide.app.ui.securechannel.EnrolmentPromptBlockers
+import com.mobaide.app.ui.securechannel.LocalEnrolmentPromptBlockers
 import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
 import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.update.InAppUpdateManager
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
 import dagger.hilt.android.AndroidEntryPoint
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -76,6 +86,11 @@ class MainActivity : ComponentActivity() {
     // sessions.changed snapshot and shows an empty list until the next change.
     @Inject
     lateinit var sessionRepository: SessionRepository
+
+    // Same reason: a computer that keeps its own custom agent types sends
+    // them in the connect-time snapshot, and the labels of its sessions need them.
+    @Inject
+    lateinit var computerCustomTypes: ComputerCustomTypesRepository
 
     @Inject
     lateinit var userEventBus: UserEventBus
@@ -113,6 +128,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var secureChannelLifecycle: SecureChannelLifecycle
 
+    @Inject
+    lateinit var secureOrders: SecureOrders
+
     /** When the review card was last launched, on the monotonic clock; 0 before the first one. */
     private var reviewLaunchedAtMs = 0L
 
@@ -125,10 +143,24 @@ class MainActivity : ComponentActivity() {
             // permission, so a denial just means alerts stay silent (no crash).
         }
 
+    /** The manager before the field injection of [onCreate]. */
+    @EntryPoint
+    @InstallIn(SingletonComponent::class)
+    interface SecureChannelEntry {
+        fun secureChannelManager(): SecureChannelManager
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Before super.onCreate: its field injection makes the agent event bus,
+        // which opens its connection on another thread at once, so a plaintext
+        // try of this process must already wait for the agent list.
+        EntryPointAccessors.fromApplication(this, SecureChannelEntry::class.java)
+            .secureChannelManager()
+            .attachAgentListReads()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         secureChannelLifecycle.start()
+        secureOrders.start()
         agentEventBus.start()
         userEventBus.start()
         // Arm the conversion window at launch, before any sign-in, so a
@@ -239,9 +271,11 @@ class MainActivity : ComponentActivity() {
             }
             val secureChannelBlock by secureChannelLifecycle.connectedAgentBlock
                 .collectAsStateWithLifecycle(initialValue = null)
+            val enrolmentPromptBlockers = remember { EnrolmentPromptBlockers() }
             MobaideTheme(darkTheme = darkTheme) {
                 CompositionLocalProvider(
                     LocalSecureChannelBlock provides secureChannelBlock?.let(SecureChannelCopy::line),
+                    LocalEnrolmentPromptBlockers provides enrolmentPromptBlockers,
                 ) {
                     AppNotices(notices = chatForkWatcher.notices) {
                         AppNavigation(

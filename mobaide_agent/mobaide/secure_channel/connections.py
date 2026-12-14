@@ -4,7 +4,8 @@ The relay reports that a device connection opened and gives it a connection
 ID. From there the agent trusts nothing that the relay says: the purpose and
 the session ID are only hints for the prologue, and a false hint makes the
 handshake fail. The agent acts for a connection only after its open request
-decrypted and named an enrolled device, or carried a valid pairing secret.
+decrypted and named an enrolled device, or carried a valid pairing secret or a
+valid approval ticket.
 
 Each connection has one task that reads its frames in order, one writer that
 puts every record and ping on the wire in order, and one timer.
@@ -18,16 +19,31 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Awaitable, Callable, NamedTuple, Protocol
 
+from mobaide.agent.logging.audit import audit_event
+
+from .approval_ticket import (
+    REASON_APPROVER_IS_BROWSER,
+    REASON_APPROVER_NOT_ENROLLED,
+    REASON_INVALID,
+    REASON_OUT_OF_DATE,
+    REASON_REMOVED_LATER,
+    open_ticket,
+    parse_ticket,
+)
 from .channel import AgentHandshake, Purpose, SecureChannel, build_prologue
 from .noise import KeyPair, NoiseError
+from .orders import order_in_window
 from .store import (
     ADDED_BY_PAIRING,
     DEVICE_ID_PATTERN,
     DeviceList,
     DeviceRecord,
+    DeviceRemovedLater,
+    SecureSettings,
     SecureStoreError,
+    device_json,
     agent_key_stamp,
     consume_pairing_secret,
     load_agent_key,
@@ -79,6 +95,20 @@ class Timings:
     # Flow control (PROTOCOL.md, "Secure channel flow control").
     window_bytes: int = 524_288
     ack_step_bytes: int = 131_072
+
+
+class _Refusal(NamedTuple):
+    """An open result that refuses, and the close code that follows it."""
+
+    error: str
+    code: int
+    reason: str | None = None
+
+    def open_result(self) -> dict[str, object]:
+        result: dict[str, object] = {"ok": False, "error": self.error}
+        if self.reason is not None:
+            result["reason"] = self.reason
+        return result
 
 
 class ConnectionClosed(Exception):
@@ -155,16 +185,13 @@ class SecureConnection:
         return f"{self.platform}:{self.device_key[:12]}"
 
     def is_enrolled(self) -> bool:
-        """Whether the device is still on the list. Checked before each request."""
-        return self._owner.is_enrolled(self.device_key)
+        """Whether the device may still use the agent. Checked before each request."""
+        return self._owner.refusal_code(self) is None
 
     def close_unenrolled(self) -> None:
-        """Close a device that left the list, from a handler's worker."""
+        """Close a device that left the list or is refused now, from a handler's worker."""
         owner = self._owner
-        owner.close_soon(
-            self,
-            CLOSE_HANDSHAKE_FAILED if owner.uses_replaced_key(self) else CLOSE_DEVICE_NOT_ENROLLED,
-        )
+        owner.close_soon(self, owner.refusal_code(self) or CLOSE_DEVICE_NOT_ENROLLED)
 
     async def send(self, message: bytes) -> None:
         """Queue one message. Waits while the connection's queue is full."""
@@ -336,6 +363,7 @@ class SecureConnections:
         request_close: Callable[[str, int], Awaitable[None]],
         open_handler: Callable[[SecureConnection], Awaitable[PurposeHandler | None]],
         on_enrolled: Callable[[DeviceRecord], None] | None = None,
+        settings: SecureSettings | None = None,
         timings: Timings | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
@@ -344,6 +372,7 @@ class SecureConnections:
         self._agent_key = agent_key
         self._devices = devices
         self._directory = directory
+        self._settings = settings or SecureSettings(directory)
         # Unknown at first: the key in hand was loaded at startup, maybe before
         # a ``key replace``, so the first look reads the file.
         self._agent_key_stamp: tuple[int, int, int] | None = None
@@ -425,12 +454,37 @@ class SecureConnections:
             self._watch_task.cancel()
             self._watch_task = None
 
+    @property
+    def devices(self) -> DeviceList:
+        return self._devices
+
+    @property
+    def settings(self) -> SecureSettings:
+        return self._settings
+
     def is_enrolled(self, device_key: str) -> bool:
         try:
             return self._devices.get(device_key) is not None
         except SecureStoreError as exc:
             logger.error("secure.device_list_unreadable: %s", exc)
             return False
+
+    def refusal_code(self, conn: SecureConnection) -> int | None:
+        """``None`` while the device may use the agent; else the close code."""
+        try:
+            record = self._devices.get(conn.device_key)
+        except SecureStoreError as exc:
+            logger.error("secure.device_list_unreadable: %s", exc)
+            return CLOSE_DEVICE_NOT_ENROLLED
+        if record is None:
+            return (
+                CLOSE_HANDSHAKE_FAILED
+                if self.uses_replaced_key(conn)
+                else CLOSE_DEVICE_NOT_ENROLLED
+            )
+        if record.platform == "web" and self._settings.refuse_browsers:
+            return CLOSE_OPEN_REFUSED
+        return None
 
     def current_agent_key(self) -> KeyPair:
         """The agent key, read again when ``key replace`` wrote a new one.
@@ -466,18 +520,42 @@ class SecureConnections:
                 self.close_soon(conn, CLOSE_DEVICE_NOT_ENROLLED)
 
     async def _watch_devices(self) -> None:
-        """Close the connections of a device that left the list.
+        """Close the connections of a device that left the list or is refused,
+        and tell the devices when the list, the browser setting or the mode
+        changed.
 
         The command at the computer changes the list in another process, so
         the running agent looks at the file while it has open connections.
         """
+        # The baseline comes before the first wait: an order that runs in the
+        # first interval (a queued add at the next connection) is a change too.
+        try:
+            shown: tuple | None = _list_digest(
+                self._devices.all(),
+                self._settings.refuse_browsers,
+                self._settings.strict_mode,
+            )
+        except SecureStoreError:
+            shown = None
         while self._connections:
             await asyncio.sleep(self.timings.device_watch_interval)
+            readable = True
             try:
-                enrolled = self._devices.keys()
+                records = {r.device_key: r for r in self._devices.all()}
             except SecureStoreError as exc:
                 logger.error("secure.device_list_unreadable: %s", exc)
-                enrolled = set()
+                records = {}
+                readable = False
+            enrolled = set(records)
+            refuse_browsers = self._settings.refuse_browsers
+            strict_mode = self._settings.strict_mode
+            if readable:
+                current = _list_digest(records.values(), refuse_browsers, strict_mode)
+                if shown is not None and current != shown:
+                    self._notify_devices_changed(
+                        list(records.values()), refuse_browsers, strict_mode
+                    )
+                shown = current
             # Read after the list: ``key replace`` writes the key first, so
             # the list that it empties is never seen with the old key.
             agent_key = self.current_agent_key().public_key
@@ -494,6 +572,39 @@ class SecureConnections:
                         conn.connection_id, conn.device_label,
                     )
                     self.close_soon(conn, CLOSE_DEVICE_NOT_ENROLLED)
+                elif (
+                    conn.is_open
+                    and refuse_browsers
+                    and records[conn.device_key].platform == "web"
+                ):
+                    logger.info(
+                        "secure.browser_refused connection=%s device=%s",
+                        conn.connection_id, conn.device_label,
+                    )
+                    self.close_soon(conn, CLOSE_OPEN_REFUSED)
+
+    def _notify_devices_changed(
+        self, records: list[DeviceRecord], refuse_browsers: bool, strict_mode: bool
+    ) -> None:
+        """Send the new list on each open secure events connection, and only there."""
+        message = _json_bytes(
+            {
+                "type": "secure_devices.changed",
+                "payload": {
+                    "devices": [device_json(r) for r in sort_devices(records)],
+                    "refuse_browsers": refuse_browsers,
+                    "strict_mode": strict_mode,
+                },
+            }
+        )
+        for conn in list(self._connections.values()):
+            # A device that just lost access gets no copy of the new list.
+            if (
+                conn.is_open
+                and conn.purpose is Purpose.EVENTS
+                and self.refusal_code(conn) is None
+            ):
+                self._spawn(_send_quietly(conn, message))
 
     def close_soon(self, conn: SecureConnection, code: int) -> None:
         self._spawn(self._close(conn, code))
@@ -588,12 +699,11 @@ class SecureConnections:
         if refusal is None:
             handler = await self._open_handler(conn)
             if handler is None:
-                refusal = ("open_refused", CLOSE_OPEN_REFUSED)
+                refusal = _Refusal("open_refused", CLOSE_OPEN_REFUSED)
         if refusal is not None:
-            error, code = refusal
-            for sealed in channel.seal(_json_bytes({"ok": False, "error": error})):
+            for sealed in channel.seal(_json_bytes(refusal.open_result())):
                 await self.send_frame(conn.connection_id, sealed)
-            return code
+            return refusal.code
 
         conn._handler = handler
         conn.is_open = True
@@ -637,23 +747,34 @@ class SecureConnections:
 
     def _check_open_request(
         self, conn: SecureConnection, request: dict
-    ) -> tuple[str, int] | None:
-        """Decide an open request. ``None`` accepts it; else (error, close code)."""
+    ) -> _Refusal | None:
+        """Decide an open request. ``None`` accepts it."""
         device_id = request.get("device_id")
         if not isinstance(device_id, str) or DEVICE_ID_PATTERN.match(device_id) is None:
-            return ("open_refused", CLOSE_OPEN_REFUSED)
+            return _Refusal("open_refused", CLOSE_OPEN_REFUSED)
         device_id = device_id.lower()
         conn.device_id = device_id
         pairing_secret = request.get("pairing_secret")
+        approval_ticket = request.get("approval_ticket")
+        if pairing_secret is not None and approval_ticket is not None:
+            return _Refusal("open_refused", CLOSE_OPEN_REFUSED)
         try:
             if pairing_secret is not None:
                 if conn.purpose is not Purpose.REQUESTS:
-                    return ("pairing_refused", CLOSE_PAIRING_REFUSED)
+                    return _Refusal("pairing_refused", CLOSE_PAIRING_REFUSED)
+                # A key on the list keeps its record's platform; only a new
+                # key is judged by its hello.
+                current = self._devices.get(conn.device_key)
+                platform = current.platform if current is not None else conn.platform
+                if platform == "web" and self._settings.refuse_browsers:
+                    # The secret stays unused: the user can allow browsers
+                    # and scan the same code again.
+                    return _Refusal("browsers_refused", CLOSE_OPEN_REFUSED)
                 if not consume_pairing_secret(self._directory, pairing_secret):
                     logger.warning(
                         "secure.pairing_refused platform=%s", conn.platform
                     )
-                    return ("pairing_refused", CLOSE_PAIRING_REFUSED)
+                    return _Refusal("pairing_refused", CLOSE_PAIRING_REFUSED)
                 record = self._devices.enrol(
                     device_key=conn.device_key,
                     name=conn.device_name,
@@ -668,19 +789,129 @@ class SecureConnections:
                 if self._on_enrolled is not None:
                     self._on_enrolled(record)
                 return None
-            if self._devices.get(conn.device_key) is None:
+            record = self._devices.get(conn.device_key)
+            if record is None:
                 if self.uses_replaced_key(conn):
-                    return ("open_refused", CLOSE_HANDSHAKE_FAILED)
-                return ("device_not_enrolled", CLOSE_DEVICE_NOT_ENROLLED)
-            self._devices.touch(conn.device_key, device_id=device_id)
+                    return _Refusal("open_refused", CLOSE_HANDSHAKE_FAILED)
+                # A listed device needs no ticket, so a ticket that arrives
+                # again after the enrolment changes nothing.
+                if approval_ticket is not None and conn.purpose is Purpose.REQUESTS:
+                    refusal = self._enrol_by_ticket(conn, device_id, approval_ticket)
+                    if refusal is not None:
+                        return refusal
+                else:
+                    return _Refusal("device_not_enrolled", CLOSE_DEVICE_NOT_ENROLLED)
+            elif record.platform == "web" and self._settings.refuse_browsers:
+                return _Refusal("browsers_refused", CLOSE_OPEN_REFUSED)
+            old_name = self._devices.touch(
+                conn.device_key, device_id=device_id, name=conn.device_name
+            )
+            if old_name is not None:
+                logger.info("secure.device_renamed device=%s", conn.device_label)
+                audit_event(
+                    "secure_channel.device_renamed",
+                    actor=f"device:{conn.device_key[:16]}",
+                    target=conn.device_name,
+                    previous=old_name,
+                )
         except SecureStoreError as exc:
             logger.error("secure.device_list_unusable: %s", exc)
-            return ("open_refused", CLOSE_OPEN_REFUSED)
+            return _Refusal("open_refused", CLOSE_OPEN_REFUSED)
+        return None
+
+    def _enrol_by_ticket(
+        self, conn: SecureConnection, device_id: str, ticket: object
+    ) -> _Refusal | None:
+        """Enrol the unknown device of ``conn`` when its approval ticket is valid.
+
+        The checks run in the order of PROTOCOL.md, "Secure channel approval
+        ticket". Nothing in the ticket is read before its tag is checked,
+        except the approver key that selects the device record.
+        """
+
+        def refused(reason: str) -> _Refusal:
+            logger.warning(
+                "secure.approval_refused reason=%s platform=%s", reason, conn.platform
+            )
+            return _Refusal("approval_refused", CLOSE_PAIRING_REFUSED, reason)
+
+        try:
+            sealed = parse_ticket(ticket)
+        except ValueError:
+            return refused(REASON_INVALID)
+        approver_key = sealed.approver_key.hex()
+        approver = self._devices.get(approver_key)
+        if approver is None:
+            return refused(REASON_APPROVER_NOT_ENROLLED)
+        if approver.platform == "web":
+            return refused(REASON_APPROVER_IS_BROWSER)
+        try:
+            grant = open_ticket(
+                sealed,
+                agent_key=self.current_agent_key(),
+                agent_id=self._agent_id(),
+                device_key=bytes.fromhex(conn.device_key),
+            )
+        except ValueError:
+            return refused(REASON_INVALID)
+        if grant.platform != conn.platform or grant.device_id != device_id:
+            return refused(REASON_INVALID)
+        if not order_in_window(grant.ordered_at, int(self.wall_clock())):
+            return refused(REASON_OUT_OF_DATE)
+        if self._devices.removed_later(conn.device_key, device_id, grant.ordered_at):
+            return refused(REASON_REMOVED_LATER)
+        if grant.platform == "web" and self._settings.refuse_browsers:
+            # The ticket stays valid: the user can allow browsers again.
+            return _Refusal("browsers_refused", CLOSE_OPEN_REFUSED)
+        try:
+            record, created = self._devices.approve(
+                device_key=conn.device_key,
+                name=conn.device_name,
+                platform=grant.platform,
+                device_id=device_id,
+                approved_by=approver_key,
+                ordered_at=grant.ordered_at,
+            )
+        except DeviceRemovedLater:
+            return refused(REASON_REMOVED_LATER)
+        if created:
+            logger.info(
+                "secure.device_approved_by_ticket device=%s by=%s:%s",
+                conn.device_label, approver.platform, approver_key[:12],
+            )
+            if self._on_enrolled is not None:
+                self._on_enrolled(record)
         return None
 
 
 def _json_bytes(value: Any) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode("utf-8")
+
+
+def sort_devices(records) -> list[DeviceRecord]:
+    return sorted(records, key=lambda r: (r.added_at, r.device_key))
+
+
+def _list_digest(records, refuse_browsers: bool, strict_mode: bool) -> tuple:
+    """What a device list notice shows. The times of use are left out: they
+    change with every connection and are no news."""
+    return (
+        refuse_browsers,
+        strict_mode,
+        tuple(
+            sorted(
+                (r.device_key, r.name, r.platform, r.added_by, r.approved_by or "")
+                for r in records
+            )
+        ),
+    )
+
+
+async def _send_quietly(conn: SecureConnection, message: bytes) -> None:
+    try:
+        await conn.send(message)
+    except ConnectionClosed:
+        pass
 
 
 def _parse_json_object(message: bytes | None) -> dict:

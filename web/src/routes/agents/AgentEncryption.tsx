@@ -1,8 +1,15 @@
+import { useCallback, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { listAgents, type Agent } from '../../api/agentRepository';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
-import { ENCRYPTION_COPY } from '../../securechannel/encryptionCopy';
+import {
+  APPROVAL_REFUSED_COPY,
+  ENCRYPTION_COPY,
+  approvalNeedsUpdateDetail,
+  approvalPendingDetail,
+  approvedByTicketLine,
+} from '../../securechannel/encryptionCopy';
 import {
   isBlockingEncryption,
   useAgentEncryption,
@@ -11,6 +18,7 @@ import {
 } from '../../securechannel/encryptionState';
 import { reloadAccountKeys } from '../../securechannel/runtime';
 import { SECURE_PATH } from '../pair/pairPaths';
+import { RequestApprovalDialog } from '../pair/RequestApproval';
 
 /** The one line that names the state, the same words on every client. */
 export function encryptionLine(state: AgentEncryption): string | null {
@@ -25,6 +33,16 @@ export function encryptionLine(state: AgentEncryption): string | null {
       return ENCRYPTION_COPY.updateComputer;
     case 'removed':
       return ENCRYPTION_COPY.removed;
+    case 'approvalPending':
+      return ENCRYPTION_COPY.approvalPending;
+    case 'ticketHeld':
+      return approvedByTicketLine(state.approverName, state.online);
+    case 'ticketUnread':
+      return ENCRYPTION_COPY.approvalNeedsUpdate;
+    case 'approvalRefused':
+      return APPROVAL_REFUSED_COPY[state.reason];
+    case 'browsersRefused':
+      return ENCRYPTION_COPY.browsersRefused;
     case 'otherAccount':
       return ENCRYPTION_COPY.otherAccount;
     case 'keyChanged':
@@ -33,11 +51,15 @@ export function encryptionLine(state: AgentEncryption): string | null {
       return ENCRYPTION_COPY.keysUnreadable;
     case 'browserUnsupported':
       return ENCRYPTION_COPY.updateBrowser;
+    case 'strictRequired':
+      return ENCRYPTION_COPY.strictRequired;
   }
 }
 
 function lineTone(state: AgentEncryption): string {
   if (state.kind === 'encrypted') return 'encryption-ok';
+  // A held ticket blocks, but it is the expected state after an approval.
+  if (state.kind === 'ticketHeld') return 'encryption-open';
   return isBlockingEncryption(state) ? 'encryption-blocked' : 'encryption-open';
 }
 
@@ -63,7 +85,7 @@ function OpenLockIcon() {
 function EncryptionLabel({ state, text }: { state: AgentEncryption; text: string }) {
   return (
     <span className="encryption-label">
-      {lineTone(state) === 'encryption-open' && <OpenLockIcon />}
+      {lineTone(state) === 'encryption-open' && state.kind !== 'ticketHeld' && <OpenLockIcon />}
       {text}
     </span>
   );
@@ -89,13 +111,94 @@ function SecureAction({ primary = false }: { primary?: boolean }) {
   );
 }
 
-/** The states whose next step is a new code from `mobaide-agent devices add`. */
+/**
+ * The states whose next step is a new code from `mobaide-agent devices add`,
+ * or an approval from another device. While an approval is on the way, both
+ * stay open, for an approving device that does not come back. A device that
+ * holds a ticket needs neither, unless the computer cannot read the ticket.
+ */
 function needsSecureAction(state: AgentEncryption): boolean {
   return (
     state.kind === 'canSecure' ||
     state.kind === 'removed' ||
+    state.kind === 'approvalPending' ||
+    state.kind === 'ticketUnread' ||
+    state.kind === 'approvalRefused' ||
     state.kind === 'otherAccount' ||
-    state.kind === 'keyChanged'
+    state.kind === 'keyChanged' ||
+    state.kind === 'strictRequired'
+  );
+}
+
+/** The two ways to let a browser back in that a computer refuses. */
+export function BrowsersRefusedSteps() {
+  return (
+    <ol className="encryption-steps">
+      <li>{ENCRYPTION_COPY.browsersRefusedStepPhone}</li>
+      <li>
+        {ENCRYPTION_COPY.browsersRefusedStepComputer}{' '}
+        <code>{ENCRYPTION_COPY.browsersAllowCommand}</code>
+      </li>
+    </ol>
+  );
+}
+
+/**
+ * The two ways in to a computer in strict mode (PROTOCOL.md "Secure channel
+ * strict mode"): an approval from an enrolled phone, or a code from the computer.
+ */
+export function StrictRequiredSteps() {
+  return (
+    <>
+      <ol className="encryption-steps">
+        <li>{ENCRYPTION_COPY.strictRequiredStepApprove}</li>
+        <li>{ENCRYPTION_COPY.strictRequiredStepCode}</li>
+      </ol>
+      <p className="encryption-hint">{ENCRYPTION_COPY.strictRequiredBrowsersNote}</p>
+    </>
+  );
+}
+
+/**
+ * The "Approve from another device" dialog, for a host that stays mounted
+ * while the approval runs. The approval pins the computer, and the notice
+ * that offered it then goes away: a dialog inside that notice would go with
+ * it, and the flow would answer its open questions with "no" and lose its
+ * last step.
+ */
+export function useApprovalDialog(): { open: () => void; dialog: ReactNode } {
+  const [isOpen, setOpen] = useState(false);
+  const open = useCallback(() => {
+    setOpen(true);
+  }, []);
+  return {
+    open,
+    dialog: isOpen ? (
+      <RequestApprovalDialog
+        onClose={() => {
+          setOpen(false);
+        }}
+      />
+    ) : null,
+  };
+}
+
+function ApproveFromOtherDeviceButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="button" onClick={onClick}>
+      {ENCRYPTION_COPY.approveFromOtherDevice}
+    </button>
+  );
+}
+
+/** "Approve from another device", next to "Secure this computer", with its own dialog. */
+function ApproveFromOtherDeviceAction() {
+  const approval = useApprovalDialog();
+  return (
+    <>
+      <ApproveFromOtherDeviceButton onClick={approval.open} />
+      {approval.dialog}
+    </>
   );
 }
 
@@ -141,15 +244,23 @@ export function AgentEncryptionRows({ agent }: { agent: Agent }) {
 }
 
 /** The state with its explanation, steps and actions, for the details of one computer. */
-export function AgentEncryptionDetails({ agent }: { agent: EncryptionSubject }) {
+export function AgentEncryptionDetails({
+  agent,
+  onApproveFromOtherDevice,
+}: {
+  agent: EncryptionSubject;
+  /** A host that outlives this section opens the approval; else it holds its own. */
+  onApproveFromOtherDevice?: () => void;
+}) {
   const state = useAgentEncryption(agent);
+  const own = useApprovalDialog();
   const line = encryptionLine(state);
-  if (line === null) return null;
+  if (line === null) return own.dialog;
   const blocking = isBlockingEncryption(state);
   return (
     <section
       className={`encryption-details ${lineTone(state)}`}
-      role={blocking ? 'alert' : undefined}
+      role={state.kind === 'ticketHeld' ? 'status' : blocking ? 'alert' : undefined}
       aria-label="Encryption"
     >
       <p className="encryption-title">
@@ -157,6 +268,11 @@ export function AgentEncryptionDetails({ agent }: { agent: EncryptionSubject }) 
       </p>
       {state.kind === 'encrypted' && <p>{ENCRYPTION_COPY.encryptedDetail}</p>}
       {state.kind === 'keyChanged' && <p>{ENCRYPTION_COPY.keyChangedDetailWeb}</p>}
+      {state.kind === 'approvalPending' && <p>{approvalPendingDetail(state.approverName)}</p>}
+      {state.kind === 'ticketUnread' && <p>{approvalNeedsUpdateDetail(state.approverName)}</p>}
+      {state.kind === 'approvalRefused' && <p>{ENCRYPTION_COPY.approvalRefusedDetail}</p>}
+      {state.kind === 'browsersRefused' && <BrowsersRefusedSteps />}
+      {state.kind === 'strictRequired' && <StrictRequiredSteps />}
       {(state.kind === 'canSecure' || state.kind === 'removed' || state.kind === 'otherAccount') && (
         <SecureSteps />
       )}
@@ -172,6 +288,7 @@ export function AgentEncryptionDetails({ agent }: { agent: EncryptionSubject }) 
       {needsSecureAction(state) && (
         <div className="button-row">
           <SecureAction primary={state.kind === 'canSecure'} />
+          <ApproveFromOtherDeviceButton onClick={onApproveFromOtherDevice ?? own.open} />
         </div>
       )}
       {state.kind === 'keysUnreadable' && (
@@ -179,6 +296,7 @@ export function AgentEncryptionDetails({ agent }: { agent: EncryptionSubject }) 
           <TryAgainAction />
         </div>
       )}
+      {own.dialog}
     </section>
   );
 }
@@ -190,6 +308,23 @@ export function AgentEncryptionDetails({ agent }: { agent: EncryptionSubject }) 
  * enrolled. An encrypted computer shows nothing here.
  */
 export function AgentSecurityNotice({ agent }: { agent: EncryptionSubject }) {
+  // Held here: the notice below goes away once an approval pins the computer.
+  const approval = useApprovalDialog();
+  return (
+    <>
+      <SecurityNoticeBody agent={agent} onApproveFromOtherDevice={approval.open} />
+      {approval.dialog}
+    </>
+  );
+}
+
+function SecurityNoticeBody({
+  agent,
+  onApproveFromOtherDevice,
+}: {
+  agent: EncryptionSubject;
+  onApproveFromOtherDevice: () => void;
+}) {
   const state = useAgentEncryption(agent);
   if (state.kind === 'loading' || state.kind === 'encrypted') return null;
   if (state.kind === 'updateComputer') {
@@ -207,13 +342,23 @@ export function AgentSecurityNotice({ agent }: { agent: EncryptionSubject }) {
       </p>
     );
   }
-  return <AgentEncryptionDetails agent={agent} />;
+  return <AgentEncryptionDetails agent={agent} onApproveFromOtherDevice={onApproveFromOtherDevice} />;
 }
 
 export interface AgentBlock {
   message: string;
   /** The next step is a new code from `mobaide-agent devices add`. */
   needsCode: boolean;
+  /** A line under the message. */
+  detail?: string;
+  /** The computer refuses browsers: show the two ways to allow them. */
+  browsersRefused?: boolean;
+  /** The computer is in strict mode: show the two ways in. */
+  strictRequired?: boolean;
+  /** The computer refused the approval: offer a new approval next to the code. */
+  approvalRefused?: boolean;
+  /** This device holds an approval and brings it itself: a wait, not an error. */
+  waiting?: boolean;
   /** Present when trying again can help without a step at the computer. */
   retry?: () => void;
 }
@@ -249,6 +394,23 @@ export function useAgentBlock(agentId: string): AgentBlock | null {
       },
     };
   }
+  if (state.kind === 'browsersRefused') return { message, needsCode: false, browsersRefused: true };
+  if (state.kind === 'strictRequired') return { message, needsCode: true, strictRequired: true };
+  if (state.kind === 'approvalPending') {
+    return { message, needsCode: true, detail: approvalPendingDetail(state.approverName) };
+  }
+  if (state.kind === 'ticketHeld') return { message, needsCode: false, waiting: true };
+  if (state.kind === 'ticketUnread') {
+    return { message, needsCode: true, detail: approvalNeedsUpdateDetail(state.approverName) };
+  }
+  if (state.kind === 'approvalRefused') {
+    return {
+      message,
+      needsCode: true,
+      detail: ENCRYPTION_COPY.approvalRefusedDetail,
+      approvalRefused: true,
+    };
+  }
   return { message, needsCode: needsSecureAction(state) };
 }
 
@@ -256,15 +418,48 @@ export function useAgentBlock(agentId: string): AgentBlock | null {
  * In place of a "failed to load" with a Retry, on a screen whose call the
  * secure channel refused: the reason, and the step that helps.
  */
-export function AgentBlockNotice({ block }: { block: AgentBlock }) {
+export function AgentBlockNotice({
+  block,
+  onApproveFromOtherDevice,
+}: {
+  block: AgentBlock;
+  /**
+   * Opens the approval in a host that outlives this notice (see
+   * `useApprovalDialog`). Without it, the notice holds its own dialog.
+   */
+  onApproveFromOtherDevice?: () => void;
+}) {
   const { retry } = block;
+  if (block.waiting === true) {
+    return (
+      <div className="notice-banner" role="status">
+        <p className="notice-banner-body">{block.message}</p>
+      </div>
+    );
+  }
   return (
     <div className="page-error" role="alert">
       <p>{block.message}</p>
-      {block.needsCode && (
-        <Link className="button" to={SECURE_PATH}>
-          {ENCRYPTION_COPY.secureAction}
-        </Link>
+      {block.detail !== undefined && <p>{block.detail}</p>}
+      {block.browsersRefused === true && <BrowsersRefusedSteps />}
+      {block.strictRequired === true && <StrictRequiredSteps />}
+      {block.strictRequired === true || block.approvalRefused === true ? (
+        <div className="button-row">
+          {onApproveFromOtherDevice !== undefined ? (
+            <ApproveFromOtherDeviceButton onClick={onApproveFromOtherDevice} />
+          ) : (
+            <ApproveFromOtherDeviceAction />
+          )}
+          <Link className="button" to={SECURE_PATH}>
+            {ENCRYPTION_COPY.secureAction}
+          </Link>
+        </div>
+      ) : (
+        block.needsCode && (
+          <Link className="button" to={SECURE_PATH}>
+            {ENCRYPTION_COPY.secureAction}
+          </Link>
+        )
       )}
       {retry !== undefined && (
         <button type="button" className="button" onClick={retry}>

@@ -31,6 +31,9 @@ SUMMARY_KEYS = {
     "agent_version",
     "agent_protocol_version",
     "supports_uninstall",
+    "supports_device_orders",
+    "supports_approval_tickets",
+    "strict_mode",
 }
 
 # Resolved from this file, never the CWD.

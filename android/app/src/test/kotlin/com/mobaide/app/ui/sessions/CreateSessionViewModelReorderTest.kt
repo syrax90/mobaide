@@ -8,6 +8,8 @@ import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.repository.AutoScanRepository
+import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.data.repository.ComputerCustomTypesRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.GitRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
@@ -116,6 +118,7 @@ class CreateSessionViewModelReorderTest {
         val modeOrderFlow = MutableStateFlow(modeOrder)
         val customTypesRepo = mockk<CustomAgentTypesRepository>()
         every { customTypesRepo.observeTypes() } returns customTypesFlow
+        every { customTypesRepo.observeAccountTypes() } returns MutableStateFlow(emptyList())
         every { customTypesRepo.observeModeOrder() } returns modeOrderFlow
         coEvery { customTypesRepo.refreshTypes() } just Runs
         coEvery { customTypesRepo.refreshModeOrder() } just Runs
@@ -133,6 +136,8 @@ class CreateSessionViewModelReorderTest {
                 every { changed } returns MutableSharedFlow()
             },
             mockk<LinearMetadataRepository>(relaxed = true),
+            accountListOnly(),
+            noAgents(),
         )
         return Fixture(
             workspacesRepo, workspacesFlow, customTypesRepo, customTypesFlow, modeOrderFlow,
@@ -357,4 +362,14 @@ class CreateSessionViewModelReorderTest {
         assertEquals(hostAbsolutePath, s.customPathDraft)
         assertEquals(WorkspaceSelection.CustomPath(hostAbsolutePath), s.selection)
     }
+}
+
+/** A computer without its own custom agent types: the account list applies. */
+private fun accountListOnly(): ComputerCustomTypesRepository = mockk(relaxed = true) {
+    every { state } returns MutableStateFlow(null)
+}
+
+/** An empty agent list: the computer name falls back to the default. */
+private fun noAgents(): AgentRepository = mockk {
+    every { observeAgents() } returns MutableStateFlow(emptyList())
 }

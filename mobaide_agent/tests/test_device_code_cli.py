@@ -38,6 +38,7 @@ from mobaide.agent.pairing_qr import (
 from mobaide.agent.pairing_ws import PairingWsError
 from mobaide.agent.trust_store import record_manifest_trust
 from mobaide.agent.updater import InstallLayout
+from mobaide.secure_channel.store import SETTINGS_FILE, secure_channel_dir
 
 
 def _new_public_key() -> str:
@@ -200,6 +201,24 @@ class TestRunPairRefusals:
         # before anything that could burn the code.
         assert rc == 9
         assert "--yes" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "settings", ['{"mode": "strict"}', "{not json"], ids=["strict", "damaged settings"]
+    )
+    def test_strict_mode_refuses_a_device_code_before_anything_is_spent(
+        self, tmp_path, capsys, settings
+    ):
+        _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")
+        directory = secure_channel_dir(tmp_path)
+        directory.mkdir()
+        (directory / SETTINGS_FILE).write_text(settings, encoding="utf-8")
+
+        rc = _run_pair(_ns(prefix=str(tmp_path)))
+
+        # No trust key is pinned either: 9 rather than 4 shows that strict
+        # mode refused before the code could be redeemed.
+        assert rc == 9
+        assert "strict mode" in capsys.readouterr().err
 
     def test_an_unpinned_trust_key_returns_4(self, tmp_path, capsys):
         _seed_env(tmp_path, RELAY_SERVER_URL="wss://relay.test")

@@ -24,7 +24,7 @@ dependencies = [
     "structlog>=24.1",
     "asgi-correlation-id>=4.3",
     "orjson",
-    "websockets>=13.0",
+    "websockets>=14.0",
     "certifi",
     # The agent installs from binary wheels only. cryptography has no wheel
     # for Intel macOS after 48.0.1 and none for Windows on ARM64 after 46.0.3,

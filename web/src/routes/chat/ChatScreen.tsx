@@ -21,7 +21,7 @@ import { sessionDialogLabel, sessionKindLabel, worktreeInUse } from '../sessions
 import { terminalPath } from '../sessions/terminalPath';
 import { StopSessionDialog } from '../sessions/StopSessionDialog';
 import { useStopSession } from '../sessions/useStopSession';
-import { useAgentBlock } from '../agents/AgentEncryption';
+import { AgentBlockNotice, useAgentBlock, useApprovalDialog } from '../agents/AgentEncryption';
 import { ConnectionOverlay } from '../terminal/ConnectionOverlay';
 import { useSessionGitMenu } from '../terminal/git/useSessionGitMenu';
 import { useSessionGone } from '../terminal/useSessionGone';
@@ -122,7 +122,16 @@ function dotTone(line: StatusLine, state: ChatState, live: boolean, closed: bool
  * The title, the status line under it and the dot. Its own component so the
  * running turn's one-second tick re-renders only this, not the whole screen.
  */
-function HeaderStatus({ model, title }: { model: ChatSessionModel; title: string }) {
+function HeaderStatus({
+  model,
+  title,
+  reconnecting,
+}: {
+  model: ChatSessionModel;
+  title: string;
+  /** The line while the chat is not live: the secure channel block when there is one. */
+  reconnecting?: string;
+}) {
   const state = useStore(model.store, (view) => view.timeline.state);
   const live = useStore(model.store, (view) => view.connection === 'live');
   const gone = useStore(model.store, (view) => view.gone);
@@ -132,7 +141,7 @@ function HeaderStatus({ model, title }: { model: ChatSessionModel; title: string
   const line: StatusLine =
     forking && live && !closed
       ? { text: 'Forking the chat…', tone: 'muted' }
-      : chatStatusLine(state, live, gone, now);
+      : chatStatusLine(state, live, gone, now, reconnecting);
   return (
     <>
       <span
@@ -169,6 +178,8 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
   const overrides = useStore(model.store, (view) => view.overrides);
   const live = connection === 'live';
   const block = useAgentBlock(model.agentId);
+  // Outside the notice: an approval pins the computer and the notice goes.
+  const approval = useApprovalDialog();
   const closed = gone || state.status === 'stopped';
   const running = state.status === 'running';
   const kindLabel = session === undefined ? 'the agent' : sessionKindLabel(session, new Map());
@@ -401,8 +412,13 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     ...(state.acp_session_id !== null ? [{ label: 'Session ID', value: state.acp_session_id }] : []),
   ];
 
+  // A computer in strict mode lets in only enrolled devices: the full notice
+  // with its two ways in, as above the session list, instead of the chip.
+  const strictBlock = !closed && !live && block?.strictRequired === true ? block : null;
   const overlay =
-    closed || live ? null : (block?.message ?? (channelStopped ? 'Disconnected' : 'Reconnecting…'));
+    closed || live || strictBlock !== null
+      ? null
+      : (block?.message ?? (channelStopped ? 'Disconnected' : 'Reconnecting…'));
 
   const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
 
@@ -433,7 +449,11 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
           <Link to="/" className="terminal-back" aria-label="Back to sessions">
             ← <span className="chat-back-label">Sessions</span>
           </Link>
-          <HeaderStatus model={model} title={title} />
+          <HeaderStatus
+            model={model}
+            title={title}
+            reconnecting={block !== null && block.message !== '' ? block.message : undefined}
+          />
           <span className="terminal-bar-spacer" />
           <UsageIndicator usage={state.usage} />
           {fullscreen.supported && (
@@ -459,6 +479,11 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             ⋯
           </MenuButton>
         </header>
+
+        {strictBlock !== null && (
+          <AgentBlockNotice block={strictBlock} onApproveFromOtherDevice={approval.open} />
+        )}
+        {approval.dialog}
 
         <ChatTimelineView
           model={model}

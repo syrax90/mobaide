@@ -44,6 +44,20 @@ protocol AgentRequestSecuring: Sendable {
         relayServerURL: String,
         token: String
     ) async throws -> AgentChannelResponse
+    /// For the proxy route: waits until the strict mode hints of the agent
+    /// list are known. True when it waited.
+    func waitForStrictHints() async -> Bool
+    /// For the proxy route: false while an agent in strict mode waits for its
+    /// next plaintext attempt (`StrictModeGate`).
+    func claimPlaintextAttempt(agentId: String) -> Bool
+    /// The proxy route answered: `refused` is `403` `secure_channel_required`.
+    func notePlaintextAnswer(agentId: String, refused: Bool)
+}
+
+extension AgentRequestSecuring {
+    func waitForStrictHints() async -> Bool { false }
+    func claimPlaintextAttempt(agentId: String) -> Bool { true }
+    func notePlaintextAnswer(agentId: String, refused: Bool) {}
 }
 
 enum SecureRequestCodec {
@@ -118,6 +132,8 @@ enum SecureRequestCodec {
 /// A connection that opens, or `close()`, ends the hold.
 actor SecureRequestChannel {
     typealias Connect = @Sendable (_ token: String) -> (any WebSocketTransportConnection)?
+    /// Runs each time a connection opens, with the token that opened it.
+    typealias Opened = @Sendable (_ token: String) -> Void
 
     static let timeoutBody = #"{"detail":"Agent did not respond in time"}"#
     static let closedBody = #"{"detail":"Agent is offline"}"#
@@ -132,6 +148,7 @@ actor SecureRequestChannel {
     }
 
     private let connect: Connect
+    private let onOpened: Opened?
     private let sleeper: any Sleeper
     private let now: @Sendable () -> ContinuousClock.Instant
     private let responseLimit: Duration
@@ -140,6 +157,7 @@ actor SecureRequestChannel {
     private let firstHandshakeHold: Duration
 
     private var connection: (any WebSocketTransportConnection)?
+    private var connectionToken: String?
     private var isOpen = false
     // Events of an older connection carry an older number and are dropped.
     private var generation = 0
@@ -156,6 +174,7 @@ actor SecureRequestChannel {
 
     init(
         connect: @escaping Connect,
+        onOpened: Opened? = nil,
         sleeper: any Sleeper = ContinuousSleeper(),
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         responseLimit: Duration = .seconds(30),
@@ -164,6 +183,7 @@ actor SecureRequestChannel {
         firstHandshakeHold: Duration = .seconds(1)
     ) {
         self.connect = connect
+        self.onOpened = onOpened
         self.sleeper = sleeper
         self.now = now
         self.responseLimit = responseLimit
@@ -192,6 +212,24 @@ actor SecureRequestChannel {
             }
         } onCancel: {
             Task { await self.resolve(id, .failure(CancellationError())) }
+        }
+    }
+
+    /// Opens the connection with no call, when none is open: its open request
+    /// carries the approval ticket of this device. Throws like a call whose
+    /// connection did not open.
+    func connect(token: String) async throws {
+        switch await open(token: token) {
+        case .opened:
+            if waiters.isEmpty, idleTimer == nil {
+                startIdleTimer()
+            }
+        case .tokenRejected:
+            throw SecureRequestError.tokenRejected
+        case .unreachable:
+            throw URLError(.cannotConnectToHost)
+        case .closed:
+            throw Self.closedError
         }
     }
 
@@ -242,6 +280,7 @@ actor SecureRequestChannel {
             generation += 1
             let mine = generation
             connection = fresh
+            connectionToken = token
             isOpen = false
             let events = fresh.events
             Task {
@@ -263,6 +302,9 @@ actor SecureRequestChannel {
             holdUntil = nil
             handshakeFailures = 0
             settleOpen(.opened)
+            if let connectionToken {
+                onOpened?(connectionToken)
+            }
         case .text(let text):
             guard let (id, response) = SecureRequestCodec.decodeResponse(text) else {
                 connection?.close(code: SecureChannelCloseCode.recordInvalid, reason: "")
@@ -308,6 +350,7 @@ actor SecureRequestChannel {
     private func tearDown(_ outcome: OpenOutcome) {
         generation += 1
         connection = nil
+        connectionToken = nil
         isOpen = false
         idleTimer?.cancel()
         idleTimer = nil
@@ -323,12 +366,17 @@ actor SecureRequestChannel {
         deadlines.removeValue(forKey: id)?.cancel()
         onWire.remove(id)
         waiter.resume(with: result)
-        if waiters.isEmpty, connection != nil {
-            idleTimer?.cancel()
-            idleTimer = Task { [sleeper, idleLimit] in
-                guard (try? await sleeper.sleep(for: idleLimit)) != nil else { return }
-                self.closeWhenIdle()
-            }
+        if waiters.isEmpty {
+            startIdleTimer()
+        }
+    }
+
+    private func startIdleTimer() {
+        guard connection != nil else { return }
+        idleTimer?.cancel()
+        idleTimer = Task { [sleeper, idleLimit] in
+            guard (try? await sleeper.sleep(for: idleLimit)) != nil else { return }
+            self.closeWhenIdle()
         }
     }
 
@@ -346,6 +394,10 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
     private let now: @Sendable () -> ContinuousClock.Instant
     private let randomBytes: @Sendable (Int) -> [UInt8]
     private let channels = OSAllocatedUnfairLock(initialState: [String: SecureRequestChannel]())
+    private let openedHandler = OSAllocatedUnfairLock<OpenedHandler?>(initialState: nil)
+
+    /// Agent ID, relay URL, and the token of a `requests` connection that opened.
+    typealias OpenedHandler = @Sendable (_ agentId: String, _ relayServerURL: String, _ token: String) -> Void
 
     init(
         keyring: SecureChannelKeyring,
@@ -388,6 +440,28 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
         try await channel(agentId: agentId, relayServerURL: relayServerURL).send(request, token: token)
     }
 
+    func waitForStrictHints() async -> Bool {
+        await transports.strictMode.waitForHints()
+    }
+
+    func claimPlaintextAttempt(agentId: String) -> Bool {
+        transports.strictMode.claimAttempt(agentId: agentId)
+    }
+
+    func notePlaintextAnswer(agentId: String, refused: Bool) {
+        if refused {
+            transports.strictMode.refused(agentId: agentId)
+        } else {
+            transports.strictMode.served(agentId: agentId)
+        }
+    }
+
+    /// Opens the `requests` connection of one agent with no call, for the
+    /// approval ticket that this device holds for it.
+    func connect(agentId: String, relayServerURL: String, token: String) async throws {
+        try await channel(agentId: agentId, relayServerURL: relayServerURL).connect(token: token)
+    }
+
     /// Closes the request channel of one agent, for example after its pin
     /// changed. The next call to it opens a connection at once.
     func close(agentId: String) async {
@@ -397,6 +471,12 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
         for channel in closing {
             await channel.close()
         }
+    }
+
+    /// Set once at start: the order queue sends its entries for an agent on
+    /// each `requests` connection that opens to it.
+    func onRequestsConnectionOpened(_ handler: @escaping OpenedHandler) {
+        openedHandler.withLock { $0 = handler }
     }
 
     func closeAll() async {
@@ -415,6 +495,9 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
                     transports.makeRequestsConnection(
                         agentId: agentId, relayServerURL: relayServerURL, token: token
                     )
+                },
+                onOpened: { [openedHandler] token in
+                    openedHandler.withLock { $0 }?(agentId, relayServerURL, token)
                 },
                 sleeper: sleeper,
                 now: now

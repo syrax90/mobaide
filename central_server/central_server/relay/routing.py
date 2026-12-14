@@ -146,6 +146,11 @@ class AgentConnection:
     agent_version: str | None = None
     # The agent said in its auth message that it serves secure connections.
     secure_channel: bool = False
+    # The agent is in strict mode (auth capability, then ``secure_mode``
+    # notices). Only a hint for clear answers: the agent refuses by itself.
+    strict_mode: bool = False
+    # The agent keeps its own custom agent types and resolves their commands.
+    custom_agent_types: bool = False
     send_queue: asyncio.Queue[bytes] = field(
         default_factory=lambda: asyncio.Queue(maxsize=_AGENT_QUEUE_SIZE)
     )
@@ -343,6 +348,15 @@ class RoutingTable:
                 if key.startswith(prefix) and clients
             },
         }
+
+    def take_plaintext_mobiles(self, agent_id: str) -> list[MobileClient]:
+        """Remove and return the plaintext clients of an agent, so the caller
+        can close them. Secure connections stay."""
+        channels = self._mobile_clients.get(agent_id, {})
+        taken: list[MobileClient] = []
+        for key in [k for k in channels if not k.startswith("secure:")]:
+            taken.extend(channels.pop(key))
+        return taken
 
     def list_attached_sessions(self, agent_id: str) -> list[str]:
         """Session ids with at least one mobile attached on ``session_io:*``.

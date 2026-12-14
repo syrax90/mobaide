@@ -8,9 +8,17 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
     let last_seen_at: String?
     /// The build that last connected can uninstall itself when removed.
     let supports_uninstall: Bool
+    /// The agent takes device orders (add and remove). False: it cannot read
+    /// one, now or later, so none is sent or queued to it.
+    let supports_device_orders: Bool
+    /// The agent reads approval tickets: an approval needs no add order to it.
+    let supports_approval_tickets: Bool
     /// A hint from the relay: 8 or higher means that the computer can use the
     /// secure channel. It only selects the text that the app shows.
     let agent_protocol_version: Int?
+    /// A hint from the relay that the computer is in strict mode. A device with
+    /// no pin opens no plaintext connection to it; a pin wins over it.
+    let strict_mode: Bool
 
     init(
         agent_id: String,
@@ -19,7 +27,10 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
         created_at: String,
         last_seen_at: String?,
         supports_uninstall: Bool = false,
-        agent_protocol_version: Int? = nil
+        supports_device_orders: Bool = false,
+        supports_approval_tickets: Bool = false,
+        agent_protocol_version: Int? = nil,
+        strict_mode: Bool = false
     ) {
         self.agent_id = agent_id
         self.name = name
@@ -27,7 +38,10 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
         self.created_at = created_at
         self.last_seen_at = last_seen_at
         self.supports_uninstall = supports_uninstall
+        self.supports_device_orders = supports_device_orders
+        self.supports_approval_tickets = supports_approval_tickets
         self.agent_protocol_version = agent_protocol_version
+        self.strict_mode = strict_mode
     }
 }
 
@@ -40,7 +54,28 @@ extension AgentSummaryResponse {
         created_at = try container.decode(String.self, forKey: .created_at)
         last_seen_at = try container.decodeIfPresent(String.self, forKey: .last_seen_at)
         supports_uninstall = try container.decodeIfPresent(Bool.self, forKey: .supports_uninstall) ?? false
+        supports_device_orders = try container.decodeIfPresent(Bool.self, forKey: .supports_device_orders) ?? false
+        supports_approval_tickets =
+            try container.decodeIfPresent(Bool.self, forKey: .supports_approval_tickets) ?? false
         agent_protocol_version = try container.decodeIfPresent(Int.self, forKey: .agent_protocol_version)
+        strict_mode = try container.decodeIfPresent(Bool.self, forKey: .strict_mode) ?? false
+    }
+
+    /// The same agent with a new online flag, protocol version and strict mode
+    /// hint. Every other stored field is copied, so a status event drops no capability.
+    func with(online: Bool, agentProtocolVersion: Int?, strictMode: Bool) -> AgentSummaryResponse {
+        AgentSummaryResponse(
+            agent_id: agent_id,
+            name: name,
+            online: online,
+            created_at: created_at,
+            last_seen_at: last_seen_at,
+            supports_uninstall: supports_uninstall,
+            supports_device_orders: supports_device_orders,
+            supports_approval_tickets: supports_approval_tickets,
+            agent_protocol_version: agentProtocolVersion,
+            strict_mode: strictMode
+        )
     }
 }
 

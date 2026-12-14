@@ -65,5 +65,15 @@ def test_golden_file_consistency() -> None:
     assert record["close_codes"]["protocol_incompatible"] == agent.PROTOCOL_INCOMPATIBLE_CLOSE_CODE
 
 
+def test_sealed_device_link_limit_matches() -> None:
+    """The relay keeps a sealed device-link value that the new device then
+    opens (PROTOCOL.md, "Secure channel device approval"). A relay limit under
+    the device limit would refuse an approval for many computers."""
+    from central_server.devices import links
+    from mobaide.secure_channel import device_link
+
+    assert links.MAX_SEALED_CHARS == device_link.MAX_SEALED_CHARS == 131_072
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

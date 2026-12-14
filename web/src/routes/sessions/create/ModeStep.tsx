@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { useDragReorder } from '../../../lib/useDragReorder';
 import { RadarIcon, TerminalIcon } from '../../chat/ChatIcons';
+import { CUSTOM_TYPES_COPY } from './CustomTypeDialogs';
 import { DragHandle, REORDER_HINT } from './DragHandle';
 import type { ModeCard } from './modeCatalog';
 import type { WizardMode } from './wizardState';
@@ -13,6 +14,10 @@ interface ModeStepProps {
   /** Move a card; the container saves the account's mode order. */
   onMoveCard: (from: number, to: number) => void;
   onBack: () => void;
+  /** The computer keeps its own custom agent types, not the account list. */
+  localCustomTypes?: boolean;
+  /** The computer's own list is empty and the account list is not. */
+  reAddTypesHint?: boolean;
 }
 
 /**
@@ -29,6 +34,8 @@ export function ModeStep({
   onDeleteCustomType,
   onMoveCard,
   onBack,
+  localCustomTypes = false,
+  reAddTypesHint = false,
 }: ModeStepProps) {
   const reasonIdPrefix = useId();
   const sortable = useDragReorder({
@@ -40,6 +47,7 @@ export function ModeStep({
     <div className="wizard-body">
       <h2>What should it run?</h2>
       <p className="field-hint">{REORDER_HINT}</p>
+      {reAddTypesHint && <p className="field-hint">{CUSTOM_TYPES_COPY.reAddHint}</p>}
 
       <ul className="mode-list" {...sortable.listProps}>
         {cards.map((card, index) => {
@@ -95,7 +103,11 @@ export function ModeStep({
           <span className="drag-handle-spacer" aria-hidden="true" />
           <button type="button" className="mode-card" onClick={onAddCustomType}>
             <span className="mode-title">Add custom agent…</span>
-            <span className="mode-subtitle">Name + launch command, synced to your account</span>
+            <span className="mode-subtitle">
+              {localCustomTypes
+                ? CUSTOM_TYPES_COPY.addHintLocal
+                : CUSTOM_TYPES_COPY.addHintAccount}
+            </span>
           </button>
         </li>
       </ul>

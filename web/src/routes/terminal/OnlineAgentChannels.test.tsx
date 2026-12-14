@@ -41,6 +41,8 @@ const agent = (agentId: string, online: boolean): Agent => ({
   agentVersion: null,
   agentProtocolVersion: 8,
   supportsUninstall: false,
+  supportsDeviceOrders: false,
+  strictMode: false,
 });
 
 afterEach(() => {

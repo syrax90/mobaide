@@ -14,6 +14,12 @@ import { optionalWireString } from '../wireSchema';
 export const agentStatusChangedSchema = z.looseObject({
   agent_id: z.string(),
   online: z.boolean(),
+  /**
+   * On `online: true` only, and after each mode change. The event refetches
+   * the agent list, which carries the value; a value that is not a boolean is
+   * ignored rather than dropping the event.
+   */
+  strict_mode: z.boolean().optional().catch(undefined),
 });
 
 export const templateSchema = z.looseObject({
@@ -50,6 +56,11 @@ export const customTypeDeletedSchema = z.looseObject({
 /**
  * Slim attention notice (proto-v6 addition), not the full session wire dict.
  * `agent_id` is stamped by the server from the authenticated tunnel.
+ *
+ * Only a wake notice (PROTOCOL.md "Secure channel alerts"): the alert text
+ * never comes from it. `title`, `project_name`, `exit_reason`, `kind` and
+ * `kind_label` are still decoded because older agents send them, but the
+ * client reads them from the agent's session row (`attentionNotifications.ts`).
  */
 export const sessionAttentionSchema = z.looseObject({
   session_id: z.string(),

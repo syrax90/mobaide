@@ -173,7 +173,11 @@ private struct CreateSessionContent: View {
             }
         }
         .sheet(item: $model.typeEditorTarget) { target in
-            CustomAgentTypeEditorSheet(model: model, target: target.type)
+            CustomAgentTypeEditorSheet(
+                model: model,
+                target: target.type,
+                savedOn: model.typesAreLocal ? computerName : nil
+            )
         }
         // The pick runs after the sheet is gone, so the push it may cause
         // never races the dismissal.
@@ -201,7 +205,11 @@ private struct CreateSessionContent: View {
             }
             Button("Cancel", role: .cancel) { model.typeDeleteTarget = nil }
         } message: { type in
-            Text("Delete \"\(type.name)\"? Saved shortcuts for this agent type will also be deleted. Running sessions are not affected.")
+            if model.typesAreLocal {
+                Text(CustomAgentTypesCopy.deleteLocal(type.name, computer: computerName))
+            } else {
+                Text("Delete \"\(type.name)\"? Saved shortcuts for this agent type will also be deleted. Running sessions are not affected.")
+            }
         }
         .onChange(of: model.error) { _, newValue in
             if let newValue {
@@ -237,6 +245,12 @@ private struct CreateSessionContent: View {
                 model.clearAutoScanNav()
             }
         }
+    }
+
+    /// The name of the connected computer, for the texts of its own custom agent types.
+    private var computerName: String {
+        container.tokenStore.getAgentId().flatMap { container.agentRepository.agent(id: $0)?.name }
+            ?? VoiceInputModel.defaultAgentName
     }
 
     /// Opened from the terminal's sessions drawer this screen sits over a
@@ -435,6 +449,12 @@ private struct CreateSessionContent: View {
             .onMove { source, destination in
                 model.moveModes(fromOffsets: source, toOffset: destination)
             }
+            if model.showsCustomTypesMovedHint {
+                Text(CustomAgentTypesCopy.movedHint)
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+                    .accessibilityIdentifier("custom_types_moved_hint")
+            }
             Button {
                 // Always enabled — the 20-type cap is not gated client-side
                 // (the cached list can be stale); the editor surfaces the
@@ -444,7 +464,7 @@ private struct CreateSessionContent: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Label("Add custom agent…", systemImage: "plus")
                         .foregroundStyle(colors.accent)
-                    Text("Name + launch command, synced to your account")
+                    Text(model.typesAreLocal ? CustomAgentTypesCopy.addHintLocal : CustomAgentTypesCopy.addHintAccount)
                         .font(.caption)
                         .foregroundStyle(colors.textMuted)
                 }

@@ -65,7 +65,7 @@ private fun sha256(vararg parts: ByteArray): ByteArray {
     return digest.digest()
 }
 
-private fun hmacSha256(key: ByteArray, vararg parts: ByteArray): ByteArray {
+internal fun hmacSha256(key: ByteArray, vararg parts: ByteArray): ByteArray {
     val mac = Mac.getInstance("HmacSHA256")
     mac.init(SecretKeySpec(key, "HmacSHA256"))
     parts.forEach(mac::update)

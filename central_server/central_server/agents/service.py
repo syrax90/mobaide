@@ -43,6 +43,11 @@ class AgentService:
         agents = await self._db.list_agents_for_user(user_id)
         for agent in agents:
             agent["online"] = self._routing.is_agent_online(agent["agent_id"])
+            # The live tunnel decides the mode of an online agent; the stored
+            # value serves an offline one.
+            conn = self._routing.get_agent(agent["agent_id"])
+            if conn is not None:
+                agent["strict_mode"] = conn.strict_mode
         return agents
 
     async def set_agent_order(self, user_id: str, agent_ids: list[str]) -> list[dict]:

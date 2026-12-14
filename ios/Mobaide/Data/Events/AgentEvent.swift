@@ -31,6 +31,14 @@ enum AgentEvent: Equatable, Sendable {
     case templateUpdated(TemplateDto)
     case templateDeleted(templateId: String)
     case agentOutdated
+    /// The agent's device list, browser setting or mode changed. It comes only
+    /// on a secure events connection; the receiver reads the list again on the
+    /// request channel.
+    case secureDevicesChanged
+    /// The whole list of the agent's own custom agent types, after each change
+    /// and in the snapshot of each events connection. Only an agent with
+    /// `capabilities.custom_agent_types.local` sends it.
+    case customAgentTypesChanged(CustomAgentTypesResponse)
     case unknownEnvelopeType(type: String, raw: String)
 }
 
@@ -69,24 +77,23 @@ struct AgentStatusChangedPayload: Codable, Equatable, Sendable {
     let agent_id: String
     let online: Bool
     var agent_protocol_version: Int? = nil
+    /// Absent: the cached value stays.
+    var strict_mode: Bool? = nil
 }
 
 struct FirstAgentPairedPayload: Codable, Equatable, Sendable {
     let agent_id: String
 }
 
-/// `session.attention` on the user-events channel: the slim copy every paired
-/// computer sends. It never carries the request's title; the relay stamps
-/// `agent_id` from the agent's tunnel.
+/// `session.attention` on the user-events channel: the wake notice every
+/// paired computer sends; the relay stamps `agent_id` from the agent's tunnel.
+/// It passes the relay, so only these fields are read: a title, workspace,
+/// kind or exit reason that an agent in compatible mode adds for older apps
+/// is never decoded.
 struct SessionAttentionUserEvent: Codable, Equatable, Sendable {
     let session_id: String
     let reason: String
     let agent_id: String
-    var title: String? = nil
-    var workspace_name: String? = nil
-    var exit_reason: String? = nil
-    var kind: SessionKind? = nil
-    var kind_label: String? = nil
     var request_id: String? = nil
     var request_tool_kind: String? = nil
 
@@ -102,7 +109,7 @@ struct SessionAttentionUserEvent: Codable, Equatable, Sendable {
             sessionId: session_id,
             agentId: agent_id,
             reason: reason,
-            exitReason: exit_reason,
+            exitReason: nil,
             requestId: alertRequestId
         )
     }
@@ -111,11 +118,6 @@ struct SessionAttentionUserEvent: Codable, Equatable, Sendable {
         case session_id
         case reason
         case agent_id
-        case title
-        case workspace_name = "project_name"
-        case exit_reason
-        case kind
-        case kind_label
         case request_id
         case request_tool_kind
     }
@@ -177,6 +179,10 @@ enum AgentEnvelopeDemux {
             return decode(AutoScanListResponse.self, from: envelope).map { .autoScanListChanged($0) }
         case "autoscan.event":
             return demuxAutoScanEvent(envelope)
+        case "secure_devices.changed":
+            return .secureDevicesChanged
+        case "custom_agent_types.changed":
+            return decode(CustomAgentTypesResponse.self, from: envelope).map { .customAgentTypesChanged($0) }
         default:
             return .unknownEnvelopeType(type: envelope.type, raw: text)
         }

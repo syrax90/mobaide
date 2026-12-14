@@ -50,7 +50,7 @@ class TestAuthenticateExtensions:
         assert sent["type"] == "auth"
         assert sent["protocol_version"] == PROTOCOL_VERSION
         assert sent["agent_version"] == __version__
-        assert sent["capabilities"] == {}
+        assert sent["capabilities"] == {"custom_agent_types": True}
 
     async def test_auth_ok_persists_manifest_pointer(self, client):
         body = {

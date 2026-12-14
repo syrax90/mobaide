@@ -8,6 +8,7 @@ from pathlib import Path
 from .noise import KeyPair
 from .store import (
     DeviceList,
+    SecureSettings,
     SecureStoreError,
     load_or_create_agent_key,
     secure_channel_dir,
@@ -21,6 +22,7 @@ class SecureChannelState:
     agent_key: KeyPair
     devices: DeviceList
     directory: Path
+    settings: SecureSettings
 
 
 def load_secure_channel_state(state_prefix: Path) -> SecureChannelState | None:
@@ -42,4 +44,9 @@ def load_secure_channel_state(state_prefix: Path) -> SecureChannelState | None:
             directory, exc,
         )
         return None
-    return SecureChannelState(agent_key=agent_key, devices=devices, directory=directory)
+    return SecureChannelState(
+        agent_key=agent_key,
+        devices=devices,
+        directory=directory,
+        settings=SecureSettings(directory),
+    )

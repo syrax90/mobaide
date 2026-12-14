@@ -5,8 +5,8 @@ import Foundation
 /// agent/template repositories implement them in iOS-06.
 protocol AgentStatusApplying: Sendable {
     /// Patch the online flag of one agent in the local snapshot, and its
-    /// protocol version when the event carries one.
-    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async
+    /// protocol version and strict mode hint when the event carries them.
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?, strictMode: Bool?) async
     /// Full REST reconcile after (re)connect, recovering transitions
     /// missed while the socket was down.
     func refreshAgents() async throws
@@ -78,7 +78,7 @@ protocol FirstAgentPairedApplying: Sendable {
 }
 
 struct NoOpAgentStatusApplier: AgentStatusApplying {
-    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async {}
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?, strictMode: Bool?) async {}
     func applyAgentOrder(_ agentIds: [String]) async {}
     func refreshAgents() async throws {}
     func clear() async {}

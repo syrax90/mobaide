@@ -132,6 +132,8 @@ export function enrolFailureMessage(reason: EnrolFailure): string {
       return `The computer did not answer. Check that Mobaide runs on it. ${NEW_ENROLMENT_CODE_HINT}`;
     case 'agentTooOld':
       return `Update Mobaide on your computer. ${NEW_ENROLMENT_CODE_HINT}`;
+    case 'browsersRefused':
+      return ENCRYPTION_COPY.browsersRefused;
     case 'refused':
       return `The computer refused the connection. ${NEW_ENROLMENT_CODE_HINT}`;
     case 'noToken':

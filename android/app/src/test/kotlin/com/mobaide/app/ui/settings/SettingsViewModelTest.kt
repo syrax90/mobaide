@@ -5,6 +5,7 @@ import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.local.TERMINAL_STATIC_COLUMNS_DEFAULT
 import com.mobaide.app.data.local.TerminalDisplayMode
 import com.mobaide.app.data.repository.AuthRepository
+import com.mobaide.app.data.securechannel.SecureOrders
 import com.mobaide.app.data.repository.DeleteAccountResult
 import com.mobaide.app.data.repository.DeletionMode
 import com.mobaide.app.testing.MainDispatcherRule
@@ -57,7 +58,7 @@ class SettingsViewModelTest {
         val prefs = stubPreferencesStore()
         coEvery { prefs.setTerminalStaticColumns(any()) } just Runs
 
-        val vm = SettingsViewModel(authRepository, prefs)
+        val vm = SettingsViewModel(authRepository, prefs, mockk(relaxed = true), noWaitingOrders())
         vm.setTerminalStaticColumns(40)
         vm.setTerminalStaticColumns(300)
         vm.setTerminalStaticColumns(150)
@@ -68,6 +69,10 @@ class SettingsViewModelTest {
         coVerify(exactly = 1) { prefs.setTerminalStaticColumns(150) }
     }
 
+    private fun noWaitingOrders(): SecureOrders = mockk {
+        every { waitingOrders() } returns flowOf(emptyList())
+    }
+
     private fun newDeleteVm(
         email: String = "user@example.com",
         authRepository: AuthRepository = mockk(relaxed = true) {
@@ -76,6 +81,8 @@ class SettingsViewModelTest {
     ): SettingsViewModel = SettingsViewModel(
         authRepository,
         stubPreferencesStore(),
+        mockk(relaxed = true),
+        noWaitingOrders(),
     )
 
     @Test

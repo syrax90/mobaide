@@ -1,0 +1,32 @@
+{
+  "type": "CustomAgentTypesResponse",
+  "cases": [
+    {
+      "name": "empty",
+      "wire": {
+        "types": []
+      }
+    },
+    {
+      "name": "two_types",
+      "wire": {
+        "types": [
+          {
+            "id": "ab12cd34ef56",
+            "name": "Aider",
+            "command": "aider --model sonnet",
+            "created_at": "2026-12-09T10:00:00Z",
+            "updated_at": "2026-12-09T10:00:00Z"
+          },
+          {
+            "id": "0123456789ab",
+            "name": "Goose",
+            "command": "goose session",
+            "created_at": "2026-12-09T10:05:00Z",
+            "updated_at": "2026-12-09T11:00:00Z"
+          }
+        ]
+      }
+    }
+  ]
+}

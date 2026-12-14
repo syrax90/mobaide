@@ -2,6 +2,7 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { settle } from '../realtime/__testing__/fakeSocket';
+import { APPROVAL_REFUSALS_KEY, approvalMarksStore } from './approvalMarks';
 import { keyFingerprint } from './keyFingerprint';
 import { SecureChannelKeyStore } from './keyStore';
 import { generateKeyPair, type Bytes } from './noiseIk';
@@ -9,6 +10,7 @@ import {
   activateAccount,
   deleteAccountKeys,
   holdAgentConnections,
+  holdApprovalTicket,
   installSecureChannelRuntime,
   noteSecureOutcome,
   onAgentSecurityChange,
@@ -19,6 +21,7 @@ import {
   type BroadcastLike,
   type SecureChannelRuntime,
 } from './runtime';
+import type { SecureSocketOutcome } from './secureSocket';
 
 /**
  * The runtime on a real key store in an in-memory IndexedDB. One factory is
@@ -393,5 +396,196 @@ describe('a pin that changed', () => {
     stop();
 
     expect(useSecureChannelStore.getState().pinned.get(AGENT)).toBe(await keyFingerprint(key));
+  });
+});
+
+describe('the approval ticket that this device holds for an agent', () => {
+  const TICKET = 'dGlja2V0LW9uZQ';
+  const APPROVER = 'Pixel 8';
+  const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+  /** A pinned agent, and the ticket that a device approval gave for it. */
+  async function holding(over: Partial<SecureChannelRuntime> = {}) {
+    const installed = install(over);
+    // Sign-in makes the device key.
+    await resolveAgentSecurity(AGENT);
+    const key = await agentKey();
+    await installed.store.pinAgentKey(USER, AGENT, key);
+    const deviceKey = await installed.store.deviceKey(USER);
+    if (deviceKey === null) throw new Error('the device key is not stored');
+    expect(await holdApprovalTicket(USER, AGENT, key, deviceKey, TICKET, APPROVER)).toBe(true);
+    return { ...installed, key, deviceKey };
+  }
+
+  /** The ticket that the next `requests` connection to the agent carries. */
+  async function carried(): Promise<string | undefined> {
+    const security = await resolveAgentSecurity(AGENT);
+    if (security.mode !== 'secure') throw new Error(`unexpected mode ${security.mode}`);
+    return security.approvalTicket;
+  }
+
+  const shown = (): string | undefined =>
+    useSecureChannelStore.getState().approvalTickets.get(AGENT);
+
+  const refused = (error: string, reason?: string): SecureSocketOutcome => ({
+    kind: 'refused',
+    error,
+    ...(reason === undefined ? {} : { reason }),
+  });
+
+  it.each([
+    ['the open result ok', { kind: 'opened' } as const],
+    ['the open result approval_refused', refused('approval_refused', 'approver_not_enrolled')],
+  ])('goes after %s of the connection that carried it', async (_name, outcome) => {
+    const { store } = await holding();
+    expect(await carried()).toBe(TICKET);
+
+    noteSecureOutcome(AGENT, outcome, TICKET);
+
+    expect(shown()).toBeUndefined();
+    await vi.waitFor(async () => expect(await store.approvalTicket(USER, AGENT)).toBeNull(), {
+      interval: 2,
+    });
+    expect(await carried()).toBeUndefined();
+    // Also for a page that loads after it.
+    install();
+    expect(await carried()).toBeUndefined();
+  });
+
+  it.each([
+    ['the open result device_not_enrolled of an agent that reads no tickets', refused('device_not_enrolled')],
+    ['the open result browsers_refused', refused('browsers_refused')],
+    ['the open result open_refused', refused('open_refused')],
+    ['a failed handshake', { kind: 'handshakeFailed' } as const],
+    ['a close code after the handshake, with no open result', { kind: 'handshakeDone' } as const],
+  ])('stays after %s', async (_name, outcome) => {
+    const { store } = await holding();
+
+    noteSecureOutcome(AGENT, outcome, TICKET);
+    await settle();
+
+    expect((await store.approvalTicket(USER, AGENT))?.ticket).toBe(TICKET);
+    expect(shown()).toBe(APPROVER);
+    expect(await carried()).toBe(TICKET);
+  });
+
+  it('stays after the open result of a connection that did not carry it, and that connection cannot say "removed"', async () => {
+    const { store } = await holding();
+
+    noteSecureOutcome(AGENT, { kind: 'opened' });
+    noteSecureOutcome(AGENT, refused('approval_refused', 'ticket_invalid'));
+    noteSecureOutcome(AGENT, refused('device_not_enrolled'));
+    await settle();
+
+    expect((await store.approvalTicket(USER, AGENT))?.ticket).toBe(TICKET);
+    expect(await carried()).toBe(TICKET);
+    // The agent does not list this device before it took the ticket.
+    expect(useSecureChannelStore.getState().notEnrolled.has(AGENT)).toBe(false);
+
+    // Only the connection that carried the ticket can say that the agent did not read it.
+    noteSecureOutcome(AGENT, refused('device_not_enrolled'), TICKET);
+    expect(useSecureChannelStore.getState().notEnrolled.has(AGENT)).toBe(true);
+  });
+
+  it('keeps a newer ticket when the answer to the older one comes late', async () => {
+    const { store, key, deviceKey } = await holding();
+    const newer = 'dGlja2V0LXR3bw';
+    expect(await holdApprovalTicket(USER, AGENT, key, deviceKey, newer, 'Pixel 9')).toBe(true);
+
+    noteSecureOutcome(AGENT, { kind: 'opened' }, TICKET);
+
+    await vi.waitFor(() => expect(shown()).toBe('Pixel 9'), { interval: 2 });
+    expect((await store.approvalTicket(USER, AGENT))?.ticket).toBe(newer);
+    expect(await carried()).toBe(newer);
+  });
+
+  it('is carried again after a page load, until it is 30 days old', async () => {
+    const { store } = await holding();
+    const storedAt = (await store.approvalTicket(USER, AGENT))?.storedAt;
+    if (storedAt === undefined) throw new Error('the ticket is not stored');
+
+    // The page loads again: the ticket comes from the key store.
+    install();
+    expect(await carried()).toBe(TICKET);
+    expect(shown()).toBe(APPROVER);
+
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(storedAt + THIRTY_DAYS_MS - 1);
+    expect(await carried()).toBe(TICKET);
+    clock.mockReturnValue(storedAt + THIRTY_DAYS_MS);
+    expect(await carried()).toBeUndefined();
+    expect(shown()).toBeUndefined();
+    clock.mockRestore();
+
+    expect(await store.approvalTicket(USER, AGENT)).toBeNull();
+  });
+
+  it('goes when an enrolment replaces the pinned key of its agent', async () => {
+    const { store, deviceKey } = await holding();
+
+    expect(await pinEnrolledAgent(USER, AGENT, await agentKey(), deviceKey, true)).toBe('pinned');
+
+    expect(shown()).toBeUndefined();
+    expect(await store.approvalTicket(USER, AGENT)).toBeNull();
+    expect(await carried()).toBeUndefined();
+  });
+
+  it('goes at the sign-out that deletes the keys, and does not come back with the same pin', async () => {
+    const { store, session, key } = await holding();
+
+    deleteAccountKeys(USER);
+    session.userId = null;
+    activateAccount(null);
+    session.userId = USER;
+    activateAccount(USER);
+
+    expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'plaintext' });
+    expect(await store.approvalTickets(USER)).toEqual(new Map());
+    await store.pinAgentKey(USER, AGENT, key);
+    expect(await carried()).toBeUndefined();
+    expect(shown()).toBeUndefined();
+  });
+
+  it('leaves only the reason of a refusal outside the key store, and shows it again after a page load', async () => {
+    const items = new Map<string, string>();
+    const storage = {
+      getItem: (name: string) => items.get(name) ?? null,
+      setItem: (name: string, value: string) => {
+        items.set(name, value);
+      },
+      removeItem: (name: string) => {
+        items.delete(name);
+      },
+    };
+    const facts = {
+      approvalMarks: approvalMarksStore(storage),
+      approvalRefusals: approvalMarksStore(storage, APPROVAL_REFUSALS_KEY),
+    };
+    const reason = (): string | undefined =>
+      useSecureChannelStore.getState().approvalRefused.get(AGENT);
+    const { store, key, deviceKey } = await holding(facts);
+
+    noteSecureOutcome(AGENT, refused('approval_refused', 'device_removed_later'), TICKET);
+    await vi.waitFor(async () => expect(await store.approvalTicket(USER, AGENT)).toBeNull(), {
+      interval: 2,
+    });
+
+    expect(reason()).toBe('device_removed_later');
+    expect([...items]).toEqual([
+      [APPROVAL_REFUSALS_KEY, JSON.stringify([[USER, [[AGENT, 'device_removed_later']]]])],
+    ]);
+
+    // The page loads again. No connection has opened.
+    install(facts);
+    expect((await resolveAgentSecurity(AGENT)).mode).toBe('secure');
+    expect(reason()).toBe('device_removed_later');
+
+    // A reason that this client does not know reads as "the ticket is not valid".
+    noteSecureOutcome(AGENT, refused('approval_refused', 'something_new'));
+    expect(reason()).toBe('ticket_invalid');
+
+    // A new approval takes the place of the refusal. Its ticket stays in the key store.
+    expect(await holdApprovalTicket(USER, AGENT, key, deviceKey, TICKET, APPROVER)).toBe(true);
+    expect(reason()).toBeUndefined();
+    expect([...items]).toEqual([]);
   });
 });

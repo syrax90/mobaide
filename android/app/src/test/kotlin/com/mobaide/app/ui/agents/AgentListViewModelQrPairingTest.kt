@@ -9,6 +9,7 @@ import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.PairingClaimResponse
 import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.data.repository.DeviceRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
 import com.mobaide.app.data.repository.AutoResumeClaim
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
@@ -126,6 +127,7 @@ class AgentListViewModelQrPairingTest {
             every { it.snapshot } returns MutableStateFlow(SecureChannelSnapshot())
         },
         mockk<SecureChannelEnrolment>(relaxed = true),
+        mockk<DeviceRepository>(relaxed = true),
     )
 
     companion object {

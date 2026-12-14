@@ -196,22 +196,26 @@ final class UserEventBusTests: XCTestCase {
         )
     }
 
+    /// The event passes the relay: the names that an agent in compatible mode
+    /// adds for older apps never reach the alert.
     func testSessionAttentionDemuxReadsTheSlimEventAndRefusesBadIds() {
         let action = UserEnvelopeDemux.demux(
-            #"{"type":"session.attention","payload":{"session_id":"s1","reason":"awaiting_permission","agent_id":"A1","project_name":"proj","kind":"codex","request_id":"r:3:a1","request_tool_kind":"execute"}}"#
+            #"{"type":"session.attention","payload":{"session_id":"s1","reason":"awaiting_permission","agent_id":"A1","title":"Fix the bug","project_name":"proj","kind":"codex","exit_reason":"x","request_id":"r:3:a1","request_tool_kind":"execute"}}"#
         )
-        XCTAssertEqual(
-            action,
-            .sessionAttention(SessionAttentionUserEvent(
-                session_id: "s1",
-                reason: "awaiting_permission",
-                agent_id: "A1",
-                workspace_name: "proj",
-                kind: .codex,
-                request_id: "r:3:a1",
-                request_tool_kind: "execute"
-            ))
+        let event = SessionAttentionUserEvent(
+            session_id: "s1",
+            reason: "awaiting_permission",
+            agent_id: "A1",
+            request_id: "r:3:a1",
+            request_tool_kind: "execute"
         )
+        XCTAssertEqual(action, .sessionAttention(event))
+        let content = AttentionContent.content(for: event)
+        XCTAssertEqual(content?.title, "Permission needed")
+        XCTAssertEqual(content?.body, "A session wants to run a command")
+        let ended = AttentionContent.content(for: makeOtherAttention(reason: "ended"))
+        XCTAssertEqual(ended?.title, "Session ended")
+        XCTAssertEqual(ended?.body, "A session ended")
         // Both ids reach the alert's tap, then routes and the agent switch.
         for payload in [
             #"{"session_id":"s1","reason":"ended","agent_id":"../A1"}"#,

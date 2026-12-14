@@ -37,6 +37,18 @@ describe('agentEncryption', () => {
     });
   });
 
+  it('blocks an unpinned device of a strict computer, and a pin wins over that hint', () => {
+    const strictRequired = new Set(['agent-1']);
+    const state = agentEncryption(agent(), facts({ strictRequired }));
+
+    expect(state).toEqual({ kind: 'strictRequired' });
+    expect(isBlockingEncryption(state)).toBe(true);
+    expect(agentEncryption(agent(), facts({ strictRequired, pinned }))).toEqual({
+      kind: 'encrypted',
+      fingerprint: FINGERPRINT,
+    });
+  });
+
   it('shows a pinned computer as encrypted whatever version the relay reports', () => {
     const state = agentEncryption(agent({ agentProtocolVersion: 7 }), facts({ pinned }));
 
@@ -70,6 +82,41 @@ describe('agentEncryption', () => {
 
     expect(state).toEqual({ kind: 'removed', fingerprint: FINGERPRINT });
     expect(isBlockingEncryption(state)).toBe(true);
+  });
+
+  it('blocks a computer that has not taken the approval ticket of this device, and gives the reason of a refusal', () => {
+    const approvalTickets = new Map([['agent-1', 'Pixel 8']]);
+    const notEnrolled = new Set(['agent-1']);
+    const approvalRefused = new Map([['agent-1', 'device_removed_later' as const]]);
+
+    // The computer can be offline: the ticket waits on this device.
+    const held = agentEncryption(agent({ online: false }), facts({ pinned, approvalTickets }));
+    // The connection that carried the ticket got `device_not_enrolled`: not "removed".
+    const unread = agentEncryption(agent(), facts({ pinned, approvalTickets, notEnrolled }));
+    // After the refusal the computer answers `device_not_enrolled`: the reason says more.
+    const refused = agentEncryption(agent(), facts({ pinned, approvalRefused, notEnrolled }));
+
+    expect(held).toEqual({
+      kind: 'ticketHeld',
+      fingerprint: FINGERPRINT,
+      approverName: 'Pixel 8',
+      online: false,
+    });
+    expect(unread).toEqual({
+      kind: 'ticketUnread',
+      fingerprint: FINGERPRINT,
+      approverName: 'Pixel 8',
+    });
+    expect(refused).toEqual({
+      kind: 'approvalRefused',
+      fingerprint: FINGERPRINT,
+      reason: 'device_removed_later',
+    });
+    expect([held, unread, refused].map(isBlockingEncryption)).toEqual([true, true, true]);
+    // The ticket of a new approval takes the place of an older refusal.
+    expect(agentEncryption(agent(), facts({ pinned, approvalRefused, approvalTickets })).kind).toBe(
+      'ticketHeld',
+    );
   });
 
   it('says that the key changed only after three failed handshakes with an online computer', () => {

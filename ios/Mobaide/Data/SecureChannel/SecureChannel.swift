@@ -99,11 +99,17 @@ struct DeviceHello: Sendable, Equatable {
         return name.isEmpty ? fallbackName : String(name)
     }
 
+    /// The name rule of the hello: 1 to 100 code points, and none of the five
+    /// forbidden categories. The approval code and the sealed value use it too.
+    static func isValidName(_ name: String) -> Bool {
+        (1...SecureChannelWire.maxDeviceNameScalars).contains(name.unicodeScalars.count)
+            && !name.unicodeScalars.contains(where: isForbiddenInAName)
+    }
+
     func encoded() throws -> Data {
-        guard (1...SecureChannelWire.maxDeviceNameScalars).contains(name.unicodeScalars.count),
-              !name.unicodeScalars.contains(where: Self.isForbiddenInAName),
-              Self.platforms.contains(platform)
-        else { throw SecureChannelArgumentError("the device hello is not valid") }
+        guard Self.isValidName(name), Self.platforms.contains(platform) else {
+            throw SecureChannelArgumentError("the device hello is not valid")
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let payload = try encoder.encode(["name": name, "platform": platform])

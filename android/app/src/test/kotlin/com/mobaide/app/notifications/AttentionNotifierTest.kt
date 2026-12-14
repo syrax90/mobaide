@@ -77,7 +77,6 @@ class AttentionNotifierTest {
         session_id = "s1",
         reason = reason,
         agent_id = "agent-b",
-        title = "api refactor",
         request_id = "r:3:a1b2c3",
         request_tool_kind = "execute",
     )
@@ -202,8 +201,9 @@ class AttentionNotifierTest {
 
         val notification = shownAlert("agent-b")
         assertEquals("Studio Mac", notification.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString())
+        // Reason-only text: the user event passes the relay, so its title is never read.
         assertEquals(
-            "api refactor wants to run a command",
+            "A session wants to run a command",
             notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
         )
         assertEquals("r:3:a1b2c3", notifier.shownRequestId("agent-b", "s1"))

@@ -90,6 +90,16 @@ export function cleanDeviceName(raw: string): string {
   return cut === '' ? FALLBACK_DEVICE_NAME : cut;
 }
 
+/** The name rule of the device hello: 1 to 100 code points, none of the five categories. */
+export function isValidDeviceName(name: string): boolean {
+  const codePoints = [...name].length;
+  return (
+    codePoints >= 1 &&
+    codePoints <= MAX_DEVICE_NAME_CODE_POINTS &&
+    !FORBIDDEN_IN_A_NAME.test(name)
+  );
+}
+
 export function encodeDeviceHello(hello: DeviceHello): Bytes {
   const codePoints = [...hello.name].length;
   if (codePoints < 1 || codePoints > MAX_DEVICE_NAME_CODE_POINTS) {

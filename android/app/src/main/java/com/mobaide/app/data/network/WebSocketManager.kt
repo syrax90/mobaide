@@ -9,7 +9,9 @@ import com.mobaide.app.data.securechannel.Purpose
 import com.mobaide.app.data.securechannel.SecureConnectionParams
 import com.mobaide.app.data.securechannel.SecureDialer
 import com.mobaide.app.data.securechannel.SecureChannelBlockedException
+import com.mobaide.app.data.securechannel.SecureCloseCodes
 import com.mobaide.app.data.securechannel.SecureSocketOpener
+import com.mobaide.app.data.securechannel.StrictModeGate
 import com.mobaide.app.data.securechannel.isValidAgentId
 import com.mobaide.app.data.securechannel.isValidSessionId
 import com.mobaide.app.data.securechannel.secureRelayUrl
@@ -97,6 +99,13 @@ class WebSocketConnection(
      */
     private val openSocket: (url: String, listener: WebSocketListener) -> WebSocket =
         { url, listener -> client.newWebSocket(Request.Builder().url(url).build(), listener) },
+    /**
+     * How long the next attempt must wait before it opens anything, asked
+     * before each attempt: an agent in strict mode takes at most one plaintext
+     * try in 30 seconds, and an agent that has not answered the approval ticket
+     * of this device takes only the connection that brings the ticket.
+     */
+    private val holdMs: () -> Long = { 0L },
 ) {
     /**
      * Degrade uncaught coroutine exceptions to [WsEvent.Error] instead of
@@ -252,6 +261,16 @@ class WebSocketConnection(
     }
 
     private fun doConnect() {
+        val hold = try {
+            holdMs()
+        } catch (t: Throwable) {
+            0L
+        }
+        if (hold > 0) {
+            scheduleHeldAttempt(hold)
+            return
+        }
+
         // Catch URL provider throws so they don't escape the coroutine scope.
         val url = try {
             urlProvider()
@@ -363,6 +382,22 @@ class WebSocketConnection(
     }
 
     /**
+     * The attempt asks again after [holdMs]. A hold opened nothing, so it is
+     * no failure: the backoff stays as it is. The attempt that the hold
+     * replaced came after the backoff already.
+     */
+    private fun scheduleHeldAttempt(holdMs: Long) {
+        if (!shouldReconnect || !isAuthenticated()) return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(holdMs)
+            mutex.withLock {
+                if (shouldReconnect && isAuthenticated()) doConnect()
+            }
+        }
+    }
+
+    /**
      * Stop reconnecting and notify the caller that the server rejected
      * our credentials. Safe to call multiple times — the `onAuthFailure`
      * callback routes through [SessionManager.invalidateUserSession]
@@ -419,6 +454,51 @@ class WebSocketConnection(
     }
 }
 
+/**
+ * Watches one plaintext connection to [agentId] for strict mode: `4026` is a
+ * refusal (never an auth failure), and the first message means the agent
+ * serves plaintext. Every callback goes on to [inner] unchanged.
+ */
+private class StrictModeWatch(
+    private val agentId: String,
+    private val gate: StrictModeGate,
+    private val inner: WebSocketListener,
+) : WebSocketListener() {
+    @Volatile
+    private var served = false
+
+    override fun onOpen(webSocket: WebSocket, response: Response) = inner.onOpen(webSocket, response)
+
+    override fun onMessage(webSocket: WebSocket, text: String) {
+        markServed()
+        inner.onMessage(webSocket, text)
+    }
+
+    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+        markServed()
+        inner.onMessage(webSocket, bytes)
+    }
+
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        if (code == SecureCloseCodes.REQUIRED) gate.secureChannelRequired(agentId)
+        inner.onClosing(webSocket, code, reason)
+    }
+
+    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        if (code == SecureCloseCodes.REQUIRED) gate.secureChannelRequired(agentId)
+        inner.onClosed(webSocket, code, reason)
+    }
+
+    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+        inner.onFailure(webSocket, t, response)
+
+    private fun markServed() {
+        if (served) return
+        served = true
+        gate.plaintextServed(agentId)
+    }
+}
+
 class WebSocketManager(
     private val client: OkHttpClient,
     private val tokenStore: TokenStore,
@@ -443,6 +523,8 @@ class WebSocketManager(
      */
     private val secureDialer: SecureDialer? = null,
     private val secureSockets: SecureSocketOpener? = null,
+    /** Hears the strict mode refusals of the plaintext routes and paces their retries. */
+    private val strictModeGate: StrictModeGate? = null,
 ) {
     // Weak: a connection that its owner dropped needs no reconnect.
     private val agentConnections: MutableSet<WebSocketConnection> =
@@ -487,10 +569,13 @@ class WebSocketManager(
         // under the connection's mutex, so this slot holds the secure values
         // of the URL that the provider returned last.
         val secureAttempt = AtomicReference<SecureConnectionParams?>(null)
+        // The agent of the plaintext URL that the provider returned last.
+        val plaintextAgent = AtomicReference<String?>(null)
         // Use an anonymous function instead of a lambda so early `return null`
         // exits only the URL provider (not the enclosing function).
         val provider: () -> String? = fun(): String? {
             secureAttempt.set(null)
+            plaintextAgent.set(null)
             if (!sessionManager.isLoggedIn()) return null
 
             if (tokenStore.isAccessTokenExpiringSoon()) {
@@ -504,14 +589,15 @@ class WebSocketManager(
 
             val serverUrl = tokenStore.getRelayServerUrl() ?: return null
             val agentId = tokenStore.getAgentId()?.takeIf(::isValidAgentId) ?: return null
-            return agentSocketUrl(route, serverUrl, agentId, token, secureAttempt)
+            return agentSocketUrl(route, serverUrl, agentId, token, secureAttempt, plaintextAgent)
         }
 
         return WebSocketConnection(
             client = client,
             sessionManager = sessionManager,
             urlProvider = provider,
-            openSocket = agentSocketOpener(secureAttempt),
+            openSocket = agentSocketOpener(secureAttempt, plaintextAgent),
+            holdMs = agentSocketHold { tokenStore.getAgentId() },
         ).also(agentConnections::add)
     }
 
@@ -535,12 +621,14 @@ class WebSocketManager(
     ): WebSocketConnection {
         val route = AgentSocketRoute.of("ws/events")
         val secureAttempt = AtomicReference<SecureConnectionParams?>(null)
+        val plaintextAgent = AtomicReference<String?>(null)
         val provider: () -> String? = {
             secureAttempt.set(null)
+            plaintextAgent.set(null)
             val serverUrl = tokenStore.getRelayServerUrl()
             val accessToken = if (sessionManager.isLoggedIn() && isValidAgentId(agentId)) token() else null
             val url = if (serverUrl != null && accessToken != null) {
-                agentSocketUrl(route, serverUrl, agentId, accessToken, secureAttempt)
+                agentSocketUrl(route, serverUrl, agentId, accessToken, secureAttempt, plaintextAgent)
             } else {
                 null
             }
@@ -552,7 +640,8 @@ class WebSocketManager(
             sessionManager = sessionManager,
             urlProvider = provider,
             onAuthFailure = { onStopped(true) },
-            openSocket = agentSocketOpener(secureAttempt),
+            openSocket = agentSocketOpener(secureAttempt, plaintextAgent),
+            holdMs = agentSocketHold { agentId },
         ).also { otherAgentConnections[it] = agentId }
     }
 
@@ -568,6 +657,7 @@ class WebSocketManager(
         agentId: String,
         token: String,
         secureAttempt: AtomicReference<SecureConnectionParams?>,
+        plaintextAgent: AtomicReference<String?>,
     ): String? {
         // A session ID that could change the shape of the route opens nothing.
         if (route is AgentSocketRoute.Session && !isValidSessionId(route.sessionId)) return null
@@ -592,19 +682,47 @@ class WebSocketManager(
         val url = "$wsScheme://$host/${route.plaintextRelayPath(agentId)}"
 
         val separator = if (url.contains("?")) "&" else "?"
+        plaintextAgent.set(agentId)
         return "$url${separator}token=$token"
     }
 
-    /** Opens the socket of an attempt: a secure connection when [agentSocketUrl] chose one. */
+    /**
+     * Opens the socket of an attempt: a secure connection when [agentSocketUrl]
+     * chose one, else a plaintext one that [StrictModeWatch] watches.
+     */
     private fun agentSocketOpener(
         secureAttempt: AtomicReference<SecureConnectionParams?>,
+        plaintextAgent: AtomicReference<String?>,
     ): (String, WebSocketListener) -> WebSocket = { url, listener ->
         val request = Request.Builder().url(url).build()
         val secure = secureAttempt.getAndSet(null)
-        if (secure != null && secureSockets != null) {
-            secureSockets.open(client, request, secure, listener)
-        } else {
-            client.newWebSocket(request, listener)
+        val plaintextAgentId = plaintextAgent.getAndSet(null)
+        when {
+            secure != null && secureSockets != null -> secureSockets.open(client, request, secure, listener)
+            plaintextAgentId != null && strictModeGate != null ->
+                client.newWebSocket(request, StrictModeWatch(plaintextAgentId, strictModeGate, listener))
+            else -> client.newWebSocket(request, listener)
+        }
+    }
+
+    /** The `holdMs` of one connection to the agent that [agentId] names at each attempt. */
+    private fun agentSocketHold(agentId: () -> String?): () -> Long {
+        // The waits of the current ticket hold so far. Read and written only
+        // in holdMs, which runs under the connection's mutex.
+        var ticketHolds = 0
+        return {
+            agentId()?.takeIf(::isValidAgentId)?.let { id ->
+                // Pairing order: the requests connection brings the approval
+                // ticket first, and no other connection opens before its result.
+                if (secureDialer?.holdsApprovalTicket(id) == true) {
+                    // The end of the ticket reconnects at once, so a long hold can ask less often.
+                    (TICKET_HOLD_MS shl ticketHolds.coerceAtMost(5)).coerceAtMost(TICKET_HOLD_MAX_MS)
+                        .also { ticketHolds++ }
+                } else {
+                    ticketHolds = 0
+                    strictModeGate?.claimPlaintextTry(id)
+                }
+            } ?: 0L
         }
     }
 
@@ -712,5 +830,15 @@ class WebSocketManager(
                 )
             },
         )
+    }
+
+    private companion object {
+        /**
+         * A connection that waits for the answer to an approval ticket asks
+         * again after this time first; each next wait doubles, up to
+         * [TICKET_HOLD_MAX_MS].
+         */
+        const val TICKET_HOLD_MS = 1_000L
+        const val TICKET_HOLD_MAX_MS = 30_000L
     }
 }

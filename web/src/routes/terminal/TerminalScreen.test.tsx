@@ -185,6 +185,18 @@ vi.mock('../../api/agentCapabilities', () => ({
   },
 }));
 
+// The approval flow itself is not under test here: only that its dialog
+// outlives the strict-mode notice that opened it.
+vi.mock('../pair/RequestApproval', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../pair/RequestApproval')>();
+  const { createElement } = await import('react');
+  return {
+    ...actual,
+    RequestApprovalDialog: () =>
+      createElement('div', { role: 'dialog', 'aria-label': 'Get approval' }),
+  };
+});
+
 /** The agent's `GET /api/voice/status`, read once `capabilities.voice` is advertised. */
 const voice = vi.hoisted(() => ({ status: null as VoiceStatus | null }));
 
@@ -217,6 +229,8 @@ const { voiceStatusSchema } = await import('../../protocol/dto/voice');
 const { markSessionsSynced, resetSessionsSynced } = await import(
   '../../realtime/__testing__/sessionsSynced'
 );
+const { useSecureChannelStore } = await import('../../securechannel/runtime');
+const { forgetStrictRefusals, noteStrictRefusal } = await import('../../securechannel/strictMode');
 
 const toastKinds = (): string[] =>
   useToastStore.getState().toasts.map((toast) => toast.kind);
@@ -1056,5 +1070,32 @@ describe('TerminalScreen sessions panel', () => {
     expect(docked(container)).not.toBeNull();
     expect(toggle()).toHaveAttribute('aria-expanded', 'true');
     expect(toggle()).not.toHaveFocus();
+  });
+});
+
+describe('TerminalScreen strict mode', () => {
+  afterEach(() => {
+    forgetStrictRefusals(null);
+    useSecureChannelStore.setState({ keys: 'loading', pinned: new Map() });
+  });
+
+  it('keeps the approval dialog open when the approval pins the computer', async () => {
+    // The approval pins the computer, and the strict-mode notice that offered
+    // it goes away. The dialog must stay: the flow still asks its questions
+    // and shows its last step from there.
+    useSecureChannelStore.setState({ keys: 'ready' });
+    noteStrictRefusal('a1');
+    acquireTerminal('a1', 's1');
+    renderTerminal();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve from another device' }));
+    expect(screen.getByRole('dialog', { name: 'Get approval' })).toBeInTheDocument();
+
+    act(() => {
+      useSecureChannelStore.setState({ pinned: new Map([['a1', 'fingerprint']]) });
+    });
+
+    expect(screen.queryByRole('button', { name: 'Approve from another device' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Get approval' })).toBeInTheDocument();
   });
 });

@@ -76,6 +76,12 @@ export function closePolicyFor(
         ? { reconnect: true, terminal: null, clearAgentToken: true }
         : RECONNECT;
 
+    // PROTOCOL.md "Secure channel strict mode": the agent takes only secure
+    // connections. Not an auth failure, so the token and the keys stay; the
+    // channel's target spaces the plaintext tries to one in 30 s.
+    case WS_CLOSE.secureChannelRequired:
+      return RECONNECT;
+
     // 4011 admin force-disconnect, 4012 agent transient offline (the ordinary
     // attach-to-an-offline-agent case, which must stay quiet), 1013 relay
     // "agent busy", 4013 stream desync (the reconnect replays the screen), 1000

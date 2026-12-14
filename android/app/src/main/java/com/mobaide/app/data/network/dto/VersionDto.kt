@@ -214,6 +214,17 @@ private fun VersionInfoResponse.agentSettingsCapability(key: String): Boolean = 
         ?.let { !it.isString && it.booleanOrNull == true }
 }.getOrNull() == true
 
+/**
+ * `capabilities.custom_agent_types.local`: the agent keeps its own custom
+ * agent types (`/api/custom-agent-types`). Explicit JSON `true` only; any
+ * other agent uses the account list of the relay.
+ */
+fun VersionInfoResponse.customAgentTypesLocal(): Boolean = runCatching {
+    (capabilities["custom_agent_types"] as? JsonObject)
+        ?.get("local")?.jsonPrimitive
+        ?.let { !it.isString && it.booleanOrNull == true }
+}.getOrNull() == true
+
 /** `capabilities.fs.<key>`, with [gitCapability]'s explicit-JSON-`true` rule. */
 fun VersionInfoResponse.fsCapability(key: String): Boolean = runCatching {
     capabilities["fs"]?.jsonObject

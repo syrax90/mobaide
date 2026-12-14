@@ -1,6 +1,7 @@
 package com.mobaide.app.ui.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +46,12 @@ import androidx.compose.material3.Text
 import com.mobaide.app.ui.common.pixel.PixelTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.mobaide.app.ui.common.pixel.PixelAlertDialog
+import com.mobaide.app.ui.common.pixel.PixelTextButton
+import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -69,6 +76,7 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var confirmLogout by remember { mutableStateOf(false) }
 
     PixelScaffold(
         topBar = {
@@ -175,8 +183,12 @@ fun SettingsScreen(
             PixelButton(
                 style = PixelButtonStyle.Danger,
                 onClick = {
-                    viewModel.logout()
-                    onLogout()
+                    if (viewModel.logoutLosesEncryption()) {
+                        confirmLogout = true
+                    } else {
+                        viewModel.logout()
+                        onLogout()
+                    }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -197,6 +209,43 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(16.dp),
+            )
+        }
+
+        if (confirmLogout) {
+            PixelAlertDialog(
+                onDismissRequest = { confirmLogout = false },
+                title = { Text(SecureChannelCopy.LOGOUT_TITLE) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(SecureChannelCopy.LOGOUT_TEXT)
+                        if (uiState.waitingOrders > 0) {
+                            Text(
+                                text = SecureChannelCopy.logoutOrders(uiState.waitingOrders),
+                                modifier = Modifier.testTag("logout_waiting_orders"),
+                            )
+                            Text(SecureChannelCopy.LOGOUT_OTHER_WAY)
+                        }
+                    }
+                },
+                confirmButton = {
+                    PixelButton(
+                        text = SecureChannelCopy.LOGOUT_CONFIRM,
+                        onClick = {
+                            confirmLogout = false
+                            viewModel.logout()
+                            onLogout()
+                        },
+                        style = PixelButtonStyle.Danger,
+                        modifier = Modifier.testTag("logout_confirm"),
+                    )
+                },
+                dismissButton = {
+                    PixelTextButton(onClick = { confirmLogout = false }) { Text(SecureChannelCopy.CANCEL) }
+                },
             )
         }
 

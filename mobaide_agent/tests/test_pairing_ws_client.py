@@ -575,7 +575,7 @@ class TestWaitForClaimWebSocketsConnectKwargs:
     arguments threaded into ``websockets.connect``.
 
     The python-websockets default is also ~20 s, but the workspace's
-    pyproject.toml only constrains ``websockets>=13.0`` — a later
+    pyproject.toml only constrains ``websockets>=14.0`` — a later
     library version that changes the default would silently regress
     the WS-keepalive contract the agent relies on to surface
     Cloudflare-style idle drops as ``ConnectionClosedError`` within

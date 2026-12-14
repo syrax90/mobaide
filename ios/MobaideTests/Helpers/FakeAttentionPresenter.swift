@@ -157,14 +157,12 @@ func makeOtherAttention(
     agentId: String = "agent-2",
     sessionId: String = "s9",
     reason: String = "turn_finished",
-    exitReason: String? = nil,
     requestId: String? = nil
 ) -> SessionAttentionUserEvent {
     SessionAttentionUserEvent(
         session_id: sessionId,
         reason: reason,
         agent_id: agentId,
-        exit_reason: exitReason,
         request_id: requestId
     )
 }

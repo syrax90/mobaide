@@ -19,11 +19,15 @@ private struct ConnectionsContent: View {
     @State private var model: ConnectionsModel
     @State private var confirmSignOut = false
     @State private var pendingRemoval: ConnectionStore.ConnectionProfile?
+    private let keyring: SecureChannelKeyring
+    private let orderQueue: SecureOrderQueue
 
     @Environment(Router.self) private var router
     @Environment(\.mobaideColors) private var colors
 
     init(container: AppContainer) {
+        keyring = container.secureChannelKeyring
+        orderQueue = container.secureOrderQueue
         _model = State(initialValue: ConnectionsModel(
             connectionStore: container.connectionStore,
             tokenStore: container.tokenStore,
@@ -145,7 +149,12 @@ private struct ConnectionsContent: View {
 
     private var signOutMessage: String {
         let owner = model.email.map { "Saved connections belong to \($0)." } ?? "Saved connections belong to this account."
-        return "\(owner) To connect with another account, log out first. Logging out removes the saved connections from this device."
+        let base = "\(owner) To connect with another account, log out first. Logging out removes the saved connections from this device."
+        // Unreadable keys or queue count as none, as on the Settings screen.
+        let waiting = keyring.userId.flatMap { try? orderQueue.allEntries(userId: $0).count } ?? 0
+        guard (try? keyring.pinnedAgentKeys())?.isEmpty == false || waiting > 0 else { return base }
+        let detail = "\(base) \(SecureChannelCopy.logoutDetail)"
+        return WaitingOrdersCopy.signOutAddition(waiting).map { "\(detail)\n\n\($0)" } ?? detail
     }
 
     private func subtitle(for profile: ConnectionStore.ConnectionProfile) -> String {

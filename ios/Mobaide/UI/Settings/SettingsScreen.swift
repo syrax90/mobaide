@@ -18,6 +18,11 @@ private struct SettingsContent: View {
     @State private var deleteModel: DeleteAccountModel
     private let displayStore: TerminalDisplayStore
     private let themeStore: ThemeStore
+    private let keyring: SecureChannelKeyring
+    private let orderQueue: SecureOrderQueue
+    @State private var confirmLogout = false
+    /// The orders that wait in the queue of the account when the question opened.
+    @State private var logoutWaitingOrders = 0
 
     @Environment(\.mobaideColors) private var colors
 
@@ -35,6 +40,8 @@ private struct SettingsContent: View {
         ))
         displayStore = container.terminalDisplayStore
         themeStore = container.themeStore
+        keyring = container.secureChannelKeyring
+        orderQueue = container.secureOrderQueue
     }
 
     var body: some View {
@@ -91,8 +98,26 @@ private struct SettingsContent: View {
             }
             .pixelFormSection()
             Section {
-                Button("Log out") { Task { await model.logout() } }
-                    .buttonStyle(.pixelBlock)
+                Button("Log out") {
+                    // Unreadable keys or queue count as none: the sign-out goes on as before.
+                    logoutWaitingOrders = keyring.userId.flatMap { try? orderQueue.allEntries(userId: $0).count } ?? 0
+                    if (try? keyring.pinnedAgentKeys())?.isEmpty == false || logoutWaitingOrders > 0 {
+                        confirmLogout = true
+                    } else {
+                        Task { await model.logout() }
+                    }
+                }
+                .buttonStyle(.pixelBlock)
+                .alert(SecureChannelCopy.logoutTitle, isPresented: $confirmLogout) {
+                    Button("Log out", role: .destructive) { Task { await model.logout() } }
+                    Button(SecureChannelCopy.cancel, role: .cancel) {}
+                } message: {
+                    Text(
+                        [SecureChannelCopy.logoutDetail, WaitingOrdersCopy.signOutAddition(logoutWaitingOrders)]
+                            .compactMap { $0 }
+                            .joined(separator: "\n\n")
+                    )
+                }
             }
             .listRowBackground(Color.clear)
             Section {

@@ -12,6 +12,8 @@ import com.mobaide.app.data.local.ThemeMode
 import com.mobaide.app.data.repository.AuthRepository
 import com.mobaide.app.data.repository.DeleteAccountResult
 import com.mobaide.app.data.repository.DeletionMode
+import com.mobaide.app.data.securechannel.SecureChannelManager
+import com.mobaide.app.data.securechannel.SecureOrders
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +28,8 @@ data class SettingsUiState(
     val terminalDisplayMode: TerminalDisplayMode = TerminalDisplayMode.Static,
     val terminalStaticColumns: Int = TERMINAL_STATIC_COLUMNS_DEFAULT,
     val deleteDialog: DeleteAccountDialogState = DeleteAccountDialogState.Hidden,
+    /** The orders of this account that have not reached their computers: a sign-out loses them. */
+    val waitingOrders: Int = 0,
 )
 
 /**
@@ -76,6 +80,8 @@ sealed interface DeleteAccountDialogState {
 class SettingsViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val preferencesStore: PreferencesStore,
+    private val secureChannelManager: SecureChannelManager,
+    secureOrders: SecureOrders,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -101,6 +107,11 @@ class SettingsViewModel @Inject constructor(
                 _uiState.update { it.copy(terminalStaticColumns = cols) }
             }
         }
+        viewModelScope.launch {
+            secureOrders.waitingOrders().collect { orders ->
+                _uiState.update { it.copy(waitingOrders = orders.size) }
+            }
+        }
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -115,6 +126,13 @@ class SettingsViewModel @Inject constructor(
         val clamped = columns.coerceIn(TERMINAL_STATIC_COLUMNS_MIN, TERMINAL_STATIC_COLUMNS_MAX)
         viewModelScope.launch { preferencesStore.setTerminalStaticColumns(clamped) }
     }
+
+    /**
+     * True when the signed-in account has a pinned computer on this device, or
+     * orders that wait for their computers: a sign-out deletes both.
+     */
+    fun logoutLosesEncryption(): Boolean =
+        secureChannelManager.snapshot.value.pins.isNotEmpty() || _uiState.value.waitingOrders > 0
 
     fun logout() {
         authRepository.userLogout()

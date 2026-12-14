@@ -31,6 +31,8 @@ from .envelope import (
     CH_CONTROL,
     CH_SESSION_IO,
     SECURE_CHANNEL_MIN_PROTOCOL_VERSION,
+    SECURE_CHANNEL_REQUIRED_CLOSE_CODE,
+    SECURE_CHANNEL_REQUIRED_REASON,
     encode,
 )
 from .routing import (
@@ -100,6 +102,47 @@ def notify_plaintext_streams(routing: RoutingTable, agent_id: str) -> None:
         )
 
 
+_strict_close_tasks: set[asyncio.Task] = set()
+
+
+def close_plaintext_for_strict_agent(routing: RoutingTable, agent_id: str) -> int:
+    """Close every plaintext connection of an agent in strict mode.
+
+    The agent would refuse what they carry, and the close code tells the
+    device why, so it does not wait in silence. The clients leave routing at
+    once; each close runs aside with a time limit, because a peer that stopped
+    reading can hold a close frame, and the caller is the agent tunnel reader.
+    """
+    clients = routing.take_plaintext_mobiles(agent_id)
+    if not clients:
+        return 0
+    logger.info(
+        "relay.strict_mode.plaintext_closed agent=%s count=%d", agent_id, len(clients)
+    )
+    notify_plaintext_streams(routing, agent_id)
+    for client in clients:
+        task = asyncio.create_task(
+            _close_bounded(
+                client.websocket,
+                SECURE_CHANNEL_REQUIRED_CLOSE_CODE,
+                SECURE_CHANNEL_REQUIRED_REASON,
+            ),
+            name="relay-strict-close",
+        )
+        _strict_close_tasks.add(task)
+        task.add_done_callback(_strict_close_tasks.discard)
+    return len(clients)
+
+
+async def _close_bounded(websocket: WebSocket, code: int, reason: str) -> None:
+    try:
+        await asyncio.wait_for(
+            websocket.close(code=code, reason=reason), timeout=_DESYNC_CLOSE_TIMEOUT_S
+        )
+    except Exception:
+        pass
+
+
 def _unregister_plaintext(
     routing: RoutingTable, agent_id: str, channel_key: str, client: MobileClient
 ) -> None:
@@ -132,7 +175,7 @@ def _request_events_snapshot(routing: RoutingTable, agent_id: str) -> None:
 
 
 async def _validate_mobile_connection(
-    websocket: WebSocket, agent_id: str
+    websocket: WebSocket, agent_id: str, *, plaintext: bool = True
 ) -> MobileTokenPayload | None:
     """Authenticate and validate pairing. Returns the token payload or None on failure."""
     try:
@@ -154,6 +197,13 @@ async def _validate_mobile_connection(
         await websocket.close(
             code=WS_CLOSE_AGENT_TRANSIENT_OFFLINE,
             reason="Agent is offline",
+        )
+        return None
+    agent = routing.get_agent(agent_id)
+    if plaintext and agent is not None and agent.strict_mode:
+        await websocket.close(
+            code=SECURE_CHANNEL_REQUIRED_CLOSE_CODE,
+            reason=SECURE_CHANNEL_REQUIRED_REASON,
         )
         return None
 

@@ -6,22 +6,56 @@
       "wire": {
         "name": "mobaide-agent",
         "server_version": "0.2.1",
-        "protocol_versions": [6],
+        "protocol_versions": [
+          6
+        ],
         "min_client_version": 6,
         "capabilities": {
           "cli": {
-            "claude": { "available": true, "models": ["opus", "sonnet"] },
+            "claude": {
+              "available": true,
+              "models": [
+                "opus",
+                "sonnet"
+              ]
+            },
             "codex": {
               "available": false,
               "models": [],
               "model_details": [
-                { "id": "gpt-5.6-sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"], "default_effort": "low" },
-                { "id": "gpt-5.4-mini", "efforts": ["low"] }
+                {
+                  "id": "gpt-5.6-sol",
+                  "efforts": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                    "ultra"
+                  ],
+                  "default_effort": "low"
+                },
+                {
+                  "id": "gpt-5.4-mini",
+                  "efforts": [
+                    "low"
+                  ]
+                }
               ]
             },
-            "antigravity": { "available": true, "models_pending": true }
+            "antigravity": {
+              "available": true,
+              "models_pending": true
+            }
           },
-          "extra": [1, "two", null, { "nested": true }]
+          "extra": [
+            1,
+            "two",
+            null,
+            {
+              "nested": true
+            }
+          ]
         },
         "latest_agent_version": "0.2.2"
       }
@@ -31,10 +65,29 @@
       "wire": {
         "name": "mobaide_agent",
         "server_version": "0.3.14",
-        "protocol_versions": [6, 7],
+        "protocol_versions": [
+          6,
+          7
+        ],
         "min_client_version": 6,
         "capabilities": {
-          "voice": { "dictation": true, "sample_rate": 16000, "max_seconds": 120, "max_chunk_bytes": 65536, "cleanup": true, "cleanup_kinds": ["claude", "codex", "antigravity", "opencode", "copilot", "cursor", "junie", "pi"] }
+          "voice": {
+            "dictation": true,
+            "sample_rate": 16000,
+            "max_seconds": 120,
+            "max_chunk_bytes": 65536,
+            "cleanup": true,
+            "cleanup_kinds": [
+              "claude",
+              "codex",
+              "antigravity",
+              "opencode",
+              "copilot",
+              "cursor",
+              "junie",
+              "pi"
+            ]
+          }
         },
         "latest_agent_version": "0.3.14"
       }
@@ -44,9 +97,22 @@
       "wire": {
         "name": "mobaide_agent",
         "server_version": "0.3.23",
-        "protocol_versions": [6, 7],
+        "protocol_versions": [
+          6,
+          7
+        ],
         "min_client_version": 6,
-        "capabilities": { "chat": { "claude": { "resume": true }, "codex": { "resume": true, "live": true } } },
+        "capabilities": {
+          "chat": {
+            "claude": {
+              "resume": true
+            },
+            "codex": {
+              "resume": true,
+              "live": true
+            }
+          }
+        },
         "latest_agent_version": "0.3.23"
       }
     },
@@ -55,13 +121,38 @@
       "wire": {
         "name": "mobaide_agent",
         "server_version": "0.3.30",
-        "protocol_versions": [6, 7],
+        "protocol_versions": [
+          6,
+          7
+        ],
         "min_client_version": 6,
         "capabilities": {
-          "cli": { "claude": { "available": true }, "codex": { "available": true }, "pi": { "available": false } },
+          "cli": {
+            "claude": {
+              "available": true
+            },
+            "codex": {
+              "available": true
+            },
+            "pi": {
+              "available": false
+            }
+          },
           "autoscan": {
-            "sources": ["linear", "github"],
-            "clis": ["claude", "codex", "antigravity", "opencode", "copilot", "cursor", "junie", "pi"],
+            "sources": [
+              "linear",
+              "github"
+            ],
+            "clis": [
+              "claude",
+              "codex",
+              "antigravity",
+              "opencode",
+              "copilot",
+              "cursor",
+              "junie",
+              "pi"
+            ],
             "github_setup": true
           }
         },
@@ -73,7 +164,10 @@
       "wire": {
         "name": "mobaide_agent",
         "server_version": "0.3.40",
-        "protocol_versions": [6, 7],
+        "protocol_versions": [
+          6,
+          7
+        ],
         "min_client_version": 6,
         "capabilities": {
           "agent_settings": {
@@ -89,12 +183,20 @@
       "wire": {
         "name": "mobaide_agent",
         "server_version": "0.3.45",
-        "protocol_versions": [6, 7],
+        "protocol_versions": [
+          6,
+          7
+        ],
         "min_client_version": 6,
         "capabilities": {
           "cli": {
-            "claude": { "available": true },
-            "codex": { "available": true, "auto_review": true }
+            "claude": {
+              "available": true
+            },
+            "codex": {
+              "available": true,
+              "auto_review": true
+            }
           }
         },
         "latest_agent_version": "0.3.45"
@@ -102,8 +204,42 @@
     },
     {
       "name": "missing_capabilities_defaults_to_empty_object",
-      "wire": { "name": "central", "server_version": "1.0.0", "protocol_versions": [6], "min_client_version": 6 },
-      "decoded_canonical": { "name": "central", "server_version": "1.0.0", "protocol_versions": [6], "min_client_version": 6, "capabilities": {} }
+      "wire": {
+        "name": "central",
+        "server_version": "1.0.0",
+        "protocol_versions": [
+          6
+        ],
+        "min_client_version": 6
+      },
+      "decoded_canonical": {
+        "name": "central",
+        "server_version": "1.0.0",
+        "protocol_versions": [
+          6
+        ],
+        "min_client_version": 6,
+        "capabilities": {}
+      }
+    },
+    {
+      "name": "custom_agent_types_capability",
+      "wire": {
+        "name": "mobaide_agent",
+        "server_version": "0.3.50",
+        "protocol_versions": [
+          6,
+          7,
+          8
+        ],
+        "min_client_version": 6,
+        "capabilities": {
+          "custom_agent_types": {
+            "local": true
+          }
+        },
+        "latest_agent_version": "0.3.50"
+      }
     }
   ]
 }

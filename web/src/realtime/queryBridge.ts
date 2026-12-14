@@ -62,6 +62,8 @@ import { applySessionGitJobEvent } from './sessionGitJobCache';
 import { applySessionModeOrderEvent } from './sessionModeOrderCache';
 import { applyVoiceSnapshot } from './voiceCache';
 import { applyAgentSettingsSnapshot } from './agentSettingsCache';
+import { applyAgentCustomTypesSnapshot } from './customAgentTypesCache';
+import { useSecureChannelStore } from '../securechannel/runtime';
 import { markSessionsSnapshotApplied } from './sessionsSyncStore';
 import {
   agentOrderUpdatedSchema,
@@ -370,6 +372,29 @@ export function applyAgentEventEnvelope(
         keys: [queryKeys.agentSettings(agentId)],
       };
     }
+    // The computer's own custom agent types: the whole list, written. The
+    // account list's `custom_type.*` events on the user channel stay for
+    // agents without the capability.
+    case 'custom_agent_types.changed': {
+      const outcome = applyAgentCustomTypesSnapshot(client, agentId, envelope.payload);
+      if (outcome === 'dropped') return { kind: 'dropped' };
+      return {
+        kind: 'patched',
+        type: envelope.type,
+        keys: [queryKeys.agentCustomAgentTypes(agentId)],
+      };
+    }
+    // A pointer, never data: the list is read again over the request channel.
+    // The agent sends it on secure connections only, and the events of a
+    // computer that this account pinned travel only on the secure channel.
+    case 'secure_devices.changed': {
+      if (!useSecureChannelStore.getState().pinned.has(agentId)) {
+        return { kind: 'ignored', type: envelope.type };
+      }
+      const keys = [queryKeys.secureDevices(agentId)];
+      invalidate(client, keys);
+      return { kind: 'invalidated', type: envelope.type, keys };
+    }
     default:
       return { kind: 'ignored', type: envelope.type };
   }
@@ -428,5 +453,6 @@ export function refreshOnAgentEventsConnect(client: QueryClient, agentId: string
     queryKeys.gitItemsRoot(agentId),
     queryKeys.sessionGitRoot(agentId),
     queryKeys.autoscan(agentId),
+    queryKeys.secureDevices(agentId),
   ]);
 }

@@ -2,7 +2,6 @@ import { type ReactNode, type Ref, useCallback, useEffect, useRef, useState } fr
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
 import { type Agent, listAgents } from '../../api/agentRepository';
-import { listCustomAgentTypes } from '../../api/customAgentTypeRepository';
 import { listSessions } from '../../api/sessionRepository';
 import { listWorkspaces, type WorkspaceInfo } from '../../api/workspaceRepository';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
@@ -31,6 +30,7 @@ import {
 } from '../sessions/sessionDisplay';
 import { newSessionPath, terminalPath } from '../sessions/terminalPath';
 import { useStopSession } from '../sessions/useStopSession';
+import { useCustomAgentTypes } from '../sessions/useCustomAgentTypes';
 import {
   useOrderedAgents,
   useOrderedWorkspaces,
@@ -98,17 +98,11 @@ export function SessionsPanel({
   handOff = null,
   onPrepareSession,
 }: SessionsPanelProps) {
-  const customTypes = useQuery({
-    queryKey: queryKeys.customAgentTypes(),
-    queryFn: listCustomAgentTypes,
-    ...wsBackedQueryOptions,
-  });
   const agents = useQuery({
     queryKey: queryKeys.agents(),
     queryFn: listAgents,
     ...wsBackedQueryOptions,
   });
-  const names = customTypeNameMap(customTypes.data);
 
   // The account's order (online first, then the user's own order), so the
   // tree does not reshuffle as the user moves between agents. The agent on
@@ -207,7 +201,6 @@ export function SessionsPanel({
                 current={id === agentId}
                 sessionId={sessionId}
                 docked={docked}
-                names={names}
                 handOff={id === agentId ? handOff : null}
                 onPrepareSession={onPrepareSession}
                 onClose={onClose}
@@ -334,7 +327,6 @@ interface AgentNodeProps {
   /** The session on screen; a row of another agent never matches it. */
   sessionId: string;
   docked: boolean;
-  names: ReadonlyMap<string, string>;
   handOff: { departing: DepartingSession | null } | null;
   onPrepareSession?: (session: SessionResponse) => void;
   onClose: () => void;
@@ -351,7 +343,6 @@ function AgentNode({
   current,
   sessionId,
   docked,
-  names,
   handOff,
   onPrepareSession,
   onClose,
@@ -376,6 +367,9 @@ function AgentNode({
     ...wsBackedQueryOptions,
   });
   const block = useAgentBlock(agentId);
+  // Each computer names its own custom types.
+  const customTypes = useCustomAgentTypes(agentId, { enabled: synced });
+  const names = customTypeNameMap(customTypes.types);
   const collapsed = useSessionsPanelStore((state) => state.collapsed);
   const toggleCollapsed = useSessionsPanelStore((state) => state.toggleCollapsed);
   const setLastUsedSession = useLastSessionStore((state) => state.setLastUsedSession);

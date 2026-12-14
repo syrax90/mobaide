@@ -55,19 +55,14 @@ class AttentionNotifier @Inject constructor(
     }
 
     /**
-     * An alert of another paired computer, from the slim user-event. It has
-     * no request title (the event never carries one). A permission alert that
-     * names its request offers Allow and Deny: the agent names one only when
-     * Allow and Deny can answer it, and the answer goes to that computer.
+     * An alert of another paired computer, from the wake notice of the user
+     * events: the reason-only text, which names no session. A permission
+     * alert that names its request offers Allow and Deny: the agent names one
+     * only when Allow and Deny can answer it, and the answer goes to that
+     * computer.
      */
     fun notifyOtherComputer(event: SessionAttentionUserEvent) {
-        val content = attentionContent(
-            reason = event.reason,
-            label = attentionLabel(event.title, event.workspace_name, event.kind, event.kind_label),
-            exitReason = event.exit_reason,
-            requestToolKind = event.request_tool_kind,
-            requestTitle = null,
-        ) ?: return
+        val content = anonymousAttentionContent(event.reason, event.request_tool_kind) ?: return
         val requestId = event.request_id?.takeIf { event.reason == "awaiting_permission" && it.isNotBlank() }
         post(event.agent_id, event.session_id, content.first, content.second, requestId)
     }
@@ -263,6 +258,20 @@ class AttentionNotifier @Inject constructor(
             }
             else -> null
         }
+
+        /**
+         * The alert for a session with no row (PROTOCOL.md "Secure channel
+         * alerts"), from the reason and the tool kind only. Mirrors web
+         * `anonymousAttentionContent`.
+         */
+        internal fun anonymousAttentionContent(reason: String?, requestToolKind: String?): Pair<String, String>? =
+            if (reason == "ended") {
+                "Session ended" to "A session ended"
+            } else {
+                attentionContent(reason, ANONYMOUS_LABEL, exitReason = null, requestToolKind, requestTitle = null)
+            }
+
+        private const val ANONYMOUS_LABEL = "A session"
 
         /**
          * "<label> wants to run a command", then the request's title on a

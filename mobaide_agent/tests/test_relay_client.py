@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from websockets.exceptions import ConnectionClosedError
 from websockets.protocol import State
 
 from mobaide.relay.client import (
@@ -30,6 +31,8 @@ from mobaide.relay.client import (
     MAX_VERSION_PROXY_TASKS,
     UNKNOWN_SESSION_NOTIFY_CAP,
     RelayClient,
+    RelayReadTimeout,
+    _TunnelConnection,
     _STATE_MAP,
     _attention_user_event,
     _state_frame,
@@ -3794,103 +3797,240 @@ class TestConnectLoopStabilityBackoff:
         assert all(base <= s <= max_delay for s in sleeps)
 
 
-class _FakeTunnel:
-    """Hand-written tunnel: ``recv`` yields each scripted frame after its
-    delay, then closes cleanly — or, with ``silent=True``, never returns,
-    like a half-open socket whose peer vanished."""
+_real_sleep = asyncio.sleep
 
-    def __init__(
-        self, frames=(), *, silent: bool = False, stuck_send: bool = False,
-    ):
-        self._frames = list(frames)
-        self._silent = silent
-        self._stuck_send = stuck_send
-        self.sent: list[bytes | str] = []
+
+class _FakeClock:
+    """Stands in for ``time.monotonic`` and ``asyncio.sleep``: time moves
+    only when the test calls :meth:`advance`, so no test waits on a real
+    clock."""
+
+    def __init__(self):
+        self.now = 0.0
+        self._sleepers: list[tuple[float, asyncio.Future]] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, delay, result=None):
+        if delay <= 0:
+            await _real_sleep(0)
+            return result
+        wake = asyncio.get_running_loop().create_future()
+        self._sleepers.append((self.now + delay, wake))
+        await wake
+        return result
+
+    async def advance(self, seconds: float) -> None:
+        """Move one second at a time and let the tasks woken at each second run."""
+        end = self.now + seconds
+        while self.now < end:
+            self.now = min(end, self.now + 1.0)
+            due = [s for s in self._sleepers if s[0] <= self.now]
+            self._sleepers = [s for s in self._sleepers if s[0] > self.now]
+            for _, wake in due:
+                if not wake.done():
+                    wake.set_result(None)
+            for _ in range(5):
+                await _real_sleep(0)
+
+
+class _Transport:
+    def __init__(self, on_abort):
+        self.aborted = False
+        self._on_abort = on_abort
+
+    def is_closing(self) -> bool:
+        return self.aborted
+
+    def abort(self) -> None:
+        self.aborted = True
+        self._on_abort()
+
+
+_CLOSED = object()
+_LOST = object()
+_PING_FRAME = encode(CH_CONTROL, "", json.dumps({"type": "ping"}).encode())
+
+
+class _RelayTunnel:
+    """The relay end of one agent tunnel, standing in for both
+    ``websockets.connect`` and the connection it opens. It answers the
+    agent's auth with ``auth_ok`` and then sends only what the test pushes.
+    Like ``_TunnelConnection.data_received``, a push stamps
+    ``last_data_at`` when it reaches the socket, whether or not the reader
+    takes it. A stalled uplink holds every send until it is freed. An abort
+    of its transport ends the agent's read the way a lost connection does:
+    with ``ConnectionClosedError``."""
+
+    def __init__(self, monotonic):
+        self._frames: asyncio.Queue = asyncio.Queue()
+        self.transport = _Transport(lambda: self._frames.put_nowait(_LOST))
+        self._monotonic = monotonic
+        self.last_data_at = 0.0
+        self.connect_kwargs: dict = {}
+        self._uplink_free = asyncio.Event()
+        self._uplink_free.set()
+
+    @property
+    def aborted(self) -> bool:
+        return self.transport.aborted
+
+    @property
+    def unread(self) -> int:
+        return self._frames.qsize()
+
+    def push(self, frame) -> None:
+        self.last_data_at = self._monotonic()
+        self._frames.put_nowait(frame)
+
+    def stall_uplink(self) -> None:
+        self._uplink_free.clear()
+
+    def free_uplink(self) -> None:
+        self._uplink_free.set()
+
+    def close(self) -> None:
+        self._frames.put_nowait(_CLOSED)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return False
+
+    async def send(self, data) -> None:
+        await self._uplink_free.wait()
 
     async def recv(self):
-        if self._silent:
-            await asyncio.Event().wait()
-        if not self._frames:
-            from websockets.exceptions import ConnectionClosedOK
-            from websockets.frames import Close
+        return json.dumps({"type": "auth_ok"})
 
-            raise ConnectionClosedOK(Close(1000, ""), Close(1000, ""), True)
-        delay, frame = self._frames.pop(0)
-        await asyncio.sleep(delay)
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        frame = await self._frames.get()
+        if frame is _CLOSED:
+            raise StopAsyncIteration
+        if frame is _LOST:
+            raise ConnectionClosedError(None, None)
         return frame
 
-    async def send(self, data):
-        if self._stuck_send:
-            await asyncio.Event().wait()
-        self.sent.append(data)
 
+class TestReadWatchdog:
+    """A tunnel with no data for ``read_timeout`` s after auth is dead: the
+    watchdog aborts the transport, the connection ends in
+    ``RelayReadTimeout``, and the connect loop dials again."""
 
-def _with_idle_timeout(client: RelayClient, seconds: float) -> RelayClient:
-    client._config = client._config.model_copy(update={"idle_timeout": seconds})
-    return client
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        clock = _FakeClock()
+        monkeypatch.setattr(
+            "mobaide.relay.client.time", MagicMock(monotonic=clock.monotonic)
+        )
+        monkeypatch.setattr("mobaide.relay.client.asyncio.sleep", clock.sleep)
+        return clock
 
+    @pytest.fixture
+    def tunnel(self, monkeypatch, clock):
+        tunnel = _RelayTunnel(clock.monotonic)
 
-class TestReaderIdleDeadline:
-    """A tunnel that delivers nothing for ``idle_timeout`` is half-open: the
-    reader must fail it so ``_connect_loop`` reconnects, while a tunnel
-    whose relay pings arrive inside the deadline must stay up."""
+        def connect(*_args, **kwargs):
+            tunnel.connect_kwargs = kwargs
+            return tunnel
 
-    async def test_silent_tunnel_raises_and_the_loop_reconnects_with_backoff(
-        self, client, monkeypatch,
+        monkeypatch.setattr("mobaide.relay.client.websockets", MagicMock(connect=connect))
+        return tunnel
+
+    @pytest.fixture
+    def make_client(
+        self,
+        relay_config,
+        mock_session_manager,
+        mock_event_bus,
+        mock_broadcaster,
+        mock_app_state,
     ):
-        _with_idle_timeout(client, 0.05)
-        attempts: list[_FakeTunnel] = []
+        mock_session_manager.list_sessions = MagicMock(return_value=[])
 
-        async def run_connection():
-            ws = _FakeTunnel(silent=True)
-            attempts.append(ws)
-            await client._reader(ws)
+        def make(read_timeout: float) -> RelayClient:
+            return RelayClient(
+                config=relay_config.model_copy(update={"read_timeout": read_timeout}),
+                session_manager=mock_session_manager,
+                event_bus=mock_event_bus,
+                broadcaster=mock_broadcaster,
+                app_state=mock_app_state,
+            )
 
-        monkeypatch.setattr(client, "_run_connection", run_connection)
-        sleeps: list[float] = []
+        return make
 
-        async def fake_sleep(delay):
-            sleeps.append(delay)
-            if len(sleeps) >= 2:
-                client._stopping = True
-
-        monkeypatch.setattr("mobaide.relay.client.asyncio.sleep", fake_sleep)
-
-        await asyncio.wait_for(client._connect_loop(), 2)
-
-        base = client._config.reconnect_base_delay
-        max_delay = client._config.reconnect_max_delay
-        assert len(attempts) == 2
-        assert len(sleeps) == 2
-        assert all(base <= s <= max_delay for s in sleeps)
-
-    async def test_pings_inside_the_deadline_keep_the_tunnel_open(self, client):
-        # Six pings 0.05 s apart span 0.3 s — longer than the 0.2 s deadline
-        # in total, but no single gap reaches it, so the tunnel must survive
-        # until the relay closes it cleanly, answering every ping.
-        _with_idle_timeout(client, 0.2)
-        ping = encode(CH_CONTROL, "", json.dumps({"type": "ping"}).encode())
-        ws = _FakeTunnel([(0.05, ping)] * 6)
-
-        await asyncio.wait_for(client._reader(ws), 2)
-
-        assert [json.loads(decode(f)[2]) for f in ws.sent] == [
-            {"type": "heartbeat"}
-        ] * 6
-
-    async def test_ping_answer_stuck_on_an_undrained_tunnel_fails_the_reader(
-        self, client,
+    async def test_a_tunnel_quiet_past_the_deadline_is_aborted(
+        self, make_client, clock, tunnel
     ):
-        # A half-open relay can still have a ping buffered for us while our
-        # write buffer never drains; the reader must not hang in the answer.
-        _with_idle_timeout(client, 0.05)
-        ping = encode(CH_CONTROL, "", json.dumps({"type": "ping"}).encode())
-        ws = _FakeTunnel([(0, ping)], stuck_send=True)
+        client = make_client(90.0)
+        connection = asyncio.create_task(client._run_connection())
 
-        with pytest.raises(ConnectionError, match="not draining"):
-            await asyncio.wait_for(client._reader(ws), 2)
+        await clock.advance(60)
+        tunnel.push(_PING_FRAME)
+        # 80 s after the last frame: the deadline counts from it, not from auth.
+        await clock.advance(80)
+        assert not tunnel.aborted
 
-        assert ws.sent == []
+        await clock.advance(20)
+        assert tunnel.aborted
+        with pytest.raises(RelayReadTimeout):
+            await asyncio.wait_for(connection, 5)
+        # The real connection stamps socket reads, which the deadline needs.
+        assert tunnel.connect_kwargs["create_connection"] is _TunnelConnection
+
+    @pytest.mark.parametrize(
+        ("read_timeout", "relay_pings"),
+        [
+            pytest.param(90.0, True, id="relay-pings-every-20s"),
+            pytest.param(0.0, False, id="deadline-off"),
+        ],
+    )
+    async def test_a_live_tunnel_or_one_without_a_deadline_stays_up(
+        self, make_client, clock, tunnel, read_timeout, relay_pings
+    ):
+        client = make_client(read_timeout)
+        connection = asyncio.create_task(client._run_connection())
+
+        for _ in range(15):
+            await clock.advance(20)
+            if relay_pings:
+                tunnel.push(_PING_FRAME)
+
+        assert not tunnel.aborted
+        assert not connection.done()
+        tunnel.close()
+        assert await asyncio.wait_for(connection, 5) is None
+
+    async def test_a_reader_held_by_a_slow_handler_keeps_a_live_tunnel(
+        self, make_client, clock, tunnel
+    ):
+        """Regression: the watchdog once measured only the frames the reader
+        took, so a handler that held the reader past the deadline (an inline
+        update, an attach handshake on a slow uplink) got a live tunnel
+        aborted while the relay's pings still reached the socket."""
+        client = make_client(90.0)
+        connection = asyncio.create_task(client._run_connection())
+        await clock.advance(1)
+
+        # The reader answers the first ping inline and its reply cannot leave.
+        tunnel.stall_uplink()
+        for _ in range(8):
+            await clock.advance(20)
+            tunnel.push(_PING_FRAME)
+
+        assert not tunnel.aborted
+        assert not connection.done()
+        assert tunnel.unread == 7
+
+        tunnel.free_uplink()
+        tunnel.close()
+        assert await asyncio.wait_for(connection, 5) is None
+        assert not tunnel.aborted
 
 
 class TestHandleCreateSessionCodex:
@@ -4383,6 +4523,7 @@ class TestProxyVersionCapabilities:
         assert result["body"]["capabilities"] == {
             "cli": expected,
             "autoscan": AUTOSCAN_CAPABILITIES,
+            "custom_agent_types": {"local": True},
             "git": {
                 "changes": True,
                 "stage": True,
@@ -5339,8 +5480,8 @@ class TestProxyCreateSessionCustomKind:
             "POST", "/api/sessions", {"cli": CUSTOM_KIND}, None, ws,
         )
 
-        assert result["status"] == 400
-        assert "relay" in result["body"]["detail"].lower()
+        assert result["status"] == 404
+        assert result["body"]["detail"] == "Custom agent type not found"
         mock_session_manager.create_session.assert_not_awaited()
 
     async def test_malformed_custom_cli_returns_400(
@@ -5422,7 +5563,7 @@ class TestHandleCreateSessionCustomKind:
         resp = json.loads(decode(ws.send.call_args[0][0])[2])
         assert resp["type"] == "session_create_failed"
         assert resp["session_id"] == "sid-fail"
-        assert "relay" in resp["error"].lower()
+        assert "Custom agent type not found" in resp["error"]
         mock_session_manager.create_session.assert_not_awaited()
 
 

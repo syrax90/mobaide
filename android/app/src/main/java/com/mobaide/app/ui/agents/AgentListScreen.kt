@@ -81,7 +81,13 @@ import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.securechannel.stateOf
 import com.mobaide.app.ui.securechannel.AgentSecurityAction
 import com.mobaide.app.ui.securechannel.AgentSecurityLine
+import com.mobaide.app.ui.securechannel.BlockEnrolmentPrompt
+import com.mobaide.app.ui.securechannel.EnrolDialogState
 import com.mobaide.app.ui.securechannel.EnrolmentDialogs
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.hilt.navigation.compose.hiltViewModel
+import com.mobaide.app.ui.securechannel.DeviceApprovalHost
+import com.mobaide.app.ui.securechannel.DeviceApprovalViewModel
 import com.mobaide.app.ui.securechannel.SecureStepsDialog
 import com.mobaide.app.ui.common.CopyableCodeBlock
 import com.mobaide.app.ui.common.GraceBannerSection
@@ -93,8 +99,12 @@ fun AgentListScreen(
     onAgentConnected: () -> Unit,
     onSettingsClick: () -> Unit,
     onAgentSettings: () -> Unit,
+    onGetApproval: () -> Unit = {},
+    approvalViewModel: DeviceApprovalViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // The paste box of decision D10: a code as text, for a computer whose code cannot be scanned.
+    var showPasteBox by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val qrScanLauncher = rememberQrPairingScanner()
     // The steps of "Secure this computer", for the state of the row that asked.
@@ -106,8 +116,12 @@ fun AgentListScreen(
 
     LaunchedEffect(qrScanLauncher) {
         viewModel.scanRequests.collect {
-            qrScanLauncher.launch { result -> viewModel.onScanResult(result) }
+            qrScanLauncher.launchText { result -> viewModel.onCodeText(result) }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.approvalCodes.collect(approvalViewModel::onCodeText)
     }
 
     LaunchedEffect(Unit) {
@@ -133,6 +147,19 @@ fun AgentListScreen(
         }
     }
 
+    BlockEnrolmentPrompt(
+        active = uiState.qrPairing != QrPairingState.Idle ||
+            uiState.deviceCodePairing != DeviceCodePairingState.Idle ||
+            uiState.enrol != EnrolDialogState.Hidden ||
+            uiState.isScannerLaunching ||
+            secureSteps != null ||
+            showPasteBox ||
+            uiState.addDialogState != AddAgentDialogState.Hidden ||
+            uiState.reRegisterDialogState != ReRegisterDialogState.Hidden ||
+            uiState.deleteConfirmAgent != null ||
+            uiState.showInstallSheet,
+    )
+
     PixelScaffold(
         topBar = {
             PixelTopBar(
@@ -142,6 +169,7 @@ fun AgentListScreen(
                         onShowInstall = viewModel::showInstallSheet,
                         onAddManually = viewModel::showAddDialog,
                         onPairWithCode = viewModel::startDeviceCodePairing,
+                        onPasteCode = { showPasteBox = true },
                     )
                     PixelIconButton(Icons.Default.Settings, "Settings", onClick = onSettingsClick)
                 },
@@ -172,6 +200,7 @@ fun AgentListScreen(
                         onScanClick = viewModel::onScanQrClicked,
                         onPairWithCodeClick = viewModel::startDeviceCodePairing,
                         onAddManuallyClick = viewModel::showAddDialog,
+                        onPasteCodeClick = { showPasteBox = true },
                     )
                 } else {
                     LazyColumn(
@@ -258,6 +287,14 @@ fun AgentListScreen(
                 viewModel.onScanQrClicked()
             },
             onDismiss = { secureSteps = null },
+            onGetApproval = {
+                secureSteps = null
+                onGetApproval()
+            },
+            onPaste = {
+                secureSteps = null
+                showPasteBox = true
+            },
         )
     }
 
@@ -266,6 +303,18 @@ fun AgentListScreen(
         onConfirmReplace = viewModel::confirmReplaceKey,
         onDismiss = viewModel::dismissEnrol,
     )
+
+    if (showPasteBox) {
+        PasteCodeDialog(
+            onSubmit = { text ->
+                showPasteBox = false
+                viewModel.onCodeText(Result.success(text))
+            },
+            onDismiss = { showPasteBox = false },
+        )
+    }
+
+    DeviceApprovalHost(approvalViewModel)
 
     if (uiState.showInstallSheet) {
         InstallCommandsSheet(onDismiss = viewModel::dismissInstallSheet)
@@ -295,6 +344,7 @@ internal fun AgentListOverflowMenu(
     onShowInstall: () -> Unit,
     onAddManually: () -> Unit,
     onPairWithCode: () -> Unit,
+    onPasteCode: (() -> Unit)? = null,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Box {
@@ -316,6 +366,19 @@ internal fun AgentListOverflowMenu(
                     Icon(Icons.Default.Keyboard, contentDescription = null)
                 },
             )
+            if (onPasteCode != null) {
+                DropdownMenuItem(
+                    text = { Text(PASTE_CODE_ACTION) },
+                    onClick = {
+                        menuExpanded = false
+                        onPasteCode()
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null)
+                    },
+                    modifier = Modifier.testTag("agent_list_paste_code"),
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Show install commands") },
                 onClick = {
@@ -347,6 +410,7 @@ internal fun EmptyAgentsState(
     onScanClick: () -> Unit,
     onPairWithCodeClick: () -> Unit,
     onAddManuallyClick: () -> Unit,
+    onPasteCodeClick: (() -> Unit)? = null,
 ) {
     // Centered while it fits, scrollable once it does not: in landscape, at
     // large font scales, or under the grace banner the two steps plus their
@@ -430,6 +494,11 @@ internal fun EmptyAgentsState(
             // camera can see it — an SSH session, a VM console, another room.
             PixelTextButton(onClick = onPairWithCodeClick) {
                 Text("Pair with a code instead")
+            }
+            if (onPasteCodeClick != null) {
+                PixelTextButton(onClick = onPasteCodeClick) {
+                    Text(PASTE_CODE_INSTEAD)
+                }
             }
             PixelTextButton(onClick = onAddManuallyClick) {
                 Text("Add manually instead")
@@ -767,7 +836,7 @@ private fun AgentCard(
                 }
             }
 
-            if (isConnected) {
+            if (isConnected && agent.online && security?.isBlocking != true) {
                 Icon(
                     Icons.Default.CheckCircle,
                     contentDescription = "Connected",

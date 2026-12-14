@@ -256,7 +256,7 @@ def test_request_channel_runs_a_request_id_once_and_takes_no_launch_command(e2e_
     assert first.status == 201
     for answer in (repeat, repeat_after_reconnect):
         assert (answer.status, answer.body) == (409, {"detail": "duplicate_request"})
-    assert custom.status == 400
+    assert (custom.status, custom.body) == (404, {"detail": "Custom agent type not found"})
     assert made == {first.body["session_id"]}
 
 

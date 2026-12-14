@@ -11,7 +11,15 @@ import hashlib
 import json
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.x25519 import (
+    X25519PrivateKey,
+    X25519PublicKey,
+)
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from mobaide.secure_channel.approval_ticket import make_ticket, ticket_key
 from mobaide.secure_channel.channel import (
     MAX_FRAGMENT_BODY_LEN,
     MAX_MESSAGE_LEN,
@@ -25,6 +33,7 @@ from mobaide.secure_channel.channel import (
     clean_device_name,
     fragment_message,
 )
+from mobaide.secure_channel.device_link import b64url_decode
 from mobaide.secure_channel.noise import (
     CipherState,
     InitiatorHandshake,
@@ -34,7 +43,7 @@ from mobaide.secure_channel.noise import (
 )
 from tests.secure_channel_vectors import FIXTURE_DIR, build_vectors, pattern_bytes, render
 
-_BUILT_FILES = ("handshake.json", "records.json")
+_BUILT_FILES = ("handshake.json", "records.json", "device_link.json", "approval_ticket.json")
 
 
 def _read(name: str) -> dict:
@@ -44,6 +53,8 @@ def _read(name: str) -> dict:
 _PUBLIC = _read("noise_ik_public.json")
 _HANDSHAKE = _read("handshake.json")
 _RECORDS = _read("records.json")
+_DEVICE_LINK = _read("device_link.json")
+_APPROVAL_TICKET = _read("approval_ticket.json")
 _KEYS = _HANDSHAKE["keys"]
 _RECORD_KEY = bytes.fromhex(_RECORDS["key_hex"])
 
@@ -97,7 +108,11 @@ def test_committed_vectors_equal_what_the_builder_makes(name: str):
     )
 
 
-@pytest.mark.parametrize("doc", [_PUBLIC, _HANDSHAKE, _RECORDS], ids=["public", *_BUILT_FILES])
+@pytest.mark.parametrize(
+    "doc",
+    [_PUBLIC, _HANDSHAKE, _RECORDS, _DEVICE_LINK, _APPROVAL_TICKET],
+    ids=["public", *_BUILT_FILES],
+)
 def test_every_vector_file_is_marked_test_only(doc: dict):
     assert doc["test_only"].startswith("TEST-ONLY")
 
@@ -375,3 +390,120 @@ def test_channel_refuses_a_bad_record_and_stays_closed(case: dict):
         channel.open(_record_bytes(replayed["records"][0]))
     with pytest.raises(NoiseError):
         channel.seal(b"")
+
+
+# The builder writes into the vectors what the agent's own parser gives. The
+# three clients follow the vectors, so this table keeps a parser mistake out.
+_CAPS_OF_A_CODE = {
+    "web_browser": ["ticket"],
+    "two_caps": ["ticket", "later_2"],
+    "caps_without_ticket": ["later_2"],
+    "eight_caps": [f"cap{i}" for i in range(8)],
+    "cap_of_16_characters": ["ticket", "abcdefghij012345"],
+    "older_code_without_caps": [],
+    **dict.fromkeys(
+        (
+            "caps_empty",
+            "caps_upper_case",
+            "caps_name_twice",
+            "caps_comma_at_the_end",
+            "caps_with_space",
+            "cap_of_17_characters",
+            "nine_caps",
+            "caps_tag_with_eight_fields",
+            "caps_tag_with_ten_fields",
+            "older_tag_with_caps",
+            "lower_case_caps_tag",
+        )
+    ),
+}
+
+
+def test_approval_code_vectors_hold_the_caps_rule_of_the_contract():
+    cases = {case["name"]: case for case in _DEVICE_LINK["code_parse_cases"]}
+
+    read = {
+        name: cases[name]["expect"] and cases[name]["expect"]["caps"]
+        for name in _CAPS_OF_A_CODE
+    }
+
+    assert read == _CAPS_OF_A_CODE
+    assert cases["older_code_without_caps"]["raw"].startswith("MOBAD|")
+    assert all(
+        case["expect"].startswith("MOBAE|") and case["expect"].endswith("|" + ",".join(case["caps"]))
+        for case in _DEVICE_LINK["code_encode_cases"]
+    )
+
+
+def _library_ticket_key(private_key_hex: str, public_key_hex: str) -> tuple[bytes, bytes]:
+    """The shared secret and the ticket key, with the library's X25519 and
+    HKDF and none of the agent's code."""
+    secret = X25519PrivateKey.from_private_bytes(bytes.fromhex(private_key_hex)).exchange(
+        X25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex))
+    )
+    key = HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=None, info=b"MobaideApprovalTicket"
+    ).derive(secret)
+    return secret, key
+
+
+@pytest.mark.parametrize("case", _named(_APPROVAL_TICKET["ticket_keys"]))
+def test_ticket_key_vector_is_rfc_5869_hkdf_of_the_x25519_secret(case: dict):
+    secret, key = _library_ticket_key(case["private_key_hex"], case["public_key_hex"])
+
+    assert secret.hex() == case["shared_secret_hex"]
+    assert key.hex() == case["ticket_key_hex"]
+    assert (
+        ticket_key(
+            bytes.fromhex(case["private_key_hex"]), bytes.fromhex(case["public_key_hex"])
+        )
+        == key
+    )
+
+
+@pytest.mark.parametrize("case", _named(_APPROVAL_TICKET["tickets"]))
+def test_ticket_vector_has_the_parts_that_the_contract_names(case: dict):
+    approver = KeyPair.from_private_key(bytes.fromhex(case["approver_private_hex"]))
+    device_key = bytes.fromhex(case["device_key_hex"])
+    nonce = bytes.fromhex(case["nonce_hex"])
+    agent_id = case["agent_id"].encode("utf-8")
+    associated_data = (
+        b"MobaideApprovalTicket"
+        + bytes([1, len(agent_id)])
+        + agent_id
+        + approver.public_key
+        + device_key
+    )
+    _, key = _library_ticket_key(case["approver_private_hex"], case["agent_public_hex"])
+    raw = b64url_decode(case["ticket"])
+
+    assert len(case["ticket"]) <= 1024
+    assert raw[:45] == b"\x01" + approver.public_key + nonce
+    assert AESGCM(key).decrypt(nonce, raw[45:], associated_data) == case[
+        "plaintext_json"
+    ].encode("utf-8")
+    assert json.loads(case["plaintext_json"]) == {
+        "v": 1,
+        "platform": case["platform"],
+        "device_id": case["device_id"],
+        "ordered_at": case["ordered_at"],
+    }
+    assert associated_data.hex() == case["associated_data_hex"]
+    assert approver.public_key.hex() == case["approver_public_hex"]
+    assert case["open_request"] == {
+        "device_id": case["device_id"],
+        "approval_ticket": case["ticket"],
+    }
+    assert (
+        make_ticket(
+            approver_key=approver,
+            agent_public_key=bytes.fromhex(case["agent_public_hex"]),
+            agent_id=case["agent_id"],
+            device_key=device_key,
+            platform=case["platform"],
+            device_id=case["device_id"],
+            ordered_at=case["ordered_at"],
+            nonce=nonce,
+        )
+        == case["ticket"]
+    )

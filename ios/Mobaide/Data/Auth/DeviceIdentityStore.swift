@@ -32,14 +32,21 @@ struct DeviceIdentityStore: Sendable {
         }
     }
 
-    /// Human-readable device name shown in device management, e.g.
-    /// "Apple iPhone17,2" (Android parity: "$manufacturer $model").
+    /// The product name of this device, e.g. "iPhone 16 Pro Max": the one
+    /// name that the relay, the device hello, the approval code and
+    /// "Approved by" carry. `UIDevice.current.name` gives only the generic
+    /// model since iOS 16.
     func getDeviceName() -> String {
-        let model = Self.hardwareModelIdentifier()
-        return model.isEmpty ? "Apple device" : "Apple \(model)"
+        DeviceModelNames.productName(for: Self.hardwareModelIdentifier())
     }
 
+    /// On the simulator, the identifier of the simulated model.
     static func hardwareModelIdentifier() -> String {
+        #if targetEnvironment(simulator)
+        if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"], !simulated.isEmpty {
+            return simulated
+        }
+        #endif
         var systemInfo = utsname()
         uname(&systemInfo)
         return withUnsafeBytes(of: &systemInfo.machine) { rawBuffer in

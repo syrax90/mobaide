@@ -25,6 +25,7 @@ from .auth.service import AuthService
 from .config import CentralServerConfig
 from .custom_agent_types.service import CustomAgentTypeService
 from .db.database import Database
+from .devices.links import DeviceLinkStore
 from .legal.loader import render_privacy, resolve_legal_dir
 from .marketing.loader import (
     LASTMOD_STATE_FILENAME,
@@ -347,6 +348,7 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
         from .relay.mobile_proxy import MobileProxy
 
         app.state.mobile_proxy = MobileProxy(app.state.routing)
+        app.state.device_links = DeviceLinkStore()
 
         from .push import PushDispatcher
 
@@ -575,6 +577,7 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
     from .cloud_voice.router import router as cloud_voice_router
     from .custom_agent_types.router import router as custom_agent_types_router
     from .dashboard.router import router as dashboard_router
+    from .devices.links import router as device_links_router
     from .devices.router import router as devices_router
     from .legal.router import router as legal_router
     from .manifest.router import router as manifest_router
@@ -599,6 +602,7 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
     app.include_router(user_ws_router)
     app.include_router(pairing_router)
     app.include_router(devices_router)
+    app.include_router(device_links_router)
     # The dashboard, portal, legal and marketing routers serve HTML and HTMX
     # fragments to browsers, not an API. Keeping them out of the schema means an
     # enabled admin docs page describes the actual JSON surface instead of the

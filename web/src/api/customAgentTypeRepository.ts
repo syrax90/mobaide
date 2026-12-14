@@ -1,20 +1,29 @@
 /**
- * Account-scoped custom agent types — the central-server axis, not the agent.
+ * Custom agent types, on two axes.
  *
- * A type is launched by sending `cli: "custom_<id>"` and nothing else: the relay
- * looks the row up against the authenticated owner and injects the stored
- * command itself (`central_server/relay/mobile_proxy.py::_resolve_custom_kind`).
- * The command never travels on a launch request, which is why the agent-direct
- * REST path rejects custom kinds outright.
+ * **The account list** on the central server. A type is launched by sending
+ * `cli: "custom_<id>"` and nothing else: the relay looks the row up against the
+ * authenticated owner and injects the stored command itself
+ * (`central_server/relay/mobile_proxy.py::_resolve_custom_kind`).
+ *
+ * **The computer's own list** (PROTOCOL.md "Custom agent types on the agent"),
+ * for an agent with `capabilities.custom_agent_types.local`. The agent finds the
+ * command itself, so the type starts on the request channel too. These calls
+ * take the agent API path: the request channel for a computer with a pinned
+ * key, the proxy route otherwise. The launch request is the same
+ * `cli: "custom_<id>"` on both axes.
  */
-import { relayClient } from './clients';
+import { createAgentClient, relayClient } from './clients';
 import { toApiError } from './errors';
 import {
+  agentCustomAgentTypesSchema,
   codePointLength,
   createCustomAgentTypeRequestSchema,
+  CUSTOM_TYPE_ID_PATTERN,
   MAX_TYPE_COMMAND_LENGTH,
   MAX_TYPE_NAME_LENGTH,
 } from '../protocol/dto/customAgentTypes';
+import { customAgentTypeSchema } from '../protocol/dto/userEvents';
 
 export { MAX_TYPE_COMMAND_LENGTH, MAX_TYPE_NAME_LENGTH };
 
@@ -95,6 +104,79 @@ export async function deleteCustomAgentType(typeId: string): Promise<void> {
     params: { path: { type_id: typeId } },
   });
   if (error !== undefined && response.status !== 403) {
+    throw toApiError(response, error);
+  }
+}
+
+/** The computer's own list, as `GET /api/custom-agent-types` and its event carry it. */
+export interface AgentCustomAgentTypes {
+  types: CustomAgentType[];
+}
+
+function fromWire(type: {
+  id: string;
+  name: string;
+  command: string;
+  created_at: string;
+  updated_at: string;
+}): CustomAgentType {
+  return {
+    id: type.id,
+    name: type.name,
+    command: type.command,
+    createdAt: type.created_at,
+    updatedAt: type.updated_at,
+  };
+}
+
+/** Decode the computer's list. Throws on a shape that is not the contract's. */
+export function decodeAgentCustomAgentTypes(payload: unknown): AgentCustomAgentTypes {
+  const decoded = agentCustomAgentTypesSchema.parse(payload);
+  return { types: decoded.types.map(fromWire) };
+}
+
+/** The ID becomes a path segment: only the contract's form goes out. */
+function checkedTypeId(typeId: string): string {
+  if (!CUSTOM_TYPE_ID_PATTERN.test(typeId)) throw new RangeError('custom agent type ID has a wrong form');
+  return typeId;
+}
+
+// The answers of the computer's routes go through their Zod schemas too: the
+// `custom_agent_types.changed` event writes the same cache entry.
+export async function listAgentCustomAgentTypes(agentId: string): Promise<AgentCustomAgentTypes> {
+  const { data, error, response } = await createAgentClient(agentId).GET('/api/custom-agent-types');
+  if (error !== undefined || data === undefined) {
+    throw toApiError(response, error);
+  }
+  return decodeAgentCustomAgentTypes(data);
+}
+
+export async function createAgentCustomAgentType(
+  agentId: string,
+  input: { name: string; command: string },
+): Promise<CustomAgentType> {
+  const body = createCustomAgentTypeRequestSchema.parse(input);
+  const { data, error, response } = await createAgentClient(agentId).POST(
+    '/api/custom-agent-types',
+    { body },
+  );
+  if (error !== undefined || data === undefined) {
+    throw toApiError(response, error);
+  }
+  return fromWire(customAgentTypeSchema.parse(data));
+}
+
+/**
+ * Delete a type on one computer. A `404` means it is gone already, which is
+ * what the user asked for. The saved shortcuts of the kind stay: another
+ * computer can have a type with the same ID.
+ */
+export async function deleteAgentCustomAgentType(agentId: string, typeId: string): Promise<void> {
+  const { error, response } = await createAgentClient(agentId).DELETE(
+    '/api/custom-agent-types/{type_id}',
+    { params: { path: { type_id: checkedTypeId(typeId) } } },
+  );
+  if (error !== undefined && response.status !== 404) {
     throw toApiError(response, error);
   }
 }

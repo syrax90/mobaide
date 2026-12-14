@@ -2170,6 +2170,120 @@ class TestAgentUninstallMigration:
         await db.close()
 
 
+class TestAgentDeviceOrdersMigration:
+    async def test_v28_adds_the_column_and_keeps_the_agents(self, tmp_path):
+        db_path = str(tmp_path / "pre_v28.db")
+        db = Database(db_path)
+        await db.connect()
+        owner = await _create_test_user(db)
+        agent_id, raw_token = await db.register_agent("legacy", owner)
+        await db.update_agent_handshake_info(
+            agent_id, "0.9.0", 8, supports_uninstall=True
+        )
+        # Simulate a v27 on-disk schema: drop the new column and roll
+        # user_version back so reopening replays the v28 block.
+        await db.conn.execute("ALTER TABLE agents DROP COLUMN supports_device_orders")
+        await db.conn.execute("PRAGMA user_version = 27")
+        await db.conn.commit()
+        await db.close()
+
+        db = Database(db_path)
+        await db.connect()
+        cursor = await db.conn.execute("PRAGMA user_version")
+        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path)
+        agent = await db.get_agent(agent_id)
+        # Pre-existing agents take no device orders until their next
+        # handshake says otherwise.
+        assert (
+            agent["name"], agent["agent_version"],
+            agent["supports_uninstall"], agent["supports_device_orders"],
+        ) == ("legacy", "0.9.0", 1, 0)
+        assert await db.verify_agent_token(agent_id, raw_token) is True
+        await db.update_agent_handshake_info(
+            agent_id, None, None, supports_device_orders=True
+        )
+        assert (await db.get_agent(agent_id))["supports_device_orders"] == 1
+        await db.close()
+
+
+class TestAgentApprovalTicketsMigration:
+    async def test_v29_adds_the_column_and_keeps_the_agents(self, tmp_path):
+        db_path = str(tmp_path / "pre_v29.db")
+        db = Database(db_path)
+        await db.connect()
+        owner = await _create_test_user(db)
+        agent_id, raw_token = await db.register_agent("legacy", owner)
+        await db.update_agent_handshake_info(
+            agent_id, "0.9.0", 8, supports_uninstall=True, supports_device_orders=True
+        )
+        # Simulate a v28 on-disk schema: drop the new column and roll
+        # user_version back so reopening replays the v29 block.
+        await db.conn.execute("ALTER TABLE agents DROP COLUMN supports_approval_tickets")
+        await db.conn.execute("PRAGMA user_version = 28")
+        await db.conn.commit()
+        await db.close()
+
+        db = Database(db_path)
+        await db.connect()
+        cursor = await db.conn.execute("PRAGMA user_version")
+        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path)
+        agent = await db.get_agent(agent_id)
+        # Pre-existing agents read no tickets until their next handshake
+        # says otherwise: a phone keeps sending them add orders.
+        assert (
+            agent["name"], agent["agent_version"], agent["supports_uninstall"],
+            agent["supports_device_orders"], agent["supports_approval_tickets"],
+        ) == ("legacy", "0.9.0", 1, 1, 0)
+        assert await db.verify_agent_token(agent_id, raw_token) is True
+        await db.update_agent_handshake_info(
+            agent_id, None, None, supports_device_orders=True,
+            supports_approval_tickets=True,
+        )
+        agent = await db.get_agent(agent_id)
+        assert (agent["supports_device_orders"], agent["supports_approval_tickets"]) == (1, 1)
+        await db.close()
+
+
+class TestAgentStrictModeMigration:
+    async def test_v30_adds_the_column_and_keeps_the_agents(self, tmp_path):
+        db_path = str(tmp_path / "pre_v30.db")
+        db = Database(db_path)
+        await db.connect()
+        owner = await _create_test_user(db)
+        agent_id, raw_token = await db.register_agent("legacy", owner)
+        await db.update_agent_handshake_info(
+            agent_id, "0.9.0", 8, supports_device_orders=True,
+            supports_approval_tickets=True,
+        )
+        # Simulate a v29 on-disk schema: drop the new column and roll
+        # user_version back so reopening replays the v30 block.
+        await db.conn.execute("ALTER TABLE agents DROP COLUMN strict_mode")
+        await db.conn.execute("PRAGMA user_version = 29")
+        await db.conn.commit()
+        await db.close()
+
+        db = Database(db_path)
+        await db.connect()
+        cursor = await db.conn.execute("PRAGMA user_version")
+        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path)
+        agent = await db.get_agent(agent_id)
+        # Pre-existing agents are listed as compatible until their next
+        # handshake or mode notice says otherwise.
+        assert (
+            agent["name"], agent["agent_version"], agent["supports_device_orders"],
+            agent["supports_approval_tickets"], agent["strict_mode"],
+        ) == ("legacy", "0.9.0", 1, 1, 0)
+        assert await db.verify_agent_token(agent_id, raw_token) is True
+        seen = datetime(2031, 1, 2, tzinfo=timezone.utc)
+        await db.touch_agent_last_seen(agent_id, seen, strict_mode=True)
+        agent = await db.get_agent(agent_id)
+        assert (agent["strict_mode"], agent["last_seen_at"]) == (1, seen.isoformat())
+        # A touch without a mode, as the heartbeat writes it, keeps the mode.
+        await db.touch_agent_last_seen(agent_id, seen + timedelta(minutes=1))
+        assert (await db.get_agent(agent_id))["strict_mode"] == 1
+        await db.close()
+
+
 class TestDeviceTokenRevocationMigration:
     async def test_v22_creates_and_backfills_the_revocation_table(self, tmp_path):
         db_path = str(tmp_path / "pre_v22.db")

@@ -1,4 +1,6 @@
 import type { Agent } from '../../api/agentRepository';
+import { DEVICE_LIST_COPY } from '../../securechannel/encryptionCopy';
+import { useSecureChannelStore } from '../../securechannel/runtime';
 import { AgentEncryptionRows } from './AgentEncryption';
 
 interface AgentCardProps {
@@ -8,6 +10,8 @@ interface AgentCardProps {
   onDelete: (agent: Agent) => void;
   onVoice: (agent: Agent) => void;
   onSettings: (agent: Agent) => void;
+  /** The device list of an encrypted computer. */
+  onDevices?: (agent: Agent) => void;
 }
 
 /**
@@ -27,7 +31,11 @@ export function AgentCard({
   onDelete,
   onVoice,
   onSettings,
+  onDevices,
 }: AgentCardProps) {
+  // Only a computer that this account pinned has a device list for this
+  // device. Offline too: the dialog then says so.
+  const pinned = useSecureChannelStore((state) => state.pinned.has(agent.agentId));
   return (
     <li className="device-card">
       <div className="device-card-head agent-card-head">
@@ -64,6 +72,18 @@ export function AgentCard({
               }}
             >
               Settings
+            </button>
+          )}
+          {pinned && onDevices !== undefined && (
+            <button
+              type="button"
+              className="button"
+              disabled={busy}
+              onClick={() => {
+                onDevices(agent);
+              }}
+            >
+              {DEVICE_LIST_COPY.button}
             </button>
           )}
           <button

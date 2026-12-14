@@ -30,6 +30,7 @@ from mobaide.secure_channel.connections import (
     SecureConnection,
     parse_json_object,
 )
+from mobaide.secure_channel.orders import is_secure_api_path, run_order
 from mobaide.secure_channel.store import DeviceRecord
 
 if TYPE_CHECKING:
@@ -46,6 +47,9 @@ MAX_REQUESTS_WAITING = 64
 MAX_PATH_CHARS = 2048
 _RELAY_ONLY_BODY_FIELDS = ("resolved_command", "resolved_name")
 _AUTOSCAN_INBOX_SIZE = 1000
+# Auto Scan streams of enrolled devices share the tunnel's stream table under
+# this prefix; the relay may never open a plaintext stream with it.
+SECURE_STREAM_PREFIX = "secure:"
 
 
 class RequestIdMemory:
@@ -87,14 +91,33 @@ class RequestIdMemory:
         seen[request_id] = now
         return "new"
 
+    def release(self, device_key: str, request_id: str) -> None:
+        """Forget the ID of a request that changed nothing, so that its repeat
+        runs instead of getting "duplicate"."""
+        seen = self._seen.get(device_key)
+        if seen is not None:
+            seen.pop(request_id, None)
+
 
 def record_device_enrolled(record: DeviceRecord) -> None:
+    """The audit line of a device that enrolled in its open request: with a
+    pairing secret, or with the approval ticket of ``approved_by``."""
+    if record.approved_by is None:
+        audit_event(
+            "secure_channel.device_enrolled",
+            actor=_device_actor(record.device_key),
+            target=record.name,
+            platform=record.platform,
+            added_by=record.added_by,
+        )
+        return
     audit_event(
         "secure_channel.device_enrolled",
-        actor=_device_actor(record.device_key),
+        actor=_device_actor(record.approved_by),
         target=record.name,
         platform=record.platform,
         added_by=record.added_by,
+        device=_device_actor(record.device_key),
     )
 
 
@@ -122,7 +145,11 @@ async def open_secure_handler(
         from .client import MAX_AUTOSCAN_STREAMS
 
         manager = getattr(client._app_state, "autoscan_manager", None)
-        if manager is None or len(client._autoscan_streams) >= MAX_AUTOSCAN_STREAMS:
+        if (
+            manager is None
+            or len(client._autoscan_streams) >= MAX_AUTOSCAN_STREAMS
+            or f"{SECURE_STREAM_PREFIX}{conn.connection_id}" in client._autoscan_streams
+        ):
             logger.warning(
                 "secure.autoscan_refused connection=%s configured=%s",
                 conn.connection_id, manager is not None,
@@ -360,7 +387,7 @@ class _AutoscanHandler(_PumpHandler):
         super().__init__(client, conn)
         self._manager = manager
         self._inbox: asyncio.Queue[str] = asyncio.Queue(maxsize=_AUTOSCAN_INBOX_SIZE)
-        self._key = f"secure:{conn.connection_id}"
+        self._key = f"{SECURE_STREAM_PREFIX}{conn.connection_id}"
 
     async def start(self) -> None:
         self._start_pump(self._run_stream(), "secure-autoscan")
@@ -380,7 +407,7 @@ class _AutoscanHandler(_PumpHandler):
                 self._manager, send_text, self._inbox.get, grace_timeout_s=1.0
             )
         finally:
-            self._client._autoscan_streams.pop(self._key, None)
+            self._release()
 
     async def on_message(self, message: bytes) -> None:
         try:
@@ -394,7 +421,10 @@ class _AutoscanHandler(_PumpHandler):
             )
 
     def _release(self) -> None:
-        self._client._autoscan_streams.pop(self._key, None)
+        # Only the entry this handler made: a refused open made none.
+        streams = self._client._autoscan_streams
+        if self._pump is not None and streams.get(self._key) is self._pump:
+            del streams[self._key]
 
 
 class _RequestsHandler:
@@ -538,6 +568,28 @@ class _RequestsHandler:
                     platform=conn.platform,
                 )
             await self._respond(request_id, status, response_body)
+
+        secure = client._secure
+        if is_secure_api_path(path):
+            # An order that fails changes nothing. A device keeps it in its
+            # queue and sends it again with the same ID; "duplicate" would
+            # make the device drop an order that never ran.
+            if secure is None:
+                client._request_ids.release(conn.device_key, request_id)
+                await reply(503, {"detail": "Agent is reconnecting"})
+                return
+            try:
+                status, response_body = run_order(secure, conn, method, path, body)
+            except Exception:
+                client._request_ids.release(conn.device_key, request_id)
+                raise
+            if status >= 500:
+                client._request_ids.release(conn.device_key, request_id)
+            if status == 200 and path == "/api/secure/settings":
+                # A mode change applies at once, not at the next mode check.
+                client.check_strict_mode()
+            await reply(status, response_body)
+            return
 
         ctrl: dict[str, Any] = {
             "type": "proxy_request",

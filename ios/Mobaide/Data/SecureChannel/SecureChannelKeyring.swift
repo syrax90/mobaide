@@ -61,6 +61,7 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
     private let store: SecureChannelKeyStore?
     private let keychain: any KeychainStoring
     private let userIdentityStore: UserIdentityStore
+    private let now: @Sendable () -> Date
     private let enrolling = OSAllocatedUnfairLock(initialState: Set<String>())
 
     /// Everything that a decision for one account needs, from one read.
@@ -69,6 +70,7 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
         let pins: [String: Data]
         let deviceKey: X25519KeyPair?
         let owners: [String: [String]]
+        let tickets: [String: HeldApprovalTicket]
     }
 
     private struct Cache: Sendable {
@@ -84,11 +86,13 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
 
     init(
         keychain: any KeychainStoring = SecureChannelKeyStore.makeKeychain(),
-        userIdentityStore: UserIdentityStore
+        userIdentityStore: UserIdentityStore,
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         store = try? SecureChannelKeyStore(keychain: keychain)
         self.keychain = keychain
         self.userIdentityStore = userIdentityStore
+        self.now = now
         finishPendingDeletions()
     }
 
@@ -134,7 +138,8 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
             userId: userId,
             pins: try store.pinnedAgentKeys(userId: userId),
             deviceKey: try store.deviceKey(userId: userId),
-            owners: try pinOwners()
+            owners: try pinOwners(),
+            tickets: try store.approvalTickets(userId: userId)
         )
         cache.withLock { cache in
             if cache.generation == generation {
@@ -215,6 +220,73 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
         }
     }
 
+    // MARK: - Approval tickets
+
+    /// The approval tickets that the signed-in account holds, by agent ID
+    /// (PROTOCOL.md, "Secure channel approval ticket", "New device"). A ticket
+    /// that was stored 30 days ago or earlier is deleted here and not returned.
+    func approvalTickets() throws -> [String: HeldApprovalTicket] {
+        guard let userId else { return [:] }
+        return try liveApprovalTickets(userId: userId)
+    }
+
+    /// The ticket that the signed-in account holds for one agent, with the
+    /// account. nil also when the keys cannot be read.
+    func heldApprovalTicket(agentId: String) -> (userId: String, ticket: HeldApprovalTicket)? {
+        guard let userId, let ticket = (try? liveApprovalTickets(userId: userId))?[agentId] else { return nil }
+        return (userId, ticket)
+    }
+
+    private func liveApprovalTickets(userId: String) throws -> [String: HeldApprovalTicket] {
+        let held = try snapshot(of: userId).0.tickets
+        let oldest = now().addingTimeInterval(-ApprovalTicket.maxAge)
+        let expired = held.filter { $0.value.stored_at <= oldest }
+        for (agentId, ticket) in expired {
+            removeApprovalTicket(ticket.ticket, userId: userId, agentId: agentId)
+        }
+        return held.filter { expired[$0.key] == nil }
+    }
+
+    /// Stores the ticket of an agent whose key is pinned for this account. It
+    /// replaces an older ticket for the same agent.
+    func storeApprovalTicket(_ ticket: String, approvedBy: String, userId: String, agentId: String) throws {
+        guard WireID.isValidAgentId(agentId), WireID.isValidUserId(userId), DeviceLink.isTicketText(ticket) else {
+            throw SecureChannelArgumentError("the agent ID, the user ID or the ticket is not valid")
+        }
+        guard let store, finishPendingDeletions() else { throw SecureChannelKeyStore.StoreError.unreadable }
+        defer { forgetCachedKeys() }
+        try store.storeApprovalTicket(
+            HeldApprovalTicket(ticket: ticket, approved_by: approvedBy, stored_at: now()),
+            userId: userId,
+            agentId: agentId
+        )
+    }
+
+    /// Deletes this ticket of one agent: the agent took it or refused it, or
+    /// it is too old. A newer ticket for the same agent stays.
+    func removeApprovalTicket(_ ticket: String, userId: String, agentId: String) {
+        defer { forgetCachedKeys() }
+        try? store?.removeApprovalTicket(userId: userId, agentId: agentId, matching: ticket)
+    }
+
+    // MARK: - Enrolment prompt
+
+    /// The agents that the enrolment prompt of one account already named.
+    /// Stored next to the keys, so the sign-out that deletes them deletes it too.
+    func enrolmentAskedAgents(userId: String) throws -> Set<String> {
+        guard let store, WireID.isValidUserId(userId), finishPendingDeletions() else {
+            throw SecureChannelKeyStore.StoreError.unreadable
+        }
+        return try store.enrolmentAsked(userId: userId)
+    }
+
+    func addEnrolmentAsked(_ agentIds: Set<String>, userId: String) throws {
+        guard let store, WireID.isValidUserId(userId), finishPendingDeletions() else {
+            throw SecureChannelKeyStore.StoreError.unreadable
+        }
+        try store.addEnrolmentAsked(agentIds, userId: userId)
+    }
+
     /// While an agent is in this set, `access` blocks every other connection to it.
     func beginEnrolment(agentId: String) {
         enrolling.withLock { _ = $0.insert(agentId) }
@@ -266,7 +338,10 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
         store.deleteAccount(userId: userId)
         do {
             guard try store.deviceKey(userId: userId) == nil,
-                  try store.pinnedAgentKeys(userId: userId).isEmpty
+                  try store.pinnedAgentKeys(userId: userId).isEmpty,
+                  try store.approvalTickets(userId: userId).isEmpty,
+                  store.orderStateDeleted(userId: userId),
+                  store.enrolmentAskedDeleted(userId: userId)
             else { return false }
             let owners = try pinOwners()
             let remaining = owners.mapValues { $0.filter { $0 != userId } }.filter { !$0.value.isEmpty }

@@ -5,11 +5,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import defaultdict
+from types import SimpleNamespace
 
 import pytest
 
 from mobaide.secure_channel import connections as connections_module
+from mobaide.secure_channel import store as store_module
+from mobaide.secure_channel.approval_ticket import make_ticket
 from mobaide.secure_channel.channel import (
     MAX_RECORD_LEN,
     DeviceHandshake,
@@ -27,13 +31,16 @@ from mobaide.secure_channel.noise import KeyPair
 from mobaide.secure_channel.store import (
     DEVICES_FILE,
     DeviceList,
+    SecureSettings,
     consume_pairing_secret,
     new_pairing_secret,
     replace_agent_key,
 )
+from tests.secure_channel_vectors import FIXTURE_DIR, NEW_DEVICE, OTHER_DEVICE
 
 AGENT_ID = "agent-0123456789abcdef"
 DEVICE_ID = "0F8FAD5B-D9CB-469F-A165-70867728950E"
+NEW_DEVICE_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 _PURPOSE_NAMES = {purpose: name for name, purpose in connections_module.PURPOSE_NAMES.items()}
 _WAIT = 5.0
 
@@ -60,9 +67,17 @@ class _Handler:
 class _Agent:
     """One ``SecureConnections`` with a fake relay tunnel under it."""
 
-    def __init__(self, directory, timings: Timings | None = None) -> None:
+    def __init__(
+        self,
+        directory,
+        timings: Timings | None = None,
+        *,
+        agent_id: str = AGENT_ID,
+        agent_key: KeyPair | None = None,
+    ) -> None:
         self.directory = directory
-        self.agent_key = KeyPair.generate()
+        self.agent_id = agent_id
+        self.agent_key = agent_key or KeyPair.generate()
         self.devices = DeviceList(directory)
         self.frames: dict[str, asyncio.Queue[bytes]] = defaultdict(asyncio.Queue)
         self.closes: asyncio.Queue[tuple[str, int]] = asyncio.Queue()
@@ -73,7 +88,7 @@ class _Agent:
         self.now = 0.0
         self.wall = 1_700_000_000.0
         self.connections = SecureConnections(
-            agent_id=lambda: AGENT_ID,
+            agent_id=lambda: self.agent_id,
             agent_key=self.agent_key,
             devices=self.devices,
             directory=directory,
@@ -105,11 +120,11 @@ class _Agent:
     async def close_request(self) -> tuple[str, int]:
         return await asyncio.wait_for(self.closes.get(), _WAIT)
 
-    def enrol(self, key: KeyPair) -> None:
+    def enrol(self, key: KeyPair, platform: str = "android") -> None:
         self.devices.enrol(
             device_key=key.public_key.hex(),
             name="Pixel 8",
-            platform="android",
+            platform=platform,
             device_id=DEVICE_ID.lower(),
         )
 
@@ -124,12 +139,14 @@ class _Device:
         purpose: Purpose = Purpose.REQUESTS,
         session_id: str = "",
         key: KeyPair | None = None,
+        platform: str = "android",
     ) -> None:
         self.agent = agent
         self.connection_id = connection_id
         self.purpose = purpose
         self.session_id = session_id
         self.key = key or KeyPair.generate()
+        self.platform = platform
         self.channel = None
         self.sent_bytes = 0
         self.taken: list[bytes] = []
@@ -150,9 +167,9 @@ class _Device:
         handshake = DeviceHandshake(
             device_key=self.key,
             agent_public_key=self.agent.agent_key.public_key,
-            prologue=build_prologue(self.purpose, AGENT_ID, self.session_id),
+            prologue=build_prologue(self.purpose, self.agent.agent_id, self.session_id),
         )
-        return handshake, handshake.start(DeviceHello(name="Pixel 8", platform="android"))
+        return handshake, handshake.start(DeviceHello(name="Pixel 8", platform=self.platform))
 
     async def handshake(self, **notice_changes) -> None:
         self.agent.connections.handle_open(self.notice(**notice_changes))
@@ -218,8 +235,8 @@ async def _settle() -> None:
 async def agent(tmp_path):
     made: list[_Agent] = []
 
-    def make(timings: Timings | None = None) -> _Agent:
-        made.append(_Agent(tmp_path, timings))
+    def make(timings: Timings | None = None, **identity) -> _Agent:
+        made.append(_Agent(tmp_path, timings, **identity))
         return made[-1]
 
     yield make
@@ -828,3 +845,509 @@ class TestClose:
         agent.enrol(again.key)
         await again.connect()
         assert agent.opened["c2"].closed is False
+
+
+class TestBrowserSetting:
+    """PROTOCOL.md, "Secure channel browser setting"."""
+
+    async def test_a_browser_pairing_secret_is_refused_and_stays_unused_while_browsers_are_refused(
+        self, agent
+    ):
+        agent = agent()
+        SecureSettings(agent.directory).set_refuse_browsers(True)
+        secret = new_pairing_secret(agent.directory, expires_at_unix=2**40).hex()
+        browser = _Device(agent, "c1", platform="web")
+
+        await browser.handshake()
+
+        assert await browser.open(pairing_secret=secret) == {
+            "ok": False,
+            "error": "browsers_refused",
+        }
+        assert await agent.close_request() == ("c1", 4024)
+        assert agent.devices.all() == []
+        assert agent.enrolled == []
+        # Once browsers are allowed, the user scans the same code again.
+        assert consume_pairing_secret(agent.directory, secret) is True
+
+    async def test_the_stored_platform_decides_and_not_the_hello(self, agent):
+        agent = agent()
+        SecureSettings(agent.directory).set_refuse_browsers(True)
+        browser = _Device(agent, "c1", platform="android")
+        phone = _Device(agent, "c2", platform="web")
+        agent.enrol(browser.key, platform="web")
+        agent.enrol(phone.key, platform="android")
+
+        await browser.handshake()
+        await phone.handshake()
+
+        assert await browser.open() == {"ok": False, "error": "browsers_refused"}
+        assert await agent.close_request() == ("c1", 4024)
+        assert await phone.open() == {"ok": True}
+        assert agent.handlers.keys() == {"c2"}
+
+    async def test_a_browser_that_pairs_again_with_a_phone_hello_stays_a_browser(self, agent):
+        agent = agent()
+        key = KeyPair.generate()
+        agent.enrol(key, platform="web")
+        secret = new_pairing_secret(agent.directory, expires_at_unix=2**40).hex()
+        paired_again = _Device(agent, "c1", key=key, platform="android")
+
+        await paired_again.handshake()
+        assert await paired_again.open(pairing_secret=secret) == {"ok": True}
+        (record,) = DeviceList(agent.directory).all()
+        SecureSettings(agent.directory).set_refuse_browsers(True)
+        later = _Device(agent, "c2", key=key, platform="android")
+        await later.handshake()
+
+        assert record.platform == "web"
+        assert await later.open() == {"ok": False, "error": "browsers_refused"}
+
+    async def test_a_browser_that_pairs_again_while_browsers_are_refused_is_refused(
+        self, agent
+    ):
+        # The device is on the list, so its record decides and not its hello.
+        agent = agent()
+        key = KeyPair.generate()
+        agent.enrol(key, platform="web")
+        SecureSettings(agent.directory).set_refuse_browsers(True)
+        secret = new_pairing_secret(agent.directory, expires_at_unix=2**40).hex()
+        paired_again = _Device(agent, "c1", key=key, platform="android")
+
+        await paired_again.handshake()
+
+        assert await paired_again.open(pairing_secret=secret) == {
+            "ok": False,
+            "error": "browsers_refused",
+        }
+        assert await agent.close_request() == ("c1", 4024)
+        assert agent.handlers == {}
+        assert consume_pairing_secret(agent.directory, secret) is True
+
+
+_TICKET_CASES = json.loads(
+    (FIXTURE_DIR / "approval_ticket.json").read_text(encoding="utf-8")
+)["agent_cases"]
+_VECTOR_DEVICE_KEYS = {key.public_key.hex(): key for key in (NEW_DEVICE, OTHER_DEVICE)}
+_REFUSAL_CLOSE_CODES = {"approval_refused": 4023, "browsers_refused": 4024, "open_refused": 4024}
+
+
+def _ticket_cases(accepted: bool) -> list:
+    cases = [case for case in _TICKET_CASES if case["expect"]["ok"] is accepted]
+    assert cases, "a vector list with no cases would assert nothing"
+    return [pytest.param(case, id=case["name"]) for case in cases]
+
+
+async def _present_vector_ticket(make_agent, directory, monkeypatch, case: dict):
+    """The agent of an ``agent_cases`` vector gets the open request of the
+    vector, after a real handshake of the device key of the vector."""
+    # The device list file drops removal records by their age, on its own clock.
+    monkeypatch.setattr(
+        store_module,
+        "time",
+        SimpleNamespace(time=lambda: case["now"], monotonic=time.monotonic, sleep=time.sleep),
+    )
+    devices = [
+        {
+            **device,
+            "name": "Approver",
+            "device_id": f"00000000-0000-4000-8000-00000000010{index}",
+            "added_at": "2023-11-14T22:13:20Z",
+        }
+        for index, device in enumerate(case["devices"])
+    ]
+    (directory / DEVICES_FILE).write_text(
+        json.dumps({"devices": devices, "removed": case["removals"]}), encoding="utf-8"
+    )
+    SecureSettings(directory).set_refuse_browsers(case["refuse_browsers"])
+    agent = make_agent(
+        agent_id=case["agent_id"],
+        agent_key=KeyPair.from_private_key(bytes.fromhex(case["agent_private_hex"])),
+    )
+    agent.wall = float(case["now"])
+    device = _Device(
+        agent,
+        "c1",
+        key=_VECTOR_DEVICE_KEYS[case["device_key_hex"]],
+        platform=case["hello_platform"],
+    )
+    await device.handshake()
+    return agent, await device.open(**case["open_request"])
+
+
+def _ticket_for(
+    agent: _Agent, approver: KeyPair, device: _Device, *, ordered_at: int | None = None
+) -> str:
+    """What the approving device makes for ``device`` at this agent: now on
+    the agent's clock, or at ``ordered_at`` on its own clock."""
+    return make_ticket(
+        approver_key=approver,
+        agent_public_key=agent.agent_key.public_key,
+        agent_id=agent.agent_id,
+        device_key=device.key.public_key,
+        platform=device.platform,
+        device_id=NEW_DEVICE_ID,
+        ordered_at=int(agent.wall) if ordered_at is None else ordered_at,
+    )
+
+
+class TestApprovalTicket:
+    """PROTOCOL.md, "Secure channel approval ticket". The vectors are shared
+    with Android, iOS and web, which make the tickets; only the agent opens
+    them, so ``agent_cases`` runs only here."""
+
+    @pytest.mark.parametrize("case", _ticket_cases(accepted=True))
+    async def test_a_vector_ticket_that_passes_every_check_enrols_the_device(
+        self, agent, tmp_path, monkeypatch, case
+    ):
+        agent, result = await _present_vector_ticket(agent, tmp_path, monkeypatch, case)
+
+        assert result == case["expect"] == {"ok": True}
+        (approver,) = case["devices"]
+        record = DeviceList(tmp_path).get(case["device_key_hex"])
+        assert (
+            record.added_by, record.approved_by, record.platform, record.device_id, record.name,
+        ) == (
+            "approval", approver["device_key"], case["hello_platform"],
+            case["open_request"]["device_id"], "Pixel 8",
+        )
+        assert [enrolled.device_key for enrolled in agent.enrolled] == [case["device_key_hex"]]
+        await asyncio.wait_for(agent.handlers["c1"].started.wait(), _WAIT)
+        assert agent.closes.empty()
+
+    @pytest.mark.parametrize("case", _ticket_cases(accepted=False))
+    async def test_a_vector_ticket_that_fails_a_check_gets_its_answer_and_enrols_nothing(
+        self, agent, tmp_path, monkeypatch, case
+    ):
+        agent, result = await _present_vector_ticket(agent, tmp_path, monkeypatch, case)
+
+        assert result == case["expect"]
+        assert result["ok"] is False
+        assert await agent.close_request() == ("c1", _REFUSAL_CLOSE_CODES[result["error"]])
+        assert DeviceList(tmp_path).keys() == {d["device_key"] for d in case["devices"]}
+        assert agent.enrolled == []
+        assert agent.handlers == {}
+
+    @pytest.mark.parametrize(
+        ("approver_stays", "reason"),
+        [(True, "device_removed_later"), (False, "approver_not_enrolled")],
+        ids=["the approver is still on the list", "the approver was removed too"],
+    )
+    async def test_a_ticket_enrols_once_and_never_brings_a_removed_device_back(
+        self, agent, approver_stays, reason
+    ):
+        agent = agent()
+        agent.wall = time.time()
+        approver = KeyPair.generate()
+        agent.enrol(approver)
+        first = _Device(agent, "c1", platform="ios")
+        device_key = first.key.public_key.hex()
+        request = {
+            "device_id": NEW_DEVICE_ID,
+            "approval_ticket": _ticket_for(agent, approver, first),
+        }
+
+        await first.handshake()
+        enrolled = await first.open(**request)
+        if not approver_stays:
+            agent.devices.remove(approver.public_key.hex())
+        # The device still holds its ticket. It is on the list now, so the
+        # agent must not read the ticket, whatever became of the approver.
+        again = _Device(agent, "c2", key=first.key, platform="ios")
+        await again.handshake()
+        listed = await again.open(**request)
+        records = len(agent.devices.all())
+        for connection_id in ("c1", "c2"):
+            agent.connections.handle_close(
+                {"type": "secure_close", "connection_id": connection_id}
+            )
+        agent.devices.remove(device_key)
+        returned = _Device(agent, "c3", key=first.key, platform="ios")
+        await returned.handshake()
+        refused = await returned.open(**request)
+
+        assert (enrolled, listed) == ({"ok": True}, {"ok": True})
+        assert records == (2 if approver_stays else 1)
+        assert [record.device_key for record in agent.enrolled] == [device_key]
+        assert refused == {"ok": False, "error": "approval_refused", "reason": reason}
+        assert await agent.close_request() == ("c3", 4023)
+        assert device_key not in DeviceList(agent.directory).keys()
+
+    @pytest.mark.parametrize(
+        ("removal", "paired_again"),
+        [
+            ("at_the_computer", False),
+            ("device_key", False),
+            ("device_id", False),
+            ("device_key", True),
+        ],
+        ids=[
+            "command at the computer",
+            "remove order for the key",
+            "remove order for the device id",
+            "remove order after the device paired again",
+        ],
+    )
+    async def test_a_ticket_of_a_phone_with_a_clock_ahead_never_brings_a_removed_device_back(
+        self, agent, removal, paired_again
+    ):
+        # The clock of the approving phone is ten minutes ahead of the
+        # computer, so the removal happens "before" the ticket was made.
+        agent = agent()
+        agent.wall = time.time()
+        now = int(agent.wall)
+        approver = KeyPair.generate()
+        agent.enrol(approver)
+        first = _Device(agent, "c1", platform="ios")
+        device_key = first.key.public_key.hex()
+        request = {
+            "device_id": NEW_DEVICE_ID,
+            "approval_ticket": _ticket_for(agent, approver, first, ordered_at=now + 600),
+        }
+
+        await first.handshake()
+        enrolled = await first.open(**request)
+        agent.connections.handle_close({"type": "secure_close", "connection_id": "c1"})
+        if paired_again:
+            secret = new_pairing_secret(agent.directory, expires_at_unix=2**40).hex()
+            pairing = _Device(agent, "c2", key=first.key, platform="ios")
+            await pairing.handshake()
+            assert await pairing.open(device_id=NEW_DEVICE_ID, pairing_secret=secret) == {
+                "ok": True,
+            }
+            agent.connections.handle_close({"type": "secure_close", "connection_id": "c2"})
+        # Another process removes: it knows the time of the approval only
+        # from the file.
+        other_process = DeviceList(agent.directory)
+        if removal == "device_id":
+            removed = other_process.remove_by_device_id(NEW_DEVICE_ID, ordered_at=now)
+        else:
+            removed = [
+                other_process.remove(
+                    device_key, ordered_at=now if removal == "device_key" else None
+                )
+            ]
+        returned = _Device(agent, "c3", key=first.key, platform="ios")
+        await returned.handshake()
+        refused = await returned.open(**request)
+
+        assert enrolled == {"ok": True}
+        assert [record.device_key for record in removed] == [device_key]
+        assert refused == {
+            "ok": False,
+            "error": "approval_refused",
+            "reason": "device_removed_later",
+        }
+        assert await agent.close_request() == ("c3", 4023)
+        assert DeviceList(agent.directory).keys() == {approver.public_key.hex()}
+
+    async def test_a_full_list_of_removals_still_refuses_the_ticket_of_a_removed_device(
+        self, agent, monkeypatch
+    ):
+        monkeypatch.setattr(store_module, "MAX_REMOVALS", 4)
+        agent = agent()
+        agent.wall = time.time()
+        removed_at = int(agent.wall) - 60
+        approver = KeyPair.generate()
+        agent.enrol(approver)
+        first = _Device(agent, "c1", platform="ios")
+        device_key = first.key.public_key.hex()
+        request = {
+            "device_id": NEW_DEVICE_ID,
+            "approval_ticket": _ticket_for(agent, approver, first, ordered_at=removed_at),
+        }
+
+        await first.handshake()
+        enrolled = await first.open(**request)
+        agent.connections.handle_close({"type": "secure_close", "connection_id": "c1"})
+        agent.devices.remove(device_key, ordered_at=removed_at)
+        # Any enrolled device can send remove orders for keys that it made
+        # up. The list keeps only the newest records, so these push the
+        # record of the removed device out.
+        for _ in range(store_module.MAX_REMOVALS):
+            agent.devices.remove(KeyPair.generate().public_key.hex(), ordered_at=removed_at)
+        kept = json.loads((agent.directory / DEVICES_FILE).read_text(encoding="utf-8"))["removed"]
+        returned = _Device(agent, "c2", key=first.key, platform="ios")
+        await returned.handshake()
+        refused = await returned.open(**request)
+        # The user approves the device again, after every kept removal.
+        approved_again = _Device(agent, "c3", key=first.key, platform="ios")
+        await approved_again.handshake()
+        new_request = {**request, "approval_ticket": _ticket_for(agent, approver, first)}
+
+        assert enrolled == {"ok": True}
+        assert len(kept) == store_module.MAX_REMOVALS
+        assert device_key not in {removal["device_key"] for removal in kept}
+        assert refused == {
+            "ok": False,
+            "error": "approval_refused",
+            "reason": "device_removed_later",
+        }
+        assert await agent.close_request() == ("c2", 4023)
+        assert await approved_again.open(**new_request) == {"ok": True}
+        assert device_key in DeviceList(agent.directory).keys()
+
+    async def test_a_ticket_is_not_read_outside_the_request_channel(self, agent):
+        agent = agent()
+        agent.wall = time.time()
+        approver = KeyPair.generate()
+        agent.enrol(approver)
+        events = _Device(agent, "c1", Purpose.EVENTS)
+        request = {
+            "device_id": NEW_DEVICE_ID,
+            "approval_ticket": _ticket_for(agent, approver, events),
+        }
+
+        await events.handshake()
+        refused = await events.open(**request)
+        listed_after_the_refusal = agent.devices.keys()
+        requests = _Device(agent, "c2", key=events.key)
+        await requests.handshake()
+
+        assert refused == {"ok": False, "error": "device_not_enrolled"}
+        assert await agent.close_request() == ("c1", 4022)
+        assert listed_after_the_refusal == {approver.public_key.hex()}
+        assert agent.enrolled == []
+        # The ticket was good: the purpose alone refused it.
+        assert await requests.open(**request) == {"ok": True}
+
+    async def test_a_full_device_list_refuses_a_ticket_that_stays_valid(
+        self, agent, monkeypatch
+    ):
+        agent = agent()
+        agent.wall = time.time()
+        approver = KeyPair.generate()
+        agent.enrol(approver)
+        monkeypatch.setattr(store_module, "MAX_DEVICES", 1)
+        device = _Device(agent, "c1")
+        request = {
+            "device_id": NEW_DEVICE_ID,
+            "approval_ticket": _ticket_for(agent, approver, device),
+        }
+
+        await device.handshake()
+        refused = await device.open(**request)
+        listed_after_the_refusal = agent.devices.keys()
+        monkeypatch.setattr(store_module, "MAX_DEVICES", 2)
+        later = _Device(agent, "c2", key=device.key)
+        await later.handshake()
+
+        assert refused == {"ok": False, "error": "open_refused"}
+        assert await agent.close_request() == ("c1", 4024)
+        assert listed_after_the_refusal == {approver.public_key.hex()}
+        assert await later.open(**request) == {"ok": True}
+
+
+class TestDeviceListNotice:
+    async def test_a_change_of_the_list_or_the_setting_goes_to_events_connections_only(
+        self, agent, monkeypatch
+    ):
+        agent = agent(Timings(device_watch_interval=0.01))
+        looks: list[int] = []
+        read_list = agent.devices.all
+        monkeypatch.setattr(agent.devices, "all", lambda: looks.append(1) or read_list())
+
+        async def next_look() -> None:
+            """Until the watch has read the files once more."""
+            seen = len(looks)
+            while len(looks) == seen:
+                await asyncio.sleep(0.01)
+
+        events = _Device(agent, "c1", Purpose.EVENTS)
+        requests = _Device(agent, "c2", Purpose.REQUESTS)
+        agent.enrol(events.key)
+        agent.enrol(requests.key)
+        await events.connect()
+        await requests.connect()
+        await next_look()
+        newcomer = KeyPair.generate().public_key.hex()
+
+        DeviceList(agent.directory).approve(
+            device_key=newcomer, name="Pixel 9", platform="android",
+            device_id=DEVICE_ID.lower(), approved_by=events.key.public_key.hex(),
+            ordered_at=int(time.time()),
+        )
+        added = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+        # A time of use is no news; the browser setting is.
+        DeviceList(agent.directory).touch(events.key.public_key.hex(), device_id=DEVICE_ID.lower())
+        await next_look()
+        await next_look()
+        SecureSettings(agent.directory).set_refuse_browsers(True)
+        refused = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+
+        assert added["type"] == "secure_devices.changed"
+        assert added["payload"]["refuse_browsers"] is False
+        listed = {d["device_key"]: d for d in added["payload"]["devices"]}
+        assert listed.keys() == {events.key.public_key.hex(), requests.key.public_key.hex(), newcomer}
+        assert (listed[newcomer]["added_by"], listed[newcomer]["approved_by"]) == (
+            "approval", events.key.public_key.hex(),
+        )
+        assert refused["type"] == "secure_devices.changed"
+        assert refused["payload"]["refuse_browsers"] is True
+        assert agent.frames["c2"].empty()
+        assert agent.closes.empty()
+
+    async def test_a_device_that_opens_under_a_new_name_is_renamed_and_the_others_hear_of_it(
+        self, agent, monkeypatch
+    ):
+        agent = agent(Timings(device_watch_interval=0.01))
+        looks: list[int] = []
+        read_list = agent.devices.all
+        monkeypatch.setattr(agent.devices, "all", lambda: looks.append(1) or read_list())
+        audited: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            connections_module, "audit_event",
+            lambda action, **fields: audited.append((action, fields)),
+        )
+        events = _Device(agent, "c1", Purpose.EVENTS)
+        renamed = _Device(agent, "c2", Purpose.REQUESTS)
+        agent.enrol(events.key)
+        # Listed under the name of an older build; its hello says "Pixel 8".
+        agent.devices.enrol(
+            device_key=renamed.key.public_key.hex(), name="Apple iPhone17,2",
+            platform="android", device_id=DEVICE_ID.lower(),
+        )
+        await events.connect()
+        # Until the watch has read the files once: its first read is no news.
+        while not looks:
+            await asyncio.sleep(0.01)
+
+        await renamed.connect()
+        notice = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+
+        assert notice["type"] == "secure_devices.changed"
+        listed = {d["device_key"]: d["name"] for d in notice["payload"]["devices"]}
+        assert listed[renamed.key.public_key.hex()] == "Pixel 8"
+        assert DeviceList(agent.directory).get(renamed.key.public_key.hex()).name == "Pixel 8"
+        ((action, audit),) = audited
+        assert action == "secure_channel.device_renamed"
+        assert (audit["actor"], audit["target"], audit["previous"]) == (
+            f"device:{renamed.key.public_key.hex()[:16]}", "Pixel 8", "Apple iPhone17,2",
+        )
+
+    async def test_a_mode_change_at_the_computer_goes_to_events_connections(
+        self, agent, monkeypatch
+    ):
+        agent = agent(Timings(device_watch_interval=0.01))
+        looks: list[int] = []
+        read_list = agent.devices.all
+        monkeypatch.setattr(agent.devices, "all", lambda: looks.append(1) or read_list())
+        events = _Device(agent, "c1", Purpose.EVENTS)
+        agent.enrol(events.key)
+        await events.connect()
+        # Until the watch has read the files once: its first read is no news.
+        while not looks:
+            await asyncio.sleep(0.01)
+        seen = len(looks)
+        while len(looks) == seen:
+            await asyncio.sleep(0.01)
+
+        SecureSettings(agent.directory).set_strict_mode(True)
+        strict = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+        SecureSettings(agent.directory).set_strict_mode(False)
+        compatible = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+
+        assert strict["type"] == "secure_devices.changed"
+        assert (strict["payload"]["strict_mode"], compatible["payload"]["strict_mode"]) == (
+            True, False,
+        )

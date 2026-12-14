@@ -116,9 +116,9 @@ class TestDisconnectFlush:
         calls: list[tuple[str, datetime | None]] = []
         original = db.touch_agent_last_seen
 
-        async def _spy(agent_id: str, last_seen=None) -> None:
+        async def _spy(agent_id: str, last_seen=None, *, strict_mode=None) -> None:
             calls.append((agent_id, last_seen))
-            await original(agent_id, last_seen)
+            await original(agent_id, last_seen, strict_mode=strict_mode)
 
         db.touch_agent_last_seen = _spy  # instance attr shadows the method
         try:
@@ -167,14 +167,15 @@ class TestDisconnectFlush:
         agent_id, raw_token = registered_agent
         flush_attempts: list[str] = []
 
-        async def _boom(agent_id: str, last_seen=None) -> None:
+        async def _boom(agent_id: str, last_seen=None, *, strict_mode=None) -> None:
             flush_attempts.append(agent_id)
             raise RuntimeError("db closed")
 
         broadcasts: list[tuple[str, bool]] = []
 
         def _record_status(
-            routing, user_id, agent_id, *, online, agent_protocol_version=None
+            routing, user_id, agent_id, *, online, agent_protocol_version=None,
+            strict_mode=False,
         ):
             broadcasts.append((agent_id, online))
 

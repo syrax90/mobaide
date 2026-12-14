@@ -17,6 +17,8 @@ private final class FakeRequestSecuring: AgentRequestSecuring, @unchecked Sendab
     private var sentStorage: [Sent] = []
     private var askedStorage: [String] = []
     private var ids = 0
+    private var plaintextHeld = false
+    private var plaintextAnswersStorage: [Bool] = []
 
     init(route: AgentRequestRoute, outcomes: [Result<AgentChannelResponse, any Error>] = []) {
         answer = route
@@ -25,10 +27,24 @@ private final class FakeRequestSecuring: AgentRequestSecuring, @unchecked Sendab
 
     var sent: [Sent] { lock.withLock { sentStorage } }
     var askedFor: [String] { lock.withLock { askedStorage } }
+    /// `refused` of each proxy answer that `AgentAPI` reported.
+    var plaintextAnswers: [Bool] { lock.withLock { plaintextAnswersStorage } }
 
     func route(agentId: String) -> AgentRequestRoute {
         lock.withLock { askedStorage.append(agentId) }
         return answer
+    }
+
+    /// Holds the agent from a refusal to the next answer, as `StrictModeGate` does inside its 30 s.
+    func claimPlaintextAttempt(agentId: String) -> Bool {
+        lock.withLock { !plaintextHeld }
+    }
+
+    func notePlaintextAnswer(agentId: String, refused: Bool) {
+        lock.withLock {
+            plaintextAnswersStorage.append(refused)
+            plaintextHeld = refused
+        }
     }
 
     func newRequestId() -> String {
@@ -210,5 +226,30 @@ final class AgentAPISecureRouteTests: XCTestCase {
         XCTAssertEqual(error, Self.sessionExpired)
         XCTAssertEqual(secure.sent.count, 2)
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    /// PROTOCOL.md "Secure channel strict mode": `403` `secure_channel_required`
+    /// on the proxy route holds the agent, and the calls in the hold get the
+    /// same answer from this device. Only a success or that refusal goes to the
+    /// gate. Both refusals carry the text for the user, not the code.
+    func testAStrictModeRefusalOfTheProxyRouteHoldsTheNextCallsWithoutTheNetwork() async {
+        let secure = FakeRequestSecuring(route: .proxy)
+        let api = makeAPI(secure)
+        StubURLProtocol.enqueue(status: 404, body: #"{"detail":"Session not found"}"#)
+        StubURLProtocol.enqueue(status: 200, body: "[]")
+        StubURLProtocol.enqueue(status: 403, body: #"{"detail":"secure_channel_required"}"#)
+
+        let notFound = await apiError { _ = try await api.listSessions() }
+        let served = await apiError { _ = try await api.listSessions() }
+        let refused = await apiError { _ = try await api.listSessions() }
+        let held = await apiError { _ = try await api.listSessions() }
+
+        XCTAssertEqual(notFound?.code, 404)
+        XCTAssertNil(served)
+        XCTAssertEqual(refused, StrictModeGate.refusedError)
+        XCTAssertEqual(held, StrictModeGate.refusedError)
+        XCTAssertEqual(ConflictDetail.stringOrNil(from: held?.errorBody ?? ""), SecureChannelCopy.encryptedOnly)
+        XCTAssertEqual(StubURLProtocol.requests.count, 3)
+        XCTAssertEqual(secure.plaintextAnswers, [false, true])
     }
 }

@@ -303,6 +303,19 @@ export function antigravityKeyCapability(info: AgentVersionInfo | undefined): bo
   );
 }
 
+/**
+ * `capabilities.custom_agent_types.local` (PROTOCOL.md "Custom agent types on
+ * the agent"): the computer keeps its own custom agent types, and the client
+ * reads and changes them there instead of in the account list. Explicit
+ * `true` only.
+ */
+export function customAgentTypesLocal(info: AgentVersionInfo | undefined): boolean {
+  if (info === undefined) return false;
+  const custom = info.capabilities.custom_agent_types;
+  if (typeof custom !== 'object' || custom === null || Array.isArray(custom)) return false;
+  return Object.hasOwn(custom, 'local') && (custom as Record<string, unknown>).local === true;
+}
+
 /** `capabilities.autoscan` (Delta 2026-11-18): what the Auto Scan wizard may offer. */
 export interface AutoScanCapability {
   /** Issue sources the agent can scan (`linear`, `github`). */

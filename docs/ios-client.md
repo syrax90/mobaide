@@ -81,7 +81,8 @@ are deferred (CLA-120).
 - Other computers: `AttentionCoordinator` also subscribes to
   `UserEventBus.attentionEvents()` (the `session.attention` user event) and
   posts an alert for every paired computer except the connected one. The alert
-  has no request title. It is shaped like the server's APNs alert (identifier
+  has the reason-only text (`AttentionText.wakeContent`, label "A session"): the
+  user event passes the relay, so the app never decodes its title or workspace. It is shaped like the server's APNs alert (identifier
   and thread = `session_id`, `CHAT_PERMISSION` when it names a request), so an
   APNs push replaces it and Allow/Deny go through `PermissionAnswerSender`.
   Duplicates within 5 s are skipped; a later one replaces the alert and
@@ -185,6 +186,62 @@ iPhone.
   navigates on the `fullyConnected` transition. One attempt per tap; a
   root-level toast on failure. A locally-posted alert names no agent and is the
   connected one's.
+
+### Notification service extension
+
+Since Stage 4 the relay builds the push text from the reason and the tool kind
+only ("A session finished its turn — tap to continue"). The
+`MobaideNotificationService` target (`ios/MobaideNotificationService/`, an
+`UNNotificationServiceExtension`) puts the session label and the computer name
+back. It uses only names that the app already has: nothing new leaves the
+computer or the phone.
+
+- The relay sets `aps.mutable-content = 1` and adds `reason` and, for a
+  permission alert, `request_tool_kind` next to `session_id` and `agent_id`.
+  A push without `reason` (an older relay) stays as it is.
+- The extension looks up the session in the name cache, with the same
+  `agent_id`, and builds the title and body of the local alert for that reason
+  (`ios/Shared/AttentionText.swift`, which `AttentionContent` calls too). A
+  permission alert reads "<label> wants to run a command", with no second line:
+  the cache holds no request text. `ended` gets the title "Session ended" with
+  no exit reason.
+- The subtitle is the computer name, only when the account has more than one
+  computer.
+- The category, the thread ID, `userInfo` and the sound do not change, so
+  Allow / Deny and the tap routing work as before.
+- No entry, an unknown reason, no App Group container, or a file that does not
+  decode: the push keeps the relay text. `serviceExtensionTimeWillExpire`
+  delivers the original.
+- The extension links no app code. It compiles its own folder and
+  `ios/Shared/` (pure Foundation) only.
+
+#### Name cache
+
+| Item | Rule |
+|---|---|
+| File | `<App Group container>/NotificationCache/<user ID>.json`, one for each account. A user ID that is not `[A-Za-z0-9_-]{1,64}` gets no file. |
+| Agents | Agent ID → computer name: the whole agent list of the account, replaced at each list update that is not empty. |
+| Sessions | Session ID → `agent_id`, title, workspace name, kind label ("Codex session", …), `updated_at`. At most 500: the oldest `updated_at` goes first. Never the text of a request, never terminal output. |
+| Source | `NotificationNameCacheRecorder` reads the session rows of `SessionRepository` (the session list, `sessions.changed`, `session.updated`, `session.attention`) and the agent list of `AgentRepository`. |
+| Write | `NotificationNameCacheWriter` (an actor) writes at most once a second, atomically, with `completeUntilFirstUserAuthentication`, excluded from backup. A failed write changes nothing else. |
+| Deletion | An explicit sign-out and an account deletion (`SessionManager.userLogout`) delete the folder. A sign-in deletes the files of the other accounts. An expired session keeps the file. |
+
+#### App Group
+
+`MOBAIDE_APP_GROUP` in `Config/Protocol.xcconfig` (`group.com.mobaide.app`) is
+the one definition. Both Info.plists expose it as `MobaideAppGroup`. Both
+entitlements files (`Mobaide/Support/Mobaide.entitlements` and
+`MobaideNotificationService/MobaideNotificationService.entitlements`) list it
+under `com.apple.security.application-groups`. When
+`containerURL(forSecurityApplicationGroupIdentifier:)` is nil, the app writes
+nothing and the extension delivers the push unchanged.
+
+> [!IMPORTANT]
+> Owner's step in the Apple developer account, before the next signed device
+> build: register the App Group `group.com.mobaide.app`. Turn on App Groups for
+> the App ID `com.mobaide.app` with that group. Register the App ID
+> `com.mobaide.app.NotificationService` with the same group. Then make new
+> provisioning profiles for both (automatic signing does it once the IDs exist).
 
 ### Delegate actor isolation
 
@@ -446,7 +503,9 @@ reference CLA-154).
   snapshot.
 - `/api/custom-agent-types` CRUD in `CentralAPI` backs an
   account-generation-guarded `CustomAgentTypesRepository`, wired to the
-  `UserEventBus` (`custom_type.created/updated/deleted`). A deletion also purges
+  `UserEventBus` (`custom_type.created/updated/deleted`). For an agent with the
+  capability `custom_agent_types`, the app reads and writes the types on the
+  agent instead (`custom_agent_types.changed`). A deletion also purges
   that kind's saved shortcuts locally, mirroring the server-side cascade.
 - The same repository holds the per-account mode order
   (`GET/PUT /api/session-mode-order`). It keeps the higher `version` and
@@ -609,7 +668,7 @@ scanner. The account-level `trust_key_fp` pin behind it is documented in
 
 ### Secure channel (proto-v8)
 
-The client half of the secure channel in compatible mode. PROTOCOL.md "proto-v8" is the contract.
+The client half of the secure channel. The app reads the full alert text from the agent's session row over the secure channel, because the wake notice has no title. A strict-mode switch (`StrictModeGate.swift`) warns about account devices that are not enrolled. An agent in strict mode shows the notice "accepts only encrypted devices". A push gets its session label from the [notification service extension](#notification-service-extension). PROTOCOL.md "proto-v8" is the contract.
 
 | File | Role |
 |---|---|
@@ -622,7 +681,9 @@ The client half of the secure channel in compatible mode. PROTOCOL.md "proto-v8"
 | `Data/SecureChannel/SecureChannelStatus.swift`, `UI/Agents/SecureChannelViews.swift` | The state line of each computer ("Encrypted", "Not encrypted", removed, key changed). |
 | `Core/Protocol/WireID.swift` | Checks agent, session and user IDs where they enter. |
 
-The QR scanner reads `MOBA1` and `MOBA2`; see [qr-pairing.md](qr-pairing.md#version-2-code-moba2). iOS has no paste box for a code yet.
+The device name that the relay token request, the device hello, the approval code and "Approved by" carry comes from `DeviceIdentityStore.getDeviceName()`: the product name from the table in `Data/Auth/DeviceModelNames.swift` ("iPhone 16 Pro Max"). The simulator uses `SIMULATOR_MODEL_IDENTIFIER`. A model that is not in the table gives "iPhone", "iPad" or "iPod touch", else "Apple device", never the raw identifier. `UIDevice.current.name` gives only the generic model since iOS 16.
+
+The QR scanner reads `MOBA1` and `MOBA2`; see [qr-pairing.md](qr-pairing.md#version-2-code-moba2). A paste box (`UI/Common/CodePasteBox.swift`) takes a code or link as well. The device approval flows live in `Data/SecureChannel/SecureDeviceApproval.swift`, `SecureDeviceLinking.swift`, `SecureDeviceOrders.swift` and `SecureOrderQueue.swift`, with screens in `UI/Devices/`; the QR is drawn with CoreImage. See [qr-pairing.md](qr-pairing.md#approval-code-mobad).
 
 After a failed open, the request channel holds new connections, as PROTOCOL.md "Secure channel client rules" says: 30 s after `device_not_enrolled` (4022), and 1 s doubling to 30 s after failed handshakes (4020). During the hold each call gets the offline 503 without connecting. An open connection, a new pin or `close()` ends the hold. When the auth state leaves fully connected (a computer switch or a disconnect), `SessionRepository`, `WorkspacesRepository` and `AutoScanRepository` empty their caches, so an offline or blocked computer shows none of the previous computer's data. A pull-to-refresh only reconnects the bus and keeps the lists. The Workspaces page shows the secure-channel banner instead of "No workspaces".
 
@@ -683,7 +744,7 @@ buffer is legitimate to expand into.
 
 ```
 ios/
-├── Config/Protocol.xcconfig      # APP_PROTOCOL_VERSION / MIN_SERVER_PROTOCOL_VERSION
+├── Config/Protocol.xcconfig      # APP_PROTOCOL_VERSION / MIN_SERVER_PROTOCOL_VERSION, MOBAIDE_APP_GROUP
 │                                 # + #include of Version.xcconfig and optional Local.xcconfig
 │                                 #   (gitignored dev overrides; see Config/Local.xcconfig.example)
 ├── Config/Version.xcconfig       # MARKETING_VERSION / CURRENT_PROJECT_VERSION, bumped by release-please
@@ -707,13 +768,19 @@ ios/
 │   ├── UI/                       # Theme, Navigation, Common, Onboarding, Connections, Sessions,
 │   │                             # Terminal, and the feature screens
 │   └── Support/                  # Info.plist (protocol keys, CentralServerURL, Google client ids,
-│                                 # reversed-client-id URL scheme, UIAppFonts) + Mobaide.entitlements (SIWA)
+│                                 # reversed-client-id URL scheme, UIAppFonts, MobaideAppGroup)
+│                                 # + Mobaide.entitlements (SIWA, App Group)
+├── MobaideNotificationService/   # notification service extension: Info.plist, entitlements,
+│                                 # privacy manifest (see "Notification service extension")
+├── Shared/                       # pure Foundation sources compiled into the app and the extension
 └── MobaideTests/                 # unit tests + fixture round-trip suites
 tests/protocol_fixtures/          # language-neutral golden fixtures (see below)
 ```
 
-Both `Mobaide/` and `MobaideTests/` are Xcode 16 synchronized folder groups:
-files added on disk join the right target automatically — no pbxproj edits.
+`Mobaide/`, `MobaideTests/`, `MobaideNotificationService/` and `Shared/` are
+Xcode 16 synchronized folder groups: files added on disk join the right target
+automatically — no pbxproj edits. `Shared/` belongs to both the app and the
+extension, so a file there must not use app code.
 The test bundle pulls `tests/protocol_fixtures/` in wholesale through a folder
 reference, so new fixture files need no project changes either.
 
@@ -956,11 +1023,17 @@ The app declares two.
 | `NSPrivacyAccessedAPICategoryUserDefaults` | `CA92.1` (defaults readable only by this app) | `PreferencesStore` and `TrustKeyPinning`. |
 | `NSPrivacyAccessedAPICategorySystemBootTime` | `35F9.1` (measuring the time elapsed between events inside the app) | `ProcessInfo.systemUptime`, read by `TerminalHostView`, `TerminalCursorReveal` and the review prompt's `HealthyTimeMeter` (see [docs/in-app-review.md](in-app-review.md)). |
 
-`CA92.1` is correct only because both users employ plain custom suites. Adding an
-App Group entitlement would make `1C8F.1` the right reason.
+`CA92.1` is correct because both users employ plain custom suites. The App Group
+holds only the notification name cache file, no shared defaults suite. A
+defaults suite in the group would need `1C8F.1`.
 
 When adding an API from any Required Reason category (file timestamps, disk
 space, system boot time, active keyboard), add its declaration here too.
+
+The notification service extension has its own
+`MobaideNotificationService/PrivacyInfo.xcprivacy`: no tracking, no collected
+data, and no Required Reason API. It reads no file timestamps: the times live
+inside the JSON.
 
 The bundled SDKs ship their own manifests (GoogleSignIn, Firebase Analytics /
 GoogleAppMeasurement and their transitive dependencies). App Store Connect
@@ -1085,6 +1158,19 @@ payload.apns` where `payload.apns` contains
 to continue"}, "sound": "default", "thread-id": "s1"}, "session_id": "s1",
 "agent_id": "a1"}` (the `Simulator Target Bundle` key or the bundle-id argument
 selects the app).
+
+To check the notification service extension, use a signed build (as
+`manual_stack.py … ios --install-app` makes it), sign in, and open the session
+list once so that the app caches its names. Then push a payload with
+`mutable-content` and `reason`. Note: on the iOS 26.5 simulator,
+`simctl push` did not start the extension (the push showed the relay text),
+so a real device is the reliable check:
+`{"aps": {"alert": {"title": "Your move", "body": "A session finished its turn —
+tap to continue"}, "sound": "default", "thread-id": "<session id>",
+"mutable-content": 1}, "session_id": "<session id>", "agent_id": "<agent id>",
+"reason": "turn_finished"}`. The banner shows the session title (or workspace),
+and the computer name as the subtitle when the account has two computers. A
+session ID that the app has not seen keeps the relay text.
 
 End-to-end delivery needs a real device plus a server configured with
 `APNS_KEY_PATH` / `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_TOPIC`, and
@@ -1274,8 +1360,8 @@ to satisfy every arm that reads it.
   the Kotlin.
 - `relay/relay_mapping.json` — relay path rewrites, WS URL construction, and REST
   base derivation tables.
-- `secure_channel/{noise_ik_public,handshake,records}.json` — vectors for the
-  proto-v8 secure channel. `handshake.json` and `records.json` are
+- `secure_channel/{noise_ik_public,handshake,records,device_link,approval_ticket}.json` — vectors for the
+  proto-v8 secure channel. `handshake.json`, `records.json`, `device_link.json` and `approval_ticket.json` are
   built by `mobaide_agent/tests/secure_channel_vectors.py`. All keys are test-only.
 
 ### Adding a DTO type

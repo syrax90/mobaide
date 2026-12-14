@@ -5,11 +5,15 @@ import SwiftUI
 /// manual add, install commands, Settings, and Templates / Devices navigation.
 /// Hosts the account-deletion grace banner (Android landing-screen parity).
 struct AgentListScreen: View {
+    /// The authenticated root of the stack: it shows the enrolment prompt and
+    /// runs the flows that the prompt opens.
+    var isRoot = false
+
     @Environment(\.appContainer) private var container
 
     var body: some View {
         if let container {
-            AgentListContent(container: container)
+            AgentListContent(container: container, isRoot: isRoot)
         }
     }
 }
@@ -23,9 +27,11 @@ private struct AgentListContent: View {
     @Environment(\.mobaideColors) private var colors
 
     let container: AppContainer
+    let isRoot: Bool
 
-    init(container: AppContainer) {
+    init(container: AppContainer, isRoot: Bool) {
         self.container = container
+        self.isRoot = isRoot
         _model = State(initialValue: AgentListModel(
             agentRepository: container.agentRepository,
             authRepository: container.authRepository,
@@ -35,8 +41,34 @@ private struct AgentListContent: View {
             router: container.router,
             secureEnrolment: container.secureEnrolment,
             secureChannelStatus: container.secureChannelStatus,
+            makeDeviceApproval: { [container] in container.makeDeviceApprovalModel() },
+            makeDeviceLink: { [container] in container.makeDeviceLinkModel() },
+            listAccountDevices: { [deviceRepository = container.deviceRepository] in
+                try await deviceRepository.listDevices()
+            },
             autoResumeClaim: container.autoResumeClaim
         ))
+    }
+
+    /// The enrolment prompt waits while a flow, a sheet or a question of this
+    /// screen is open, and while another screen is on top.
+    private var enrolmentPromptReady: Bool {
+        isRoot && router.path.isEmpty && !model.pairingSheetPresented && !model.deviceCodeSheetPresented
+            && model.credentials == nil && !model.showInstallSheet && !model.showAddInput
+            && model.reregisterConfirm == nil && model.deleteConfirm == nil && !model.isConnecting
+    }
+
+    private func runEnrolmentFlow(_ flow: EnrolmentPrompt.Flow) {
+        switch flow {
+        case .approveFromPhone:
+            model.startApprovalFromPhone()
+        case .code(let agentId):
+            if let agentId, let agent = model.agents.first(where: { $0.agent_id == agentId }) {
+                model.startSecure(agent)
+            } else {
+                model.startSecureSteps()
+            }
+        }
     }
 
     var body: some View {
@@ -105,6 +137,11 @@ private struct AgentListContent: View {
                 #endif
             }
             .task { container.secureChannelStatus.refresh() }
+            .enrolmentPrompt(container.enrolmentPrompt, on: .agents, ready: enrolmentPromptReady)
+            .onChange(of: container.enrolmentPrompt.flowRequest) { _, request in
+                guard isRoot, let request else { return }
+                runEnrolmentFlow(request.flow)
+            }
             // Another screen asked for the scanner of this list (the agent's
             // settings, a blocked session list).
             .onChange(of: container.secureChannelStatus.scanRequest) { _, request in
@@ -413,7 +450,7 @@ private struct AgentRow: View {
                     Text(agent.name)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(colors.text)
-                    if isConnected {
+                    if isConnected, agent.online, !secureState.isBlocking {
                         PixelChip("Connected", .filled)
                     }
                 }
@@ -444,8 +481,22 @@ private struct PairingSheet: View {
 
     var body: some View {
         Group {
+            if let approval = model.deviceApproval {
+                DeviceApprovalSheet(model: approval) { model.dismissPairing() }
+            } else if let link = model.deviceLink {
+                DeviceLinkSheet(model: link) { model.dismissPairing() }
+            } else {
+                flow
+            }
+        }
+        .interactiveDismissDisabled(model.isPairingBusy)
+    }
+
+    @ViewBuilder
+    private var flow: some View {
+        Group {
             switch model.qrPairing {
-            case .idle where model.secureIntro == nil:
+            case .idle where model.secureIntro == nil && !model.secureIntroGeneral:
                 QrScannerView(
                     onScan: { model.onScanResult($0) },
                     onCancel: { model.onScanCancelled() }
@@ -469,7 +520,6 @@ private struct PairingSheet: View {
                 .presentationDetents(needsFullHeight ? [.large] : [.medium])
             }
         }
-        .interactiveDismissDisabled(model.qrPairing.isClaiming)
     }
 }
 
@@ -491,7 +541,13 @@ private struct PairingFlowView: View {
         case .securing(let name):
             progress(name.map { "Securing the connection to ‘\($0)’…" } ?? "Securing the connection…")
         case .confirmingKeyReplacement(_, let name, let savedFingerprint, let newFingerprint):
-            confirmingKeyReplacement(name: name, savedFingerprint: savedFingerprint, newFingerprint: newFingerprint)
+            SecureKeyReplacementView(
+                name: name,
+                savedFingerprint: savedFingerprint,
+                newFingerprint: newFingerprint,
+                onCancel: { model.dismissPairing() },
+                onReplace: { model.confirmKeyReplacement() }
+            )
         case .success(_, let name):
             success(name: name)
         case .secured(let name):
@@ -501,61 +557,15 @@ private struct PairingFlowView: View {
         case .error(let message):
             failure(message)
         case .idle:
-            if let agent = model.secureIntro {
+            if model.secureIntro != nil || model.secureIntroGeneral {
                 SecureChannelIntroView(
-                    agentName: agent.name,
+                    agentName: model.secureIntro?.name,
                     onScan: { model.continueToScanner() },
+                    onApproveFromDevice: model.canApproveFromDevice ? { model.startDeviceLink() } : nil,
                     onCancel: { model.dismissPairing() }
                 )
             }
         }
-    }
-
-    private func confirmingKeyReplacement(
-        name: String, savedFingerprint: String, newFingerprint: String
-    ) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 32))
-                .foregroundStyle(colors.warning)
-            Text(SecureChannelCopy.replaceTitle)
-                .font(MobaideTypography.dialogTitle)
-                .foregroundStyle(colors.accent)
-                .multilineTextAlignment(.center)
-            Text(name)
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(colors.text)
-            VStack(alignment: .leading, spacing: 8) {
-                fingerprintRow(SecureChannelCopy.savedKeyLabel, savedFingerprint)
-                fingerprintRow(SecureChannelCopy.newKeyLabel, newFingerprint)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(SecureChannelCopy.replaceDetail)
-                .font(.callout)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(colors.textMuted)
-            HStack(spacing: 12) {
-                Button(SecureChannelCopy.cancel, role: .cancel) { model.dismissPairing() }
-                    .buttonStyle(.pixel)
-                Button(SecureChannelCopy.replaceConfirm) { model.confirmKeyReplacement() }
-                    .buttonStyle(.pixelDanger)
-            }
-            .padding(.top, 4)
-        }
-    }
-
-    private func fingerprintRow(_ label: String, _ fingerprint: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(colors.textMuted)
-            Text(fingerprint)
-                .font(MobaideTypography.code)
-                .foregroundStyle(colors.text)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .accessibilityElement(children: .combine)
     }
 
     private func secured(name: String) -> some View {
@@ -679,6 +689,13 @@ private struct PairingFlowView: View {
                 .font(MobaideTypography.dialogTitle)
                 .foregroundStyle(colors.accent)
                 .multilineTextAlignment(.center)
+            if model.otherDevicesNeedApproval {
+                Text(EnrolmentPromptCopy.pairingOtherDevices)
+                    .font(.callout)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(colors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button("OK") { model.dismissPairing() }
                 .buttonStyle(.pixelPrimary)
         }

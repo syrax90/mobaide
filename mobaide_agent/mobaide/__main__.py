@@ -350,7 +350,7 @@ def _dispatch(
         from mobaide.voice.cli import run as run_voice
 
         return run_voice(args)
-    if command in ("devices", "key"):
+    if command in ("devices", "key", "mode"):
         from mobaide.secure_channel.cli import run as run_secure_channel
 
         return run_secure_channel(args, restart_service=_try_restart_service)
@@ -819,6 +819,17 @@ def _confirm_device_pairing(account_hint: str, hostname: str) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
+def _strict_secure_mode(args: argparse.Namespace) -> bool:
+    """Whether the secure channel settings put this agent in strict mode.
+
+    Decision D10: strict mode refuses device-code pairing.
+    """
+    from mobaide.secure_channel.cli import directory_for
+    from mobaide.secure_channel.store import SecureSettings
+
+    return SecureSettings(directory_for(args)).strict_mode
+
+
 def _run_pair(args: argparse.Namespace) -> int:
     """Redeem a device code and wait for the account holder's confirmation.
 
@@ -893,6 +904,14 @@ def _run_pair(args: argparse.Namespace) -> int:
             "code. If that is what you want, re-run with --force; to hand "
             "the host to a different account, run 'mobaide-agent re-pair' "
             "first.\n"
+        )
+        return 9
+    if _strict_secure_mode(args):
+        sys.stderr.write(
+            "mobaide-agent pair: this computer is in strict mode. A typed "
+            "device code carries no key of this computer, so strict mode "
+            "refuses it. Run 'mobaide-agent show-qr' and scan the code, or "
+            "open its pairing link.\n"
         )
         return 9
 
