@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.43](https://github.com/syrax90/mobaide/compare/web-v0.1.42...web-v0.1.43) (2026-12-14)
+
+
+### Features
+
+* **server,web,android,ios:** fold idle workspaces and drag-reorder the sessions tree ([#1128](https://github.com/syrax90/mobaide/issues/1128)) ([ba8ecef](https://github.com/syrax90/mobaide/commit/ba8ecef7a7b965786bc16a6bb17a3bdbe9c325f4))
+* **web,ios:** show the reorder arrows icon on the sessions list ([#1129](https://github.com/syrax90/mobaide/issues/1129)) ([bf4d1e3](https://github.com/syrax90/mobaide/commit/bf4d1e30494e3cc27b91433d2fd1443cf108120d))
+* **web:** group the sessions panel as agent → workspace → session ([#1109](https://github.com/syrax90/mobaide/issues/1109)) ([d0d3315](https://github.com/syrax90/mobaide/commit/d0d3315b4d2120529f8f52e0b65034e11f7ea584))
+
 ## [0.1.42](https://github.com/syrax90/mobaide/compare/web-v0.1.41...web-v0.1.42) (2026-12-11)
 
 
