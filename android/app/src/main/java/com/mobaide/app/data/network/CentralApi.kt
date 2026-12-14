@@ -179,7 +179,7 @@ class CentralApi(
             .get()
             .header("Authorization", "Bearer $userToken")
             .build()
-        return execute(request)
+        return executeCancellable(request)
     }
 
     /** Saves the account's order of its agents; answers with the list in that order. */
@@ -270,7 +270,7 @@ class CentralApi(
             .post(payload)
             .header("Authorization", "Bearer $userToken")
             .build()
-        return execute(request)
+        return executeCancellable(request)
     }
 
     suspend fun listDevices(userToken: String): List<DeviceResponse> {
@@ -642,10 +642,9 @@ class CentralApi(
         }
 
     /**
-     * [execute] for the dictation uploader, which bounds each request with a
-     * timeout and drops it on Cancel: the blocking `Call.execute` ignores
-     * coroutine cancellation, so the uploader would wait for an abandoned
-     * request before its retry.
+     * [execute] for callers that bound a request with a timeout: the blocking
+     * `Call.execute` ignores coroutine cancellation, so such a caller would
+     * wait for an abandoned request.
      */
     private suspend inline fun <reified T> executeCancellable(request: Request): T =
         client.newCall(request).await { decodeBody<T>(it) }

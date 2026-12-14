@@ -56,8 +56,9 @@ class AttentionNotifier @Inject constructor(
 
     /**
      * An alert of another paired computer, from the slim user-event. It has
-     * no request title (the event never carries one) and no Allow or Deny:
-     * an answer can go only to the computer Mobaide is connected to.
+     * no request title (the event never carries one). A permission alert that
+     * names its request offers Allow and Deny: the agent names one only when
+     * Allow and Deny can answer it, and the answer goes to that computer.
      */
     fun notifyOtherComputer(event: SessionAttentionUserEvent) {
         val content = attentionContent(
@@ -67,7 +68,8 @@ class AttentionNotifier @Inject constructor(
             requestToolKind = event.request_tool_kind,
             requestTitle = null,
         ) ?: return
-        post(event.agent_id, event.session_id, content.first, content.second)
+        val requestId = event.request_id?.takeIf { event.reason == "awaiting_permission" && it.isNotBlank() }
+        post(event.agent_id, event.session_id, content.first, content.second, requestId)
     }
 
     /**
@@ -135,13 +137,14 @@ class AttentionNotifier @Inject constructor(
         authenticate: Boolean,
     ): NotificationCompat.Action {
         val intent = PermissionActionReceiver.intent(context, target, choice)
-        // One request code per request and choice: a newer alert's actions
-        // never reuse an older PendingIntent's extras.
+        // One request code per computer, request and choice: no alert reuses
+        // another's PendingIntent extras. One shot: a captured action cannot
+        // answer again.
         val pending = PendingIntent.getBroadcast(
             context,
-            "${target.requestId}|$choice".hashCode(),
+            "${target.agentId}|${target.requestId}|$choice".hashCode(),
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
         )
         return NotificationCompat.Action.Builder(0, label, pending)
             .setAuthenticationRequired(authenticate)

@@ -2,10 +2,16 @@ package com.mobaide.app.notifications
 
 import android.Manifest
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.mobaide.app.data.auth.SessionManager
+import com.mobaide.app.data.auth.SessionManager.AuthState
 import com.mobaide.app.data.auth.TokenStore
+import com.mobaide.app.data.events.OtherAgentChannels
 import com.mobaide.app.data.network.RestApi
+import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.ChatRespondRequest
 import com.mobaide.app.data.repository.AgentRepository
 import dagger.hilt.android.EntryPointAccessors
@@ -16,10 +22,21 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,12 +46,14 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowBroadcastPendingResult
 import org.robolectric.shadows.ShadowBroadcastReceiver
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /**
  * An Allow or Deny tap removes the alert it came from, but never the alert of
  * a newer request of the same session: Android 12+ delivers an Allow only
- * after the unlock, and the next request's alert can show by then.
+ * after the unlock, and the next request's alert can show by then. The answer
+ * to another computer's alert goes to that computer, on a token minted for it.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -42,6 +61,21 @@ class PermissionActionReceiverTest {
 
     private lateinit var application: Application
     private lateinit var notifier: AttentionNotifier
+    private lateinit var agentRepository: AgentRepository
+
+    /** The account's computers, as the central server lists them. */
+    private val listed = MutableStateFlow(listOf(computer(AGENT), computer(OTHER_AGENT)))
+
+    /** Answers sent through the connected computer's connection. */
+    private val connectedAnswers = CopyOnWriteArrayList<ChatRespondRequest>()
+
+    /** Requests that reached another computer, and the agents a token was minted for. */
+    private val otherRequests = CopyOnWriteArrayList<Request>()
+    private val mints = CopyOnWriteArrayList<String>()
+    private val channelsScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    private fun computer(id: String) =
+        AgentSummaryResponse(agent_id = id, name = id, online = true, created_at = "t")
 
     @Before
     fun setUp() {
@@ -51,14 +85,43 @@ class PermissionActionReceiverTest {
         val tokenStore = mockk<TokenStore>()
         every { tokenStore.getAgentId() } returns AGENT
         val restApi = mockk<RestApi>()
-        coEvery { restApi.respondToChatRequest(any(), any()) } just Runs
-        val agentRepository = mockk<AgentRepository>()
-        every { agentRepository.observeAgents() } returns MutableStateFlow(emptyList())
+        coEvery { restApi.respondToChatRequest(any(), any()) } coAnswers { connectedAnswers += secondArg<ChatRespondRequest>() }
+        agentRepository = mockk<AgentRepository>()
+        every { agentRepository.observeAgents() } returns listed
+        coEvery { agentRepository.refreshAgents() } just Runs
+        val auth = MutableStateFlow<AuthState>(AuthState.FullyConnected)
+        val sessionManager = mockk<SessionManager>()
+        every { sessionManager.authState } returns auth
+        every { sessionManager.isUserAuthenticated() } returns true
+        val http = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                otherRequests += chain.request()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("test")
+                    .body("""{"answered":true}""".toResponseBody())
+                    .build()
+            }
+            .build()
+        val channels = OtherAgentChannels(
+            authState = auth,
+            connectedAgentId = { AGENT },
+            sockets = { _, _, _ -> error("no channel is opened for an answer") },
+            mintToken = { agentId -> mints += agentId; "minted-for-$agentId" },
+            http = http,
+            relayUrl = { "https://relay.test" },
+            scope = channelsScope,
+        )
         notifier = AttentionNotifier(application, tokenStore, agentRepository)
         val deps = object : PermissionActionReceiver.Dependencies {
             override fun restApi() = restApi
             override fun notifier() = notifier
             override fun tokenStore() = tokenStore
+            override fun sessionManager() = sessionManager
+            override fun agentRepository() = agentRepository
+            override fun otherAgentChannels() = channels
         }
         mockkStatic(EntryPointAccessors::class)
         every {
@@ -69,24 +132,25 @@ class PermissionActionReceiverTest {
     @After
     fun tearDown() {
         unmockkStatic(EntryPointAccessors::class)
+        channelsScope.cancel()
     }
 
-    private fun target(requestId: String) = PermissionActionReceiver.Target(
+    private fun target(requestId: String, agentId: String = AGENT) = PermissionActionReceiver.Target(
         sessionId = SESSION,
         requestId = requestId,
         title = "Permission needed",
         body = "api refactor wants to run a command\nnpm test",
-        agentId = AGENT,
+        agentId = agentId,
     )
 
-    private fun showAlertFor(requestId: String) {
-        val alert = target(requestId)
+    private fun showAlertFor(requestId: String, agentId: String = AGENT) {
+        val alert = target(requestId, agentId)
         notifier.post(alert.agentId, alert.sessionId, alert.title, alert.body, alert.requestId)
     }
 
     /** Delivers the action and waits until the receiver's answer ends. */
-    private fun tap(requestId: String, choice: String) {
-        val intent = PermissionActionReceiver.intent(application, target(requestId), choice)
+    private fun tap(requestId: String, choice: String, agentId: String = AGENT) {
+        val intent = PermissionActionReceiver.intent(application, target(requestId, agentId), choice)
         val receiver = shadowOf(application).registeredReceivers
             .map { it.broadcastReceiver }
             .filterIsInstance<PermissionActionReceiver>()
@@ -126,6 +190,42 @@ class PermissionActionReceiverTest {
 
         assertNull(notifier.shownRequestId(AGENT, SESSION))
         assertEquals("", notifier.shownRequestId(OTHER_AGENT, SESSION))
+    }
+
+    @Test
+    fun answerToAnotherComputersAlert_goesToThatComputer_onATokenMintedForIt() {
+        showAlertFor(OLDER, OTHER_AGENT)
+
+        tap(OLDER, ChatRespondRequest.DENY, OTHER_AGENT)
+
+        // Never through the connected computer: it does not have this request.
+        assertTrue(connectedAnswers.isEmpty())
+        assertEquals(listOf(OTHER_AGENT), mints)
+        val sent = otherRequests.single()
+        assertEquals("https://relay.test/proxy/$OTHER_AGENT/api/sessions/$SESSION/chat/respond", sent.url.toString())
+        assertEquals("Bearer minted-for-$OTHER_AGENT", sent.header("Authorization"))
+        val body = Buffer().also { sent.body!!.writeTo(it) }.readUtf8()
+        assertTrue(body, body.contains("\"request_id\":\"$OLDER\"") && body.contains("\"choice\":\"${ChatRespondRequest.DENY}\""))
+        assertNull(notifier.shownRequestId(OTHER_AGENT, SESSION))
+    }
+
+    @Test
+    fun answerToAComputerNoLongerPaired_mintsNoToken_andSaysWhy() {
+        showAlertFor(OLDER, OTHER_AGENT)
+        // Removed from the account since its alert came.
+        coEvery { agentRepository.refreshAgents() } coAnswers { listed.value = listOf(computer(AGENT)) }
+
+        tap(OLDER, ChatRespondRequest.DENY, OTHER_AGENT)
+
+        assertTrue(mints.isEmpty())
+        assertTrue(otherRequests.isEmpty())
+        assertTrue(connectedAnswers.isEmpty())
+        val failure = application.getSystemService(NotificationManager::class.java)
+            .activeNotifications.single { it.tag == OTHER_AGENT }.notification
+        assertEquals(
+            PermissionActionReceiver.NOT_PAIRED,
+            failure.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
     }
 
     private companion object {

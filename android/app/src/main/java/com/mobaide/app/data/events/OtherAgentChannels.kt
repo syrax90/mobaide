@@ -5,6 +5,7 @@ import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.WebSocketConnection
 import com.mobaide.app.data.network.WsEvent
+import com.mobaide.app.data.network.dto.ChatRespondRequest
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.network.dto.WorkspaceOrderRequest
@@ -327,6 +328,14 @@ class OtherAgentChannels(
             }
         }
         return saved
+    }
+
+    /**
+     * Answers the chat request [body] names in [sessionId] on [agentId], the
+     * way [stopSession] reaches that agent. Any refusal throws [ApiException].
+     */
+    suspend fun respondToChatRequest(agentId: String, sessionId: String, body: ChatRespondRequest) {
+        withAgentApi(agentId) { it.respondToChatRequest(sessionId, body) }
     }
 
     /**
