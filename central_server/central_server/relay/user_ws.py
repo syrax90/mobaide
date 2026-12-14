@@ -37,6 +37,9 @@ of the shape ``{"type": "...", "payload": {...}}``. Current event types:
 - ``cloud_voice.changed`` — payload: ``{"engines": {agent_id: str}}``; the
   user's voice engine choice per agent (``cloud`` or ``local``)
 - ``session.attention`` — payload: attention push mirror (see PROTOCOL.md)
+- ``session.attention_cleared`` — payload: ``{"session_id": str, "agent_id":
+  str}``; an attention announced by ``session.attention`` is over, so
+  clients drop its alert (never pushed)
 - ``account.first_agent_paired`` — payload: ``{"agent_id": str}``; sent once
   per account, when ``_complete_pairing`` stamps ``users.first_paired_at``
   (the apps log their Firebase ``agent_paired`` conversion off it)

@@ -74,6 +74,14 @@ final class AttentionSeenStore {
         mutate { $0.seen.removeValue(forKey: sessionId) }
     }
 
+    /// Forget one session of another computer, in that computer's bucket: its
+    /// attention cleared there, so a later switch to it may post the next one.
+    func forget(agentId: String, sessionId: String) {
+        var record = preferences.getAttentionSeen(agentKey: agentId)
+        guard record.seen.removeValue(forKey: sessionId) != nil else { return }
+        preferences.setAttentionSeen(agentKey: agentId, record: record)
+    }
+
     /// Drop every entry outside `sessionIds`, re-arming sessions whose
     /// attention cleared (or that no longer exist) while this device was away —
     /// the snapshot-side counterpart of `forget`.

@@ -34,6 +34,9 @@ protocol AttentionPresenting: Sendable {
     func post(_ event: SessionAttentionUserEvent) async -> Bool
     /// Remove the delivered/pending notification for a session id.
     func remove(sessionId: String)
+    /// Remove the session's alert only when it names `agentId`: another
+    /// computer's attention cleared there.
+    func removeAlert(sessionId: String, ofAgent agentId: String) async
     /// Currently delivered alerts (for foreground reconcile and dedupe).
     func deliveredAlerts() async -> [DeliveredAlert]
     /// Request alert+sound authorization; a no-op once the user has decided.

@@ -29,6 +29,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -1105,15 +1107,24 @@ class UserEventBusTest {
     /** The first attention the bus emits once [envelopes] arrive, in order.
      *  [UserEventBus.attentionEvents] does not replay, so the UNDISPATCHED
      *  start subscribes before the first envelope goes out. */
-    private fun firstAttentionAfter(fx: Fixture, vararg envelopes: String): SessionAttentionUserEvent =
+    private fun firstAttentionAfter(fx: Fixture, vararg envelopes: String): AttentionUserEvent =
+        attentionsAfter(fx, 1, *envelopes).single()
+
+    /** The first [count] attention events the bus emits once [envelopes] arrive. */
+    private fun attentionsAfter(fx: Fixture, count: Int, vararg envelopes: String): List<AttentionUserEvent> =
         runBlocking {
-            val first = async(start = CoroutineStart.UNDISPATCHED) { fx.bus.attentionEvents.first() }
+            val first = async(start = CoroutineStart.UNDISPATCHED) {
+                fx.bus.attentionEvents.take(count).toList()
+            }
             envelopes.forEach { fx.connEvents.emit(WsEvent.Message(it)) }
             withTimeout(2000) { first.await() }
         }
 
     private fun attentionEnvelope(agentId: String = "a1b2c3d4e5f6", sessionId: String = "s-1"): String =
         """{"type":"session.attention","payload":{"session_id":"$sessionId","reason":"turn_finished","agent_id":"$agentId"}}"""
+
+    private fun clearedEnvelope(agentId: String = "a1b2c3d4e5f6", sessionId: String = "s-1"): String =
+        """{"type":"session.attention_cleared","payload":{"session_id":"$sessionId","agent_id":"$agentId"}}"""
 
     @Test
     fun message_sessionAttention_isEmittedForTheAlertService() = runTest {
@@ -1133,15 +1144,17 @@ class UserEventBusTest {
         )
 
         assertEquals(
-            SessionAttentionUserEvent(
-                session_id = "s-1",
-                reason = "awaiting_permission",
-                agent_id = "a1b2c3d4e5f6",
-                title = "api refactor",
-                workspace_name = "mobaide",
-                kind = SessionKind.Codex,
-                request_id = "r:3:a1b2c3",
-                request_tool_kind = "execute",
+            AttentionUserEvent.Raised(
+                SessionAttentionUserEvent(
+                    session_id = "s-1",
+                    reason = "awaiting_permission",
+                    agent_id = "a1b2c3d4e5f6",
+                    title = "api refactor",
+                    workspace_name = "mobaide",
+                    kind = SessionKind.Codex,
+                    request_id = "r:3:a1b2c3",
+                    request_tool_kind = "execute",
+                ),
             ),
             event,
         )
@@ -1166,7 +1179,57 @@ class UserEventBusTest {
             attentionEnvelope(sessionId = "sync"),
         )
 
-        assertEquals("sync", event.session_id)
+        assertEquals("sync", event.sessionId)
+
+        fx.bus.stop()
+    }
+
+    @Test
+    fun message_sessionAttentionCleared_followsItsAlertOnTheSameStream() = runTest {
+        // One ordered stream: the clear must not overtake the alert it removes,
+        // nor the next alert of the same session.
+        val fx = newBus()
+        fx.bus.start()
+        awaitSubscribed(fx.connEvents)
+
+        val events = attentionsAfter(
+            fx,
+            3,
+            attentionEnvelope(),
+            """{"type":"session.attention_cleared","payload":{"session_id":"s-1","agent_id":"a1b2c3d4e5f6","reason":"x"}}""",
+            attentionEnvelope(),
+        )
+
+        assertEquals(
+            listOf(
+                AttentionUserEvent.Raised::class,
+                AttentionUserEvent.Cleared::class,
+                AttentionUserEvent.Raised::class,
+            ),
+            events.map { it::class },
+        )
+        assertEquals(AttentionUserEvent.Cleared("a1b2c3d4e5f6", "s-1"), events[1])
+
+        fx.bus.stop()
+    }
+
+    @Test
+    fun message_sessionAttentionClearedWithAnUnsafeOrMissingId_isDropped() = runTest {
+        // The IDs pick the alert to cancel by its tag.
+        val fx = newBus()
+        fx.bus.start()
+        awaitSubscribed(fx.connEvents)
+
+        val event = firstAttentionAfter(
+            fx,
+            clearedEnvelope(agentId = "../a1b2c3"),
+            clearedEnvelope(sessionId = "s-1/../../x"),
+            """{"type":"session.attention_cleared","payload":{"session_id":"s-1"}}""",
+            """{"type":"session.attention_cleared","payload":{"agent_id":"a1b2c3d4e5f6"}}""",
+            clearedEnvelope(sessionId = "sync"),
+        )
+
+        assertEquals(AttentionUserEvent.Cleared("a1b2c3d4e5f6", "sync"), event)
 
         fx.bus.stop()
     }

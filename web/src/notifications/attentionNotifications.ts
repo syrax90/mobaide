@@ -17,7 +17,8 @@
  * and the channel is
  * account-wide, so a browser — the first client that routinely holds several
  * agents — is alerted about all of them, not just the one whose sessions list
- * is open. Consuming both channels would double-post.
+ * is open. Consuming both channels would double-post. The same channel's
+ * `session.attention_cleared` takes an alert away again, for every agent.
  *
  * Web sends no `device_id` on that socket and registers no push token, so it can
  * never appear in `RoutingTable.get_user_device_ids()` and an open tab never
@@ -34,7 +35,10 @@ import {
   sessionsChangedSchema,
   type SessionResponse,
 } from '../protocol/dto/session';
-import { sessionAttentionSchema } from '../protocol/dto/userEvents';
+import {
+  sessionAttentionClearedSchema,
+  sessionAttentionSchema,
+} from '../protocol/dto/userEvents';
 import { useNotificationPrefsStore } from '../stores/notificationPrefsStore';
 import { useToastStore } from '../stores/toastStore';
 import { useVisibleSessionStore } from '../stores/visibleSessionStore';
@@ -48,7 +52,13 @@ import {
   postAttentionNotification,
 } from './notificationService';
 
-export type AttentionOutcome = 'system' | 'toast' | 'suppressed' | 'ignored' | 'deferred';
+export type AttentionOutcome =
+  | 'system'
+  | 'toast'
+  | 'suppressed'
+  | 'ignored'
+  | 'deferred'
+  | 'dismissed';
 
 type AttentionPayload = z.infer<typeof sessionAttentionSchema>;
 
@@ -83,8 +93,11 @@ function dropHeld(sessionId: string): void {
  * caller's own logging; unrelated types are `ignored`. A permission alert
  * whose request title this tab can still learn is `deferred` and delivered
  * after [REQUEST_TITLE_WAIT_MS], with the title when the row came meanwhile.
+ * A `session.attention_cleared` is `dismissed`: its alert closes, and a held
+ * one is never delivered.
  */
 export function handleAttentionEvent(envelope: EventEnvelope): AttentionOutcome {
+  if (envelope.type === 'session.attention_cleared') return dismissClearedAttention(envelope);
   if (envelope.type !== 'session.attention') return 'ignored';
   const decoded = sessionAttentionSchema.safeParse(envelope.payload);
   if (!decoded.success) return 'ignored';
@@ -112,15 +125,27 @@ export function handleAttentionEvent(envelope: EventEnvelope): AttentionOutcome 
   return deliverAttention(payload);
 }
 
+/**
+ * The user channel's clear. The alert and the clear come on this one channel,
+ * in order, so it never overtakes the alert it removes. Without it (an older
+ * agent or relay), only the agent channel's `dismissResolvedAttention` clears.
+ */
+function dismissClearedAttention(envelope: EventEnvelope): AttentionOutcome {
+  const decoded = sessionAttentionClearedSchema.safeParse(envelope.payload);
+  if (!decoded.success || !isValidSessionId(decoded.data.session_id)) return 'ignored';
+  dropHeld(decoded.data.session_id);
+  closeAttentionNotification(decoded.data.session_id);
+  return 'dismissed';
+}
+
 function deliverAttention(payload: AttentionPayload): AttentionOutcome {
   const content = attentionContent({ ...payload, request_title: requestTitle(payload) });
   // An unrecognised reason posts nothing, and — importantly — cancels nothing.
-  // This is not how a *clear* arrives: `relay/client.py::_attention_user_event`
-  // returns `None` unless `attention` is a non-empty string, so a cleared
-  // attention never reaches this channel at all. The only reachable input here
-  // is a reason a newer agent knows and this client does not, where dismissing
-  // would kill a live alert the phone is still showing. Both mobile clients
-  // return null and leave it alone; clearing is `dismissResolvedAttention`'s job.
+  // This is not how a *clear* arrives: that is its own kind,
+  // `session.attention_cleared`, or a row without attention on the agent
+  // channel. The only reachable input here is a reason a newer agent knows and
+  // this client does not, where dismissing would kill a live alert the phone is
+  // still showing. Both mobile clients return null and leave it alone.
   if (content === null) return 'ignored';
 
   const delivery = attentionDelivery({
@@ -174,11 +199,11 @@ function rowFor(payload: AttentionPayload): SessionResponse | undefined {
 /**
  * Dismiss the alerts for sessions that no longer need anyone.
  *
- * The posting half is edge-triggered, but the *clearing* half cannot be: the
- * agent publishes no "attention resolved" event. What it does publish is the
- * whole session row on `session.updated`, and the whole list on
- * `sessions.changed`, each carrying the latched `attention` field — so an absent
- * one is the clear. Android runs exactly this as a second collector
+ * The user channel's `session.attention_cleared` covers every agent, but an
+ * older agent or relay sends none. The agent channel publishes the whole
+ * session row on `session.updated`, and the whole list on `sessions.changed`,
+ * each carrying the latched `attention` field — so an absent one is the clear.
+ * Android runs exactly this as a second collector
  * (`SessionEventService.observeAttention` → `notifier.cancel`); without it a
  * notification deep-links forever to a session the user already answered from
  * their phone.

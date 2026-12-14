@@ -456,7 +456,7 @@ async def _handle_control_json(
 # User-event kinds an agent may relay to the owner's user-scoped clients.
 # Everything else is dropped: a compromised or outdated agent must not be
 # able to forge server-originated kinds (agent.status_changed, template.*).
-_AGENT_USER_EVENT_KINDS = frozenset({"session.attention"})
+_AGENT_USER_EVENT_KINDS = frozenset({"session.attention", "session.attention_cleared"})
 
 # Optional attention payload fields relayed when present (verbatim, except the
 # pattern-checked ones below).
@@ -493,7 +493,10 @@ def _handle_user_event(websocket, agent_id, ctrl, routing) -> None:
     reason = raw.get("reason")
     if (
         not isinstance(session_id, str) or not session_id
-        or not isinstance(reason, str) or not reason
+        or (
+            kind == "session.attention"
+            and (not isinstance(reason, str) or not reason)
+        )
     ):
         logger.warning(
             "agent_tunnel.user_event_dropped agent_id=%s kind=%s reason=%s",
@@ -506,6 +509,15 @@ def _handle_user_event(websocket, agent_id, ctrl, routing) -> None:
         logger.warning(
             "agent_tunnel.user_event_dropped agent_id=%s kind=%s reason=%s",
             agent_id, kind, "no_owner",
+        )
+        return
+
+    if kind == "session.attention_cleared":
+        # Sockets only, no push: APNs cannot take back an alert it delivered
+        # without a Notification Service Extension.
+        broadcast_user_event(
+            routing, owner_user_id, kind,
+            {"session_id": session_id, "agent_id": agent_id},
         )
         return
 
