@@ -98,10 +98,15 @@ private struct CreateSessionContent: View {
             }
             if canReorder {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(isReordering ? "Done" : "Reorder") {
-                        withAnimation { editMode = isReordering ? .inactive : .active }
+                    if isReordering {
+                        Button("Done") { withAnimation { editMode = .inactive } }
+                            .fontWeight(.semibold)
+                    } else {
+                        Button { withAnimation { editMode = .active } } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                        }
+                        .accessibilityLabel("Reorder")
                     }
-                    .fontWeight(isReordering ? .semibold : .regular)
                 }
             }
         }
