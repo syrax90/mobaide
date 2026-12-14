@@ -3,7 +3,9 @@ import XCTest
 
 /// The prompt of a device without a key (PROTOCOL.md "Prompt for a device
 /// without a key"): while it is open, a computer whose mode changes moves to
-/// the other group, and a new computer waits for the next prompt.
+/// the other group, and a new computer waits for the next prompt. Only a
+/// choice marks the named computers as asked: a prompt that the app withdraws
+/// opens again on the next home screen.
 @MainActor
 final class EnrolmentPromptTests: XCTestCase {
     private func agent(_ agentId: String, strict: Bool) -> AgentSummaryResponse {
@@ -11,6 +13,61 @@ final class EnrolmentPromptTests: XCTestCase {
             agent_id: agentId, name: agentId, online: true, created_at: "t", last_seen_at: nil,
             agent_protocol_version: 8, strict_mode: strict
         )
+    }
+
+    /// A prompt for user "u1", who has a device key and no asked computers.
+    private func makePrompt() -> (keyring: SecureChannelKeyring, prompt: EnrolmentPrompt) {
+        StubURLProtocol.reset()
+        let harness = AgentHarness()
+        let keyring = SecureChannelKeyring(
+            keychain: InMemoryKeychainStore(accessibility: .afterFirstUnlockThisDeviceOnly),
+            userIdentityStore: harness.session.userIdentityStore
+        )
+        XCTAssertTrue(keyring.ensureDeviceKey(userId: "u1"))
+        let status = SecureChannelStatus(keyring: keyring, isAgentOnline: { _ in true })
+        status.refresh()
+        return (keyring, EnrolmentPrompt(keyring: keyring, status: status))
+    }
+
+    func testAWithdrawnPromptMarksNothingAndOpensAgainAndAWithdrawFromTheOtherHostDoesNothing() throws {
+        let (keyring, prompt) = makePrompt()
+        prompt.update(agents: [agent("desk", strict: false)])
+        prompt.open(on: .sessions)
+
+        prompt.withdraw(from: .agents)
+        let afterTheOtherHost = prompt.shown?.host
+        // A notification opened a session over the sessions list.
+        prompt.withdraw(from: .sessions)
+        let afterTheWithdraw = prompt.shown
+        prompt.open(on: .agents)
+
+        XCTAssertEqual(afterTheOtherHost, .sessions)
+        XCTAssertNil(afterTheWithdraw)
+        XCTAssertEqual(
+            prompt.shown,
+            EnrolmentPrompt.Shown(host: .agents, candidates: [.init(agentId: "desk", name: "desk", strict: false)])
+        )
+        XCTAssertEqual(try keyring.enrolmentAskedAgents(userId: "u1"), [])
+    }
+
+    func testACloseAfterAWithdrawMarksNothingAndAChoiceMarksTheNamedComputers() throws {
+        let (keyring, prompt) = makePrompt()
+        prompt.update(agents: [agent("desk", strict: false)])
+        prompt.open(on: .agents)
+        prompt.withdraw(from: .agents)
+
+        prompt.close()
+        let askedAfterTheWithdraw = try keyring.enrolmentAskedAgents(userId: "u1")
+        prompt.open(on: .agents)
+        let reopened = prompt.shown?.candidates.map(\.agentId)
+        // "Not now".
+        prompt.close()
+        prompt.open(on: .agents)
+
+        XCTAssertEqual(askedAfterTheWithdraw, [])
+        XCTAssertEqual(reopened, ["desk"])
+        XCTAssertEqual(try keyring.enrolmentAskedAgents(userId: "u1"), ["desk"])
+        XCTAssertNil(prompt.shown, "a computer that was asked about gets no second prompt")
     }
 
     func testAnOpenPromptMovesAComputerWhoseModeChangedAndNamesNoNewOne() {

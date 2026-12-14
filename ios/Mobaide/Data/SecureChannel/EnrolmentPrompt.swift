@@ -134,8 +134,8 @@ final class EnrolmentPrompt {
         shown = Shown(host: host, candidates: found)
     }
 
-    /// Every way out, a choice or a dismissal, names the shown computers as
-    /// asked. Safe to call more than once.
+    /// Each choice, "Not now" included, names the shown computers as asked.
+    /// Safe to call more than once.
     func close(choosing flow: Flow? = nil) {
         if let shown {
             self.shown = nil
@@ -143,6 +143,15 @@ final class EnrolmentPrompt {
         }
         if let flow {
             flowRequest = FlowRequest(number: (flowRequest?.number ?? 0) + 1, flow: flow)
+        }
+    }
+
+    /// The host stopped showing the prompt with no choice made, for example
+    /// under a session that a notification opened. Nothing is marked as asked,
+    /// so the prompt opens again on the next ready home screen.
+    func withdraw(from host: Host) {
+        if shown?.host == host {
+            shown = nil
         }
     }
 

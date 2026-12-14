@@ -9,6 +9,11 @@ struct EnrolmentPromptHost: ViewModifier {
     let ready: Bool
     var onFlow: () -> Void = {}
 
+    /// SwiftUI ignores changes to an open alert, and shows no alert while
+    /// another one closes. So a mode change closes the alert and opens it
+    /// again with the new groups after a short wait.
+    @State private var regrouping = false
+
     private var canOpen: Bool {
         ready && prompt.shown == nil && !prompt.candidates.isEmpty
     }
@@ -21,11 +26,29 @@ struct EnrolmentPromptHost: ViewModifier {
                     prompt.open(on: host)
                 }
             }
+            .onChange(of: ready) { _, ready in
+                if !ready {
+                    prompt.withdraw(from: host)
+                }
+            }
+            .onDisappear { prompt.withdraw(from: host) }
+            .onChange(of: named) { old, new in
+                if !old.isEmpty, old.map(\.agentId) == new.map(\.agentId) {
+                    regrouping = true
+                }
+            }
+            .task(id: regrouping) {
+                guard regrouping else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                regrouping = false
+            }
             .alert(
                 EnrolmentPromptCopy.title,
                 isPresented: Binding(
-                    get: { prompt.shown?.host == host },
-                    set: { if !$0 { prompt.close() } }
+                    get: { ready && !regrouping && prompt.shown?.host == host },
+                    // Only the buttons close the prompt. A dismissal by the
+                    // system, under a pushed screen or for a regroup, is no choice.
+                    set: { _ in }
                 ),
                 presenting: prompt.shown
             ) { shown in
