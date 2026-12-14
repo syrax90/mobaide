@@ -24,6 +24,7 @@ import {
 } from '../terminal/sessionsTree';
 import { TreeToggle } from '../terminal/TreeToggle';
 import { REORDER_HINT } from './create/DragHandle';
+import { ReorderIcon } from './ReorderIcon';
 import { SessionCard } from './SessionCard';
 import { SortableSection } from './SortableSection';
 import { StopSessionDialog } from './StopSessionDialog';
@@ -138,13 +139,15 @@ export function SessionList({ agentId, online }: SessionListProps) {
         {online && reorderTargets.length > 1 && (
           <button
             type="button"
-            className="button"
+            className={showReorder ? 'button' : 'button button-icon'}
             aria-pressed={showReorder}
+            aria-label={showReorder ? undefined : 'Reorder'}
+            title={showReorder ? undefined : 'Reorder workspaces'}
             onClick={() => {
               setReordering(!showReorder);
             }}
           >
-            {showReorder ? 'Done' : 'Reorder'}
+            {showReorder ? 'Done' : <ReorderIcon />}
           </button>
         )}
       </div>
