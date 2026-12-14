@@ -66,10 +66,12 @@ import { applyAgentCustomTypesSnapshot } from './customAgentTypesCache';
 import { useSecureChannelStore } from '../securechannel/runtime';
 import { markSessionsSnapshotApplied } from './sessionsSyncStore';
 import {
+  agentOrderUpdatedSchema,
   agentStatusChangedSchema,
   customAgentTypeSchema,
   customTypeDeletedSchema,
   firstAgentPairedSchema,
+  sessionAttentionClearedSchema,
   sessionAttentionSchema,
   templateDeletedSchema,
   templateSchema,
@@ -99,6 +101,17 @@ const constantKeys =
   (): readonly QueryKey[] =>
     keys;
 
+/**
+ * The session list of the agent a slim attention event names. `agent_id` is
+ * stamped by the server from the authenticated tunnel, so it is the
+ * trustworthy way to find it. It is optional on the wire; without it there is
+ * nothing specific to invalidate.
+ */
+const agentSessionsKeys = (payload: unknown): readonly QueryKey[] => {
+  const agentId = (payload as { agent_id?: unknown }).agent_id;
+  return typeof agentId === 'string' && agentId !== '' ? [queryKeys.sessions(agentId)] : [];
+};
+
 const USER_EVENT_RULES: Readonly<Record<string, UserEventRule>> = {
   'account.first_agent_paired': {
     schema: firstAgentPairedSchema,
@@ -106,6 +119,13 @@ const USER_EVENT_RULES: Readonly<Record<string, UserEventRule>> = {
   },
   'agent.status_changed': {
     schema: agentStatusChangedSchema,
+    keys: constantKeys(queryKeys.agents()),
+  },
+  // The user reordered the agents on a device: the list answers in the new
+  // order. A refetch, not a write: the cached rows carry each agent's live
+  // online flag, which the payload does not.
+  'agent_order.updated': {
+    schema: agentOrderUpdatedSchema,
     keys: constantKeys(queryKeys.agents()),
   },
   'template.created': { schema: templateSchema, keys: constantKeys(queryKeys.templates()) },
@@ -134,15 +154,11 @@ const USER_EVENT_RULES: Readonly<Record<string, UserEventRule>> = {
   },
   'session.attention': {
     schema: sessionAttentionSchema,
-    // `agent_id` is stamped by the server from the authenticated tunnel, so it
-    // is the trustworthy way to find the affected session list. It is optional
-    // on the wire; without it there is nothing specific to invalidate.
-    keys: (payload) => {
-      const agentId = (payload as { agent_id?: unknown }).agent_id;
-      return typeof agentId === 'string' && agentId !== ''
-        ? [queryKeys.sessions(agentId)]
-        : [];
-    },
+    keys: agentSessionsKeys,
+  },
+  'session.attention_cleared': {
+    schema: sessionAttentionClearedSchema,
+    keys: agentSessionsKeys,
   },
 };
 

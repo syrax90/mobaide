@@ -85,7 +85,8 @@ final class CreateSessionModelTests: XCTestCase {
         prefs: PreferencesStore? = nil,
         typesRepo: CustomAgentTypesRepository? = nil,
         tokenStore: TokenStore? = nil,
-        channel: (any AgentRequestSecuring)? = nil
+        channel: (any AgentRequestSecuring)? = nil,
+        workspace: String? = nil
     ) -> CreateSessionModel {
         let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
         let bus = AgentEventBus(
@@ -105,8 +106,34 @@ final class CreateSessionModelTests: XCTestCase {
             preferencesStore: prefs ?? isolatedPrefs(),
             tokenStore: tokenStore ?? harness.tokenStore,
             customAgentTypesRepository: typesRepo ?? makeTypesRepo(),
-            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager)
+            autoScanRepository: AutoScanRepository(agentAPI: agentAPI, agentEventBus: bus, wsClient: idleWsClient(), sessionManager: harness.sessionManager),
+            workspace: workspace
         )
+    }
+
+    /// The sessions drawer's "+" on a workspace: the wizard opens on the mode
+    /// step with that workspace, over the last-used one. A name the agent no
+    /// longer lists leaves the wizard on its first step.
+    func testAnInitialWorkspaceTheAgentListsOpensTheModeStep() async {
+        let workspaces = #"[{"name":"a","path":"/p","is_git":true},{"name":"b","path":"/q","is_git":true}]"#
+        let prefs = isolatedPrefs()
+        prefs.setLastUsedWorkspaceName("a")
+        StubURLProtocol.reset()
+        StubURLProtocol.enqueue(status: 200, body: workspaces)
+        let model = stubbedModel(prefs: prefs, workspace: "b")
+
+        await model.load()
+
+        XCTAssertEqual(model.step, .modePick)
+        XCTAssertEqual(model.selection, .stored("b"))
+
+        StubURLProtocol.reset()
+        StubURLProtocol.enqueue(status: 200, body: workspaces)
+        let renamed = stubbedModel(prefs: prefs, workspace: "gone")
+
+        await renamed.load()
+
+        XCTAssertEqual(renamed.step, .workspaceSelect)
     }
 
     private func modelWithWorkspaces(_ workspacesJSON: String) async -> CreateSessionModel {
@@ -1549,11 +1576,53 @@ final class CreateSessionModelTests: XCTestCase {
         let model = makeModel()
         XCTAssertFalse(model.canContinueWorkspace)
         model.selectStoredWorkspace("a")
-        XCTAssertTrue(model.canContinueWorkspace)
+        XCTAssertFalse(model.canContinueWorkspace, "a stored workspace moves on by itself and needs no Continue")
+        model.selectCustomPath()
+        XCTAssertFalse(model.canContinueWorkspace, "an empty draft cannot continue")
         model.setCustomPath("relative")
         XCTAssertFalse(model.canContinueWorkspace)
         model.setCustomPath("/abs")
         XCTAssertTrue(model.canContinueWorkspace)
+    }
+
+    // MARK: - Workspace step advance
+
+    func testStoredWorkspaceTapAdvancesButCustomPathDoesNot() {
+        let model = makeModel()
+        model.selectCustomPath()
+        XCTAssertEqual(model.step, .workspaceSelect, "Custom path… only opens the field; the user still has to type")
+
+        model.selectStoredWorkspace("a")
+
+        XCTAssertEqual(model.selection, .stored("a"))
+        XCTAssertEqual(model.step, .modePick, "the tap that picks the workspace also moves the wizard on")
+    }
+
+    func testRecentCustomPathAdvancesOnlyWhenItValidates() throws {
+        let model = makeModel()
+        model.selectCustomPath()
+
+        model.pickRecentCustomPath("relative")
+        XCTAssertEqual(model.step, .workspaceSelect, "an invalid recent must not move the wizard on")
+        XCTAssertEqual(model.customPathDraft, "relative", "the recent stays in the field for the user to fix")
+        XCTAssertEqual(model.customPathError, "Path must be absolute")
+
+        model.pickRecentCustomPath("/srv/app")
+        XCTAssertEqual(model.step, .modePick)
+        XCTAssertNil(model.customPathError)
+        XCTAssertEqual(try XCTUnwrap(model.buildRequest(mode: .standard)).cwd, "/srv/app")
+    }
+
+    func testInlineCreatedWorkspaceAdvancesOnlyFromTheWorkspaceStep() {
+        let model = makeModel()
+        model.onWorkspaceCreated(WorkspaceInfo(name: "fresh", path: "/p", is_git: true))
+        XCTAssertEqual(model.selection, .stored("fresh"))
+        XCTAssertEqual(model.step, .modePick, "a successful inline create counts as picking the new workspace")
+
+        model.selectMode(.standard)
+        XCTAssertEqual(model.step, .config)
+        model.onWorkspaceCreated(WorkspaceInfo(name: "late", path: "/q", is_git: false))
+        XCTAssertEqual(model.step, .config, "a create that lands after the workspace step must not move the wizard")
     }
 
     func testPrefillFromPreferences() {

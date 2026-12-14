@@ -90,6 +90,58 @@ class TestTerminalSessionLifecycle:
         await asyncio.wait_for(session.stop(force=False), timeout=10.0)
         assert session.state == SessionState.STOPPED
 
+    @skip_if_not_linux
+    @pytest.mark.parametrize("pty_io_mode", ["readiness", "thread"])
+    async def test_a_child_that_prints_on_its_way_out_exits_by_itself(
+        self, tmp_path: Path, pty_io_mode: str,
+    ) -> None:
+        """The reader drains the PTY while the session stops, on both I/O paths.
+
+        A child that prints on its way out blocks on a full PTY, and on macOS
+        it also waits in exit until its output is read. The thread path used
+        to stop reading at once, so such a shell sat out the whole grace
+        period and died by SIGKILL before it could finish.
+        """
+        done = tmp_path / "done"
+        child = (
+            "import os, signal, sys, time\n"
+            "def leave(*_):\n"
+            "    sys.stdout.buffer.write(b'x' * 262144)\n"
+            "    sys.stdout.flush()\n"
+            f"    open({str(done)!r}, 'w').close()\n"
+            "    os._exit(0)\n"
+            "signal.signal(signal.SIGHUP, leave)\n"
+            "signal.signal(signal.SIGTERM, leave)\n"
+            "sys.stdout.write('ready\\n')\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(300)\n"
+        )
+        config = SessionConfig(
+            session_id="noisy-exit",
+            command=[sys.executable, "-c", child],
+            rows=24,
+            cols=80,
+            scrollback_size=100,
+            kind=SessionKind.SHELL,
+        )
+        session = TerminalSession(config, pty_io_mode=pty_io_mode)
+        await session.start()
+        try:
+            # "ready" comes only after the handlers are in place.
+            seen = b""
+            async with asyncio.timeout(5):
+                while b"ready" not in seen:
+                    event = await session.event_queue.get()
+                    if event.event_type == "output" and event.data:
+                        seen += event.data
+
+            await asyncio.wait_for(session.stop(), timeout=10.0)
+
+            assert session.state == SessionState.STOPPED
+            assert done.exists(), "the child was killed before its exit output was read"
+        finally:
+            await session.stop()
+
     async def test_write_and_read_output(self, session_config: SessionConfig) -> None:
         session = TerminalSession(session_config)
         await session.start()
@@ -227,7 +279,7 @@ class _ScriptedPtyBackend:
     def get_pid(self) -> int | None:
         return 12345
 
-    def terminate(self, force: bool = False) -> None:
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
         # The scripted child obeys SIGTERM, so ``stop()`` skips the grace wait.
         self._closed = True
         self._drained.set()
@@ -1025,12 +1077,21 @@ def _status_config(
 
 
 async def _read_script(
-    session: TerminalSession, backend: _ScriptedPtyBackend,
+    session: TerminalSession,
+    backend: _ScriptedPtyBackend,
+    *,
+    exit_alert: bool = False,
 ) -> list[str | None]:
     """Run the reader over ``backend``'s whole script, as a child that wrote
-    it and exited, and return the attention values raised, in order."""
+    it and exited, and return the attention values raised, in order.
+
+    The ``ended`` a hookless CLI session raises for the exit itself is
+    suppressed unless ``exit_alert``: most tests cover what the script reported.
+    """
     backend.close()
     session._state = SessionState.RUNNING
+    if not exit_alert:
+        session._hook_driven = True
     await session._reader_loop()
     return [e.attention for e in _drain_attention_events(session)]
 
@@ -2126,14 +2187,16 @@ class _TerminationSpyBackend:
         self._alive_sequence = list(alive_sequence)
         self._last_alive = alive_sequence[-1] if alive_sequence else False
         self.terminate_calls: list[bool] = []
+        self.hangup_calls: list[bool] = []
 
     def is_alive(self) -> bool:
         if self._alive_sequence:
             self._last_alive = self._alive_sequence.pop(0)
         return self._last_alive
 
-    def terminate(self, force: bool = False) -> None:
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
         self.terminate_calls.append(force)
+        self.hangup_calls.append(hangup)
 
 
 def _term_config() -> SessionConfig:
@@ -2228,6 +2291,33 @@ class TestTerminateChildEscalation:
         assert backend.terminate_calls == [True]
         await_exit.assert_not_awaited()
 
+    @pytest.mark.parametrize(
+        ("kind", "hangup"),
+        [
+            pytest.param(SessionKind.SHELL, True, id="shell"),
+            pytest.param(SessionKind.CLAUDE, False, id="claude"),
+            pytest.param("custom_0123456789ab", False, id="custom-agent-type"),
+        ],
+    )
+    async def test_only_a_shell_is_hung_up_and_a_survivor_still_gets_sigkill(
+        self, kind: SessionKind | str, hangup: bool,
+    ) -> None:
+        # An interactive shell ignores SIGTERM, so it waited out the grace
+        # window and its ``&`` jobs outlived the stop. SIGHUP ends it at once,
+        # as a closed terminal window does; every other kind keeps SIGTERM.
+        # A child that ignores its graceful signal still dies by SIGKILL.
+        backend = _TerminationSpyBackend(alive_sequence=[True, True])
+        config = _term_config()
+        config.kind = kind
+        session = TerminalSession(config, backend=cast(PtyBackend, backend))
+        loop = asyncio.get_running_loop()
+
+        with patch.object(session, "_await_child_exit", new_callable=AsyncMock):
+            await session._terminate_child(loop, force=False)
+
+        assert backend.terminate_calls == [False, True]
+        assert backend.hangup_calls[0] is hangup
+
 
 @pytest.mark.timeout(15)
 class TestAwaitChildExit:
@@ -2320,3 +2410,72 @@ class TestJoinTask:
         release.set()
         task.cancel()
         await asyncio.wait_for(task, timeout=2.0)
+
+
+
+class TestResizeRecordsClientSize:
+    """A client resize frame is the only source of the size that sessions the
+    agent starts on its own (Auto Scan) spawn at."""
+
+    async def test_resize_records_into_the_shared_size_memory(self, tmp_path) -> None:
+        from mobaide.core.pty_backend import FakePtyBackend
+        from mobaide.core.terminal_size import TerminalSizeMemory
+
+        memory = TerminalSizeMemory(tmp_path / "terminal_size.json")
+        session = TerminalSession(
+            _term_config(), backend=FakePtyBackend(), size_memory=memory,
+        )
+
+        await session.resize(45, 130)
+
+        assert memory.size == (45, 130)
+        assert TerminalSizeMemory(tmp_path / "terminal_size.json").size == (45, 130)
+
+
+
+@pytest.mark.timeout(15)
+class TestProcessExitAttention:
+    """A CLI that exits on its own leaves the user nothing to answer, so the
+    session raises ``ended``. Hook-driven sessions already got it from
+    ``SessionEnd``, and a plain shell has no turn to finish."""
+
+    @pytest.mark.parametrize(
+        ("kind", "attention"),
+        [
+            (SessionKind.CODEX, ["ended"]),
+            (SessionKind.ANTIGRAVITY, ["ended"]),
+            (SessionKind.CLAUDE, []),
+            (SessionKind.SHELL, []),
+        ],
+        ids=["codex", "antigravity", "claude", "shell"],
+    )
+    async def test_the_reader_at_eof(self, kind, attention) -> None:
+        backend = _ScriptedPtyBackend([b"bye"])
+        session = TerminalSession(_status_config(kind), backend=cast(PtyBackend, backend))
+
+        assert await _read_script(session, backend, exit_alert=True) == attention
+        info = session.to_info()
+        assert info.state == SessionState.CRASHED
+        assert info.exit_reason == "process_exited"
+
+    async def test_a_session_the_user_stopped_raises_nothing(self) -> None:
+        backend = _ScriptedPtyBackend([])
+        session = TerminalSession(
+            _status_config(SessionKind.CODEX), backend=cast(PtyBackend, backend),
+        )
+        await session.start()
+
+        await session.stop()
+
+        assert session.state == SessionState.STOPPED
+        assert _drain_attention_events(session) == []
+
+    async def test_a_finished_command_raises_nothing(self) -> None:
+        backend = _ScriptedPtyBackend([b"signed in"])
+        config = _status_config(SessionKind.CODEX)
+        config.exits_when_done = True
+        session = TerminalSession(config, backend=cast(PtyBackend, backend))
+
+        assert await _read_script(session, backend) == []
+        assert session.state == SessionState.STOPPED
+        assert session.to_info().exit_reason is None

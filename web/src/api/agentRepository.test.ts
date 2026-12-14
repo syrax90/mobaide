@@ -19,10 +19,10 @@ function respond(method: string) {
 }
 
 vi.mock('./clients', () => ({
-  relayClient: { GET: respond('GET'), DELETE: respond('DELETE') },
+  relayClient: { GET: respond('GET'), PUT: respond('PUT'), DELETE: respond('DELETE') },
 }));
 
-const { deleteAgent, listAgents } = await import('./agentRepository');
+const { deleteAgent, listAgents, reorderAgents } = await import('./agentRepository');
 
 afterEach(() => {
   relay.results.length = 0;
@@ -81,5 +81,56 @@ describe('listAgents supportsUninstall', () => {
     expect(
       Object.fromEntries(agents.map((agent) => [agent.agentId, agent.supportsUninstall])),
     ).toEqual({ capable: true, older: false });
+  });
+});
+
+describe('agent order', () => {
+  const summary = (agentId: string, online: boolean) => ({
+    agent_id: agentId,
+    name: `name-${agentId}`,
+    online,
+    created_at: '2026-08-04T10:00:00Z',
+    last_seen_at: null,
+  });
+  const ok = (): Response => new Response(null, { status: 200 });
+
+  it("lists online agents first and keeps the account's order inside each part", async () => {
+    // The relay answers in the user's order; names would sort differently.
+    relay.results.push({
+      data: [
+        summary('zed', false),
+        summary('mid', true),
+        summary('abe', false),
+        summary('top', true),
+      ],
+      response: ok(),
+    });
+
+    const agents = await listAgents();
+
+    expect(agents.map((agent) => agent.agentId)).toEqual(['mid', 'top', 'zed', 'abe']);
+  });
+
+  it('saves the whole order and answers with the list the relay sends back', async () => {
+    relay.results.push({
+      data: [summary('b', false), summary('a', true), summary('c', true)],
+      response: ok(),
+    });
+
+    const agents = await reorderAgents(['b', 'a', 'c']);
+
+    expect(relay.calls).toEqual([
+      { method: 'PUT', path: '/api/agents/order', options: { body: { agent_ids: ['b', 'a', 'c'] } } },
+    ]);
+    expect(agents.map((agent) => agent.agentId)).toEqual(['a', 'c', 'b']);
+  });
+
+  it('throws when the relay refuses the order', async () => {
+    relay.results.push({
+      error: { detail: 'agent_ids must not contain duplicates' },
+      response: new Response(null, { status: 422 }),
+    });
+
+    await expect(reorderAgents(['a', 'a'])).rejects.toThrow();
   });
 });

@@ -1,12 +1,12 @@
 """Secure channel strict mode: the column of the mode that the agent last reported.
 
 Mirrors the runtime migration in ``central_server/db/database.py`` (guarded by
-``PRAGMA user_version < 29``). Alembic is the out-of-band migration path for
+``PRAGMA user_version < 30``). Alembic is the out-of-band migration path for
 environments that prefer it; the runtime block remains authoritative for
 default deployments.
 
-Revision ID: 0027
-Revises: 0026
+Revision ID: 0028
+Revises: 0027
 Create Date: 2026-12-13
 """
 from typing import Sequence, Union
@@ -14,8 +14,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
-revision: str = "0027"
-down_revision: Union[str, None] = "0026"
+revision: str = "0028"
+down_revision: Union[str, None] = "0027"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

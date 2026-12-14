@@ -339,6 +339,12 @@ MAX_VERSION_PROXY_TASKS = 32
 # remote and holds the repo lock, and an inline await would freeze input to
 # every session and the pings until it ends.
 MAX_SESSION_CREATE_TASKS = 8
+# A stop waits for the child to exit, up to the grace period, so stops run
+# aside as well: one slow stop must not hold up every other request. A stop
+# removes its session at once, so the stops in flight stay below the session
+# count, and the cap only bounds a client that repeats them.
+_SESSION_STOP_ROUTE = re.compile(r"^/api/sessions/([^/]+)$")
+MAX_SESSION_STOP_TASKS = 64
 _VOICE_ROUTE = re.compile(r"^/api/voice/(status|install|install/cancel|model|dictations|cleanup|cleanup/settings)$")
 _VOICE_DICTATION_ROUTE = re.compile(r"^/api/voice/dictations/([^/]+)(?:/(audio|finish))?$")
 # Applying keep-awake on Linux starts an inhibitor and waits for it to take
@@ -627,6 +633,41 @@ def _attention_user_event(
     }
 
 
+def _attention_cleared_user_event(session_id: str) -> dict[str, object]:
+    """The CH_CONTROL ``user_event`` that ends an announced attention: the
+    user answered it, or its session is gone. Clients drop the alert."""
+    return {
+        "type": "user_event",
+        "kind": "session.attention_cleared",
+        "payload": {"session_id": session_id},
+    }
+
+
+def _cleared_attention_ids(event: Any, announced: set[str]) -> list[str]:
+    """The announced sessions that a bus event shows without attention or
+    no longer lists. ``sessions.changed`` carries the whole list, so a
+    session missing from it was removed."""
+    if not announced or not isinstance(event.payload, dict):
+        return []
+    if event.type == "session.updated":
+        session = event.payload.get("session")
+        if not isinstance(session, dict):
+            return []
+        session_id = session.get("session_id")
+        if isinstance(session_id, str) and session_id in announced and not session.get("attention"):
+            return [session_id]
+        return []
+    if event.type == "sessions.changed":
+        sessions = event.payload.get("sessions")
+        if not isinstance(sessions, list):
+            return []
+        attention = {
+            s.get("session_id"): s.get("attention") for s in sessions if isinstance(s, dict)
+        }
+        return [sid for sid in sorted(announced) if not attention.get(sid)]
+    return []
+
+
 class RelayClient:
     """Manages the outbound WebSocket connection to a Central Server relay.
 
@@ -712,6 +753,9 @@ class RelayClient:
         # In-flight session creates (``POST /api/sessions`` and the legacy
         # ``create_session`` control message).
         self._session_create_tasks: set[asyncio.Task] = set()
+        # Not cancelled in stop(): a stop cancelled after it removed its
+        # session would leave the child running, out of the manager's reach.
+        self._session_stop_tasks: set[asyncio.Task] = set()
 
         # Latest manifest pointer received from central_server (auth_ok or a
         # mid-connection ``agent_manifest_update`` control frame). Consumed by
@@ -733,6 +777,10 @@ class RelayClient:
         self._unknown_control_type_total = 0
         self._unknown_session_input_total = 0
         self._unknown_session_notified: set[str] = set()
+        # Sessions whose ``session.attention`` user event went out and whose
+        # ``session.attention_cleared`` has not. Kept across reconnects, so a
+        # clear missed while the tunnel was down is still sent on the next one.
+        self._attention_announced: set[str] = set()
 
         # Requests that the tunnel reader used to run one at a time still run
         # one at a time, now that devices also send them on their own
@@ -1474,6 +1522,11 @@ class RelayClient:
             and str(ctrl.get("method", "GET")).upper() == "POST"
         ):
             self._spawn_session_create(ctrl, ws)
+        elif (
+            _SESSION_STOP_ROUTE.match(path)
+            and str(ctrl.get("method", "GET")).upper() == "DELETE"
+        ):
+            self._spawn_session_stop(ctrl, ws)
         else:
             # The lock covers only the work. A response that waits for the
             # flow control of one slow device must not hold up the requests
@@ -2596,7 +2649,7 @@ class RelayClient:
                 "body": session_to_wire_dict(info),
             }
 
-        m = _re.match(r"^/api/sessions/([^/]+)$", path)
+        m = _SESSION_STOP_ROUTE.match(path)
         if m and method == "DELETE":
             session_id = m.group(1)
             force = (query or {}).get("force", "false").lower() == "true"
@@ -3324,6 +3377,16 @@ class RelayClient:
             lambda c: self._run_proxy_aside(c, ws),
             "relay-session-create",
             busy_detail="Too many sessions are starting. Try again in a moment.",
+        )
+
+    def _spawn_session_stop(self, ctrl: dict, ws: ClientConnection) -> None:
+        self._spawn_aside(
+            ctrl,
+            self._session_stop_tasks,
+            MAX_SESSION_STOP_TASKS,
+            lambda c: self._run_proxy_aside(c, ws),
+            "relay-session-stop",
+            busy_detail="Too many sessions are stopping. Try again in a moment.",
         )
 
     async def _run_proxy_aside(self, ctrl: dict, ws: ClientConnection) -> None:
@@ -4075,9 +4138,13 @@ class RelayClient:
         ``session.attention`` additionally goes out as a CH_CONTROL
         ``user_event`` so the server can reach devices without a live
         user-events socket via push (CH_EVENTS is opaque to the server).
+        Once such an attention clears or its session goes, a
+        ``session.attention_cleared`` user event follows, so clients that
+        see only the user-events channel can drop the alert.
         """
         q = self._event_bus.subscribe()
         try:
+            await self._send_stale_attention_clears(ws)
             while True:
                 event = await q.get()
                 attention = event.type == "session.attention"
@@ -4097,6 +4164,10 @@ class RelayClient:
                         await ws.send(
                             encode(CH_CONTROL, "", orjson.dumps(ctrl))
                         )
+                        self._attention_announced.add(event.payload["session"]["session_id"])
+                    continue
+                for session_id in _cleared_attention_ids(event, self._attention_announced):
+                    await self._send_attention_cleared(ws, session_id)
         except asyncio.CancelledError:
             pass
         finally:
@@ -4131,13 +4202,32 @@ class RelayClient:
         if transport is not None and not transport.is_closing():
             transport.abort()
 
+    async def _send_stale_attention_clears(self, ws: ClientConnection) -> None:
+        """On a new tunnel, clear the announced attention that ended while
+        no tunnel was up: its bus events went to no subscriber."""
+        if not self._attention_announced:
+            return
+        live = {
+            info.session_id: info.attention
+            for info in self._session_manager.list_sessions()
+        }
+        for session_id in sorted(self._attention_announced):
+            if not live.get(session_id):
+                await self._send_attention_cleared(ws, session_id)
+
+    async def _send_attention_cleared(self, ws: ClientConnection, session_id: str) -> None:
+        # Forgotten only after the send returns: a send that raises leaves it for the next tunnel.
+        ctrl = _attention_cleared_user_event(session_id)
+        await ws.send(encode(CH_CONTROL, "", orjson.dumps(ctrl)))
+        self._attention_announced.discard(session_id)
+
     async def _heartbeat_loop(self, ws: ClientConnection) -> None:
         """Send periodic heartbeats via CH_CONTROL."""
         try:
             while True:
                 await asyncio.sleep(self._config.heartbeat_interval)
                 await self._send_heartbeat(ws)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, ConnectionError):
             pass
 
     async def _send_heartbeat(self, ws: ClientConnection) -> None:

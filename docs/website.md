@@ -821,6 +821,10 @@ a one-off script, not committed; recreate it when assets need to change:
 5. OG card: 1200×630 **PNG or JPEG** (several scrapers reject WebP), composed
    from the wordmark on a light plate plus the Android chat screenshot
    (`inside-session-acp.png`) in a 10px `#625B71` frame, 430px inner height.
+   `.github/social-preview.png` is a 1280×640 copy for the GitHub repo card: the
+   same content centred in a redrawn frame. GitHub has no API for it, so upload it
+   by hand in repo Settings → General → Social preview, and redo both when
+   `og.png` changes.
 6. Font: `DepartureMono-Regular.woff2` from the
    [Departure Mono](https://github.com/rektdeckard/departure-mono) release,
    shipped whole at 22.5 KB with its OFL licence alongside (no subsetting step).

@@ -18,12 +18,14 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -64,8 +66,7 @@ class WebSocketManagerSecureRouteTest {
         }
     }
 
-    private fun connect(path: String): WebSocketConnection {
-        val sessionManager = mockk<SessionManager>(relaxed = true)
+    private fun manager(sessionManager: SessionManager): WebSocketManager {
         every { sessionManager.isLoggedIn() } returns true
         return WebSocketManager(
             client = client,
@@ -76,11 +77,14 @@ class WebSocketManagerSecureRouteTest {
             centralServerUrl = "https://central.test",
             secureDialer = dialer,
             secureSockets = opener,
-        ).createConnection(path).also {
+        )
+    }
+
+    private fun connect(path: String): WebSocketConnection =
+        manager(mockk(relaxed = true)).createConnection(path).also {
             connections += it
             it.connect()
         }
-    }
 
     /** The attempt ended with no URL: it reports that it is not connected, and it opened no socket. */
     private fun assertOpensNothing(path: String) {
@@ -94,9 +98,9 @@ class WebSocketManagerSecureRouteTest {
         assertTrue(path, secure.isEmpty())
     }
 
-    private fun params(purpose: Purpose, sessionId: String = "") = SecureConnectionParams(
+    private fun params(purpose: Purpose, sessionId: String = "", agentId: String = AGENT) = SecureConnectionParams(
         purpose = purpose,
-        agentId = AGENT,
+        agentId = agentId,
         sessionId = sessionId,
         deviceKey = X25519KeyPair.generate(),
         agentKey = X25519KeyPair.generate().publicKey,
@@ -195,6 +199,63 @@ class WebSocketManagerSecureRouteTest {
     }
 
     @Test
+    fun anotherAgentsChannel_opensWithThatAgentAndItsToken_andARejectionNeverSignsTheUserOut() {
+        every { dialer.paramsFor(OTHER, Purpose.EVENTS, "") } returns null
+        val listener = AtomicReference<WebSocketListener>()
+        every { client.newWebSocket(any(), any()) } answers {
+            listener.set(secondArg())
+            plaintext += firstArg<Request>()
+            mockk<WebSocket>(relaxed = true)
+        }
+        val sessionManager = mockk<SessionManager>(relaxed = true)
+        val stops = LinkedBlockingQueue<Boolean>()
+
+        val connection = manager(sessionManager)
+            .createOtherAgentEventsConnection(OTHER, token = { "other-token" }, onStopped = { stops += it })
+        connection.connect()
+        try {
+            val request = checkNotNull(plaintext.poll(5, TimeUnit.SECONDS)) { "no socket was opened" }
+            // Never the connected agent's ID or token.
+            assertEquals("https://relay.test/relay/ws/events/$OTHER?token=other-token", request.url.toString())
+
+            listener.get().onClosed(mockk(relaxed = true), 4001, "Invalid token")
+            assertEquals(true, stops.poll(5, TimeUnit.SECONDS))
+        } finally {
+            connection.disconnect()
+        }
+        // That agent refused its own token: the user stays signed in.
+        verify(exactly = 0) { sessionManager.invalidateUserSession(any()) }
+    }
+
+    @Test
+    fun anotherAgentsChannel_waitsForThatAgentsApprovalTicket_likeTheConnectedAgent() {
+        val pinned = params(Purpose.EVENTS, agentId = OTHER)
+        every { dialer.paramsFor(OTHER, Purpose.EVENTS, "") } returns pinned
+        val attempts = AtomicInteger()
+        every { dialer.holdsApprovalTicket(OTHER) } answers { attempts.incrementAndGet() == 1 }
+        val attemptsAtTheOpen = AtomicInteger()
+        every { opener.open(any(), any(), any(), any()) } answers {
+            attemptsAtTheOpen.compareAndSet(0, attempts.get())
+            secure += secondArg<Request>() to thirdArg<SecureConnectionParams>()
+            mockk<WebSocket>(relaxed = true)
+        }
+
+        val connection = manager(mockk(relaxed = true))
+            .createOtherAgentEventsConnection(OTHER, token = { "other-token" }, onStopped = {})
+        connection.connect()
+        val (request, used) = try {
+            checkNotNull(secure.poll(5, TimeUnit.SECONDS)) { "no secure socket was opened" }
+        } finally {
+            connection.disconnect()
+        }
+
+        assertEquals(2, attemptsAtTheOpen.get())
+        assertEquals("/relay/ws/secure/$OTHER/events", request.url.encodedPath)
+        assertSame(pinned, used)
+        assertTrue(plaintext.isEmpty())
+    }
+
+    @Test
     fun aPathThatHasNoSecureConnection_opensNoSocket() {
         every { dialer.paramsFor(any(), any(), any()) } returns null
 
@@ -203,5 +264,6 @@ class WebSocketManagerSecureRouteTest {
 
     private companion object {
         const val AGENT = "agent-1"
+        const val OTHER = "agent-2"
     }
 }

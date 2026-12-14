@@ -50,7 +50,12 @@ def log_call(
                     extra[k] = params[k]
             return extra
 
-        log_method = getattr(_logger, level, _logger.info)
+        def log_method(event: str, **kw: Any) -> None:
+            # Looked up per call: a method taken from the lazy proxy at import
+            # time stays bound to structlog's default config, a bare print to
+            # stdout that skips configure_logging and raises on text the
+            # console encoding cannot hold.
+            getattr(_logger, level, _logger.info)(event, **kw)
 
         if is_coro:
 

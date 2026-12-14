@@ -4,11 +4,15 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from ..relay.routing import broadcast_user_event
+
 if TYPE_CHECKING:
     from ..db.database import Database
     from ..relay.routing import RoutingTable
 
 logger = logging.getLogger(__name__)
+
+EVENT_ORDER_UPDATED = "agent_order.updated"
 
 
 class AgentService:
@@ -44,6 +48,22 @@ class AgentService:
             conn = self._routing.get_agent(agent["agent_id"])
             if conn is not None:
                 agent["strict_mode"] = conn.strict_mode
+        return agents
+
+    async def set_agent_order(self, user_id: str, agent_ids: list[str]) -> list[dict]:
+        """Store the user's order of their agents and return the list in it.
+
+        A change is pushed as ``agent_order.updated`` to every device of the
+        user, with the whole new order, so the other apps re-sort at once."""
+        before = [a["agent_id"] for a in await self._db.list_agents_for_user(user_id)]
+        await self._db.set_agent_order(user_id, agent_ids)
+        agents = await self.list_user_agents(user_id)
+        after = [a["agent_id"] for a in agents]
+        if after != before:
+            broadcast_user_event(
+                self._routing, user_id, EVENT_ORDER_UPDATED, {"agent_ids": after}
+            )
+            logger.info("agent_order.updated user=%s agents=%d", user_id, len(after))
         return agents
 
     async def reregister_agent(self, agent_id: str, user_id: str) -> str:

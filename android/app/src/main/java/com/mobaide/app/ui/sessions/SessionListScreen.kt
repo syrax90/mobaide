@@ -2,7 +2,6 @@ package com.mobaide.app.ui.sessions
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,11 +19,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import com.mobaide.app.ui.common.pixel.PixelEmptyState
 import com.mobaide.app.ui.common.pixel.PixelFab
 import com.mobaide.app.ui.common.pixel.PixelIconButton
+import com.mobaide.app.ui.common.pixel.PixelTextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.BorderStroke
@@ -47,6 +49,7 @@ import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,11 +57,20 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.network.dto.SessionKind
 import com.mobaide.app.data.network.dto.SessionResponse
+import com.mobaide.app.ui.sessions.panel.GroupHeader
+import com.mobaide.app.ui.sessions.panel.IDLE_GROUP_KEY
+import com.mobaide.app.ui.sessions.panel.IdleHeader
 import com.mobaide.app.ui.sessions.panel.StopSessionDialog
+import com.mobaide.app.ui.sessions.panel.TreeReorderList
+import com.mobaide.app.ui.sessions.panel.sessionsPanelGroupFoldKey
+import com.mobaide.app.ui.sessions.panel.splitIdleWorkspaces
 import com.mobaide.app.ui.autoscan.AutoScanCard
 import com.mobaide.app.ui.update.AgentOutdatedBanner
 
 private const val REFUSED_REFRESH_MS = 400L
+
+const val SESSION_LIST_REORDER_TAG = "session_list_reorder"
+const val SESSION_LIST_REORDER_DONE_TAG = "session_list_reorder_done"
 
 /**
  * The pull-to-refresh indicator of the sessions list. While the secure channel
@@ -77,6 +89,8 @@ fun SessionListScreen(
     onSettingsClick: () -> Unit,
     onWorkspacesClick: () -> Unit = {},
     onAutoScanClick: (String) -> Unit = {},
+    /** The "+" of one of the agent's workspaces: the create wizard with it chosen. */
+    onCreateInWorkspace: (String) -> Unit = {},
     onBack: (() -> Unit)? = null,
     /** Shown above the list: the notice of a secure channel state that blocks the connection. */
     connectionNotice: @Composable () -> Unit = {},
@@ -125,6 +139,19 @@ fun SessionListScreen(
                     }
                 },
                 actions = {
+                    if (uiState.showReorder) {
+                        PixelTextButton(
+                            onClick = { viewModel.setReordering(false) },
+                            modifier = Modifier.testTag(SESSION_LIST_REORDER_DONE_TAG),
+                        ) { Text("Done") }
+                    } else if (uiState.reorderSection != null) {
+                        PixelIconButton(
+                            Icons.Default.SwapVert,
+                            "Reorder workspaces",
+                            onClick = { viewModel.setReordering(true) },
+                            modifier = Modifier.testTag(SESSION_LIST_REORDER_TAG),
+                        )
+                    }
                     PixelIconButton(Icons.Default.Folder, "Workspaces", onClick = onWorkspacesClick)
                     PixelIconButton(Icons.Default.Settings, "Settings", onClick = onSettingsClick)
                 },
@@ -155,6 +182,15 @@ fun SessionListScreen(
             // refresh, and its connection never leaves "reconnecting". So no
             // refresh starts, and the indicator of a pull goes away by itself.
             val connectionBlocked = LocalSecureChannelBlock.current != null
+            val reorderSection = uiState.reorderSection
+            if (uiState.showReorder && reorderSection != null) {
+                TreeReorderList(
+                    sections = listOf(reorderSection),
+                    onReorder = { _, keys -> viewModel.reorderWorkspaces(keys) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                return@Column
+            }
             var refusedRefresh by remember { mutableStateOf(false) }
             LaunchedEffect(refusedRefresh) {
                 if (refusedRefresh) {
@@ -189,40 +225,86 @@ fun SessionListScreen(
                     )
                 }
 
-                if (uiState.sessions.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "Sessions",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
+                val agentId = uiState.agentId.orEmpty()
+                val (active, idle) = splitIdleWorkspaces(uiState.groups)
                 if (uiState.sessions.isEmpty() && !uiState.isReconnecting) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(200.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                    item(key = "empty") {
+                        // A full plate only when the list has nothing else;
+                        // above other rows a short line keeps them in view.
+                        if (idle.isEmpty() && uiState.activeScans.isEmpty()) {
+                            PixelEmptyState("No active sessions")
+                        } else {
                             Text(
                                 text = "No active sessions",
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
                 }
 
-                items(uiState.sessions, key = { it.session_id }) { session ->
-                    SessionCard(
-                        session = session,
-                        kindLabel = sessionKindLabel(session, uiState.customTypeNames),
-                        onClick = { onSessionClick(session.session_id) },
-                        onStop = { stopTarget = session },
-                    )
+                // The sessions panel's tree for this agent: the workspaces in
+                // use, each with its sessions, then the rest folded away.
+                // A gap above each group but the first, so the cards read as
+                // their header's (the list spaces every row alike).
+                val groupGap = Modifier.padding(top = 12.dp)
+                active.forEachIndexed { index, group ->
+                    val foldKey = sessionsPanelGroupFoldKey(agentId, group.key)
+                    val expanded = foldKey !in uiState.collapsed
+                    item(key = "group/${group.key}") {
+                        GroupHeader(
+                            modifier = if (index > 0) groupGap else Modifier,
+                            agentId = agentId,
+                            group = group,
+                            count = group.sessions.size,
+                            expanded = expanded,
+                            canAdd = group.configured && group.workspace != null,
+                            addEnabled = true,
+                            onToggle = { viewModel.toggleFold(foldKey) },
+                            onAdd = { group.workspace?.let(onCreateInWorkspace) },
+                            indent = 0.dp,
+                        )
+                    }
+                    if (expanded) {
+                        items(group.sessions, key = { it.session_id }) { session ->
+                            SessionCard(
+                                session = session,
+                                kindLabel = sessionKindLabel(session, uiState.customTypeNames),
+                                onClick = { onSessionClick(session.session_id) },
+                                onStop = { stopTarget = session },
+                            )
+                        }
+                    }
+                }
+                if (idle.isNotEmpty()) {
+                    val idleKey = sessionsPanelGroupFoldKey(agentId, IDLE_GROUP_KEY)
+                    // Folded until the user opens it, unlike every other node.
+                    val idleExpanded = idleKey in uiState.collapsed
+                    item(key = "idle") {
+                        IdleHeader(
+                            modifier = if (active.isNotEmpty()) groupGap else Modifier,
+                            agentId = agentId,
+                            count = idle.size,
+                            expanded = idleExpanded,
+                            onToggle = { viewModel.toggleFold(idleKey) },
+                            indent = 0.dp,
+                        )
+                    }
+                    if (idleExpanded) {
+                        items(idle, key = { "idle/${it.key}" }) { group ->
+                            GroupHeader(
+                                agentId = agentId,
+                                group = group,
+                                count = 0,
+                                expanded = false,
+                                canAdd = group.workspace != null,
+                                addEnabled = true,
+                                onToggle = {},
+                                onAdd = { group.workspace?.let(onCreateInWorkspace) },
+                                indent = 24.dp,
+                            )
+                        }
+                    }
                 }
                 }
             }

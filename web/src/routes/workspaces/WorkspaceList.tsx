@@ -17,7 +17,7 @@ import { UndoBar } from '../../components/UndoBar';
 import { useAgentBlock } from '../agents/AgentEncryption';
 import { WorkspaceFormDialog } from './WorkspaceFormDialog';
 import { WorkspaceRow } from './WorkspaceRow';
-import { moveAnnouncement, moveItem, reconcileOrder } from './reorder';
+import { REORDER_FAILED, moveAnnouncement, moveItem, reconcileOrder } from './reorder';
 
 interface WorkspaceListProps {
   agentId: string;
@@ -98,7 +98,7 @@ export function WorkspaceList({ agentId, online }: WorkspaceListProps) {
     },
     onError: () => {
       setPendingOrder(null);
-      useToastStore.getState().show('Reorder failed — reverted.', 'error');
+      useToastStore.getState().show(REORDER_FAILED, 'error');
     },
   });
 

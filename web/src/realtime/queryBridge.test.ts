@@ -93,6 +93,27 @@ describe('applyUserEvent', () => {
     expect(invalidated).toEqual([]);
   });
 
+  it('refetches the agent list when another device saves a new agent order', () => {
+    const outcome = applyUserEvent(
+      client,
+      frame('agent_order.updated', { agent_ids: ['0f9e8d7c6b5a', 'a1b2c3d4e5f6'] }),
+    );
+
+    expect(outcome).toEqual({
+      kind: 'invalidated',
+      type: 'agent_order.updated',
+      keys: [['agents']],
+    });
+    expect(invalidated).toEqual([['agents']]);
+  });
+
+  it('drops an agent order it cannot read', () => {
+    const outcome = applyUserEvent(client, frame('agent_order.updated', { agent_ids: 'a1' }));
+
+    expect(outcome).toEqual({ kind: 'dropped' });
+    expect(invalidated).toEqual([]);
+  });
+
   it('invalidates the list a well-formed payload belongs to', () => {
     const outcome = applyUserEvent(client, frame('template.updated', template));
 
@@ -176,6 +197,19 @@ describe('applyUserEvent', () => {
     expect(outcome).toEqual({
       kind: 'invalidated',
       type: 'session.attention',
+      keys: [['agent', 'a1', 'sessions']],
+    });
+  });
+
+  it('routes a cleared attention to the session list of the stamped agent', () => {
+    const outcome = applyUserEvent(
+      client,
+      frame('session.attention_cleared', { session_id: 's1', agent_id: 'a1' }),
+    );
+
+    expect(outcome).toEqual({
+      kind: 'invalidated',
+      type: 'session.attention_cleared',
       keys: [['agent', 'a1', 'sessions']],
     });
   });

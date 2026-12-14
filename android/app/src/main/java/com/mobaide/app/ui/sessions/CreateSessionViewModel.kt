@@ -1,5 +1,6 @@
 package com.mobaide.app.ui.sessions
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mobaide.app.data.auth.TokenStore
@@ -904,6 +905,7 @@ class CreateSessionViewModel @Inject constructor(
     private val linearMetadataRepository: LinearMetadataRepository,
     private val computerCustomTypes: ComputerCustomTypesRepository,
     agentRepository: AgentRepository,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(CreateSessionUiState())
@@ -924,6 +926,10 @@ class CreateSessionViewModel @Inject constructor(
     // The GitHub setup terminal opens on top of the wizard, which stays on the
     // back stack so its choices survive the round trip.
     private val _navigateToSetupSession = Channel<String>(Channel.BUFFERED)
+
+    // The workspace a "+" in the sessions panel opened the wizard for: applied
+    // once, by the first workspace list that arrives.
+    private var deepWorkspace: String? = savedStateHandle.get<String>(ARG_WORKSPACE)
     val navigateToSetupSession: Flow<String> = _navigateToSetupSession.receiveAsFlow()
 
     init {
@@ -1071,6 +1077,7 @@ class CreateSessionViewModel @Inject constructor(
                         selection = resolved,
                     )
                 }
+                applyDeepWorkspace(workspaces)
             }
         }
 
@@ -1165,6 +1172,7 @@ class CreateSessionViewModel @Inject constructor(
                         state.copy(isLoadingWorkspaces = false)
                     }
                 }
+                applyDeepWorkspace(workspaces)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -1255,10 +1263,12 @@ class CreateSessionViewModel @Inject constructor(
         }
     }
 
+    /** Picks a stored workspace and moves on to the mode step in the same tap. */
     fun selectWorkspace(name: String) {
         _uiState.update {
             val isGit = it.workspaces.firstOrNull { p -> p.name == name }?.is_git == true
             it.withBaseBranchesFor(name).copy(
+                step = CreateSessionStep.ModePick,
                 selection = WorkspaceSelection.Stored(name),
                 customPathDraft = "",
                 customPathError = null,
@@ -1273,10 +1283,13 @@ class CreateSessionViewModel @Inject constructor(
      * Called after `WorkspacesViewModel.workspaceCreated` emits — uses the new
      * workspace's own `is_git` directly rather than looking it up in
      * `state.workspaces`, which has not yet been refreshed by the
-     * `AgentEvent.WorkspacesChanged` bus event.
+     * `AgentEvent.WorkspacesChanged` bus event. A save made from the workspace
+     * step counts as picking the new workspace, so the wizard moves on to the
+     * mode step.
      */
     fun onWorkspaceCreated(workspace: WorkspaceInfo) = _uiState.update {
         it.withBaseBranchesFor(workspace.name).copy(
+            step = if (it.step == CreateSessionStep.WorkspaceSelect) CreateSessionStep.ModePick else it.step,
             selection = WorkspaceSelection.Stored(workspace.name),
             customPathDraft = "",
             customPathError = null,
@@ -1336,7 +1349,15 @@ class CreateSessionViewModel @Inject constructor(
         )
     }
 
-    fun pickRecentCustomPath(path: String) = setCustomPathDraft(path)
+    /**
+     * A recent path was launched before, so picking it moves on to the mode
+     * step at once; one that no longer validates stays in the field under its
+     * error instead.
+     */
+    fun pickRecentCustomPath(path: String) {
+        setCustomPathDraft(path)
+        confirmWorkspace()
+    }
 
     fun onCustomPathFocusChange(focused: Boolean) = customPathSuggestions.onFocusChange(focused)
 
@@ -1362,6 +1383,24 @@ class CreateSessionViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Opens the wizard at its mode step in the workspace the sessions panel
+     * named, ahead of the last-used one. A name the agent no longer lists
+     * (renamed or removed since the panel drew it) leaves the user on step 1.
+     * Consumed for good, so a restored wizard does not jump forward again.
+     */
+    private fun applyDeepWorkspace(workspaces: List<WorkspaceInfo>) {
+        val name = deepWorkspace ?: return
+        if (workspaces.isEmpty()) return
+        deepWorkspace = null
+        savedStateHandle.remove<String>(ARG_WORKSPACE)
+        if (workspaces.none { it.name == name }) return
+        // `selectWorkspace` also moves on, so a wizard already past step 1 stays put.
+        if (_uiState.value.step != CreateSessionStep.WorkspaceSelect) return
+        selectWorkspace(name)
+    }
+
+    /** The custom-path Continue button: moves on only while the typed path validates. */
     fun confirmWorkspace() = _uiState.update { state ->
         when (val sel = state.selection) {
             is WorkspaceSelection.Stored -> state.copy(step = CreateSessionStep.ModePick)
@@ -3404,6 +3443,9 @@ class CreateSessionViewModel @Inject constructor(
         WINDOWS_ABS_REGEX.containsMatchIn(input) || input.startsWith("\\\\")
 
     companion object {
+        /** The navigation argument of `Routes.createSession`. */
+        const val ARG_WORKSPACE = "workspace"
+
         private val WINDOWS_ABS_REGEX = Regex("^[A-Za-z]:[\\\\/]")
 
         // Server-enforced limits on custom agent types (post-trim); validated

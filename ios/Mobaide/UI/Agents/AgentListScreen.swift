@@ -45,7 +45,8 @@ private struct AgentListContent: View {
             makeDeviceLink: { [container] in container.makeDeviceLinkModel() },
             listAccountDevices: { [deviceRepository = container.deviceRepository] in
                 try await deviceRepository.listDevices()
-            }
+            },
+            autoResumeClaim: container.autoResumeClaim
         ))
     }
 

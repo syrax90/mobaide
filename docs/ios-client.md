@@ -74,9 +74,26 @@ are deferred (CLA-120).
 - `AttentionCoordinator` subscribes to the `AgentEventBus` and posts a
   `UNUserNotificationCenter` alert per `session.attention`, keyed by
   `session_id` so a re-post replaces in place. A `session.updated` that drops the
-  attention clears it.
+  attention clears it, and so does a `sessions.changed` that no longer lists
+  the session (compared with the same agent's previous list).
 - `ForegroundSessionTracker` suppresses foreground alerts for the on-screen
   session.
+- Other computers: `AttentionCoordinator` also subscribes to
+  `UserEventBus.attentionEvents()` (the `session.attention` user event) and
+  posts an alert for every paired computer except the connected one. The alert
+  has the reason-only text (`AttentionText.wakeContent`, label "A session"): the
+  user event passes the relay, so the app never decodes its title or workspace. It is shaped like the server's APNs alert (identifier
+  and thread = `session_id`, `CHAT_PERMISSION` when it names a request), so an
+  APNs push replaces it and Allow/Deny go through `PermissionAnswerSender`.
+  Duplicates within 5 s are skipped; a later one replaces the alert and
+  rings. The post is recorded in that computer's `AttentionSeenStore` bucket
+  once that bucket has a baseline. The same stream carries
+  `session.attention_cleared`: it removes the alert that names that agent and
+  session (`removeAlert(sessionId:ofAgent:)`), forgets the 5 s entry and the
+  seen-store entry, and is skipped for the connected agent. It works only in
+  the foreground, since the relay never pushes it. A tap resolves the agent from a fresh list before switching,
+  and switches at once when no agent is connected. An agent switch removes only
+  the old agent's alerts (`removeAlerts(ofAgent:)`); sign-out removes all.
 - A tapped alert deep-links to the session's terminal once `.fullyConnected`
   (`DeepLinkCoordinator` stashes a `pendingRoute` on a cold start).
 - A chat permission alert with an answerable `attention_request` gets the
@@ -85,7 +102,8 @@ are deferred (CLA-120).
   background: `PermissionActionHandler` calls `POST /api/sessions/{id}/chat/respond`
   with a 20 s timeout. On success it removes the alert; on failure it posts
   "Could not answer". For an alert from another agent, `PermissionAnswerSender`
-  mints a token with `CentralAPI.getMobileTokens` and uses it once.
+  checks that `CentralAPI.listAgents` still lists it, then mints a token with
+  `CentralAPI.getMobileTokens` and uses it once.
 
 iOS has no foreground-service equivalent. The events socket lives while the app
 runs, plus a ~30 s `beginBackgroundTask` grace (`AppLifecycleController`). Events
@@ -272,20 +290,73 @@ and is deliberately not ported.
 ### Sessions panel drawer
 
 A left-edge swipe on the terminal (or the top-bar `terminal-sessions-button`)
-opens a `SideDrawer` listing the connected agent's sessions, a New session
-shortcut and the account's other agents.
+opens a `SideDrawer` with a tree: agent → workspace → session. It mirrors the
+web panel (see "Route and sessions panel" in [web-client.md](web-client.md)).
 
-- Running/starting rows have a Stop button (Stop / Force Stop / Cancel).
-  Stopping the on-screen session moves to the nearest open session by panel
-  position (below first, then above), and returns to the sessions list only when
-  none remains.
-- Picking a session swaps the route in place (`Router.replaceLast(with:)`).
-  Picking an online agent connects to it and lands on its sessions list via
-  `DeepLinkCoordinator.openSessions(ofAgent:)`.
-- The swipe is a `UIScreenEdgePanGestureRecognizer` (`mobaide.sessionsDrawer`)
-  that the terminal's other pans `require(toFail:)`. The interactive-pop swipe is
-  disabled while the terminal is on top (`InteractivePopGestureDisabler`; the
-  Back button stays).
+- **Agents.** Every agent of the account is a node: online agents first, then
+  offline ones, each part in `AgentRepository` order (the account's saved
+  order). Online agents and the connected agent expand. Another offline agent
+  is a muted header with no "+".
+- **Groups.** `SessionsTree` (`UI/Sessions/Panel/SessionsTree.swift`) is a 1:1
+  port of web `sessionsTree.ts`: configured workspaces in order, then names
+  that only sessions keep, then "Other folders". `splitIdle` moves the
+  workspaces with no session under an "Other workspaces (N)" row, folded until
+  the user opens it (its fold key `<agentId>/idle` is inverted).
+- **Reorder.** The header's reorder button swaps the tree for
+  `TreeReorderList` (a `List` in edit mode, one `onMove` per section).
+  `SessionsPanelModel.reorder(sectionId:ids:)` saves the agent order through
+  `AgentRepository.reorderAgents` (`PUT /api/agents/order`, cache sorted at
+  once) and a workspace order through `mergeWorkspaceOrder` and
+  `WorkspacesRepository` or `OtherAgentChannels.reorderWorkspaces`, both of
+  which take the agent's answer into their cache. `SideDrawer(swipeToClose:)`
+  is off while the reorder view shows. `agent_order.updated` sorts the cached
+  agents (`AgentStatusApplying.applyAgentOrder`). The Sessions screen shows the
+  same tree for its agent, with a Reorder toolbar action for its workspaces.
+- **Other agents' lists.** `OtherAgentChannels` (`Data/Events`) opens the
+  `ws/events` channel of each other online agent while the drawer is open.
+  - It mints a token for that agent (`POST /api/agents/{id}/token`) and keeps
+    it in memory only, never in `TokenStore`.
+  - The socket goes through `SecureTransportFactory`, so a pinned agent gets
+    the secure route.
+  - Holds are counted; a socket closes 30 s after its last hold. The drawer
+    holds nothing while the app is in the background.
+  - A resume from the background replaces every socket (`reconnectAll()`), as
+    `forceReconnect()` does for the bus: a socket open at suspension can be
+    dead without knowing it.
+  - A rejected token is minted again. A channel never signs the user out.
+- **"+".** On the connected agent it pushes `Route.createSession(workspace:)`.
+  With a workspace, `CreateSessionModel` starts on `.modePick` with it chosen.
+  On another agent, `DeepLinkCoordinator.openCreateSession(ofAgent:workspace:)`
+  switches first and opens the wizard over that agent's sessions list.
+- **Picking a session.** On the connected agent the route is swapped in place
+  (`Router.replaceLast(with:)`). On another agent,
+  `DeepLinkCoordinator.openSession(_:ofAgent:)` switches and opens it over the
+  agent's sessions list. `AutoResumeClaim` makes that list skip its one
+  auto-resume, so Back stays on the list. During such a switch `RootView`
+  clears the stack with no animation. `RootView` reports which root screens
+  are on screen (`rootDidAppear`/`rootDidDisappear`), and `DeepLinkCoordinator`
+  waits until a root shows before it pushes the session, for at most
+  `DeepLinkCoordinator.rootWaitLimit` (1 s): a push made while the clear is
+  still on its way out renders blank screens.
+- **Switch check.** The switch drops the live connection before it can fail.
+  So for a drawer action `DeepLinkCoordinator` first asks a fresh agent list
+  (`resolveFreshAgent`) whether the agent is still online, as Android does.
+  If it is not, the connection stays and a toast says so. The drawer stays
+  open meanwhile, and the agent's header shows "Connecting…".
+- **Folds.** `SessionsPanelFolds` keeps the folded keys (agent id, or
+  `<agentId>/<group key>`) in `PreferencesStore`, newest last, at most 200.
+  The group of the session on screen unfolds each time the drawer opens.
+- **Stop.** Running/starting rows have a Stop button (Stop / Force Stop /
+  Cancel). A stop on another agent goes through `AgentAPI` with that agent's
+  token. Stopping the on-screen session moves to the nearest open session of
+  the same agent in tree order (below first, then above). It returns to the
+  sessions list only when none remains.
+- **Gestures.** The swipe is a `UIScreenEdgePanGestureRecognizer`
+  (`mobaide.sessionsDrawer`) that the terminal's other pans
+  `require(toFail:)`. The interactive-pop swipe is disabled while the terminal
+  is on top (`InteractivePopGestureDisabler`; the Back button stays).
+
+
 
 ### Vertical-drag scroll ladder
 
@@ -620,8 +691,8 @@ After a failed open, the request channel holds new connections, as PROTOCOL.md "
 
 The wizard's "Custom path…" step loads a "Recent paths" section from
 `PreferencesStore` (`getRecentCustomPaths`/`addRecentCustomPath`, key
-`recent_custom_paths::<agentKey>`, MRU, cap 5 per agent). Tapping a row fills the
-field; swipe or long-press removes it. Both clients trim the path (and one
+`recent_custom_paths::<agentKey>`, MRU, cap 5 per agent). Tapping a row with a valid
+path fills the field and advances the wizard; swipe or long-press removes it. Both clients trim the path (and one
 trailing separator, never a root) before storing it. A path is recorded only
 after the session is actually created, and never becomes the last-used workspace.
 
@@ -1200,6 +1271,15 @@ reviewable file by file:
   - `NWWebSocketConnection` pings every 30 s and fails the connection with
     `ETIMEDOUT` when the previous ping got no pong, so a half-open socket
     reconnects through the backoff (OkHttp `pingInterval` parity).
+  - `NWWebSocketConnection` also fails with `ETIMEDOUT` when the connection
+    is not `.ready` 30 s after `start()`. Network.framework has no deadline
+    for TLS or the HTTP upgrade, so a stalled one would stay in `.preparing`
+    with no event. OkHttp on Android gets the same bound from its 30 s read
+    timeout, which covers TLS and the upgrade answer. The deadline covers every
+    socket, the secure request and enrolment connections too. A `.ready` that
+    comes after the timeout, `close()` or `cancel()` opens nothing.
+  - `close()` before `.ready` cancels the `NWConnection` at once and sends
+    no close frame: only an open WebSocket can take one.
   - Terminal close codes 4001/4010/4002 (HTTP 401 at upgrade ≡ 4001).
   - 4011/4012 deliberately fall through to reconnect.
 - **RelayRouting** ports `mapToRelayPath` and the URL assembly, including the raw

@@ -14,17 +14,21 @@ import { agentEventsChannelName } from '../channels';
 import { useConnectionStore } from '../connectionStore';
 import { markSessionsSnapshotApplied, useSessionsSyncStore } from '../sessionsSyncStore';
 
-/** Both halves: the channel is open *and* has delivered a snapshot. */
+/**
+ * Both halves: the channel is open *and* has delivered a snapshot. Agents
+ * staged before stay synced, so a test can stage several.
+ */
 export function markSessionsSynced(agentId: string): void {
-  useConnectionStore.setState({
+  useConnectionStore.setState((state) => ({
     channels: {
+      ...state.channels,
       [agentEventsChannelName(agentId)]: {
         status: 'connected',
         attempt: 0,
         lastCloseCode: null,
       },
     },
-  });
+  }));
   markSessionsSnapshotApplied(agentId);
 }
 

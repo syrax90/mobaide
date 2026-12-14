@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.1.21](https://github.com/syrax90/mobaide/compare/ios-v1.1.20...ios-v1.1.21) (2026-12-14)
+
+
+### Features
+
+* **android,ios:** group the sessions panel as agent → workspace → session ([#1117](https://github.com/syrax90/mobaide/issues/1117)) ([a23cb56](https://github.com/syrax90/mobaide/commit/a23cb56c7f2d804fbb6b96af7dae029b7980fc4c))
+* **ios:** show the reorder arrows icon in the new-session wizard ([#1130](https://github.com/syrax90/mobaide/issues/1130)) ([4e05a62](https://github.com/syrax90/mobaide/commit/4e05a6285a32bd343f7a397438db30cc024b2f14))
+* **server,web,android,ios:** fold idle workspaces and drag-reorder the sessions tree ([#1128](https://github.com/syrax90/mobaide/issues/1128)) ([ba8ecef](https://github.com/syrax90/mobaide/commit/ba8ecef7a7b965786bc16a6bb17a3bdbe9c325f4))
+* **web,ios:** show the reorder arrows icon on the sessions list ([#1129](https://github.com/syrax90/mobaide/issues/1129)) ([bf4d1e3](https://github.com/syrax90/mobaide/commit/bf4d1e30494e3cc27b91433d2fd1443cf108120d))
+
+
+### Bug Fixes
+
+* **ios:** advance the create-session wizard on the workspace tap that decides it ([#651](https://github.com/syrax90/mobaide/issues/651)) ([#1120](https://github.com/syrax90/mobaide/issues/1120)) ([866fca1](https://github.com/syrax90/mobaide/commit/866fca16c89031813f83d1330eb7218598569a55))
+
+## [1.1.20](https://github.com/syrax90/mobaide/compare/ios-v1.1.19...ios-v1.1.20) (2026-12-11)
+
+
+### Features
+
+* **agent,android,ios,web:** show OpenCode's model-retry wait in the chat status line ([#1079](https://github.com/syrax90/mobaide/issues/1079)) ([#1085](https://github.com/syrax90/mobaide/issues/1085)) ([048323e](https://github.com/syrax90/mobaide/commit/048323e068e4192003039f713328bd18054153c5))
+* **android:** notify for attention on every paired computer ([#1090](https://github.com/syrax90/mobaide/issues/1090)) ([#1096](https://github.com/syrax90/mobaide/issues/1096)) ([40ba9e3](https://github.com/syrax90/mobaide/commit/40ba9e305ba909d4693ec45a9b2b2c3866c3d1d2))
+* **ios:** notify for attention on every paired computer ([#1091](https://github.com/syrax90/mobaide/issues/1091)) ([#1097](https://github.com/syrax90/mobaide/issues/1097)) ([b62d049](https://github.com/syrax90/mobaide/commit/b62d049b69e03af05321e05b41ba21f5642a3956))
+
+
+### Bug Fixes
+
+* **agent,server,android,ios,web:** pick a listed Gemini Low model for Antigravity voice cleanup ([#1074](https://github.com/syrax90/mobaide/issues/1074)) ([#1081](https://github.com/syrax90/mobaide/issues/1081)) ([8426b1d](https://github.com/syrax90/mobaide/commit/8426b1d9f9db3462942c405f3ed3f69424550840))
+* **ios,web:** fail WebSockets that do not connect within 30 s ([#1076](https://github.com/syrax90/mobaide/issues/1076)) ([#1095](https://github.com/syrax90/mobaide/issues/1095)) ([ffcbbea](https://github.com/syrax90/mobaide/commit/ffcbbeacbb043154a26a9dc0273cb2735614f9f4))
+
 ## [1.1.19](https://github.com/syrax90/mobaide/compare/ios-v1.1.18...ios-v1.1.19) (2026-12-06)
 
 

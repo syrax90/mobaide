@@ -3000,6 +3000,31 @@ def launch_ios_app(udid: str, state: dict, *, pairing_code: str | None = None) -
     return True
 
 
+def _purge_hollow_spm_artifacts(derived: Path) -> None:
+    """Drop SourcePackages when an SPM binary artifact has lost its files.
+
+    The state dir lives in $TMPDIR, and the macOS daily cleanup deletes files
+    there that look 3+ days old. Xcode unzips xcframeworks with the archive
+    mtimes, so it deletes every artifact file but keeps the directories. Xcode
+    then never downloads them again and the build fails with "There is no
+    Info.plist found at .../X.xcframework/Info.plist".
+    """
+    packages = derived / "SourcePackages"
+    artifacts = packages / "artifacts"
+    if not artifacts.is_dir():
+        return
+    hollow = [
+        fw for fw in artifacts.rglob("*.xcframework")
+        if fw.is_dir() and not (fw / "Info.plist").is_file()
+    ]
+    if hollow:
+        log(
+            f"{len(hollow)} SPM artifact(s) lost their files to the $TMPDIR "
+            "cleanup; removing SourcePackages so Xcode downloads them again"
+        )
+        shutil.rmtree(packages, ignore_errors=True)
+
+
 def run_xcode_install(
     state: dict, state_dir: Path, url: str, save, *, reset_keychain: bool, udid: str | None
 ) -> bool:
@@ -3030,6 +3055,7 @@ def run_xcode_install(
         return False
 
     derived = state_dir / "ios-build"
+    _purge_hollow_spm_artifacts(derived)
     log(f"building + installing the debug app (xcodebuild -scheme {IOS_SCHEME}) ...")
     try:
         result = subprocess.run(

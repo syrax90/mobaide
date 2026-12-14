@@ -42,6 +42,10 @@ State machine
   rejects the manifest and the agent stays on the current version.
 * Forward-only: the version inside the signed body must be higher than the
   running version, so a replayed older manifest is refused.
+* Rolled-back release: after a crash-loop rollback the launcher writes the
+  failing version to ``<prefix>/rolled_back_from``. The automatic paths do not
+  stage that exact version again, so the rollback holds while the manifest
+  still names it; a higher version installs as usual and deletes the record.
 * Dependencies install only at the versions and hashes of the lock file
   that the signed manifest names.
 * Managed Python: an agent that runs on the CPython that ``deploy/install.sh``
@@ -292,6 +296,12 @@ class InstallLayout:
     def python_dir(self) -> Path:
         return self.prefix / "python"
 
+    @property
+    def rolled_back_from_file(self) -> Path:
+        # Written by mobaide.launcher (ROLLED_BACK_FROM_NAME) after a
+        # crash-loop rollback; one version string.
+        return self.prefix / "rolled_back_from"
+
 
 @dataclass(frozen=True)
 class ManagedPython:
@@ -538,6 +548,7 @@ class StagedBinaryUpdater:
         self._idle_recheck_seconds = idle_recheck_seconds
         self._closed = False
         self._pending: tuple[dict[str, Any], str, str] | None = None
+        self._skip_logged_for: str | None = None
         self._idle_retry_task: asyncio.Task[None] | None = None
 
     @property
@@ -554,6 +565,7 @@ class StagedBinaryUpdater:
         exit_after_stage: bool = True,
         allow_downgrade: bool = False,
         ignore_retry_wait: bool = False,
+        ignore_rollback_record: bool = False,
     ) -> str:
         """Apply the manifest if appropriate.
 
@@ -585,6 +597,11 @@ class StagedBinaryUpdater:
         sender without a signature, so it never selects what is installed.
         Only ``allow_downgrade`` (the command at the computer) accepts a
         version that is not higher than the running one.
+
+        The automatic paths return ``"no_change"`` for the version the launcher
+        rolled back from after a crash loop; ``ignore_rollback_record`` ("Install
+        now", the command at the computer) installs it anyway. Installing that
+        version or a higher one deletes the record.
         """
         if not latest_version:
             return "no_change"
@@ -630,6 +647,19 @@ class StagedBinaryUpdater:
                 )
             return "no_change"
 
+        rolled_back_from = self._read_rolled_back_from()
+        if target_version == rolled_back_from and not ignore_rollback_record:
+            self._first_deferred_at = None
+            if self._skip_logged_for != target_version:
+                logger.warning(
+                    "updater.skip_rolled_back version=%s current=%s "
+                    "(the launcher rolled back from it after a crash loop; "
+                    "a higher release or \"Install now\" installs it)",
+                    target_version, self._current_version,
+                )
+                self._skip_logged_for = target_version
+            return "no_change"
+
         async with self._lock:
             # Re-check under the lock: a caller queued behind a stage of the
             # same release must not rebuild it while the restart is pending.
@@ -673,6 +703,10 @@ class StagedBinaryUpdater:
             )
             self._staged_version = target_version
             self._pending = None
+            if rolled_back_from is not None and version_at_least(
+                target_version, rolled_back_from
+            ):
+                self._clear_rolled_back_from()
             if exit_after_stage:
                 self._exit_func(EXIT_RESTART_REQUESTED)
             return "staged"
@@ -694,7 +728,23 @@ class StagedBinaryUpdater:
             force=True,
             exit_after_stage=exit_after_stage,
             ignore_retry_wait=True,
+            ignore_rollback_record=True,
         )
+
+    def _read_rolled_back_from(self) -> str | None:
+        try:
+            text = self._layout.rolled_back_from_file.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        return text.strip() or None
+
+    def _clear_rolled_back_from(self) -> None:
+        try:
+            self._layout.rolled_back_from_file.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("updater.rollback_record_clear_failed: %s", exc)
+            return
+        logger.info("updater.rollback_record_cleared")
 
     def _keep_pending(
         self, manifest_body: dict[str, Any], signature_b64: str, latest_version: str,

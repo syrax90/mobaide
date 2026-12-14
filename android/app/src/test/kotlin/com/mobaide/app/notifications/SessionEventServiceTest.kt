@@ -1,5 +1,6 @@
 package com.mobaide.app.notifications
 
+import com.mobaide.app.data.auth.SessionManager.AuthState
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,5 +69,58 @@ class SessionEventServiceTest {
                 eventSessionId = "s1",
             ),
         )
+    }
+
+    @Test
+    fun connectedComputersUserEvent_isLeftToItsOwnSocket() {
+        // Its own socket brings the richer alert (request title, Allow and
+        // Deny); posting the user event as well would alert twice.
+        assertFalse(
+            SessionEventService.isOtherComputer(
+                authState = AuthState.FullyConnected,
+                connectedAgentId = "agent-a",
+                eventAgentId = "agent-a",
+            ),
+        )
+    }
+
+    @Test
+    fun otherComputersUserEvent_alerts() {
+        assertTrue(
+            SessionEventService.isOtherComputer(
+                authState = AuthState.FullyConnected,
+                connectedAgentId = "agent-a",
+                eventAgentId = "agent-b",
+            ),
+        )
+    }
+
+    @Test
+    fun noComputerSelected_everyUserEventAlerts() {
+        assertTrue(
+            SessionEventService.isOtherComputer(
+                authState = AuthState.UserOnly,
+                connectedAgentId = null,
+                eventAgentId = "agent-a",
+            ),
+        )
+    }
+
+    @Test
+    fun connected_runsBeforeTheAgentListLoads() {
+        assertTrue(SessionEventService.shouldRun(AuthState.FullyConnected, hasComputers = false))
+    }
+
+    @Test
+    fun noComputerSelected_runsOnlyWithAPairedComputer() {
+        // Without one, the ongoing notification would promise alerts that
+        // cannot come.
+        assertTrue(SessionEventService.shouldRun(AuthState.UserOnly, hasComputers = true))
+        assertFalse(SessionEventService.shouldRun(AuthState.UserOnly, hasComputers = false))
+    }
+
+    @Test
+    fun signedOut_neverRuns_evenWithAStaleAgentList() {
+        assertFalse(SessionEventService.shouldRun(AuthState.Unauthenticated, hasComputers = true))
     }
 }

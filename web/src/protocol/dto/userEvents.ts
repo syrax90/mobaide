@@ -4,8 +4,9 @@
  * Pinned by `tests/protocol_fixtures/dto/central/{TemplateDto,
  * TemplateDeletedPayload,CustomAgentTypeDto,CustomTypeDeletedPayload,
  * FirstAgentPairedPayload}.json`.
- * `agent.status_changed` and `session.attention` have no fixture file; their
- * shapes come from PROTOCOL.md and the Android/iOS payload structs.
+ * `agent.status_changed`, `session.attention` and `session.attention_cleared`
+ * have no fixture file; their shapes come from PROTOCOL.md and the Android/iOS
+ * payload structs.
  */
 import { z } from 'zod';
 import { optionalWireString } from '../wireSchema';
@@ -77,6 +78,15 @@ export const sessionAttentionSchema = z.looseObject({
 });
 
 /**
+ * The attention a `session.attention` announced is over: answered, or its
+ * session is gone. `agent_id` is stamped by the server, as above.
+ */
+export const sessionAttentionClearedSchema = z.looseObject({
+  session_id: z.string(),
+  agent_id: optionalWireString(),
+});
+
+/**
  * Sent once per account, when the relay stamps `users.first_paired_at` on the
  * first-ever pairing. The mobile apps log their Firebase `agent_paired`
  * conversion off it; the web client only refetches the agent list.
@@ -95,6 +105,14 @@ export const sessionModeOrderSchema = z.looseObject({
   order: z.array(z.string()),
   version: z.number(),
   updated_at: optionalWireString(),
+});
+
+/**
+ * `agent_order.updated`: every agent of the account in the user's new order,
+ * after a `PUT /api/agents/order` on any device.
+ */
+export const agentOrderUpdatedSchema = z.looseObject({
+  agent_ids: z.array(z.string()),
 });
 
 export type Template = z.infer<typeof templateSchema>;

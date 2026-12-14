@@ -120,11 +120,14 @@ fun AppNavigation(
 
     // A tapped attention notification deep-links to its session's terminal.
     // Wait until FullyConnected so the SESSION_DETAIL route is reachable, then
-    // consume so a recomposition / config-change doesn't re-navigate.
+    // consume so a recomposition / config-change doesn't re-navigate. It
+    // replaces a session screen that is open, as the sessions drawer does:
+    // `launchSingleTop` alone would keep that screen on its old session.
     LaunchedEffect(deepLink, authState) {
         val sessionId = deepLink ?: return@LaunchedEffect
         if (authState == SessionManager.AuthState.FullyConnected) {
             navController.navigate(Routes.sessionDetail(sessionId)) {
+                popUpTo(Routes.SESSION_DETAIL) { inclusive = true }
                 launchSingleTop = true
             }
             onDeepLinkConsumed()
@@ -139,12 +142,23 @@ fun AppNavigation(
         val destination = pendingDestination ?: return@LaunchedEffect
         if (authState != SessionManager.AuthState.FullyConnected) return@LaunchedEffect
         val route = when (destination) {
-            SwitchDestination.Sessions -> Routes.SESSION_LIST
+            SwitchDestination.Sessions, is SwitchDestination.CreateSession -> Routes.SESSION_LIST
             SwitchDestination.AgentSettings -> Routes.AGENT_SETTINGS
         }
         navController.navigate(route) {
             popUpTo(Routes.AGENT_LIST)
             launchSingleTop = true
+        }
+        // A "+" in the sessions panel: the wizard goes on top of the new
+        // agent's list, so Back and a finished create land on that list.
+        if (destination is SwitchDestination.CreateSession) {
+            navController.navigate(Routes.createSession(destination.workspace))
+        }
+        // A tapped alert or panel row of this agent: its session goes on top of the list.
+        agentSwitchCoordinator.pendingSessionId.value?.let { sessionId ->
+            navController.navigate(Routes.sessionDetail(sessionId)) {
+                launchSingleTop = true
+            }
         }
         agentSwitchCoordinator.consumePendingDestination()
     }
@@ -290,7 +304,7 @@ fun AppNavigation(
                     }
                 },
                 onCreateClick = {
-                    navController.navigate(Routes.CREATE_SESSION)
+                    navController.navigate(Routes.createSession())
                 },
                 onSettingsClick = {
                     navController.navigate(Routes.SETTINGS)
@@ -300,6 +314,9 @@ fun AppNavigation(
                 },
                 onAutoScanClick = { workspaceName ->
                     navController.navigate(Routes.autoScanDetail(workspaceName))
+                },
+                onCreateInWorkspace = { workspace ->
+                    navController.navigate(Routes.createSession(workspace))
                 },
                 onBack = { navController.popBackStack() },
                 connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
@@ -328,7 +345,17 @@ fun AppNavigation(
             )
         }
 
-        composable(Routes.CREATE_SESSION) {
+        composable(
+            route = Routes.CREATE_SESSION,
+            // Read by CreateSessionViewModel through its SavedStateHandle.
+            arguments = listOf(
+                navArgument("workspace") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+            ),
+        ) {
             CreateSessionScreen(
                 viewModel = hiltViewModel(),
                 workspacesViewModel = hiltViewModel(),
@@ -403,7 +430,9 @@ fun AppNavigation(
                     launchSingleTop = true
                 }
             }
-            val onCreateSession: () -> Unit = { navController.navigate(Routes.CREATE_SESSION) }
+            val onCreateSession: (workspace: String?) -> Unit = { workspace ->
+                navController.navigate(Routes.createSession(workspace))
+            }
             // A session screen shows the full notice only for strict mode; other blocks keep the pill alone.
             val strictNotice: @Composable () -> Unit = {
                 SecureChannelNoticeSection(

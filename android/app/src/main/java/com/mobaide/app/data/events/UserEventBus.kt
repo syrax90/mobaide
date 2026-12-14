@@ -7,6 +7,7 @@ import com.mobaide.app.data.auth.UserIdentityStore
 import com.mobaide.app.data.network.WebSocketConnection
 import com.mobaide.app.data.network.WebSocketManager
 import com.mobaide.app.data.network.WsEvent
+import com.mobaide.app.data.network.dto.AgentOrderUpdatedPayload
 import com.mobaide.app.data.network.dto.CloudVoiceChangedPayload
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.CustomTypeDeletedPayload
@@ -20,18 +21,24 @@ import com.mobaide.app.data.repository.CloudVoiceRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.ShortcutsRepository
 import com.mobaide.app.data.repository.TemplatesRepository
+import com.mobaide.app.data.securechannel.isValidAgentId
+import com.mobaide.app.data.securechannel.isValidSessionId
+import com.mobaide.app.notifications.AttentionNotifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -47,7 +54,9 @@ import javax.inject.Singleton
  * online in real time).
  *
  * Events are routed straight into [AgentRepository] so the list screen's
- * `StateFlow` collector updates without any extra plumbing.
+ * `StateFlow` collector updates without any extra plumbing. The one
+ * exception is `session.attention` and `session.attention_cleared`, which go
+ * out on [attentionEvents] for the alert service.
  *
  * Lifecycle: mirrors [AgentEventBus]. Starts when user logs in, stops
  * when user logs out. `start()` is idempotent.
@@ -63,6 +72,7 @@ class UserEventBus @Inject constructor(
     private val customAgentTypesRepository: CustomAgentTypesRepository,
     private val agentPairedConversion: AgentPairedConversion,
     private val cloudVoiceRepository: CloudVoiceRepository,
+    private val attentionNotifier: AttentionNotifier,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val json = Json { ignoreUnknownKeys = true }
@@ -71,6 +81,18 @@ class UserEventBus @Inject constructor(
 
     private val _connection = MutableStateFlow(ConnState.Disconnected)
     val connection: StateFlow<ConnState> = _connection.asStateFlow()
+
+    private val _attentionEvents = MutableSharedFlow<AttentionUserEvent>(
+        extraBufferCapacity = ATTENTION_BUFFER,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /**
+     * Attention raised or cleared on any computer of the account, with valid
+     * IDs only, in arrival order. Not replayed: an event that arrives while
+     * nothing collects is gone.
+     */
+    val attentionEvents: SharedFlow<AttentionUserEvent> = _attentionEvents.asSharedFlow()
 
     private var conn: WebSocketConnection? = null
     private var collectorJob: Job? = null
@@ -97,6 +119,8 @@ class UserEventBus @Inject constructor(
                         shortcutsRepository.clear()
                         customAgentTypesRepository.clear()
                         cloudVoiceRepository.clear()
+                        // No alert of the account's computers stays after it.
+                        attentionNotifier.cancelAll()
                     }
                     is SessionManager.AuthState.IncompatibleServer -> stop()
                     SessionManager.AuthState.UserOnly,
@@ -184,7 +208,11 @@ class UserEventBus @Inject constructor(
             Log.w(TAG, "Dropping malformed user-event envelope: $text", t)
             return
         }
-        val payload = envelope.payload as? JsonObject ?: envelope.payload.jsonObject
+        // Thrown out of the collector, a non-object payload would crash the app.
+        val payload = envelope.payload as? JsonObject ?: run {
+            Log.w(TAG, "Dropping ${envelope.type} user-event: its payload is not an object")
+            return
+        }
         when (envelope.type) {
             "agent.status_changed" -> {
                 val p = try {
@@ -196,6 +224,15 @@ class UserEventBus @Inject constructor(
                     return
                 }
                 agentRepository.updateAgentOnline(p.agent_id, p.online, p.agent_protocol_version, p.strict_mode)
+            }
+            "agent_order.updated" -> {
+                val p = try {
+                    json.decodeFromJsonElement(AgentOrderUpdatedPayload.serializer(), payload)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Malformed agent_order.updated payload", t)
+                    return
+                }
+                agentRepository.applyRemoteAgentOrder(p.agent_ids)
             }
             "template.created", "template.updated" -> {
                 val t = try {
@@ -294,6 +331,34 @@ class UserEventBus @Inject constructor(
                     Log.w(TAG, "agent_paired conversion failed", t)
                 }
             }
+            "session.attention" -> {
+                val attention = try {
+                    json.decodeFromJsonElement(SessionAttentionUserEvent.serializer(), payload)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Malformed session.attention payload", t)
+                    return
+                }
+                // Both IDs go into the alert's tap intent and from there into
+                // routes and the agent switch.
+                if (!isValidAgentId(attention.agent_id) || !isValidSessionId(attention.session_id)) {
+                    Log.w(TAG, "Dropping session.attention with an invalid ID")
+                    return
+                }
+                _attentionEvents.tryEmit(AttentionUserEvent.Raised(attention))
+            }
+            "session.attention_cleared" -> {
+                val cleared = try {
+                    json.decodeFromJsonElement(SessionAttentionClearedUserEvent.serializer(), payload)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Malformed session.attention_cleared payload", t)
+                    return
+                }
+                if (!isValidAgentId(cleared.agent_id) || !isValidSessionId(cleared.session_id)) {
+                    Log.w(TAG, "Dropping session.attention_cleared with an invalid ID")
+                    return
+                }
+                _attentionEvents.tryEmit(AttentionUserEvent.Cleared(cleared.agent_id, cleared.session_id))
+            }
             // Unknown types are silently ignored — forward compatible.
             else -> Unit
         }
@@ -313,5 +378,6 @@ class UserEventBus @Inject constructor(
 
     companion object {
         private const val TAG = "UserEventBus"
+        private const val ATTENTION_BUFFER = 16
     }
 }

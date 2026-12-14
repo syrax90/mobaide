@@ -5,7 +5,7 @@ import XCTest
 final class NotificationServiceRequestTests: XCTestCase {
     func testRequestUsesSessionIdForIdentityAndThread() {
         let session = makeSessionResponse(id: "sess-42", attention: "awaiting_permission", title: "Bug fix")
-        let request = NotificationService.makeRequest(for: session)
+        let request = NotificationService.makeRequest(for: session, agentId: nil)
         XCTAssertEqual(request?.identifier, "sess-42")
         XCTAssertEqual(request?.content.threadIdentifier, "sess-42")
         XCTAssertEqual(request?.content.title, "Permission needed")
@@ -21,7 +21,7 @@ final class NotificationServiceRequestTests: XCTestCase {
             title: "Bug fix",
             attentionRequest: Self.chatRequest(choices: ["allow_once", "reject_once"])
         )
-        let request = NotificationService.makeRequest(for: session)
+        let request = NotificationService.makeRequest(for: session, agentId: nil)
         XCTAssertEqual(request?.content.categoryIdentifier, NotificationService.permissionCategory)
         XCTAssertEqual(request?.content.userInfo["request_id"] as? String, "r:3:a1b2c3")
         // Only the local alert shows the request's title: an APNs alert never carries it.
@@ -35,9 +35,52 @@ final class NotificationServiceRequestTests: XCTestCase {
             attention: "awaiting_permission",
             attentionRequest: Self.chatRequest(choices: ["allow_once", "allow_always"])
         )
-        let request = NotificationService.makeRequest(for: session)
+        let request = NotificationService.makeRequest(for: session, agentId: nil)
         XCTAssertEqual(request?.content.categoryIdentifier, "")
         XCTAssertNil(request?.content.userInfo["request_id"])
+    }
+
+    func testOtherComputersAlertIsShapedLikeTheAPNsAlert() {
+        // Same identity and payload keys as the server's push: a later push
+        // for the session replaces it, and tap and Allow/Deny take the APNs
+        // paths that switch to that computer.
+        let event = makeOtherAttention(agentId: "a2", sessionId: "sess-7", reason: "awaiting_permission", requestId: "r:3:a1b2c3")
+        let request = NotificationService.makeRequest(for: event)
+        XCTAssertEqual(request?.identifier, "sess-7")
+        XCTAssertEqual(request?.content.threadIdentifier, "sess-7")
+        XCTAssertEqual(request?.content.categoryIdentifier, NotificationService.permissionCategory)
+        let userInfo = request?.content.userInfo ?? [:]
+        XCTAssertEqual(
+            NotificationService.permissionAction(
+                actionIdentifier: NotificationService.denyActionId,
+                userInfo: userInfo,
+                identifier: "sess-7"
+            ),
+            PermissionAction(sessionId: "sess-7", agentId: "a2", requestId: "r:3:a1b2c3", choice: .deny)
+        )
+        // Read back the way the coordinator's duplicate check sees it.
+        XCTAssertEqual(
+            NotificationService.deliveredAlert(identifier: "sess-7", userInfo: userInfo),
+            DeliveredAlert(sessionId: "sess-7", agentId: "a2", reason: "awaiting_permission", exitReason: nil, requestId: "r:3:a1b2c3")
+        )
+
+        let ended = NotificationService.makeRequest(for: makeOtherAttention(reason: "ended", requestId: "r:3:stale"))
+        XCTAssertEqual(ended?.content.categoryIdentifier, "", "only a permission alert offers Allow/Deny")
+        XCTAssertNil(ended?.content.userInfo["request_id"])
+    }
+
+    func testAgentSwitchRemovesTheAgentsAndUnclaimedAlertsOnly() {
+        XCTAssertTrue(NotificationService.belongs(["agent_id": "a1"], toAgent: "a1"))
+        XCTAssertFalse(NotificationService.belongs(["agent_id": "a2"], toAgent: "a1"), "another computer's alert stays")
+        // An older build's local alert names no agent: it was the connected agent's.
+        XCTAssertTrue(NotificationService.belongs([:], toAgent: "a1"))
+        XCTAssertTrue(NotificationService.belongs(["agent_id": ""], toAgent: "a1"))
+        // A local alert of the connected agent names it, so it goes with it.
+        let own = NotificationService.makeRequest(
+            for: makeSessionResponse(id: "s1", attention: "turn_finished"),
+            agentId: "a1"
+        )
+        XCTAssertFalse(NotificationService.belongs(own?.content.userInfo ?? [:], toAgent: "a2"))
     }
 
     func testAllowAsksForAnUnlockAndDenyDoesNot() {
@@ -102,8 +145,8 @@ final class NotificationServiceRequestTests: XCTestCase {
     }
 
     func testRequestNilForUnnotifiableAttention() {
-        XCTAssertNil(NotificationService.makeRequest(for: makeSessionResponse(attention: nil)))
-        XCTAssertNil(NotificationService.makeRequest(for: makeSessionResponse(attention: "future_reason")))
+        XCTAssertNil(NotificationService.makeRequest(for: makeSessionResponse(attention: nil), agentId: nil))
+        XCTAssertNil(NotificationService.makeRequest(for: makeSessionResponse(attention: "future_reason"), agentId: nil))
     }
 
     func testSessionIdPrefersUserInfoOverIdentifier() {

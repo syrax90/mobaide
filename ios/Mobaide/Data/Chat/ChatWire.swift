@@ -448,6 +448,31 @@ struct ChatLimitWait: Equatable, Sendable, Decodable {
     }
 }
 
+/// The running turn waits to retry a failed model call. `reason` is an open
+/// string: `rate_limit`, `overloaded`, or anything else (a generic model error).
+struct ChatRetry: Equatable, Sendable, Decodable {
+    let attempt: Int
+    let retryAt: String?
+    let reason: String
+    let message: String?
+
+    init(attempt: Int, retryAt: String?, reason: String, message: String?) {
+        self.attempt = attempt
+        self.retryAt = retryAt
+        self.reason = reason
+        self.message = message
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: ChatKey.self)
+        guard let attempt = c.int("attempt"), attempt >= 1 else { throw ChatSkipError() }
+        self.attempt = attempt
+        retryAt = c.string("retry_at")
+        reason = c.string("reason") ?? ""
+        message = c.string("message").flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+}
+
 struct ChatPermissionOption: Equatable, Sendable, Decodable, Identifiable {
     let id: String
     let name: String
@@ -678,6 +703,7 @@ struct ChatStatePatch: Sendable, Decodable {
     var steering: Bool?
     var background: ChatBackgroundWork??
     var limitWait: ChatLimitWait??
+    var retry: ChatRetry??
     var newConversation: Bool?
     var promptSuggestions: [String]?
     var fork: ChatForkSupport?
@@ -714,6 +740,7 @@ struct ChatStatePatch: Sendable, Decodable {
             background = .some(c.string("background").flatMap(ChatBackgroundWork.init(rawValue:)))
         }
         limitWait = nullable(ChatLimitWait.self, "limit_wait")
+        retry = nullable(ChatRetry.self, "retry")
         if c.has("new_conversation") { newConversation = c.bool("new_conversation") ?? false }
         if c.has("prompt_suggestions") {
             promptSuggestions = c.list(ChatPromptSuggestion.self, "prompt_suggestions")
@@ -748,6 +775,8 @@ struct ChatState: Equatable, Sendable {
     var background: ChatBackgroundWork?
     /// The queued automatic continue that waits for a usage limit to reset.
     var limitWait: ChatLimitWait?
+    /// The running turn waits to retry a failed model call.
+    var retry: ChatRetry?
     /// The agent takes `new_conversation`; an older one leaves the key out.
     var newConversation = false
     /// The prompts the agent predicts the user sends next, most likely first.
@@ -774,6 +803,7 @@ struct ChatState: Equatable, Sendable {
         if let value = patch.steering { steering = value }
         if let value = patch.background { background = value }
         if let value = patch.limitWait { limitWait = value }
+        if let value = patch.retry { retry = value }
         if let value = patch.newConversation { newConversation = value }
         if let value = patch.promptSuggestions { promptSuggestions = value }
         if let value = patch.fork { fork = value }

@@ -126,6 +126,7 @@ export const COVERED_FIXTURES: readonly string[] = [
   'dto/agent/SessionResponse.json',
   'dto/agent/VersionInfoResponse.json',
   'dto/agent/VoiceStatusResponse.json',
+  'dto/central/AgentOrderUpdatedPayload.json',
   'dto/central/CloudVoiceChangedPayload.json',
   'dto/central/CloudVoiceStatus.json',
   'dto/central/CreateCustomAgentTypeRequest.json',
@@ -199,6 +200,7 @@ export const DEFERRED_FIXTURES: Readonly<Record<string, string>> = {
   'dto/agent/VoiceInstallRequest.json': OWNER.generated,
   'dto/agent/WorktreeBasesResponse.json': OWNER.generated,
 
+  'dto/central/AgentOrderRequest.json': OWNER.generated,
   'dto/central/AgentSummaryResponse.json': OWNER.generated,
   'dto/central/CancelAccountDeletionResponse.json': OWNER.generated,
   'dto/central/CreateAgentRequest.json': OWNER.generated,

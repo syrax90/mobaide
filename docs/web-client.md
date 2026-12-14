@@ -179,7 +179,14 @@ the relay would reject it.
 (1 s → 30 s), reset on open and on `forceReconnect()`. A generation counter,
 incremented only by `forceReconnect()`, drops events from a superseded socket.
 `buildUrl` is re-evaluated on every attempt so a rotated token is picked up,
-and resolving to `null` stops without burning the ladder.
+and resolving to `null` stops without burning the ladder. A socket that has
+not opened 30 s after it was created is closed and handled as a 1006 close
+(failed attempt, backoff reconnect); Chrome would otherwise wait up to 240 s
+for a stalled TLS handshake or HTTP upgrade. For a secure channel the clock
+stops when the raw socket opens, because the handshake has its own timers.
+The secure request channel and the enrolment socket use the same deadline:
+a request connection that does not open fails its calls as unreachable, and
+an enrolment fails with `unreachable`.
 
 **Deliberate divergence from mobile:** web adds 50–100 % jitter on top of
 the ladder, because a browser user commonly has several tabs and a relay
@@ -331,12 +338,11 @@ in-flight navigation and drops the replace. Browser Back therefore returns to
 the workspace step *as it was before the click*, while the wizard's own Back
 carries the selection forward.
 
-This is a deliberate divergence from the list + Continue that Android and iOS
-keep, tracked as #650 (Android) and #651 (iOS). The same applies to
+Android (#650) and iOS (#651) advance the same way. The same applies to
 **creating a workspace**: the workspace list always ends with a "Create new
 workspace…" row, which opens `WorkspaceFormDialog` over the wizard, and saving
-advances the step like a row click. Android and iOS stay on the workspace step
-until their own Continue.
+advances the step like a row click. On all three clients, Continue stays only
+for a directory typed by hand under "Custom path…".
 
 #### Remembered launch options
 
@@ -854,10 +860,45 @@ Sessions* in `features.md`.
 ### Route and sessions panel
 
 **Sessions panel.** A `☰` "Sessions" button in `.terminal-bar` opens a panel
-listing the connected agent's sessions (state dot or working square, title,
-kind · workspace, attention or "Working" chip; the current row highlighted), a "New session" shortcut and the
-account's other agents (online → select it and go to `/`; offline rows
-disabled).
+that is a tree: agent → workspace → session. Every agent of the account is a
+node (online first, then offline, each part in the account's saved order —
+`onlineFirst` in `api/agentRepository.ts`); online agents, and the route
+agent even when offline, expand to their sessions, while another offline agent
+is a disabled "Offline" header. Under each agent, sessions are grouped by
+workspace (`routes/terminal/sessionsTree.ts`): the configured workspaces that
+hold a session in server order, then workspaces that only sessions still name,
+then an "Other folders" group for sessions outside every workspace
+(`splitIdleWorkspaces`). The configured workspaces with no session fold under
+an "Other workspaces (N)" node, each with a "+"; its fold key
+`<agentId>/idle` is inverted (listed means open), so it starts folded. A session
+goes under its `project_name`, then its `worktree_workspace` (an Auto Scan
+issue worktree lies outside the workspace folder), then the deepest workspace
+whose folder holds its `cwd`.
+
+**Reorder.** A header button, shown when some list has two rows, swaps the
+tree for a reorder view (`TreeReorder` with `routes/sessions/SortableSection.tsx`):
+online agents, offline agents, and "Workspaces on <agent>" for each online
+agent's workspaces that hold a session. A row moves only inside its list. The
+saves live in `routes/sessions/useTreeOrderSaves.ts`: the agent order goes to
+`PUT /api/agents/order` (online keys then offline keys), and a workspace drop
+is merged into the agent's whole list (`mergeWorkspaceOrder`: the moved names
+take the slots they held, the idle ones stay) for `PATCH /api/projects/order`
+on that agent. While a save runs its order is an override over the cache, the
+answer is written into the cache, and a failure refetches and toasts "Reorder
+failed — reverted.". `agent_order.updated` invalidates the agents query. The
+Sessions screen (`SessionList.tsx`) shows the same tree for its agent, shares
+the folds, and has a Reorder toggle for that agent's workspaces. A session row
+shows a state dot or working square, title, kind label (plus the folder name
+when it has no workspace), and an attention or "Working" chip; the current row
+is highlighted and scrolled into view. A "+" on a workspace opens the create
+wizard with that workspace chosen (`/agents/:id/new-session?step=mode&workspace=<name>`);
+a "+" on an agent opens the wizard at the workspace step. Agent and workspace
+headers fold; the folded keys persist in `useSessionsPanelStore`. The panel
+opens the agent and workspace of the session on screen. `OnlineAgentChannels`
+keeps the events channel open for every online agent while a session route is
+open, so each list is live. Opening a session, pressing a "+", or stopping the
+session on screen makes that agent the selected one and spends its one
+auto-resume, so Back to the list shows the agent the user just left.
 
 - **Unpinned** (or on a viewport under `(min-width: 901px)`, see
   `useWideViewport`): a `popover="auto"` overlay sliding in from the left.
@@ -874,8 +915,8 @@ Picking a session `navigate`s with `replace: true` (and records
 button, opening the same Stop / Force Stop / Cancel confirmation as the list
 (shared mutation in `routes/sessions/useStopSession.ts`). Stopping another
 session folds its row out of the list; stopping the one on screen navigates to
-the nearest open (running/starting) session by panel position, below first then
-above, and to `/` only when none remains. The switch hands off through
+the nearest open (running/starting) session of the same agent by tree
+position, below first then above, and to `/` only when none remains. The switch hands off through
 `stores/stopHandOffStore.ts` because `TerminalView` remounts per session.
 Failures toast "Failed to stop session: …". Android and iOS open the same list
 from a left-edge swipe or the top-bar button.
@@ -1448,12 +1489,14 @@ the slim wake notice `{session_id, reason, request_id?, request_tool_kind?, agen
 routinely holds several agents — is alerted about all of them rather than
 only the one whose list is open. Consuming both channels would double-post.
 
-*Clearing* an alert cannot be edge-triggered: the agent publishes no "attention
-resolved" event, only the full session row with the field gone. So
-`dismissResolvedAttention` watches `session.updated` and `sessions.changed` on
-the agent channel and closes the matching notification. Reading a snapshot to
-*dismiss* is safe, because the trap `attention_gate.py` warns about is
-re-raising an alert from a latched field.
+*Clearing* has two sources. The user-events channel's
+`session.attention_cleared` covers every agent: it closes the session's
+notification and drops an alert held for its request title. An older agent or
+relay sends none, so `dismissResolvedAttention` also watches `session.updated`
+and `sessions.changed` on the agent channel and closes the notification of a
+row without attention. Reading a snapshot to *dismiss* is safe, because the
+trap `attention_gate.py` warns about is re-raising an alert from a latched
+field.
 
 `notifications/attentionContent.ts` is a byte-for-byte port of the same map iOS,
 Android and `central_server/push/content.py` carry, em dashes included.
@@ -1843,6 +1886,18 @@ WEB-07's two divergences are **not** exempt and are tracked accordingly:
 recording the last-used session on open as well as on create is a behaviour
 change mobile has to follow (CLA-229 / CLA-230), and the session-card
 attention chip is iOS parity that Android already renders, so it is no longer a divergence.
+
+The sessions panel's agent → workspace → session tree is mirrored on Android
+(#1105) and iOS (#1106). The mobile clients differ in two platform ways:
+
+- A mobile access token serves one agent, so each client mints a token for
+  every other online agent and keeps it in memory only (Android
+  `data/events/OtherAgentChannels.kt`, iOS `Data/Events/OtherAgentChannels.swift`).
+- They hold those channels only while the drawer is open, plus 30 s, instead of
+  while a session screen is open: each channel is a socket on a phone.
+
+A session of another agent opens through the agent switch, over that agent's
+sessions list. Grouping Auto Scan worktree sessions is tracked in #1108.
 
 WEB-10's divergences are platform-convention exempt too: no reconcile and no
 seen-store (a browser has no background delivery to reconcile against); alerting

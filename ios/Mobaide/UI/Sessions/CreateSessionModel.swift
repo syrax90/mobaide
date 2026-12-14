@@ -396,6 +396,10 @@ final class CreateSessionModel {
     /// (the Workspaces screen shortcut); applied once `load()` resolves it.
     private let autoScanWorkspacePreset: String?
     private var didApplyAutoScanPreset = false
+    /// Stored workspace the wizard opens on, at the mode step (the sessions
+    /// drawer's "+" on a workspace); applied once `load()` lists it.
+    private let initialWorkspace: String?
+    private var didApplyInitialWorkspace = false
 
     /// Workspaces created inline via the New Session "Create new workspace…" flow,
     /// retained so a late initial `load()` (a still-pending `getWorkspaces`) cannot
@@ -411,7 +415,8 @@ final class CreateSessionModel {
         customAgentTypesRepository: CustomAgentTypesRepository,
         autoScanRepository: AutoScanRepository,
         workspacesRepository: WorkspacesRepository? = nil,
-        autoScanWorkspace: String? = nil
+        autoScanWorkspace: String? = nil,
+        workspace: String? = nil
     ) {
         self.agentAPI = agentAPI
         self.sessionRepository = sessionRepository
@@ -421,6 +426,7 @@ final class CreateSessionModel {
         self.autoScanRepository = autoScanRepository
         self.workspacesRepository = workspacesRepository
         self.autoScanWorkspacePreset = autoScanWorkspace
+        self.initialWorkspace = workspace
         self.autoScanSetup = AutoScanSetupModel(agentAPI: agentAPI)
         self.autoScanTipsHidden = preferencesStore.isAutoScanTipsHidden()
         self.customTypes = customAgentTypesRepository.currentTypes
@@ -813,6 +819,7 @@ final class CreateSessionModel {
                 fetched.append(created)
             }
             self.workspaces = fetched
+            applyInitialWorkspace()
             applyWorkspacePrefill()
             if autoScanWorkspacePreset != nil {
                 // The preset chooses between the config step and the live
@@ -1187,17 +1194,18 @@ final class CreateSessionModel {
 
     // MARK: - Navigation between steps
 
+    /// Gates the Continue button, which only a hand-typed directory needs:
+    /// every other pick on the workspace step moves on by itself.
     var canContinueWorkspace: Bool {
-        switch selection {
-        case .stored: return true
-        case .customPath: return !customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && customPathError == nil
-        case .none: return false
-        }
+        guard case .customPath = selection else { return false }
+        return !customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && customPathError == nil
     }
 
+    /// Picks a stored workspace and moves on to the mode step in the same tap.
     func selectStoredWorkspace(_ name: String) {
         selection = .stored(name)
         customPathError = nil
+        step = .modePick
     }
 
     /// Called after `WorkspaceFormSheet` reports a successful create (New Session
@@ -1205,7 +1213,8 @@ final class CreateSessionModel {
     /// the returned workspace and gates worktree/branch off its own `is_git`. The
     /// workspace is merged into this wizard's `workspaces` at once, so
     /// `selectedWorkspace`/`showsGitOptions` resolve before the `projects.changed`
-    /// echo reaches `observeWorkspaces()`.
+    /// echo reaches `observeWorkspaces()`. A save made from the workspace step
+    /// counts as picking the new workspace, so the wizard moves on.
     func onWorkspaceCreated(_ workspace: WorkspaceInfo) {
         Self.upsert(workspace, into: &workspaces)
         Self.upsert(workspace, into: &locallyCreatedWorkspaces)
@@ -1216,6 +1225,7 @@ final class CreateSessionModel {
             worktree = false
             branchName = ""
         }
+        if step == .workspaceSelect { step = .modePick }
     }
 
     private static func upsert(_ workspace: WorkspaceInfo, into list: inout [WorkspaceInfo]) {
@@ -1243,10 +1253,12 @@ final class CreateSessionModel {
         refreshRecentCustomPaths()
     }
 
-    /// Fills the field from a recent, so a tapped row runs the same validation
-    /// as typed text (Android `pickRecentCustomPath`).
+    /// Fills the field from a recent and moves on, after the same validation
+    /// as typed text (Android `pickRecentCustomPath`). A recent that no longer
+    /// validates stays in the field under its error.
     func pickRecentCustomPath(_ path: String) {
         setCustomPath(path)
+        continueFromWorkspace()
     }
 
     func removeRecentCustomPath(_ path: String) {
@@ -2324,6 +2336,28 @@ final class CreateSessionModel {
         if let pi = preferencesStore.getLastUsedPiOptions() {
             piTerminalUI = pi.terminalUI
             piCodeMode = pi.codeMode
+        }
+    }
+
+    /// The chosen workspace wins over the last-used one. A name the agent does
+    /// not list (deleted or renamed since the drawer showed it) leaves the
+    /// wizard on its first step. The screen runs the mode step's probe on the
+    /// step change, so it runs here too.
+    private func applyInitialWorkspace() {
+        guard !didApplyInitialWorkspace, let name = initialWorkspace else { return }
+        didApplyInitialWorkspace = true
+        guard case .none = selection, workspaces.contains(where: { $0.name == name }) else { return }
+        selection = .stored(name)
+        step = .modePick
+    }
+
+    /// What the mode step names as the chosen place: the workspace, or the
+    /// last folder of a typed path.
+    var chosenWorkspaceLabel: String? {
+        switch selection {
+        case .none: nil
+        case .stored(let name): name
+        case .customPath(let path): path.isEmpty ? nil : SessionsTree.folderName(path)
         }
     }
 

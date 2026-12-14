@@ -13,6 +13,7 @@ import com.mobaide.app.data.repository.CloudVoiceRepository
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.ShortcutsRepository
 import com.mobaide.app.data.repository.TemplatesRepository
+import com.mobaide.app.notifications.AttentionNotifier
 import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -20,11 +21,18 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
+import io.mockk.verifyOrder
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -75,6 +83,7 @@ class UserEventBusTest {
         val authStateFlow: MutableStateFlow<SessionManager.AuthState>,
         val agentPairedConversion: AgentPairedConversion,
         val cloudVoiceRepository: CloudVoiceRepository,
+        val attentionNotifier: AttentionNotifier,
     )
 
     private fun newBus(initiallyLoggedIn: Boolean = true): Fixture {
@@ -124,17 +133,19 @@ class UserEventBusTest {
 
         val cloudVoiceRepository = mockk<CloudVoiceRepository>(relaxed = true)
 
+        val attentionNotifier = mockk<AttentionNotifier>(relaxed = true)
+
         val bus = UserEventBus(
             wsm, sessionManager, userIdentityStore,
             agentRepository, templatesRepository, shortcutsRepository,
             customAgentTypesRepository, agentPairedConversion,
-            cloudVoiceRepository,
+            cloudVoiceRepository, attentionNotifier,
         )
         return Fixture(
             bus, connEvents, conn, wsm,
             agentRepository, templatesRepository, shortcutsRepository,
             customAgentTypesRepository, authStateFlow, agentPairedConversion,
-            cloudVoiceRepository,
+            cloudVoiceRepository, attentionNotifier,
         )
     }
 
@@ -166,6 +177,20 @@ class UserEventBusTest {
         }
         check(events.subscriptionCount.value > 0) {
             "UserEventBus did not subscribe within 2s"
+        }
+    }
+
+    /** Wait until the auth collector has subscribed: it applies drop(1), so an
+     *  earlier flip would become the dropped first value. */
+    private fun awaitAuthCollector(fx: Fixture) = runBlocking {
+        val deadline = System.currentTimeMillis() + 2000
+        while (fx.authStateFlow.subscriptionCount.value == 0 &&
+            System.currentTimeMillis() < deadline
+        ) {
+            kotlinx.coroutines.delay(10)
+        }
+        check(fx.authStateFlow.subscriptionCount.value > 0) {
+            "UserEventBus did not subscribe to authState within 2s"
         }
     }
 
@@ -870,22 +895,7 @@ class UserEventBusTest {
         // AuthState.Unauthenticated — the single seam where the previous
         // account's templates/shortcuts/custom-type caches must be dropped.
         val fx = newBus(initiallyLoggedIn = true)
-
-        // The bus's auth collector applies drop(1) to skip the initial state.
-        // Flipping the flow before that collector subscribes would make
-        // Unauthenticated itself the dropped first value — wait for the
-        // subscription on wall time, mirroring awaitSubscribed.
-        runBlocking {
-            val deadline = System.currentTimeMillis() + 2000
-            while (fx.authStateFlow.subscriptionCount.value == 0 &&
-                System.currentTimeMillis() < deadline
-            ) {
-                kotlinx.coroutines.delay(10)
-            }
-            check(fx.authStateFlow.subscriptionCount.value > 0) {
-                "UserEventBus did not subscribe to authState within 2s"
-            }
-        }
+        awaitAuthCollector(fx)
 
         fx.authStateFlow.value = SessionManager.AuthState.Unauthenticated
 
@@ -893,6 +903,35 @@ class UserEventBusTest {
         verify(timeout = 2000, exactly = 1) { fx.shortcutsRepository.clear() }
         verify(timeout = 2000, exactly = 1) { fx.customAgentTypesRepository.clear() }
         verify(timeout = 2000, exactly = 1) { fx.cloudVoiceRepository.clear() }
+    }
+
+    @Test
+    fun authTransitions_onlySignOutRemovesTheSessionAlerts() = runTest {
+        // An agent switch passes through UserOnly: the alerts of the computer
+        // left behind must stay. Sign-out removes the alerts of every computer.
+        val fx = newBus(initiallyLoggedIn = true)
+        awaitAuthCollector(fx)
+
+        // The bus has not started yet, so each UserOnly below opens the socket:
+        // the sign that the collector saw that state.
+        fx.authStateFlow.value = SessionManager.AuthState.UserOnly
+        verify(timeout = 2000, exactly = 1) { fx.wsm.createUserConnection("ws/user-events") }
+
+        fx.authStateFlow.value = SessionManager.AuthState.Unauthenticated
+        verify(timeout = 2000, exactly = 1) { fx.templatesRepository.clear() }
+
+        fx.authStateFlow.value = SessionManager.AuthState.UserOnly
+        // The collector runs one state at a time: by the second socket, the
+        // switch and the sign-out are done.
+        verify(timeout = 2000, exactly = 2) { fx.wsm.createUserConnection("ws/user-events") }
+
+        verify(exactly = 1) { fx.attentionNotifier.cancelAll() }
+        verifyOrder {
+            fx.templatesRepository.clear()
+            fx.attentionNotifier.cancelAll()
+        }
+
+        fx.bus.stop()
     }
 
 
@@ -1062,5 +1101,171 @@ class UserEventBusTest {
         coVerify(exactly = 0) { fx.cloudVoiceRepository.refresh(any()) }
 
         fx.bus.stop()
+    }
+
+    /** The first attention the bus emits once [envelopes] arrive, in order.
+     *  [UserEventBus.attentionEvents] does not replay, so the UNDISPATCHED
+     *  start subscribes before the first envelope goes out. */
+    private fun firstAttentionAfter(fx: Fixture, vararg envelopes: String): AttentionUserEvent =
+        attentionsAfter(fx, 1, *envelopes).single()
+
+    /** The first [count] attention events the bus emits once [envelopes] arrive. */
+    private fun attentionsAfter(fx: Fixture, count: Int, vararg envelopes: String): List<AttentionUserEvent> =
+        runBlocking {
+            val first = async(start = CoroutineStart.UNDISPATCHED) {
+                fx.bus.attentionEvents.take(count).toList()
+            }
+            envelopes.forEach { fx.connEvents.emit(WsEvent.Message(it)) }
+            withTimeout(2000) { first.await() }
+        }
+
+    private fun attentionEnvelope(agentId: String = "a1b2c3d4e5f6", sessionId: String = "s-1"): String =
+        """{"type":"session.attention","payload":{"session_id":"$sessionId","reason":"turn_finished","agent_id":"$agentId"}}"""
+
+    private fun clearedEnvelope(agentId: String = "a1b2c3d4e5f6", sessionId: String = "s-1"): String =
+        """{"type":"session.attention_cleared","payload":{"session_id":"$sessionId","agent_id":"$agentId"}}"""
+
+    @Test
+    fun message_sessionAttention_isEmittedForTheAlertService() = runTest {
+        val fx = newBus()
+        fx.bus.start()
+        awaitSubscribed(fx.connEvents)
+
+        val event = firstAttentionAfter(
+            fx,
+            """
+            {"type":"session.attention","payload":{
+              "session_id":"s-1","reason":"awaiting_permission","agent_id":"a1b2c3d4e5f6",
+              "title":"api refactor","project_name":"mobaide","kind":"codex",
+              "request_id":"r:3:a1b2c3","request_tool_kind":"execute","future_field":1
+            }}
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            AttentionUserEvent.Raised(
+                SessionAttentionUserEvent(
+                    session_id = "s-1",
+                    reason = "awaiting_permission",
+                    agent_id = "a1b2c3d4e5f6",
+                    request_id = "r:3:a1b2c3",
+                    request_tool_kind = "execute",
+                ),
+            ),
+            event,
+        )
+
+        fx.bus.stop()
+    }
+
+    @Test
+    fun message_sessionAttentionWithAnUnsafeOrMissingId_isDropped() = runTest {
+        // Both IDs go into the alert's tap intent, and from there into routes
+        // and the agent switch.
+        val fx = newBus()
+        fx.bus.start()
+        awaitSubscribed(fx.connEvents)
+
+        val event = firstAttentionAfter(
+            fx,
+            attentionEnvelope(agentId = "../a1b2c3"),
+            attentionEnvelope(sessionId = "s-1/../../x"),
+            attentionEnvelope(sessionId = ".."),
+            """{"type":"session.attention","payload":{"session_id":"s-1","reason":"turn_finished"}}""",
+            attentionEnvelope(sessionId = "sync"),
+        )
+
+        assertEquals("sync", event.sessionId)
+
+        fx.bus.stop()
+    }
+
+    @Test
+    fun message_sessionAttentionCleared_followsItsAlertOnTheSameStream() = runTest {
+        // One ordered stream: the clear must not overtake the alert it removes,
+        // nor the next alert of the same session.
+        val fx = newBus()
+        fx.bus.start()
+        awaitSubscribed(fx.connEvents)
+
+        val events = attentionsAfter(
+            fx,
+            3,
+            attentionEnvelope(),
+            """{"type":"session.attention_cleared","payload":{"session_id":"s-1","agent_id":"a1b2c3d4e5f6","reason":"x"}}""",
+            attentionEnvelope(),
+        )
+
+        assertEquals(
+            listOf(
+                AttentionUserEvent.Raised::class,
+                AttentionUserEvent.Cleared::class,
+                AttentionUserEvent.Raised::class,
+            ),
+            events.map { it::class },
+        )
+        assertEquals(AttentionUserEvent.Cleared("a1b2c3d4e5f6", "s-1"), events[1])
+
+        fx.bus.stop()
+    }
+
+    @Test
+    fun message_sessionAttentionClearedWithAnUnsafeOrMissingId_isDropped() = runTest {
+        // The IDs pick the alert to cancel by its tag.
+        val fx = newBus()
+        fx.bus.start()
+        awaitSubscribed(fx.connEvents)
+
+        val event = firstAttentionAfter(
+            fx,
+            clearedEnvelope(agentId = "../a1b2c3"),
+            clearedEnvelope(sessionId = "s-1/../../x"),
+            """{"type":"session.attention_cleared","payload":{"session_id":"s-1"}}""",
+            """{"type":"session.attention_cleared","payload":{"agent_id":"a1b2c3d4e5f6"}}""",
+            clearedEnvelope(sessionId = "sync"),
+        )
+
+        assertEquals(AttentionUserEvent.Cleared("a1b2c3d4e5f6", "sync"), event)
+
+        fx.bus.stop()
+    }
+
+    @Test
+    fun message_nonObjectPayload_doesNotStopTheCollector() = runTest {
+        // It used to throw out of the collector and crash the app.
+        val fx = newBus()
+        fx.bus.start()
+        awaitSubscribed(fx.connEvents)
+
+        emit(fx.connEvents, WsEvent.Message("""{"type":"session.attention","payload":"s-1"}"""))
+        emit(
+            fx.connEvents,
+            WsEvent.Message(
+                """{"type":"agent.status_changed","payload":{"agent_id":"sync","online":true}}""",
+            ),
+        )
+
+        verify(timeout = 2000, exactly = 1) { fx.agentRepository.updateAgentOnline("sync", true) }
+
+        fx.bus.stop()
+    }
+
+    // ---- parse(): agent_order.updated -> applyRemoteAgentOrder ---------------
+
+    @Test
+    fun message_agentOrderUpdated_appliesTheOrder_andSkipsOneItCannotRead() = runTest {
+        val (bus, connEvents, _, _, repo) = newBus()
+        every { repo.applyRemoteAgentOrder(any()) } just Runs
+        bus.start()
+        awaitSubscribed(connEvents)
+
+        emit(connEvents, WsEvent.Message("""{"type":"agent_order.updated","payload":{"agent_ids":"a-1"}}"""))
+        emit(connEvents, WsEvent.Message("""{"type":"agent_order.updated","payload":{"agent_ids":["a-2","a-1"]}}"""))
+
+        // Messages are handled in order, so the first was skipped by now.
+        verify(timeout = 2000, exactly = 1) { repo.applyRemoteAgentOrder(listOf("a-2", "a-1")) }
+        verify(exactly = 1) { repo.applyRemoteAgentOrder(any()) }
+
+        bus.stop()
     }
 }

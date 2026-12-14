@@ -830,7 +830,7 @@ On every task start, the supervisor (`mobaide_launcher.py`) is launched by `pyth
 2. It joins a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so everything it starts dies with it. `Stop-ScheduledTask` / `schtasks /End` terminate only the supervisor.
 3. It reads `<prefix>\current_version`, resolves the active release's `python.exe`, and spawns `python.exe -m mobaide.launcher` as a subprocess.
 
-The launcher does crash-loop detection + rollback exactly as on Linux/macOS: it rewrites `<prefix>\current_version` to a stable **complete** sibling release (one carrying the `.installed` sentinel, or the legacy `mobaide-agent.exe` console script) if the active one crashes 3 times within 60 s. An incomplete release is never selected or booted.
+The launcher does crash-loop detection + rollback exactly as on Linux/macOS: it rewrites `<prefix>\current_version` to a stable **complete** sibling release (one carrying the `.installed` sentinel, or the legacy `mobaide-agent.exe` console script) if the active one crashes 3 times within 60 s. An incomplete release is never selected or booted. It also writes the failing version to `<prefix>\rolled_back_from`, so the automatic updater does not install that version again (see [Rolled-back release](versioning-and-updates.md)).
 
 The agent's stderr is captured to `<prefix>\logs\agent.err.log` and its stdout (structlog records, uvicorn access logs, every `pairing_monitor.*` and `relay_client.*` event) to `<prefix>\logs\agent.out.log`. Each is rotated at 5 MB, one backup kept.
 

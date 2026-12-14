@@ -50,13 +50,21 @@ prompt text picks the scenario:
   subagent with a tool call and a checklist answers, then a background one
   runs a command for ``MOBAIDE_FAKE_ACP_SUBAGENT_DELAY`` seconds after the
   prompt's answer (default 3); ``session/cancel`` with its id stops it. The
-  Claude flavor sends the foreground answer as a ``session_message``; the
-  Codex flavor only as the subagent's own message, and grants ``cancel``
+  Claude flavor sends the foreground answer as a ``session_message``. The
+  Codex flavor does too, as codex-acp 2.13.0: it also links the two views of
+  the task with a message that has no ``content``, sends a follow-up to the
+  running subagent and a progress message before the answer. With
+  ``MOBAIDE_FAKE_ACP_CODEX_LAST_MESSAGE=1`` it answers only with the
+  subagent's own last message, as earlier codex-acp. It grants ``cancel``
   only while a subagent runs. With ``permission`` in the prompt the
   foreground subagent asks to run a command first. The Cursor flavor uses the
   draft form (``subagent_spawned``, ``subagent_state_update``) and its
   prompt waits for the background subagent. Without the capability the
   subagent's tool calls come flat in the parent stream;
+* ``retry`` — the OpenCode flavor waits on two model retries after a rate
+  limit (``session_info_update._meta["opencode/retry"]``, attempts 1 and 2,
+  ``MOBAIDE_FAKE_ACP_RETRY_DELAY`` seconds apart, default 3), clears it with
+  ``null``, then answers;
 * ``fail`` — the turn fails with an error;
 * ``usagelimit [N]`` — the Claude flavor refuses this prompt and the next
   N-1 ones (default 1) for a usage limit that resets in
@@ -74,14 +82,15 @@ prompt text picks the scenario:
 a stored session from later ``session/list`` answers of the same process;
 an unknown id gets ``-32002``.
 
-``session/fork`` (the Claude, Codex, OpenCode and Junie flavors) copies the
+``session/fork`` (all flavors but Copilot and Cursor) copies the
 messages of a session this process holds into a new one, saved under
 ``MOBAIDE_FAKE_ACP_STORE`` (default: a folder in the temp dir) so that
 ``session/load`` in another process replays it. With
 ``_meta.jetbrains.air.fork`` the Claude flavor keeps the messages up to that
 one and the Codex flavor the turns up to the one that holds it (by message id,
 else by text fingerprint and occurrence; neither matches: ``-32602``); the
-OpenCode flavor ignores the point and copies all, as OpenCode does.
+OpenCode, Antigravity and Pi flavors ignore the point and copy all, as those
+agents do.
 
 The Codex flavor, like Codex, saves each thread after every turn (so another
 process can fork it) and stays the only writer of every thread it opens until
@@ -118,6 +127,11 @@ WAKE_DELAY = float(os.environ.get("MOBAIDE_FAKE_ACP_WAKE_DELAY") or 1.0)
 ASYNC_QUESTION_WORK = float(os.environ.get("MOBAIDE_FAKE_ACP_ASYNC_WORK") or 3.0)
 # How long the ``subagent`` scenario's background subagent runs.
 SUBAGENT_DELAY = float(os.environ.get("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY") or 3.0)
+# Seconds between two model retries of the OpenCode flavor's ``retry`` prompt.
+RETRY_DELAY = float(os.environ.get("MOBAIDE_FAKE_ACP_RETRY_DELAY") or 3.0)
+# The Codex flavor's subagents answer as codex-acp before 2.13.0 did: only
+# with the child's own last message.
+CODEX_LAST_MESSAGE_ANSWER = os.environ.get("MOBAIDE_FAKE_ACP_CODEX_LAST_MESSAGE") == "1"
 
 MODES = [
     {"value": "default", "name": "Ask first", "description": "Ask before edits and commands"},
@@ -416,7 +430,7 @@ class FakeAgent:
         air = meta.get("jetbrains", {}).get("air", {}) if isinstance(meta, dict) else {}
         point = air.get("fork") if isinstance(air, dict) else None
         kept = [{"user": t["user"], "messages": list(t["messages"])} for t in turns]
-        if isinstance(point, dict) and point.get("version") == 1 and not self.opencode:
+        if isinstance(point, dict) and point.get("version") == 1 and not (self.opencode or self.agy or self.pi):
             at = fork_point(turns, point)
             if at is None:
                 raise _RpcError(-32602, f"Fork point message {point.get('messageId')} was not found in session {source}")
@@ -712,9 +726,9 @@ class FakeAgent:
                     "agentCapabilities": {
                         "loadSession": True,
                         "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True},
-                        "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}},
+                        "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}, "fork": {}},
                     },
-                    "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.3"},
+                    "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.26"},
                     "authMethods": [
                         {"id": "oauth-personal", "name": "Google (personal)"},
                         {"id": "gemini-api-key", "name": "Gemini API key"},
@@ -775,7 +789,7 @@ class FakeAgent:
                     "agentCapabilities": {
                         "loadSession": True,
                         "promptCapabilities": {"image": True},
-                        "sessionCapabilities": {"list": {}, "close": {}},
+                        "sessionCapabilities": {"list": {}, "close": {}, "fork": {}},
                     },
                     "agentInfo": {"name": "pi", "title": "Pi", "version": "1.5.2"},
                     "authMethods": [],
@@ -834,7 +848,7 @@ class FakeAgent:
                 {"sessionId": "external-2222", "cwd": cwd, "title": titles[1], "updatedAt": now},
             ]
             return {"sessions": [r for r in rows if r["sessionId"] not in self.deleted]}
-        if method == "session/fork" and not (self.agy or self.copilot or self.cursor or self.pi):
+        if method == "session/fork" and not (self.copilot or self.cursor):
             return self.fork(params)
         if method == "session/load":
             sid = params["sessionId"]
@@ -1100,8 +1114,8 @@ class FakeAgent:
         self.update(sid, {"sessionUpdate": "subagent_update", "sessionId": child, "state": state, **extra})
 
     def subagent_task(self, sid: str, child: str, message_id: str, text: str) -> None:
-        """A task as claude-agent-acp sends it: the parent's outgoing view and
-        the child's incoming one, linked."""
+        """A task as claude-agent-acp and codex-acp 2.13.0 send it: the
+        parent's outgoing view and the child's incoming one, linked."""
         content = [{"type": "text", "text": text}]
         self.update(sid, {"sessionUpdate": "session_message", "messageId": message_id, "senderSessionId": sid,
                           "recipientSessionId": child, "recipientMessageId": message_id, "content": content})
@@ -1129,6 +1143,11 @@ class FakeAgent:
         self.update(sid, {"sessionUpdate": "subagent_update", "sessionId": child, "title": "Find the login code",
                           "description": "Explore", "capabilities": {"cancel": {}}, "state": {"state": "running"}})
         self.subagent_task(sid, child, launch, "Find where the login handler checks the user.")
+        codex_messages = self.codex and not CODEX_LAST_MESSAGE_ANSWER
+        if codex_messages:
+            # codex-acp 2.13.0 links the two views of a message with no content.
+            self.update(sid, {"sessionUpdate": "session_message", "messageId": launch, "senderSessionId": sid,
+                              "recipientSessionId": child, "recipientMessageId": launch})
         read = self.tool_id("read")
         self.update(child, {"sessionUpdate": "tool_call", "toolCallId": read, "title": "Read login.py", "kind": "read",
                             "status": "in_progress"})
@@ -1136,6 +1155,11 @@ class FakeAgent:
         self.update(child, {"sessionUpdate": "plan", "entries": [
             {"content": step, "priority": "medium", "status": "in_progress" if i == 0 else "pending"}
             for i, step in enumerate(steps)]})
+        if codex_messages:
+            self.subagent_task(sid, child, self.tool_id("followup"), "Also check the logout handler.")
+            self.update(sid, {"sessionUpdate": "session_message", "messageId": self.tool_id("progress"),
+                              "senderSessionId": child, "recipientSessionId": sid,
+                              "content": [{"type": "text", "text": "Reading login.py now."}]})
         if ask:
             perm = self.tool_id("perm")
             self.update(child, {"sessionUpdate": "tool_call", "toolCallId": perm, "title": "rm -rf build/",
@@ -1173,8 +1197,8 @@ class FakeAgent:
         answer = "The login handler checks the user in login.py, line 12."
         self.update(child, {"sessionUpdate": "agent_message_chunk", "messageId": str(uuid.uuid4()),
                             "content": {"type": "text", "text": answer}})
-        if not self.codex:
-            # claude-agent-acp: the launch's result as the child's message to the parent.
+        if not self.codex or codex_messages:
+            # The launch's result (Codex: its final answer) as the child's message to the parent.
             self.update(sid, {"sessionUpdate": "session_message", "messageId": f"{launch}:reply",
                               "senderSessionId": child, "recipientSessionId": sid,
                               "content": [{"type": "text", "text": answer}]})
@@ -1237,6 +1261,21 @@ class FakeAgent:
                           "content": [{"type": "content", "content": {"type": "text", "text": "All 12 tests passed."}}]})
         return await self.stream(sid, "The subagent finished: all 12 tests passed.")
 
+    async def opencode_retry(self, sid: str) -> bool:
+        """Rate-limited model calls: two retry waits, then the answer."""
+        for attempt in (1, 2):
+            at = datetime.fromtimestamp(time.time() + RETRY_DELAY, UTC).isoformat(timespec="milliseconds")
+            retry = {"attempt": attempt, "nextRetryAt": at.replace("+00:00", "Z"),
+                     "error": {"type": "APIError", "message": "Rate limit exceeded", "status": 429,
+                               "retryAfterMs": int(RETRY_DELAY * 1000), "response": {"body": "{\"error\":\"rate_limit\"}"}}}
+            self.update(sid, {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": retry}})
+            for _ in range(max(1, int(RETRY_DELAY / 0.05))):
+                if self.stopped(sid):
+                    return False
+                await asyncio.sleep(0.05)
+        self.update(sid, {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None}})
+        return await self.stream(sid, "The model answered after two retries.")
+
     async def copilot_background(self, sid: str) -> bool:
         """An async shell: the prompt stays open after the foreground settled."""
         run = self.tool_id("exec")
@@ -1285,6 +1324,8 @@ class FakeAgent:
             ok = await self.cursor_subagents(sid)
         elif "subagent" in lower:
             ok = await self.rfd_subagents(sid, ask="permission" in lower)
+        elif "retry" in lower and self.opencode:
+            ok = await self.opencode_retry(sid)
         elif "background" in lower and self.opencode:
             ok = await self.opencode_background(sid)
         elif "background" in lower and self.copilot:

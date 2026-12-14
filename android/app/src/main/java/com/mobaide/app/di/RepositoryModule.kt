@@ -1,11 +1,14 @@
 package com.mobaide.app.di
 
 import android.content.Context
+import com.mobaide.app.BuildConfig
 import com.mobaide.app.data.analytics.AgentPairedConversion
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.auth.UserIdentityStore
 import com.mobaide.app.data.events.AgentEventBus
+import com.mobaide.app.data.events.OtherAgentChannels
+import com.mobaide.app.data.events.asAgentEventsSocket
 import com.mobaide.app.data.events.UserEventBus
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.AutoScanWsClient
@@ -36,11 +39,15 @@ import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureDialer
 import com.mobaide.app.data.securechannel.SecureSocketOpener
 import com.mobaide.app.data.security.TrustKeyPinning
+import com.mobaide.app.notifications.AttentionNotifier
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import okhttp3.OkHttpClient
 import javax.inject.Named
 import javax.inject.Singleton
@@ -78,14 +85,17 @@ object RepositoryModule {
             strictModeGate = secureChannelManager,
         ).also { manager ->
             // A new pin moves each live connection of that agent to the secure
-            // route at once. The live connections are those of the connected agent.
+            // route at once: those of the connected agent, and the sessions
+            // panel's channel to it when it is another agent.
             secureChannelManager.addPolicyListener { agentId ->
                 if (agentId == null || agentId == tokenStore.getAgentId()) manager.reconnectAgentConnections()
+                manager.reconnectOtherAgentConnections(agentId)
             }
             // The agent answered the approval ticket of this device: the
             // connections that waited for that answer open now.
             secureChannelManager.addTicketListener { agentId ->
                 if (agentId == tokenStore.getAgentId()) manager.reconnectAgentConnections()
+                manager.reconnectOtherAgentConnections(agentId)
             }
         }
     }
@@ -115,6 +125,40 @@ object RepositoryModule {
         sessionManager: SessionManager,
     ): AgentEventBus {
         return AgentEventBus(webSocketManager, sessionManager)
+    }
+
+    @Provides
+    @Singleton
+    fun provideOtherAgentChannels(
+        webSocketManager: WebSocketManager,
+        sessionManager: SessionManager,
+        tokenStore: TokenStore,
+        agentRepository: AgentRepository,
+        deviceIdentityStore: DeviceIdentityStore,
+        @Named("otherAgent") client: OkHttpClient,
+    ): OtherAgentChannels {
+        return OtherAgentChannels(
+            authState = sessionManager.authState,
+            connectedAgentId = tokenStore::getAgentId,
+            sockets = { agentId, token, onStopped ->
+                webSocketManager.createOtherAgentEventsConnection(agentId, token, onStopped).asAgentEventsSocket()
+            },
+            // The agent switch's own mint: a token for this device on that
+            // agent, which leaves this device's tokens for other agents valid.
+            mintToken = { agentId ->
+                agentRepository.getMobileTokensForAgent(
+                    agentId,
+                    mobileDeviceId = deviceIdentityStore.getOrCreateDeviceId(),
+                    mobileDeviceName = deviceIdentityStore.getDeviceName(),
+                ).access_token
+            },
+            http = client,
+            // No relay URL yet (signed in, never connected): the central
+            // server, as for the user-events socket. An alert's Allow or Deny
+            // can reach another computer then.
+            relayUrl = { tokenStore.getRelayServerUrl() ?: BuildConfig.CENTRAL_SERVER_URL },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        )
     }
 
     @Provides
@@ -293,6 +337,7 @@ object RepositoryModule {
         customAgentTypesRepository: CustomAgentTypesRepository,
         agentPairedConversion: AgentPairedConversion,
         cloudVoiceRepository: CloudVoiceRepository,
+        attentionNotifier: AttentionNotifier,
     ): UserEventBus {
         return UserEventBus(
             webSocketManager,
@@ -304,6 +349,7 @@ object RepositoryModule {
             customAgentTypesRepository,
             agentPairedConversion,
             cloudVoiceRepository,
+            attentionNotifier,
         )
     }
 

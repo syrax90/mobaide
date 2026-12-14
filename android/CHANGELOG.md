@@ -1,5 +1,32 @@
 # Android Changelog
 
+## [3.7.22](https://github.com/syrax90/mobaide/compare/android-v3.7.21...android-v3.7.22) (2026-12-14)
+
+
+### Features
+
+* **android,ios:** group the sessions panel as agent → workspace → session ([#1117](https://github.com/syrax90/mobaide/issues/1117)) ([a23cb56](https://github.com/syrax90/mobaide/commit/a23cb56c7f2d804fbb6b96af7dae029b7980fc4c))
+* **server,web,android,ios:** fold idle workspaces and drag-reorder the sessions tree ([#1128](https://github.com/syrax90/mobaide/issues/1128)) ([ba8ecef](https://github.com/syrax90/mobaide/commit/ba8ecef7a7b965786bc16a6bb17a3bdbe9c325f4))
+
+
+### Bug Fixes
+
+* **android:** advance the create-session wizard on the workspace tap that decides it ([#650](https://github.com/syrax90/mobaide/issues/650)) ([#1114](https://github.com/syrax90/mobaide/issues/1114)) ([744aba9](https://github.com/syrax90/mobaide/commit/744aba94183ee5b52a4af6817ade9df502db9381))
+* **android:** make the "No active sessions" line compact above other workspaces ([#1131](https://github.com/syrax90/mobaide/issues/1131)) ([d4caf6c](https://github.com/syrax90/mobaide/commit/d4caf6cdc6ddf8470127387855cc86e8ab9c47bf))
+
+## [3.7.21](https://github.com/syrax90/mobaide/compare/android-v3.7.20...android-v3.7.21) (2026-12-11)
+
+
+### Features
+
+* **agent,android,ios,web:** show OpenCode's model-retry wait in the chat status line ([#1079](https://github.com/syrax90/mobaide/issues/1079)) ([#1085](https://github.com/syrax90/mobaide/issues/1085)) ([048323e](https://github.com/syrax90/mobaide/commit/048323e068e4192003039f713328bd18054153c5))
+* **android:** notify for attention on every paired computer ([#1090](https://github.com/syrax90/mobaide/issues/1090)) ([#1096](https://github.com/syrax90/mobaide/issues/1096)) ([40ba9e3](https://github.com/syrax90/mobaide/commit/40ba9e305ba909d4693ec45a9b2b2c3866c3d1d2))
+
+
+### Bug Fixes
+
+* **agent,server,android,ios,web:** pick a listed Gemini Low model for Antigravity voice cleanup ([#1074](https://github.com/syrax90/mobaide/issues/1074)) ([#1081](https://github.com/syrax90/mobaide/issues/1081)) ([8426b1d](https://github.com/syrax90/mobaide/commit/8426b1d9f9db3462942c405f3ed3f69424550840))
+
 ## [3.7.20](https://github.com/syrax90/mobaide/compare/android-v3.7.19...android-v3.7.20) (2026-12-06)
 
 

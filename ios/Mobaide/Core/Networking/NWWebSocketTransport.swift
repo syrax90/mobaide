@@ -3,15 +3,21 @@ import Network
 
 struct NWWebSocketTransportFactory: WebSocketTransportFactory {
     let pingInterval: Duration
+    let connectTimeout: Duration
     let sleeper: any Sleeper
 
-    init(pingInterval: Duration = .seconds(30), sleeper: any Sleeper = ContinuousSleeper()) {
+    init(
+        pingInterval: Duration = .seconds(30),
+        connectTimeout: Duration = .seconds(30),
+        sleeper: any Sleeper = ContinuousSleeper()
+    ) {
         self.pingInterval = pingInterval
+        self.connectTimeout = connectTimeout
         self.sleeper = sleeper
     }
 
     func makeConnection(url: URL) -> any WebSocketTransportConnection {
-        NWWebSocketConnection(url: url, pingInterval: pingInterval, sleeper: sleeper)
+        NWWebSocketConnection(url: url, pingInterval: pingInterval, connectTimeout: connectTimeout, sleeper: sleeper)
     }
 }
 
@@ -21,6 +27,10 @@ struct NWWebSocketTransportFactory: WebSocketTransportFactory {
 ///   `pingInterval(30s)` equivalent), so a client-driven ping task sends a
 ///   ping frame every `pingInterval` and fails the connection when the
 ///   previous ping got no pong.
+/// - Network.framework has no deadline for the TLS handshake or the HTTP
+///   upgrade either: a stalled one stays in `.preparing` and sends no event.
+///   A connection that is not `.ready` after `connectTimeout` fails with
+///   `ETIMEDOUT`, so its owner reconnects.
 /// - Server close frames can arrive either as receive-loop metadata
 ///   (`opcode == .close`) or as a connection failure; both paths emit exactly
 ///   one terminal event on the stream.
@@ -40,14 +50,20 @@ final class NWWebSocketConnection: TerminableTransportConnection, @unchecked Sen
     private let continuation: AsyncStream<WebSocketTransportEvent>.Continuation
     private let queue = DispatchQueue(label: "com.mobaide.app.websocket")
     private let pingInterval: Duration
+    private let connectTimeout: Duration
     private let sleeper: any Sleeper
     private let lock = NSLock()
     private var pingTask: Task<Void, Never>?
+    private var connectDeadlineTask: Task<Void, Never>?
     private var finished = false
+    private var opened = false
+    /// `close` or `cancel` ran: a `.ready` still queued must not open.
+    private var stopRequested = false
     private var awaitingPong = false
 
-    init(url: URL, pingInterval: Duration, sleeper: any Sleeper) {
+    init(url: URL, pingInterval: Duration, connectTimeout: Duration, sleeper: any Sleeper) {
         self.pingInterval = pingInterval
+        self.connectTimeout = connectTimeout
         self.sleeper = sleeper
 
         let parameters: NWParameters = url.scheme == "wss" ? .tls : .tcp
@@ -60,26 +76,38 @@ final class NWWebSocketConnection: TerminableTransportConnection, @unchecked Sen
 
     func start() {
         connection.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
-            switch state {
-            case .ready:
-                self.continuation.yield(.opened)
-                self.receiveLoop()
-                self.startPing()
-            case .failed(let error):
-                self.emitFailureAndFinish(error)
-            case .waiting(let error):
-                // NWConnection retries forever in .waiting; the reconnect
-                // policy lives in WebSocketCore, so fail fast like OkHttp.
-                self.connection.cancel()
-                self.emitFailureAndFinish(error)
-            case .cancelled:
-                self.finish()
-            default:
-                break
-            }
+            self?.handle(state)
         }
+        // Armed before the start, so a fast `.ready` always finds it to cancel.
+        startConnectDeadline()
         connection.start(queue: queue)
+    }
+
+    /// Runs on `queue`. Internal so tests can deliver a `.ready` that comes
+    /// too late.
+    func handle(_ state: NWConnection.State) {
+        switch state {
+        case .ready:
+            guard markOpened() else {
+                connection.cancel()
+                return
+            }
+            cancelConnectDeadline()
+            continuation.yield(.opened)
+            receiveLoop()
+            startPing()
+        case .failed(let error):
+            emitFailureAndFinish(error)
+        case .waiting(let error):
+            // NWConnection retries forever in .waiting; the reconnect
+            // policy lives in WebSocketCore, so fail fast like OkHttp.
+            connection.cancel()
+            emitFailureAndFinish(error)
+        case .cancelled:
+            finish()
+        default:
+            break
+        }
     }
 
     func send(text: String) async -> Bool {
@@ -91,7 +119,18 @@ final class NWWebSocketConnection: TerminableTransportConnection, @unchecked Sen
     }
 
     func close(code: UInt16, reason: String) {
-        cancelPing()
+        cancelTimers()
+        let wasOpened = lock.withLock {
+            stopRequested = true
+            return opened
+        }
+        // Only an open WebSocket can take a close frame. Before `.ready` the
+        // send completion is not documented to run, so the connection would
+        // stay in `.preparing`.
+        guard wasOpened else {
+            connection.cancel()
+            return
+        }
         let metadata = NWProtocolWebSocket.Metadata(opcode: .close)
         if let defined = NWProtocolWebSocket.CloseCode.Defined(rawValue: code) {
             metadata.closeCode = .protocolCode(defined)
@@ -111,7 +150,8 @@ final class NWWebSocketConnection: TerminableTransportConnection, @unchecked Sen
     }
 
     func cancel() {
-        cancelPing()
+        cancelTimers()
+        lock.withLock { stopRequested = true }
         connection.cancel()
     }
 
@@ -176,10 +216,18 @@ final class NWWebSocketConnection: TerminableTransportConnection, @unchecked Sen
         let task = Task { [weak self, sleeper, pingInterval] in
             while !Task.isCancelled {
                 guard (try? await sleeper.sleep(for: pingInterval)) != nil, !Task.isCancelled else { return }
-                self?.sendPing()
+                guard let self else { return }
+                self.sendPing()
             }
         }
-        lock.withLock { pingTask = task }
+        // `terminate` can finish the connection off `queue` between
+        // `markOpened` and here; its `cancelTimers` ran before this task existed.
+        let stored = lock.withLock {
+            guard !finished else { return false }
+            pingTask = task
+            return true
+        }
+        if !stored { task.cancel() }
     }
 
     /// A ping still unanswered at the next tick means the peer is gone even
@@ -205,10 +253,49 @@ final class NWWebSocketConnection: TerminableTransportConnection, @unchecked Sen
         connection.send(content: nil, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
     }
 
-    private func cancelPing() {
+    /// The check runs on `queue`, after any state update already queued
+    /// there, so a `.ready` delivered first wins and one delivered later
+    /// finds the connection finished.
+    private func startConnectDeadline() {
+        let task = Task { [weak self, sleeper, connectTimeout] in
+            guard (try? await sleeper.sleep(for: connectTimeout)) != nil, !Task.isCancelled else { return }
+            guard let self else { return }
+            self.queue.async { [weak self] in
+                self?.expireConnectDeadline()
+            }
+        }
+        lock.withLock { connectDeadlineTask = task }
+    }
+
+    private func expireConnectDeadline() {
+        guard lock.withLock({ !opened && !finished && !stopRequested }) else { return }
+        emitFailureAndFinish(.posix(.ETIMEDOUT))
+        connection.cancel()
+    }
+
+    /// True when the connection may open: no terminal event, `close`,
+    /// `cancel` or connect timeout came first.
+    private func markOpened() -> Bool {
+        lock.withLock {
+            guard !finished, !stopRequested else { return false }
+            opened = true
+            return true
+        }
+    }
+
+    private func cancelConnectDeadline() {
+        lock.withLock {
+            connectDeadlineTask?.cancel()
+            connectDeadlineTask = nil
+        }
+    }
+
+    private func cancelTimers() {
         lock.withLock {
             pingTask?.cancel()
             pingTask = nil
+            connectDeadlineTask?.cancel()
+            connectDeadlineTask = nil
         }
     }
 
@@ -216,20 +303,20 @@ final class NWWebSocketConnection: TerminableTransportConnection, @unchecked Sen
         guard markFinished() else { return }
         continuation.yield(.closed(code: code, reason: reason))
         continuation.finish()
-        cancelPing()
+        cancelTimers()
     }
 
     private func emitFailureAndFinish(_ error: NWError) {
         guard markFinished() else { return }
         continuation.yield(.failed(.network(String(describing: error))))
         continuation.finish()
-        cancelPing()
+        cancelTimers()
     }
 
     private func finish() {
         guard markFinished() else { return }
         continuation.finish()
-        cancelPing()
+        cancelTimers()
     }
 
     /// Exactly-one-terminal-event guard across the receive-metadata close and

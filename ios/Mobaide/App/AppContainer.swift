@@ -32,6 +32,12 @@ final class AppContainer {
     let centralAPI: CentralAPI
     let agentEventBus: AgentEventBus
     let userEventBus: UserEventBus
+    /// The events channels of the account's other online agents, for the
+    /// sessions panel.
+    let otherAgentChannels: OtherAgentChannels
+    let sessionsPanelFolds: SessionsPanelFolds
+    let workspaceOrderSaves: WorkspaceOrderSaves
+    let autoResumeClaim: AutoResumeClaim
     let agentPairedConversion: AgentPairedConversion
     let authRepository: AuthRepository
     let signInService: SignInService
@@ -222,15 +228,17 @@ final class AppContainer {
         self.secureRequests = secureRequests
         self.secureTransports = secureTransports
         self.secureOrderQueue = secureOrderQueue
-        self.secureChannelStatus = SecureChannelStatus(
+        let secureChannelStatus = SecureChannelStatus(
             keyring: secureChannelKeyring,
             orderQueue: secureOrderQueue,
             isAgentOnline: { [agentRepository] agentId in agentRepository.agent(id: agentId)?.online == true }
         )
-        self.enrolmentPrompt = EnrolmentPrompt(keyring: secureChannelKeyring, status: self.secureChannelStatus)
-        // A token for a computer that is not the connected one: the enrolment
-        // connection, and the order connections of device management.
-        let mintAgentToken: @Sendable (String, String) async throws -> String = {
+        self.secureChannelStatus = secureChannelStatus
+        self.enrolmentPrompt = EnrolmentPrompt(keyring: secureChannelKeyring, status: secureChannelStatus)
+        // A token for a computer that is not the connected one: an agent
+        // switch, the channels of other agents, the enrolment connection, and
+        // the order connections of device management.
+        let mintAgentToken: @Sendable (_ userToken: String, _ agentId: String) async throws -> String = {
             [centralAPI, deviceIdentityStore] userToken, agentId in
             try await centralAPI.getMobileTokens(
                 userToken: userToken,
@@ -245,6 +253,31 @@ final class AppContainer {
         let secureRelayURL: @Sendable () -> String = { [tokenStore] in
             tokenStore.getRelayServerUrl() ?? AppConfig.centralServerURL
         }
+        self.otherAgentChannels = OtherAgentChannels(
+            webSocketFactory: webSocketFactory,
+            authStates: { sessionManager.authStates() },
+            isAuthenticated: { await sessionManager.isLoggedIn() },
+            relayServerURL: secureRelayURL,
+            // Not stored: the connected agent's credentials stay as they are.
+            mintToken: { [userIdentityStore] agentId in
+                guard let userToken = userIdentityStore.getUserAccessToken() else {
+                    throw APIError(code: 401, errorBody: "Not signed in")
+                }
+                return try await mintAgentToken(userToken, agentId)
+            },
+            client: agentAPI.client,
+            secure: secureRequests,
+            blockMessage: { [agentRepository] agentId in
+                let state = secureChannelStatus.state(
+                    agentId: agentId,
+                    protocolVersion: agentRepository.agent(id: agentId)?.agent_protocol_version
+                )
+                return state.isBlocking ? SecureChannelCopy.line(state) : nil
+            }
+        )
+        self.sessionsPanelFolds = SessionsPanelFolds(preferences: preferencesStore)
+        let autoResumeClaim = AutoResumeClaim()
+        self.autoResumeClaim = autoResumeClaim
         self.secureEnrolment = SecureEnrolment(
             keyring: secureChannelKeyring,
             transports: secureTransports,
@@ -357,6 +390,11 @@ final class AppContainer {
             agentEventBus: agentEventBus,
             sessionManager: sessionManager
         )
+        self.workspaceOrderSaves = WorkspaceOrderSaves(
+            workspacesRepository: workspacesRepository,
+            otherAgentChannels: otherAgentChannels,
+            connectedAgentId: { [tokenStore] in tokenStore.getAgentId() }
+        )
         self.voiceRepository = VoiceRepository(
             agentAPI: agentAPI,
             agentEventBus: agentEventBus,
@@ -391,7 +429,8 @@ final class AppContainer {
                 // `connectAgentViaRelay` clears the current agent's credentials
                 // before it validates anything, so an id we cannot vouch for must
                 // fail here rather than cost a live connection to learn nothing.
-                guard let agent = try await agentRepository.resolveAgent(id: agentId) else {
+                // From a fresh list: the cache keeps an agent removed elsewhere.
+                guard let agent = try await agentRepository.resolveFreshAgent(id: agentId) else {
                     throw APIError(code: -1, errorBody: "that agent is no longer available")
                 }
                 try await authRepository.connectAgentViaRelay(
@@ -400,6 +439,11 @@ final class AppContainer {
                     deviceId: deviceIdentityStore.getOrCreateDeviceId(),
                     deviceName: deviceIdentityStore.getDeviceName()
                 )
+            },
+            autoResumeClaim: autoResumeClaim,
+            // A drawer tap asks before the switch drops the live connection.
+            isAgentOnline: { [agentRepository] agentId in
+                try await agentRepository.resolveFreshAgent(id: agentId)?.online == true
             }
         )
         self.deepLinkCoordinator = deepLinkCoordinator
@@ -434,6 +478,7 @@ final class AppContainer {
         }
         let attentionCoordinator = AttentionCoordinator(
             eventStream: { agentEventBus.events() },
+            otherAttentions: { userEventBus.attentionEvents() },
             authStates: { sessionManager.authStates() },
             presenter: notificationService,
             snapshot: { [sessionRepository = self.sessionRepository] in
@@ -442,7 +487,8 @@ final class AppContainer {
             seen: AttentionSeenStore(
                 preferences: preferencesStore,
                 agentKey: { [tokenStore] in tokenStore.getAgentId() }
-            )
+            ),
+            connectedAgentId: { [tokenStore] in tokenStore.getAgentId() }
         )
         self.attentionCoordinator = attentionCoordinator
         // Late-bound because the coordinator takes the service as its presenter:
@@ -467,10 +513,12 @@ final class AppContainer {
             agentEventBus: agentEventBus,
             terminalSessionStore: terminalSessionStore,
             // A request channel that was open when the app was suspended is
-            // dead: the next call opens a new one.
-            onResume: { [secureRequests, secureTransports] in
+            // dead: the next call opens a new one. So can be another agent's
+            // events socket, which the bus's `forceReconnect()` does not cover.
+            onResume: { [secureRequests, secureTransports, otherAgentChannels = self.otherAgentChannels] in
                 secureTransports.enforceConfirmLimits()
                 await secureRequests.closeAll()
+                await otherAgentChannels.reconnectAll()
             }
         )
         secureChannelStatus.onRetry = { [agentEventBus] in
@@ -623,6 +671,7 @@ final class AppContainer {
             agentEvents: agentEventBus.events(),
             authStates: sessionManager.authStates()
         )
+        otherAgentChannels.start()
         attentionCoordinator.start()
         notificationNameCacheRecorder.start()
         deepLinkCoordinator.start()

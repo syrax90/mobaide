@@ -164,6 +164,23 @@ final class UserEventBusTests: XCTestCase {
         XCTAssertEqual(versioned, .agentStatusChanged(agentId: "A1", online: true, protocolVersion: 8))
     }
 
+    func testAgentOrderUpdatedFixtureDemux() throws {
+        for fixtureCase in try EnvelopeFixtures.cases(fixture: "dto/central/AgentOrderUpdatedPayload.json") {
+            let envelope = try EnvelopeFixtures.envelope(type: "agent_order.updated", payload: fixtureCase.wire)
+            guard case .agentOrderUpdated = UserEnvelopeDemux.demux(envelope) else {
+                return XCTFail("\(fixtureCase.name) did not demux")
+            }
+        }
+        XCTAssertEqual(
+            UserEnvelopeDemux.demux(#"{"type":"agent_order.updated","payload":{"agent_ids":["b","a"]}}"#),
+            .agentOrderUpdated(agentIds: ["b", "a"])
+        )
+        XCTAssertEqual(
+            UserEnvelopeDemux.demux(#"{"type":"agent_order.updated","payload":{"agent_ids":"a"}}"#),
+            .none
+        )
+    }
+
     func testFirstAgentPairedFixtureDemux() throws {
         for fixtureCase in try EnvelopeFixtures.cases(fixture: "dto/central/FirstAgentPairedPayload.json") {
             let envelope = try EnvelopeFixtures.envelope(type: "account.first_agent_paired", payload: fixtureCase.wire)
@@ -177,6 +194,62 @@ final class UserEventBusTests: XCTestCase {
             UserEnvelopeDemux.demux(#"{"type":"account.first_agent_paired","payload":{}}"#),
             .none
         )
+    }
+
+    /// The event passes the relay: the names that an agent in compatible mode
+    /// adds for older apps never reach the alert.
+    func testSessionAttentionDemuxReadsTheSlimEventAndRefusesBadIds() {
+        let action = UserEnvelopeDemux.demux(
+            #"{"type":"session.attention","payload":{"session_id":"s1","reason":"awaiting_permission","agent_id":"A1","title":"Fix the bug","project_name":"proj","kind":"codex","exit_reason":"x","request_id":"r:3:a1","request_tool_kind":"execute"}}"#
+        )
+        let event = SessionAttentionUserEvent(
+            session_id: "s1",
+            reason: "awaiting_permission",
+            agent_id: "A1",
+            request_id: "r:3:a1",
+            request_tool_kind: "execute"
+        )
+        XCTAssertEqual(action, .sessionAttention(event))
+        let content = AttentionContent.content(for: event)
+        XCTAssertEqual(content?.title, "Permission needed")
+        XCTAssertEqual(content?.body, "A session wants to run a command")
+        let ended = AttentionContent.content(for: makeOtherAttention(reason: "ended"))
+        XCTAssertEqual(ended?.title, "Session ended")
+        XCTAssertEqual(ended?.body, "A session ended")
+        // Both ids reach the alert's tap, then routes and the agent switch.
+        for payload in [
+            #"{"session_id":"s1","reason":"ended","agent_id":"../A1"}"#,
+            #"{"session_id":"a/b","reason":"ended","agent_id":"A1"}"#,
+            #"{"session_id":"s1","reason":"ended"}"#,
+        ] {
+            XCTAssertEqual(
+                UserEnvelopeDemux.demux(#"{"type":"session.attention","payload":\#(payload)}"#),
+                .none,
+                payload
+            )
+        }
+    }
+
+    func testSessionAttentionClearedDemuxReadsTheIdsAndRefusesBadOnes() {
+        XCTAssertEqual(
+            UserEnvelopeDemux.demux(
+                #"{"type":"session.attention_cleared","payload":{"session_id":"s1","agent_id":"A1","reason":"x"}}"#
+            ),
+            .sessionAttentionCleared(agentId: "A1", sessionId: "s1")
+        )
+        // The ids pick the delivered alert to remove.
+        for payload in [
+            #"{"session_id":"s1","agent_id":"../A1"}"#,
+            #"{"session_id":"a/b","agent_id":"A1"}"#,
+            #"{"session_id":"s1"}"#,
+            #"{"agent_id":"A1"}"#,
+        ] {
+            XCTAssertEqual(
+                UserEnvelopeDemux.demux(#"{"type":"session.attention_cleared","payload":\#(payload)}"#),
+                .none,
+                payload
+            )
+        }
     }
 
     func testUnknownAndMalformedAreSilentlyIgnored() {
@@ -314,6 +387,26 @@ final class UserEventBusTests: XCTestCase {
         }
         XCTAssertEqual(harness.conversion.reconcileCount, 1, "on-connect reconcile reaches the conversion")
         XCTAssertEqual(harness.conversion.paired, ["A1"])
+    }
+
+    func testSessionAttentionIsPublishedOnAttentionEvents() async throws {
+        let harness = BusHarness(session: SessionHarness(userLoggedIn: true))
+        let states = StreamCollector(harness.bus.connectionStates())
+        let attentions = StreamCollector(harness.bus.attentionEvents())
+
+        await harness.bus.start()
+        let connection = try await harness.transportFactory.connection(1)
+        connection.emit(.opened)
+        _ = try await states.next(where: { $0 == .connected })
+
+        connection.emit(.text(#"{"type":"session.attention","payload":{"session_id":"s1","reason":"turn_finished","agent_id":"A2"}}"#))
+        connection.emit(.text(#"{"type":"session.attention_cleared","payload":{"session_id":"s1","agent_id":"A2"}}"#))
+
+        // One stream, in arrival order: the clear never overtakes its alert.
+        let event = try await attentions.next()
+        XCTAssertEqual(event, .raised(SessionAttentionUserEvent(session_id: "s1", reason: "turn_finished", agent_id: "A2")))
+        let cleared = try await attentions.next()
+        XCTAssertEqual(cleared, .cleared(agentId: "A2", sessionId: "s1"))
     }
 
     func testShortcutEventsRouteToHooksAndReconcileRefreshes() async throws {

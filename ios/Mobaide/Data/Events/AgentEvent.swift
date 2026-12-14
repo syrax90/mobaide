@@ -85,6 +85,59 @@ struct FirstAgentPairedPayload: Codable, Equatable, Sendable {
     let agent_id: String
 }
 
+/// `session.attention` on the user-events channel: the wake notice every
+/// paired computer sends; the relay stamps `agent_id` from the agent's tunnel.
+/// It passes the relay, so only these fields are read: a title, workspace,
+/// kind or exit reason that an agent in compatible mode adds for older apps
+/// is never decoded.
+struct SessionAttentionUserEvent: Codable, Equatable, Sendable {
+    let session_id: String
+    let reason: String
+    let agent_id: String
+    var request_id: String? = nil
+    var request_tool_kind: String? = nil
+
+    /// The request its Allow and Deny answer: only a permission names one.
+    var alertRequestId: String? {
+        guard reason == "awaiting_permission" else { return nil }
+        return request_id.flatMap { $0.isBlank ? nil : $0 }
+    }
+
+    /// The alert this attention posts, as a delivered alert reads back.
+    var alert: DeliveredAlert {
+        DeliveredAlert(
+            sessionId: session_id,
+            agentId: agent_id,
+            reason: reason,
+            exitReason: nil,
+            requestId: alertRequestId
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case session_id
+        case reason
+        case agent_id
+        case request_id
+        case request_tool_kind
+    }
+}
+
+/// `session.attention_cleared` on the user-events channel: the attention a
+/// `session.attention` announced is over (answered, or the session is gone).
+struct SessionAttentionClearedUserEvent: Codable, Equatable, Sendable {
+    let session_id: String
+    let agent_id: String
+}
+
+/// An attention change of any computer, from the user-events channel. One
+/// stream for both kinds keeps their order: a clear must not overtake the
+/// alert it removes, nor the next alert of the same session.
+enum AttentionUserEvent: Equatable, Sendable {
+    case raised(SessionAttentionUserEvent)
+    case cleared(agentId: String, sessionId: String)
+}
+
 /// Demux for the agent-scoped `ws/events` channel (Android
 /// `AgentEventBus.parseAndEmit`). Pure so tests can drive the full fixture
 /// matrix without WebSocket plumbing.

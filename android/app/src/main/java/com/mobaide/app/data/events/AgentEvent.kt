@@ -179,3 +179,45 @@ data class AgentStatusChangedPayload(
 data class FirstAgentPairedPayload(
     val agent_id: String,
 )
+
+/**
+ * `session.attention` on the user-events channel: a wake notice that every
+ * paired computer sends and the relay reads, which stamps `agent_id` from the
+ * agent's tunnel. Only these fields are read: a title, a workspace or a kind
+ * that an agent in compatible mode still adds is never decoded.
+ */
+@Serializable
+data class SessionAttentionUserEvent(
+    val session_id: String,
+    val reason: String,
+    val agent_id: String,
+    val request_id: String? = null,
+    val request_tool_kind: String? = null,
+)
+
+/**
+ * `session.attention_cleared` on the user-events channel: the attention a
+ * `session.attention` announced is over (answered, or the session is gone).
+ */
+@Serializable
+data class SessionAttentionClearedUserEvent(
+    val session_id: String,
+    val agent_id: String,
+)
+
+/**
+ * An attention change of any computer, from the user-events channel. One
+ * stream for both kinds keeps their order: a clear must not overtake the
+ * alert it removes, nor the next alert of the same session.
+ */
+sealed interface AttentionUserEvent {
+    val agentId: String
+    val sessionId: String
+
+    data class Raised(val event: SessionAttentionUserEvent) : AttentionUserEvent {
+        override val agentId: String get() = event.agent_id
+        override val sessionId: String get() = event.session_id
+    }
+
+    data class Cleared(override val agentId: String, override val sessionId: String) : AttentionUserEvent
+}

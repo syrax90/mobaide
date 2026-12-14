@@ -142,7 +142,8 @@ class SessionConfig:
     # Auto Scan sets it for the issue worktree it made.
     worktree_branch: str | None = None
     # The workspace that owns the worktree when ``project_name`` is not set
-    # (Auto Scan sessions launch without one). Agent-side only, never sent.
+    # (Auto Scan sessions launch without one). Clients group the session
+    # under it.
     worktree_workspace: str | None = None
     # Seconds after spawn before flagging a near-silent session (< STARTUP_STALL_MIN_BYTES)
     # as stalled, almost always an invisible macOS file-access (TCC) modal. ``None``
@@ -229,7 +230,9 @@ class SessionInfo:
     # (see ``SessionConfig.worktree_branch``); ``None`` otherwise. Clients offer
     # to remove the worktree and this branch when the session stops.
     worktree_branch: str | None = None
-    # See ``SessionConfig.worktree_workspace``; not part of the wire DTO.
+    # See ``SessionConfig.worktree_workspace``. Clients group a session that
+    # names no ``project_name`` under this workspace, because its worktree
+    # folder lies outside the workspace folder.
     worktree_workspace: str | None = None
 
 
@@ -441,4 +444,5 @@ def session_to_wire_dict(info: SessionInfo) -> dict[str, Any]:
         "ui": info.ui,
         "activity": info.activity,
         "worktree_branch": info.worktree_branch,
+        "worktree_workspace": info.worktree_workspace,
     }

@@ -138,6 +138,25 @@
         "title": "AdsWithdrawRequest",
         "type": "object"
       },
+      "AgentOrderRequest": {
+        "description": "The user's whole order of their agents, first to last. IDs the user\ndoes not own are skipped; owned agents it does not name list after the\nothers, newest first.",
+        "properties": {
+          "agent_ids": {
+            "items": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Agent Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "agent_ids"
+        ],
+        "title": "AgentOrderRequest",
+        "type": "object"
+      },
       "AgentSummary": {
         "description": "Agent listing response \u2014 no token.",
         "properties": {
@@ -2443,6 +2462,52 @@
           }
         },
         "summary": "Create Agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/order": {
+      "put": {
+        "description": "Replace the user's order of their agents; answers with the list in\nthe new order. A change is pushed as ``agent_order.updated`` to the\nuser's devices.",
+        "operationId": "set_agent_order_api_agents_order_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentOrderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentSummary"
+                  },
+                  "title": "Response Set Agent Order Api Agents Order Put",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Agent Order",
         "tags": [
           "agents"
         ]

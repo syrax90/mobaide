@@ -56,6 +56,11 @@ export const sessionResponseSchema = z.looseObject({
   /** Local branch of the worktree the agent made for the session; absent otherwise. */
   worktree_branch: optionalWireString(),
   /**
+   * Workspace that owns the worktree an Auto Scan session runs in; absent
+   * otherwise. The worktree folder lies outside the workspace folder.
+   */
+  worktree_workspace: optionalWireString(),
+  /**
    * Chat sessions waiting on one plain tool permission; absent otherwise.
    * A malformed value reads as absent rather than dropping the row.
    */

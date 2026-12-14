@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE INDEX IF NOT EXISTS idx_users_ad_attribution_sig
     ON users(ad_attribution_sig) WHERE ad_attribution_sig IS NOT NULL;
 
+-- agents.sort_position is the order the owner gave their agents (0 first);
+-- NULL lists after every placed agent, newest first. Only PUT
+-- /api/agents/order sets it.
 CREATE TABLE IF NOT EXISTS agents (
     agent_id               TEXT PRIMARY KEY,
     name                   TEXT NOT NULL,
@@ -68,6 +71,7 @@ CREATE TABLE IF NOT EXISTS agents (
     agent_version          TEXT,
     agent_protocol_version INTEGER,
     supports_uninstall     INTEGER NOT NULL DEFAULT 0,
+    sort_position          INTEGER,
     supports_device_orders INTEGER NOT NULL DEFAULT 0,
     supports_approval_tickets INTEGER NOT NULL DEFAULT 0,
     strict_mode            INTEGER NOT NULL DEFAULT 0
@@ -903,6 +907,17 @@ class Database:
             await self._conn.execute("PRAGMA user_version = 26")
 
         if version < 27:
+            # Additive: agents.sort_position (the owner's order of their
+            # agents in the apps).
+            col_cursor = await self._conn.execute("PRAGMA table_info(agents)")
+            agent_cols = {r[1] for r in await col_cursor.fetchall()}
+            if agent_cols and "sort_position" not in agent_cols:
+                await self._conn.execute(
+                    "ALTER TABLE agents ADD COLUMN sort_position INTEGER"
+                )
+            await self._conn.execute("PRAGMA user_version = 27")
+
+        if version < 28:
             # Additive: whether the build that last connected takes secure
             # channel device orders (PROTOCOL.md, device management).
             col_cursor = await self._conn.execute("PRAGMA table_info(agents)")
@@ -912,9 +927,9 @@ class Database:
                     "ALTER TABLE agents ADD COLUMN "
                     "supports_device_orders INTEGER NOT NULL DEFAULT 0"
                 )
-            await self._conn.execute("PRAGMA user_version = 27")
+            await self._conn.execute("PRAGMA user_version = 28")
 
-        if version < 28:
+        if version < 29:
             # Additive: whether the build that last connected reads approval
             # tickets (PROTOCOL.md, "Secure channel approval ticket").
             col_cursor = await self._conn.execute("PRAGMA table_info(agents)")
@@ -924,9 +939,9 @@ class Database:
                     "ALTER TABLE agents ADD COLUMN "
                     "supports_approval_tickets INTEGER NOT NULL DEFAULT 0"
                 )
-            await self._conn.execute("PRAGMA user_version = 28")
+            await self._conn.execute("PRAGMA user_version = 29")
 
-        if version < 29:
+        if version < 30:
             # Additive: the secure channel mode that the agent last reported
             # (PROTOCOL.md, "Secure channel strict mode").
             col_cursor = await self._conn.execute("PRAGMA table_info(agents)")
@@ -936,7 +951,7 @@ class Database:
                     "ALTER TABLE agents ADD COLUMN "
                     "strict_mode INTEGER NOT NULL DEFAULT 0"
                 )
-            await self._conn.execute("PRAGMA user_version = 29")
+            await self._conn.execute("PRAGMA user_version = 30")
 
         await self._conn.commit()
 
@@ -1429,13 +1444,30 @@ class Database:
         return users
 
     async def list_agents_for_user(self, user_id: str) -> list[dict]:
-        """List agents owned by a specific user."""
+        """List agents owned by a specific user, in the owner's order: placed
+        agents by position, then the unplaced ones newest first."""
         cursor = await self.conn.execute(
             f"SELECT {self._AGENT_COLUMNS} "
-            "FROM agents WHERE owner_user_id = ? ORDER BY created_at DESC",
+            "FROM agents WHERE owner_user_id = ? "
+            "ORDER BY sort_position IS NULL, sort_position, created_at DESC",
             (user_id,),
         )
         return [dict(row) async for row in cursor]
+
+    async def set_agent_order(self, user_id: str, agent_ids: list[str]) -> None:
+        """Place the owner's agents in the order of ``agent_ids``, in one
+        transaction. An ID the user does not own is skipped; an owned agent
+        the list does not name loses its place and lists after the others."""
+        await self.conn.execute(
+            "UPDATE agents SET sort_position = NULL WHERE owner_user_id = ?",
+            (user_id,),
+        )
+        await self.conn.executemany(
+            "UPDATE agents SET sort_position = ? "
+            "WHERE agent_id = ? AND owner_user_id = ?",
+            [(index, agent_id, user_id) for index, agent_id in enumerate(agent_ids)],
+        )
+        await self.conn.commit()
 
     async def get_agent(self, agent_id: str) -> dict | None:
         cursor = await self.conn.execute(

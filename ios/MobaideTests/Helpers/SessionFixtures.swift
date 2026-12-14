@@ -201,6 +201,13 @@ final class RecordingAgentStatusApplier: AgentStatusApplying, @unchecked Sendabl
     func clear() async {
         lock.withLock { clearCountStorage += 1 }
     }
+
+    private var ordersStorage: [[String]] = []
+    var orders: [[String]] { lock.withLock { ordersStorage } }
+
+    func applyAgentOrder(_ agentIds: [String]) async {
+        lock.withLock { ordersStorage.append(agentIds) }
+    }
 }
 
 final class RecordingTemplateSync: TemplateSyncApplying, @unchecked Sendable {

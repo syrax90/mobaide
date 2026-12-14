@@ -569,6 +569,7 @@ class TestHandleRequestEventsSnapshot:
         sess_info.ui = "terminal"
         sess_info.activity = None
         sess_info.worktree_branch = None
+        sess_info.worktree_workspace = None
         sess_info.attention_request = None
         mock_session_manager.list_sessions = MagicMock(return_value=[sess_info])
 
@@ -601,6 +602,7 @@ class TestHandleRequestEventsSnapshot:
                     "ui": "terminal",
                     "activity": None,
                     "worktree_branch": None,
+                    "worktree_workspace": None,
                     "attention_request": None,
                 },
             ],
@@ -662,6 +664,7 @@ class TestHandleRequestEventsSnapshot:
         sess_info.ui = "terminal"
         sess_info.activity = None
         sess_info.worktree_branch = None
+        sess_info.worktree_workspace = None
         sess_info.attention_request = None
         mock_session_manager.list_sessions = MagicMock(return_value=[sess_info])
 
@@ -697,6 +700,7 @@ class TestHandleRequestEventsSnapshot:
                 "ui": "terminal",
                 "activity": None,
                 "worktree_branch": None,
+                "worktree_workspace": None,
                 "attention_request": None,
             },
         ]
@@ -1683,6 +1687,160 @@ class TestForwardEvents:
         assert ws.send.await_count == 1
         ch, _, _ = decode(ws.send.call_args_list[0][0][0])
         assert ch == CH_EVENTS
+
+    async def test_cleared_attention_sends_exactly_one_cleared_user_event(
+        self, client, mock_event_bus
+    ):
+        ws = AsyncMock()
+        events = mock_event_bus.subscribe.return_value
+        fwd = asyncio.create_task(client._forward_events(ws))
+        events.put_nowait(
+            AgentEvent(
+                type="session.attention",
+                payload={"session": _attention_session_wire()},
+            )
+        )
+        cleared_row = {"session": _attention_session_wire(attention=None)}
+        # The fan-out publishes the row again on later changes: still one clear.
+        for _ in range(2):
+            events.put_nowait(AgentEvent(type="session.updated", payload=cleared_row))
+        await _wait_until(lambda: ws.send.await_count >= 5)
+        await asyncio.sleep(0)
+        fwd.cancel()
+        await asyncio.gather(fwd, return_exceptions=True)
+
+        assert [c["kind"] for c in _control_frames(ws)] == [
+            "session.attention",
+            "session.attention_cleared",
+        ]
+        assert _control_frames(ws)[1] == {
+            "type": "user_event",
+            "kind": "session.attention_cleared",
+            "payload": {"session_id": "s1"},
+        }
+
+    async def test_clear_without_announced_attention_sends_nothing(
+        self, client, mock_event_bus
+    ):
+        event = AgentEvent(
+            type="session.updated",
+            payload={"session": _attention_session_wire(attention=None)},
+        )
+        ws = await self._run_forward(client, mock_event_bus, event)
+
+        assert ws.send.await_count == 1
+        assert _control_frames(ws) == []
+
+    async def test_removed_session_clears_only_its_announced_attention(
+        self, client, mock_event_bus
+    ):
+        ws = AsyncMock()
+        events = mock_event_bus.subscribe.return_value
+        fwd = asyncio.create_task(client._forward_events(ws))
+        for sid in ("s1", "s2"):
+            events.put_nowait(
+                AgentEvent(
+                    type="session.attention",
+                    payload={"session": _attention_session_wire(session_id=sid)},
+                )
+            )
+        # The complete list: s1 is gone, s2 still waits for the user.
+        events.put_nowait(
+            AgentEvent(
+                type="sessions.changed",
+                payload={"sessions": [_attention_session_wire(session_id="s2")]},
+            )
+        )
+        await _wait_until(lambda: len(_control_frames(ws)) >= 3)
+        await asyncio.sleep(0)
+        fwd.cancel()
+        await asyncio.gather(fwd, return_exceptions=True)
+
+        cleared = [
+            c["payload"] for c in _control_frames(ws)
+            if c["kind"] == "session.attention_cleared"
+        ]
+        assert cleared == [{"session_id": "s1"}]
+
+    async def test_clear_missed_while_tunnel_down_goes_out_on_next_tunnel(
+        self, client, mock_event_bus, mock_session_manager
+    ):
+        events = mock_event_bus.subscribe.return_value
+        first = AsyncMock()
+        fwd = asyncio.create_task(client._forward_events(first))
+        for sid in ("s1", "s2", "s3"):
+            events.put_nowait(
+                AgentEvent(
+                    type="session.attention",
+                    payload={"session": _attention_session_wire(session_id=sid)},
+                )
+            )
+        await _wait_until(lambda: len(_control_frames(first)) >= 3)
+        # The tunnel drops just as s3's clear goes out: that send fails.
+        def lose_control_frames(frame):
+            if decode(frame)[0] == CH_CONTROL:
+                raise ConnectionError("tunnel lost")
+
+        first.send.side_effect = lose_control_frames
+        events.put_nowait(
+            AgentEvent(
+                type="session.updated",
+                payload={"session": _attention_session_wire(session_id="s3", attention=None)},
+            )
+        )
+        await asyncio.gather(fwd, return_exceptions=True)
+
+        # While no tunnel was up: s1 was answered, s2 still waits, s3 too
+        # cleared (its clear above never left).
+        mock_session_manager.list_sessions = MagicMock(
+            return_value=[
+                _session_info("s1", attention=None),
+                _session_info("s2", attention="awaiting_permission"),
+                _session_info("s3", attention=None),
+            ]
+        )
+        second = AsyncMock()
+        fwd = asyncio.create_task(client._forward_events(second))
+        await _wait_until(lambda: len(_control_frames(second)) >= 2)
+        events.put_nowait(
+            AgentEvent(
+                type="session.updated",
+                payload={"session": _attention_session_wire(session_id="s2", attention=None)},
+            )
+        )
+        await _wait_until(lambda: len(_control_frames(second)) >= 3)
+        await asyncio.sleep(0)
+        fwd.cancel()
+        await asyncio.gather(fwd, return_exceptions=True)
+
+        assert [c["payload"]["session_id"] for c in _control_frames(second)] == [
+            "s1", "s3", "s2",
+        ]
+        assert {c["kind"] for c in _control_frames(second)} == {
+            "session.attention_cleared"
+        }
+
+
+def _control_frames(ws) -> list[dict]:
+    """The CH_CONTROL messages a fake tunnel received, parsed, in order."""
+    frames = []
+    for call in ws.send.await_args_list:
+        channel, _, payload = decode(call.args[0])
+        if channel == CH_CONTROL:
+            frames.append(json.loads(payload))
+    return frames
+
+
+def _session_info(session_id: str, attention: str | None) -> SessionInfo:
+    return SessionInfo(
+        session_id=session_id,
+        state=SessionState.RUNNING,
+        created_at=datetime(2026, 7, 9, 10, 0, 0, tzinfo=timezone.utc),
+        pid=123,
+        command=["claude"],
+        cwd="/tmp/proj",
+        attention=attention,
+    )
 
 
 class _PlaintextPumps:
@@ -3455,12 +3613,12 @@ class TestProxySessionsWireShape:
         assert len(body) == 2
 
         a, b = body
-        # Canonical 12-key shape, in any order — locks down session_to_wire_dict.
+        # Canonical shape, in any order — locks down session_to_wire_dict.
         expected_keys = {
             "session_id", "state", "created_at", "pid",
             "command", "cwd", "title", "project_name", "kind",
             "kind_label", "attention", "exit_reason", "ui", "activity", "worktree_branch",
-            "attention_request",
+            "worktree_workspace", "attention_request",
         }
         assert set(a.keys()) == expected_keys
         assert set(b.keys()) == expected_keys
@@ -3516,12 +3674,12 @@ class TestProxySessionsWireShape:
         body = result["body"]
         assert isinstance(body, dict)
 
-        # Canonical 12-key shape — the consolidation contract.
+        # Canonical shape — the consolidation contract.
         assert set(body.keys()) == {
             "session_id", "state", "created_at", "pid",
             "command", "cwd", "title", "project_name", "kind",
             "kind_label", "attention", "exit_reason", "ui", "activity", "worktree_branch",
-            "attention_request",
+            "worktree_workspace", "attention_request",
         }
         # The two new fields are present (even when title is None at create).
         assert body["title"] is None
@@ -4123,6 +4281,7 @@ class TestHandleProxyRequestCodex:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -4513,6 +4672,7 @@ class TestHandleProxyRequestAntigravity:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -4836,6 +4996,7 @@ class TestHandleProxyRequestCopilot:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -5032,6 +5193,7 @@ class TestHandleProxyRequestCursor:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -5196,6 +5358,7 @@ class TestHandleProxyRequestJunie:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -5541,6 +5704,7 @@ class TestHandleProxyRequestPi:
             info.ui = "terminal"
             info.activity = None
             info.worktree_branch = None
+            info.worktree_workspace = None
             info.attention_request = None
             s.to_info = MagicMock(return_value=info)
             return s
@@ -5823,6 +5987,85 @@ class TestSessionCreateRunsAside:
         await client.stop()
 
         await _wait_until(lambda: creates.cancelled == 2)
+
+
+class _SlowStops:
+    """``SessionManager.stop_session`` stand-in that holds every stop until
+    ``opened`` is set, the way a shell that ignored SIGTERM held its stop for
+    the whole grace period."""
+
+    def __init__(self) -> None:
+        self.opened = asyncio.Event()
+        self.entered: list[str] = []
+        self.finished: list[str] = []
+        self.cancelled = 0
+
+    async def __call__(self, session_id: str, force: bool = False) -> None:
+        self.entered.append(session_id)
+        try:
+            await self.opened.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        self.finished.append(session_id)
+
+
+def _proxy_request(request_id: str, method: str, path: str) -> bytes:
+    return json.dumps({
+        "type": "proxy_request", "request_id": request_id, "method": method, "path": path,
+    }).encode()
+
+
+class TestSessionStopRunsAside:
+    """A stop waits for its child to exit. Run inline behind the proxy lock,
+    17 stops at once took 35 s, and every other request waited behind them."""
+
+    @pytest.fixture
+    async def tunnel(self, client, mock_session_manager):
+        stops = _SlowStops()
+        mock_session_manager.stop_session = stops
+        mock_session_manager.list_sessions = MagicMock(return_value=[])
+        ws = AsyncMock()
+        client._ws = ws
+        yield client, ws, stops
+        stops.opened.set()
+        await asyncio.gather(*client._session_stop_tasks)
+        await client.stop()
+
+    async def test_slow_stops_run_side_by_side_and_other_requests_answer_meanwhile(
+        self, tunnel,
+    ):
+        client, ws, stops = tunnel
+        for i in range(3):
+            frame = _proxy_request(f"r-{i}", "DELETE", f"/api/sessions/s{i}")
+            await asyncio.wait_for(client._handle_control(frame, ws), 1)
+        await _wait_until(lambda: len(stops.entered) == 3)
+
+        list_frame = _proxy_request("r-list", "GET", "/api/sessions")
+        await asyncio.wait_for(client._handle_control(list_frame, ws), 1)
+        assert [(r["request_id"], r["status"]) for r in _control_replies(ws)] == [
+            ("r-list", 200),
+        ]
+
+        stops.opened.set()
+        await _wait_until(lambda: len(_control_replies(ws)) == 4)
+        assert sorted((r["request_id"], r["status"]) for r in _control_replies(ws)[1:]) == [
+            ("r-0", 204), ("r-1", 204), ("r-2", 204),
+        ]
+
+    async def test_shutting_the_relay_down_lets_a_started_stop_finish(self, tunnel):
+        # The manager removes the session before it signals the child, so a
+        # stop cancelled here would leave the child running out of its reach.
+        client, ws, stops = tunnel
+        frame = _proxy_request("r-1", "DELETE", "/api/sessions/s1")
+        await asyncio.wait_for(client._handle_control(frame, ws), 1)
+        await _wait_until(lambda: stops.entered == ["s1"])
+
+        await client.stop()
+        stops.opened.set()
+        await asyncio.gather(*client._session_stop_tasks, return_exceptions=True)
+
+        assert (stops.cancelled, stops.finished) == (0, ["s1"])
 
 
 class _SlowWarmup:

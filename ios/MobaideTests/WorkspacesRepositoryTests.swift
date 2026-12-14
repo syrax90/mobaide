@@ -129,4 +129,69 @@ final class WorkspacesRepositoryTests: XCTestCase {
             XCTFail("unexpected error \(error)")
         }
     }
+
+    func testReorderWritesTheAgentsAnswerIntoTheListWithoutWaitingForTheEcho() async throws {
+        let repo = makeRESTRepo()
+        StubURLProtocol.enqueue(status: 200, body: "[\(workspace("b")),\(workspace("a"))]")
+
+        let saved = try await repo.reorderWorkspaces(["b", "a"])
+
+        XCTAssertEqual(saved.map(\.name), ["b", "a"])
+        XCTAssertEqual(repo.currentWorkspaces.map(\.name), ["b", "a"])
+        let body = try JSONDecoder().decode(WorkspaceOrderRequest.self, from: StubURLProtocol.bodies[0])
+        XCTAssertEqual(body.names, ["b", "a"])
+    }
+
+    /// Saves `b, a` over `a, b`, lands `snapshots` while the PATCH is out, then
+    /// lets the answer back; returns the list the repository holds after it.
+    private func listAfterALateReorderAnswer(snapshots: [[String]]) async throws -> [String] {
+        let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
+        let factory = FakeWebSocketTransportFactory()
+        let bus = AgentEventBus(
+            webSocketFactory: WebSocketCoreFactory.live(transportFactory: factory, sleeper: RecordingSleeper()),
+            sessionManager: harness.sessionManager,
+            tokenStore: harness.tokenStore
+        )
+        let agentAPI = AgentAPI(
+            baseURL: { "http://agent.example.com" },
+            tokens: FakeAgentTokens(token: AgentToken(value: "tok")),
+            client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+        )
+        let repo = WorkspacesRepository(agentAPI: agentAPI, agentEventBus: bus, sessionManager: harness.sessionManager)
+        repo.start()
+        await bus.start()
+        let connection = try await factory.connection(1)
+        connection.emit(.opened)
+        connection.emit(.text(workspacesChanged(["a", "b"])))
+        _ = await waitFor(repo) { $0.map(\.name) == ["a", "b"] }
+
+        StubURLProtocol.hold = { $0.httpMethod == "PATCH" }
+        StubURLProtocol.enqueue(status: 200, body: "[\(workspace("b")),\(workspace("a"))]")
+        let save = Task { try await repo.reorderWorkspaces(["b", "a"]) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !StubURLProtocol.requests.contains(where: { $0.httpMethod == "PATCH" }), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        for names in snapshots {
+            connection.emit(.text(workspacesChanged(names)))
+            _ = await waitFor(repo) { $0.map(\.name) == names }
+        }
+        StubURLProtocol.releaseHeld()
+        _ = try await save.value
+        return repo.currentWorkspaces.map(\.name)
+    }
+
+    func testAReorderAnswerDoesNotOverwriteASnapshotThatLandedWhileItWasInFlight() async throws {
+        // The save's echo, then `c` created on another device: both are newer
+        // than the answer still on its way back.
+        let shown = try await listAfterALateReorderAnswer(snapshots: [["b", "a"], ["b", "a", "c"]])
+        XCTAssertEqual(shown, ["b", "a", "c"], "a late answer must not drop the newer snapshot")
+    }
+
+    func testAReorderAnswerDoesNotUndoANewerSnapshotThatMatchesTheListBeforeTheSave() async throws {
+        // The save's echo, then a move back to `a, b` (a later drop, or another
+        // device): the agent holds `a, b` now, so the answer `b, a` is stale.
+        let shown = try await listAfterALateReorderAnswer(snapshots: [["b", "a"], ["a", "b"]])
+        XCTAssertEqual(shown, ["a", "b"], "a late answer must not undo a newer snapshot")
+    }
 }

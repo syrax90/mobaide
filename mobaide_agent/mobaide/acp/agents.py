@@ -87,7 +87,7 @@ CLAUDE_ADAPTER = NpmAdapter(
     "@agentclientprotocol/claude-agent-acp", "0.110.1", "claude-agent-acp", "2026-11-24T00:00:00Z"
 )
 CODEX_ADAPTER = NpmAdapter(
-    "@agentclientprotocol/codex-acp", "2.7.0", "codex-acp", "2026-11-17T00:00:00Z"
+    "@agentclientprotocol/codex-acp", "2.13.0", "codex-acp", "2026-12-03T00:00:00Z"
 )
 CLAUDE_ACP_PACKAGE = CLAUDE_ADAPTER.spec
 CLAUDE_ACP_BIN = CLAUDE_ADAPTER.bin_name
@@ -306,6 +306,7 @@ class ChatLaunchPlan:
     # ``session/fork`` keeps the conversation up to a chosen answer (see
     # :mod:`.fork`). An agent may advertise ``fork`` and still copy the whole
     # conversation (OpenCode does): only agents known to read the point say so.
+    # The others offer only the latest finished answer, where their copy ends.
     fork_at_answer: bool = False
     # ``session/fork`` runs in a process of its own that exits once the fork
     # is made. Codex keeps every thread its app-server opened locked to that

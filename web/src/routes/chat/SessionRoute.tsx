@@ -15,6 +15,7 @@ import {
 import { agentEventsChannelName } from '../../realtime/channels';
 import { useVisibleSessionStore } from '../../stores/visibleSessionStore';
 import { AgentBlockNotice, useAgentBlock, useApprovalDialog } from '../agents/AgentEncryption';
+import { OnlineAgentChannels } from '../terminal/OnlineAgentChannels';
 import { useSessionRow } from '../terminal/useSessionRow';
 
 // Both lazy: xterm and its WebGL addon must not ride along for a chat session.
@@ -56,6 +57,7 @@ export function SessionRoute() {
   }
   return (
     <>
+      <OnlineAgentChannels />
       <SessionUiSwitch
         agentId={agentId}
         sessionId={sessionId}

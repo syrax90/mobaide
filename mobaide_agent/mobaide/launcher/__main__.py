@@ -59,6 +59,11 @@ ROLLBACK_THRESHOLD = 3
 ROLLBACK_WINDOW_SECONDS = 60.0
 JOURNAL_KEEP_LINES = 100
 JOURNAL_NAME = ".boot_journal"
+# Version the launcher last rolled back from; the updater's automatic path will
+# not stage it again, or the rollback would never hold.
+# Keep in sync with mobaide.agent.updater.InstallLayout.rolled_back_from_file
+# (this module is import-isolated).
+ROLLED_BACK_FROM_NAME = "rolled_back_from"
 
 # Superseded releases are GC'd on boot, keeping the current version plus the
 # rollback target. The floor of 2 keeps the crash-loop rollback heuristic
@@ -124,6 +129,14 @@ def _read_current_version(prefix: Path) -> str | None:
 def _write_current_version(prefix: Path, version: str) -> None:
     """Atomically rewrite ``<prefix>/current_version`` (tmp + ``os.replace``)."""
     target = prefix / "current_version"
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    tmp.write_text(version + "\n", encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def _write_rolled_back_from(prefix: Path, version: str) -> None:
+    """Atomically record ``version`` in ``<prefix>/rolled_back_from``."""
+    target = prefix / ROLLED_BACK_FROM_NAME
     tmp = target.with_suffix(target.suffix + ".tmp")
     tmp.write_text(version + "\n", encoding="utf-8")
     os.replace(tmp, target)
@@ -563,6 +576,13 @@ def main() -> None:
                     f"crashed {ROLLBACK_THRESHOLD}+ times in "
                     f"{ROLLBACK_WINDOW_SECONDS:.0f}s; rolling back to {rollback}\n"
                 )
+                try:
+                    _write_rolled_back_from(prefix, version)
+                except OSError as exc:
+                    sys.stderr.write(
+                        f"mobaide-agent-launcher: cannot record the rollback "
+                        f"from {version}; the updater may install it again: {exc}\n"
+                    )
                 version = rollback
 
     _prune_old_releases(prefix, version)

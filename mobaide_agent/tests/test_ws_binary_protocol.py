@@ -250,18 +250,19 @@ class TestInputFrame:
         backend exactly as-sent — no LF substitution, no UTF-8 round-trip."""
         sid = _create_session(test_client, auth_token)
 
-        # Patch the live session's backend.write to capture bytes.
+        # Capture what the live session writes to its PTY, on the thread and
+        # the readiness I/O path alike (``PTY_IO_MODE``).
         manager = test_client.app.state.session_manager
         session = manager._sessions[sid]
         captured: list[bytes] = []
-        original_write = session._backend.write
+        original_write = session._write_pty
 
-        def _capture(data):
+        async def _capture(data):
             captured.append(data)
             # Don't actually write — avoids confusing the shell during the
             # rest of the test run.
 
-        session._backend.write = _capture  # type: ignore[method-assign]
+        session._write_pty = _capture  # type: ignore[method-assign]
 
         try:
             with test_client.websocket_connect(
@@ -272,9 +273,9 @@ class TestInputFrame:
                 ws.send_bytes(b"i" + payload)
                 _wait_for_writes(captured, 1)
         finally:
-            session._backend.write = original_write  # type: ignore[method-assign]
+            session._write_pty = original_write  # type: ignore[method-assign]
 
-        assert captured, "input frame did not reach backend.write"
+        assert captured, "input frame did not reach the PTY write"
         # The first capture must be byte-equal to the payload — no LF
         # substitution, no UTF-8 mangling.
         assert captured[0] == payload
@@ -293,12 +294,12 @@ class TestExecuteFrame:
         manager = test_client.app.state.session_manager
         session = manager._sessions[sid]
         captured: list[bytes] = []
-        original_write = session._backend.write
+        original_write = session._write_pty
 
-        def _capture(data):
+        async def _capture(data):
             captured.append(data)
 
-        session._backend.write = _capture  # type: ignore[method-assign]
+        session._write_pty = _capture  # type: ignore[method-assign]
 
         try:
             with test_client.websocket_connect(
@@ -309,7 +310,7 @@ class TestExecuteFrame:
                 ws.send_bytes(b"x" + payload)
                 _wait_for_writes(captured, 3)
         finally:
-            session._backend.write = original_write  # type: ignore[method-assign]
+            session._write_pty = original_write  # type: ignore[method-assign]
 
         assert len(captured) == 3, (
             f"expected 3 writes (Ctrl+C + command + CR), got {len(captured)}"
@@ -332,12 +333,12 @@ class TestExecuteFrame:
         manager = test_client.app.state.session_manager
         session = manager._sessions[sid]
         captured: list[bytes] = []
-        original_write = session._backend.write
+        original_write = session._write_pty
 
-        def _capture(data):
+        async def _capture(data):
             captured.append(data)
 
-        session._backend.write = _capture  # type: ignore[method-assign]
+        session._write_pty = _capture  # type: ignore[method-assign]
 
         try:
             with test_client.websocket_connect(
@@ -348,7 +349,7 @@ class TestExecuteFrame:
                 ws.send_bytes(b"x")
                 time.sleep(0.5)
         finally:
-            session._backend.write = original_write  # type: ignore[method-assign]
+            session._write_pty = original_write  # type: ignore[method-assign]
 
         assert captured == [], (
             "empty execute frame must not trigger any write, "
@@ -367,12 +368,12 @@ class TestSubmitFrame:
         manager = test_client.app.state.session_manager
         session = manager._sessions[sid]
         captured: list[bytes] = []
-        original_write = session._backend.write
+        original_write = session._write_pty
 
-        def _capture(data):
+        async def _capture(data):
             captured.append(data)
 
-        session._backend.write = _capture  # type: ignore[method-assign]
+        session._write_pty = _capture  # type: ignore[method-assign]
         # A readline-style reader, whatever state the real shell is in.
         session._backend.line_clear_keys = lambda: None  # type: ignore[method-assign]
 
@@ -385,7 +386,7 @@ class TestSubmitFrame:
                 ws.send_bytes(b"m" + payload)
                 _wait_for_writes(captured, 2)
         finally:
-            session._backend.write = original_write  # type: ignore[method-assign]
+            session._write_pty = original_write  # type: ignore[method-assign]
 
         assert len(captured) == 2, (
             f"expected 2 writes (payload + CR), got {len(captured)}"
@@ -403,12 +404,12 @@ class TestSubmitFrame:
         manager = test_client.app.state.session_manager
         session = manager._sessions[sid]
         captured: list[bytes] = []
-        original_write = session._backend.write
+        original_write = session._write_pty
 
-        def _capture(data):
+        async def _capture(data):
             captured.append(data)
 
-        session._backend.write = _capture  # type: ignore[method-assign]
+        session._write_pty = _capture  # type: ignore[method-assign]
 
         try:
             with test_client.websocket_connect(
@@ -418,7 +419,7 @@ class TestSubmitFrame:
                 ws.send_bytes(b"m")
                 time.sleep(0.5)
         finally:
-            session._backend.write = original_write  # type: ignore[method-assign]
+            session._write_pty = original_write  # type: ignore[method-assign]
 
         assert captured == [], (
             "empty submit frame must not trigger any write, "

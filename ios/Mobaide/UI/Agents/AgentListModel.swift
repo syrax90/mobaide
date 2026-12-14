@@ -108,6 +108,7 @@ final class AgentListModel {
     private let makeDeviceLink: (@MainActor () -> DeviceLinkModel)?
     /// `GET /api/devices` of the account, for the pairing result.
     private let listAccountDevices: (@Sendable () async throws -> [DeviceResponse])?
+    private let autoResumeClaim: AutoResumeClaim?
     private let relayServerURL: String
     private let sleeper: any Sleeper
     private let now: @Sendable () -> Date
@@ -124,6 +125,7 @@ final class AgentListModel {
         makeDeviceApproval: (@MainActor () -> DeviceApprovalModel)? = nil,
         makeDeviceLink: (@MainActor () -> DeviceLinkModel)? = nil,
         listAccountDevices: (@Sendable () async throws -> [DeviceResponse])? = nil,
+        autoResumeClaim: AutoResumeClaim? = nil,
         relayServerURL: String = AppConfig.centralServerURL,
         sleeper: any Sleeper = ContinuousSleeper(),
         now: @escaping @Sendable () -> Date = { Date() }
@@ -133,6 +135,7 @@ final class AgentListModel {
         self.makeDeviceApproval = makeDeviceApproval
         self.makeDeviceLink = makeDeviceLink
         self.listAccountDevices = listAccountDevices
+        self.autoResumeClaim = autoResumeClaim
         self.relayServerURL = relayServerURL
         self.agentRepository = agentRepository
         self.authRepository = authRepository
@@ -200,6 +203,9 @@ final class AgentListModel {
             return
         }
         isConnecting = true
+        // This switch opens nothing over the new agent's sessions list, so a
+        // drawer's earlier claim must not stop that list from resuming.
+        autoResumeClaim?.clear()
         Task { [weak self] in
             guard let self else { return }
             defer { self.isConnecting = false }

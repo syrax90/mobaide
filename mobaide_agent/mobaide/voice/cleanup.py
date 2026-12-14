@@ -1,7 +1,8 @@
 """Transcript cleanup: a hidden one-shot run of the session's own CLI on its
 cheapest model — ``claude -p`` on Haiku, ``codex exec`` on Luna, ``agy`` on
-Gemini Flash. OpenCode, GitHub Copilot and Pi name no cheapest model, so
-``opencode run``, ``copilot`` and ``pi`` use the user's default model.
+a Gemini model on low thinking (Hydrogen Low today). OpenCode, GitHub
+Copilot and Pi name no cheapest model, so ``opencode run``, ``copilot`` and
+``pi`` use the user's default model.
 ``cursor-agent -p`` runs on Auto, Cursor's own default model, and ``junie``
 on Junie Lite, JetBrains' free model.
 
@@ -20,12 +21,13 @@ import shutil
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar, Literal, get_args
 
 from mobaide.agent._env_writer import atomic_write
 from mobaide.core.antigravity_auth import GEMINI_KEY_ENV
+from mobaide.core.antigravity_launcher import agy_model_name
 from mobaide.core.cli_launcher import (
     CliBinaryNotFoundError,
     prepend_path_dir,
@@ -58,7 +60,7 @@ _PI_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 
 # Used when the CLI's model list is unknown (its startup listing failed).
 CODEX_CLEANUP_MODEL = "gpt-6-luna"
-ANTIGRAVITY_CLEANUP_MODEL = "gemini-3.8-flash-low"
+ANTIGRAVITY_CLEANUP_MODEL = "gemini-4-hydrogen-low"
 
 CLEANUP_PROMPT = """\
 You clean up speech-to-text transcripts. The user is dictating a prompt for a coding agent. The user message contains one raw transcript in <transcript> tags.
@@ -99,7 +101,7 @@ _ANTIGRAVITY_KEY_SETTINGS_FILE = "antigravity-key-settings.json"
 _ANTIGRAVITY_KEY_SETTINGS = '{"toolPermission": "strict", "modelProvider": "gemini"}\n'
 # A project custom agent, found in the run's cwd. ``excludeDefaultComponents``
 # drops agy's coding-agent system prompt and built-in tools, so the rules are
-# the whole system prompt. Under the default agent, Gemini Flash sometimes
+# the whole system prompt. Under the default agent, the model sometimes
 # took a chatty transcript ("Hi, how are you?") as a message to itself and
 # ran ``ls``, which ``strict`` denied, so the cleanup failed.
 _ANTIGRAVITY_AGENT = "mobaide-voice-cleanup"
@@ -422,6 +424,14 @@ def parse_codex_result(result: CmdResult, source: str) -> str:
     return _finish(answer, source, name)
 
 
+def _antigravity_final(result: CmdResult) -> dict | None:
+    final = None
+    for event in _lines(result.stdout):
+        if event.get("event") == "result" and isinstance(event.get("result"), dict):
+            final = event["result"]
+    return final
+
+
 def parse_antigravity_result(result: CmdResult, source: str) -> str:
     """The cleaned text from one ``agy --output-format stream-json`` run, or a
     coded ``VoiceError``. An empty answer keeps ``source``."""
@@ -431,10 +441,7 @@ def parse_antigravity_result(result: CmdResult, source: str) -> str:
     stderr = result.stderr.decode("utf-8", errors="replace")
     if result.rc != 0 and "provided but not defined" in stderr:
         raise _outdated(name, "agy update")
-    final = None
-    for event in _lines(result.stdout):
-        if event.get("event") == "result" and isinstance(event.get("result"), dict):
-            final = event["result"]
+    final = _antigravity_final(result)
     if final is None:
         raise _failed(_short(stderr) or f"{name} exited with code {result.rc}.")
     if final.get("denied_actions"):
@@ -688,16 +695,71 @@ def codex_cleanup_model(models: Sequence[str] | None) -> str:
     return CODEX_CLEANUP_MODEL
 
 
-def antigravity_cleanup_model(models: Sequence[str] | None) -> str:
-    """Antigravity's cheapest model: the first Gemini Flash on low thinking.
+_ANTIGRAVITY_EFFORTS = ("low", "medium", "high", "xhigh")
+_ANTIGRAVITY_CHEAP_FAMILIES = ("hydrogen", "flash")
+_ANTIGRAVITY_PRICIER_FAMILIES = ("carbon", "argon", "neon")
 
-    ``agy models`` prints ``<slug>\\t<display name>``; older builds printed
-    the display name alone, which ``--model`` also takes.
-    """
-    names = [line.split("\t", 1)[0].strip() for line in models or ()]
-    flash = [name for name in names if "flash" in name.lower()]
-    low = [name for name in flash if name.lower().rstrip(")").endswith("low")]
-    return (low or flash or [ANTIGRAVITY_CLEANUP_MODEL])[0]
+
+def _antigravity_effort(name: str) -> int:
+    """The rank of a name's thinking level, from its last word: ``-low`` in
+    a slug, ``(Low)`` in a display name. A name without one ranks last."""
+    words = re.split(r"[\s()\-]+", name.lower().strip(" )"))
+    try:
+        return _ANTIGRAVITY_EFFORTS.index(words[-1])
+    except ValueError:
+        return len(_ANTIGRAVITY_EFFORTS)
+
+
+def antigravity_cleanup_model(models: Sequence[str] | None) -> str:
+    """Antigravity's cheapest suitable model, from ``agy models`` lines or
+    display names (``--model`` takes slugs and display names alike): the
+    first Hydrogen on low thinking, else the first Flash on low (Enterprise
+    lists), else the Hydrogen or Flash on the lowest thinking listed, else
+    any other Gemini on low (a catalog without either), else the fallback.
+    Carbon, Argon and Neon cost about twice as much; Claude and Orchestrator
+    are never picked."""
+    names = []
+    for line in models or ():
+        name = agy_model_name(line)
+        lower = name.lower()
+        if name and not name.startswith("-") and "claude" not in lower and "orchestrator" not in lower:
+            names.append(name)
+    low = [name for name in names if _antigravity_effort(name) == 0]
+    cheap = [
+        name
+        for name in names
+        if any(family in name.lower() for family in _ANTIGRAVITY_CHEAP_FAMILIES)
+        and not any(family in name.lower() for family in _ANTIGRAVITY_PRICIER_FAMILIES)
+    ]
+    for family in _ANTIGRAVITY_CHEAP_FAMILIES:
+        for name in cheap:
+            if family in name.lower() and name in low:
+                return name
+    if cheap:
+        return min(cheap, key=_antigravity_effort)
+    for name in low:
+        if "gemini" in name.lower():
+            return name
+    return ANTIGRAVITY_CLEANUP_MODEL
+
+
+_AGY_UNKNOWN_MODEL = "is not recognized as a known model"
+
+
+def _agy_listed_models(error: str) -> list[str]:
+    """The names under ``Available models:`` in agy's unknown-model error,
+    one per line indented by two spaces. The format is not a contract, so
+    anything else yields no names."""
+    lines = error.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() == "Available models:":
+            names = []
+            for item in lines[index + 1 :]:
+                if not item.startswith("  ") or not item.strip():
+                    break
+                names.append(item.strip())
+            return names
+    return []
 
 
 @dataclass(frozen=True)
@@ -734,6 +796,11 @@ class CleanupCli:
 
     def parse(self, result: CmdResult, source: str) -> str:
         raise NotImplementedError
+
+    def retry_command(self, result: CmdResult, command: CleanupCommand) -> CleanupCommand | None:
+        """A second command to run once after ``result`` failed, or None.
+        Called on the worker thread, so it must not block."""
+        return None
 
 
 class ClaudeCleanup(CleanupCli):
@@ -871,6 +938,27 @@ class AntigravityCleanup(CleanupCli):
 
     def parse(self, result: CmdResult, source: str) -> str:
         return parse_antigravity_result(result, source)
+
+    def retry_command(self, result: CmdResult, command: CleanupCommand) -> CleanupCommand | None:
+        """agy rejects an unknown ``--model`` before it calls any model and
+        lists the ones it knows; retry once on a pick from that list. This
+        covers a cached list gone stale and the fallback name gone away."""
+        if result.timed_out:
+            return None
+        final = _antigravity_final(result)
+        if final is None or final.get("status") != "ERROR":
+            return None
+        error = final.get("error")
+        if not isinstance(error, str) or _AGY_UNKNOWN_MODEL not in error:
+            return None
+        listed = _agy_listed_models(error)
+        model = antigravity_cleanup_model(listed)
+        if model not in listed or model == command.model:
+            return None
+        argv = list(command.argv)
+        at = argv.index("--model") + 1
+        argv[at] = model
+        return replace(command, argv=argv, model=model)
 
 
 def _opencode_config(own: str | None) -> str:
@@ -1166,8 +1254,8 @@ class TranscriptCleaner:
             # 10 s) and the run, so the answer still beats the relay's 30 s.
             try:
                 command = await asyncio.wait_for(cli.command(source), CLEANUP_TIMEOUT_SECONDS)
-                timeout = started + CLEANUP_TIMEOUT_SECONDS - time.monotonic()
-                if timeout <= 0:
+                deadline = started + CLEANUP_TIMEOUT_SECONDS
+                if deadline - time.monotonic() <= 0:
                     raise TimeoutError
             except TimeoutError as exc:
                 self._handles.discard(handle)
@@ -1179,11 +1267,11 @@ class TranscriptCleaner:
             # caller stops waiting: a cancelled request (the relay stopping, a
             # client gone) must not let more CLIs run than the cap allows.
             work = asyncio.ensure_future(
-                asyncio.to_thread(self._run_blocking, cli, command, handle, timeout)
+                asyncio.to_thread(self._run_blocking, cli, command, handle, deadline)
             )
             work.add_done_callback(lambda done: self._release(handle, done))
             try:
-                result = await asyncio.shield(work)
+                command, result = await asyncio.shield(work)
             except asyncio.CancelledError:
                 # ``ProcessHandle.cancel`` blocks in ``taskkill`` on Windows.
                 threading.Thread(target=handle.cancel, name="voice-cleanup-cancel", daemon=True).start()
@@ -1207,7 +1295,9 @@ class TranscriptCleaner:
         )
         return cleaned
 
-    def _release(self, handle: ProcessHandle, work: asyncio.Future[CmdResult]) -> None:
+    def _release(
+        self, handle: ProcessHandle, work: asyncio.Future[tuple[CleanupCommand, CmdResult]]
+    ) -> None:
         self._handles.discard(handle)
         consume_exception(work)
 
@@ -1219,10 +1309,28 @@ class TranscriptCleaner:
         await asyncio.to_thread(lambda: [handle.cancel() for handle in handles])
 
     def _run_blocking(
+        self, cli: CleanupCli, command: CleanupCommand, handle: ProcessHandle, deadline: float
+    ) -> tuple[CleanupCommand, CmdResult]:
+        """The command that ran last and its result. At most one retry, in
+        the same slot and within the same budget."""
+        self._ensure_cli_files(cli)
+        result = self._run_once(cli, command, handle, deadline - time.monotonic())
+        retry = cli.retry_command(result, command)
+        timeout = deadline - time.monotonic()
+        if retry is None or handle.cancelled or timeout <= 0:
+            return command, result
+        return retry, self._run_once(cli, retry, handle, timeout)
+
+    def _ensure_cli_files(self, cli: CleanupCli) -> None:
+        try:
+            self._ensure_files(cli.files)
+        except OSError as exc:
+            raise _failed(_short(f"Couldn't start {cli.name}: {exc}")) from exc
+
+    def _run_once(
         self, cli: CleanupCli, command: CleanupCommand, handle: ProcessHandle, timeout: float
     ) -> CmdResult:
         try:
-            self._ensure_files(cli.files)
             return self._run(
                 command.argv,
                 cwd=str(self._work_dir),

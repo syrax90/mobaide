@@ -7,6 +7,7 @@ import {
   settle,
 } from './__testing__/fakeSocket';
 import {
+  CONNECT_TIMEOUT_MS,
   WebSocketChannel,
   type ChannelEvent,
   type ChannelState,
@@ -242,6 +243,75 @@ describe('WebSocketChannel close handling', () => {
       attempt: 0,
       lastCloseCode: null,
     });
+  });
+});
+
+describe('WebSocketChannel connect deadline', () => {
+  it('closes a socket that does not open in time and reconnects through the backoff', async () => {
+    // A stalled TLS handshake or HTTP upgrade sends no event at all; Chrome
+    // waits 240 s before it gives up on its own.
+    const h = harness();
+    h.channel.connect();
+    await settle();
+    const stalled = h.sockets[0];
+    if (stalled === undefined) throw new Error('no socket was created');
+
+    expect(h.timers.runNext()).toBe(CONNECT_TIMEOUT_MS);
+
+    expect(stalled.clientCloses).toEqual([WS_CLOSE.normal]);
+    expect(h.kinds()).toEqual(['disconnected']);
+    expect(h.timers.pending.map((entry) => entry.delayMs)).toEqual([1000]);
+
+    // The stalled socket answering after all must not open the channel or arm
+    // a second reconnect.
+    stalled.accept();
+    stalled.serverClose(1006);
+
+    expect(h.kinds()).toEqual(['disconnected']);
+    expect(h.timers.pending).toHaveLength(1);
+    expect(h.channel.currentState.status).toBe('connecting');
+
+    h.timers.runNext();
+    await settle();
+    expect(h.sockets).toHaveLength(2);
+  });
+
+  it('leaves a socket that opened in time alone', async () => {
+    const h = harness();
+    const socket = await connectAndAccept(h);
+
+    while (h.timers.pending.length > 0) h.timers.runNext();
+
+    expect(socket.clientCloses).toEqual([]);
+    expect(h.kinds()).toEqual(['connected']);
+    expect(h.channel.currentState.status).toBe('connected');
+  });
+
+  it('stops the clock once the raw socket of a secure channel opens', async () => {
+    // The handshake that follows has its own timers; the connect deadline only
+    // covers what a browser cannot bound itself.
+    const secure = new FakeSocket(CHANNEL_URL);
+    let transportOpened: (() => void) | undefined;
+    const h = harness({
+      buildUrl: () =>
+        Promise.resolve({
+          url: CHANNEL_URL,
+          wrap: (_raw, opened) => {
+            transportOpened = opened;
+            return secure;
+          },
+        }),
+    });
+    h.channel.connect();
+    await settle();
+
+    transportOpened?.();
+    while (h.timers.pending.length > 0) h.timers.runNext();
+
+    expect(secure.clientCloses).toEqual([]);
+    expect(h.kinds()).toEqual([]);
+    secure.accept();
+    expect(h.kinds()).toEqual(['connected']);
   });
 });
 

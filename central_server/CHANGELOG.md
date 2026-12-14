@@ -1,5 +1,29 @@
 # central_server Changelog
 
+## [0.2.44](https://github.com/syrax90/mobaide/compare/server-v0.2.43...server-v0.2.44) (2026-12-14)
+
+
+### Features
+
+* **server,web,android,ios:** fold idle workspaces and drag-reorder the sessions tree ([#1128](https://github.com/syrax90/mobaide/issues/1128)) ([ba8ecef](https://github.com/syrax90/mobaide/commit/ba8ecef7a7b965786bc16a6bb17a3bdbe9c325f4))
+
+
+### Bug Fixes
+
+* **agent:** detect a silent relay tunnel and reconnect ([#857](https://github.com/syrax90/mobaide/issues/857)) ([#1111](https://github.com/syrax90/mobaide/issues/1111)) ([d4913eb](https://github.com/syrax90/mobaide/commit/d4913eb09223b3c0c462feda33d969c6cf2e8710))
+
+## [0.2.43](https://github.com/syrax90/mobaide/compare/server-v0.2.42...server-v0.2.43) (2026-12-11)
+
+
+### Features
+
+* **android:** notify for attention on every paired computer ([#1090](https://github.com/syrax90/mobaide/issues/1090)) ([#1096](https://github.com/syrax90/mobaide/issues/1096)) ([40ba9e3](https://github.com/syrax90/mobaide/commit/40ba9e305ba909d4693ec45a9b2b2c3866c3d1d2))
+
+
+### Bug Fixes
+
+* **agent,server,android,ios,web:** pick a listed Gemini Low model for Antigravity voice cleanup ([#1074](https://github.com/syrax90/mobaide/issues/1074)) ([#1081](https://github.com/syrax90/mobaide/issues/1081)) ([8426b1d](https://github.com/syrax90/mobaide/commit/8426b1d9f9db3462942c405f3ed3f69424550840))
+
 ## [0.2.42](https://github.com/syrax90/mobaide/compare/server-v0.2.41...server-v0.2.42) (2026-12-06)
 
 

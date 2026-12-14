@@ -1,0 +1,7 @@
+{
+  "type": "AgentOrderRequest",
+  "cases": [
+    { "name": "full", "wire": { "agent_ids": ["a1b2c3d4e5f6", "0f9e8d7c6b5a", "agent_with-dash"] } },
+    { "name": "empty", "wire": { "agent_ids": [] } }
+  ]
+}

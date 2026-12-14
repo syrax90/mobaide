@@ -887,7 +887,7 @@ class ChatViewModel @Inject constructor(
     fun markScreenVisible() {
         reviewPromptCoordinator.terminalVisitStarted()
         foregroundSessionTracker.setVisible(sessionId)
-        attentionNotifier.cancel(sessionId)
+        attentionNotifier.cancelConnected(sessionId)
         screenVisible = true
         inUse.value = screenVisible && appForeground
     }

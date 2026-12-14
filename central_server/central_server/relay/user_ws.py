@@ -30,11 +30,16 @@ of the shape ``{"type": "...", "payload": {...}}``. Current event types:
   already cascaded the type's kind-scoped saved shortcuts, so clients
   purge their local shortcut caches for ``custom_<id>`` on receipt (no
   companion ``shortcut.deleted`` events are sent)
+- ``agent_order.updated`` — payload: ``{"agent_ids": [str]}``; every agent
+  of the user in the user's new order (``PUT /api/agents/order``)
 - ``session_mode_order.updated`` — payload: ``{"order": [str], "version":
   int, "updated_at": str}``; the user's new create-session mode picker order
 - ``cloud_voice.changed`` — payload: ``{"engines": {agent_id: str}}``; the
   user's voice engine choice per agent (``cloud`` or ``local``)
 - ``session.attention`` — payload: attention push mirror (see PROTOCOL.md)
+- ``session.attention_cleared`` — payload: ``{"session_id": str, "agent_id":
+  str}``; an attention announced by ``session.attention`` is over, so
+  clients drop its alert (never pushed)
 - ``account.first_agent_paired`` — payload: ``{"agent_id": str}``; sent once
   per account, when ``_complete_pairing`` stamps ``users.first_paired_at``
   (the apps log their Firebase ``agent_paired`` conversion off it)

@@ -475,6 +475,42 @@ class ChatFramesFixtureTest {
     }
 
     @Test
+    fun retry_staysUntilAPatchClearsIt() {
+        val reducer = loaded().apply {
+            apply(batch())
+            for (name in listOf(
+                "events_remove",
+                "events_sign_in",
+                "events_background_cleared",
+                "events_limit_wait",
+                "events_limit_wait_cleared",
+                "events_subagent_running",
+                "events_subagent_done",
+                "events_prompt_suggestions",
+                "events_fork",
+            )) {
+                apply(server(name) as ChatFrame.Events)
+            }
+        }
+
+        val reduction = reducer.apply(server("events_retry") as ChatFrame.Events)
+
+        assertNull(reduction.sync)
+        val waiting = reducer.timeline!!
+        assertEquals(63L, waiting.seq)
+        assertEquals(
+            ChatRetry(2, "2026-11-07T17:05:00+00:00", ChatRetry.RATE_LIMIT, "Rate limit exceeded"),
+            waiting.state.retry,
+        )
+
+        reducer.apply(server("events_retry_cleared") as ChatFrame.Events)
+
+        val cleared = reducer.timeline!!
+        assertEquals(64L, cleared.seq)
+        assertNull(cleared.state.retry)
+    }
+
+    @Test
     fun results_decode() {
         assertEquals(
             ChatFrame.Result(

@@ -755,8 +755,11 @@ It then execs
    highest-versioned sibling release from `<prefix>/releases/` (skipping any
    that lacks a usable `venv`), atomically rewrites `current_version` to that
    target, and logs `ERROR — version <X> crashed N+ times…; rolling back to
-   <Y>`. With no eligible sibling, it logs the rollback miss and continues
-   into the failing release; the supervisor's hard cap finally stops the loop.
+   <Y>`. It also writes `<X>` to `<prefix>/rolled_back_from` (one version
+   string), so the updater does not install `<X>` again (see **Rolled-back
+   release** below). With no eligible sibling, it logs the rollback miss and
+   continues into the failing release; the supervisor's hard cap finally stops
+   the loop.
 4. Garbage-collects superseded release directories, keeping the current version
    plus the rollback target (`MOBAIDE_AGENT_KEEP_RELEASES`; see
    **Rollback target** below). Then it removes each `<prefix>/python/cpython-*`
@@ -851,6 +854,23 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
     version number. Publishing an older manifest again changes nothing:
     agents refuse it, and `GET /api/version` does not offer it in
     `latest_agent_version`.
+* **Rolled-back release** — after a crash-loop rollback from `<X>`, the
+  launcher writes `<X>` to `<prefix>/rolled_back_from`.
+  * Relay delivery, the hourly check, the pre-connect check, 4002 protocol
+    recovery and the idle retry do not stage that exact version. They return
+    `no_change` and log `updater.skip_rolled_back version=<X>` (once per
+    agent process). The agent stays on the previous release and downloads
+    nothing while the manifest names `<X>`. Without the record, each boot of
+    the previous release staged `<X>` again and the launcher rolled back
+    again, about every 10 s on macOS.
+  * A higher version installs as usual. A successful install of `<X>` or a
+    higher version deletes the record.
+  * **Override:** operator "Install now" (the apps' banner or
+    `POST /api/agent/update/force_now`) and `mobaide-agent update` install
+    `<X>` anyway. If it crash-loops again, the launcher rolls back and writes
+    the record again. Deleting `<prefix>/rolled_back_from` also lets the next
+    automatic check install it.
+  * The apps still show `<X>` as available, so "Install now" stays reachable.
 * **Pinned dependencies** — the signed manifest names the SHA-256 of
   `requirements.lock` (`dependency_lock_sha256`). The updater requires that
   file at the root of the extracted tarball and checks its hash. It writes one

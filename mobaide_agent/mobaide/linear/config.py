@@ -44,6 +44,11 @@ class AutoScanConfig(BaseSettings):
     main_branch: str = "main"
     auto_scan_prompt: str | None = _DEFAULT_AUTO_SCAN_PROMPT
     auto_remove_worktrees: bool = True
+    # Size of an Auto Scan terminal session until a client has asserted one;
+    # afterwards it spawns at the size a client last asserted. 120 columns
+    # matches the mobile apps' default static terminal width.
+    auto_scan_terminal_rows: int = Field(default=24, ge=2, le=1000)
+    auto_scan_terminal_cols: int = Field(default=120, ge=10, le=1000)
     state_dir: str = Field(default="state", validation_alias="AGENT_STATE_DIR")
 
     model_config = SettingsConfigDict(

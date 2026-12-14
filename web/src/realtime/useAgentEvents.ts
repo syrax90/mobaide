@@ -19,6 +19,13 @@
  * "not registered" → reconnect is an oscillation. Splitting the two roles is
  * what makes that impossible — revival only ever connects, and its re-run when
  * the channel reappears immediately returns.
+ *
+ * Several mounted screens can own one agent's channel at once (the session
+ * route holds every online agent's for the sessions panel), so ownership is
+ * counted: the channel closes when its last owner lets go, not when the first
+ * one does. React runs every effect cleanup of a commit before any setup, so a
+ * route moving from one agent to another hands a shared channel over without
+ * a reconnect.
  */
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -28,6 +35,23 @@ import { agentEventsChannelName } from './channels';
 import { connectAgentEvents, disconnectAgentEvents } from './channelRegistry';
 import { useConnectionStore } from './connectionStore';
 
+const owners = new Map<string, number>();
+
+function retain(agentId: string): void {
+  owners.set(agentId, (owners.get(agentId) ?? 0) + 1);
+}
+
+/** `true` when the caller was the last owner. */
+function release(agentId: string): boolean {
+  const left = (owners.get(agentId) ?? 1) - 1;
+  if (left > 0) {
+    owners.set(agentId, left);
+    return false;
+  }
+  owners.delete(agentId);
+  return true;
+}
+
 export function useAgentEvents(agentId: string): void {
   const queryClient = useQueryClient();
   const authenticated = useSessionStore((state) => isAuthenticated(state.authState));
@@ -36,9 +60,10 @@ export function useAgentEvents(agentId: string): void {
 
   useEffect(() => {
     if (!authenticated) return;
+    retain(agentId);
     connectAgentEvents(queryClient, agentId);
     return () => {
-      disconnectAgentEvents(agentId);
+      if (release(agentId)) disconnectAgentEvents(agentId);
     };
   }, [agentId, authenticated, queryClient]);
 

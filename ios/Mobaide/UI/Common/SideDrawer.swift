@@ -4,11 +4,14 @@ import SwiftUI
 /// from the leading edge. The host owns `isOpen`; `dragTranslation` is the
 /// live finger offset of an edge pan the host runs (nil when idle), so the
 /// panel follows the finger before the open decision is made. Dragging the
-/// open panel leftwards closes it.
+/// open panel leftwards closes it, unless `swipeToClose` is off (a panel whose
+/// rows drag, such as the sessions panel's reorder view): then the scrim tap
+/// and the panel's own buttons close it.
 struct SideDrawer<Panel: View>: View {
     @Binding var isOpen: Bool
     let dragTranslation: CGFloat?
     var width: CGFloat = SideDrawer.defaultWidth
+    var swipeToClose = true
     @ViewBuilder let panel: () -> Panel
 
     static var defaultWidth: CGFloat { 300 }
@@ -43,8 +46,10 @@ struct SideDrawer<Panel: View>: View {
                     Rectangle().fill(colors.surface2).frame(width: PixelMetrics.ring)
                 }
                 .offset(x: offset)
-                .gesture(closeGesture)
+                .gesture(closeGesture, isEnabled: swipeToClose)
                 .accessibilityHidden(progress == 0)
+                // The hidden panel stays built: its rows must not animate.
+                .environment(\.pixelMotionPaused, progress == 0)
         }
         // Fill the host and pin to its leading edge: a parent that centres
         // its children would otherwise place the hidden panel half on screen.

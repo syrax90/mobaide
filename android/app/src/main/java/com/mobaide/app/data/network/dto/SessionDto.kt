@@ -128,6 +128,9 @@ data class SessionResponse(
     // Local branch of the worktree the agent made for this session; null when
     // the session does not run in one. The stop dialog offers removing both.
     val worktree_branch: String? = null,
+    // Workspace that owns the worktree an Auto Scan session runs in; null
+    // otherwise. The worktree folder lies outside the workspace folder.
+    val worktree_workspace: String? = null,
     // Chat sessions: the one open request a notification can answer, while
     // attention is "awaiting_permission"; null otherwise.
     @Serializable(with = LenientAttentionRequest::class)

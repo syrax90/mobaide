@@ -1,7 +1,7 @@
 import Foundation
 
 /// Attention reason → notification copy (port of Android
-/// `AttentionNotifier.contentFor`). The label fallback and per-reason strings
+/// `AttentionNotifier.attentionContent`). The label fallback and per-reason strings
 /// mirror Android byte-for-byte so both platforms alert identically. The words
 /// themselves live in `AttentionText`, which the notification service
 /// extension shares.
@@ -49,6 +49,13 @@ enum AttentionContent {
             requestTitle: session.attention_request?.title,
             exitReason: session.exit_reason
         )
+    }
+
+    /// Copy for another computer's attention, from the account-wide user
+    /// event. That event passes the relay, so only its reason and tool kind
+    /// are read: the text is the relay's push text for the same attention.
+    static func content(for event: SessionAttentionUserEvent) -> (title: String, body: String)? {
+        AttentionText.wakeContent(reason: event.reason, toolKind: event.request_tool_kind)
     }
 
     /// Sessions whose attention warrants a notification — the "attention set"

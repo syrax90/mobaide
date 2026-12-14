@@ -56,6 +56,28 @@ object NetworkModule {
     }
 
     /**
+     * Client for the agent API calls the sessions panel makes to an agent
+     * other than the connected one (stopping one of its sessions). The caller
+     * sets that agent's own token: [AuthInterceptor] would add the connected
+     * agent's token, which the relay refuses for any other agent, and its
+     * 401 handling would refresh the wrong credentials. The secure-channel
+     * interceptor still decides the route for that agent.
+     */
+    @Provides
+    @Singleton
+    @Named("otherAgent")
+    fun provideOtherAgentOkHttpClient(
+        secureRequestInterceptor: SecureRequestInterceptor,
+    ): OkHttpClient {
+        return OkHttpClient.Builder()
+            .addInterceptor(secureRequestInterceptor)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /**
      * Provide the OkHttpClient for [CentralApi] user-scoped central-server
      * REST endpoints (user auth + agent CRUD + mobile-token issuance).
      * Carries [CentralAuthInterceptor] so that a 401 on any authenticated

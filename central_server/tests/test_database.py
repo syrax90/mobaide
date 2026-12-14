@@ -2171,8 +2171,8 @@ class TestAgentUninstallMigration:
 
 
 class TestAgentDeviceOrdersMigration:
-    async def test_v27_adds_the_column_and_keeps_the_agents(self, tmp_path):
-        db_path = str(tmp_path / "pre_v27.db")
+    async def test_v28_adds_the_column_and_keeps_the_agents(self, tmp_path):
+        db_path = str(tmp_path / "pre_v28.db")
         db = Database(db_path)
         await db.connect()
         owner = await _create_test_user(db)
@@ -2180,10 +2180,10 @@ class TestAgentDeviceOrdersMigration:
         await db.update_agent_handshake_info(
             agent_id, "0.9.0", 8, supports_uninstall=True
         )
-        # Simulate a v26 on-disk schema: drop the new column and roll
-        # user_version back so reopening replays the v27 block.
+        # Simulate a v27 on-disk schema: drop the new column and roll
+        # user_version back so reopening replays the v28 block.
         await db.conn.execute("ALTER TABLE agents DROP COLUMN supports_device_orders")
-        await db.conn.execute("PRAGMA user_version = 26")
+        await db.conn.execute("PRAGMA user_version = 27")
         await db.conn.commit()
         await db.close()
 
@@ -2207,8 +2207,8 @@ class TestAgentDeviceOrdersMigration:
 
 
 class TestAgentApprovalTicketsMigration:
-    async def test_v28_adds_the_column_and_keeps_the_agents(self, tmp_path):
-        db_path = str(tmp_path / "pre_v28.db")
+    async def test_v29_adds_the_column_and_keeps_the_agents(self, tmp_path):
+        db_path = str(tmp_path / "pre_v29.db")
         db = Database(db_path)
         await db.connect()
         owner = await _create_test_user(db)
@@ -2216,10 +2216,10 @@ class TestAgentApprovalTicketsMigration:
         await db.update_agent_handshake_info(
             agent_id, "0.9.0", 8, supports_uninstall=True, supports_device_orders=True
         )
-        # Simulate a v27 on-disk schema: drop the new column and roll
-        # user_version back so reopening replays the v28 block.
+        # Simulate a v28 on-disk schema: drop the new column and roll
+        # user_version back so reopening replays the v29 block.
         await db.conn.execute("ALTER TABLE agents DROP COLUMN supports_approval_tickets")
-        await db.conn.execute("PRAGMA user_version = 27")
+        await db.conn.execute("PRAGMA user_version = 28")
         await db.conn.commit()
         await db.close()
 
@@ -2245,8 +2245,8 @@ class TestAgentApprovalTicketsMigration:
 
 
 class TestAgentStrictModeMigration:
-    async def test_v29_adds_the_column_and_keeps_the_agents(self, tmp_path):
-        db_path = str(tmp_path / "pre_v29.db")
+    async def test_v30_adds_the_column_and_keeps_the_agents(self, tmp_path):
+        db_path = str(tmp_path / "pre_v30.db")
         db = Database(db_path)
         await db.connect()
         owner = await _create_test_user(db)
@@ -2255,10 +2255,10 @@ class TestAgentStrictModeMigration:
             agent_id, "0.9.0", 8, supports_device_orders=True,
             supports_approval_tickets=True,
         )
-        # Simulate a v28 on-disk schema: drop the new column and roll
-        # user_version back so reopening replays the v29 block.
+        # Simulate a v29 on-disk schema: drop the new column and roll
+        # user_version back so reopening replays the v30 block.
         await db.conn.execute("ALTER TABLE agents DROP COLUMN strict_mode")
-        await db.conn.execute("PRAGMA user_version = 28")
+        await db.conn.execute("PRAGMA user_version = 29")
         await db.conn.commit()
         await db.close()
 

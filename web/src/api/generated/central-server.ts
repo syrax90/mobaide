@@ -75,6 +75,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Agent Order
+         * @description Replace the user's order of their agents; answers with the list in
+         *     the new order. A change is pushed as ``agent_order.updated`` to the
+         *     user's devices.
+         */
+        put: operations["set_agent_order_api_agents_order_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/{agent_id}": {
         parameters: {
             query?: never;
@@ -1283,6 +1305,16 @@ export interface components {
             value: string;
         };
         /**
+         * AgentOrderRequest
+         * @description The user's whole order of their agents, first to last. IDs the user
+         *     does not own are skipped; owned agents it does not name list after the
+         *     others, newest first.
+         */
+        AgentOrderRequest: {
+            /** Agent Ids */
+            agent_ids: string[];
+        };
+        /**
          * AgentSummary
          * @description Agent listing response — no token.
          */
@@ -2370,6 +2402,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CreateAgentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_agent_order_api_agents_order_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentOrderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSummary"][];
                 };
             };
             /** @description Validation Error */

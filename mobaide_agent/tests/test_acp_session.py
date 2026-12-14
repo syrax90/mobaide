@@ -121,6 +121,42 @@ for line in sys.stdin:
 """
 MINI_AGENT_ARGV = [sys.executable, "-c", MINI_AGENT]
 
+# Advertises fork and answers a prompt with "Done.", then sends one more
+# agent message 0.2 s after the turn ended.
+LATE_CHUNK_AGENT = r"""
+import json, sys, time
+
+def send(message):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+    sys.stdout.flush()
+
+def chunk(mid, text):
+    send({"method": "session/update", "params": {"sessionId": "late-chunk", "update": {
+        "sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text}}}})
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg or "method" not in msg:
+        continue
+    method = msg["method"]
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {
+            "loadSession": True, "sessionCapabilities": {"fork": {}, "close": {}}}}
+    elif method == "session/new":
+        result = {"sessionId": "late-chunk"}
+    elif method == "session/prompt":
+        chunk("m1", "Done.")
+        send({"id": msg["id"], "result": {"stopReason": "end_turn"}})
+        time.sleep(0.2)
+        chunk("m2", "One more thing.")
+        continue
+    else:
+        send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+        continue
+    send({"id": msg["id"], "result": result})
+"""
+LATE_CHUNK_AGENT_ARGV = [sys.executable, "-c", LATE_CHUNK_AGENT]
+
 # Lists its own ``clear`` command after ``session/new``; a prompt is echoed.
 OWN_CLEAR_AGENT = r"""
 import json, sys
@@ -2483,25 +2519,156 @@ class TestFork:
         assert [method for method, _ in sent if method == "session/fork"] == []
         assert opener.calls == []
 
-    @pytest.mark.parametrize(
-        ("argv", "fork_at_answer", "expected", "error"),
-        [
-            (None, False, {"chat": True, "at_answer": False}, "Claude Code can only fork the whole chat"),
-            (MINI_AGENT_ARGV, True, {"chat": False, "at_answer": False}, "Claude Code cannot fork a chat"),
-        ],
-        ids=["agent-that-copies-the-whole-chat", "agent-without-fork"],
-    )
-    async def test_the_state_offers_only_the_forks_the_agent_can_make(
-        self, open_chat, argv, fork_at_answer, expected, error
-    ):
-        m = await open_chat(argv=argv, fork_opener=_ForkOpener(open_chat), fork_at_answer=fork_at_answer)
+    async def test_an_agent_without_fork_offers_no_fork(self, open_chat):
+        m = await open_chat(argv=MINI_AGENT_ARGV, fork_opener=_ForkOpener(open_chat), fork_at_answer=True)
         await m.command("prompt", text="hi")
         await m.until(lambda: m.status == "ready" and bool(m.texts("agent")))
 
-        assert m.state["fork"] == expected
+        assert m.state["fork"] == {"chat": False, "at_answer": False}
         assert _fork_points(m) == []
         result = await m.command("fork", item_id=m.of_type("agent")[-1]["id"])
-        assert result["error"] == error
+        assert result["error"] == "Claude Code cannot fork a chat"
+
+    @pytest.mark.parametrize(
+        ("flavor", "kind"),
+        [
+            ("antigravity", SessionKind.ANTIGRAVITY),
+            ("opencode", SessionKind.OPENCODE),
+            ("pi", SessionKind.PI),
+            ("junie", SessionKind.JUNIE),
+        ],
+    )
+    async def test_an_agent_that_copies_the_whole_chat_forks_only_at_the_latest_finished_answer(
+        self, open_chat, monkeypatch, flavor, kind
+    ):
+        """Its copy ends with the latest answer, so only that answer is a
+        fork point: the mark moves after each finished turn, a running turn
+        drops it, and a stopped or failed turn leaves none. The fork is asked
+        without a point and opens with the whole chat."""
+        plan = {"argv": fake_agent_argv(flavor), "kind": kind, "fork_at_answer": False}
+        opener = _ForkOpener(open_chat, **plan)
+        m = await open_chat(fork_opener=opener, **plan)
+        assert m.state["fork"] == {"chat": True, "at_answer": True}
+
+        await m.command("prompt", text="one")
+        await m.until(_turn_done(m, "You said: one"))
+        assert [item["text"] for item in _fork_points(m)] == ["You said: one"]
+        await m.command("prompt", text="two")
+        await m.until(_turn_done(m, "You said: two"))
+        [older] = _fork_points(m)
+        assert older["text"] == "You said: two"
+
+        await m.command("prompt", text="slow")
+        await m.until(lambda: m.status == "running" and _says(m, "Working"))
+        assert _fork_points(m) == []
+        assert (await m.command("cancel"))["ok"] is True
+        await m.until(lambda: m.status == "ready" and m.state["cancelling"] is False)
+        assert _fork_points(m) == []
+
+        await m.command("prompt", text="fail")
+        await m.until(lambda: m.status == "ready" and m.texts("user")[-1] == "fail")
+        assert _fork_points(m) == []
+
+        await m.command("prompt", text="three")
+        await m.until(_turn_done(m, "You said: three"))
+        [latest] = _fork_points(m)
+        assert latest["text"] == "You said: three"
+        sent = _record_requests(monkeypatch)
+
+        stale = await m.command("fork", item_id=older["id"])
+
+        assert stale["ok"] is False
+        assert stale["error"] == STALE_POINT
+        assert [method for method, _ in sent if method == "session/fork"] == []
+
+        result = await m.command("fork", item_id=latest["id"])
+
+        assert result["ok"] is True
+        [params] = [params for method, params in sent if method == "session/fork"]
+        assert params["sessionId"] == m.state["acp_session_id"]
+        assert "_meta" not in params
+        [(fork_id, answer, _config)] = opener.calls
+        assert answer is None
+        assert ("session/close", {"sessionId": fork_id}) in sent
+        [fork] = opener.opened
+        assert fork.state["fork"] == {"chat": True, "at_answer": True}
+        assert fork.texts("user") == m.texts("user")
+        assert [item["text"] for item in _fork_points(fork)] == ["You said: three"]
+        assert self.MISMATCH not in _notices(fork)
+        assert m.texts("user") == ["one", "two", "slow", "fail", "three"]
+
+    async def test_an_answer_that_more_text_followed_is_refused_and_loses_its_fork_point(
+        self, open_chat, monkeypatch
+    ):
+        """A late message after the turn ended: the whole copy would end with
+        it, not with the answer the user chose."""
+        m = await open_chat(argv=LATE_CHUNK_AGENT_ARGV, fork_opener=_ForkOpener(open_chat), fork_at_answer=False)
+        assert m.state["fork"] == {"chat": True, "at_answer": True}
+        await m.command("prompt", text="hi")
+        await m.until(lambda: m.status == "ready" and "One more thing." in m.texts("agent"))
+        [chosen] = _fork_points(m)
+        assert chosen["text"] == "Done."
+        sent = _record_requests(monkeypatch)
+
+        result = await m.command("fork", item_id=chosen["id"])
+
+        assert result["ok"] is False
+        assert result["error"] == STALE_POINT
+        await m.until(lambda: _fork_points(m) == [])
+        assert [method for method, _ in sent if method == "session/fork"] == []
+
+    @pytest.mark.parametrize("flavor", ["antigravity", "opencode", "pi", "junie"])
+    async def test_a_replay_of_an_agent_that_copies_the_whole_chat_offers_only_its_last_answer(
+        self, open_chat, _fork_store, flavor
+    ):
+        turns = [
+            {"user": "Fix the login", "messages": [{"id": "a1", "text": "Fixed the null check."}]},
+            {"user": "Add a test", "messages": [{"id": "a2", "text": "Added the test."}]},
+            {"user": "Thanks", "messages": [{"id": "a3", "text": "Glad to help."}]},
+        ]
+        _fork_store.mkdir()
+        (_fork_store / "fork-stored.json").write_bytes(orjson.dumps({"turns": turns}))
+
+        m = await open_chat(
+            argv=fake_agent_argv(flavor),
+            load_session_id="fork-stored",
+            fork_opener=_ForkOpener(open_chat),
+            fork_at_answer=False,
+        )
+
+        assert {item["text"]: bool(item.get("fork_point")) for item in m.of_type("agent")} == {
+            "Fixed the null check.": False,
+            "Added the test.": False,
+            "Glad to help.": True,
+        }
+
+        await m.command("prompt", text="slow")
+        await m.until(lambda: m.status == "running" and _says(m, "Working"))
+        assert _fork_points(m) == []
+
+    async def test_the_answer_of_a_turn_the_agent_wakes_for_takes_the_only_fork_point(
+        self, open_chat, wake_windows
+    ):
+        m = await open_chat(
+            argv=fake_agent_argv("antigravity"),
+            kind=SessionKind.ANTIGRAVITY,
+            fork_opener=_ForkOpener(open_chat),
+            fork_at_answer=False,
+            wakes_after_turn=True,
+        )
+        await m.command("prompt", text="hi")
+        await m.until(_turn_done(m, "You said: hi"))
+        assert [item["text"] for item in _fork_points(m)] == ["You said: hi"]
+        await m.command("prompt", text="background")
+        await m.until(lambda: m.status == "ready" and _says(m, "I started the tests in the background."))
+        await m.until(lambda: m.status == "running")
+        assert _fork_points(m) == []
+        await m.until(lambda: _says(m, "The background tests passed."))
+
+        assert wake_windows.elapse() == 1
+        await m.until(lambda: m.status == "ready")
+
+        assert [item["text"] for item in _fork_points(m)] == ["The background tests passed."]
 
     async def test_a_replay_offers_the_answer_of_each_finished_turn_but_not_of_a_stopped_one(
         self, open_chat, _fork_store
@@ -3013,6 +3180,26 @@ class TestCodexAsyncQuestion:
         )
         late = await m.command("respond", request_id=request_id, action="decline")
         assert late["error"] == "This request was already answered"
+
+    async def test_a_decline_while_the_turn_runs_goes_back_at_once_and_the_turn_ends(
+        self, open_chat, monkeypatch
+    ):
+        """codex-acp 2.13.0 passes a decline into the running turn."""
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_ASYNC_WORK", "30")
+        m = await open_chat(argv=fake_agent_argv("codex"))
+        await m.command("prompt", text="async question")
+        await m.until(lambda: bool(m.state.get("requests")))
+        (request,) = m.state["requests"]
+        # The title the agent sends at the start of the turn shows before its end.
+        assert (m.status, m.state.get("title")) == ("running", "async question")
+
+        ok = await m.command("respond", request_id=request["id"], action="decline")
+
+        assert ok["ok"] is True
+        assert m.state["requests"] == []
+        await m.until(lambda: m.status == "ready" and _says(m, "No answer, so I used Staging."))
+        assert not _says(m, "No answer came")
+        assert m.session.to_info().attention != "awaiting_permission"
 
 
 def _sent_items(m: TimelineMirror, item_id: str) -> list[dict[str, Any]]:
@@ -6784,6 +6971,7 @@ class TestSubagents:
         self, open_chat, monkeypatch
     ):
         monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "30")
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_CODEX_LAST_MESSAGE", "1")
         m = await open_chat(argv=fake_agent_argv("codex"), subagents=True)
 
         await self._run(m)
@@ -6800,6 +6988,31 @@ class TestSubagents:
         await m.until(lambda: m.state.get("background") is None)
         assert self._card(m, self.BACKGROUND)["state"] == "idle"
         assert m.session.to_info().activity == "idle"
+
+    async def test_codex_2_13_messages_keep_the_task_through_a_follow_up_and_answer_with_the_final_reply(
+        self, open_chat, monkeypatch
+    ):
+        """codex-acp 2.13.0 sends the delegation, a follow-up and the child's
+        progress and final replies as ``session_message``, plus a link with
+        no content."""
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_SUBAGENT_DELAY", "30")
+        m = await open_chat(argv=fake_agent_argv("codex"), subagents=True)
+
+        await self._run(m)
+
+        card = self._card(m, self.FOREGROUND)
+        assert card["task"] == "Find where the login handler checks the user."
+        assert card["result"] == self.ANSWER
+        assert [(e["content"], e["status"]) for e in card["plan"]] == [
+            ("Find the handler", "completed"),
+            ("Check the user test", "completed"),
+        ]
+        # The follow-up never cleared the checklist or replaced the task.
+        sent = _sent_items(m, card["id"])
+        first_plan = next(i for i, item in enumerate(sent) if item["plan"])
+        assert all(item["plan"] for item in sent[first_plan:])
+        assert {item["task"] for item in sent if item["task"]} == {card["task"]}
+        assert not _says(m, "Also check the logout handler.")
 
     async def test_cursor_s_draft_subagent_is_a_card_tied_to_the_tool_call_that_launched_it(
         self, open_chat, monkeypatch
@@ -7326,3 +7539,201 @@ class TestMentions:
         assert user["text"] == text
         assert _file_chips(user) == _file_chips(live.of_type("user")[0])
         assert _file_chips(user) == ["src/config.json", "src/my notes.md", "docs/"]
+
+
+
+# OpenCode-like agent that waits on model retries, paced by files next to
+# argv[1]. The prompt text picks the scenario: ``answer`` (answers while a
+# retry shows), ``stale`` (a retry whose time has passed), ``wake`` (works on
+# by itself after the answer, waits on a retry, clears it on ".done").
+RETRY_AGENT = r"""
+import json, os, sys, time
+from datetime import datetime, timedelta, timezone
+base = sys.argv[1]
+
+def send(message):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+    sys.stdout.flush()
+
+def update(body):
+    send({"method": "session/update", "params": {"sessionId": "retry", "update": body}})
+
+def text(value):
+    update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": value}})
+
+def retry(attempt, seconds):
+    at = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+    update({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None if attempt is None else {
+        "attempt": attempt, "nextRetryAt": at, "error": {"message": "Rate limit exceeded", "status": 429}}}})
+
+def wait_for(path):
+    while not os.path.exists(path):
+        time.sleep(0.02)
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg or "method" not in msg:
+        continue
+    method = msg["method"]
+    if method == "initialize":
+        send({"id": msg["id"], "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"id": msg["id"], "result": {"sessionId": "retry"}})
+    elif method == "session/prompt":
+        prompt = " ".join(block.get("text", "") for block in msg["params"]["prompt"])
+        if prompt == "answer":
+            retry(1, 600)
+            text("Answered")
+            send({"id": msg["id"], "result": {"stopReason": "end_turn"}})
+            wait_for(base + ".late")
+            retry(2, 600)
+            update({"sessionUpdate": "session_info_update", "title": "Late"})
+        elif prompt == "stale":
+            retry(1, -600)
+            wait_for(base + ".answer")
+            text("Answered")
+            send({"id": msg["id"], "result": {"stopReason": "end_turn"}})
+        elif prompt == "wake":
+            text("Started")
+            send({"id": msg["id"], "result": {"stopReason": "end_turn"}})
+            wait_for(base + ".wake")
+            text("Woke")
+            retry(1, 600)
+            wait_for(base + ".done")
+            retry(None, 0)
+            text("Done")
+        elif prompt == "wake-retry":
+            text("Started")
+            send({"id": msg["id"], "result": {"stopReason": "end_turn"}})
+            wait_for(base + ".wake")
+            retry(1, 600)
+            wait_for(base + ".done")
+            retry(None, 0)
+            text("Done")
+    else:
+        send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+"""
+
+
+def _retry_patches(m: TimelineMirror) -> list[dict[str, Any] | None]:
+    """Every ``retry`` value the session sent, in order."""
+    return [
+        ev["patch"]["retry"]
+        for frame in m.frames
+        if frame["t"] == "events"
+        for ev in frame["events"]
+        if ev["type"] == "state" and "retry" in ev["patch"]
+    ]
+
+
+class TestModelRetry:
+    """OpenCode's wait to retry a failed model call shows as the ``retry``
+    state of the running turn, and goes when that turn's wait ends."""
+
+    async def test_opencodes_retries_show_in_order_then_clear_without_the_provider_response(
+        self, open_chat, monkeypatch
+    ):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_RETRY_DELAY", "0.2")
+        m = await open_chat(argv=fake_agent_argv("opencode"))
+        assert m.state["retry"] is None
+
+        await m.command("prompt", text="retry")
+        await m.until(_turn_done(m, "The model answered after two retries."))
+
+        shown = _retry_patches(m)
+        assert [r and (r["attempt"], r["reason"], r["message"]) for r in shown] == [
+            (1, "rate_limit", "Rate limit exceeded"),
+            (2, "rate_limit", "Rate limit exceeded"),
+            None,
+        ]
+        assert all(r is None or r["retry_at"].endswith("+00:00") for r in shown)
+        assert m.state["retry"] is None
+        sent = orjson.dumps(m.frames)
+        assert b"retryAfterMs" not in sent and b"rate_limit\\\"" not in sent
+
+    async def test_the_answer_ends_the_wait_and_a_retry_after_the_turn_shows_nothing(
+        self, open_chat, tmp_path
+    ):
+        base = tmp_path / "agent"
+        m = await open_chat(argv=[sys.executable, "-c", RETRY_AGENT, str(base)])
+
+        await m.command("prompt", text="answer")
+        await m.until(_turn_done(m, "Answered"))
+        assert m.state["retry"] is None
+        (tmp_path / "agent.late").touch()
+        await m.until(lambda: m.state.get("title") == "Late")
+
+        assert [r and r["attempt"] for r in _retry_patches(m)] == [1, None]
+        assert m.state["retry"] is None
+
+    async def test_stop_clears_the_wait(self, open_chat, monkeypatch):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_RETRY_DELAY", "30")
+        m = await open_chat(argv=fake_agent_argv("opencode"))
+        await m.command("prompt", text="retry")
+        await m.until(lambda: m.state.get("retry") is not None)
+
+        await m.command("cancel")
+        await m.until(lambda: m.status == "ready")
+
+        assert m.state["retry"] is None
+
+    async def test_a_wait_the_agent_never_clears_goes_after_its_retry_time(
+        self, open_chat, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(session_mod, "RETRY_STALE_SECONDS", 0.0)
+        base = tmp_path / "agent"
+        m = await open_chat(argv=[sys.executable, "-c", RETRY_AGENT, str(base)])
+
+        await m.command("prompt", text="stale")
+        await m.until(lambda: len(_retry_patches(m)) == 2)
+
+        assert [r and r["attempt"] for r in _retry_patches(m)] == [1, None]
+        assert m.status == "running"
+        (tmp_path / "agent.answer").touch()
+        await m.until(_turn_done(m, "Answered"))
+
+    async def test_a_retry_wait_keeps_a_turn_the_agent_woke_for_open(
+        self, open_chat, wake_windows, tmp_path
+    ):
+        base = tmp_path / "agent"
+        m = await open_chat(
+            argv=[sys.executable, "-c", RETRY_AGENT, str(base)],
+            wakes_after_turn=True,
+            client_meta=OPENCODE_CLIENT_META,
+        )
+        await m.command("prompt", text="wake")
+        await m.until(_turn_done(m, "Started"))
+        (tmp_path / "agent.wake").touch()
+        await m.until(lambda: m.status == "running" and m.state.get("retry") is not None)
+
+        assert wake_windows.elapse() == 1
+
+        assert m.status == "running"
+        assert wake_windows.pending == 1
+        (tmp_path / "agent.done").touch()
+        await m.until(lambda: _says(m, "Done") and m.state.get("retry") is None)
+        assert wake_windows.elapse() == 1
+        await m.until(lambda: m.status == "ready")
+        assert m.session.to_info().attention == "turn_finished"
+
+    async def test_a_retry_that_comes_first_after_the_answer_starts_a_turn_of_its_own(
+        self, open_chat, wake_windows, tmp_path
+    ):
+        base = tmp_path / "agent"
+        m = await open_chat(
+            argv=[sys.executable, "-c", RETRY_AGENT, str(base)],
+            wakes_after_turn=True,
+            client_meta=OPENCODE_CLIENT_META,
+        )
+        await m.command("prompt", text="wake-retry")
+        await m.until(_turn_done(m, "Started"))
+        assert m.state["retry"] is None
+
+        (tmp_path / "agent.wake").touch()
+        await m.until(lambda: m.status == "running" and m.state.get("retry") is not None)
+
+        assert m.state["retry"]["attempt"] == 1
+        (tmp_path / "agent.done").touch()
+        await m.until(lambda: _says(m, "Done") and m.state.get("retry") is None)
+        assert wake_windows.elapse() == 1
+        await m.until(lambda: m.status == "ready")

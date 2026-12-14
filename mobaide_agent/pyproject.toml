@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mobaide-agent"
-version = "0.3.46"
+version = "0.3.48"
 description = "Mobaide agent — cross-platform PTY session manager with WebSocket API"
 requires-python = ">=3.12"
 dependencies = [
@@ -50,7 +50,9 @@ mobaide-agent-launcher = "mobaide.launcher.__main__:main"
 [project.optional-dependencies]
 dev = [
     "pytest",
-    "pytest-asyncio",
+    # 1.4 added the pytest_asyncio_loop_factories hook, which runs the PTY
+    # tests on both asyncio and uvloop (the production loop).
+    "pytest-asyncio>=1.4",
     "pytest-timeout",
     "httpx-ws",
     "pytest-xprocess>=1.0.0",

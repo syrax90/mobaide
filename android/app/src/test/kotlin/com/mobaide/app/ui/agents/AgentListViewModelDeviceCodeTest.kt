@@ -13,6 +13,7 @@ import com.mobaide.app.data.network.dto.PairingClaimResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.DeviceRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
+import com.mobaide.app.data.repository.AutoResumeClaim
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
 import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureChannelSnapshot
@@ -94,7 +95,7 @@ class AgentListViewModelDeviceCodeTest {
         sessionManager, agentEventBus, deviceIdentityStore, trustKeyPinning,
         AgentSwitchCoordinator(
             agentRepository, connectionStore, tokenStore,
-            sessionManager, agentEventBus, deviceIdentityStore,
+            sessionManager, agentEventBus, deviceIdentityStore, AutoResumeClaim(),
         ),
         mockk<SecureChannelManager>(relaxed = true).also {
             every { it.snapshot } returns MutableStateFlow(SecureChannelSnapshot())

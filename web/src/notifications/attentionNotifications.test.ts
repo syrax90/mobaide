@@ -328,11 +328,46 @@ describe('handleAttentionEvent', () => {
   });
 });
 
+describe('session.attention_cleared', () => {
+  function cleared(payload: Record<string, unknown>) {
+    return envelope(payload, 'session.attention_cleared');
+  }
+
+  it('closes the alert of the cleared session', () => {
+    // It covers agents whose channel this tab never opened, which is the only
+    // way such an alert goes away.
+    expect(handleAttentionEvent(cleared({ session_id: 's-1', agent_id: 'agent-9' }))).toBe(
+      'dismissed',
+    );
+    expect(close).toHaveBeenCalledWith('s-1');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('drops a held permission alert, so it never posts after the answer', () => {
+    vi.useFakeTimers();
+    cacheRow(sessionRow('s-1', 'awaiting_permission'));
+    expect(handleAttentionEvent(permissionAlert('r:3:a1b2c3'))).toBe('deferred');
+
+    handleAttentionEvent(cleared({ session_id: 's-1', agent_id: 'agent-1' }));
+    vi.advanceTimersByTime(REQUEST_TITLE_WAIT_MS);
+
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('ignores a payload without a usable session id', () => {
+    expect(handleAttentionEvent(cleared({ agent_id: 'agent-1' }))).toBe('ignored');
+    expect(handleAttentionEvent(cleared({ session_id: '..', agent_id: 'agent-1' }))).toBe(
+      'ignored',
+    );
+    expect(close).not.toHaveBeenCalled();
+  });
+});
+
 describe('dismissResolvedAttention', () => {
   it('dismisses when a session row arrives without an attention', () => {
-    // The clearing half cannot be edge-triggered: the agent publishes no
-    // "attention resolved" event, only the full row with the field gone. Android
-    // runs the same second collector.
+    // An older agent or relay sends no `session.attention_cleared`, so the
+    // agent channel's row with the field gone also clears. Android runs the
+    // same second collector.
     dismissResolvedAttention(
       envelope({ session: sessionRow('s-1') }, 'session.updated'),
     );

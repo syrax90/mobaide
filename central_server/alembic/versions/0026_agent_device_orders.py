@@ -1,4 +1,4 @@
-"""Secure channel approval tickets: the agent capability column.
+"""Secure channel device orders: the agent capability column.
 
 Mirrors the runtime migration in ``central_server/db/database.py`` (guarded by
 ``PRAGMA user_version < 28``). Alembic is the out-of-band migration path for
@@ -7,7 +7,7 @@ default deployments.
 
 Revision ID: 0026
 Revises: 0025
-Create Date: 2026-12-13
+Create Date: 2026-12-08
 """
 from typing import Sequence, Union
 
@@ -24,7 +24,7 @@ def upgrade() -> None:
     with op.batch_alter_table("agents") as batch_op:
         batch_op.add_column(
             sa.Column(
-                "supports_approval_tickets",
+                "supports_device_orders",
                 sa.Integer(),
                 nullable=False,
                 server_default=sa.text("0"),
@@ -34,4 +34,4 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     with op.batch_alter_table("agents") as batch_op:
-        batch_op.drop_column("supports_approval_tickets")
+        batch_op.drop_column("supports_device_orders")

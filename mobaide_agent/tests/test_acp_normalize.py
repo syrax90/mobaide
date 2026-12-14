@@ -1552,3 +1552,79 @@ class TestThreadBusy:
         update = {"sessionUpdate": "session_info_update", "_meta": {"codex": {"threadStatus": status}}}
 
         assert nz.thread_busy(update) is busy
+
+
+class TestRetryStatus:
+    KEY = "opencode/retry"
+
+    def _update(self, retry):
+        return {"sessionUpdate": "session_info_update", "_meta": {self.KEY: retry}}
+
+    def test_reads_opencodes_retry_as_the_agent_neutral_state_without_the_provider_response(self):
+        retry = {
+            "attempt": 2,
+            "nextRetryAt": "2026-11-07T19:05:00.123+02:00",
+            "error": {
+                "type": "APIError",
+                "message": "Rate limit\nexceeded",
+                "status": 429,
+                "retryAfterMs": 3000,
+                "response": {"body": '{"error":"secret"}'},
+            },
+        }
+
+        assert nz.retry_status(self._update(retry), self.KEY) == (
+            True,
+            {
+                "attempt": 2,
+                "reason": "rate_limit",
+                "retry_at": "2026-11-07T17:05:00+00:00",
+                "message": "Rate limit exceeded",
+            },
+        )
+
+    @pytest.mark.parametrize(
+        ("update", "expected"),
+        [
+            ({"sessionUpdate": "session_info_update", "title": "Title"}, (False, None)),
+            ({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": None}}, (True, None)),
+            ({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": "waiting"}}, (False, None)),
+            ({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": {"attempt": 0}}}, (False, None)),
+            ({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": {"attempt": True}}}, (False, None)),
+            ({"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": {"attempt": "2"}}}, (False, None)),
+        ],
+        ids=["no-key", "null-clears", "not-an-object", "attempt-zero", "attempt-bool", "attempt-string"],
+    )
+    def test_an_unknown_shape_changes_nothing_and_null_clears(self, update, expected):
+        assert nz.retry_status(update, self.KEY) == expected
+
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            ({"status": 429}, "rate_limit"),
+            ({"type": "RateLimitError"}, "rate_limit"),
+            ({"status": 529}, "overloaded"),
+            ({"type": "overloaded_error", "status": 500}, "overloaded"),
+            ({"type": "APIError", "status": 500}, "error"),
+            ("not an object", "error"),
+        ],
+    )
+    def test_reason(self, error, reason):
+        _, value = nz.retry_status(self._update({"attempt": 1, "error": error}), self.KEY)
+
+        assert value == {"attempt": 1, "reason": reason}
+
+    @pytest.mark.parametrize("next_retry_at", ["soon", 1762535100000, "2026-11-07T17:05:00Z" + " " * 64, "0001-01-01T00:00:00+05:00"])
+    def test_an_unreadable_retry_time_is_left_out(self, next_retry_at):
+        _, value = nz.retry_status(self._update({"attempt": 1, "nextRetryAt": next_retry_at}), self.KEY)
+
+        assert value is not None and "retry_at" not in value
+
+    def test_a_long_message_is_cut_to_one_line(self):
+        _, value = nz.retry_status(
+            self._update({"attempt": 1, "error": {"message": "word\n" * 200}}), self.KEY
+        )
+
+        assert value is not None
+        assert len(value["message"]) == nz.RETRY_MESSAGE_MAX
+        assert "\n" not in value["message"]

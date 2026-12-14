@@ -433,6 +433,40 @@ describe('chat frame golden fixtures', () => {
     expect(parseForkResult({ session: row })).toBeNull();
   });
 
+  it('shows the model retry wait until a patch clears it', () => {
+    let timeline = applySnapshot(INITIAL_CHAT_TIMELINE, decodeServer('snapshot_full') as SnapshotFrame).timeline;
+    for (const name of [
+      'events_batch',
+      'events_remove',
+      'events_sign_in',
+      'events_background_cleared',
+      'events_limit_wait',
+      'events_limit_wait_cleared',
+      'events_subagent_running',
+      'events_subagent_done',
+      'events_prompt_suggestions',
+      'events_fork',
+    ]) {
+      timeline = applyEvents(timeline, decodeServer(name) as EventsFrame).timeline;
+    }
+
+    const waiting = applyEvents(timeline, decodeServer('events_retry') as EventsFrame);
+
+    expect(waiting.sync).toBeUndefined();
+    expect(waiting.timeline.seq).toBe(63);
+    expect(waiting.timeline.state.retry).toEqual({
+      attempt: 2,
+      retry_at: '2026-11-07T17:05:00+00:00',
+      reason: 'rate_limit',
+      message: 'Rate limit exceeded',
+    });
+
+    const { timeline: cleared } = applyEvents(waiting.timeline, decodeServer('events_retry_cleared') as EventsFrame);
+
+    expect(cleared.seq).toBe(64);
+    expect(cleared.state.retry).toBeNull();
+  });
+
   it('reads an agent that does not say mentions as one without them', () => {
     // An agent from before `@` mentions has no files route and ignores `mentions`.
     const patch = normalizeStatePatch({ prompt_caps: { image: true } });

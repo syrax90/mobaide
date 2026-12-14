@@ -27,6 +27,23 @@
   <a href="https://github.com/syrax90/mobaide-community/discussions"><b>Community</b></a>
 </p>
 
+## Quick start
+
+1. Install the agent on your computer:
+
+   ```bash
+   curl -fsSL https://get.mobaide.com/install.sh | bash   # macOS / Linux
+   ```
+
+   ```powershell
+   irm https://get.mobaide.com/install.ps1 | iex          # Windows (PowerShell)
+   ```
+
+2. Scan the QR code it prints with the [Android](https://play.google.com/store/apps/details?id=com.mobaide.app) or [iPhone](https://apps.apple.com/app/id6797191741) app, or open the printed link in a browser.
+3. Pick a workspace and start Claude Code, Codex or any other agent from your phone.
+
+Requirements and details: [Get started](#get-started).
+
 <p align="center"><sub>
   See it run on the web, Android and iPhone:
   <a href="https://mobaide.com/agents/claude-code">Claude Code</a> ·

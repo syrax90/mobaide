@@ -49,6 +49,7 @@ from mobaide.core import (
 from mobaide.acp.install import PROBE_POOL
 from mobaide.core.cli_launcher import CliLauncher, append_path_dir, probe_cli_available
 from mobaide.core.opencode_launcher import INITIAL_PROMPT_MAX
+from mobaide.core.terminal_size import TerminalSizeMemory
 from mobaide.core.workspaces_config import AUTO_SCAN_OPTION_FIELDS
 from mobaide.core.workspaces_store import safe_path_exists
 from mobaide.github.gh import GhCli
@@ -770,6 +771,15 @@ class AutoScanInstance:
             logger.warning("autoscan.worktree_branch_failed cwd=%s", cwd, exc_info=True)
             return None
 
+    def _spawn_size(self) -> tuple[int, int]:
+        """The size a client last asserted, so the scrollback replayed when one
+        attaches is wrapped at its width; the configured default until then."""
+        sizes = getattr(self._session_manager, "terminal_sizes", None)
+        size = sizes.size if isinstance(sizes, TerminalSizeMemory) else None
+        if size is not None:
+            return size
+        return self._config.auto_scan_terminal_rows, self._config.auto_scan_terminal_cols
+
     async def _terminal_config(
         self, session_id: str, spec, kind: SessionKind,
     ) -> SessionConfig:
@@ -779,8 +789,10 @@ class AutoScanInstance:
             env = dict(env)
             append_path_dir(env, directory)
         branch = await self._worktree_branch(str(spec.cwd)) if spec.cwd else None
+        rows, cols = self._spawn_size()
         return SessionConfig(
             session_id=session_id, command=spec.argv, cwd=spec.cwd, env=env, kind=kind,
+            rows=rows, cols=cols,
             worktree_branch=branch,
             worktree_workspace=self._workspace_name if branch else None,
             hook_driven=getattr(spec, "hook_driven", None),

@@ -15,9 +15,17 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,6 +41,7 @@ import org.junit.Test
  * internal [kotlinx.coroutines.CoroutineScope], so the fixture waits for its
  * subscription before a test emits (a replay-0 emit would otherwise be lost).
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class WorkspacesRepositoryTest {
 
     private fun workspace(name: String, path: String = "/projects/$name"): WorkspaceInfo =
@@ -113,6 +122,26 @@ class WorkspacesRepositoryTest {
         }
     }
 
+    @Test
+    fun seedIfEmpty_fillsAListTheBusMissed_butNeverReplacesASnapshot() = runTest {
+        val (repo, restApi, _, eventFlow) = newRepo()
+        coEvery { restApi.getWorkspaces() } returns listOf(workspace("alpha"))
+
+        // Built after the connect snapshot went by: the REST list fills it.
+        repo.seedIfEmpty()
+        assertEquals(listOf(workspace("alpha")), repo.observeWorkspaces().value)
+
+        repo.observeWorkspaces().test {
+            awaitItem()
+            eventFlow.emit(AgentEvent.WorkspacesChanged(listOf(workspace("beta"))))
+            assertEquals(listOf(workspace("beta")), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        // The snapshot is the source of truth: a later seed keeps it.
+        repo.seedIfEmpty()
+        assertEquals(listOf(workspace("beta")), repo.observeWorkspaces().value)
+    }
+
     // ---- mutations: conflict mapping ---------------------------------------
 
     @Test
@@ -171,6 +200,88 @@ class WorkspacesRepositoryTest {
             org.junit.Assert.fail("expected WorkspaceConflictException")
         } catch (e: WorkspaceConflictException) {
             assertEquals("plain text body", e.detail)
+        }
+    }
+
+    // ---- reorder writes its answer ------------------------------------------
+
+    @Test
+    fun reorderWorkspaces_writesTheAgentsAnswerIntoTheList_withoutWaitingForTheEcho() = runTest {
+        val (repo, restApi) = newRepo()
+        val answer = listOf(workspace("beta"), workspace("alpha"))
+        coEvery { restApi.reorderWorkspaces(WorkspaceOrderRequest(listOf("beta", "alpha"))) } returns answer
+
+        assertEquals(answer, repo.reorderWorkspaces(listOf("beta", "alpha")))
+        assertEquals(answer, repo.observeWorkspaces().value)
+    }
+
+    @Test
+    fun reorderWorkspaces_answerOfAComputerTheUserLeft_isNotWritten() = runTest {
+        val (repo, restApi, _, eventFlow, authState) = newRepo()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { restApi.reorderWorkspaces(any()) } coAnswers {
+            gate.await()
+            listOf(workspace("old-b"), workspace("old-a"))
+        }
+        eventFlow.emit(AgentEvent.WorkspacesChanged(listOf(workspace("old-a"), workspace("old-b"))))
+        awaitValue(repo) { it.size == 2 }
+
+        val save = async { repo.reorderWorkspaces(listOf("old-b", "old-a")) }
+        runCurrent()
+        // The user switches computers while the save is out.
+        authState.value = SessionManager.AuthState.UserOnly
+        awaitValue(repo) { it.isEmpty() }
+        gate.complete(Unit)
+        save.await()
+
+        assertEquals(emptyList<WorkspaceInfo>(), repo.observeWorkspaces().value)
+    }
+
+    /**
+     * Saves `b, a` over `a, b`, lands [snapshots] while the PATCH is out, then
+     * lets the answer back; returns the list the repository holds after it.
+     */
+    private suspend fun TestScope.listAfterALateReorderAnswer(vararg snapshots: List<String>): List<String> {
+        val (repo, restApi, _, eventFlow) = newRepo()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { restApi.reorderWorkspaces(any()) } coAnswers {
+            gate.await()
+            listOf(workspace("b"), workspace("a"))
+        }
+        eventFlow.emit(AgentEvent.WorkspacesChanged(listOf(workspace("a"), workspace("b"))))
+        awaitValue(repo) { it.size == 2 }
+
+        val save = async { repo.reorderWorkspaces(listOf("b", "a")) }
+        runCurrent()
+        for (names in snapshots) {
+            eventFlow.emit(AgentEvent.WorkspacesChanged(names.map { workspace(it) }))
+            awaitValue(repo) { list -> list.map { it.name } == names }
+        }
+        gate.complete(Unit)
+        save.await()
+        return repo.observeWorkspaces().value.map { it.name }
+    }
+
+    @Test
+    fun reorderWorkspaces_lateAnswer_doesNotOverwriteASnapshotThatLandedWhileItWasOut() = runTest {
+        // The save's echo, then `c` created on another device: both are newer
+        // than the answer still on its way back.
+        val shown = listAfterALateReorderAnswer(listOf("b", "a"), listOf("b", "a", "c"))
+        assertEquals(listOf("b", "a", "c"), shown)
+    }
+
+    @Test
+    fun reorderWorkspaces_lateAnswer_doesNotUndoANewerSnapshotThatMatchesTheListBeforeTheSave() = runTest {
+        // The save's echo, then a move back to `a, b` (a later drop, or another
+        // device): the agent holds `a, b` now, so the answer `b, a` is stale.
+        val shown = listAfterALateReorderAnswer(listOf("b", "a"), listOf("a", "b"))
+        assertEquals(listOf("a", "b"), shown)
+    }
+
+    /** The repository's collectors run on `Dispatchers.Default`: wait on wall time. */
+    private fun awaitValue(repo: WorkspacesRepository, done: (List<WorkspaceInfo>) -> Boolean) = runBlocking {
+        withTimeout(2_000) {
+            while (!done(repo.observeWorkspaces().value)) delay(10)
         }
     }
 }

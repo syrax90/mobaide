@@ -19,6 +19,8 @@ import java.io.IOException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 private val Context.dataStore by preferencesDataStore(name = "mobaide_prefs")
 
@@ -41,6 +43,7 @@ class PreferencesStore(private val context: Context) {
     private val keyVoiceCleanupNoticeSeen = booleanPreferencesKey("voice_cleanup_notice_seen")
     private val keyChatFocusView = booleanPreferencesKey("chat_focus_view")
     private val keyAutoScanTipsHidden = booleanPreferencesKey("autoscan_tips_hidden")
+    private val keySessionsPanelCollapsed = stringPreferencesKey("sessions_panel_collapsed")
 
     // Device-local, not account-scoped (device backups carry them): no sign-out
     // sweep touches them, since the store's quota follows the device's store
@@ -138,6 +141,28 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setAutoScanTipsHidden(hidden: Boolean) {
         context.dataStore.edit { prefs -> prefs[keyAutoScanTipsHidden] = hidden }
+    }
+
+    /**
+     * The sessions panel nodes the user folded: an agent ID, or
+     * `<agentId>/<group key>` for one of its workspace groups. The stored blob
+     * is untrusted: anything but a JSON list keeps nothing, and only its
+     * strings survive, at most [MAX_SESSIONS_PANEL_COLLAPSED] of the newest.
+     */
+    suspend fun getSessionsPanelCollapsed(): List<String> {
+        val raw = context.dataStore.data
+            .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+            .map { it[keySessionsPanelCollapsed] }
+            .first() ?: return emptyList()
+        val list = runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonArray ?: return emptyList()
+        return list
+            .mapNotNull { entry -> (entry as? JsonPrimitive)?.takeIf { it.isString }?.content }
+            .takeLast(MAX_SESSIONS_PANEL_COLLAPSED)
+    }
+
+    suspend fun setSessionsPanelCollapsed(keys: List<String>) {
+        val payload = cacheJson.encodeToString(stringListSerializer, keys.takeLast(MAX_SESSIONS_PANEL_COLLAPSED))
+        context.dataStore.edit { it[keySessionsPanelCollapsed] = payload }
     }
 
     val terminalStaticColumns: Flow<Int> =
@@ -452,5 +477,8 @@ class PreferencesStore(private val context: Context) {
         const val VOICE_MIC_HIDDEN_PREFIX: String = "voice_mic_hidden::"
         const val MAX_RECENT_CUSTOM_PATHS: Int = 5
         const val MAX_RECENT_SHORTCUT_CHORDS: Int = 10
+
+        /** Enough for every agent and workspace a person keeps; older keys drop off first. */
+        const val MAX_SESSIONS_PANEL_COLLAPSED: Int = 200
     }
 }

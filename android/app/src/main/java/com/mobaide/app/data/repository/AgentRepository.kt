@@ -16,6 +16,7 @@ import com.mobaide.app.data.network.dto.PairingClaimResponse
 import com.mobaide.app.data.network.dto.ReRegisterAgentResponse
 import com.mobaide.app.data.network.dto.TrustPinResponse
 import com.mobaide.app.data.securechannel.isValidAgentId
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -25,6 +26,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Repository for user-owned agent management via the central server.
@@ -37,6 +40,17 @@ class AgentRepository(
     private val _agents = MutableStateFlow<List<AgentSummaryResponse>>(emptyList())
 
     private val _listReads = MutableSharedFlow<String>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    // One order save at a time; a save that a later drop replaced is skipped.
+    private val orderSaves = Mutex()
+    private val orderGeneration = AtomicInteger()
+
+    // Order saves started and not yet settled (see [applyRemoteAgentOrder]).
+    private val orderSavesInFlight = AtomicInteger()
+
+    // The order the server last confirmed, which a failed save falls back to
+    // when it cannot reload the list (offline).
+    @Volatile private var savedOrder: List<String> = emptyList()
 
     fun observeAgents(): StateFlow<List<AgentSummaryResponse>> = _agents.asStateFlow()
 
@@ -53,7 +67,9 @@ class AgentRepository(
         try {
             // An agent whose ID is not valid is refused here, where it enters:
             // no row, no pin, no connection, no call.
-            _agents.value = centralApi.listAgents(token).filter { isValidAgentId(it.agent_id) }
+            val agents = centralApi.listAgents(token).filter { isValidAgentId(it.agent_id) }
+            _agents.value = agents
+            savedOrder = agents.map { it.agent_id }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -92,6 +108,61 @@ class AgentRepository(
             }
             if (changed) next else current
         }
+    }
+
+    /**
+     * Saves the account's order of its agents, first to last. The cached list
+     * takes the new order at once, and the server's answer when it comes.
+     * A failed save reloads the list and throws, unless a later drop replaced it.
+     */
+    suspend fun reorderAgents(agentIds: List<String>) {
+        val generation = orderGeneration.incrementAndGet()
+        val userId = userIdentityStore.getUserId()
+        applyAgentOrder(agentIds)
+        orderSavesInFlight.incrementAndGet()
+        try {
+            orderSaves.withLock {
+                fun current() = generation == orderGeneration.get() && userId == userIdentityStore.getUserId()
+                // Replaced by a later drop, or queued under an account that has since signed out.
+                if (!current()) return
+                try {
+                    val saved = centralApi.putAgentOrder(userIdentityStore.requireAccessToken(), agentIds)
+                        .filter { isValidAgentId(it.agent_id) }
+                    if (current()) {
+                        _agents.value = saved
+                        savedOrder = saved.map { it.agent_id }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!current()) return
+                    if (runCatching { refreshAgents() }.isFailure) applyAgentOrder(savedOrder)
+                    throw e
+                }
+            }
+        } finally {
+            orderSavesInFlight.decrementAndGet()
+        }
+    }
+
+    /**
+     * `agent_order.updated` from the server. Skipped while this device saves an
+     * order: the echo of an earlier drop would undo a later one for a round
+     * trip, and the save in flight writes last on the server anyway.
+     */
+    fun applyRemoteAgentOrder(agentIds: List<String>) {
+        if (orderSavesInFlight.get() > 0) return
+        savedOrder = agentIds
+        applyAgentOrder(agentIds)
+    }
+
+    /**
+     * Puts the cached list in the order of [agentIds]. An agent the order does
+     * not name goes last; the sort is stable.
+     */
+    fun applyAgentOrder(agentIds: List<String>) {
+        val rank = agentIds.withIndex().associate { (index, id) -> id to index }
+        _agents.update { current -> current.sortedBy { rank[it.agent_id] ?: Int.MAX_VALUE } }
     }
 
     suspend fun createAgent(name: String): CreateAgentResponse {

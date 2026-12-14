@@ -58,7 +58,7 @@ import {
   writeSessionModeOrder,
 } from '../../../realtime/sessionModeOrderCache';
 import { WorkspaceFormDialog } from '../../workspaces/WorkspaceFormDialog';
-import { moveAnnouncement, moveItem, reconcileOrder } from '../../workspaces/reorder';
+import { REORDER_FAILED, moveAnnouncement, moveItem, reconcileOrder } from '../../workspaces/reorder';
 import { terminalPath } from '../terminalPath';
 import { CodexLoginDialog } from './CodexLoginDialog';
 import { ConfigStep, type WorktreeBasesView } from './ConfigStep';
@@ -465,7 +465,7 @@ export function NewSession() {
       setPendingWorkspaceOrder((current) =>
         current !== null && sameOrder(current, names) ? null : current,
       );
-      useToastStore.getState().show('Reorder failed — reverted.', 'error');
+      useToastStore.getState().show(REORDER_FAILED, 'error');
     },
   });
 
@@ -488,7 +488,7 @@ export function NewSession() {
       setPendingModeOrder((current) =>
         current !== null && sameOrder(current, order) ? null : current,
       );
-      useToastStore.getState().show('Reorder failed — reverted.', 'error');
+      useToastStore.getState().show(REORDER_FAILED, 'error');
     },
   });
 
@@ -992,6 +992,15 @@ export function NewSession() {
             aria-current={location.step === step ? 'step' : undefined}
           >
             {step === 'workspace' ? 'Workspace' : step === 'mode' ? 'Agent' : 'Options'}
+            {/* Past step 1 the chosen workspace stays named, which a deep link
+                that skipped the step (the sessions panel's "+") relies on. */}
+            {step === 'workspace' &&
+              location.step !== 'workspace' &&
+              location.selection.kind === 'stored' && (
+                <span className="wizard-step-choice" title={location.selection.name}>
+                  · {location.selection.name}
+                </span>
+              )}
           </li>
         ))}
       </ol>

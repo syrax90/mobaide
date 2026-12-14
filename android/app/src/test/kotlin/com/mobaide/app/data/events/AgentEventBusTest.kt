@@ -598,6 +598,27 @@ class AgentEventBusTest {
 
         bus.stop()
     }
+
+    @Test
+    fun message_nonObjectPayload_isSilentlySkipped_andBusKeepsRunning() = runTest {
+        // It used to throw out of the collector and crash the app.
+        val (bus, connEvents, _) = newBus()
+        bus.start()
+
+        bus.events.test {
+            connEvents.emit(WsEvent.Message("""{"type":"session.attention","payload":"s-1"}"""))
+            connEvents.emit(WsEvent.Message("""{"type":"sessions.changed","payload":[]}"""))
+            expectNoEvents()
+
+            connEvents.emit(
+                WsEvent.Message("""{"type":"sessions.changed","payload":{"sessions":[]}}"""),
+            )
+            awaitItem() as AgentEvent.SessionsChanged
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        bus.stop()
+    }
 }
 
 /** The two job frames: each is a whole `GitJobResponse`, decoded as is. */

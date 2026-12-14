@@ -36,6 +36,14 @@ data class AgentSummaryResponse(
     val agent_protocol_version: Int? = null,
 )
 
+/** Body of `PUT /api/agents/order`: every agent of the account, first to last. */
+@Serializable
+data class AgentOrderRequest(val agent_ids: List<String>)
+
+/** `agent_order.updated`: every agent of the account in the user's new order. */
+@Serializable
+data class AgentOrderUpdatedPayload(val agent_ids: List<String>)
+
 @Serializable
 data class CreateAgentRequest(val name: String)
 

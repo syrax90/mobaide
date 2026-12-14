@@ -92,6 +92,16 @@ struct CentralAPI: Sendable {
         try await execute(method: "GET", path: "/api/agents", bearer: userToken)
     }
 
+    /// Saves the account's order of its agents; answers with the list in that order.
+    func putAgentOrder(userToken: String, agentIds: [String]) async throws -> [AgentSummaryResponse] {
+        try await execute(
+            method: "PUT",
+            path: "/api/agents/order",
+            body: AgentOrderRequest(agent_ids: agentIds),
+            bearer: userToken
+        )
+    }
+
     func createAgent(userToken: String, name: String) async throws -> CreateAgentResponse {
         try await execute(method: "POST", path: "/api/agents", body: CreateAgentRequest(name: name), bearer: userToken)
     }

@@ -55,6 +55,17 @@ enum AttentionText {
         }
     }
 
+    /// How a wake notice names the session: the relay's push and another
+    /// computer's alert from the account-wide event, which passes the relay.
+    static let wakeLabel = "A session"
+
+    /// The reason-only text of a wake notice, the same table as the relay's
+    /// push. It reads no title, workspace, kind or exit reason.
+    static func wakeContent(reason: String?, toolKind: String?) -> (title: String, body: String)? {
+        if reason == "ended" { return ("Session ended", "\(wakeLabel) ended") }
+        return content(reason: reason, label: wakeLabel, toolKind: toolKind)
+    }
+
     /// "<label> wants to run a command", then the request's own title on a
     /// second line. Only a local alert has the title: no push carries it.
     static func permissionBody(label: String, toolKind: String?, requestTitle: String?) -> String {

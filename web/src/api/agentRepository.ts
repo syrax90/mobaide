@@ -1,6 +1,7 @@
 import { DEVICE_PLATFORM, getDeviceId, getDeviceName } from '../auth/deviceIdentity';
 import { isValidAgentId } from '../protocol/ids';
 import type { DeviceCodeBlockedReason } from '../routes/pair/pairCopy';
+import type { components } from './generated/central-server';
 import { relayClient } from './clients';
 import { toApiError } from './errors';
 
@@ -27,16 +28,37 @@ export interface Agent {
   strictMode: boolean;
 }
 
+type AgentSummary = components['schemas']['AgentSummary'];
+
 /**
- * Online agents first, then by name.
- *
- * Mobile has no equivalent — one install is bound to one agent — so the order
- * is a web decision: an offline agent's session list is unreachable, which
- * makes it the wrong thing to default a fresh browser to.
+ * Online agents first, each part in the account's order (the user's own,
+ * set from the sessions panel; the server answers in it). A stable sort, so
+ * the order inside each part survives. An offline agent's session list is
+ * unreachable, which makes it the wrong thing to default a fresh browser to.
  */
-function byOnlineThenName(a: Agent, b: Agent): number {
-  if (a.online !== b.online) return a.online ? -1 : 1;
-  return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+export function onlineFirst<T extends { online: boolean }>(agents: readonly T[]): T[] {
+  return [...agents].sort((a, b) => Number(b.online) - Number(a.online));
+}
+
+function toAgents(rows: readonly AgentSummary[]): Agent[] {
+  return onlineFirst(
+    rows
+      // An agent ID that no agent can have is refused where it enters: the row
+      // is not shown, so nothing pins it, connects to it or calls it.
+      .filter((agent) => isValidAgentId(agent.agent_id))
+      .map((agent) => ({
+        agentId: agent.agent_id,
+        name: agent.name,
+        online: agent.online,
+        createdAt: agent.created_at,
+        lastSeenAt: agent.last_seen_at,
+        agentVersion: agent.agent_version ?? null,
+        agentProtocolVersion: agent.agent_protocol_version ?? null,
+        supportsUninstall: agent.supports_uninstall ?? false,
+        supportsDeviceOrders: agent.supports_device_orders ?? false,
+        strictMode: agent.strict_mode ?? false,
+      })),
+  );
 }
 
 export async function listAgents(): Promise<Agent[]> {
@@ -44,23 +66,22 @@ export async function listAgents(): Promise<Agent[]> {
   if (error !== undefined || data === undefined) {
     throw toApiError(response, error);
   }
-  return data
-    // An agent ID that no agent can have is refused where it enters: the row
-    // is not shown, so nothing pins it, connects to it or calls it.
-    .filter((agent) => isValidAgentId(agent.agent_id))
-    .map((agent) => ({
-      agentId: agent.agent_id,
-      name: agent.name,
-      online: agent.online,
-      createdAt: agent.created_at,
-      lastSeenAt: agent.last_seen_at,
-      agentVersion: agent.agent_version ?? null,
-      agentProtocolVersion: agent.agent_protocol_version ?? null,
-      supportsUninstall: agent.supports_uninstall ?? false,
-      supportsDeviceOrders: agent.supports_device_orders ?? false,
-      strictMode: agent.strict_mode ?? false,
-    }))
-    .sort(byOnlineThenName);
+  return toAgents(data);
+}
+
+/**
+ * Save the account's order of its agents, first to last. The server answers
+ * with the list in that order and pushes `agent_order.updated` to the other
+ * devices.
+ */
+export async function reorderAgents(agentIds: readonly string[]): Promise<Agent[]> {
+  const { data, error, response } = await relayClient.PUT('/api/agents/order', {
+    body: { agent_ids: [...agentIds] },
+  });
+  if (error !== undefined || data === undefined) {
+    throw toApiError(response, error);
+  }
+  return toAgents(data);
 }
 
 /**

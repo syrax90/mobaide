@@ -1,5 +1,6 @@
 package com.mobaide.app.data.network
 
+import com.mobaide.app.data.network.dto.AgentOrderRequest
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.CancelAccountDeletionResponse
 import com.mobaide.app.data.network.dto.CloudVoiceEngineRequest
@@ -183,6 +184,17 @@ class CentralApi(
             .get()
             .header("Authorization", "Bearer $userToken")
             .build()
+        return executeCancellable(request)
+    }
+
+    /** Saves the account's order of its agents; answers with the list in that order. */
+    suspend fun putAgentOrder(userToken: String, agentIds: List<String>): List<AgentSummaryResponse> {
+        val payload = json.encodeToString(AgentOrderRequest(agentIds)).toRequestBody(jsonMediaType)
+        val request = Request.Builder()
+            .url("${baseUrl()}/api/agents/order")
+            .put(payload)
+            .header("Authorization", "Bearer $userToken")
+            .build()
         return execute(request)
     }
 
@@ -263,7 +275,7 @@ class CentralApi(
             .post(payload)
             .header("Authorization", "Bearer $userToken")
             .build()
-        return execute(request)
+        return executeCancellable(request)
     }
 
     suspend fun listDevices(userToken: String): List<DeviceResponse> {
@@ -682,10 +694,9 @@ class CentralApi(
         }
 
     /**
-     * [execute] for the dictation uploader, which bounds each request with a
-     * timeout and drops it on Cancel: the blocking `Call.execute` ignores
-     * coroutine cancellation, so the uploader would wait for an abandoned
-     * request before its retry.
+     * [execute] for callers that bound a request with a timeout: the blocking
+     * `Call.execute` ignores coroutine cancellation, so such a caller would
+     * wait for an abandoned request.
      */
     private suspend inline fun <reified T> executeCancellable(request: Request): T =
         client.newCall(request).await { decodeBody<T>(it) }

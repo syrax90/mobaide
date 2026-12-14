@@ -2,19 +2,35 @@ package com.mobaide.app.ui.sessions
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.local.PreferencesStore
+import com.mobaide.app.data.local.SessionsPanelFolds
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.repository.AgentUpdateRepository
 import com.mobaide.app.data.repository.AgentVersionMonitor
+import com.mobaide.app.data.repository.AutoResumeClaim
 import com.mobaide.app.data.repository.AutoScanRepository
 import com.mobaide.app.data.repository.autoScanNotRunningMessage
 import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.SessionRepository
+import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.review.ReviewPromptCoordinator
+import com.mobaide.app.ui.sessions.panel.REORDER_FAILED
+import com.mobaide.app.ui.sessions.panel.ReorderEntry
+import com.mobaide.app.ui.sessions.panel.ReorderSection
+import com.mobaide.app.ui.sessions.panel.SessionGroup
+import com.mobaide.app.ui.sessions.panel.WorkspaceOrderSaves
+import com.mobaide.app.ui.sessions.panel.groupSessionsByWorkspace
+import com.mobaide.app.ui.sessions.panel.mergeWorkspaceOrder
+import com.mobaide.app.ui.sessions.panel.rankedBy
+import com.mobaide.app.ui.sessions.panel.reorderableWorkspaces
+import com.mobaide.app.ui.sessions.panel.splitIdleWorkspaces
+import com.mobaide.app.ui.sessions.panel.workspacesSectionKey
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -38,7 +55,24 @@ data class SessionListUiState(
     // ("custom_<id>" → name). Fallback label source for custom sessions whose
     // wire kind_label snapshot is absent.
     val customTypeNames: Map<String, String> = emptyMap(),
-)
+    val agentId: String? = null,
+    /** The sessions under the agent's workspaces, in the agent's order. */
+    val groups: List<SessionGroup> = emptyList(),
+    val collapsed: Set<String> = emptySet(),
+    val reordering: Boolean = false,
+) {
+    /** The workspaces in use the user can drag into a new order, as the reorder view lists them. */
+    val reorderSection: ReorderSection? by lazy {
+        val names = reorderableWorkspaces(splitIdleWorkspaces(groups).active)
+        if (names.size < 2 || agentId == null) {
+            null
+        } else {
+            ReorderSection(workspacesSectionKey(agentId), "Workspaces", names.map { ReorderEntry(it, it) })
+        }
+    }
+
+    val showReorder: Boolean get() = reordering && reorderSection != null
+}
 
 @HiltViewModel
 class SessionListViewModel @Inject constructor(
@@ -50,15 +84,22 @@ class SessionListViewModel @Inject constructor(
     private val agentUpdateRepository: AgentUpdateRepository,
     private val customAgentTypesRepository: CustomAgentTypesRepository,
     private val reviewPromptCoordinator: ReviewPromptCoordinator,
+    private val workspacesRepository: WorkspacesRepository,
+    private val folds: SessionsPanelFolds,
+    private val workspaceOrderSaves: WorkspaceOrderSaves,
+    autoResumeClaim: AutoResumeClaim,
+    tokenStore: TokenStore,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(SessionListUiState())
+    private val _uiState = MutableStateFlow(SessionListUiState(agentId = tokenStore.getAgentId()))
     val uiState: StateFlow<SessionListUiState> = _uiState.asStateFlow()
 
     private val _autoResumeSessionId = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val autoResumeSessionId: SharedFlow<String> = _autoResumeSessionId.asSharedFlow()
 
-    private var didTryAutoResume = false
+    // A switch that opened a session or the create wizard over this list
+    // already spent its auto-resume (see AutoResumeClaim).
+    private var didTryAutoResume = autoResumeClaim.take(tokenStore.getAgentId())
 
     private var reviewMoment: Job? = null
 
@@ -74,6 +115,31 @@ class SessionListViewModel @Inject constructor(
                     _uiState.update { it.copy(sessions = sessions) }
                     maybeAutoResume(sessions, synced)
                 }
+        }
+
+        viewModelScope.launch {
+            combine(
+                sessionRepository.observeSessionList(),
+                workspacesRepository.observeWorkspaces(),
+                workspaceOrderSaves.overrides,
+            ) { sessions, workspaces, overrides ->
+                val override = _uiState.value.agentId?.let { overrides[it] }
+                val sorted = workspaces.sortedBy { it.order }
+                val ordered = if (override == null) sorted else rankedBy(sorted, override) { it.name }
+                groupSessionsByWorkspace(sessions, ordered)
+            }.collect { groups -> _uiState.update { it.copy(groups = groups) } }
+        }
+
+        viewModelScope.launch {
+            folds.collapsed.collect { keys -> _uiState.update { it.copy(collapsed = keys.toSet()) } }
+        }
+
+        // The workspaces cache is built on first use, which can be after the
+        // agent's connect snapshot went by.
+        viewModelScope.launch {
+            sessionRepository.observeSessionsSynced().filter { it }.collect {
+                workspacesRepository.seedIfEmpty()
+            }
         }
 
         viewModelScope.launch {
@@ -236,6 +302,33 @@ class SessionListViewModel @Inject constructor(
         reviewMoment?.cancel()
         reviewMoment = null
         reviewPromptCoordinator.sessionListHidden()
+    }
+
+    fun toggleFold(key: String) = folds.toggle(key)
+
+    fun setReordering(on: Boolean) {
+        _uiState.update { it.copy(reordering = on) }
+    }
+
+    /**
+     * Saves the agent's workspace order after the user dragged [moved] (its
+     * workspaces that hold a session, in their new order); the others keep
+     * their places. Saves run one at a time; a failed one puts the rows back.
+     */
+    fun reorderWorkspaces(moved: List<String>) {
+        val agentId = _uiState.value.agentId ?: return
+        val base = _uiState.value.groups.filter { it.configured }.mapNotNull { it.workspace }
+        val names = mergeWorkspaceOrder(base, moved)
+        if (names == base) return
+        viewModelScope.launch {
+            try {
+                workspaceOrderSaves.save(agentId, names)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(error = REORDER_FAILED) }
+            }
+        }
     }
 
     fun clearError() {
