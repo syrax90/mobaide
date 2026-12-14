@@ -1,5 +1,20 @@
 # mobaide_agent Changelog
 
+## [0.3.48](https://github.com/syrax90/mobaide/compare/agent-v0.3.47...agent-v0.3.48) (2026-12-14)
+
+
+### Features
+
+* **agent:** add Fork chat to Pi chats ([#1069](https://github.com/syrax90/mobaide/issues/1069)) ([#1112](https://github.com/syrax90/mobaide/issues/1112)) ([2b12575](https://github.com/syrax90/mobaide/commit/2b125757f054fe13d732cdc3f6e9d05b6b947a51))
+* **agent:** offer Fork from here on the latest answer of whole-copy chats ([#1126](https://github.com/syrax90/mobaide/issues/1126)) ([86a9025](https://github.com/syrax90/mobaide/commit/86a9025021f59f3247a09dd6d3e507d73c20eb13))
+* **agent:** raise an ended notification when Codex and Antigravity terminal sessions exit ([#1113](https://github.com/syrax90/mobaide/issues/1113)) ([9c6f582](https://github.com/syrax90/mobaide/commit/9c6f582744697aa71532485665a7d94a4b967309))
+
+
+### Bug Fixes
+
+* **agent:** detect a silent relay tunnel and reconnect ([#857](https://github.com/syrax90/mobaide/issues/857)) ([#1111](https://github.com/syrax90/mobaide/issues/1111)) ([d4913eb](https://github.com/syrax90/mobaide/commit/d4913eb09223b3c0c462feda33d969c6cf2e8710))
+* **agent:** read terminal PTYs on the event loop on macOS and stop shell sessions at once ([#1119](https://github.com/syrax90/mobaide/issues/1119)) ([4512351](https://github.com/syrax90/mobaide/commit/45123512cd1c81cad03a7974f1efea344c7e8ddc))
+
 ## [0.3.47](https://github.com/syrax90/mobaide/compare/agent-v0.3.46...agent-v0.3.47) (2026-12-11)
 
 

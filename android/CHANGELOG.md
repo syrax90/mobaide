@@ -1,5 +1,19 @@
 # Android Changelog
 
+## [3.7.22](https://github.com/syrax90/mobaide/compare/android-v3.7.21...android-v3.7.22) (2026-12-14)
+
+
+### Features
+
+* **android,ios:** group the sessions panel as agent → workspace → session ([#1117](https://github.com/syrax90/mobaide/issues/1117)) ([a23cb56](https://github.com/syrax90/mobaide/commit/a23cb56c7f2d804fbb6b96af7dae029b7980fc4c))
+* **server,web,android,ios:** fold idle workspaces and drag-reorder the sessions tree ([#1128](https://github.com/syrax90/mobaide/issues/1128)) ([ba8ecef](https://github.com/syrax90/mobaide/commit/ba8ecef7a7b965786bc16a6bb17a3bdbe9c325f4))
+
+
+### Bug Fixes
+
+* **android:** advance the create-session wizard on the workspace tap that decides it ([#650](https://github.com/syrax90/mobaide/issues/650)) ([#1114](https://github.com/syrax90/mobaide/issues/1114)) ([744aba9](https://github.com/syrax90/mobaide/commit/744aba94183ee5b52a4af6817ade9df502db9381))
+* **android:** make the "No active sessions" line compact above other workspaces ([#1131](https://github.com/syrax90/mobaide/issues/1131)) ([d4caf6c](https://github.com/syrax90/mobaide/commit/d4caf6cdc6ddf8470127387855cc86e8ab9c47bf))
+
 ## [3.7.21](https://github.com/syrax90/mobaide/compare/android-v3.7.20...android-v3.7.21) (2026-12-11)
 
 

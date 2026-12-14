@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.21](https://github.com/syrax90/mobaide/compare/ios-v1.1.20...ios-v1.1.21) (2026-12-14)
+
+
+### Features
+
+* **android,ios:** group the sessions panel as agent → workspace → session ([#1117](https://github.com/syrax90/mobaide/issues/1117)) ([a23cb56](https://github.com/syrax90/mobaide/commit/a23cb56c7f2d804fbb6b96af7dae029b7980fc4c))
+* **ios:** show the reorder arrows icon in the new-session wizard ([#1130](https://github.com/syrax90/mobaide/issues/1130)) ([4e05a62](https://github.com/syrax90/mobaide/commit/4e05a6285a32bd343f7a397438db30cc024b2f14))
+* **server,web,android,ios:** fold idle workspaces and drag-reorder the sessions tree ([#1128](https://github.com/syrax90/mobaide/issues/1128)) ([ba8ecef](https://github.com/syrax90/mobaide/commit/ba8ecef7a7b965786bc16a6bb17a3bdbe9c325f4))
+* **web,ios:** show the reorder arrows icon on the sessions list ([#1129](https://github.com/syrax90/mobaide/issues/1129)) ([bf4d1e3](https://github.com/syrax90/mobaide/commit/bf4d1e30494e3cc27b91433d2fd1443cf108120d))
+
+
+### Bug Fixes
+
+* **ios:** advance the create-session wizard on the workspace tap that decides it ([#651](https://github.com/syrax90/mobaide/issues/651)) ([#1120](https://github.com/syrax90/mobaide/issues/1120)) ([866fca1](https://github.com/syrax90/mobaide/commit/866fca16c89031813f83d1330eb7218598569a55))
+
 ## [1.1.20](https://github.com/syrax90/mobaide/compare/ios-v1.1.19...ios-v1.1.20) (2026-12-11)
 
 
