@@ -119,11 +119,13 @@ enum SessionsTree {
         return name.isEmpty ? path : name
     }
 
-    /// A session started from a workspace names it; one started in a typed
+    /// A session started from a workspace names it, and an Auto Scan session
+    /// names the workspace that owns its worktree; one started in a typed
     /// folder belongs to the deepest workspace whose folder holds it, so a path
     /// typed by hand still lands with its project.
     private static func workspace(of session: SessionResponse, among workspaces: [WorkspaceInfo]) -> String? {
         if let name = session.workspace_name, !name.isEmpty { return name }
+        if let name = session.worktree_workspace, !name.isEmpty { return name }
         guard let cwd = session.cwd, !cwd.isEmpty else { return nil }
         var owner: WorkspaceInfo?
         for workspace in workspaces where holdsFolder(workspace.path, cwd) {

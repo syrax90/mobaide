@@ -866,7 +866,10 @@ hold a session in server order, then workspaces that only sessions still name,
 then an "Other folders" group for sessions outside every workspace
 (`splitIdleWorkspaces`). The configured workspaces with no session fold under
 an "Other workspaces (N)" node, each with a "+"; its fold key
-`<agentId>/idle` is inverted (listed means open), so it starts folded.
+`<agentId>/idle` is inverted (listed means open), so it starts folded. A session
+goes under its `project_name`, then its `worktree_workspace` (an Auto Scan
+issue worktree lies outside the workspace folder), then the deepest workspace
+whose folder holds its `cwd`.
 
 **Reorder.** A header button, shown when some list has two rows, swaps the
 tree for a reorder view (`TreeReorder` with `routes/sessions/SortableSection.tsx`):

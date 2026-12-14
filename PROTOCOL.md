@@ -541,6 +541,18 @@ A phone or a browser holds the ``ws/events`` socket of at most a few agents, but
 * Clients remove the alert of that ``(agent_id, session_id)`` and ignore the event when they show none. Android and iOS skip it for the connected agent: that agent's own socket clears its alerts, and a clear from the other socket could arrive after the agent's next alert and remove it. On that socket a removed session sends no ``session.updated``, so Android and iOS also remove the alert of a session that the connected agent's ``sessions.changed`` no longer lists (compared with that agent's previous list). The web client skips no agent, so ``session.attention_cleared`` brings it the removal. Android cancels the notification (tag ``agent_id``); iOS removes the delivered alert whose ``session_id`` and ``agent_id`` match, so only while the app runs with a live user-events socket. Both forget their 5 s dedupe entries for the session, so its next alert rings. The web client closes the session's notification, drops an alert held for its request title, and invalidates that agent's session list, as for ``session.attention``.
 * Compatibility: an old relay drops the kind with ``agent_tunnel.user_event_dropped`` (a warning only). Old clients ignore the unknown kind. An old agent never sends it; clients then clear only through the agent socket, as before.
 
+### Delta 2026-12-14: the workspace of an Auto Scan worktree session
+
+No version change: one additive session field. ``central_server`` is untouched.
+
+| Where | Change |
+|-------|--------|
+| ``SessionResponse.worktree_workspace`` (REST list, ``sessions.changed``, ``session.updated``) | ``str \| null``. The workspace that owns the issue worktree an Auto Scan session runs in. ``null`` for every other session. Auto Scan starts its sessions without ``project_name``, and the worktree folder (``<worktrees_dir>/<workspace folder>/<slug>``) lies outside the workspace folder. |
+
+* The sessions tree puts a session under ``project_name`` first, then under ``worktree_workspace``, then under the deepest workspace whose folder holds its ``cwd``, else under "Other folders".
+* Only the grouping reads the field. Git menus and row labels still use ``project_name``, because the session does not run in the workspace folder.
+* Older agents never send the field, so their Auto Scan worktree sessions stay under "Other folders".
+
 ### Secure channel: not yet specified
 
 Later steps add these parts to this chapter:

@@ -255,6 +255,17 @@ class TestWorktreeBranchWireField:
         assert session_to_wire_dict(info)["worktree_branch"] == "feature/x"
         assert SessionResponse.from_info(info).worktree_branch == "feature/x"
 
+    def test_wire_carries_the_workspace_that_owns_the_worktree(self):
+        from dataclasses import replace
+
+        from mobaide.agent.sessions.models import SessionResponse
+        from mobaide.core.models import session_to_wire_dict
+
+        assert session_to_wire_dict(_attention_info())["worktree_workspace"] is None
+        info = replace(_attention_info(), worktree_workspace="proj")
+        assert session_to_wire_dict(info)["worktree_workspace"] == "proj"
+        assert SessionResponse.from_info(info).worktree_workspace == "proj"
+
 
 class TestAttentionRequestWireField:
     """``attention_request`` names the chat request a notification's Allow or

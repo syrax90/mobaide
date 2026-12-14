@@ -85,6 +85,9 @@ struct SessionResponse: Codable, Equatable, Sendable {
     /// Local branch of the worktree the agent made for this session; nil when
     /// the session does not run in one.
     let worktree_branch: String?
+    /// Workspace that owns the worktree an Auto Scan session runs in; nil
+    /// otherwise. The worktree folder lies outside the workspace folder.
+    let worktree_workspace: String?
     /// Chat sessions: the one open request a notification can answer, while
     /// `attention` is `awaiting_permission`; nil otherwise.
     let attention_request: AttentionRequest?
@@ -107,6 +110,7 @@ struct SessionResponse: Codable, Equatable, Sendable {
         case ui
         case activity
         case worktree_branch
+        case worktree_workspace
         case attention_request
     }
 
@@ -126,6 +130,7 @@ struct SessionResponse: Codable, Equatable, Sendable {
         ui: String? = nil,
         activity: String? = nil,
         worktree_branch: String? = nil,
+        worktree_workspace: String? = nil,
         attention_request: AttentionRequest? = nil
     ) {
         self.session_id = session_id
@@ -143,6 +148,7 @@ struct SessionResponse: Codable, Equatable, Sendable {
         self.ui = ui
         self.activity = activity
         self.worktree_branch = worktree_branch
+        self.worktree_workspace = worktree_workspace
         self.attention_request = attention_request
     }
 }
@@ -202,6 +208,7 @@ extension SessionResponse {
         ui = try container.decodeIfPresent(String.self, forKey: .ui)
         activity = try container.decodeIfPresent(String.self, forKey: .activity)
         worktree_branch = try container.decodeIfPresent(String.self, forKey: .worktree_branch)
+        worktree_workspace = try container.decodeIfPresent(String.self, forKey: .worktree_workspace)
         // A malformed value must not drop the whole session row: the alert
         // just goes without actions.
         attention_request = try? container.decodeIfPresent(AttentionRequest.self, forKey: .attention_request)

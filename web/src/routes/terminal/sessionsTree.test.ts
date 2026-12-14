@@ -62,6 +62,16 @@ describe('groupSessionsByWorkspace', () => {
 
   it.each([
     ['names its workspace, whatever its folder', { project_name: 'app', cwd: '/srv/app/web' }, 'w:app'],
+    [
+      'runs in a worktree the workspace owns',
+      { cwd: '/home/me/.mobaide/worktrees/app/cla-1', worktree_workspace: 'app' },
+      'w:app',
+    ],
+    [
+      'names its workspace and a worktree owner',
+      { project_name: 'web', cwd: '/srv/app/web', worktree_workspace: 'app' },
+      'w:web',
+    ],
     ['ran inside a nested workspace', { cwd: '/srv/app/web/src' }, 'w:web'],
     ['ran in a workspace folder itself', { cwd: '/srv/app' }, 'w:app'],
     ['ran in a sibling that only shares a name prefix', { cwd: '/srv/app-old' }, OTHER_GROUP_KEY],

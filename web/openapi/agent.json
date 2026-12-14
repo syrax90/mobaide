@@ -4397,6 +4397,17 @@
               }
             ],
             "title": "Worktree Branch"
+          },
+          "worktree_workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Workspace"
           }
         },
         "required": [

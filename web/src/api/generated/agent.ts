@@ -3432,6 +3432,8 @@ export interface components {
             ui: string;
             /** Worktree Branch */
             worktree_branch?: string | null;
+            /** Worktree Workspace */
+            worktree_workspace?: string | null;
         };
         /**
          * StartScanRequest

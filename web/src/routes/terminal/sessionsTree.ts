@@ -29,7 +29,8 @@ function holdsFolder(workspacePath: string, cwd: string): boolean {
 
 /**
  * Which workspace a session belongs to. A session started from a workspace
- * names it; one started in a typed folder belongs to the deepest workspace
+ * names it, and an Auto Scan session names the workspace that owns its
+ * worktree; one started in a typed folder belongs to the deepest workspace
  * whose folder holds it, so a path typed by hand still lands with its project.
  */
 function workspaceOf(
@@ -38,6 +39,9 @@ function workspaceOf(
 ): string | null {
   if (session.project_name !== undefined && session.project_name !== '') {
     return session.project_name;
+  }
+  if (session.worktree_workspace !== undefined && session.worktree_workspace !== '') {
+    return session.worktree_workspace;
   }
   const cwd = session.cwd;
   if (cwd === undefined || cwd === '') return null;
