@@ -118,6 +118,11 @@ fun parsePairingCode(raw: String): ParsedQrPairingPayload? {
     return parseMoba1(text) ?: parseMoba2(text)
 }
 
+/** What the paste box gives, as a scan result: [NOT_A_CODE] for text that is no pairing code. */
+fun pastedPairingCode(text: String): Result<ParsedQrPairingPayload> =
+    parsePairingCode(text.trim())?.let { Result.success(it) }
+        ?: Result.failure(IllegalArgumentException(NOT_A_CODE))
+
 /**
  * True for the text of a device approval code (`MOBAE`, or the `MOBAD` of an
  * older client): it goes to the approval flow, not to a pairing.

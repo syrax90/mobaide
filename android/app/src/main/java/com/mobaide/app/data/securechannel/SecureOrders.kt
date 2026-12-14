@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -236,19 +238,29 @@ class SecureOrders(
      * entry leaves when it is sent, dropped or too old. An entry with an
      * order path that is not an add or a remove is left out.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun waitingOrders(): Flow<List<WaitingOrder>> =
-        combine(store.changes, agentRepository.observeAgents()) { _, agents ->
-            val userId = validUserId() ?: return@combine emptyList()
-            val names = agents.associate { it.agent_id to it.name }
-            liveOrders(userId).mapNotNull { entry ->
-                val kind = when (entry.path) {
-                    SecureOrderPaths.DEVICES -> WaitingOrder.Kind.ADD
-                    SecureOrderPaths.REMOVE -> WaitingOrder.Kind.REMOVE
-                    else -> return@mapNotNull null
+        combine(store.changes, agentRepository.observeAgents()) { _, agents -> agents }
+            .transformLatest { agents ->
+                val names = agents.associate { it.agent_id to it.name }
+                // The queue is read again when its oldest entry grows too old,
+                // so that its row goes also when nothing else changes.
+                while (true) {
+                    val live = validUserId()?.let(::liveOrders).orEmpty()
+                    emit(live.mapNotNull { it.toWaitingOrder(names) })
+                    val oldest = live.minOfOrNull { it.created_at } ?: break
+                    delay((oldest + MAX_ORDER_AGE_MS - nowMs()).coerceAtLeast(0L) + 1L)
                 }
-                WaitingOrder(entry.request_id, kind, entry.device_name, names[entry.agent_id], entry.created_at)
-            }
-        }.flowOn(io).distinctUntilChanged()
+            }.flowOn(io).distinctUntilChanged()
+
+    private fun QueuedOrder.toWaitingOrder(names: Map<String, String>): WaitingOrder? {
+        val kind = when (path) {
+            SecureOrderPaths.DEVICES -> WaitingOrder.Kind.ADD
+            SecureOrderPaths.REMOVE -> WaitingOrder.Kind.REMOVE
+            else -> return null
+        }
+        return WaitingOrder(request_id, kind, device_name, names[agent_id], created_at)
+    }
 
     /**
      * Puts an add or remove order in the queue of the signed-in account and

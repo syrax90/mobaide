@@ -8,7 +8,6 @@ import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
 import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.stateOf
-import com.mobaide.app.ui.agents.CancellationException as ScanCancelled
 import com.mobaide.app.ui.agents.ParsedQrPairingPayload
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
@@ -61,20 +60,7 @@ class AgentSecurityViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AgentSecurityUiState())
 
-    fun onScanResult(result: Result<ParsedQrPairingPayload>) {
-        result.fold(
-            onSuccess = { code ->
-                if (code.isEnrolmentCode) {
-                    enrolFlow.startFromCode(code)
-                } else {
-                    enrolFlow.fail(SecureChannelCopy.PAIRING_CODE_HERE)
-                }
-            },
-            onFailure = { error ->
-                if (error !is ScanCancelled) enrolFlow.fail(error.message ?: SecureChannelCopy.SCAN_FAILED)
-            },
-        )
-    }
+    fun onScanResult(result: Result<ParsedQrPairingPayload>) = enrolFlow.startFromScan(result)
 
     fun confirmReplace() = enrolFlow.confirmReplace()
 

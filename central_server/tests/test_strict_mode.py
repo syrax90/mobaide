@@ -227,12 +227,12 @@ class TestStoredMode:
             entry = {a["agent_id"]: a for a in resp.json()}[agent_id]
             return entry["online"], entry["strict_mode"]
 
-        await app.state.db.set_agent_strict_mode(agent_id, True)
+        await app.state.db.touch_agent_last_seen(agent_id, strict_mode=True)
         offline = await list_entry()
         conn = app.state.routing.register_agent(agent_id, _mock_ws())
         live_off = await list_entry()
         conn.strict_mode = True
-        await app.state.db.set_agent_strict_mode(agent_id, False)
+        await app.state.db.touch_agent_last_seen(agent_id, strict_mode=False)
         live_on = await list_entry()
 
         assert [offline, live_off, live_on] == [(False, True), (True, False), (True, True)]

@@ -267,7 +267,7 @@ class WebSocketConnection(
             0L
         }
         if (hold > 0) {
-            scheduleReconnect(minDelayMs = hold)
+            scheduleHeldAttempt(hold)
             return
         }
 
@@ -368,13 +368,29 @@ class WebSocketConnection(
         }
     }
 
-    private fun scheduleReconnect(minDelayMs: Long = 0L) {
+    private fun scheduleReconnect() {
         // Skip retry if the caller disconnected or the session is no longer valid.
         if (!shouldReconnect || !isAuthenticated()) return
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
-            delay(maxOf(backoffMs, minDelayMs))
+            delay(backoffMs)
             backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
+            mutex.withLock {
+                if (shouldReconnect && isAuthenticated()) doConnect()
+            }
+        }
+    }
+
+    /**
+     * The attempt asks again after [holdMs]. A hold opened nothing, so it is
+     * no failure: the backoff stays as it is. The attempt that the hold
+     * replaced came after the backoff already.
+     */
+    private fun scheduleHeldAttempt(holdMs: Long) {
+        if (!shouldReconnect || !isAuthenticated()) return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(holdMs)
             mutex.withLock {
                 if (shouldReconnect && isAuthenticated()) doConnect()
             }
@@ -543,6 +559,9 @@ class WebSocketManager(
         val secureAttempt = AtomicReference<SecureConnectionParams?>(null)
         // The agent of the plaintext URL that the provider returned last.
         val plaintextAgent = AtomicReference<String?>(null)
+        // The waits of this connection's current ticket hold so far. Read and
+        // written only in holdMs, which runs under the connection's mutex.
+        var ticketHolds = 0
         // Use an anonymous function instead of a lambda so early `return null`
         // exits only the URL provider (not the enclosing function).
         val provider: () -> String? = fun(): String? {
@@ -611,8 +630,11 @@ class WebSocketManager(
                     // Pairing order: the requests connection brings the approval
                     // ticket first, and no other connection opens before its result.
                     if (secureDialer?.holdsApprovalTicket(agentId) == true) {
-                        TICKET_HOLD_MS
+                        // The end of the ticket reconnects at once, so a long hold can ask less often.
+                        (TICKET_HOLD_MS shl ticketHolds.coerceAtMost(5)).coerceAtMost(TICKET_HOLD_MAX_MS)
+                            .also { ticketHolds++ }
                     } else {
+                        ticketHolds = 0
                         strictModeGate?.claimPlaintextTry(agentId)
                     }
                 } ?: 0L
@@ -727,7 +749,12 @@ class WebSocketManager(
     }
 
     private companion object {
-        /** A connection that waits for the answer to an approval ticket asks again after this time at the earliest. */
+        /**
+         * A connection that waits for the answer to an approval ticket asks
+         * again after this time first; each next wait doubles, up to
+         * [TICKET_HOLD_MAX_MS].
+         */
         const val TICKET_HOLD_MS = 1_000L
+        const val TICKET_HOLD_MAX_MS = 30_000L
     }
 }

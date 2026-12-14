@@ -1463,13 +1463,27 @@ class Database:
         return row["owner_user_id"] if row else None
 
     async def touch_agent_last_seen(
-        self, agent_id: str, last_seen: datetime | None = None
+        self,
+        agent_id: str,
+        last_seen: datetime | None = None,
+        *,
+        strict_mode: bool | None = None,
     ) -> None:
+        """Store ``last_seen_at``. With ``strict_mode``, also store the mode
+        that the agent last reported, in the same UPDATE and commit: the end
+        of a tunnel stores both, so the agent list shows the mode while the
+        agent is offline."""
         ts = last_seen.isoformat() if last_seen is not None else _now_iso()
-        await self.conn.execute(
-            "UPDATE agents SET last_seen_at = ? WHERE agent_id = ?",
-            (ts, agent_id),
-        )
+        if strict_mode is None:
+            await self.conn.execute(
+                "UPDATE agents SET last_seen_at = ? WHERE agent_id = ?",
+                (ts, agent_id),
+            )
+        else:
+            await self.conn.execute(
+                "UPDATE agents SET last_seen_at = ?, strict_mode = ? WHERE agent_id = ?",
+                (ts, int(strict_mode), agent_id),
+            )
         await self.conn.commit()
 
     async def bulk_touch_agents_last_seen(
@@ -1530,15 +1544,6 @@ class Database:
                 int(supports_uninstall), int(supports_device_orders),
                 int(supports_approval_tickets), int(strict_mode), agent_id,
             ),
-        )
-        await self.conn.commit()
-
-    async def set_agent_strict_mode(self, agent_id: str, strict_mode: bool) -> None:
-        """Store the mode that the agent last reported, at the end of its
-        tunnel, so the agent list also shows it while the agent is offline."""
-        await self.conn.execute(
-            "UPDATE agents SET strict_mode = ? WHERE agent_id = ?",
-            (int(strict_mode), agent_id),
         )
         await self.conn.commit()
 

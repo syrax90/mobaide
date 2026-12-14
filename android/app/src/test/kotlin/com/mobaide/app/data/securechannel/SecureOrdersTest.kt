@@ -11,6 +11,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -56,7 +57,11 @@ class SecureOrdersTest {
         store = SecureChannelAccountStore { prefs }
     }
 
-    private fun TestScope.orders(pinned: Set<String> = emptySet(), ticket: String? = null): SecureOrders {
+    private fun TestScope.orders(
+        pinned: Set<String> = emptySet(),
+        ticket: String? = null,
+        nowMs: () -> Long = { NOW },
+    ): SecureOrders {
         val channels = mockk<SecureRequestChannels>()
         coEvery { channels.execute(AGENT, any(), any(), any(), any()) } answers {
             val requestId = arg<String?>(4).orEmpty()
@@ -96,7 +101,7 @@ class SecureOrdersTest {
             currentUserId = { USER },
             scope = backgroundScope,
             relayUrl = "https://relay.test",
-            nowMs = { NOW },
+            nowMs = nowMs,
             randomBytes = { size -> ByteArray(size) { (++next).toByte() } },
             io = StandardTestDispatcher(testScheduler),
         )
@@ -207,6 +212,28 @@ class SecureOrdersTest {
         assertEquals(listOf<String?>(TICKET, TICKET), afterTheRetry)
         assertEquals(listOf<String?>(TICKET, TICKET), opened)
         assertEquals(emptyList<String>(), sent)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun waitingOrders_dropsAnEntryWhenItGrowsTooOld_alsoWhenTheQueueAndTheAgentListStayTheSame() = runTest {
+        val orders = orders(nowMs = { NOW + testScheduler.currentTime })
+        store.saveOrders(
+            USER,
+            listOf(entry("r-old").copy(created_at = NOW - SecureOrders.MAX_ORDER_AGE_MS + 10_000), entry("r-new")),
+        )
+        val shown = ArrayList<List<String>>()
+        backgroundScope.launch { orders.waitingOrders().collect { list -> shown += list.map { it.requestId } } }
+
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+        val beforeTheLimit = shown.last()
+        advanceTimeBy(1)
+        runCurrent()
+
+        assertEquals(listOf("r-old", "r-new"), beforeTheLimit)
+        assertEquals(listOf("r-new"), shown.last())
     }
 
     @Test

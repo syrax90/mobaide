@@ -581,30 +581,33 @@ class SecureChannelManager(
     }
 
     /**
-     * The agents that the agent list of the relay shows with `strict_mode`.
-     * A hint: while it holds for an agent with no pin under any account on
-     * this device, no plaintext try goes to it. When the hint goes, the
-     * refusals of the agent decide again and its connections try at once.
+     * The agents that the agent list of the relay shows with `strict_mode`:
+     * no plaintext try goes to such an agent with no pin on this device. When
+     * the hint goes, the agent left strict mode: its refusals end and its
+     * connections try at once.
      */
     fun setStrictModeHints(agentIds: Set<String>) {
         val (cleared, notify) = synchronized(lock) {
             val next = agentIds.filterTo(HashSet(), ::isValidAgentId)
             if (next == strictHints) return
-            val cleared = strictHints.filterTo(HashSet()) { it !in next && holdsByHint(it) }
+            val left = strictHints - next
+            val cleared = left.filterTo(HashSet()) { holdsByHint(it) || it in strictMode }
             strictHints = next
+            strictTries.keys.removeAll(left)
+            strictMode = strictMode - left
             publish()
             cleared to listeners.toList()
         }
         for (agentId in cleared) notify.forEach { it(agentId) }
     }
 
+    /** The agent list is read in this process; before this call, nothing waits for it. */
+    fun attachAgentListReads() = synchronized(lock) { agentListReadsAttached = true }
+
     /**
      * The agent list of [userId] was read, or its read failed: a plaintext try
      * no longer waits for it. [strictAgentIds] are the hints of the list.
      */
-    /** The lifecycle reads the agent list in this process; before this call, nothing waits for it. */
-    fun attachAgentListReads() = synchronized(lock) { agentListReadsAttached = true }
-
     fun agentListRead(userId: String, strictAgentIds: Set<String>) {
         if (userId != currentUserId()) return
         setStrictModeHints(strictAgentIds)

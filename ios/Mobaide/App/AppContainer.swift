@@ -571,12 +571,21 @@ final class AppContainer {
         }
         // An agent that the list shows online gets the orders that wait for it.
         // The strict mode hints of the list reach the gate and the status.
-        Task { [agentRepository, secureDeviceOrders, secureTransports, secureChannelStatus, enrolmentPrompt] in
+        Task { [
+            agentRepository, secureDeviceOrders, secureTransports, secureChannelStatus, enrolmentPrompt,
+            agentEventBus, tokenStore,
+        ] in
+            var hinted: Set<String> = []
             for await agents in agentRepository.agents() {
                 let strict = Set(agents.filter(\.strict_mode).map(\.agent_id))
                 secureTransports.strictMode.setStrictHints(strict)
                 secureChannelStatus.setStrictHints(strict)
                 enrolmentPrompt.update(agents: agents)
+                // The connected computer left strict mode: its events connection tries at once.
+                if let connected = tokenStore.getAgentId(), hinted.contains(connected), !strict.contains(connected) {
+                    await agentEventBus.forceReconnect()
+                }
+                hinted = strict
                 await secureDeviceOrders.flushOnline(agents)
             }
         }

@@ -17,7 +17,8 @@
  * agent that is offline (The list hint). While it says strict mode, this
  * device opens no plaintext connection and sends no plaintext call to that
  * agent, with no try every 30 seconds. With `false`, or no value from an
- * older relay, the answers above decide again.
+ * older relay, the answers above decide again. When the value goes from
+ * `true` to `false`, the agent left strict mode: its refusals are over.
  */
 import {
   QueryObserver,
@@ -152,6 +153,10 @@ export function setStrictModeHints(agentIds: Iterable<string>): void {
   ];
   if (changed.length === 0) return;
   useStrictModeStore.setState({ hinted: next });
+  // The relay says that an agent whose hint went left strict mode: its refusals are over too.
+  for (const agentId of current) {
+    if (!next.has(agentId)) forgetStrictRefusals(agentId);
+  }
   for (const agentId of changed) {
     if (pinnedOnThisDevice(agentId)) continue;
     for (const listener of [...hintListeners]) listener(agentId);

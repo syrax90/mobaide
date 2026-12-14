@@ -48,7 +48,7 @@ final class EnrolmentPrompt {
         var hasDeviceKey: Bool
     }
 
-    /// The open prompt. New candidates do not change it.
+    /// The open prompt. New candidates do not change who it names.
     private(set) var shown: Shown?
     /// Set when a choice opens a flow; the root agents list runs it.
     private(set) var flowRequest: FlowRequest?
@@ -95,15 +95,33 @@ final class EnrolmentPrompt {
         return agents.compactMap { agent in
             let agentId = agent.agent_id
             guard seen.insert(agentId).inserted,
-                  status.fingerprints[agentId] == nil,
-                  !status.pinnedByOtherAccounts.contains(agentId),
                   status.approvalTickets[agentId] == nil,
                   status.approvalMarks[agentId] == nil,
                   !account.asked.contains(agentId)
             else { return nil }
-            let strict = agent.strict_mode || status.encryptedOnlyAgents.contains(agentId)
-            guard strict || agent.canUseSecureChannel else { return nil }
+            let strict: Bool
+            switch status.state(of: agent) {
+            case .encryptedOnly:
+                strict = true
+            case .notEncrypted, .updateComputer:
+                // The hint of the status comes from this list: the entry says strict mode also before it arrives.
+                strict = agent.strict_mode
+                guard strict || agent.canUseSecureChannel else { return nil }
+            default:
+                return nil
+            }
             return Candidate(agentId: agentId, name: agent.name, strict: strict)
+        }
+    }
+
+    /// The computers of the open prompt, each in its group of now: a mode
+    /// change while the prompt is open moves the computer to the other group.
+    var shownCandidates: [Candidate] {
+        guard let shown else { return [] }
+        let current = Dictionary(candidates.map { ($0.agentId, $0.strict) }, uniquingKeysWith: { first, _ in first })
+        return shown.candidates.map { candidate in
+            guard let strict = current[candidate.agentId], strict != candidate.strict else { return candidate }
+            return Candidate(agentId: candidate.agentId, name: candidate.name, strict: strict)
         }
     }
 
@@ -116,8 +134,8 @@ final class EnrolmentPrompt {
         shown = Shown(host: host, candidates: found)
     }
 
-    /// Every way out, a choice or a dismissal, names the shown computers as
-    /// asked. Safe to call more than once.
+    /// Each choice, "Not now" included, names the shown computers as asked.
+    /// Safe to call more than once.
     func close(choosing flow: Flow? = nil) {
         if let shown {
             self.shown = nil
@@ -125,6 +143,15 @@ final class EnrolmentPrompt {
         }
         if let flow {
             flowRequest = FlowRequest(number: (flowRequest?.number ?? 0) + 1, flow: flow)
+        }
+    }
+
+    /// The host stopped showing the prompt with no choice made, for example
+    /// under a session that a notification opened. Nothing is marked as asked,
+    /// so the prompt opens again on the next ready home screen.
+    func withdraw(from host: Host) {
+        if shown?.host == host {
+            shown = nil
         }
     }
 

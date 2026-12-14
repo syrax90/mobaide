@@ -10,6 +10,7 @@ import {
   forgetStrictRefusals,
   notePlaintextAnswer,
   noteStrictRefusal,
+  onStrictHintChange,
   setStrictModeHints,
   strictHintHolds,
   strictHintHoldsBack,
@@ -99,6 +100,25 @@ describe('the plaintext tries to an agent in strict mode', () => {
 });
 
 describe('the strict mode hint of the agent list', () => {
+  it('forgets the refusals of an agent whose hint goes before its channels hear of it, and keeps those of another agent', () => {
+    setStrictModeHints([AGENT]);
+    noteStrictRefusal(AGENT, T0);
+    noteStrictRefusal('agent-2', T0);
+    const refusedWhenHeard: boolean[] = [];
+    const stop = onStrictHintChange((agentId) => {
+      refusedWhenHeard.push(refused().has(agentId));
+    });
+
+    // The next agent list: the relay says that the agent left strict mode.
+    setStrictModeHints([]);
+    stop();
+
+    expect(refusedWhenHeard).toEqual([false]);
+    expect(refused()).toEqual(new Set(['agent-2']));
+    expect(claimPlaintextTry(AGENT, T0 + 1)).toBe(0);
+    expect(claimPlaintextTry('agent-2', T0 + 1)).toBe(PLAINTEXT_RETRY_MS - 1);
+  });
+
   const listed = (strictMode: boolean): Agent[] => [{ agentId: AGENT, strictMode } as Agent];
 
   it('holds back the first plaintext try of a page until the agent list answered, and a pin or a false hint lets it go', async () => {

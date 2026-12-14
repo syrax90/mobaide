@@ -730,10 +730,7 @@ class AgentListViewModel @Inject constructor(
             _approvalCodes.trySend(raw)
             return
         }
-        val parsed = parsePairingCode(raw)
-        onScanResult(
-            if (parsed != null) Result.success(parsed) else Result.failure(IllegalArgumentException(NOT_A_CODE)),
-        )
+        onScanResult(pastedPairingCode(raw))
     }
 
     /**

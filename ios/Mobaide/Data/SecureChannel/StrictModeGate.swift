@@ -107,9 +107,18 @@ final class StrictModeGate: Sendable {
     }
 
     /// The agents that the agent list shows in strict mode. Only the plaintext
-    /// path asks: a pinned agent never gets here.
+    /// path asks: a pinned agent never gets here. An agent whose hint went
+    /// left strict mode, the relay says: its refusals are over too.
     func setStrictHints(_ agentIds: Set<String>) {
-        hinted.withLock { $0 = agentIds }
+        // The waits go before the hint does: a claim in between must not meet
+        // a wait that is over. claimAttempt never holds both locks.
+        hinted.withLock { hinted in
+            let left = hinted.subtracting(agentIds)
+            if !left.isEmpty {
+                held.withLock { held in left.forEach { held.removeValue(forKey: $0) } }
+            }
+            hinted = agentIds
+        }
     }
 
     /// Sign-out: the waits belong to the account that left.

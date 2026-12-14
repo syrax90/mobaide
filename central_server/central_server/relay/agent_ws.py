@@ -298,10 +298,11 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         # flusher already wrote for it.
         if routing.get_agent(agent_id) is None:
             try:
-                await db.touch_agent_last_seen(agent_id, conn.last_heartbeat)
                 # A ``secure_mode`` message changed only the live value; the
                 # agent list shows the stored one while the agent is offline.
-                await db.set_agent_strict_mode(agent_id, conn.strict_mode)
+                await db.touch_agent_last_seen(
+                    agent_id, conn.last_heartbeat, strict_mode=conn.strict_mode
+                )
             except Exception:
                 # A failed write (e.g. shutdown race after db.close()) must
                 # not suppress the offline broadcast below.

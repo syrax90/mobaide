@@ -2274,7 +2274,12 @@ class TestAgentStrictModeMigration:
             agent["supports_approval_tickets"], agent["strict_mode"],
         ) == ("legacy", "0.9.0", 1, 1, 0)
         assert await db.verify_agent_token(agent_id, raw_token) is True
-        await db.set_agent_strict_mode(agent_id, True)
+        seen = datetime(2031, 1, 2, tzinfo=timezone.utc)
+        await db.touch_agent_last_seen(agent_id, seen, strict_mode=True)
+        agent = await db.get_agent(agent_id)
+        assert (agent["strict_mode"], agent["last_seen_at"]) == (1, seen.isoformat())
+        # A touch without a mode, as the heartbeat writes it, keeps the mode.
+        await db.touch_agent_last_seen(agent_id, seen + timedelta(minutes=1))
         assert (await db.get_agent(agent_id))["strict_mode"] == 1
         await db.close()
 
