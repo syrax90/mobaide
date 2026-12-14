@@ -48,11 +48,17 @@ private struct SessionListContent: View {
             .toolbar {
                 if model.reorderSection != nil {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(model.showReorder ? "Done" : "Reorder") {
-                            model.setReordering(!model.showReorder)
+                        if model.showReorder {
+                            Button("Done") { model.setReordering(false) }
+                                .fontWeight(.semibold)
+                                .accessibilityIdentifier("session-list-reorder-done")
+                        } else {
+                            Button { model.setReordering(true) } label: {
+                                Image(systemName: "arrow.up.arrow.down")
+                            }
+                            .accessibilityLabel("Reorder workspaces")
+                            .accessibilityIdentifier("session-list-reorder")
                         }
-                        .fontWeight(model.showReorder ? .semibold : .regular)
-                        .accessibilityIdentifier(model.showReorder ? "session-list-reorder-done" : "session-list-reorder")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
