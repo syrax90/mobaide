@@ -2,7 +2,6 @@ package com.mobaide.app.ui.sessions
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +23,7 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import com.mobaide.app.ui.common.pixel.PixelEmptyState
 import com.mobaide.app.ui.common.pixel.PixelFab
 import com.mobaide.app.ui.common.pixel.PixelIconButton
 import com.mobaide.app.ui.common.pixel.PixelTextButton
@@ -224,17 +224,18 @@ fun SessionListScreen(
                     )
                 }
 
+                val agentId = uiState.agentId.orEmpty()
+                val (active, idle) = splitIdleWorkspaces(uiState.groups)
                 if (uiState.sessions.isEmpty() && !uiState.isReconnecting) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(200.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                    item(key = "empty") {
+                        // A full plate only when the list has nothing else;
+                        // above other rows a short line keeps them in view.
+                        if (idle.isEmpty() && uiState.activeScans.isEmpty()) {
+                            PixelEmptyState("No active sessions")
+                        } else {
                             Text(
                                 text = "No active sessions",
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -243,8 +244,6 @@ fun SessionListScreen(
 
                 // The sessions panel's tree for this agent: the workspaces in
                 // use, each with its sessions, then the rest folded away.
-                val agentId = uiState.agentId.orEmpty()
-                val (active, idle) = splitIdleWorkspaces(uiState.groups)
                 // A gap above each group but the first, so the cards read as
                 // their header's (the list spaces every row alike).
                 val groupGap = Modifier.padding(top = 12.dp)
