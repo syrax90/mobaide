@@ -1685,6 +1685,160 @@ class TestForwardEvents:
         ch, _, _ = decode(ws.send.call_args_list[0][0][0])
         assert ch == CH_EVENTS
 
+    async def test_cleared_attention_sends_exactly_one_cleared_user_event(
+        self, client, mock_event_bus
+    ):
+        ws = AsyncMock()
+        events = mock_event_bus.subscribe.return_value
+        fwd = asyncio.create_task(client._forward_events(ws))
+        events.put_nowait(
+            AgentEvent(
+                type="session.attention",
+                payload={"session": _attention_session_wire()},
+            )
+        )
+        cleared_row = {"session": _attention_session_wire(attention=None)}
+        # The fan-out publishes the row again on later changes: still one clear.
+        for _ in range(2):
+            events.put_nowait(AgentEvent(type="session.updated", payload=cleared_row))
+        await _wait_until(lambda: ws.send.await_count >= 5)
+        await asyncio.sleep(0)
+        fwd.cancel()
+        await asyncio.gather(fwd, return_exceptions=True)
+
+        assert [c["kind"] for c in _control_frames(ws)] == [
+            "session.attention",
+            "session.attention_cleared",
+        ]
+        assert _control_frames(ws)[1] == {
+            "type": "user_event",
+            "kind": "session.attention_cleared",
+            "payload": {"session_id": "s1"},
+        }
+
+    async def test_clear_without_announced_attention_sends_nothing(
+        self, client, mock_event_bus
+    ):
+        event = AgentEvent(
+            type="session.updated",
+            payload={"session": _attention_session_wire(attention=None)},
+        )
+        ws = await self._run_forward(client, mock_event_bus, event)
+
+        assert ws.send.await_count == 1
+        assert _control_frames(ws) == []
+
+    async def test_removed_session_clears_only_its_announced_attention(
+        self, client, mock_event_bus
+    ):
+        ws = AsyncMock()
+        events = mock_event_bus.subscribe.return_value
+        fwd = asyncio.create_task(client._forward_events(ws))
+        for sid in ("s1", "s2"):
+            events.put_nowait(
+                AgentEvent(
+                    type="session.attention",
+                    payload={"session": _attention_session_wire(session_id=sid)},
+                )
+            )
+        # The complete list: s1 is gone, s2 still waits for the user.
+        events.put_nowait(
+            AgentEvent(
+                type="sessions.changed",
+                payload={"sessions": [_attention_session_wire(session_id="s2")]},
+            )
+        )
+        await _wait_until(lambda: len(_control_frames(ws)) >= 3)
+        await asyncio.sleep(0)
+        fwd.cancel()
+        await asyncio.gather(fwd, return_exceptions=True)
+
+        cleared = [
+            c["payload"] for c in _control_frames(ws)
+            if c["kind"] == "session.attention_cleared"
+        ]
+        assert cleared == [{"session_id": "s1"}]
+
+    async def test_clear_missed_while_tunnel_down_goes_out_on_next_tunnel(
+        self, client, mock_event_bus, mock_session_manager
+    ):
+        events = mock_event_bus.subscribe.return_value
+        first = AsyncMock()
+        fwd = asyncio.create_task(client._forward_events(first))
+        for sid in ("s1", "s2", "s3"):
+            events.put_nowait(
+                AgentEvent(
+                    type="session.attention",
+                    payload={"session": _attention_session_wire(session_id=sid)},
+                )
+            )
+        await _wait_until(lambda: len(_control_frames(first)) >= 3)
+        # The tunnel drops just as s3's clear goes out: that send fails.
+        def lose_control_frames(frame):
+            if decode(frame)[0] == CH_CONTROL:
+                raise ConnectionError("tunnel lost")
+
+        first.send.side_effect = lose_control_frames
+        events.put_nowait(
+            AgentEvent(
+                type="session.updated",
+                payload={"session": _attention_session_wire(session_id="s3", attention=None)},
+            )
+        )
+        await asyncio.gather(fwd, return_exceptions=True)
+
+        # While no tunnel was up: s1 was answered, s2 still waits, s3 too
+        # cleared (its clear above never left).
+        mock_session_manager.list_sessions = MagicMock(
+            return_value=[
+                _session_info("s1", attention=None),
+                _session_info("s2", attention="awaiting_permission"),
+                _session_info("s3", attention=None),
+            ]
+        )
+        second = AsyncMock()
+        fwd = asyncio.create_task(client._forward_events(second))
+        await _wait_until(lambda: len(_control_frames(second)) >= 2)
+        events.put_nowait(
+            AgentEvent(
+                type="session.updated",
+                payload={"session": _attention_session_wire(session_id="s2", attention=None)},
+            )
+        )
+        await _wait_until(lambda: len(_control_frames(second)) >= 3)
+        await asyncio.sleep(0)
+        fwd.cancel()
+        await asyncio.gather(fwd, return_exceptions=True)
+
+        assert [c["payload"]["session_id"] for c in _control_frames(second)] == [
+            "s1", "s3", "s2",
+        ]
+        assert {c["kind"] for c in _control_frames(second)} == {
+            "session.attention_cleared"
+        }
+
+
+def _control_frames(ws) -> list[dict]:
+    """The CH_CONTROL messages a fake tunnel received, parsed, in order."""
+    frames = []
+    for call in ws.send.await_args_list:
+        channel, _, payload = decode(call.args[0])
+        if channel == CH_CONTROL:
+            frames.append(json.loads(payload))
+    return frames
+
+
+def _session_info(session_id: str, attention: str | None) -> SessionInfo:
+    return SessionInfo(
+        session_id=session_id,
+        state=SessionState.RUNNING,
+        created_at=datetime(2026, 7, 9, 10, 0, 0, tzinfo=timezone.utc),
+        pid=123,
+        command=["claude"],
+        cwd="/tmp/proj",
+        attention=attention,
+    )
+
 
 class _PlaintextPumps:
     """The three plaintext stream pumps of the agent on one fake tunnel:

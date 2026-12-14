@@ -1486,12 +1486,14 @@ and the channel is account-wide, so a browser — the first client that
 routinely holds several agents — is alerted about all of them rather than
 only the one whose list is open. Consuming both channels would double-post.
 
-*Clearing* an alert cannot be edge-triggered: the agent publishes no "attention
-resolved" event, only the full session row with the field gone. So
-`dismissResolvedAttention` watches `session.updated` and `sessions.changed` on
-the agent channel and closes the matching notification. Reading a snapshot to
-*dismiss* is safe, because the trap `attention_gate.py` warns about is
-re-raising an alert from a latched field.
+*Clearing* has two sources. The user-events channel's
+`session.attention_cleared` covers every agent: it closes the session's
+notification and drops an alert held for its request title. An older agent or
+relay sends none, so `dismissResolvedAttention` also watches `session.updated`
+and `sessions.changed` on the agent channel and closes the notification of a
+row without attention. Reading a snapshot to *dismiss* is safe, because the
+trap `attention_gate.py` warns about is re-raising an alert from a latched
+field.
 
 `notifications/attentionContent.ts` is a byte-for-byte port of the same map iOS,
 Android and `central_server/push/content.py` carry, em dashes included.

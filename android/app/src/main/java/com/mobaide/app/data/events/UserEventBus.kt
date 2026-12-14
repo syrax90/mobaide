@@ -55,8 +55,8 @@ import javax.inject.Singleton
  *
  * Events are routed straight into [AgentRepository] so the list screen's
  * `StateFlow` collector updates without any extra plumbing. The one
- * exception is `session.attention`, which goes out on [attentionEvents] for
- * the alert service.
+ * exception is `session.attention` and `session.attention_cleared`, which go
+ * out on [attentionEvents] for the alert service.
  *
  * Lifecycle: mirrors [AgentEventBus]. Starts when user logs in, stops
  * when user logs out. `start()` is idempotent.
@@ -82,16 +82,17 @@ class UserEventBus @Inject constructor(
     private val _connection = MutableStateFlow(ConnState.Disconnected)
     val connection: StateFlow<ConnState> = _connection.asStateFlow()
 
-    private val _attentionEvents = MutableSharedFlow<SessionAttentionUserEvent>(
+    private val _attentionEvents = MutableSharedFlow<AttentionUserEvent>(
         extraBufferCapacity = ATTENTION_BUFFER,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
     /**
-     * Attention on any computer of the account, with valid IDs only. Not
-     * replayed: an event that arrives while nothing collects is gone.
+     * Attention raised or cleared on any computer of the account, with valid
+     * IDs only, in arrival order. Not replayed: an event that arrives while
+     * nothing collects is gone.
      */
-    val attentionEvents: SharedFlow<SessionAttentionUserEvent> = _attentionEvents.asSharedFlow()
+    val attentionEvents: SharedFlow<AttentionUserEvent> = _attentionEvents.asSharedFlow()
 
     private var conn: WebSocketConnection? = null
     private var collectorJob: Job? = null
@@ -343,7 +344,20 @@ class UserEventBus @Inject constructor(
                     Log.w(TAG, "Dropping session.attention with an invalid ID")
                     return
                 }
-                _attentionEvents.tryEmit(attention)
+                _attentionEvents.tryEmit(AttentionUserEvent.Raised(attention))
+            }
+            "session.attention_cleared" -> {
+                val cleared = try {
+                    json.decodeFromJsonElement(SessionAttentionClearedUserEvent.serializer(), payload)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Malformed session.attention_cleared payload", t)
+                    return
+                }
+                if (!isValidAgentId(cleared.agent_id) || !isValidSessionId(cleared.session_id)) {
+                    Log.w(TAG, "Dropping session.attention_cleared with an invalid ID")
+                    return
+                }
+                _attentionEvents.tryEmit(AttentionUserEvent.Cleared(cleared.agent_id, cleared.session_id))
             }
             // Unknown types are silently ignored — forward compatible.
             else -> Unit

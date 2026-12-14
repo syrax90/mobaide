@@ -226,6 +226,28 @@ final class UserEventBusTests: XCTestCase {
         }
     }
 
+    func testSessionAttentionClearedDemuxReadsTheIdsAndRefusesBadOnes() {
+        XCTAssertEqual(
+            UserEnvelopeDemux.demux(
+                #"{"type":"session.attention_cleared","payload":{"session_id":"s1","agent_id":"A1","reason":"x"}}"#
+            ),
+            .sessionAttentionCleared(agentId: "A1", sessionId: "s1")
+        )
+        // The ids pick the delivered alert to remove.
+        for payload in [
+            #"{"session_id":"s1","agent_id":"../A1"}"#,
+            #"{"session_id":"a/b","agent_id":"A1"}"#,
+            #"{"session_id":"s1"}"#,
+            #"{"agent_id":"A1"}"#,
+        ] {
+            XCTAssertEqual(
+                UserEnvelopeDemux.demux(#"{"type":"session.attention_cleared","payload":\#(payload)}"#),
+                .none,
+                payload
+            )
+        }
+    }
+
     func testUnknownAndMalformedAreSilentlyIgnored() {
         XCTAssertEqual(UserEnvelopeDemux.demux(#"{"type":"totally.new","payload":{}}"#), .none)
         XCTAssertEqual(UserEnvelopeDemux.demux("not json"), .none)
@@ -374,9 +396,13 @@ final class UserEventBusTests: XCTestCase {
         _ = try await states.next(where: { $0 == .connected })
 
         connection.emit(.text(#"{"type":"session.attention","payload":{"session_id":"s1","reason":"turn_finished","agent_id":"A2"}}"#))
+        connection.emit(.text(#"{"type":"session.attention_cleared","payload":{"session_id":"s1","agent_id":"A2"}}"#))
 
+        // One stream, in arrival order: the clear never overtakes its alert.
         let event = try await attentions.next()
-        XCTAssertEqual(event, SessionAttentionUserEvent(session_id: "s1", reason: "turn_finished", agent_id: "A2"))
+        XCTAssertEqual(event, .raised(SessionAttentionUserEvent(session_id: "s1", reason: "turn_finished", agent_id: "A2")))
+        let cleared = try await attentions.next()
+        XCTAssertEqual(cleared, .cleared(agentId: "A2", sessionId: "s1"))
     }
 
     func testShortcutEventsRouteToHooksAndReconcileRefreshes() async throws {

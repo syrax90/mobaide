@@ -7,10 +7,10 @@ import android.os.SystemClock
  * attention does not ring again: two relay tunnels of one agent for a moment,
  * or an agent switch while both sockets carry the same computer.
  *
- * Only a short window, never a lasting memory: no event says that another
- * computer's attention cleared, so a lasting key would mute that session's
- * next alert of the same reason. A cleared attention of the connected
- * computer [forget]s its session at once.
+ * Only a short window, never a lasting memory: a clear of another computer's
+ * attention can be lost (a tunnel down, an older agent or relay sends none),
+ * and a lasting key would then mute that session's next alert of the same
+ * reason. A clear seen from either socket [forget]s its session at once.
  */
 class RecentAttentions(
     private val windowMs: Long = WINDOW_MS,

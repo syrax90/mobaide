@@ -31,7 +31,7 @@ actor UserEventBus {
     private let conversion: any FirstAgentPairedApplying
 
     private let connectionBroadcaster = Broadcaster<BusConnectionState>.stateFlow()
-    private let attentionBroadcaster = Broadcaster<SessionAttentionUserEvent>()
+    private let attentionBroadcaster = Broadcaster<AttentionUserEvent>()
 
     private var core: WebSocketCore?
     private var consumeTask: Task<Void, Never>?
@@ -68,9 +68,10 @@ actor UserEventBus {
         connectionBroadcaster.subscribe()
     }
 
-    /// Attention on any computer of the account, with valid IDs only. Not
-    /// replayed: an event that arrives while nothing listens is gone.
-    nonisolated func attentionEvents() -> AsyncStream<SessionAttentionUserEvent> {
+    /// Attention raised or cleared on any computer of the account, with valid
+    /// IDs only, in arrival order. Not replayed: an event that arrives while
+    /// nothing listens is gone.
+    nonisolated func attentionEvents() -> AsyncStream<AttentionUserEvent> {
         attentionBroadcaster.subscribe()
     }
 
@@ -213,7 +214,9 @@ actor UserEventBus {
         case .firstAgentPaired(let agentId):
             await conversion.firstAgentPaired(agentId: agentId)
         case .sessionAttention(let event):
-            attentionBroadcaster.emit(event)
+            attentionBroadcaster.emit(.raised(event))
+        case .sessionAttentionCleared(let agentId, let sessionId):
+            attentionBroadcaster.emit(.cleared(agentId: agentId, sessionId: sessionId))
         case .none:
             break
         }
@@ -268,6 +271,7 @@ enum UserEnvelopeDemux {
         case cloudVoiceChanged(CloudVoiceChangedPayload)
         case firstAgentPaired(agentId: String)
         case sessionAttention(SessionAttentionUserEvent)
+        case sessionAttentionCleared(agentId: String, sessionId: String)
         case none
     }
 
@@ -343,6 +347,12 @@ enum UserEnvelopeDemux {
                 return .none
             }
             return .sessionAttention(event)
+        case "session.attention_cleared":
+            guard let event = try? WireJSON.decoder().decode(SessionAttentionClearedUserEvent.self, from: data),
+                  WireID.isValidAgentId(event.agent_id), WireID.isValidSessionId(event.session_id) else {
+                return .none
+            }
+            return .sessionAttentionCleared(agentId: event.agent_id, sessionId: event.session_id)
         default:
             return .none
         }

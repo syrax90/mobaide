@@ -557,6 +557,41 @@ def _attention_user_event(payload: object) -> dict[str, object] | None:
     }
 
 
+def _attention_cleared_user_event(session_id: str) -> dict[str, object]:
+    """The CH_CONTROL ``user_event`` that ends an announced attention: the
+    user answered it, or its session is gone. Clients drop the alert."""
+    return {
+        "type": "user_event",
+        "kind": "session.attention_cleared",
+        "payload": {"session_id": session_id},
+    }
+
+
+def _cleared_attention_ids(event: Any, announced: set[str]) -> list[str]:
+    """The announced sessions that a bus event shows without attention or
+    no longer lists. ``sessions.changed`` carries the whole list, so a
+    session missing from it was removed."""
+    if not announced or not isinstance(event.payload, dict):
+        return []
+    if event.type == "session.updated":
+        session = event.payload.get("session")
+        if not isinstance(session, dict):
+            return []
+        session_id = session.get("session_id")
+        if isinstance(session_id, str) and session_id in announced and not session.get("attention"):
+            return [session_id]
+        return []
+    if event.type == "sessions.changed":
+        sessions = event.payload.get("sessions")
+        if not isinstance(sessions, list):
+            return []
+        attention = {
+            s.get("session_id"): s.get("attention") for s in sessions if isinstance(s, dict)
+        }
+        return [sid for sid in sorted(announced) if not attention.get(sid)]
+    return []
+
+
 class RelayClient:
     """Manages the outbound WebSocket connection to a Central Server relay.
 
@@ -665,6 +700,10 @@ class RelayClient:
         self._unknown_control_type_total = 0
         self._unknown_session_input_total = 0
         self._unknown_session_notified: set[str] = set()
+        # Sessions whose ``session.attention`` user event went out and whose
+        # ``session.attention_cleared`` has not. Kept across reconnects, so a
+        # clear missed while the tunnel was down is still sent on the next one.
+        self._attention_announced: set[str] = set()
 
         # Requests that the tunnel reader used to run one at a time still run
         # one at a time, now that devices also send them on their own
@@ -3770,9 +3809,13 @@ class RelayClient:
         ``session.attention`` additionally goes out as a CH_CONTROL
         ``user_event`` so the server can reach devices without a live
         user-events socket via push (CH_EVENTS is opaque to the server).
+        Once such an attention clears or its session goes, a
+        ``session.attention_cleared`` user event follows, so clients that
+        see only the user-events channel can drop the alert.
         """
         q = self._event_bus.subscribe()
         try:
+            await self._send_stale_attention_clears(ws)
             while True:
                 event = await q.get()
                 if self._plaintext_events_wanted():
@@ -3786,10 +3829,33 @@ class RelayClient:
                         await ws.send(
                             encode(CH_CONTROL, "", orjson.dumps(ctrl))
                         )
+                        self._attention_announced.add(event.payload["session"]["session_id"])
+                    continue
+                for session_id in _cleared_attention_ids(event, self._attention_announced):
+                    await self._send_attention_cleared(ws, session_id)
         except asyncio.CancelledError:
             pass
         finally:
             self._event_bus.unsubscribe(q)
+
+    async def _send_stale_attention_clears(self, ws: ClientConnection) -> None:
+        """On a new tunnel, clear the announced attention that ended while
+        no tunnel was up: its bus events went to no subscriber."""
+        if not self._attention_announced:
+            return
+        live = {
+            info.session_id: info.attention
+            for info in self._session_manager.list_sessions()
+        }
+        for session_id in sorted(self._attention_announced):
+            if not live.get(session_id):
+                await self._send_attention_cleared(ws, session_id)
+
+    async def _send_attention_cleared(self, ws: ClientConnection, session_id: str) -> None:
+        # Forgotten only after the send returns: a send that raises leaves it for the next tunnel.
+        ctrl = _attention_cleared_user_event(session_id)
+        await ws.send(encode(CH_CONTROL, "", orjson.dumps(ctrl)))
+        self._attention_announced.discard(session_id)
 
     async def _heartbeat_loop(self, ws: ClientConnection) -> None:
         """Send periodic heartbeats via CH_CONTROL."""

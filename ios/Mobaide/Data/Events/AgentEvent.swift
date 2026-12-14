@@ -121,6 +121,21 @@ struct SessionAttentionUserEvent: Codable, Equatable, Sendable {
     }
 }
 
+/// `session.attention_cleared` on the user-events channel: the attention a
+/// `session.attention` announced is over (answered, or the session is gone).
+struct SessionAttentionClearedUserEvent: Codable, Equatable, Sendable {
+    let session_id: String
+    let agent_id: String
+}
+
+/// An attention change of any computer, from the user-events channel. One
+/// stream for both kinds keeps their order: a clear must not overtake the
+/// alert it removes, nor the next alert of the same session.
+enum AttentionUserEvent: Equatable, Sendable {
+    case raised(SessionAttentionUserEvent)
+    case cleared(agentId: String, sessionId: String)
+}
+
 /// Demux for the agent-scoped `ws/events` channel (Android
 /// `AgentEventBus.parseAndEmit`). Pure so tests can drive the full fixture
 /// matrix without WebSocket plumbing.

@@ -15,7 +15,9 @@ import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.AgentEvent
 import com.mobaide.app.data.events.AgentEventBus
+import com.mobaide.app.data.events.AttentionUserEvent
 import com.mobaide.app.data.events.UserEventBus
+import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.repository.AgentRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -32,7 +34,8 @@ import javax.inject.Inject
  *
  * One source per computer, so nothing alerts twice: the connected computer
  * from [AgentEventBus] (full row, Allow/Deny), every other one from
- * [UserEventBus.attentionEvents]. Sign-out removes the alerts in
+ * [UserEventBus.attentionEvents]. Each source also removes its computer's
+ * alerts once their attention clears. Sign-out removes the alerts in
  * [UserEventBus]; an agent switch keeps them.
  *
  * FGS type is `specialUse` (declared in the manifest): a persistent
@@ -52,6 +55,8 @@ class SessionEventService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val recentAttentions = RecentAttentions()
+    /** The connected computer's last full session list; read and written by its one collector. */
+    private var lastListed: Pair<String?, Set<String>>? = null
     private var started = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -71,52 +76,86 @@ class SessionEventService : Service() {
     }
 
     private fun observeAttention() {
+        // One collector for the connected computer's socket keeps its events in
+        // order: a clear must not land after the next alert of its session.
         scope.launch {
-            agentEventBus.stream<AgentEvent.SessionAttention>().collect { event ->
-                // An event still buffered at sign-out must not post after the
-                // sign-out removed the account's alerts.
-                if (!sessionManager.isUserAuthenticated()) return@collect
-                val session = event.session
-                val notify = shouldNotify(
-                    appForeground = isAppForeground(),
-                    visibleSessionId = foregroundSessionTracker.visibleSessionId.value,
-                    eventSessionId = session.session_id,
-                )
-                val key = RecentAttentions.Key(
-                    agentId = tokenStore.getAgentId(),
-                    sessionId = session.session_id,
-                    reason = session.attention,
-                    requestId = session.attention_request?.id,
-                )
-                if (notify && recentAttentions.firstSighting(key)) notifier.notify(session)
+            agentEventBus.events.collect { event ->
+                when (event) {
+                    is AgentEvent.SessionAttention -> notifyConnected(event.session)
+                    // Attention cleared (the user responded, possibly from
+                    // another device): the alert must not linger.
+                    is AgentEvent.SessionUpdated ->
+                        if (event.session.attention == null) dismissConnected(tokenStore.getAgentId(), event.session.session_id)
+                    is AgentEvent.SessionsChanged -> dismissRemovedSessions(event.sessions)
+                    else -> Unit
+                }
             }
         }
         // The visible session is always the connected computer's, so another
-        // computer's alert is never suppressed as "already on screen".
+        // computer's alert is never suppressed as "already on screen". The
+        // connected computer's clears are skipped too: its own socket clears
+        // them, and a late one from this socket could remove its next alert.
         scope.launch {
             userEventBus.attentionEvents.collect { event ->
                 if (!sessionManager.isUserAuthenticated()) return@collect
                 val otherComputer = isOtherComputer(
                     authState = sessionManager.authState.value,
                     connectedAgentId = tokenStore.getAgentId(),
-                    eventAgentId = event.agent_id,
+                    eventAgentId = event.agentId,
                 )
                 if (!otherComputer) return@collect
-                val key = RecentAttentions.Key(event.agent_id, event.session_id, event.reason, event.request_id)
-                if (recentAttentions.firstSighting(key)) notifier.notifyOtherComputer(event)
-            }
-        }
-        // When attention clears (user responded — possibly from another device),
-        // dismiss any alert already posted for that session so it doesn't linger.
-        scope.launch {
-            agentEventBus.stream<AgentEvent.SessionUpdated>().collect { event ->
-                if (event.session.attention == null) {
-                    val agentId = tokenStore.getAgentId()
-                    recentAttentions.forget(agentId, event.session.session_id)
-                    notifier.cancel(agentId, event.session.session_id)
+                when (event) {
+                    is AttentionUserEvent.Raised -> {
+                        val attention = event.event
+                        val key = RecentAttentions.Key(
+                            attention.agent_id, attention.session_id, attention.reason, attention.request_id,
+                        )
+                        if (recentAttentions.firstSighting(key)) notifier.notifyOtherComputer(attention)
+                    }
+                    is AttentionUserEvent.Cleared -> {
+                        recentAttentions.forget(event.agentId, event.sessionId)
+                        notifier.cancel(event.agentId, event.sessionId)
+                    }
                 }
             }
         }
+    }
+
+    private fun notifyConnected(session: SessionResponse) {
+        // An event still buffered at sign-out must not post after the
+        // sign-out removed the account's alerts.
+        if (!sessionManager.isUserAuthenticated()) return
+        val notify = shouldNotify(
+            appForeground = isAppForeground(),
+            visibleSessionId = foregroundSessionTracker.visibleSessionId.value,
+            eventSessionId = session.session_id,
+        )
+        val key = RecentAttentions.Key(
+            agentId = tokenStore.getAgentId(),
+            sessionId = session.session_id,
+            reason = session.attention,
+            requestId = session.attention_request?.id,
+        )
+        if (notify && recentAttentions.firstSighting(key)) notifier.notify(session)
+    }
+
+    private fun dismissConnected(agentId: String?, sessionId: String) {
+        recentAttentions.forget(agentId, sessionId)
+        notifier.cancel(agentId, sessionId)
+    }
+
+    /**
+     * A removed session sends no `session.updated`; the next full list just
+     * leaves it out. Compared only with the last list of the same computer and
+     * cancelled under that computer's tag, so a late list of the previous
+     * computer removes nothing.
+     */
+    private fun dismissRemovedSessions(sessions: List<SessionResponse>) {
+        val agentId = tokenStore.getAgentId()
+        val listed = sessions.mapTo(HashSet()) { it.session_id }
+        val previous = lastListed?.takeIf { it.first == agentId }?.second.orEmpty()
+        lastListed = agentId to listed
+        for (sessionId in previous - listed) dismissConnected(agentId, sessionId)
     }
 
     private fun observeAuth() {

@@ -524,6 +524,23 @@ The sessions panel and the Sessions screen let the user drag agents and workspac
 
 Older clients ignore the event kind and never call the route; they list the agents in the server's order.
 
+### Delta 2026-12-14: attention cleared user event
+
+No version change: one additive agent→server ``user_event`` kind, relayed as one additive user-event kind.
+
+A phone or a browser holds the ``ws/events`` socket of at most a few agents, but alerts for every agent of the account from the user-events channel ([Session attention user event](#session-attention-user-event)). Until now nothing on that channel said that an attention was over, so another computer's alert stayed after the user answered it there.
+
+| Where | Change |
+|-------|--------|
+| Agent → server ``CH_CONTROL`` | ``{"type": "user_event", "kind": "session.attention_cleared", "payload": {"session_id": str}}`` |
+| User-events channel | ``session.attention_cleared`` with ``{"session_id": str, "agent_id": str}`` |
+
+* The agent sends it only for a session whose ``session.attention`` user event it sent before, once a ``session.updated`` shows that session without ``attention``, or a ``sessions.changed`` shows it without ``attention`` or no longer lists it (the session was removed). Then it forgets the session: one clear per announced attention. A change from one reason to another sends a new ``session.attention``, not a clear.
+* The agent keeps the announced sessions across a tunnel reconnect. On each new tunnel it sends the clears for those whose attention ended, or whose session went, while no tunnel was up. An agent restart forgets them, so a clear can still be lost; the alert then stays, as before.
+* The relay allows the kind for agents (``_AGENT_USER_EVENT_KINDS``). It drops one whose ``session_id`` is missing, empty or not a string (``agent_tunnel.user_event_dropped``, ``reason=malformed_payload``). Any other payload key is dropped; ``agent_id`` is stamped from the authenticated tunnel, never taken from the agent. It goes to every user-events socket of the owner and **never to APNs**: APNs cannot remove an alert it delivered without a Notification Service Extension.
+* Clients remove the alert of that ``(agent_id, session_id)`` and ignore the event when they show none. Android and iOS skip it for the connected agent: that agent's own socket clears its alerts, and a clear from the other socket could arrive after the agent's next alert and remove it. On that socket a removed session sends no ``session.updated``, so Android and iOS also remove the alert of a session that the connected agent's ``sessions.changed`` no longer lists (compared with that agent's previous list). The web client skips no agent, so ``session.attention_cleared`` brings it the removal. Android cancels the notification (tag ``agent_id``); iOS removes the delivered alert whose ``session_id`` and ``agent_id`` match, so only while the app runs with a live user-events socket. Both forget their 5 s dedupe entries for the session, so its next alert rings. The web client closes the session's notification, drops an alert held for its request title, and invalidates that agent's session list, as for ``session.attention``.
+* Compatibility: an old relay drops the kind with ``agent_tunnel.user_event_dropped`` (a warning only). Old clients ignore the unknown kind. An old agent never sends it; clients then clear only through the agent socket, as before.
+
 ### Delta 2026-12-14: the workspace of an Auto Scan worktree session
 
 No version change: one additive session field. ``central_server`` is untouched.
@@ -2435,7 +2452,7 @@ New user-event kind ``session.attention`` — payload ``{"session_id", "reason",
 
 New agent→server ``CH_CONTROL`` message ``{"type": "user_event", "kind": "session.attention", "payload": {…}}``, sent by the agent alongside (not instead of) the existing opaque ``CH_EVENTS`` ``session.attention`` publication, on attention **set** only.
 
-The server validates the kind against an allowlist (only ``session.attention``), broadcasts it via the user-events channel, and hands it to the push dispatcher along with the devices that channel already reaches. Back-compat: an old server WARN-counts the unknown control type and drops it; an old agent simply never sends it (no pushes, previous behaviour).
+The server validates the kind against an allowlist (only ``session.attention``; Delta 2026-12-14 adds ``session.attention_cleared``), broadcasts it via the user-events channel, and hands it to the push dispatcher along with the devices that channel already reaches. Back-compat: an old server WARN-counts the unknown control type and drops it; an old agent simply never sends it (no pushes, previous behaviour).
 
 #### Per-device presence gating
 

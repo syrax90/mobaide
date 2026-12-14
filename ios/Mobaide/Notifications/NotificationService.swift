@@ -290,6 +290,21 @@ final class NotificationService: NSObject, @MainActor UNUserNotificationCenterDe
         center.removePendingNotificationRequests(withIdentifiers: [sessionId])
     }
 
+    func removeAlert(sessionId: String, ofAgent agentId: String) async {
+        let names = { (identifier: String, userInfo: [AnyHashable: Any]) in
+            Self.sessionId(from: userInfo, identifier: identifier) == sessionId
+                && Self.agentId(from: userInfo) == agentId
+        }
+        let delivered = await center.deliveredNotifications()
+            .filter { names($0.request.identifier, $0.request.content.userInfo) }
+            .map(\.request.identifier)
+        if !delivered.isEmpty { center.removeDeliveredNotifications(withIdentifiers: delivered) }
+        let pending = await center.pendingNotificationRequests()
+            .filter { names($0.identifier, $0.content.userInfo) }
+            .map(\.identifier)
+        if !pending.isEmpty { center.removePendingNotificationRequests(withIdentifiers: pending) }
+    }
+
     func removeAlerts(ofAgent agentId: String?) {
         teardownEpoch.withLock { $0 &+= 1 }
         // The epoch bump above already stops the agent's in-flight posts; the

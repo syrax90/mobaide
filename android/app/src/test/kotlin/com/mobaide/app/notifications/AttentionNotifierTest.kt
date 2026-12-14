@@ -220,6 +220,18 @@ class AttentionNotifierTest {
     }
 
     @Test
+    fun cancel_removesThatComputersAlertOnly_whenTwoShareTheSessionId() {
+        // Another computer's attention cleared: the connected computer's alert
+        // for its own session of that ID stays.
+        notifier.notify(session(attention = "turn_finished"))
+        notifier.notifyOtherComputer(otherComputerEvent())
+
+        notifier.cancel("agent-b", "s1")
+
+        assertEquals(listOf("agent-a"), manager.activeNotifications.map { it.tag })
+    }
+
+    @Test
     fun cancelAll_removesEveryComputersAlerts_butNotTheServiceNotification() {
         // Sign-out: the foreground service may still be stopping, and its
         // notification must not be pulled from under it.

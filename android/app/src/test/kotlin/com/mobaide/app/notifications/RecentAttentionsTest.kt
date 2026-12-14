@@ -28,8 +28,8 @@ class RecentAttentionsTest {
         now = WINDOW_MS - 1
         assertFalse(recent.firstSighting(key()))
 
-        // Nothing clears another computer's key, so its next attention of the
-        // same reason must ring.
+        // A lost clear must not mute the session for good: its next attention
+        // of the same reason rings once the window has passed.
         now = WINDOW_MS
         assertTrue(recent.firstSighting(key()))
     }

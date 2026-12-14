@@ -10,8 +10,9 @@ import Foundation
 ///
 /// Every other paired computer alerts from the user-events channel instead:
 /// while that socket is live the relay sends this device no APNs push, so the
-/// app must post those alerts itself. One source per computer, so nothing
-/// alerts twice.
+/// app must post those alerts itself, and removes them on the channel's
+/// `session.attention_cleared`. One source per computer, so nothing alerts
+/// twice.
 @MainActor
 final class AttentionCoordinator {
     /// A second delivery of one attention of another computer within this
@@ -21,7 +22,7 @@ final class AttentionCoordinator {
     private static let recentCap = 128
 
     private let eventStream: @Sendable () -> AsyncStream<AgentEvent>
-    private let otherAttentions: @Sendable () -> AsyncStream<SessionAttentionUserEvent>
+    private let otherAttentions: @Sendable () -> AsyncStream<AttentionUserEvent>
     private let authStates: @Sendable () -> AsyncStream<AuthState>
     private let presenter: any AttentionPresenting
     private let snapshot: @Sendable () async throws -> [SessionResponse]
@@ -39,10 +40,12 @@ final class AttentionCoordinator {
     /// removes, read before the switch rewrites the stored agent id.
     private var lastConnectedAgentId: String?
     private var recentOtherAlerts: [DeliveredAlert: Date] = [:]
+    /// The connected agent's last full session list.
+    private var lastListed: (agentId: String?, sessionIds: Set<String>)?
 
     init(
         eventStream: @escaping @Sendable () -> AsyncStream<AgentEvent>,
-        otherAttentions: @escaping @Sendable () -> AsyncStream<SessionAttentionUserEvent> = {
+        otherAttentions: @escaping @Sendable () -> AsyncStream<AttentionUserEvent> = {
             AsyncStream { $0.finish() }
         },
         authStates: @escaping @Sendable () -> AsyncStream<AuthState>,
@@ -100,8 +103,29 @@ final class AttentionCoordinator {
         case .sessionUpdated(let session) where session.attention == nil:
             presenter.remove(sessionId: session.session_id)
             seen.forget(sessionId: session.session_id)
+        case .sessionsChanged(let sessions):
+            await removeAlertsOfRemovedSessions(sessions)
         default:
             break
+        }
+    }
+
+    /// A removed session sends no `session.updated`; the next full list just
+    /// leaves it out. Compared only with the last list of the same agent. Only
+    /// alerts that name that agent go: a late list of the previous agent may
+    /// be read as this one's, and must not remove another computer's alert.
+    private func removeAlertsOfRemovedSessions(_ sessions: [SessionResponse]) async {
+        let agentId = currentAgentId
+        let listed = Set(sessions.map(\.session_id))
+        let previous = lastListed.flatMap { $0.agentId == agentId ? $0.sessionIds : nil } ?? []
+        lastListed = (agentId, listed)
+        for sessionId in previous.subtracting(listed) {
+            if let agentId {
+                await presenter.removeAlert(sessionId: sessionId, ofAgent: agentId)
+            } else {
+                presenter.remove(sessionId: sessionId)
+            }
+            seen.forget(sessionId: sessionId)
         }
     }
 
@@ -112,15 +136,24 @@ final class AttentionCoordinator {
 
     /// Another computer's attention from the user-events channel. The
     /// connected agent's own attention is skipped: `AgentEventBus` covers it,
-    /// with the request title.
-    private func applyOther(_ event: SessionAttentionUserEvent) async {
+    /// with the request title, and clears it.
+    private func applyOther(_ event: AttentionUserEvent) async {
+        switch event {
+        case .raised(let attention):
+            await applyOtherRaised(attention)
+        case .cleared(let agentId, let sessionId):
+            await applyOtherCleared(agentId: agentId, sessionId: sessionId)
+        }
+    }
+
+    private func applyOtherRaised(_ event: SessionAttentionUserEvent) async {
         guard shouldPostOther(event) else { return }
         let key = event.alert
         let time = now()
         recentOtherAlerts = recentOtherAlerts.filter { time.timeIntervalSince($0.value) < Self.recentWindow }
-        // Only a short window, never a lasting memory or the delivered set: no
-        // event says that another computer's attention cleared, so either would
-        // mute that session's next alert of the same reason.
+        // Only a short window, never a lasting memory or the delivered set: a
+        // clear can be lost (a tunnel down, an older agent or relay sends none),
+        // and either would then mute that session's next alert of the same reason.
         if recentOtherAlerts[key] != nil { return }
         guard await presenter.post(event) else { return }
         // The auth loop may have run while the post waited: a sign-out, or a
@@ -144,12 +177,27 @@ final class AttentionCoordinator {
         seen.record(agentId: event.agent_id, sessionId: event.session_id, reason: event.reason, exitReason: event.exit_reason)
     }
 
+    /// The attention cleared on that computer: answered there or elsewhere, or
+    /// the session is gone. Its next alert rings again, even within the window.
+    /// The connected agent's own clear is skipped: one arriving here after its
+    /// socket posted the next alert would remove that alert.
+    private func applyOtherCleared(agentId: String, sessionId: String) async {
+        guard isOtherComputer(agentId) else { return }
+        recentOtherAlerts = recentOtherAlerts.filter { $0.key.agentId != agentId || $0.key.sessionId != sessionId }
+        seen.forget(agentId: agentId, sessionId: sessionId)
+        await presenter.removeAlert(sessionId: sessionId, ofAgent: agentId)
+    }
+
     private func shouldPostOther(_ event: SessionAttentionUserEvent) -> Bool {
+        isOtherComputer(event.agent_id)
+    }
+
+    private func isOtherComputer(_ agentId: String) -> Bool {
         switch latestAuthState {
         case .unauthenticated?, .incompatibleServer?:
             return false
         case .fullyConnected?, nil:
-            return event.agent_id != currentAgentId
+            return agentId != currentAgentId
         case .userOnly?:
             return true
         }
