@@ -982,7 +982,7 @@ browser tab                         relay                           agent       
 https://<label>.<preview domain>/ --> preview host --(preview socket)--> grant check --> http://localhost:<port>
 ```
 
-The agent part below is built. The relay part (preview hosts, launch, limits) is a stub at the end of this section until it is built. Clients come after the relay.
+The agent part and the relay part (preview hosts, launch, limits) are built. Clients come next.
 
 **Capabilities.**
 
@@ -1042,6 +1042,7 @@ The agent part below is built. The relay part (preview hosts, launch, limits) is
 * **Liveness.** The relay sends the text message ``{"type": "ping"}`` every 20 seconds, and the agent answers ``{"type": "pong"}``. Each side aborts the socket after 90 seconds without data. A closed socket resets every stream. It never touches the tunnel or a session.
 * **Grants.** Text messages are JSON control messages. The agent sends ``{"type": "grants", "grants": [{"grant_id", "label", "port"}, …]}``, the full list, after ``auth_ok`` and after each change. The relay cannot ask a strict or enrolled agent about its grants through the proxy route, so the agent announces them.
 * ``label`` is the host label of the preview origin: 128 random bits as 26 lowercase base32 characters (``^[a-z2-7]{26}$``). Each grant gets a new label, so a service worker or a cookie of an old grant never meets a new one. Only the relay gets the label. It is not a credential.
+* The relay does not use ``label`` as the host as it is. The host label is the first 26 characters, in lower case, of the base32 form of HMAC-SHA256 over the agent ID, a zero byte and ``label``, with a key that only the relay has. So no agent can get the origin of another agent's preview, also after that preview closed: that origin can still hold the other user's storage.
 * **Frames.** Binary messages are stream frames: byte 0 is the type, bytes 1-4 are the stream ID (unsigned, big-endian), the rest is the payload.
 
 | Type | Name | Direction | Payload |
@@ -1070,11 +1071,55 @@ The agent part below is built. The relay part (preview hosts, launch, limits) is
 
 **Limits of the agent.** 8 grants. 32 streams for each grant. 65536 bytes for each ``DATA`` payload. 262144 bytes of credit for each direction of a stream. 1 MiB for each message of the relay. 16 MiB for each WebSocket message. 5 seconds for each connect to the dev server. No total time for a response, so server-sent events stay open.
 
-**Relay routes (stub).** Not built yet. The relay part fills this in:
+**Relay routes.** The relay offers previews when it has ``PREVIEW_ENABLED=true`` and a ``PREVIEW_DOMAIN`` (docs/deployment.md, "Dev-server previews"). Then ``auth_ok`` and the relay's own ``GET /api/version`` hold ``"preview": true`` in ``capabilities``.
 
 * ``/ws/agent-preview``: the preview socket above. The relay accepts it only from an agent with a live tunnel that offered ``preview`` and is not strict, and keeps one socket for each agent: a newly authenticated socket replaces the old one, and the close of the old socket does not remove the new one.
-* ``POST /api/preview/agents/{agent_id}/grants/{grant_id}/launch`` with ``{"path": str | null}`` → ``{"url", "expires_in": 60}``: a one-time launch link for the owner's device.
-* ``https://<label>.<preview domain>/``: the preview hosts. ``/__mobaide/*`` belongs to the relay and is never forwarded. Before an ``OPEN`` the relay removes its own cookie, ``X-Forwarded-*``, ``Forwarded``, ``X-Real-IP``, ``CF-*``, ``CDN-Loop``, ``True-Client-IP`` and hop-by-hop headers, and sends ``target`` in origin form. A request body without ``Content-Length`` (HTTP/2 allows it) gets ``Transfer-Encoding: chunked`` in ``headers``, because the agent reads a body only when one of the two is present.
+
+  The socket belongs to the tunnel it found: a new tunnel of the agent closes it. The relay keeps the last ``grants`` list of each agent until its tunnel closes or turns strict, so a short break of the preview socket does not close open pages. The agent dials again with the tunnel's backoff after each close.
+
+  | Close | Reason |
+  |-------|--------|
+  | HTTP 403 at the handshake | Previews are off on this relay. |
+  | 4001 | Bad or missing ``auth``, or none within 10 s. |
+  | 4011 | A newer preview socket of the same agent replaced this one. |
+  | 4012 | No live tunnel that offers ``preview``, or that tunnel closed or was replaced. |
+  | 4013 | The tunnel turned on strict mode. |
+  | 1011 | 90 s with no frame from the agent. |
+
+* ``POST /api/preview/agents/{agent_id}/grants/{grant_id}/launch`` with ``{"path": str | null}`` → ``{"url", "expires_in": 60}``: a one-time launch link for the owner's device. Auth: the mobile token of the owner, and its ``agent_id`` must be the one in the path. ``path`` is in origin form: one leading ``/``, printable ASCII, no space, ``#`` or ``\``, at most 2048 characters; ``null`` opens ``/``.
+
+  The relay waits up to 5 s for the grant to arrive in a ``grants`` list on a live preview socket, so a client can launch right after it creates the grant. The link holds a one-time code (256 bits, 60 s, in the relay's memory) bound to the user, device, agent, grant, label and path. Refusals are ``{"detail": {"code", "message"}}``:
+
+  | Status | ``code`` | When |
+  |--------|----------|------|
+  | 403 | ``preview_disabled`` | Previews are off on the relay, or for this account. |
+  | 403 | ``forbidden`` | The token is for another agent, or the agent is not the user's. |
+  | 403 | ``strict_mode`` | The agent is in strict mode. |
+  | 404 | ``grant_not_found`` | No such grant on a live preview socket within 5 s. |
+  | 409 | ``agent_offline`` | The agent has no live tunnel. |
+  | 422 | ``invalid_path`` | ``path`` is not in origin form. |
+  | 429 | ``rate_limited`` | More than 10 launches in a minute for the account. |
+  | 429 | ``budget_exceeded`` | The account or the relay used up today's preview bytes. |
+
+* ``https://<host label>.<preview domain>/``: the preview hosts (``http`` when the relay has ``PREVIEW_INSECURE_HTTP=true``, for local tests only). Another host under the preview domain gets 404. The relay answers these hosts before all its other middleware, so its request log, correlation IDs and product security headers do not apply to them.
+  * ``GET /__mobaide/launch?code=``: a page "Preview of port <port> on <computer name>. Only your account can open it. Preview pages pass the Mobaide relay without end-to-end encryption." with a **Continue** button. It does not spend the code: link scanners and prefetchers load GET links. The button's ``POST /__mobaide/launch`` (same origin only) spends the code, sets the preview cookie and answers 303 to the bound path or ``/``. A used, expired or unknown code gets the reopen page below. Every other ``/__mobaide/*`` path is 404 and is never forwarded.
+  * The preview cookie: ``__Host-mobaide_preview`` (``mobaide_preview`` without ``Secure`` under ``PREVIEW_INSECURE_HTTP``), ``HttpOnly; SameSite=Lax; Path=/``, ``Secure``, no ``Domain``, 24 h. Its value is signed by the relay and names the user, device, agent, grant, label and the issue time of the mobile token that launched it.
+  * Every other request needs the cookie of its own label. The relay then checks, with a cache of at most 30 s, that the user owns the agent, the device was not revoked after the token's issue time and the account is not blocked; and on each request that the agent is online and not strict and the grant is still in its list. An open stream (server-sent events, a WebSocket) repeats these checks every 30 s, with a cached result at most 5 s old, and ends when one fails. Without a valid cookie the answer is one fixed 403 page: "This link expired, or this browser has not opened this preview. Open it again from Mobaide."
+  * Cross-site requests: all preview labels are one site, so ``SameSite=Lax`` does not keep the cookie off a request from another preview. With ``Sec-Fetch-Site: cross-site`` or ``same-site``, only a ``GET`` top-level navigation (``Sec-Fetch-Mode: navigate``, ``Sec-Fetch-Dest: document``) passes. Without ``Sec-Fetch-Site``, an ``Origin`` other than the preview origin is refused. A WebSocket upgrade needs an ``Origin`` equal to the preview origin: the agent rewrites ``Origin`` for the dev server, so the dev server's own check cannot do this. Browsers send ``Sec-Fetch-*`` only to secure origins, so over plain HTTP (``PREVIEW_INSECURE_HTTP``), and in browsers without fetch metadata, a simple ``GET`` from another preview with no ``Origin`` reaches the dev server; its answer stays opaque to the other page.
+  * Before an ``OPEN`` the relay removes its own cookie, ``X-Forwarded-*``, ``Forwarded``, ``X-Real-IP``, ``CF-*``, ``CDN-Loop``, ``True-Client-IP`` and hop-by-hop headers, and sends ``target`` in origin form. A request body without ``Content-Length`` (HTTP/2 allows it) gets ``Transfer-Encoding: chunked`` in ``headers``, because the agent reads a body only when one of the two is present.
+  * Responses: the relay drops hop-by-hop headers, ``Date`` and ``Server`` (uvicorn sets its own), and a ``Set-Cookie`` with the preview cookie's name. It removes the ``Domain`` attribute of every other ``Set-Cookie``: all preview hosts are one site, so a ``Domain`` cookie would reach the user's other previews. It sets ``Cache-Control: private, no-store``, ``Referrer-Policy: no-referrer`` and ``X-Robots-Tag: noindex``. It adds no CORS headers and no CSP: the page is the dev server's.
+  * Pages of the relay: 502 when nothing answers on the port (``connect_failed``) or the dev server failed; 503 when the agent's preview socket is down or a grant had no free stream for 30 s; 413 for a request body over 10 MiB; 429 when today's bytes are used up. A refused WebSocket upgrade gets its HTTP status with no body, also when the dev server refused it.
+
+**Relay limits.**
+
+* 32 streams for each grant, as on the agent. A further request waits up to 30 s for a free stream, then gets 503.
+* 10 MiB of request body. 50 MiB of response body: past it the relay resets the stream and drops the browser's connection.
+* 8 MiB of ``DATA`` queued for one agent. When it is full, only the stream that hit it is reset.
+* 32 MiB of unfinished WebSocket messages from the dev servers of one agent, over all its upgraded streams. The stream that goes over it is closed with 1009.
+* Bytes for each UTC day (``DATA`` payloads, both directions): ``PREVIEW_USER_DAILY_BYTES`` for each account (2 GiB) and ``PREVIEW_GLOBAL_DAILY_BYTES`` for the relay (50 GiB); 0 means no limit. The relay checks them when a request starts and while bytes flow. The counts go to the ``preview_usage`` table every 60 s and at shutdown, and are kept 35 days.
+* uvicorn pings the browser's WebSocket every 20 s, so an idle HMR socket stays open behind proxies.
+
+**Relay logs and metrics.** No preview path, query, header or body reaches a log: only agent IDs, grant IDs, counters and error codes. ``monitoring.sample`` adds ``preview_bytes_in``, ``preview_bytes_out``, ``preview_streams_opened``, ``preview_stream_resets`` and ``preview_budget_refusals`` (totals since start), and ``preview_sockets`` and ``preview_streams`` (now).
 
 ## proto-v7 (superseded by proto-v8)
 

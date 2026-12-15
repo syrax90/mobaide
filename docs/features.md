@@ -394,10 +394,11 @@ An opt-in setting per agent stops the agent's computer from going to sleep while
 
 ## Dev-server Preview
 
-A private preview of a dev server that runs on the user's computer (for example Vite or Next.js on `http://localhost:5173`), for a browser tab on the phone or in the web client. The page travels through the Mobaide relay, so no tunnel or network setup is needed. Only the agent part is built so far: the relay's preview hosts and the client screens come next. Wire details are in [PROTOCOL.md](../PROTOCOL.md), "Dev-server preview".
+A private preview of a dev server that runs on the user's computer (for example Vite or Next.js on `http://localhost:5173`), for a browser tab on the phone or in the web client. The page travels through the Mobaide relay, so no tunnel or network setup is needed. The agent and relay parts are built; the client screens come next. Wire details are in [PROTOCOL.md](../PROTOCOL.md), "Dev-server preview".
 
 - **Grants.** The user allows one port at a time. The agent refuses its own port, ports below 1024 and ports where nothing listens, and connects only to `127.0.0.1` or `::1`. A dev server that listens on `::1` only works. At most 8 previews are open on one computer.
 - **Expiry.** A preview closes after 2 hours without traffic and 24 hours after it opened. An agent restart closes every preview.
+- **Limits.** A launch link works once, within 60 s, and opens a page with **Continue**. The browser then keeps access for 24 h. Each account can move 2 GiB a UTC day through previews (a relay setting). A request can carry 10 MiB and a response 50 MiB.
 - **Port hints.** For a session, the agent lists the ports that the session's processes listen on, so the user does not have to type the port.
 - **Allow previews.** An agent setting, on by default. Turning it off closes every preview. Previews are off in strict mode, because preview pages pass the relay without end-to-end encryption.
 - **Who can open one.** While a device is enrolled with the computer, previews open and close only from an enrolled device (or from the computer itself), never by a plaintext request of the relay.

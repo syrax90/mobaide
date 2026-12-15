@@ -426,3 +426,53 @@ def test_malformed_relay_pairing_key_stops_the_start(monkeypatch, raw):
         CentralServerConfig.from_env()
 
     assert raw not in str(failure.value)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "mobaide.com",
+        "previews.mobaide.com",
+        "PREVIEWS.Mobaide.COM.",
+        "previews.example.org",
+        "previews.example.net",
+        "not a host",
+        "previews.example.dev:70000",
+    ],
+    ids=[
+        "product domain",
+        "product subdomain",
+        "product subdomain in another case",
+        "site of WEB_APP_BASE_URL",
+        "site of PUBLIC_BASE_URL",
+        "not a host name",
+        "port out of range",
+    ],
+)
+def test_the_relay_refuses_to_start_with_a_preview_domain_on_the_product_site(
+    monkeypatch, raw
+):
+    """A preview page runs the user's own scripts: on a host of the product's
+    site it would share SameSite cookies and Safe Browsing standing with it."""
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-secret")
+    monkeypatch.setenv("WEB_APP_BASE_URL", "https://app.example.org")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://relay.example.net")
+    monkeypatch.setenv("PREVIEW_ENABLED", "true")
+    monkeypatch.setenv("PREVIEW_DOMAIN", raw)
+    with pytest.raises(ValueError):
+        CentralServerConfig.from_env()
+
+
+@pytest.mark.parametrize(
+    ("raw", "domain"),
+    [
+        ("Previews.Example.Dev.", "previews.example.dev"),
+        ("192-168-1-5.sslip.io:8443", "192-168-1-5.sslip.io:8443"),
+    ],
+)
+def test_a_separate_preview_domain_turns_previews_on(monkeypatch, raw, domain):
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-secret")
+    monkeypatch.setenv("PREVIEW_ENABLED", "true")
+    monkeypatch.setenv("PREVIEW_DOMAIN", raw)
+    config = CentralServerConfig.from_env()
+    assert (config.preview_domain, config.preview_on) == (domain, True)
