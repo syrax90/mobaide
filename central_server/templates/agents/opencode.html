@@ -24,7 +24,7 @@
   calls carry the subagent's name.
 {% endblock %}
 
-{% block voice_cleanup %}OpenCode's default model{% endblock %}
+{% block voice_cleanup %}OpenCode's small model of its default provider{% endblock %}
 
 {% block terminal %}
   On Android and iPhone, a control-key bar sends Mode (Shift+Tab, cycles the
@@ -81,7 +81,7 @@
   </div>
   <div class="spec-row">
     <dt>Voice cleanup</dt>
-    <dd>Optional, with on-computer voice: OpenCode tidies each transcript with its default model. Needs OpenCode 2.2.6 or later.</dd>
+    <dd>Optional, with on-computer voice: OpenCode tidies each transcript with the small model of its default provider (the one OpenCode picks by default to name sessions), or with its default model when that provider has none or the default model is free. Needs OpenCode 2.2.6 or later.</dd>
   </div>
 {% endblock %}
 

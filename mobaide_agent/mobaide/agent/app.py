@@ -1023,7 +1023,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                     lambda: app.state.antigravity_launcher.models_for("voice_cleanup"),
                     lambda: app.state.antigravity_key.key_for("voice_cleanup"),
                 ),
-                "opencode": OpenCodeCleanup(app.state.opencode_launcher.resolve_binary),
+                "opencode": OpenCodeCleanup(
+                    app.state.opencode_launcher.resolve_binary, work_dir=voice_cleanup_dir
+                ),
                 "copilot": CopilotCleanup(app.state.copilot_launcher.resolve_binary),
                 "cursor": CursorCleanup(
                     app.state.cursor_launcher.resolve_binary,
@@ -1091,6 +1093,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         # nothing else tells the session-list streams.
         await app.state.broadcaster.notify(app.state.session_manager.list_sessions())
 
+    def _on_session_released(session_id: str) -> None:
+        stop_fanout(app.state, session_id)
+
     app.state.session_manager = SessionManager(
         max_sessions=config.max_sessions,
         workspaces_store=workspaces_store,
@@ -1106,6 +1111,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         event_bus=app.state.event_bus,
         on_session_created=_on_session_created,
         on_session_removed=_on_session_removed,
+        on_session_released=_on_session_released,
         # MOBAIDE_ENV=test → in-process echo backend (no real shells); the
         # default real backend is byte-for-byte unchanged in production.
         backend_factory=FakePtyBackend if config.is_test_mode else create_pty_backend,

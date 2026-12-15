@@ -161,9 +161,12 @@ class VoiceService:
     async def start(self) -> None:
         """Resume an install the last run did not finish, or repair a ready
         one whose files went missing (a Python upgrade needs a new runtime).
-        An install that ended ``failed`` waits for the user to retry."""
+        An install that ended ``failed`` waits for the user to retry. With
+        cleanup on, the cleanup CLIs start their background preparation."""
         try:
             paths = self.paths
+            if self._cleaner is not None and load_cleanup_enabled(paths):
+                self._cleaner.warm()
             if not paths.settings_file.exists():
                 return
             settings = load_settings(paths)
@@ -335,6 +338,8 @@ class VoiceService:
             raise VoiceError(
                 500, "storage_error", f"Cannot write voice settings: {exc.strerror or exc}"
             ) from exc
+        if enabled and self._cleaner is not None:
+            self._cleaner.warm()
         self._publish(force=True)
         return self.status()
 

@@ -890,7 +890,11 @@ Sessions screen (`SessionList.tsx`) shows the same tree for its agent, shares
 the folds, and has a Reorder toggle for that agent's workspaces. A session row
 shows a state dot or working square, title, kind label (plus the folder name
 when it has no workspace), and an attention or "Working" chip; the current row
-is highlighted and scrolled into view. A "+" on a workspace opens the create
+is highlighted and scrolled into view (`block: 'nearest'`). Each session
+screen mounts its own panel, so the list's scroll position lives in a
+module-level value in `SessionsPanel.tsx` (per tab, not persisted): a new
+panel puts it back first, and a switch in the docked rail leaves the list in
+place. A "+" on a workspace opens the create
 wizard with that workspace chosen (`/agents/:id/new-session?step=mode&workspace=<name>`);
 a "+" on an agent opens the wizard at the workspace step. Agent and workspace
 headers fold; the folded keys persist in `useSessionsPanelStore`. The panel

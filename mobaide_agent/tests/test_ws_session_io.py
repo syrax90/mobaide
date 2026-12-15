@@ -6,6 +6,9 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
+from mobaide.core.models import SessionConfig
+from mobaide.core.pty_backend import FakePtyBackend
+from mobaide.core.session import TerminalSession
 from tests.conftest import TEST_USERNAME, drain_text_preamble
 
 
@@ -98,3 +101,29 @@ class TestWsBinaryFrames:
             assert third[:1] == b"o"
             fourth = ws.receive_bytes()
             assert fourth == b"e"  # end marker has empty payload
+
+
+@pytest.mark.timeout(15)
+class TestWsAttachDuringRelease:
+    def test_a_session_released_during_the_replay_gets_no_fanout(
+        self, app, test_client, auth_token, monkeypatch,
+    ):
+        """The liveness monitor can drop a crashed session while a client is
+        still in the replay. A fanout made for it then would never stop."""
+        session = TerminalSession(
+            SessionConfig(session_id="s1", command=["does-not-run"]),
+            backend=FakePtyBackend(),
+        )
+        lookups = [session]
+
+        async def get_session(session_id: str):
+            return lookups.pop(0) if lookups else None
+
+        monkeypatch.setattr(app.state.session_manager, "get_session", get_session)
+
+        with test_client.websocket_connect(f"/ws/session/s1?token={auth_token}") as ws:
+            drain_text_preamble(ws)
+            frames = [ws.receive_bytes() for _ in range(4)]
+
+        assert frames[-1] == b"e"
+        assert "s1" not in app.state.fanouts

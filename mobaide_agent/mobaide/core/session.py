@@ -307,6 +307,9 @@ class TerminalSession:
         self._startup_output_bytes = 0
         self._user_input_seen = False
         self._stall_task: asyncio.Task[None] | None = None
+        # Closes the master of a released session once a blocked thread-path
+        # read returns.
+        self._close_task: asyncio.Task[None] | None = None
 
     @property
     def state(self) -> SessionState:
@@ -398,10 +401,7 @@ class TerminalSession:
             logger.info("Session %s finished", self.session_id)
             # ``stop()`` returns early on a stopped session: free here what it
             # would have freed.
-            self.cancel_attention_window()
-            for task in (self._title_task, self._stall_task):
-                if task is not None:
-                    task.cancel()
+            self._end_side_tasks()
             await self._close_pty(loop)
         elif self._state == SessionState.RUNNING:
             self.mark_process_exited()
@@ -496,6 +496,12 @@ class TerminalSession:
             None, self._backend.write, replies,
         )
         fut.add_done_callback(self._log_reply_write_failure)
+
+    def _end_side_tasks(self) -> None:
+        self.cancel_attention_window()
+        for task in (self._title_task, self._stall_task):
+            if task is not None:
+                task.cancel()
 
     async def _close_pty(self, loop: asyncio.AbstractEventLoop) -> None:
         """Close the PTY master. On the thread path also wait for the child."""
@@ -956,6 +962,30 @@ class TerminalSession:
         except asyncio.QueueFull:
             pass
         logger.info("Session %s stopped", self.session_id)
+
+    async def release(self) -> None:
+        """Free the PTY of a crashed session with no state change, event or signal.
+
+        The clients keep the crashed row, and a process that outlived the child
+        keeps running. A thread-path read kept blocked by a survivor that holds
+        the PTY slave, or one still queued in the pool, could hit the next PTY
+        that reuses the fd number, so the master closes only once the reader
+        has ended.
+        """
+        if self._state != SessionState.CRASHED:
+            return
+        self._end_side_tasks()
+        reader = self._reader_task
+        if self._pty_io is None and reader is not None and not reader.done():
+            reader.add_done_callback(self._close_after_read)
+            return
+        await self._close_pty(asyncio.get_running_loop())
+
+    def _close_after_read(self, reader: asyncio.Task[None]) -> None:
+        loop = reader.get_loop()
+        self._close_task = loop.create_task(
+            self._close_pty(loop), name=f"pty-close-{self.session_id}",
+        )
 
     async def _terminate_child(
         self, loop: asyncio.AbstractEventLoop, force: bool

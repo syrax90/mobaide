@@ -159,6 +159,12 @@ async def session_io(websocket: WebSocket, session_id: str) -> None:
         await websocket.send_bytes(FRAME_OUTPUT)
     await websocket.send_bytes(FRAME_REPLAY_END)
 
+    # The session may have been stopped or released during the replay sends;
+    # a fanout made for it now would never be stopped.
+    if await manager.get_session(session_id) is not session:
+        log_ws_disconnect(channel, reason="session_not_found", session_id=session_id)
+        await websocket.close(code=4004, reason="Session not found")
+        return
     fanout = ensure_fanout(websocket.app.state, session)
     consumer_queue = fanout.subscribe()
 
