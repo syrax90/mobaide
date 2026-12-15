@@ -481,8 +481,8 @@ enum VoiceCleanupCopy {
     static func notice(agent: String) -> String {
         "The session's AI agent on \(agent) cleans up each transcript with its cheapest model: Claude Haiku "
             + "for Claude Code, GPT Luna for Codex, a Gemini model on low thinking for Antigravity, "
-            + "Junie Lite for Junie; "
-            + "OpenCode, GitHub Copilot, Cursor and Pi use their default models. It runs under your own "
+            + "Junie Lite for Junie, the small model of its default provider for OpenCode (else its default model); "
+            + "GitHub Copilot, Cursor and Pi use their default models. It runs under your own "
             + "account: the text goes to that agent's provider and counts toward your usage. "
             + "Mobaide doesn't store it. "
             + "Antigravity on a Google login: Google may treat this cleanup as outside its Antigravity terms. "
