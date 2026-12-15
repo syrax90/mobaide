@@ -1,4 +1,12 @@
-import { type ReactNode, type Ref, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router';
 import { type Agent, listAgents } from '../../api/agentRepository';
@@ -52,6 +60,13 @@ import { TreeToggle } from './TreeToggle';
 
 /** Past the 240 ms `sessions-panel-item-leave` fold-out in global.css. */
 const LEAVE_MS = 300;
+
+/**
+ * Where the panel's list was last scrolled, for this tab. Each session screen
+ * mounts a panel of its own, so without it a switch made in the pinned rail
+ * would open the next screen's rail at the top of the list.
+ */
+let listScrollTop = 0;
 
 interface SessionsPanelProps {
   agentId: string;
@@ -126,6 +141,21 @@ export function SessionsPanel({
     [...workspaceTargets.values()].some((targets) => targets.length > 1);
   const showReorder = reordering && canReorder;
 
+  // The list opens where the last panel left it, once per mount, before the
+  // current row's reveal. After the commit, because the overlay opens its
+  // popover in a layout effect that runs after this panel's own, and a closed
+  // popover has no box to scroll.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const restored = useRef(false);
+  const restoreScroll = useCallback(() => {
+    if (restored.current || scrollRef.current === null) return;
+    restored.current = true;
+    scrollRef.current.scrollTop = listScrollTop;
+  }, []);
+  useLayoutEffect(() => {
+    queueMicrotask(restoreScroll);
+  }, [restoreScroll]);
+
   // The heading takes focus on open so a keyboard user lands inside the panel;
   // the docked rail is part of the page and must not steal it.
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -188,7 +218,13 @@ export function SessionsPanel({
         )}
       </header>
 
-      <div className="sessions-panel-scroll">
+      <div
+        ref={scrollRef}
+        className="sessions-panel-scroll"
+        onScroll={(event) => {
+          listScrollTop = event.currentTarget.scrollTop;
+        }}
+      >
         {showReorder ? (
           <TreeReorder agents={listed} workspaceTargets={workspaceTargets} />
         ) : (
@@ -201,6 +237,7 @@ export function SessionsPanel({
                 current={id === agentId}
                 sessionId={sessionId}
                 docked={docked}
+                restoreScroll={restoreScroll}
                 handOff={id === agentId ? handOff : null}
                 onPrepareSession={onPrepareSession}
                 onClose={onClose}
@@ -327,6 +364,8 @@ interface AgentNodeProps {
   /** The session on screen; a row of another agent never matches it. */
   sessionId: string;
   docked: boolean;
+  /** Puts the list back where the last panel left it; once per panel mount. */
+  restoreScroll: () => void;
   handOff: { departing: DepartingSession | null } | null;
   onPrepareSession?: (session: SessionResponse) => void;
   onClose: () => void;
@@ -343,6 +382,7 @@ function AgentNode({
   current,
   sessionId,
   docked,
+  restoreScroll,
   handOff,
   onPrepareSession,
   onClose,
@@ -439,20 +479,24 @@ function AgentNode({
 
   const arriving = handOff !== null;
   // Brings the session on screen into view the first time its row mounts in
-  // this panel: on open, where the tree may hold other agents above it, after
-  // the selection moved without a click, and once the reveal below opened its
-  // node. Only once, so unfolding that node by hand later keeps the pressed
-  // header where it is. The scroll waits for the end of the commit: the
-  // overlay opens its popover in a layout effect that runs after this ref, and
-  // a closed popover has no box to scroll.
+  // this node: on open, where the tree may hold other agents above it, after
+  // a switch, once the reveal below opened its node, and when the tree comes
+  // back from the reorder view. Only once, so unfolding that node by hand later
+  // keeps the pressed header where it is. The list's old position goes back
+  // first, so a row it already shows does not move. Same microtask wait as
+  // `restoreScroll`.
   const revealed = useRef(false);
-  const revealRow = useCallback((row: HTMLLIElement | null) => {
-    if (row === null || revealed.current) return;
-    revealed.current = true;
-    queueMicrotask(() => {
-      if (row.isConnected) row.scrollIntoView({ block: 'nearest' });
-    });
-  }, []);
+  const revealRow = useCallback(
+    (row: HTMLLIElement | null) => {
+      if (row === null || revealed.current) return;
+      revealed.current = true;
+      queueMicrotask(() => {
+        restoreScroll();
+        if (row.isConnected) row.scrollIntoView({ block: 'nearest' });
+      });
+    },
+    [restoreScroll],
+  );
 
   const listed = sessions.data ?? [];
   const departingId = departing?.session.session_id;
