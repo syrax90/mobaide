@@ -1080,8 +1080,9 @@ class OpenCodeCleanup(CleanupCli):
 
     The model probe asks OpenCode's HTTP API (``opencode api``) for the
     default model and the catalog, in the background: when warmed, and after
-    a run once the last probe is older than 10 minutes. A pick from a probe
-    older than that is not used: the run goes to the default model. Without
+    a run once the last probe is older than 10 minutes. A pick that no probe
+    has confirmed for 10 minutes is not used: the run goes to the default
+    model. Without
     ``work_dir`` (the probe's cwd) there is no probe."""
 
     name = "OpenCode"
@@ -1096,7 +1097,10 @@ class OpenCodeCleanup(CleanupCli):
         self._work_dir = work_dir
         self._run = run
         self._model: str | None = None
+        # When the last probe started (it limits how often probes run), and
+        # when the last one succeeded (it limits how long a pick is used).
         self._probed_at: float | None = None
+        self._picked_at: float | None = None
         self._probe: asyncio.Task[None] | None = None
         self._probe_handles: set[ProcessHandle] = set()
         self._closed = False
@@ -1121,12 +1125,14 @@ class OpenCodeCleanup(CleanupCli):
     async def command(self, source: str) -> CleanupCommand:
         binary = self.binary()
         model = self._model
-        if self._probe_stale():
+        picked_at = self._picked_at
+        if model is not None and (picked_at is None or time.monotonic() - picked_at > _OPENCODE_PROBE_TTL_SECONDS):
             # The default model follows the user's latest session, so an old
             # pick may name a provider the user has left: run on the default
-            # model this time and probe again.
+            # model until a probe succeeds again.
             model = None
-            self._start_probe()
+            if self._probe_stale():
+                self._start_probe()
         # ``--standalone``: off OpenCode's shared background server. ``--title``
         # spares the model call that would name the session.
         argv = shim_safe_argv(
@@ -1220,6 +1226,7 @@ class OpenCodeCleanup(CleanupCli):
         if model != self._model:
             logger.info("voice.cleanup_model kind=opencode model=%s", model or "default")
         self._model = model
+        self._picked_at = time.monotonic()
 
     async def _api(self, binary: str, env: Mapping[str, str], path: str) -> object:
         """The ``data`` of one ``GET`` on OpenCode's API, from a private server

@@ -2569,7 +2569,7 @@ Golden fixtures: new `tests/protocol_fixtures/dto/agent/OpenCodeOptionsModel.jso
 Agent-only change: **the wire does not change, no version bump, no new capability.** `capabilities.opencode` still has no `models` and no `models_pending` key.
 
 * The OpenCode cleanup adds `--model <provider>/<id>`: OpenCode's small model (its title-model rule, `Model.small`) for the provider of its default model. The agent learns both from `opencode api --standalone GET /api/model/default` and `GET /api/model` in a background probe (when the agent starts with cleanup on, when cleanup is turned on, and after a cleanup once the last probe is more than 10 minutes old). The transcript still goes to the default model's provider.
-* No pick (the probe has not finished or failed, the default model is free, the provider has no small model, or the default already is it), or a pick from a probe more than 10 minutes old: the run is the same as before, on the default model. A stale pick also starts a new probe.
+* No pick (the probe has not finished or failed, the default model is free, the provider has no small model, or the default already is it), or a pick no successful probe has confirmed in the last 10 minutes: the run is the same as before, on the default model. A stale pick also starts a new probe.
 * A run whose `--model` OpenCode can no longer route (`error` event `Model unavailable: …`) is retried once on the default model, within the same 20 s budget.
 
 ### Delta 2026-11-12: GitHub Copilot sessions

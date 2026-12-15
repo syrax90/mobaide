@@ -1712,6 +1712,7 @@ class TestOpenCodeModelProbe:
         await self._probed(cli)
         # Ten minutes on, as ``time.monotonic`` sees it.
         cli._probed_at -= 601
+        cli._picked_at -= 601
         api.gate = threading.Event()
         try:
             with caplog.at_level(logging.INFO, logger="mobaide.voice.cleanup"):
@@ -1729,6 +1730,53 @@ class TestOpenCodeModelProbe:
 
         assert _model_of(run.calls[1]["argv"]) == "anthropic/claude-haiku-5"
         assert len(api.calls) == 4
+
+    async def test_a_cleanup_during_the_refresh_of_an_expired_pick_runs_on_the_default(
+        self, work_dir, opencode_binary
+    ):
+        api = _OpenCodeApi()
+        cli = self._cli(api, work_dir, opencode_binary)
+        run = _Claude(_opencode_answer("Hi."))
+        cleaner = TranscriptCleaner(clis={"opencode": cli}, work_dir=work_dir, run=run)
+        await self._probed(cli)
+        cli._probed_at -= 601
+        cli._picked_at -= 601
+        api.gate = threading.Event()
+        try:
+            cli.finished()
+            await _wait_for(lambda: len(api.calls) == 3)
+
+            await cleaner.clean("hi", "opencode")
+
+            assert "--model" not in run.calls[0]["argv"]
+            assert len(api.calls) == 3
+        finally:
+            api.gate.set()
+
+    async def test_after_a_failed_refresh_an_expired_pick_stays_unused_until_the_next_probe(
+        self, work_dir, opencode_binary
+    ):
+        api = _OpenCodeApi()
+        cli = self._cli(api, work_dir, opencode_binary)
+        run = _Claude(_opencode_answer("Hi."))
+        cleaner = TranscriptCleaner(clis={"opencode": cli}, work_dir=work_dir, run=run)
+        await self._probed(cli)
+        cli._probed_at -= 601
+        cli._picked_at -= 601
+        api.replies["/api/model"] = CmdResult(rc=1, stdout=b"", stderr=b"HTTP 500")
+
+        await cleaner.clean("hi", "opencode")
+        await _wait_for(lambda: len(api.calls) == 4 and cli._probe.done())
+        await cleaner.clean("hi", "opencode")
+        await asyncio.sleep(0.05)
+
+        assert ["--model" in call["argv"] for call in run.calls] == [False, False]
+        # The failed probe still limits how often probes start.
+        assert len(api.calls) == 4
+
+        cli._probed_at -= 601
+        await cleaner.clean("hi", "opencode")
+        await _wait_for(lambda: len(api.calls) == 6 and cli._probe.done())
 
     @pytest.mark.parametrize(
         ("reply", "rc"),
