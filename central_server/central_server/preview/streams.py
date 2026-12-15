@@ -43,6 +43,8 @@ FAIL_TOO_LARGE = "too_large"
 FAIL_BUDGET = "budget_exceeded"
 FAIL_CLIENT_GONE = "client_gone"
 FAIL_ACCESS_REVOKED = "access_revoked"
+# DATA frames of one stream that wait for the browser.
+MAX_WAITING_FRAMES = 8192
 _WIRE_CODES = frozenset({
     RESET_GRANT_CLOSED,
     RESET_CONNECT_FAILED,
@@ -154,8 +156,18 @@ class RelayStream:
     def on_data(self, payload: bytes) -> None:
         if not self._head_seen or self._end_received or len(payload) > MAX_DATA:
             raise StreamFailed(RESET_BAD_REQUEST)
+        if not payload:
+            # Uses no credit, so it must not wait here. An upgraded stream
+            # needs the flag byte.
+            if self.upgrade:
+                raise StreamFailed(RESET_BAD_REQUEST)
+            return
         self._unreturned += len(payload)
         if self._unreturned > INITIAL_WINDOW:
+            raise StreamFailed(RESET_FLOW_CONTROL)
+        # Credit counts bytes, not frames: this bounds the cost of many tiny
+        # frames while the browser does not read.
+        if self._inbox.qsize() >= MAX_WAITING_FRAMES:
             raise StreamFailed(RESET_FLOW_CONTROL)
         self._inbox.put_nowait(("data", payload))
 

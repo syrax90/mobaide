@@ -1116,6 +1116,8 @@ The agent part and the relay part (preview hosts, launch, limits) are built. Cli
 * 10 MiB of request body. 50 MiB of response body: past it the relay resets the stream and drops the browser's connection.
 * 8 MiB of ``DATA`` queued for one agent. When it is full, only the stream that hit it is reset.
 * 32 MiB of unfinished WebSocket messages from the dev servers of one agent, over all its upgraded streams. The stream that goes over it is closed with 1009.
+* 8192 ``DATA`` frames of one stream waiting for the browser; one more resets the stream with ``flow_control``. An empty ``DATA`` is dropped, and on an upgraded stream (no flag byte) it resets the stream with ``bad_request``.
+* The byte budgets also apply to a stream that stays open past 00:00 UTC.
 * Bytes for each UTC day (``DATA`` payloads, both directions): ``PREVIEW_USER_DAILY_BYTES`` for each account (2 GiB) and ``PREVIEW_GLOBAL_DAILY_BYTES`` for the relay (50 GiB); 0 means no limit. The relay checks them when a request starts and while bytes flow. The counts go to the ``preview_usage`` table every 60 s and at shutdown, and are kept 35 days.
 * uvicorn pings the browser's WebSocket every 20 s, so an idle HMR socket stays open behind proxies.
 

@@ -13,6 +13,7 @@ import dataclasses
 import json
 import logging
 import time
+import tracemalloc
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -28,6 +29,7 @@ from central_server.preview import host as host_module
 from central_server.preview import pages
 from central_server.preview import service as service_module
 from central_server.preview import socket as socket_module
+from central_server.preview import streams as streams_module
 from central_server.preview import usage as usage_module
 from central_server.preview.cookie import COOKIE_MAX_AGE, PreviewPass, mint_pass, signing_key
 from central_server.preview.frames import (
@@ -1502,6 +1504,122 @@ class TestLimits:
         await _until(lambda: socket.ws_buffered == 700, "the second message")
         browser.leave()
         await _until(lambda: socket.ws_buffered == 0, "the buffer of the ended stream")
+        await browser.ended()
+
+    @pytest.mark.parametrize("kind", ["websocket", "http"])
+    async def test_a_stream_open_at_midnight_meets_the_new_days_budget(
+        self, app, live, install, db, monkeypatch, kind
+    ):
+        """The next chunk after 00:00 UTC reads the new day's stored count, so
+        a stream opened the day before cannot run on past a used-up budget."""
+        next_day = "2026-12-16"
+        day = {"now": DAY}
+        monkeypatch.setattr(usage_module, "today", lambda: day["now"])
+        service = install(preview_user_daily_bytes=10_000)
+        await _reannounce(app, live, service)
+        await db.add_preview_usage([(live.user_id, next_day, 10_000)])
+
+        if kind == "websocket":
+            browser, stream_id = await _upgraded(app, live, "/hmr")
+            live.agent.send_frame(DATA, stream_id, bytes([WS_LAST]) + b"before")
+            assert await browser.next() == {"type": "websocket.send", "bytes": b"before"}
+            await _idle()
+            day["now"] = next_day
+            live.agent.send_frame(DATA, stream_id, bytes([WS_LAST]) + b"after")
+            assert await browser.next() == {"type": "websocket.send", "bytes": b"after"}
+            assert await browser.closed() == 1008
+            await browser.ended()
+        else:
+            page = live.page("/events", headers=[live.cookie])
+            stream_id, _ = await live.agent.opened()
+            live.agent.head(stream_id, 200)
+            await live.agent.body(stream_id, b"before")
+            await _until(lambda: page.body == b"before", "the first chunk")
+            await _idle()
+            day["now"] = next_day
+            await live.agent.body(stream_id, b"after")
+            with pytest.raises(PreviewResponseAborted):
+                await page.response()
+        await _until(lambda: live.agent.resets(stream_id), "the reset")
+        assert live.agent.resets(stream_id) == [{"code": "cancelled"}]
+        assert service.sample()["preview_budget_refusals"] == 1
+
+    async def test_empty_fragments_hold_no_memory_and_the_message_completes(
+        self, app, live, service
+    ):
+        """Fragments without a byte use no credit and count nothing, so
+        nothing may be kept for them while the message is unfinished."""
+        socket = service._sockets[live.agent_id]
+        browser, stream_id = await _upgraded(app, live, "/hmr")
+        host_file = tracemalloc.Filter(True, host_module.__file__)
+        tracemalloc.start()
+        try:
+            before = tracemalloc.take_snapshot().filter_traces([host_file])
+            for _ in range(4000):
+                live.agent.send_frame(DATA, stream_id, bytes([0]))
+            await _idle()
+            await _idle()
+            after = tracemalloc.take_snapshot().filter_traces([host_file])
+        finally:
+            tracemalloc.stop()
+
+        grown = sum(stat.size_diff for stat in after.compare_to(before, "filename"))
+        assert grown < 4096, f"{grown} bytes held for 4000 empty fragments"
+        assert socket.ws_buffered == 0
+        live.agent.send_frame(DATA, stream_id, bytes([WS_LAST]) + b"done")
+        assert await browser.next() == {"type": "websocket.send", "bytes": b"done"}
+        assert live.agent.resets(stream_id) == []
+        browser.leave()
+        await browser.ended()
+
+    async def test_an_empty_data_frame_is_skipped_on_http_and_refused_on_a_websocket(
+        self, app, live, monkeypatch
+    ):
+        # Empty frames use no credit: skipped, they never wait in the stream,
+        # so a run of them cannot reach the cap of waiting frames.
+        monkeypatch.setattr(streams_module, "MAX_WAITING_FRAMES", 2)
+        page = live.page("/", headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        live.agent.head(stream_id, 200)
+        for _ in range(10):
+            live.agent.send_frame(DATA, stream_id, b"")
+        live.agent.send_frame(DATA, stream_id, b"ok")
+        live.agent.send_frame(END, stream_id)
+        await page.response()
+
+        assert (page.status, page.body) == (200, b"ok")
+        assert live.agent.resets(stream_id) == []
+
+        # An upgraded stream's DATA always starts with its flag byte.
+        browser, ws_id = await _upgraded(app, live, "/hmr")
+        live.agent.send_frame(DATA, ws_id, b"")
+        await _until(lambda: live.agent.resets(ws_id), "the reset")
+        assert live.agent.resets(ws_id) == [{"code": "bad_request"}]
+        assert await browser.closed() == 1011
+        await browser.ended()
+
+    async def test_one_frame_past_the_waiting_cap_resets_the_stream(
+        self, app, live, monkeypatch
+    ):
+        """Credit counts bytes, so tiny frames could pile up while the browser
+        does not read; a cap on waiting frames ends the stream instead."""
+        monkeypatch.setattr(streams_module, "MAX_WAITING_FRAMES", 4)
+        gate = asyncio.Event()
+        browser, stream_id = await _upgraded(app, live, "/hmr", send_gate=gate)
+        # The relay takes the first message and waits in send with it.
+        live.agent.send_frame(DATA, stream_id, bytes([WS_LAST]) + b"0")
+        await _idle()
+        for n in range(1, 5):
+            live.agent.send_frame(DATA, stream_id, bytes([WS_LAST]) + str(n).encode())
+        await _idle()
+        assert live.agent.resets(stream_id) == []
+
+        live.agent.send_frame(DATA, stream_id, bytes([WS_LAST]) + b"5")
+        await _until(lambda: live.agent.resets(stream_id), "the reset")
+
+        assert live.agent.resets(stream_id) == [{"code": "flow_control"}]
+        gate.set()
+        assert await browser.closed() == 1011
         await browser.ended()
 
 

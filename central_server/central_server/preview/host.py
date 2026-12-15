@@ -619,7 +619,7 @@ async def _relay_http(
             await send({"type": "http.response.body", "body": value, "more_body": True})
             service.note_bytes(user_id, outbound=len(value))
             stream.returned(len(value))
-            if service.usage.over(user_id):
+            if await service.usage.check(user_id):
                 service.note_budget_refusal()
                 stream.fail(FAIL_BUDGET)
                 raise PreviewResponseAborted()
@@ -689,7 +689,7 @@ async def _pump_request(
                     piece = body[offset:offset + MAX_DATA]
                     await stream.send_data(piece)
                     service.note_bytes(user_id, inbound=len(piece))
-                if service.usage.over(user_id):
+                if await service.usage.check(user_id):
                     service.note_budget_refusal()
                     stream.fail(FAIL_BUDGET)
                     return
@@ -829,7 +829,7 @@ async def _browser_to_agent(
                 service.note_bytes(user_id, inbound=len(piece))
                 if last:
                     break
-            if service.usage.over(user_id):
+            if await service.usage.check(user_id):
                 service.note_budget_refusal()
                 stream.fail(FAIL_BUDGET)
                 return
@@ -881,7 +881,7 @@ async def _agent_to_browser(
                     await send({"type": "websocket.send", "bytes": data})
                 socket.ws_buffered -= held
                 held = 0
-            else:
+            elif piece:
                 if socket.ws_buffered + len(piece) > MAX_WS_BUFFERED_PER_AGENT:
                     stream.fail(FAIL_BUFFER_FULL)
                     close_code = 1009
@@ -894,7 +894,7 @@ async def _agent_to_browser(
             # message that is still coming: a message larger than the window
             # must not stall its own stream.
             stream.returned(len(value))
-            if service.usage.over(user_id):
+            if await service.usage.check(user_id):
                 service.note_budget_refusal()
                 stream.fail(FAIL_BUDGET)
                 close_code = 1008

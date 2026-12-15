@@ -53,8 +53,9 @@ class UsageMeter:
 
     def over(self, user_id: str) -> bool:
         """Whether a loaded account or the whole relay used up today's
-        budget. An account not loaded today reads as not over: ``check``
-        loads it before each stream."""
+        budget. An account not loaded today reads as not over, so callers
+        use ``check``, which loads it (also after 00:00 UTC on an open
+        stream)."""
         day = today()
         used = self._used.get((user_id, day))
         if used is not None and self._user_limit and used >= self._user_limit:
@@ -63,7 +64,8 @@ class UsageMeter:
         return total is not None and bool(self._global_limit) and total >= self._global_limit
 
     async def check(self, user_id: str) -> bool:
-        """Load today's counts when needed; True when the budget is used up."""
+        """Load today's counts when needed; True when the budget is used up.
+        In memory once the day is loaded, so it is cheap on every chunk."""
         day = today()
         if (user_id, day) not in self._used or day not in self._global:
             async with self._lock:
