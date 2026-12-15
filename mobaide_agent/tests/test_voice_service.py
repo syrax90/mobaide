@@ -1153,6 +1153,28 @@ class TestCleanupSetting:
         assert service.set_cleanup_enabled(False).cleanup_enabled is False
         assert events.payloads[-1]["cleanup_enabled"] is False
 
+    async def test_cleanup_on_warms_the_cleaner_at_start_and_when_switched_on(self, make_service, tmp_path):
+        class _Warmed(ClaudeCleanup):
+            warms = 0
+
+            def warm(self) -> None:
+                type(self).warms += 1
+
+        cleaner = TranscriptCleaner(
+            clis={"claude": _Warmed(lambda: "claude")}, work_dir=tmp_path / "voice-cleanup", run=_Claude()
+        )
+        service = make_service(cleaner=cleaner)
+
+        await service.start()
+        assert _Warmed.warms == 0
+        service.set_cleanup_enabled(False)
+        assert _Warmed.warms == 0
+
+        service.set_cleanup_enabled(True)
+        assert _Warmed.warms == 1
+        await make_service(cleaner=cleaner).start()
+        assert _Warmed.warms == 2
+
     async def test_survives_model_removal(self, make_service):
         service = make_service()
         await service.install()

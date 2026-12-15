@@ -1020,7 +1020,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                     lambda: app.state.antigravity_launcher.models_for("voice_cleanup"),
                     lambda: app.state.antigravity_key.key_for("voice_cleanup"),
                 ),
-                "opencode": OpenCodeCleanup(app.state.opencode_launcher.resolve_binary),
+                "opencode": OpenCodeCleanup(
+                    app.state.opencode_launcher.resolve_binary, work_dir=voice_cleanup_dir
+                ),
                 "copilot": CopilotCleanup(app.state.copilot_launcher.resolve_binary),
                 "cursor": CursorCleanup(
                     app.state.cursor_launcher.resolve_binary,

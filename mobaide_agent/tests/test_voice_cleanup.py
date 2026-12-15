@@ -51,6 +51,7 @@ from mobaide.voice.cleanup import (
     parse_junie_result,
     parse_opencode_result,
     parse_pi_result,
+    opencode_cleanup_model,
 )
 from mobaide.voice.errors import VoiceError
 
@@ -1498,6 +1499,354 @@ class TestOpenCodeCommand:
         line = subprocess.list2cmdline(run.calls[0]["argv"])
         assert line.count('"') == 2
         assert line.startswith(f'cmd /c @ "{shim}" ')
+
+
+def _oc_model(
+    model_id: str,
+    family: str,
+    *,
+    provider: str = "anthropic",
+    status: str = "active",
+    enabled: bool = True,
+    cost: list | None = None,
+    output: tuple[str, ...] = ("text",),
+) -> dict:
+    """One model of OpenCode's ``GET /api/model`` catalog."""
+    return {
+        "id": model_id,
+        "providerID": provider,
+        "family": family,
+        "status": status,
+        "enabled": enabled,
+        "cost": cost if cost is not None else [{"input": 3, "output": 15}],
+        "capabilities": {"input": ["text", "image"], "output": list(output)},
+    }
+
+
+SONNET = _oc_model("claude-sonnet-5", "claude-sonnet")
+HAIKU_NEW = _oc_model("claude-haiku-5", "claude-haiku", cost=[{"input": 1, "output": 5}])
+HAIKU_OLD = _oc_model("claude-haiku-4-5", "claude-haiku", cost=[{"input": 1, "output": 5}])
+GPT = _oc_model("gpt-6", "gpt", provider="openai")
+OC_CATALOG = [SONNET, HAIKU_NEW, HAIKU_OLD, GPT]
+
+
+class TestOpenCodeCleanupModel:
+    @pytest.mark.parametrize(
+        ("default", "catalog", "expected"),
+        [
+            (SONNET, OC_CATALOG, "anthropic/claude-haiku-5"),
+            (
+                GPT,
+                [
+                    GPT,
+                    _oc_model("gemini-4-flash", "gemini-flash", provider="openai"),
+                    _oc_model("gpt-6-luna", "gpt-luna", provider="openai"),
+                ],
+                "openai/gpt-6-luna",
+            ),
+            # A Haiku of another provider is not a pick: the transcript stays with the default's.
+            (GPT, OC_CATALOG, None),
+            (
+                SONNET,
+                [
+                    SONNET,
+                    _oc_model("claude-haiku-6", "claude-haiku", enabled=False),
+                    _oc_model("claude-haiku-5-1", "claude-haiku", status="deprecated"),
+                    _oc_model("claude-haiku-5-2", "claude-haiku", output=("audio",)),
+                    HAIKU_OLD,
+                ],
+                "anthropic/claude-haiku-4-5",
+            ),
+        ],
+        ids=["newest-haiku-of-the-default-s-provider", "luna-before-flash", "no-small-family", "unusable-skipped"],
+    )
+    def test_picks_the_first_small_family_model_of_the_default_s_provider(self, default, catalog, expected):
+        assert opencode_cleanup_model(default, catalog) == expected
+
+    @pytest.mark.parametrize(
+        ("default", "catalog"),
+        [
+            (
+                _oc_model("big-pickle", "big-pickle", provider="opencode", cost=[{"input": 0, "output": 0}]),
+                [_oc_model("big-pickle", "big-pickle", provider="opencode"), _oc_model("h", "claude-haiku", provider="opencode")],
+            ),
+            (HAIKU_NEW, OC_CATALOG),
+            (SONNET, [SONNET, _oc_model("haiku 5; rm -rf ~", "claude-haiku")]),
+            (SONNET, [SONNET, _oc_model("h" * 200, "claude-haiku")]),
+            (None, OC_CATALOG),
+            ({"id": "x"}, OC_CATALOG),
+            (SONNET, None),
+            (SONNET, {"models": OC_CATALOG}),
+            ("anthropic/claude-sonnet-5", OC_CATALOG),
+        ],
+        ids=[
+            "free-default",
+            "default-is-the-small-model",
+            "id-unsafe-for-argv",
+            "ref-too-long",
+            "no-default",
+            "default-without-provider",
+            "no-catalog",
+            "catalog-not-a-list",
+            "default-not-an-object",
+        ],
+    )
+    def test_keeps_the_default_model(self, default, catalog):
+        assert opencode_cleanup_model(default, catalog) is None
+
+
+class _OpenCodeApi:
+    """Stands in for ``run_capped`` running ``opencode api``: answers each
+    path from ``replies``; with a ``gate`` it first waits on it."""
+
+    def __init__(self, default: object = SONNET, catalog: object = OC_CATALOG) -> None:
+        self.replies: dict[str, CmdResult] = {
+            "/api/model/default": _json({"location": "x", "data": default}),
+            "/api/model": _json({"location": "x", "data": catalog}),
+        }
+        self.gate: threading.Event | None = None
+        self.calls: list[dict] = []
+
+    def __call__(self, argv, **kwargs) -> CmdResult:
+        self.calls.append({"argv": list(argv), **kwargs})
+        if self.gate is not None:
+            self.gate.wait(10)
+        return self.replies[argv[-1]]
+
+
+def _opencode_error(error_type: str, message: str) -> CmdResult:
+    return _jsonl(
+        _opencode_event("error", error={"type": error_type, "message": message}), rc=1
+    )
+
+
+class TestOpenCodeModelProbe:
+    @pytest.fixture
+    def opencode_binary(self, tmp_path) -> str:
+        return str(tmp_path / "bin" / "opencode")
+
+    def _cli(self, api, work_dir, binary, *, resolve=None) -> OpenCodeCleanup:
+        return OpenCodeCleanup(resolve if resolve is not None else (lambda: binary), work_dir=work_dir, run=api)
+
+    async def _probed(self, cli: OpenCodeCleanup) -> None:
+        cli.warm()
+        await _wait_for(lambda: cli._probe is not None and cli._probe.done())
+
+    async def test_a_warmed_pick_runs_with_model_and_is_logged_as_the_model(
+        self, work_dir, opencode_binary, caplog
+    ):
+        api = _OpenCodeApi()
+        cli = self._cli(api, work_dir, opencode_binary)
+        run = _Claude(_opencode_answer("Fix the bug."))
+        cleaner = TranscriptCleaner(clis={"opencode": cli}, work_dir=work_dir, run=run)
+
+        await self._probed(cli)
+        with caplog.at_level(logging.INFO, logger="mobaide.voice.cleanup"):
+            assert await cleaner.clean("um fix the bug", "opencode") == "Fix the bug."
+
+        # One after the other: two private servers starting at once can fail.
+        assert [call["argv"][1:] for call in api.calls] == [
+            ["api", "--standalone", "GET", "/api/model/default"],
+            ["api", "--standalone", "GET", "/api/model"],
+        ]
+        assert {call["cwd"] for call in api.calls} == {str(work_dir)}
+        assert all(call["timeout"] == 15 and call["max_bytes"] == 4 * 1024 * 1024 for call in api.calls)
+        (call,) = run.calls
+        assert call["argv"] == [
+            opencode_binary, "run",
+            "--standalone",
+            "--model", "anthropic/claude-haiku-5",
+            "--agent", "mobaide-voice-cleanup",
+            "--title", "Voice-cleanup",
+            "--archived",
+            "--format", "json",
+        ]
+        # The probe asks the providers and config the run will use.
+        assert all(probe["env"] == call["env"] for probe in api.calls)
+        (done,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("voice.cleanup_done")]
+        assert done.startswith("voice.cleanup_done kind=opencode model=anthropic/claude-haiku-5 ")
+
+    async def test_a_slow_probe_never_holds_up_a_cleanup_and_runs_once_at_a_time(
+        self, work_dir, opencode_binary
+    ):
+        api = _OpenCodeApi()
+        api.gate = threading.Event()
+        cli = self._cli(api, work_dir, opencode_binary)
+        run = _Claude(_opencode_answer("Hi."))
+        cleaner = TranscriptCleaner(clis={"opencode": cli}, work_dir=work_dir, run=run)
+        try:
+            cleaner.warm()
+            await _wait_for(lambda: len(api.calls) == 1)
+
+            assert await asyncio.wait_for(cleaner.clean("hi", "opencode"), 5) == "Hi."
+            cleaner.warm()
+            cli.finished()
+            await asyncio.sleep(0.05)
+
+            assert "--model" not in run.calls[0]["argv"]
+            assert len(api.calls) == 1
+        finally:
+            api.gate.set()
+        await _wait_for(lambda: cli.model == "anthropic/claude-haiku-5")
+
+    async def test_a_run_re_probes_only_once_the_last_probe_is_ten_minutes_old(self, work_dir, opencode_binary):
+        api = _OpenCodeApi()
+        cli = self._cli(api, work_dir, opencode_binary)
+        await self._probed(cli)
+
+        cli.finished()
+        await asyncio.sleep(0.05)
+        assert len(api.calls) == 2
+
+        cli._probed_at = time.monotonic() - 601
+        cli.finished()
+        await _wait_for(lambda: len(api.calls) == 4)
+
+    @pytest.mark.parametrize(
+        ("reply", "rc"),
+        [
+            (CmdResult(rc=1, stdout=b"", stderr=b"HTTP 500: secret-provider-detail"), "1"),
+            (CmdResult(rc=0, stdout=b"secret-provider-detail is not json", stderr=b""), "0"),
+            (_json({"location": "secret-provider-detail"}), "0"),
+            (CmdResult(rc=-9, stdout=b"secret-provider-detail", stderr=b"", timed_out=True), "None"),
+            (CmdResult(rc=0, stdout=b'{"data": "secret-provider-detail', stderr=b"", truncated=True), "0"),
+        ],
+        ids=["http-error", "not-json", "no-data", "timed-out", "truncated"],
+    )
+    async def test_a_failed_probe_keeps_the_previous_pick_and_logs_only_the_exit_code(
+        self, work_dir, opencode_binary, caplog, reply, rc
+    ):
+        api = _OpenCodeApi()
+        cli = self._cli(api, work_dir, opencode_binary)
+        await self._probed(cli)
+        assert cli.model == "anthropic/claude-haiku-5"
+
+        api.replies["/api/model"] = reply
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="mobaide.voice.cleanup"):
+            await self._probed(cli)
+
+        assert cli.model == "anthropic/claude-haiku-5"
+        messages = [r.getMessage() for r in caplog.records]
+        assert messages == [f"voice.cleanup_model_probe_failed kind=opencode rc={rc}"]
+        assert not any("secret" in m for m in caplog.text.splitlines())
+
+    async def test_a_failed_first_probe_leaves_cleanup_on_the_default_model(self, work_dir, opencode_binary):
+        api = _OpenCodeApi()
+        api.replies["/api/model/default"] = CmdResult(rc=1, stdout=b"", stderr=b"error: unknown command api")
+        cli = self._cli(api, work_dir, opencode_binary)
+        run = _Claude(_opencode_answer("Hi."))
+        await self._probed(cli)
+
+        await TranscriptCleaner(clis={"opencode": cli}, work_dir=work_dir, run=run).clean("hi", "opencode")
+
+        assert "--model" not in run.calls[0]["argv"]
+        assert cli.model is None
+        # A failed first call skips the catalog.
+        assert [call["argv"][-1] for call in api.calls] == ["/api/model/default"]
+
+    async def test_no_binary_no_probe_and_no_log(self, work_dir, caplog):
+        def missing() -> str:
+            raise cli_launcher.CliBinaryNotFoundError("opencode")
+
+        api = _OpenCodeApi()
+        cli = self._cli(api, work_dir, None, resolve=missing)
+        with caplog.at_level(logging.DEBUG, logger="mobaide.voice.cleanup"):
+            cli.warm()
+            await _wait_for(lambda: cli._probe is not None and cli._probe.done())
+
+        assert api.calls == []
+        assert caplog.records == []
+
+    async def test_after_abort_no_new_probe_starts(self, work_dir, opencode_binary):
+        # A cleanup still running at shutdown must not start an untracked probe.
+        api = _OpenCodeApi()
+        cli = self._cli(api, work_dir, opencode_binary)
+        cleaner = TranscriptCleaner(clis={"opencode": cli}, work_dir=work_dir, run=_Claude())
+
+        await cleaner.abort_all()
+        cleaner.warm()
+        cli.finished()
+        await asyncio.sleep(0.05)
+
+        assert cli._probe is None
+        assert api.calls == []
+
+    async def test_abort_cancels_a_running_probe(self, work_dir, opencode_binary):
+        api = _OpenCodeApi()
+        api.gate = threading.Event()
+        cli = self._cli(api, work_dir, opencode_binary)
+        cleaner = TranscriptCleaner(clis={"opencode": cli}, work_dir=work_dir, run=_Claude())
+        try:
+            cleaner.warm()
+            await _wait_for(lambda: len(api.calls) == 1)
+
+            await cleaner.abort_all()
+
+            assert [call["handle"].cancelled for call in api.calls] == [True]
+            await _wait_for(lambda: cli._probe.done())
+        finally:
+            api.gate.set()
+        await asyncio.sleep(0.05)
+        assert cli.model is None
+        assert len(api.calls) == 1
+
+    @pytest.mark.parametrize(
+        "gone",
+        [
+            _opencode_error("provider.no-route", "Model unavailable: anthropic/claude-haiku-5"),
+            _opencode_error("unknown", "No model is available for this request"),
+        ],
+        ids=["no-route", "no-model-available"],
+    )
+    async def test_a_pick_opencode_cannot_route_is_dropped_and_retried_once_on_the_default(
+        self, work_dir, opencode_binary, caplog, gone
+    ):
+        api = _OpenCodeApi()
+        cli = self._cli(api, work_dir, opencode_binary)
+        await self._probed(cli)
+        api.gate = threading.Event()
+        run = _Replies(gone, _opencode_answer("Fix the bug."))
+        cleaner = TranscriptCleaner(clis={"opencode": cli}, work_dir=work_dir, run=run)
+        try:
+            with caplog.at_level(logging.INFO, logger="mobaide.voice.cleanup"):
+                cleaned = await cleaner.clean("um fix the bug", "opencode")
+
+            assert cleaned == "Fix the bug."
+            first, second = run.calls
+            assert _model_of(first["argv"]) == "anthropic/claude-haiku-5"
+            assert second["argv"] == [arg for arg in first["argv"] if arg not in ("--model", "anthropic/claude-haiku-5")]
+            assert 0 < second["timeout"] <= first["timeout"] <= CLEANUP_TIMEOUT_SECONDS
+            assert cli.model is None
+            (done,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("voice.cleanup_done")]
+            assert done.startswith("voice.cleanup_done kind=opencode model=default ")
+            # A new probe starts in the background.
+            await _wait_for(lambda: len(api.calls) == 3)
+        finally:
+            api.gate.set()
+
+    @pytest.mark.parametrize(
+        ("first", "warmed"),
+        [
+            (_opencode_error("provider.auth", "Invalid API key"), True),
+            (CmdResult(rc=-9, stdout=_opencode_error("provider.no-route", "Model unavailable: x").stdout, stderr=b"", timed_out=True), True),
+            (_opencode_error("provider.no-route", "Model unavailable: anthropic/claude-sonnet-5"), False),
+        ],
+        ids=["other-error", "timed-out", "no-model-flag"],
+    )
+    async def test_other_failures_are_not_retried(self, work_dir, opencode_binary, first, warmed):
+        api = _OpenCodeApi()
+        cli = self._cli(api, work_dir, opencode_binary)
+        if warmed:
+            await self._probed(cli)
+        run = _Replies(first, _opencode_answer("Fix the bug."))
+        cleaner = TranscriptCleaner(clis={"opencode": cli}, work_dir=work_dir, run=run)
+
+        with pytest.raises(VoiceError):
+            await cleaner.clean("um fix the bug", "opencode")
+
+        assert len(run.calls) == 1
+        assert cli.model == ("anthropic/claude-haiku-5" if warmed else None)
 
 
 class TestCopilotCommand:

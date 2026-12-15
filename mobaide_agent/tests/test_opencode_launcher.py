@@ -9,6 +9,7 @@ import pytest
 
 from mobaide.core import opencode_launcher
 from mobaide.core.claude_launcher import AdHocLaunch
+from mobaide.core.cli_launcher import build_cli_capabilities
 from mobaide.core.opencode_launcher import (
     INITIAL_PROMPT_MAX,
     OpenCodeBinaryNotFoundError,
@@ -481,3 +482,11 @@ def test_real_resolver_finds_the_install_script_location_off_path(monkeypatch, t
     monkeypatch.setenv("PATH", str(empty))
 
     assert _REAL_OPENCODE_RESOLVER() == str(installed)
+
+
+def test_version_capabilities_list_no_models_for_opencode():
+    """Voice cleanup's model probe stays off the launcher: clients must not
+    see an OpenCode model list (a picker) in ``GET /api/version``."""
+    capabilities = build_cli_capabilities({"opencode": OpenCodeLauncher()}, models_pending=True)
+
+    assert set(capabilities["opencode"]) == {"available"}

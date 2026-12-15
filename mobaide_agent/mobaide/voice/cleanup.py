@@ -1,7 +1,8 @@
 """Transcript cleanup: a hidden one-shot run of the session's own CLI on its
 cheapest model — ``claude -p`` on Haiku, ``codex exec`` on Luna, ``agy`` on
-a Gemini model on low thinking (Hydrogen Low today). OpenCode, GitHub
-Copilot and Pi name no cheapest model, so ``opencode run``, ``copilot`` and
+a Gemini model on low thinking (Hydrogen Low today), ``opencode run`` on
+OpenCode's small model of its default model's provider (else that default
+model). GitHub Copilot and Pi name no cheapest model, so ``copilot`` and
 ``pi`` use the user's default model.
 ``cursor-agent -p`` runs on Auto, Cursor's own default model, and ``junie``
 on Junie Lite, JetBrains' free model.
@@ -128,6 +129,18 @@ _OPENCODE_CONFIG_ENV = "OPENCODE_CONFIG_CONTENT"
 # OpenCode 2.2.0-2.2.5 reject ``--archived``: "Unrecognized flag: --archived
 # in command opencode run". Only the flag name is fixed, not the wording.
 _OPENCODE_UNKNOWN_ARCHIVED = re.compile(r"unrecognized flag\W+--archived\b", re.IGNORECASE)
+# OpenCode's own small-model rule (``Model.small`` at v2.4.6, used for session
+# titles): the first family of this list that the provider offers.
+_OPENCODE_SMALL_FAMILIES = ("gpt-luna", "gemini-flash-lite", "gemini-flash", "claude-haiku")
+# The pick goes into argv, which ``cmd /c`` reparses for a Windows npm shim.
+_OPENCODE_MODEL_REF = re.compile(r"[A-Za-z0-9._:@/-]{1,200}")
+_OPENCODE_PROBE_TIMEOUT_SECONDS = 15.0
+_OPENCODE_PROBE_MAX_BYTES = 4 * 1024 * 1024
+_OPENCODE_PROBE_TTL_SECONDS = 600.0
+# An ``error`` event for a ``--model`` that OpenCode can't route (a provider
+# disconnected since the probe): "Model unavailable: <provider>/<id>".
+_OPENCODE_MODEL_GONE = ("Model unavailable", "No model is available")
+_OPENCODE_NO_ROUTE = "provider.no-route"
 # Copilot's ``--available-tools`` is the list of tools the model may see. No
 # value means every tool, so the list names one that does not exist: the
 # model then has no tool to call.
@@ -695,6 +708,58 @@ def codex_cleanup_model(models: Sequence[str] | None) -> str:
     return CODEX_CLEANUP_MODEL
 
 
+def _opencode_free(model: Mapping[str, object]) -> bool:
+    costs = model.get("cost")
+    return (
+        isinstance(costs, list)
+        and bool(costs)
+        and all(isinstance(cost, dict) and cost.get("input") == 0 and cost.get("output") == 0 for cost in costs)
+    )
+
+
+def _opencode_text_model(model: Mapping[str, object]) -> bool:
+    capabilities = model.get("capabilities")
+    if not isinstance(capabilities, dict):
+        return False
+
+    def has_text(key: str) -> bool:
+        items = capabilities.get(key)
+        return isinstance(items, list) and any(isinstance(item, str) and item.startswith("text") for item in items)
+
+    return has_text("input") and has_text("output")
+
+
+def opencode_cleanup_model(default: object, catalog: object) -> str | None:
+    """The ``provider/id`` of OpenCode's small model for the provider of its
+    default model, from the ``data`` of ``GET /api/model/default`` and
+    ``GET /api/model`` (newest first), or None to keep the default model:
+    no default, a free default, no small model, or the default is it."""
+    if not isinstance(default, dict) or not isinstance(catalog, list):
+        return None
+    provider = default.get("providerID")
+    if not isinstance(provider, str) or not provider or _opencode_free(default):
+        return None
+    candidates = [
+        model
+        for model in catalog
+        if isinstance(model, dict)
+        and model.get("providerID") == provider
+        and model.get("status") == "active"
+        and model.get("enabled") is True
+        and _opencode_text_model(model)
+    ]
+    for family in _OPENCODE_SMALL_FAMILIES:
+        pick = next((model for model in candidates if model.get("family") == family), None)
+        if pick is None:
+            continue
+        model_id = pick.get("id")
+        if not isinstance(model_id, str) or model_id == default.get("id"):
+            return None
+        ref = f"{provider}/{model_id}"
+        return ref if _OPENCODE_MODEL_REF.fullmatch(ref) else None
+    return None
+
+
 _ANTIGRAVITY_EFFORTS = ("low", "medium", "high", "xhigh")
 _ANTIGRAVITY_CHEAP_FAMILIES = ("hydrogen", "flash")
 _ANTIGRAVITY_PRICIER_FAMILIES = ("carbon", "argon", "neon")
@@ -801,6 +866,15 @@ class CleanupCli:
         """A second command to run once after ``result`` failed, or None.
         Called on the worker thread, so it must not block."""
         return None
+
+    def warm(self) -> None:
+        """Start background preparation, if any; never blocks."""
+
+    def finished(self) -> None:
+        """Called on the event loop after each run of this CLI."""
+
+    async def abort(self) -> None:
+        """Stop background preparation, if any."""
 
 
 class ClaudeCleanup(CleanupCli):
@@ -993,29 +1067,47 @@ def _opencode_config(own: str | None) -> str:
 
 
 class OpenCodeCleanup(CleanupCli):
-    """OpenCode names no cheapest model, so the run uses the user's default
-    one. The rules are an inline agent that denies every tool; project config
-    is off, because OpenCode merges it from every parent folder of the cwd.
-    ``~/.claude/CLAUDE.md`` is off too: OpenCode 2.3.1+ loads it as the global
-    rules file when the user has no ``AGENTS.md``. The user's global config
-    still applies (its ``AGENTS.md``, its MCP servers). ``--archived`` (2.2.6+)
-    keeps the run out of OpenCode's session picker and ``--continue``."""
+    """The run uses OpenCode's small model of its default model's provider
+    (``opencode_cleanup_model``), so the transcript goes to the same
+    provider; until a probe has found one, or when there is none, it uses
+    the default model. The rules are an inline agent that denies every tool;
+    project config is off, because OpenCode merges it from every parent
+    folder of the cwd. ``~/.claude/CLAUDE.md`` is off too: OpenCode 2.3.1+
+    loads it as the global rules file when the user has no ``AGENTS.md``.
+    The user's global config still applies (its ``AGENTS.md``, its MCP
+    servers). ``--archived`` (2.2.6+) keeps the run out of OpenCode's session
+    picker and ``--continue``, and out of the next default model.
+
+    The model probe asks OpenCode's HTTP API (``opencode api``) for the
+    default model and the catalog, in the background: when warmed, and after
+    a run once the last probe is older than 10 minutes. Without
+    ``work_dir`` (the probe's cwd) there is no probe."""
 
     name = "OpenCode"
 
-    async def command(self, source: str) -> CleanupCommand:
-        binary = self.binary()
-        # ``--standalone``: off OpenCode's shared background server. ``--title``
-        # spares the model call that would name the session.
-        argv = shim_safe_argv(
-            binary,
-            "run",
-            "--standalone",
-            "--agent", _OPENCODE_AGENT,
-            "--title", _OPENCODE_SESSION_TITLE,
-            "--archived",
-            "--format", "json",
-        )
+    def __init__(
+        self,
+        resolve_binary: Callable[[], str],
+        work_dir: Path | None = None,
+        run: Callable[..., CmdResult] = run_capped,
+    ) -> None:
+        super().__init__(resolve_binary)
+        self._work_dir = work_dir
+        self._run = run
+        self._model: str | None = None
+        self._probed_at: float | None = None
+        self._probe: asyncio.Task[None] | None = None
+        self._probe_handles: set[ProcessHandle] = set()
+        self._closed = False
+
+    @property
+    def model(self) -> str | None:
+        """The cached small-model pick, or None for the default model."""
+        return self._model
+
+    def _env(self, binary: str) -> dict[str, str]:
+        """The env of the cleanup run and of the model probe alike, so the
+        probe sees the providers and config the run will use."""
         env = _cli_env(binary)
         # OpenCode takes its folder from ``PWD`` when it is set, and would file
         # the run under the agent's own folder, not under the run's cwd.
@@ -1023,10 +1115,151 @@ class OpenCodeCleanup(CleanupCli):
         env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
         env["OPENCODE_DISABLE_CLAUDE_CODE"] = "1"
         env[_OPENCODE_CONFIG_ENV] = _opencode_config(env.get(_OPENCODE_CONFIG_ENV))
-        return CleanupCommand(argv=argv, env=env, stdin=_wrap(source).encode(), model="default")
+        return env
+
+    async def command(self, source: str) -> CleanupCommand:
+        binary = self.binary()
+        model = self._model
+        # ``--standalone``: off OpenCode's shared background server. ``--title``
+        # spares the model call that would name the session.
+        argv = shim_safe_argv(
+            binary,
+            "run",
+            "--standalone",
+            *(("--model", model) if model else ()),
+            "--agent", _OPENCODE_AGENT,
+            "--title", _OPENCODE_SESSION_TITLE,
+            "--archived",
+            "--format", "json",
+        )
+        env = self._env(binary)
+        return CleanupCommand(argv=argv, env=env, stdin=_wrap(source).encode(), model=model or "default")
 
     def parse(self, result: CmdResult, source: str) -> str:
         return parse_opencode_result(result, source)
+
+    def retry_command(self, result: CmdResult, command: CleanupCommand) -> CleanupCommand | None:
+        """A picked model OpenCode can no longer route (its provider was
+        disconnected) fails before any model call: forget the pick, probe
+        again after this run, and retry once on the default model."""
+        if result.timed_out or "--model" not in command.argv:
+            return None
+        if not _opencode_model_gone(result):
+            return None
+        if self._model == command.model:
+            self._model = None
+        self._probed_at = None
+        argv = list(command.argv)
+        at = argv.index("--model")
+        del argv[at : at + 2]
+        return replace(command, argv=argv, model="default")
+
+    def warm(self) -> None:
+        self._start_probe()
+
+    def finished(self) -> None:
+        if self._probed_at is None or time.monotonic() - self._probed_at > _OPENCODE_PROBE_TTL_SECONDS:
+            self._start_probe()
+
+    async def abort(self) -> None:
+        # A cleanup still running at shutdown must not start a new probe.
+        self._closed = True
+        probe = self._probe
+        if probe is not None and not probe.done():
+            probe.cancel()
+        handles = list(self._probe_handles)
+        if handles:
+            # ``ProcessHandle.cancel`` blocks in ``taskkill`` on Windows.
+            await asyncio.to_thread(lambda: [handle.cancel() for handle in handles])
+
+    def _start_probe(self) -> None:
+        if self._closed or self._work_dir is None or (self._probe is not None and not self._probe.done()):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._probed_at = time.monotonic()
+        self._probe = loop.create_task(self._probe_model(), name="voice-cleanup-opencode-model")
+
+    async def _probe_model(self) -> None:
+        """Refresh the pick; a failed probe keeps the previous one. Logs no
+        output: the catalog and the error text are the user's config."""
+        assert self._work_dir is not None
+        try:
+            binary = await asyncio.to_thread(self._resolve_binary)
+        except CliBinaryNotFoundError:
+            return
+        try:
+            env = self._env(binary)
+            await asyncio.to_thread(self._work_dir.mkdir, parents=True, exist_ok=True)
+            # One after the other: two private servers starting at once on a
+            # fresh or just-upgraded OpenCode database can fail to start.
+            default = await self._api(binary, env, "/api/model/default")
+            catalog = await self._api(binary, env, "/api/model")
+        except _ProbeFailed as exc:
+            logger.info("voice.cleanup_model_probe_failed kind=opencode rc=%s", exc.rc)
+            return
+        except (OSError, VoiceError):
+            logger.info("voice.cleanup_model_probe_failed kind=opencode rc=None")
+            return
+        except Exception:
+            logger.exception("voice.cleanup_model_probe_error kind=opencode")
+            return
+        model = opencode_cleanup_model(default, catalog)
+        if model != self._model:
+            logger.info("voice.cleanup_model kind=opencode model=%s", model or "default")
+        self._model = model
+
+    async def _api(self, binary: str, env: Mapping[str, str], path: str) -> object:
+        """The ``data`` of one ``GET`` on OpenCode's API, from a private server
+        (``--standalone``), so OpenCode's shared background one never starts.
+        OpenCode builds before ``opencode api`` fail here and keep the
+        default model."""
+        assert self._work_dir is not None
+        handle = ProcessHandle()
+        self._probe_handles.add(handle)
+        try:
+            result = await asyncio.to_thread(
+                self._run,
+                shim_safe_argv(binary, "api", "--standalone", "GET", path),
+                cwd=str(self._work_dir),
+                timeout=_OPENCODE_PROBE_TIMEOUT_SECONDS,
+                max_bytes=_OPENCODE_PROBE_MAX_BYTES,
+                env=env,
+                handle=handle,
+            )
+        finally:
+            self._probe_handles.discard(handle)
+        if result.rc != 0 or result.timed_out or result.truncated:
+            raise _ProbeFailed(None if result.timed_out else result.rc)
+        try:
+            body = json.loads(result.stdout)
+        except ValueError:
+            raise _ProbeFailed(result.rc) from None
+        if not isinstance(body, dict) or "data" not in body:
+            raise _ProbeFailed(result.rc)
+        return body["data"]
+
+
+class _ProbeFailed(Exception):
+    def __init__(self, rc: int | None) -> None:
+        super().__init__(rc)
+        self.rc = rc
+
+
+def _opencode_model_gone(result: CmdResult) -> bool:
+    for event in _lines(result.stdout):
+        if event.get("type") != "error":
+            continue
+        error = event.get("error")
+        if not isinstance(error, dict):
+            return False
+        message = error.get("message")
+        return error.get("type") == _OPENCODE_NO_ROUTE or (
+            isinstance(message, str) and message.startswith(_OPENCODE_MODEL_GONE)
+        )
+    return False
 
 
 class CopilotCleanup(CleanupCli):
@@ -1235,6 +1468,12 @@ class TranscriptCleaner:
     def busy(self) -> bool:
         return bool(self._handles)
 
+    def warm(self) -> None:
+        """Start each CLI's background preparation (OpenCode's model probe).
+        Call on the event loop."""
+        for cli in self._clis.values():
+            cli.warm()
+
     async def clean(self, text: str, kind: str = "claude") -> str:
         cli = self._clis.get(kind)
         if cli is None:
@@ -1276,6 +1515,7 @@ class TranscriptCleaner:
                 # ``ProcessHandle.cancel`` blocks in ``taskkill`` on Windows.
                 threading.Thread(target=handle.cancel, name="voice-cleanup-cancel", daemon=True).start()
                 raise
+            cli.finished()
             cleaned = cli.parse(result, source)
         except VoiceError as exc:
             logger.info(
@@ -1302,6 +1542,8 @@ class TranscriptCleaner:
         consume_exception(work)
 
     async def abort_all(self) -> None:
+        for cli in self._clis.values():
+            await cli.abort()
         handles = list(self._handles)
         if not handles:
             return
