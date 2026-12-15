@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, useLocation, useNavigationType } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation, useNavigationType, useParams } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubLocalStorage } from '../../test/localStorageStub';
 import type { Agent } from '../../api/agentRepository';
@@ -560,5 +560,95 @@ describe('SessionsPanel stop', () => {
     });
     expect(currentPath()).toBe('/agents/a1/sessions/s1');
     expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+});
+
+describe('SessionsPanel scroll', () => {
+  // jsdom has no layout and ignores `scrollTop` writes. Each list box keeps
+  // its own value here, so a panel that mounts later starts at 0, as a real
+  // one does. The reveal records where its list stood when it ran.
+  const scrollTops = new WeakMap<Element, number>();
+  const reveals: { title: string | null | undefined; listTop: number }[] = [];
+  const nativeScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+
+  beforeEach(() => {
+    Object.defineProperty(HTMLDivElement.prototype, 'scrollTop', {
+      configurable: true,
+      get(this: HTMLDivElement) {
+        return scrollTops.get(this) ?? 0;
+      },
+      set(this: HTMLDivElement, value: number) {
+        scrollTops.set(this, value);
+      },
+    });
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      reveals.push({
+        title: this.querySelector('.session-title')?.textContent,
+        listTop: this.closest('.sessions-panel-scroll')?.scrollTop ?? -1,
+      });
+    };
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLDivElement.prototype, 'scrollTop');
+    if (nativeScrollIntoView !== undefined) {
+      Object.defineProperty(Element.prototype, 'scrollIntoView', nativeScrollIntoView);
+    }
+    reveals.length = 0;
+  });
+
+  /** Each session screen mounts a panel of its own, as `TerminalScreen` keys its view. */
+  function SessionScreen() {
+    const { sessionId = '' } = useParams();
+    return (
+      <SessionsPanel
+        key={sessionId}
+        agentId="a1"
+        sessionId={sessionId}
+        docked
+        pinned
+        onPinnedChange={() => undefined}
+        onClose={() => {
+          calls.closes += 1;
+        }}
+      />
+    );
+  }
+
+  it('keeps the docked list where it was scrolled when a switch mounts the next panel', async () => {
+    markSessionsSynced('a1');
+    api.sessions = Array.from({ length: 12 }, (_, i) =>
+      session(`s${String(i + 1)}`, { title: `row ${String(i + 1)}` }),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/agents/a1/sessions/s10']}>
+          <Probe />
+          <Routes>
+            <Route path="/agents/:agentId/sessions/:sessionId" element={<SessionScreen />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const list = await screen.findByRole('list', { name: 'Sessions in Other folders' });
+    const scroller = list.closest<HTMLElement>('.sessions-panel-scroll');
+    if (scroller === null) throw new Error('no scroll box');
+    scroller.scrollTop = 500;
+    fireEvent.scroll(scroller);
+    reveals.length = 0;
+
+    fireEvent.click(within(list).getByRole('button', { name: /row 11/ }));
+
+    expect(currentPath()).toBe('/agents/a1/sessions/s11');
+    // The position comes back before the new row is brought into view, so
+    // `block: 'nearest'` only nudges a row the old position hides.
+    await waitFor(() => {
+      expect(reveals).toEqual([{ title: 'row 11', listTop: 500 }]);
+    });
+    const next = screen
+      .getByRole('list', { name: 'Sessions in Other folders' })
+      .closest('.sessions-panel-scroll');
+    expect(next).not.toBe(scroller);
+    expect(next?.scrollTop).toBe(500);
   });
 });
