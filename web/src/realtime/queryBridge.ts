@@ -62,6 +62,7 @@ import { applySessionGitJobEvent } from './sessionGitJobCache';
 import { applySessionModeOrderEvent } from './sessionModeOrderCache';
 import { applyVoiceSnapshot } from './voiceCache';
 import { applyAgentSettingsSnapshot } from './agentSettingsCache';
+import { applyPreviewsSnapshot } from './previewsCache';
 import { applyAgentCustomTypesSnapshot } from './customAgentTypesCache';
 import { useSecureChannelStore } from '../securechannel/runtime';
 import { markSessionsSnapshotApplied } from './sessionsSyncStore';
@@ -370,6 +371,15 @@ export function applyAgentEventEnvelope(
         kind: 'patched',
         type: envelope.type,
         keys: [queryKeys.agentSettings(agentId)],
+      };
+    }
+    case 'previews.changed': {
+      const outcome = applyPreviewsSnapshot(client, agentId, envelope.payload);
+      if (outcome === 'dropped') return { kind: 'dropped' };
+      return {
+        kind: 'patched',
+        type: envelope.type,
+        keys: [queryKeys.previewsOfAgent(agentId)],
       };
     }
     // The computer's own custom agent types: the whole list, written. The

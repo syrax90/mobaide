@@ -982,7 +982,7 @@ browser tab                         relay                           agent       
 https://<label>.<preview domain>/ --> preview host --(preview socket)--> grant check --> http://localhost:<port>
 ```
 
-The agent part and the relay part (preview hosts, launch, limits) are built. Clients come next.
+The agent part, the relay part (preview hosts, launch, limits) and the Android, iOS and web clients are built. The clients use the grant routes and the switch on the agent, and the launch route on the relay; their behaviour is in docs/features.md, "Dev-server Preview".
 
 **Capabilities.**
 

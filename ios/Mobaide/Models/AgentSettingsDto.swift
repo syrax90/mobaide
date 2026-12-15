@@ -28,14 +28,16 @@ struct AntigravityKeyStatus: Codable, Equatable, Sendable {
 
 /// `GET /api/agent/settings`, every settings write, and the
 /// `agent_settings.changed` payload. `antigravity` is nil from an agent
-/// without the key store.
+/// without the key store, `previews` from one without dev-server previews.
 struct AgentSettingsResponse: Codable, Equatable, Sendable {
     let keep_awake: KeepAwakeStatus
     let antigravity: AntigravityKeyStatus?
+    let previews: PreviewsSettings?
 
-    init(keep_awake: KeepAwakeStatus, antigravity: AntigravityKeyStatus? = nil) {
+    init(keep_awake: KeepAwakeStatus, antigravity: AntigravityKeyStatus? = nil, previews: PreviewsSettings? = nil) {
         self.keep_awake = keep_awake
         self.antigravity = antigravity
+        self.previews = previews
     }
 }
 
@@ -44,10 +46,11 @@ struct AgentSettingsResponse: Codable, Equatable, Sendable {
 struct AntigravityKeySaveResponse: Codable, Equatable, Sendable {
     let keep_awake: KeepAwakeStatus
     let antigravity: AntigravityKeyStatus?
+    let previews: PreviewsSettings?
     let note: String?
 
     var settings: AgentSettingsResponse {
-        AgentSettingsResponse(keep_awake: keep_awake, antigravity: antigravity)
+        AgentSettingsResponse(keep_awake: keep_awake, antigravity: antigravity, previews: previews)
     }
 }
 

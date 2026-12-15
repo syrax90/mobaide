@@ -52,7 +52,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobaide.app.ui.chat.copyWithFeedback
-import com.mobaide.app.ui.chat.openExternalLink
+import com.mobaide.app.ui.preview.rememberChatLinkOpener
 import com.mobaide.app.ui.common.pixel.PixelCheckbox
 import com.mobaide.app.ui.common.pixel.pixelFrame
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -145,9 +145,9 @@ private fun InlineText(
     modifier: Modifier = Modifier,
     textAlign: TextAlign? = null,
 ) {
-    val context = LocalContext.current
-    val annotated = remember(inlines, colors) {
-        buildAnnotatedString { appendInlines(inlines, colors) { url -> openExternalLink(context, url) } }
+    val openLink = rememberChatLinkOpener()
+    val annotated = remember(inlines, colors, openLink) {
+        buildAnnotatedString { appendInlines(inlines, colors, openLink) }
     }
     Text(
         text = annotated,

@@ -1,0 +1,17 @@
+{
+  "type": "PreviewsSettingsRequest",
+  "cases": [
+    {
+      "name": "allowed",
+      "wire": {
+        "allowed": true
+      }
+    },
+    {
+      "name": "not_allowed",
+      "wire": {
+        "allowed": false
+      }
+    }
+  ]
+}

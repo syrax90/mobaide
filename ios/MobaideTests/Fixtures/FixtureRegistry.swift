@@ -53,6 +53,14 @@ enum FixtureRegistry {
         "KeepAwakeSettingsRequest": runner(KeepAwakeSettingsRequest.self),
         "AntigravityKeySaveResponse": runner(AntigravityKeySaveResponse.self),
         "AntigravityUseForRequest": runner(AntigravityUseForRequest.self),
+        // PreviewDto.swift
+        "PreviewsResponse": runner(PreviewsResponse.self),
+        "PreviewGrant": runner(PreviewGrant.self),
+        "PreviewsChangedPayload": runner(PreviewsChangedPayload.self),
+        "CreatePreviewRequest": runner(CreatePreviewRequest.self),
+        "PreviewsSettingsRequest": runner(PreviewsSettingsRequest.self),
+        "PreviewLaunchRequest": runner(PreviewLaunchRequest.self),
+        "PreviewLaunchResponse": runner(PreviewLaunchResponse.self),
         // AntigravityOptionsModel.swift
         "AntigravityOptionsModel": runner(AntigravityOptionsModel.self),
         // OpenCodeOptionsModel.swift

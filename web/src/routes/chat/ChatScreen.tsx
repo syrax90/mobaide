@@ -37,6 +37,8 @@ import { RequestDock } from './RequestCard';
 import { ForkDialog } from './ForkDialog';
 import { NewConversationDialog } from './NewConversationDialog';
 import { SessionInfoDialog } from './SessionInfoDialog';
+import { PreviewLinkContext } from '../../previews/previewLinkContext';
+import { usePreviewEntry } from '../preview/usePreviewEntry';
 
 export function ChatScreen() {
   const { agentId, sessionId } = useParams();
@@ -200,6 +202,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     session,
     moreRef,
   });
+  const preview = usePreviewEntry(model.agentId, model.sessionId);
 
   const [infoOpen, setInfoOpen] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
@@ -376,6 +379,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             },
           ]
         : []),
+      ...(preview.menuItem === null ? [] : [preview.menuItem]),
       {
         id: 'info',
         label: 'Session info',
@@ -485,27 +489,29 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
         )}
         {approval.dialog}
 
-        <ChatTimelineView
-          model={model}
-          kindLabel={kindLabel}
-          onRestart={restart}
-          onFork={state.fork.at_answer && !closed ? requestFork : undefined}
-          forkDisabled={!canFork}
-        >
-          <ConnectionOverlay
-            message={overlay}
-            onRetry={
-              // A blocking state that needs a step at the computer: a new
-              // connection cannot help, so the button is not offered.
-              channelStopped && (block === null || block.retry !== undefined)
-                ? () => {
-                    block?.retry?.();
-                    model.retryConnection();
-                  }
-                : undefined
-            }
-          />
-        </ChatTimelineView>
+        <PreviewLinkContext.Provider value={preview.onPreviewLink}>
+          <ChatTimelineView
+            model={model}
+            kindLabel={kindLabel}
+            onRestart={restart}
+            onFork={state.fork.at_answer && !closed ? requestFork : undefined}
+            forkDisabled={!canFork}
+          >
+            <ConnectionOverlay
+              message={overlay}
+              onRetry={
+                // A blocking state that needs a step at the computer: a new
+                // connection cannot help, so the button is not offered.
+                channelStopped && (block === null || block.retry !== undefined)
+                  ? () => {
+                      block?.retry?.();
+                      model.retryConnection();
+                    }
+                  : undefined
+              }
+            />
+          </ChatTimelineView>
+        </PreviewLinkContext.Provider>
 
         <div className="chat-dock">
           <div className="chat-column chat-dock-column">
@@ -549,6 +555,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
           </div>
         )}
 
+        {preview.dialog}
         {infoOpen && (
           <SessionInfoDialog
             rows={infoRows}
