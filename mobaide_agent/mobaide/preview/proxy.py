@@ -11,6 +11,7 @@ import asyncio
 import codecs
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
 from websockets.asyncio.client import ClientConnection, connect
@@ -81,8 +82,11 @@ class LoopbackProxy:
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
-            # No total timeout: server-sent events stay open.
+            # No total timeout: server-sent events stay open. The jar refuses
+            # every cookie: only the browser's own Cookie header may reach the
+            # dev server, never one that another grant or request set.
             self._client = httpx.AsyncClient(
+                cookies=CookieJar(DefaultCookiePolicy(allowed_domains=[])),
                 trust_env=False,
                 follow_redirects=False,
                 timeout=httpx.Timeout(None, connect=CONNECT_TIMEOUT),

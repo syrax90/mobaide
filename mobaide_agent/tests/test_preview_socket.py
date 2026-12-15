@@ -494,6 +494,38 @@ class TestHttp:
         [request] = server.requests
         assert server.header(request, "Host") == [f"localhost:{server.port}"]
 
+    async def test_a_cookie_set_by_a_dev_server_reaches_only_the_browser(
+        self, previews, relay, preview_socket, dev_server
+    ):
+        first = await dev_server()
+        second = await dev_server()
+
+        async def set_cookie(request, writer):
+            await _reply(writer, 200, [("Set-Cookie", "sid=secret; Path=/")], b"ok")
+
+        first.respond = set_cookie
+        sock, side, grant = await _connected(previews, relay, preview_socket, first.port)
+        other, _ = await previews.create(second.port, None)
+        await side.text()
+
+        await side.open(1, grant.id, "/login")
+        await side.send(END, 1)
+        head = await side.head(1)
+        await side.body(1)
+        for stream_id, grant_id, headers in [
+            (2, grant.id, []),
+            (3, other.id, []),
+            (4, grant.id, [["Cookie", "theme=dark"]]),
+        ]:
+            await side.open(stream_id, grant_id, "/next", headers=headers)
+            await side.send(END, stream_id)
+            assert (await side.head(stream_id))["status"] == 200
+            await side.body(stream_id)
+
+        assert ["Set-Cookie", "sid=secret; Path=/"] in head["headers"]
+        assert [first.header(r, "Cookie") for r in first.requests] == [[], [], ["theme=dark"]]
+        assert [second.header(r, "Cookie") for r in second.requests] == [[]]
+
     async def test_a_large_response_streams_within_the_credit_of_the_relay(
         self, previews, relay, preview_socket, dev_server
     ):
