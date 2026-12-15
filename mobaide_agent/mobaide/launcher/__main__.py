@@ -11,8 +11,9 @@ restart then boots the rolled-back version.
 It also garbage-collects superseded release dirs on each boot, keeping
 the current version plus the rollback target (see ``_prune_old_releases``),
 so updates don't leak a full venv per version forever, and then the agent
-Pythons under ``<prefix>/python`` that no release venv uses any more
-(``_prune_managed_pythons``).
+Pythons under ``<prefix>/python`` that no venv uses any more
+(``_prune_managed_pythons``). On Windows it first points the supervisor's
+venv at the Python of the release it starts (``_sync_supervisor_python``).
 
 Stdlib-only on purpose — this module imports nothing from the rest of
 ``mobaide`` so it keeps working across release boundaries (GC'ing a
@@ -76,9 +77,13 @@ KEEP_RELEASES_ENV = "MOBAIDE_AGENT_KEEP_RELEASES"
 # the launcher may have just unpacked it and not yet built the venv on it.
 MANAGED_PYTHON_GRACE_SECONDS = 24 * 60 * 60
 # Marker of a complete agent Python tree. Keep in sync with
-# mobaide.agent.updater.MANAGED_PYTHON_MARKER and install_managed_python in
-# deploy/install.sh; this module is import-isolated.
+# mobaide.agent.updater.MANAGED_PYTHON_MARKER, install_managed_python in
+# deploy/install.sh and Install-ManagedPython in deploy/install.ps1; this
+# module is import-isolated.
 _MANAGED_PYTHON_MARKER = ".installed"
+# The venv on the agent's own Python whose pythonw.exe the Windows Scheduled
+# Task runs the supervisor with (New-SupervisorRuntime in deploy/install.ps1).
+SUPERVISOR_RUNTIME = Path("svc") / "runtime"
 
 
 def _default_prefix() -> Path:
@@ -324,40 +329,93 @@ def _prune_old_releases(
     return (kept, pruned)
 
 
-def _prune_managed_pythons(prefix: Path, now: float) -> list[str]:
-    """Remove ``<prefix>/python/cpython-*`` trees that no release venv uses.
+def _is_link(path: Path) -> bool:
+    """True for a symlink, and for a junction on Windows."""
+    return path.is_symlink() or path.is_junction()
 
-    A venv names its interpreter in ``pyvenv.cfg``; every dir under
-    ``releases/`` counts, scratch dirs too. Beyond install.sh: a tree changed
-    within ``MANAGED_PYTHON_GRACE_SECONDS`` stays, and an unreadable
-    ``pyvenv.cfg`` aborts the prune. Symlinks are never followed.
+
+def _venv_home(cfg: str) -> str | None:
+    """The ``home`` of a ``pyvenv.cfg``: the folder of its base interpreter."""
+    for line in cfg.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip().lower() == "home":
+            return value.strip()
+    return None
+
+
+def _home_uses_tree(home: str, name: str) -> bool:
+    """True when ``home`` lies in a ``python/<name>`` folder.
+
+    Compares path parts, so the spelling of the prefix does not matter: a
+    POSIX venv names ``<prefix>/python/<name>/bin``, a Windows venv
+    ``<prefix>\\python\\<name>``.
+    """
+    parts = [part for part in home.replace("\\", "/").split("/") if part]
+    if sys.platform == "win32":
+        parts = [part.casefold() for part in parts]
+        name = name.casefold()
+    return any(
+        parts[i] == "python" and parts[i + 1] == name for i in range(len(parts) - 1)
+    )
+
+
+def _remove_windows_python_dll(tree: Path) -> bool:
+    """Delete the ``python3X.dll`` of an agent Python before the rest.
+
+    Windows refuses while any process runs on the tree, so a tree still in
+    use (the supervisor keeps the Python it started on until its next start)
+    stays whole. Renaming the tree would succeed, and deleting the rest of it
+    would break that process.
+    """
+    for dll in tree.glob("python3*.dll"):
+        if dll.name.lower() == "python3.dll":
+            continue
+        try:
+            dll.unlink()
+        except OSError:
+            return False
+    return True
+
+
+def _prune_managed_pythons(prefix: Path, now: float) -> list[str]:
+    """Remove ``<prefix>/python/cpython-*`` trees that no venv uses.
+
+    Every ``pyvenv.cfg`` ``home`` under ``releases/`` and the Windows
+    ``SUPERVISOR_RUNTIME`` counts. A tree changed within
+    ``MANAGED_PYTHON_GRACE_SECONDS`` stays, an unreadable ``pyvenv.cfg`` aborts
+    the prune, links are never followed, and on Windows a tree still in use
+    stays (``_remove_windows_python_dll``).
     """
     root = prefix / "python"
-    if sys.platform == "win32" or root.is_symlink() or not root.is_dir():
+    if _is_link(root) or not root.is_dir():
         return []
-    configs: list[str] = []
+    homes: list[str] = []
     try:
-        for release in (prefix / "releases").iterdir():
-            if release.is_symlink() or not release.is_dir():
-                continue
+        venvs = [
+            release / "venv"
+            for release in (prefix / "releases").iterdir()
+            if not _is_link(release) and release.is_dir()
+        ]
+        venvs.append(prefix / SUPERVISOR_RUNTIME)
+        for venv in venvs:
             try:
-                configs.append(
-                    (release / "venv" / "pyvenv.cfg").read_text(
-                        encoding="utf-8", errors="replace"
-                    )
-                )
+                cfg = (venv / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
             except FileNotFoundError:
                 continue
+            home = _venv_home(cfg)
+            if home is None:
+                return []
+            homes.append(home)
         trees = [
             p for p in root.iterdir()
-            if p.name.startswith("cpython-") and not p.is_symlink() and p.is_dir()
+            if p.name.startswith("cpython-") and not _is_link(p) and p.is_dir()
         ]
     except OSError:
         return []
 
     pruned: list[str] = []
     for tree in trees:
-        if any(f"/python/{tree.name}/" in cfg for cfg in configs):
+        if any(_home_uses_tree(home, tree.name) for home in homes):
             continue
         marker = tree / _MANAGED_PYTHON_MARKER
         try:
@@ -367,6 +425,12 @@ def _prune_managed_pythons(prefix: Path, now: float) -> list[str]:
         except OSError:
             continue
         if now - newest < MANAGED_PYTHON_GRACE_SECONDS:
+            continue
+        if sys.platform == "win32" and not _remove_windows_python_dll(tree):
+            sys.stderr.write(
+                f"mobaide-agent-launcher: kept the unused agent Python "
+                f"{tree.name}: a running process still uses it\n"
+            )
             continue
         try:
             shutil.rmtree(tree)
@@ -382,6 +446,76 @@ def _prune_managed_pythons(prefix: Path, now: float) -> list[str]:
             f"mobaide-agent-launcher: removed unused agent Pythons {pruned}\n"
         )
     return pruned
+
+
+def _retargeted_venv_config(cfg: str, tree: Path) -> str:
+    """``cfg`` with ``home``, ``executable`` and ``version`` naming ``tree``."""
+    version = tree.name.removeprefix("cpython-").partition("+")[0]
+    lines: list[str] = []
+    for line in cfg.splitlines():
+        key = line.partition("=")[0].strip().lower()
+        if key == "home":
+            line = f"home = {tree}"
+        elif key == "executable":
+            line = f"executable = {tree / 'python.exe'}"
+        elif key == "version":
+            line = f"version = {version}"
+        elif key == "command":
+            continue
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+def _sync_supervisor_python(prefix: Path, version: str) -> None:
+    """Point the Windows supervisor's venv at the Python of ``version``.
+
+    The Scheduled Task starts the supervisor through the ``pythonw.exe`` of
+    ``SUPERVISOR_RUNTIME``, which reads ``home`` at each start. Pointing it at
+    the Python this release runs on moves the supervisor there at its next
+    start, after which the launcher can remove the tree it ran on before.
+    Only a complete agent Python directly in a real ``<prefix>/python``
+    qualifies. Best-effort: on any failure the supervisor keeps its Python.
+    """
+    if sys.platform != "win32":
+        return
+    runtime_cfg = prefix / SUPERVISOR_RUNTIME / "pyvenv.cfg"
+    root = prefix / "python"
+    try:
+        current = runtime_cfg.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return  # The task runs on a Python the user installed.
+    except OSError as exc:
+        sys.stderr.write(f"mobaide-agent-launcher: cannot read {runtime_cfg}: {exc}\n")
+        return
+    try:
+        home = _venv_home(
+            (prefix / "releases" / version / "venv" / "pyvenv.cfg").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        )
+        if home is None or home == _venv_home(current) or _is_link(root):
+            return
+        tree = Path(home)
+        if (
+            _is_link(tree)
+            or not tree.name.startswith("cpython-")
+            or tree.resolve(strict=True).parent != root.resolve(strict=True)
+            or not (tree / _MANAGED_PYTHON_MARKER).is_file()
+            or not (tree / "pythonw.exe").is_file()
+        ):
+            return
+        tmp = runtime_cfg.with_suffix(runtime_cfg.suffix + ".tmp")
+        tmp.write_text(_retargeted_venv_config(current, tree), encoding="utf-8")
+        os.replace(tmp, runtime_cfg)
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(
+            f"mobaide-agent-launcher: could not move the supervisor to the "
+            f"Python of {version}: {exc}\n"
+        )
+        return
+    sys.stderr.write(
+        f"mobaide-agent-launcher: the supervisor runs on {tree.name} from its next start\n"
+    )
 
 
 def _exec_release(prefix: Path, version: str) -> None:
@@ -585,6 +719,7 @@ def main() -> None:
                     )
                 version = rollback
 
+    _sync_supervisor_python(prefix, version)
     _prune_old_releases(prefix, version)
     _prune_managed_pythons(prefix, now)
     _exec_release(prefix, version)

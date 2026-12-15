@@ -1460,7 +1460,7 @@ class TestManagedPythonPin:
     names, so a pin they cannot use must stop the release."""
 
     @pytest.mark.skipif(
-        sys.platform == "win32", reason="agents manage their own Python on macOS and Linux only"
+        sys.platform == "win32", reason="this test serves a POSIX python-build-standalone archive"
     )
     def test_agents_read_the_pin_the_release_signs_at_the_url_it_checks(
         self, tmp_path, monkeypatch
@@ -1540,6 +1540,11 @@ class TestManagedPythonPin:
         script = tmp_path / ra.MANAGED_PYTHON_SCRIPT
         script.parent.mkdir(parents=True)
         script.write_text(legacy, encoding="utf-8")
+        ps1 = tmp_path / ra.MANAGED_PYTHON_PS1_SCRIPT
+        ps1.write_text(
+            (_REPO_ROOT / ra.MANAGED_PYTHON_PS1_SCRIPT).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
 
         assert ra.read_managed_python(tmp_path) == ra.read_managed_python(_REPO_ROOT)
 
@@ -1585,3 +1590,91 @@ class TestManagedPythonPin:
             if checked
             else []
         )
+
+    def test_every_windows_agent_finds_its_build_in_the_pin_the_release_signs(
+        self, monkeypatch
+    ):
+        """The release signs the pins of install.sh and install.ps1 as one
+        field. A Windows pin it does not read would leave every Windows agent
+        on its own Python without the newer builds, with no error anywhere."""
+        import mobaide.agent.updater as updater
+
+        pin, _ = ra.read_managed_python(_REPO_ROOT)
+        monkeypatch.setattr(sys, "platform", "win32")
+        triples = set()
+        for platform_tag in ("win-amd64", "win-arm64"):
+            monkeypatch.setattr(updater.sysconfig, "get_platform", lambda tag=platform_tag: tag)
+            triples.add(updater._managed_python_triple())
+
+        assert None not in triples
+        assert triples <= set(pin["sha256"])
+
+    @staticmethod
+    def _scripts_with_ps1_changed(tmp_path: Path, pattern: str, replacement: str) -> Path:
+        """Both install scripts as at this commit, with one change to the
+        pin of install.ps1."""
+        for rel in (ra.MANAGED_PYTHON_SCRIPT, ra.MANAGED_PYTHON_PS1_SCRIPT):
+            text = (_REPO_ROOT / rel).read_text(encoding="utf-8")
+            if rel == ra.MANAGED_PYTHON_PS1_SCRIPT:
+                text, count = re.subn(pattern, replacement, text, flags=re.MULTILINE)
+                assert count == 1
+            script = tmp_path / rel
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text(text, encoding="utf-8")
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        "pattern, replacement, message",
+        [
+            (r'^(\$Script:ManagedPythonBuild = ")\d{8}"', r'\g<1>20000101"', "pin different managed Pythons"),
+            (
+                r'^(\$Script:ManagedPythonDefaultMirror = ")[^"]+"',
+                r'\g<1>https://mirror.example.test/pbs"',
+                "pin different managed Pythons",
+            ),
+            (r"^\$Script:ManagedPythonBuild = .*\n", "", "install.ps1 has only part of its managed Python pin"),
+            (r"^(\s+)'(x86_64-pc-windows-msvc)'", r'\1"\2"', r"every \$Script:ManagedPythonSha256 entry"),
+            (
+                r"^(\$Script:ManagedPythonSha256 = @\{\n)",
+                r"\1    'x86_64-unknown-linux-gnu' = '" + "0" * 64 + r"'\n",
+                "install.ps1 pins a managed Python for x86_64-unknown-linux-gnu too",
+            ),
+        ],
+        ids=[
+            "other-build", "other-default-mirror", "partial-pin",
+            "unreadable-hash-entry", "platform-pinned-twice",
+        ],
+    )
+    def test_an_install_ps1_pin_that_does_not_fit_install_sh_stops_the_release(
+        self, tmp_path, pattern, replacement, message
+    ):
+        """One signed field carries the managed Python of both scripts, so
+        they must pin the same build from the same source, each platform
+        once. A pin the release cannot read whole stops it instead of
+        signing a pin some agents cannot use."""
+        root = self._scripts_with_ps1_changed(tmp_path, pattern, replacement)
+
+        with pytest.raises(ReleaseError, match=message):
+            ra.read_managed_python(root)
+
+    def test_an_install_ps1_from_before_its_pin_leaves_the_pin_of_install_sh(self, tmp_path):
+        """The release reads the scripts at the tag it releases. At a tag from
+        before the Windows pin it signs the pin of install.sh as before."""
+        root = self._scripts_with_ps1_changed(
+            tmp_path,
+            r"(?s)^\$Script:ManagedPythonDefaultMirror = .*?^\$Script:ManagedPythonSha256 = @\{\n.*?^\}\n",
+            "",
+        )
+        current, current_mirror = ra.read_managed_python(_REPO_ROOT)
+
+        pin, mirror = ra.read_managed_python(root)
+
+        assert mirror == current_mirror
+        assert pin == {
+            **current,
+            "sha256": {
+                triple: sha256
+                for triple, sha256 in current["sha256"].items()
+                if not triple.endswith("-pc-windows-msvc")
+            },
+        }

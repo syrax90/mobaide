@@ -21,7 +21,9 @@ their account with the uninstall option. Removal runs in three steps:
      until the locks are gone. The task runs elevated, so its script lives
      in the admin-only prefix and runs under ``python -I``: from the user's
      %TEMP% any unelevated process could swap it or plant a module beside
-     it.
+     it. When the agent runs on its own Python under the prefix, the task
+     runs on that Python too, and cmd.exe deletes its folder once the task
+     has exited.
 3. Exit 0, which no supervisor restarts.
 
 Voice input is stopped first and its model and runtime (~700 MB) deleted by
@@ -100,8 +102,8 @@ PREFIX_ENTRIES: tuple[str, ...] = (
     # The transcript-cleanup work dir: only its prompt file.
     "voice-cleanup",
     CURSOR_CLEANUP_ENTRY,
-    # The Python install.sh gets when the computer has no suitable one. Last,
-    # so the running interpreter's files go after everything else.
+    # The Python the install scripts get when the computer has no suitable
+    # one. Last, so the running interpreter's files go after everything else.
     "python",
 )
 
@@ -137,11 +139,22 @@ exit 0
 """
 
 # Run by the one-shot cleanup task's own interpreter (the base Python, never
-# the release venv being deleted). Stdlib only; the placeholders are
-# replaced with repr() literals.
-_WINDOWS_CLEANUP_SCRIPT = """import os, shutil, subprocess, time
+# the release venv being deleted). An entry that holds that interpreter (the
+# agent's own Python) cannot go while it runs, so cmd.exe deletes it after
+# this script has exited. Stdlib only; the placeholders are replaced with
+# repr() literals.
+_WINDOWS_CLEANUP_SCRIPT = """import ctypes, os, shutil, subprocess, sys, time
 prefix = __PREFIX__
-entries = __ENTRIES__
+own = os.path.normcase(os.path.realpath(sys.base_prefix))
+
+
+def holds_own(name):
+    path = os.path.normcase(os.path.realpath(os.path.join(prefix, name)))
+    return own == path or own.startswith(path + os.sep)
+
+
+deferred = [n for n in __ENTRIES__ if holds_own(n)]
+entries = [n for n in __ENTRIES__ if n not in deferred]
 for _ in range(120):
     for name in entries:
         path = os.path.join(prefix, name)
@@ -163,10 +176,25 @@ try:
     os.remove(__file__)
 except OSError:
     pass
-try:
-    os.rmdir(prefix)
-except OSError:
-    pass
+if deferred and "%" not in prefix:
+    # Not from %SystemRoot%: the task runs elevated with the user's
+    # environment, which unelevated programs can change.
+    buf = ctypes.create_unicode_buffer(260)
+    size = ctypes.windll.kernel32.GetSystemDirectoryW(buf, 260)
+    system = buf.value if 0 < size < 260 else "C:\\\\Windows\\\\System32"
+    wait = '"' + os.path.join(system, "PING.EXE") + '" -n 6 127.0.0.1 >nul'
+    remove = " & ".join('rmdir /s /q "' + os.path.join(prefix, n) + '"' for n in deferred)
+    subprocess.Popen(
+        '"' + os.path.join(system, "cmd.exe") + '" /d /v:off /s /c "'
+        + wait + " & " + remove + " & " + wait + " & " + remove
+        + ' & rmdir "' + prefix + '""',
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+else:
+    try:
+        os.rmdir(prefix)
+    except OSError:
+        pass
 """
 
 
@@ -424,7 +452,7 @@ def _uninstall_windows(prefix: Path) -> None:
         _remove_user_path_entry(cli_dir)
     except Exception as exc:
         logger.warning("agent.uninstall.path_entry_failed dir=%s: %s", cli_dir, exc)
-    python = _base_pythonw(prefix)
+    python = _base_pythonw()
     if python is None:
         logger.warning(
             "agent.uninstall.no_cleanup_interpreter — files under %s stay; "
@@ -460,19 +488,15 @@ def _uninstall_windows(prefix: Path) -> None:
     _run(["schtasks.exe", "/Delete", "/TN", WINDOWS_TASK_NAME, "/F"])
 
 
-def _base_pythonw(prefix: Path) -> Path | None:
-    """The base interpreter's ``pythonw.exe``, provided it lives outside the
-    prefix about to be deleted."""
+def _base_pythonw() -> Path | None:
+    """The base interpreter's ``pythonw.exe``, else its ``python.exe``. In the
+    prefix it is the agent's own Python, which the cleanup script deletes
+    last (``_WINDOWS_CLEANUP_SCRIPT``)."""
     base = Path(getattr(sys, "_base_executable", "") or sys.executable)
     for name in ("pythonw.exe", "python.exe"):
         candidate = base.with_name(name)
-        try:
-            if candidate.is_file() and not candidate.resolve().is_relative_to(
-                prefix.resolve()
-            ):
-                return candidate
-        except OSError:
-            continue
+        if candidate.is_file():
+            return candidate
     return None
 
 

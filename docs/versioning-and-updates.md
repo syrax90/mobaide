@@ -605,14 +605,17 @@ be running. It is a small JSON document:
   `requirements.lock` inside the tarball. `trust` lists extra release keys
   and the relay pairing keys. The agent reads them only from a manifest whose
   signature verified (see [Trust data from the manifest](#trust-data-from-the-manifest)).
-  `managed_python` is the CPython build that `install.sh` downloads (see
-  [Managed Python updates](#managed-python-updates)): version, build tag, and
-  the SHA-256 of the `install_only_stripped` archive for each target triple.
-  `release_agent.py` reads it from `deploy/install.sh` at the tag, the one
-  source of the pin, and stops when the version is not in
+  `managed_python` is the CPython build that `install.sh` and `install.ps1`
+  download (see [Managed Python updates](#managed-python-updates)): version,
+  build tag, and the SHA-256 of the `install_only_stripped` archive for each
+  target triple. `release_agent.py` reads it from the scripts at the tag, the
+  one source of the pin: the macOS and Linux triples from `deploy/install.sh`,
+  the Windows triples from `deploy/install.ps1`. It stops when the two scripts
+  pin a different version, build or default mirror, when the version is not in
   `LOCK_PYTHON_VERSIONS`, when `LOCK_PLATFORM_FOR_PYTHON` limits the version
   to a newer glibc, or when a triple is not in `LOCK_TARGET_PLATFORMS`. A
-  tag whose `install.sh` has no pin gives a manifest without the field.
+  tag whose scripts have no pin gives a manifest without the field; a tag
+  whose `install.ps1` has none gives one with the macOS and Linux triples only.
 * **Publishing** — `release_agent.py`:
   1. uploads the tarball and the wheel to `central_server` (see
      [Release file hosting](#release-file-hosting));
@@ -711,9 +714,12 @@ launcher's `wss://` path).
 │       ├── .installed
 │       ├── requirements.lock       # hashed dependency lock, checked against the manifest
 │       └── venv/
-├── python/                          # macOS/Linux only, when install.sh got the agent's own Python
+├── python/                          # when the install script got the agent's own Python
 │   ├── cpython-3.13.18+20261124/    # used by 0.1.0/venv (pyvenv.cfg "home")
 │   └── cpython-3.13.19+20261220/    # used by 0.2.0/venv, installed by the updater
+├── svc/                             # Windows only: the Scheduled Task's supervisor
+│   ├── mobaide_launcher.py          # windows_launcher.py
+│   └── runtime/                     # venv the task runs it with, on the agent's own Python
 └── bin/                             # launcher wrapper; Windows mobaide-agent.cmd
 ```
 
@@ -763,8 +769,10 @@ It then execs
 4. Garbage-collects superseded release directories, keeping the current version
    plus the rollback target (`MOBAIDE_AGENT_KEEP_RELEASES`; see
    **Rollback target** below). Then it removes each `<prefix>/python/cpython-*`
-   tree that no `releases/*/venv/pyvenv.cfg` names (see
-   [Managed Python updates](#managed-python-updates)). Cleanup is
+   tree that no `releases/*/venv/pyvenv.cfg` (on Windows, nor
+   `svc/runtime/pyvenv.cfg`) names (see
+   [Managed Python updates](#managed-python-updates)). On Windows it first
+   points `svc/runtime` at the Python of the release it starts. Cleanup is
    best-effort — a failed deletion is logged and retried on the next boot, and
    never blocks startup.
 5. `os.execv`s into `<prefix>/releases/<version>/venv/bin/python -m mobaide run`.
@@ -933,27 +941,30 @@ Properties guaranteed by `StagedBinaryUpdater` (`mobaide_agent/.../updater.py`):
 
 ### Managed Python updates
 
-`install.sh` downloads its own CPython (python-build-standalone) into
-`<prefix>/python/cpython-<version>+<build>` when a computer has no suitable
-`python3` (see [Installing the agent](#installing-the-agent-end-users)). This
+`install.sh` and `install.ps1` download their own CPython
+(python-build-standalone) into `<prefix>/python/cpython-<version>+<build>`
+when a computer has no suitable Python (see
+[Installing the agent](#installing-the-agent-end-users)). This
 Python has its own OpenSSL, which the agent uses for its TLS connection to the
 relay. The updater keeps it current:
 
 * **Who moves.** Only an agent whose interpreter (`sys.base_prefix`) is a
   `cpython-<version>+<build>` tree directly in a real (not symlinked)
-  `<prefix>/python`. An agent on a Python that the user installed, and every
-  Windows agent, keeps its Python as before.
+  `<prefix>/python`, on macOS, Linux and Windows. An agent on a Python that
+  the user installed keeps its Python as before.
 * **When.** The signed manifest names a `managed_python` build for this
   computer's triple that is newer (version, then build tag) than the running
-  one. The triple is found as in `install.sh`: the CPU of the running
+  one. The triple is found as in the install scripts: the CPU of the running
   interpreter, and on Linux glibc (`CS_GNU_LIBC_VERSION`) or musl
-  (`/lib/ld-musl-*`). An older or equal pin, a manifest without the field, or
+  (`/lib/ld-musl-*`). On Windows it is `x86_64-pc-windows-msvc` or
+  `aarch64-pc-windows-msvc`, from the platform of the running interpreter
+  (`sysconfig.get_platform()`). An older or equal pin, a manifest without the field, or
   no hash for this triple keeps the running Python. A malformed field fails
   the stage.
 * **How.** During the stage, before the venv is built:
   1. Reuse `<prefix>/python/cpython-<version>+<build>` when it is complete:
-     not a symlink, has the `.installed` marker, and its `bin/python3` runs
-     `import ensurepip, ssl, venv`.
+     not a symlink or junction, has the `.installed` marker, and its
+     `bin/python3` (Windows: `python.exe`) runs `import ensurepip, ssl, venv`.
   2. Otherwise download
      `<mirror>/<build>/cpython-<version>+<build>-<triple>-install_only_stripped.tar.gz`
      into `<prefix>/python/.staging-<pid>`. The agent tries
@@ -962,7 +973,10 @@ relay. The updater keeps it current:
      `install.sh` puts a non-default mirror into the service environment
      (systemd `Environment=`, LaunchAgent `EnvironmentVariables`) when it holds
      only `A-Z a-z 0-9 . _ ~ : / + = , -`; otherwise it warns. A URL with
-     credentials (`user:token@host`) never goes into the service file. The
+     credentials (`user:token@host`) never goes into the service file.
+     `install.ps1` writes such a mirror into the agent's `.env` instead (the
+     Scheduled Task has no environment of its own), and the updater reads it
+     there when its environment has none. The
      updater ignores a URL with credentials or one it cannot parse in its
      environment, logs `updater.managed_python_mirror_ignored`, and uses the
      default source. An install from before this
@@ -987,19 +1001,25 @@ relay. The updater keeps it current:
   reused on the next try.
 * **Rollback.** Each release venv keeps the tree it was built on. The previous
   release, kept as the rollback target, still runs on its own Python, so the
-  launcher's crash-loop rollback works across a Python change.
+  launcher's crash-loop rollback works across a Python change. On Windows the
+  supervisor follows the release that the launcher starts, rollback included
+  (see **Windows** below).
 * **Cleanup.** At each start, after the release prune, `mobaide.launcher`
   removes every `cpython-*` tree that no `releases/*/venv/pyvenv.cfg` names
-  (the updater's `.staging-*` dirs count too). This is the
-  `prune_managed_pythons` rule of `install.sh`. It skips symlinks, a tree
+  (the updater's `.staging-*` dirs count too, and on Windows
+  `svc/runtime/pyvenv.cfg`). This is the
+  `prune_managed_pythons` rule of `install.sh`. It skips symlinks and junctions, a tree
   whose dir or `.installed` marker changed in the last 24 hours (an update
   beside the launcher may not have built its venv yet), and everything when a
-  `pyvenv.cfg` cannot be read. A scratch dir of a stopped update is removed
+  `pyvenv.cfg` cannot be read or has no `home`. A scratch dir of a stopped update is removed
   by the next stage after 24 hours.
 * **Raising the pin.** Change `MANAGED_PYTHON_VERSION`,
   `MANAGED_PYTHON_BUILD` and all six hashes in `managed_python_sha256` of
-  `deploy/install.sh` (from the `SHA256SUMS` file of that
-  python-build-standalone release). A new minor version (for example 3.13 to
+  `deploy/install.sh`, and `$Script:ManagedPythonVersion`,
+  `$Script:ManagedPythonBuild` and both hashes in `$Script:ManagedPythonSha256`
+  of `deploy/install.ps1` (from the `SHA256SUMS` file of that
+  python-build-standalone release). `release_agent.py` refuses a release when
+  the two scripts differ. A new minor version (for example 3.13 to
   3.14) needs `LOCK_PYTHON_VERSIONS` and a lock that cover it first.
   `release_agent.py` refuses a minor version that `LOCK_PLATFORM_FOR_PYTHON`
   limits to a newer glibc (3.15 needs glibc 2.39): the updater does not check
@@ -1007,14 +1027,30 @@ relay. The updater keeps it current:
   agent release carries the pin, and `release_agent.py` downloads each new
   archive once before it publishes. Agents move with the release after the
   first one that carries this updater.
-* **Windows.** No change: the agent keeps the Python that `install.ps1` found
-  or installed (winget `Python.Python.3.12` or python.org 3.12.10). A patch
-  update of that same installation (for example through `winget upgrade`)
+* **Windows.** The steps above apply, with `python.exe` for `bin/python3`
+  and `\` in the `pyvenv.cfg` paths. Two things differ:
+  * The Scheduled Task must not run a `pythonw.exe` that the launcher later
+    removes. On the agent's own Python, `install.ps1` creates the venv
+    `<prefix>\svc\runtime` and the task runs the supervisor with its
+    `Scripts\pythonw.exe`, which reads `home` in `pyvenv.cfg` at each
+    start. At each start `mobaide.launcher` points that `home` at the Python
+    of the release it starts (only a complete tree directly in a real
+    `<prefix>\python`), so the supervisor moves to the new Python at the
+    next task start (sign-in or reboot). Until then it keeps the old tree,
+    which `svc\runtime\pyvenv.cfg` no longer names.
+  * Windows lets a running program's folder be renamed, so the launcher
+    deletes a tree's `python3X.dll` first. Windows refuses that while any
+    process runs on the tree; the launcher then logs `kept the unused agent
+    Python <name>` and tries again at the next start.
+
+  An agent on a Python that the user installed (a Python 3.13 or newer on
+  PATH, or any Python 3.12+ with `MOBAIDE_AGENT_SKIP_PYTHON_INSTALL`) keeps it,
+  and `install.ps1` removes `svc\runtime`. A patch update of that Python
   applies at the next agent start, because the release venvs point at its
-  folder. Python 3.12 has no Windows builds after 3.12.10, so such a computer
-  gets newer CPython and OpenSSL fixes only from a newer Python on PATH and a
-  re-run of `install.ps1`. The move of Windows to the managed Python is
-  tracked in [#1051](https://github.com/syrax90/mobaide/issues/1051).
+  folder. Python 3.12 has no Windows builds after 3.12.10, so `install.ps1`
+  no longer uses a Python 3.12 on PATH: a re-run on a computer that runs on
+  the winget or python.org Python 3.12 moves the agent to its own Python. The
+  Python 3.12 itself stays installed.
 
 ### HTTPS bootstrap (side-channel update path)
 
@@ -1143,14 +1179,25 @@ Both scripts are auto-published from `deploy/` to the root of the
 
 **4a. (Windows only, before venv creation)** Auto-elevate via UAC if the
 current PowerShell is not elevated — required for the Scheduled Task
-registration and `%ProgramFiles%\MobaideAgent` writes. If no Python 3.12+ is on
-PATH, auto-install it at machine scope: `winget install Python.Python.3.12`,
-else the official python.org installer (Authenticode-verified against the
-Python Software Foundation signer before execution); a manual-download message
-only when both fail. The auto-updater never changes this Python (see
-[Managed Python updates](#managed-python-updates)). Set
+registration and `%ProgramFiles%\MobaideAgent` writes. Then pick the Python:
+an agent that already runs on its own Python keeps it. Otherwise use a 64-bit
+Python 3.13 or newer on PATH (`py`, `python`, `python3`; not the Microsoft
+Store alias). Python 3.12 does not qualify, because it has had no Windows
+builds, so no CPython or OpenSSL fixes, since 3.12.10. Without one, download
+python-build-standalone CPython 3.13.18 (build 20261124,
+`install_only_stripped`) for the computer's CPU (`x86_64-pc-windows-msvc` or
+`aarch64-pc-windows-msvc`, read from the registry so an emulated x64
+PowerShell on ARM64 gets the ARM64 build), check its SHA-256 pinned in the
+script, unpack it with the `tar.exe` of the Windows system directory and move it into
+`<prefix>\python\cpython-3.13.18+20261124`. A complete tree of the pinned build
+is reused. A failed download or a wrong SHA-256 stops the install with a
+message. The auto-updater moves the agent to a newer build that a signed
+manifest names (see [Managed Python updates](#managed-python-updates)).
+`MOBAIDE_AGENT_PYTHON_MIRROR` (an `https://` or `file://` URL) points the
+download at a copy of the release assets. Set
 `MOBAIDE_AGENT_SKIP_PYTHON_INSTALL=1` to opt out (`install.sh` honours the same
-variable) and require a pre-installed interpreter (CI / locked-down hosts). Under `irm | iex`
+variable): the installer then requires a Python 3.12+ on PATH (CI /
+locked-down hosts). Under `irm | iex`
 the elevation re-launch re-fetches the installer from
 `MOBAIDE_AGENT_INSTALL_URL`.
 
@@ -1163,7 +1210,8 @@ the elevation re-launch re-fetches the installer from
    `install.ps1` ask the Python they found and stop with a message
    otherwise (a 32-bit Python, also on a 64-bit kernel, or another CPU).
    `install.sh` skips an unsuitable `python3` and downloads its managed Python
-   instead.
+   instead; `install.ps1` does the same for an unsuitable Python on PATH or one
+   older than 3.13 (with `MOBAIDE_AGENT_SKIP_PYTHON_INSTALL` it stops instead).
 
    On macOS, the agent needs macOS 11 or newer: the dependency lock has no
    binary packages for older versions. `install.sh` checks this first and
@@ -1225,7 +1273,9 @@ the elevation re-launch re-fetches the installer from
      `https://get.mobaide.com/windows_launcher.py` (override via
      `MOBAIDE_AGENT_WINDOWS_LAUNCHER_URL`) into
      `<prefix>\svc\mobaide_launcher.py`, then register a per-user
-     Scheduled Task named `MobaideAgent` pinned to `$env:USERNAME` with
+     Scheduled Task named `MobaideAgent` that runs it with `pythonw.exe`
+     (on the agent's own Python, the one of `<prefix>\svc\runtime`), pinned
+     to `$env:USERNAME` with
      `-LogonType Interactive` and `-AtLogOn`. The supervisor handles
      updater exit code 75 with an immediate in-process respawn;
      Task Scheduler's outer `-RestartCount` / `-RestartInterval`

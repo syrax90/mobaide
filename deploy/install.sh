@@ -46,7 +46,9 @@ MOBAIDE_MINIMUM_AGENT_VERSION="0.3.38"
 # install.ps1) forbids that. MOBAIDE_AGENT_PYTHON_MIRROR (https://, file:// or
 # absolute path) replaces the download source; the SHA-256 check still applies.
 # A non-default value also goes into the agent's service environment
-# (agent_python_mirror), where the updater reads it.
+# (agent_python_mirror), where the updater reads it. install.ps1 pins the
+# Windows builds of the same version and build ($Script:ManagedPython*): keep
+# the two equal, release_agent.py refuses a release when they differ.
 : "${MOBAIDE_AGENT_SKIP_PYTHON_INSTALL:=}"
 MANAGED_PYTHON_DEFAULT_MIRROR="https://github.com/astral-sh/python-build-standalone/releases/download"
 : "${MOBAIDE_AGENT_PYTHON_MIRROR:=$MANAGED_PYTHON_DEFAULT_MIRROR}"
@@ -197,7 +199,8 @@ probe_python() {
 # Set the script-scoped $PYTHON (absolute path) and $version for the rest of
 # the install. Mirrors Resolve-Python in install.ps1: a suitable python3 on
 # PATH wins; otherwise the installer gets its own Python, unless
-# MOBAIDE_AGENT_SKIP_PYTHON_INSTALL is set.
+# MOBAIDE_AGENT_SKIP_PYTHON_INSTALL is set. install.ps1 also keeps an agent
+# that already runs on its own Python on it, and needs Python 3.13+ on PATH.
 resolve_python() {
     local candidate reason=""
     candidate="$(command -v python3 2>/dev/null || true)"
