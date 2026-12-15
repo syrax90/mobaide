@@ -13,6 +13,7 @@ function serverInfo(overrides: Partial<ServerInfo> = {}): ServerInfo {
     minClientVersion: 6,
     googleClientId: null,
     appleWebClientId: null,
+    preview: false,
     ...overrides,
   };
 }
@@ -64,6 +65,31 @@ describe('fetchServerInfo', () => {
     // would mount a button that initialises the SDK with no client id.
     expect(info.appleWebClientId).toBeNull();
     expect(info.googleClientId).toBeNull();
+  });
+
+  const PREVIEW: [string, unknown, boolean][] = [
+    ['an explicit true', { preview: true }, true],
+    ['the string "true"', { preview: 'true' }, false],
+    ['no preview key', { other: true }, false],
+    ['null capabilities', null, false],
+    ['capabilities that are not a map', 'preview', false],
+    ['capabilities as a list', ['preview'], false],
+  ];
+
+  it.each(PREVIEW)('reads %s as preview %s without failing the probe', async (_label, capabilities, expected) => {
+    // The session menus show Preview… only for a relay that serves the launch route.
+    stubVersionProbe({ ...VERSION_BODY, capabilities });
+
+    const info = await fetchServerInfo();
+
+    expect(info.preview).toBe(expected);
+    expect(info.minClientVersion).toBe(7);
+  });
+
+  it('reads a relay that sends no capabilities as without previews', async () => {
+    stubVersionProbe(VERSION_BODY);
+
+    expect((await fetchServerInfo()).preview).toBe(false);
   });
 });
 

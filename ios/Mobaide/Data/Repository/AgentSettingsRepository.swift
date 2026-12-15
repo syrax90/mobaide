@@ -12,6 +12,8 @@ final class AgentSettingsRepository {
     /// The last probe found `capabilities.agent_settings.antigravity_key` and
     /// an available `antigravity` CLI. Cleared with `settings`.
     private(set) var antigravityKeyOffered = false
+    /// The last probe found `capabilities.agent_settings.previews`. Cleared with `settings`.
+    private(set) var previewsSettingOffered = false
 
     @ObservationIgnored private let agentAPI: AgentAPI
     @ObservationIgnored private let agentEventBus: AgentEventBus
@@ -44,6 +46,7 @@ final class AgentSettingsRepository {
             for await state in states where state != .fullyConnected {
                 self?.settings = nil
                 self?.antigravityKeyOffered = false
+                self?.previewsSettingOffered = false
             }
         })
     }
@@ -54,6 +57,8 @@ final class AgentSettingsRepository {
         /// `capabilities.agent_settings.antigravity_key` and the agent lists
         /// the `antigravity` CLI as available.
         let antigravityKey: Bool
+        /// `capabilities.agent_settings.previews`: the "Allow previews" switch.
+        var previews = false
     }
 
     /// The agent-settings capabilities of the connected agent, from one
@@ -62,9 +67,11 @@ final class AgentSettingsRepository {
         let version = try await agentAPI.getAgentVersion()
         let found = Capabilities(
             keepAwake: version.keepAwakeCapability,
-            antigravityKey: version.antigravityKeyCapability
+            antigravityKey: version.antigravityKeyCapability,
+            previews: version.previewsSettingCapability
         )
         antigravityKeyOffered = found.antigravityKey
+        previewsSettingOffered = found.previews
         return found
     }
 
@@ -82,6 +89,15 @@ final class AgentSettingsRepository {
     func setKeepAwake(_ enabled: Bool) async throws -> AgentSettingsResponse {
         let before = events
         let answer = try await agentAPI.setKeepAwake(enabled: enabled)
+        if events == before { settings = answer }
+        return answer
+    }
+
+    /// Turning previews off closes every preview of the agent.
+    @discardableResult
+    func setPreviewsAllowed(_ allowed: Bool) async throws -> AgentSettingsResponse {
+        let before = events
+        let answer = try await agentAPI.setPreviewsAllowed(allowed)
         if events == before { settings = answer }
         return answer
     }

@@ -4544,6 +4544,7 @@ class TestProxyVersionCapabilities:
             "fs": {"dirs": True, "windows_paths": sys.platform == "win32"},
             "chat": {},
             "agent_settings": AGENT_SETTINGS_CAPABILITIES,
+            "preview": True,
         }
 
     async def test_version_body_keeps_core_fields(self, client, mock_app_state):

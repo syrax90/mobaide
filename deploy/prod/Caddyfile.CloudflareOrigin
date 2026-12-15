@@ -226,3 +226,9 @@ mobaide.com, api.mobaide.com {
 app.mobaide.com {
     import app_mobaide
 }
+
+# Dev-server previews: deploy_central.py puts Caddyfile.preview here as
+# preview.caddy when the preview domain and its certificate are configured,
+# and leaves the directory empty otherwise. A glob with no match imports
+# nothing.
+import /etc/caddy/preview.d/*.caddy

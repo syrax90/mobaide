@@ -33,6 +33,8 @@ import { useSessionGone } from './useSessionGone';
 import { useSessionHeaderLabel } from './useSessionHeaderLabel';
 import { useSessionRow } from './useSessionRow';
 import { useSessionsPanelHost } from './useSessionsPanelHost';
+import { usePreviewEntry } from '../preview/usePreviewEntry';
+import type { MenuGroup } from '../../components/MenuButton';
 import { ComposerVoiceDialogs } from './voice/ComposerVoiceDialogs';
 import { VoiceButton } from './voice/VoiceButton';
 import { useComposerVoice } from '../../voice/useComposerVoice';
@@ -149,6 +151,14 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
     session,
     moreRef,
   });
+  const preview = usePreviewEntry(model.agentId, model.sessionId);
+  // Every session gets the menu once it has an entry: Preview needs no folder.
+  const menuGroups: MenuGroup[] = [
+    ...(git.group === null ? [] : [git.group]),
+    ...(preview.menuItem === null
+      ? []
+      : [{ id: 'session', label: 'Session', items: [preview.menuItem] }]),
+  ];
   const immersive = useKeyboardLock();
   // Shared with the scrollbar, whose `role="scrollbar"` has to name what it
   // controls.
@@ -310,12 +320,12 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
               {immersive.active ? <CollapseIcon /> : <ExpandIcon />}
             </button>
           )}
-          {git.group !== null && (
+          {menuGroups.length > 0 && (
             <MenuButton
               label="More options"
               className="button button-icon"
               triggerRef={moreRef}
-              groups={[git.group]}
+              groups={menuGroups}
             >
               ⋯
             </MenuButton>
@@ -451,6 +461,7 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
         <ComposerVoiceDialogs voice={voice} canSend={canSend} canRecord={canRecord} />
 
         {git.panel}
+        {preview.dialog}
       </section>
     </>
   );

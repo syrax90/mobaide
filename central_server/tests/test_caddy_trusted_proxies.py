@@ -27,6 +27,8 @@ CLOUDFLARE_RANGES = (
 
 
 _CADDYFILES = ("Caddyfile.CloudflareOrigin", "Caddyfile.LetsEncrypt")
+# Imported by both through preview.d/ when previews are on.
+_PREVIEW_CADDYFILE = "Caddyfile.preview"
 
 
 def _directive_lines(filename: str) -> list[str]:
@@ -101,3 +103,18 @@ def test_every_reverse_proxy_replaces_x_forwarded_for_with_the_resolved_client_i
     for body in blocks:
         xff = [line for line in body if re.search(r"(?i)\bX-Forwarded-For\b", line)]
         assert xff == ["header_up X-Forwarded-For {client_ip}"]
+
+
+def test_the_preview_site_replaces_x_forwarded_for_with_the_resolved_client_ip() -> None:
+    (body,) = _reverse_proxy_blocks(_PREVIEW_CADDYFILE)
+    xff = [line for line in body if re.search(r"(?i)\bX-Forwarded-For\b", line)]
+    assert xff == ["header_up X-Forwarded-For {client_ip}"]
+
+
+@pytest.mark.parametrize("filename", _CADDYFILES)
+def test_both_caddyfiles_import_the_preview_site_as_their_last_top_level_line(
+    filename: str,
+) -> None:
+    """Outside every site block: inside one it would add the preview site's
+    directives to that site instead of serving the preview hosts."""
+    assert _directive_lines(filename)[-1] == "import /etc/caddy/preview.d/*.caddy"

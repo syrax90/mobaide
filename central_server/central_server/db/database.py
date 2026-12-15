@@ -261,6 +261,15 @@ CREATE TABLE IF NOT EXISTS cloud_voice_usage (
     PRIMARY KEY (user_id, day)
 );
 
+-- Bytes that dev-server previews carried for a user on one UTC day, in both
+-- directions: what the daily preview limits count. Holds no page content.
+CREATE TABLE IF NOT EXISTS preview_usage (
+    user_id TEXT NOT NULL REFERENCES users(id),
+    day     TEXT NOT NULL,
+    bytes   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+);
+
 -- Secure channel rollout gate: per device and UTC day, the connections that
 -- opened ('opened') and the ends per close code ('close_4020' ...). No foreign
 -- key, so a write for an unknown device cannot fail the batch. Rows go with
@@ -344,6 +353,8 @@ CREATE INDEX IF NOT EXISTS idx_custom_agent_types_owner
     ON custom_agent_types(owner_user_id) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_cloud_voice_usage_day
     ON cloud_voice_usage(day);
+CREATE INDEX IF NOT EXISTS idx_preview_usage_day
+    ON preview_usage(day);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_custom_agent_types_owner_name
     ON custom_agent_types(owner_user_id, name COLLATE NOCASE)
     WHERE deleted_at IS NULL;
@@ -953,6 +964,12 @@ class Database:
                 )
             await self._conn.execute("PRAGMA user_version = 30")
 
+        if version < 31:
+            # Additive: preview_usage table (daily byte counts of dev-server
+            # previews). Pure _SCHEMA re-run.
+            await self._conn.executescript(_SCHEMA)
+            await self._conn.execute("PRAGMA user_version = 31")
+
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -1220,7 +1237,7 @@ class Database:
              ``account_deletion_cancel_tokens``, ``user_refresh_tokens``,
              ``mobile_devices``, ``prompt_templates``, ``user_shortcuts``,
              ``custom_agent_types``, ``user_session_mode_orders``,
-             ``voice_engine_choices``, ``cloud_voice_usage`` and
+             ``voice_engine_choices``, ``cloud_voice_usage``, ``preview_usage`` and
              ``pairing_device_codes`` owned by the user, and the
              ``secure_channel_daily`` rows of the user's devices (before
              the devices themselves).
@@ -1296,6 +1313,9 @@ class Database:
         )
         await self.conn.execute(
             "DELETE FROM cloud_voice_usage WHERE user_id = ?", (user_id,)
+        )
+        await self.conn.execute(
+            "DELETE FROM preview_usage WHERE user_id = ?", (user_id,)
         )
         await self.conn.execute(
             "DELETE FROM pairing_device_codes WHERE user_id = ?", (user_id,)
@@ -1962,6 +1982,44 @@ class Database:
         await self.conn.execute(
             "DELETE FROM cloud_voice_usage WHERE day < ?", (before_day,)
         )
+        await self.conn.commit()
+
+    async def get_preview_bytes(self, user_id: str, day: str) -> int:
+        """Preview bytes of the user on the UTC ``day``."""
+        cursor = await self.conn.execute(
+            "SELECT bytes FROM preview_usage WHERE user_id = ? AND day = ?",
+            (user_id, day),
+        )
+        row = await cursor.fetchone()
+        return row["bytes"] if row else 0
+
+    async def get_preview_bytes_total(self, day: str) -> int:
+        """Preview bytes of all users on the UTC ``day``."""
+        cursor = await self.conn.execute(
+            "SELECT COALESCE(SUM(bytes), 0) AS total FROM preview_usage WHERE day = ?",
+            (day,),
+        )
+        row = await cursor.fetchone()
+        return row["total"] if row else 0
+
+    async def add_preview_usage(self, rows: list[tuple[str, str, int]]) -> None:
+        """Add ``(user_id, day, bytes)`` counts in one commit. A row of a user
+        that no longer exists is skipped, so one deleted account cannot fail
+        the batch."""
+        if not rows:
+            return
+        await self.conn.executemany(
+            "INSERT INTO preview_usage (user_id, day, bytes) "
+            "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?) "
+            "ON CONFLICT(user_id, day) DO UPDATE SET "
+            "    bytes = preview_usage.bytes + excluded.bytes",
+            [(user_id, day, count, user_id) for user_id, day, count in rows],
+        )
+        await self.conn.commit()
+
+    async def purge_preview_usage(self, before_day: str) -> None:
+        """Drop the preview usage rows of days before ``before_day``."""
+        await self.conn.execute("DELETE FROM preview_usage WHERE day < ?", (before_day,))
         await self.conn.commit()
 
     _CUSTOM_TYPE_COLUMNS = (

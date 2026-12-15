@@ -69,7 +69,7 @@ final class KeepAwakeModel {
                 return
             }
             self.availability = found.keepAwake ? .available : .outdated
-            guard found.keepAwake || found.antigravityKey else { return }
+            guard found.keepAwake || found.antigravityKey || found.previews else { return }
             do {
                 try await self.repository.refresh()
             } catch {

@@ -1,0 +1,76 @@
+/**
+ * The texts of dev-server previews. Android `PreviewCopy` and iOS
+ * `PreviewCopy` hold the same text.
+ */
+import { previewErrorCode } from '../api/previewRepository';
+import { isApiError } from '../api/errors';
+
+export const PREVIEW_TEXT = {
+  menu: 'Preview…',
+  title: 'Preview',
+  detected: 'Detected in this session',
+  noCandidates: 'No dev server found in this session yet.',
+  openPreviews: 'Open previews',
+  noGrants: 'No previews are open.',
+  anotherPort: 'Another port…',
+  portLabel: 'Port',
+  open: 'Open',
+  stop: 'Stop',
+  note: 'Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them.',
+  outdated: 'Update Mobaide on the computer to use previews.',
+  strict: 'Previews are off while this computer is in strict mode.',
+  off: 'Previews are turned off for this computer.',
+  offAction: 'Agent settings',
+  relayUnsupported: 'This server does not offer previews.',
+  checking: 'Checking previews…',
+  unreachable: 'Couldn’t reach the computer. Is it online?',
+  retry: 'Try again',
+  portOutOfRange: 'Enter a port from 1024 to 65535.',
+  opening: 'Opening…',
+  blocked: 'The browser blocked the new tab. Open the preview with this link:',
+  blockedLink: 'Open the preview',
+  linkTitle: 'Open this link?',
+  openPreview: 'Open preview',
+  openLink: 'Open link',
+  linkHint: (port: number) =>
+    `It points at port ${String(port)} on the computer. Open preview shows that page through Mobaide; Open link opens it on this device.`,
+  allowLabel: 'Allow previews',
+  allowHint: (agentName: string) =>
+    `Lets you open a dev server that runs on ${agentName} in a browser tab. Each preview still needs your tap for its port. Turning this off closes every preview.`,
+  allowSaveFailed: (agentName: string) => `Couldn’t save this setting on ${agentName}. Try again.`,
+} as const;
+
+/** One short text for each refusal of the agent and the relay; the server's own message otherwise. */
+export function previewErrorText(error: unknown, port: number | null): string {
+  switch (previewErrorCode(error)) {
+    case 'no_listener':
+      return port === null ? 'Nothing listens on that port.' : `Nothing listens on port ${String(port)}.`;
+    case 'port_is_agent':
+      return 'That port belongs to the Mobaide agent itself.';
+    case 'port_out_of_range':
+      return PREVIEW_TEXT.portOutOfRange;
+    case 'too_many_grants':
+      return '8 previews are open on this computer. Stop one first.';
+    case 'secure_channel_required':
+      return 'This computer opens previews only for devices that use end-to-end encryption with it.';
+    case 'grant_not_found':
+      return 'That preview closed. Open it again.';
+    case 'agent_offline':
+      return 'The computer is offline.';
+    case 'preview_disabled':
+      return 'Previews are off on this server.';
+    case 'rate_limited':
+      return 'Too many previews opened in the last minute. Try again shortly.';
+    case 'budget_exceeded':
+      return 'Today’s preview data is used up. Try again tomorrow.';
+    case 'strict_mode':
+      return PREVIEW_TEXT.strict;
+    case 'previews_off':
+      return PREVIEW_TEXT.off;
+    case 'relay_unsupported':
+      return PREVIEW_TEXT.relayUnsupported;
+    default:
+      if (isApiError(error) && error.message !== '') return error.message;
+      return 'Couldn’t open the preview. Try again.';
+  }
+}

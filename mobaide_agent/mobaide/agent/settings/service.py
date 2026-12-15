@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from mobaide.core.antigravity_auth import AntigravityKeyStore, GeminiKeyError
+from mobaide.preview.service import PreviewService
 
 from .keep_awake import KeepAwake, detect_backend
 from .store import load_settings, save_setting
@@ -17,12 +18,19 @@ from .models import (
     AntigravityKeySaveResponse,
     AntigravityKeyStatus,
     KeepAwakeStatus,
+    PreviewsSettingsStatus,
 )
 
 logger = logging.getLogger(__name__)
 
 EVENT_TYPE = "agent_settings.changed"
 SETTINGS_FILE_NAME = "agent_settings.json"
+PREVIEWS_ALLOWED_KEY = "previews_allowed"
+
+
+def previews_allowed(settings_file: Path) -> bool:
+    """The stored "Allow previews" choice; on unless it was turned off."""
+    return load_settings(settings_file).get(PREVIEWS_ALLOWED_KEY) is not False
 
 
 class AgentSettingsError(Exception):
@@ -44,8 +52,10 @@ class AgentSettingsService:
         publish: Callable[[str, dict[str, Any]], None] | None = None,
         keep_awake: KeepAwake | None = None,
         antigravity_key: AntigravityKeyStore | None = None,
+        previews: PreviewService | None = None,
     ) -> None:
         self._file = settings_file
+        self._previews = previews
         self._publish = publish
         self._keep_awake = keep_awake if keep_awake is not None else KeepAwake(*detect_backend())
         self._keep_awake.on_change = self._announce
@@ -100,6 +110,11 @@ class AgentSettingsService:
             antigravity=(
                 AntigravityKeyStatus(key_saved=store.key_saved, use_for=list(store.use_for()))
                 if store is not None
+                else None
+            ),
+            previews=(
+                PreviewsSettingsStatus(allowed=self._previews.allowed)
+                if self._previews is not None
                 else None
             ),
         )
@@ -160,6 +175,24 @@ class AgentSettingsService:
                 ) from exc
             await self._keep_awake.set(enabled)
         logger.info("agent_settings.keep_awake enabled=%s state=%s", enabled, self._keep_awake.snapshot()[0])
+        self._announce()
+        return self.status()
+
+    async def set_previews_allowed(self, allowed: bool) -> AgentSettingsResponse:
+        """Store the choice and apply it now: turning it off closes every
+        open preview and the preview socket."""
+        previews = self._previews
+        if previews is None:
+            raise AgentSettingsError(404, "not_supported", "This agent cannot serve previews.")
+        async with self._lock:
+            try:
+                save_setting(self._file, PREVIEWS_ALLOWED_KEY, allowed)
+            except OSError as exc:
+                raise AgentSettingsError(
+                    500, "storage_error", f"Cannot write agent settings: {exc.strerror or exc}"
+                ) from exc
+            previews.set_allowed(allowed)
+        logger.info("agent_settings.previews allowed=%s", allowed)
         self._announce()
         return self.status()
 

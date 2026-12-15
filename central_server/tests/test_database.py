@@ -2284,6 +2284,30 @@ class TestAgentStrictModeMigration:
         await db.close()
 
 
+class TestPreviewUsageMigration:
+    async def test_v31_adds_the_table_and_keeps_existing_rows(self, tmp_path):
+        db_path = str(tmp_path / "pre_v31.db")
+        db = Database(db_path)
+        await db.connect()
+        owner = await _create_test_user(db)
+        await db.add_cloud_voice_usage(owner, "2026-12-14", 30)
+        # Simulate a v30 on-disk schema: drop the new table and roll
+        # user_version back so reopening replays the v31 block.
+        await db.conn.execute("DROP TABLE preview_usage")
+        await db.conn.execute("PRAGMA user_version = 30")
+        await db.conn.commit()
+        await db.close()
+
+        db = Database(db_path)
+        await db.connect()
+        cursor = await db.conn.execute("PRAGMA user_version")
+        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path) == 31
+        await db.add_preview_usage([(owner, "2026-12-14", 5), (owner, "2026-12-14", 7)])
+        assert await db.get_preview_bytes(owner, "2026-12-14") == 12
+        assert await db.get_cloud_voice_seconds(owner, "2026-12-14") == 30
+        await db.close()
+
+
 class TestDeviceTokenRevocationMigration:
     async def test_v22_creates_and_backfills_the_revocation_table(self, tmp_path):
         db_path = str(tmp_path / "pre_v22.db")

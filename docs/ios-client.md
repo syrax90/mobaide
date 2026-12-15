@@ -740,6 +740,34 @@ buffer is legitimate to expand into.
   `"\n"` nor `"\r"`. Otherwise a CRLF-line-ending prompt would read as
   single-line, skip the bracketed-paste wrap and submit at the first line break.
 
+### Dev-server preview (#1139)
+
+**Preview…** in the `⋯` menu of the chat and terminal screens. Behaviour and
+texts are in docs/features.md, "Dev-server Preview"; Android and web hold the
+same rules.
+
+- **Data.** `Models/PreviewDto.swift`; `AgentAPI` has the grant routes and
+  the switch (they take the request channel for an enrolled device like every
+  agent call), plus `getRelayVersion()` and `launchPreview(grantId:path:)`,
+  which go to the relay itself with the agent token and never take the request
+  channel. `Data/Repository/PreviewRepository.swift` keeps the
+  `previews.changed` snapshot; `AppContainer` starts it before the event bus.
+- **UI.** `UI/Preview/`: `PreviewModel` (one per session screen),
+  `PreviewSheet`, `PreviewPresenter` (the sheet, the Safari sheet and the
+  link alert) and `PreviewMenuItem`. A launch link opens in `SafariView`
+  (`SFSafariViewController`), never in a web view. When the preview sheet is
+  open, the Safari sheet is presented from it, because a second sheet from the
+  screen would collide with it.
+- **Links.** `ChatScreen` sets one `OpenURLAction` on the timeline, built
+  once so the `.equatable()` timeline sees the same value. `Text` links and
+  `Link` rows use it. `SelectableText` routes a link tap through the same
+  `openURL` with `textView(_:primaryActionFor:defaultAction:)`.
+  Foundation's Markdown parser does not turn a bare `http://[::1]:<port>`
+  into a link.
+- **Allow previews.** `UI/Settings/PreviewsSettingSection.swift`, after keep
+  awake. `KeepAwakeModel.load()` probes `capabilities.agent_settings.previews`
+  with the other agent-settings capabilities.
+
 ## Layout
 
 ```

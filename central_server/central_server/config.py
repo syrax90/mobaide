@@ -131,6 +131,64 @@ def _env_email_list(name: str) -> tuple[str, ...]:
     return tuple(part.strip().lower() for part in raw.split(",") if part.strip())
 
 
+# The product's own registrable domain. Preview pages run code from a dev
+# server, so they must live on a separate registrable domain: a sibling host
+# would be same-site with app.mobaide.com and share its SameSite cookies, and a
+# Safe Browsing flag on one preview would hit the product.
+PRODUCT_DOMAIN = "mobaide.com"
+_PREVIEW_DOMAIN_RE = re.compile(
+    r"^(?P<host>(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*"
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::(?P<port>\d{1,5}))?$"
+)
+_IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+
+
+def _site_of(host: str) -> str | None:
+    """The last two labels of a host name: a cautious stand-in for its
+    registrable domain (it errs toward a larger site). None for an IP address
+    or a single label."""
+    labels = host.split(".")
+    if len(labels) < 2 or _IPV4_RE.fullmatch(host):
+        return None
+    return ".".join(labels[-2:])
+
+
+def normalize_preview_domain(
+    raw: str | None, *, product_urls: tuple[str, ...] = ()
+) -> str | None:
+    """The preview domain as ``host`` or ``host:port`` in lower case, or None
+    when it is unset.
+
+    Raises ValueError for a value that is not a host name, and for one on the
+    product's own site (``mobaide.com`` and the sites of ``product_urls``): the
+    relay must not start with previews on a domain that shares cookies and a
+    reputation with the product.
+    """
+    value = (raw or "").strip().rstrip(".").lower()
+    if not value:
+        return None
+    match = _PREVIEW_DOMAIN_RE.fullmatch(value)
+    if match is None or len(match.group("host")) > 200:
+        raise ValueError(f"PREVIEW_DOMAIN is not a host name: {value!r}")
+    port = match.group("port")
+    if port is not None and not 1 <= int(port) <= 65535:
+        raise ValueError(f"PREVIEW_DOMAIN has a port out of range: {value!r}")
+    host = match.group("host")
+    sites = {PRODUCT_DOMAIN}
+    for url in product_urls:
+        product_host = url.split("://", 1)[-1].split("/", 1)[0].rsplit(":", 1)[0].lower()
+        site = _site_of(product_host)
+        if site is not None:
+            sites.add(site)
+    for site in sites:
+        if host == site or host.endswith("." + site):
+            raise ValueError(
+                f"PREVIEW_DOMAIN {value!r} is on the product's site {site!r}. Use a "
+                "separate registrable domain for previews (docs/deployment.md)."
+            )
+    return value
+
+
 def normalize_origin(raw: str) -> str | None:
     """Canonicalize an origin for equality comparison, or None if malformed.
 
@@ -465,6 +523,42 @@ class CentralServerConfig:
     # When not empty, only these accounts are offered cloud voice input.
     cloud_voice_allowed_emails: tuple[str, ...] = ()
 
+    # Dev-server previews (PROTOCOL.md, "Dev-server preview"). Previews are on
+    # only when the switch is on and a preview domain is set (`preview_on`).
+    # The domain is `host` or `host:port`.
+    preview_enabled: bool = False
+    preview_domain: str | None = None
+    # Plain HTTP preview URLs and a cookie without `Secure` (and so without
+    # the `__Host-` prefix). Local development only.
+    preview_insecure_http: bool = False
+    # Bytes in both directions per UTC day: one account, and all accounts
+    # together. 0 means no limit.
+    preview_user_daily_bytes: int = 2 * 1024**3
+    preview_global_daily_bytes: int = 50 * 1024**3
+    # Accounts that get no previews.
+    preview_blocked_emails: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.preview_domain is not None:
+            normalized = normalize_preview_domain(
+                self.preview_domain,
+                product_urls=(
+                    self.site_base_url,
+                    self.web_app_base_url,
+                    self.public_base_url or "",
+                ),
+            )
+            if normalized != self.preview_domain:
+                raise ValueError(
+                    "preview_domain must be given in its normalized form "
+                    f"({normalized!r})"
+                )
+
+    @property
+    def preview_on(self) -> bool:
+        """Whether this relay offers dev-server previews."""
+        return self.preview_enabled and self.preview_domain is not None
+
     @property
     def relay_pairing_public_key_b64(self) -> str | None:
         """Public half of the relay pairing key, or None when it is unset."""
@@ -747,6 +841,23 @@ class CentralServerConfig:
                 "CLOUD_VOICE_MAX_CONCURRENCY", 4, 1, 64
             ),
             cloud_voice_allowed_emails=_env_email_list("CLOUD_VOICE_ALLOWED_EMAILS"),
+            preview_enabled=_env_bool("PREVIEW_ENABLED", False),
+            preview_domain=normalize_preview_domain(
+                os.getenv("PREVIEW_DOMAIN"),
+                product_urls=(
+                    _env_origin("SITE_BASE_URL", _DEFAULT_SITE_BASE_URL),
+                    _env_origin("WEB_APP_BASE_URL", _DEFAULT_WEB_APP_BASE_URL),
+                    os.getenv("PUBLIC_BASE_URL") or "",
+                ),
+            ),
+            preview_insecure_http=_env_bool("PREVIEW_INSECURE_HTTP", False),
+            preview_user_daily_bytes=_env_int_clamped(
+                "PREVIEW_USER_DAILY_BYTES", 2 * 1024**3, 0, 2**50
+            ),
+            preview_global_daily_bytes=_env_int_clamped(
+                "PREVIEW_GLOBAL_DAILY_BYTES", 50 * 1024**3, 0, 2**50
+            ),
+            preview_blocked_emails=_env_email_list("PREVIEW_BLOCKED_EMAILS"),
         )
         if (
             config.relay_pairing_private_key_b64

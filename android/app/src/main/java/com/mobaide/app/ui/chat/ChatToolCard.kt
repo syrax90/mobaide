@@ -108,6 +108,7 @@ import com.mobaide.app.ui.common.pixel.PixelButtonStyle
 import com.mobaide.app.ui.common.pixel.PixelChip
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.pixelFrame
+import com.mobaide.app.ui.preview.rememberChatLinkOpener
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.theme.pixel
 import kotlinx.coroutines.Dispatchers
@@ -317,12 +318,12 @@ private fun TruncatedFooter(text: String) {
 
 @Composable
 private fun LinkRow(name: String, uri: String, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
+    val openLink = rememberChatLinkOpener()
     val safe = Markdown.isSafeUrl(uri)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (safe) Modifier.clickable(role = Role.Button) { openExternalLink(context, uri) } else Modifier)
+            .then(if (safe) Modifier.clickable(role = Role.Button) { openLink(uri) } else Modifier)
             .heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

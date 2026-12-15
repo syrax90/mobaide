@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parseMarkdown, type MdBlock, type MdInline } from '../../chat/markdown';
 import { writeClipboardText } from '../../lib/clipboard';
+import { PreviewAwareLink } from '../preview/PreviewAwareLink';
 
 function renderInline(nodes: readonly MdInline[]): ReactNode[] {
   return nodes.map((node, index) => {
@@ -23,9 +24,9 @@ function renderInline(nodes: readonly MdInline[]): ReactNode[] {
         return <del key={index}>{renderInline(node.c)}</del>;
       case 'link':
         return (
-          <a key={index} href={node.href} target="_blank" rel="noopener noreferrer">
+          <PreviewAwareLink key={index} href={node.href}>
             {renderInline(node.c)}
-          </a>
+          </PreviewAwareLink>
         );
     }
   });

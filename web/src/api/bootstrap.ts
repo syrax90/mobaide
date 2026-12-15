@@ -25,6 +25,8 @@ const versionSchema = z.object({
   min_client_version: z.number().default(0),
   google_client_id: z.string().nullish(),
   apple_web_client_id: z.string().nullish(),
+  // Walked loosely: a shape this client does not know reads as "no capability".
+  capabilities: z.record(z.string(), z.unknown()).nullish().catch(undefined),
 });
 
 export interface ServerInfo {
@@ -38,6 +40,11 @@ export interface ServerInfo {
    * leaves this null and the Apple button never mounts.
    */
   appleWebClientId: string | null;
+  /**
+   * `capabilities.preview`: the relay offers dev-server previews (the launch
+   * route and the preview hosts). Without it the session menus hide Preview.
+   */
+  preview: boolean;
 }
 
 export async function fetchServerInfo(): Promise<ServerInfo> {
@@ -54,6 +61,7 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
     minClientVersion: parsed.min_client_version,
     googleClientId: parsed.google_client_id ?? null,
     appleWebClientId: parsed.apple_web_client_id ?? null,
+    preview: parsed.capabilities?.preview === true,
   };
 }
 

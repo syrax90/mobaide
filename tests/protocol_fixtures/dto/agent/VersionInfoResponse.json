@@ -172,7 +172,8 @@
         "capabilities": {
           "agent_settings": {
             "keep_awake": true,
-            "antigravity_key": true
+            "antigravity_key": true,
+            "previews": true
           }
         },
         "latest_agent_version": "0.3.40"
@@ -239,6 +240,63 @@
           }
         },
         "latest_agent_version": "0.3.50"
+      }
+    },
+    {
+      "name": "preview_capability",
+      "wire": {
+        "name": "mobaide_agent",
+        "server_version": "0.3.60",
+        "protocol_versions": [
+          6,
+          7,
+          8
+        ],
+        "min_client_version": 6,
+        "capabilities": {
+          "preview": true,
+          "agent_settings": {
+            "keep_awake": true,
+            "antigravity_key": true,
+            "previews": true
+          }
+        },
+        "latest_agent_version": null
+      },
+      "decoded_canonical": {
+        "name": "mobaide_agent",
+        "server_version": "0.3.60",
+        "protocol_versions": [
+          6,
+          7,
+          8
+        ],
+        "min_client_version": 6,
+        "capabilities": {
+          "preview": true,
+          "agent_settings": {
+            "keep_awake": true,
+            "antigravity_key": true,
+            "previews": true
+          }
+        }
+      }
+    },
+    {
+      "name": "relay_preview_capability",
+      "wire": {
+        "name": "central_server",
+        "server_version": "1.4.0",
+        "protocol_versions": [
+          6,
+          7,
+          8
+        ],
+        "min_client_version": 6,
+        "capabilities": {
+          "preview": true
+        },
+        "latest_agent_version": "0.3.60"
       }
     }
   ]
