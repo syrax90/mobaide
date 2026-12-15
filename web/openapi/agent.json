@@ -2,7 +2,7 @@
   "components": {
     "schemas": {
       "AgentSettingsResponse": {
-        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload. ``antigravity`` is null on\nan agent without the key store.",
+        "description": "``GET /api/agent/settings``, every settings write, and the\n``agent_settings.changed`` event payload. ``antigravity`` is null on\nan agent without the key store, ``previews`` on an agent without\ndev-server previews.",
         "properties": {
           "antigravity": {
             "anyOf": [
@@ -16,6 +16,16 @@
           },
           "keep_awake": {
             "$ref": "#/components/schemas/KeepAwakeStatus"
+          },
+          "previews": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewsSettingsStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -68,6 +78,16 @@
               }
             ],
             "title": "Note"
+          },
+          "previews": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewsSettingsStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -1588,6 +1608,33 @@
           "command"
         ],
         "title": "CreateCustomAgentTypeRequest",
+        "type": "object"
+      },
+      "CreatePreviewRequest": {
+        "description": "``POST /api/previews``: preview this port. ``session_id`` only labels the\ngrant (the session whose dev server it is).",
+        "properties": {
+          "port": {
+            "title": "Port",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "port"
+        ],
+        "title": "CreatePreviewRequest",
         "type": "object"
       },
       "CreateSessionRequest": {
@@ -4169,6 +4216,158 @@
         "title": "PiScanOptionsModel",
         "type": "object"
       },
+      "PreviewCandidate": {
+        "description": "A port that a process of the session listens on: a hint only.",
+        "properties": {
+          "port": {
+            "title": "Port",
+            "type": "integer"
+          },
+          "process_name": {
+            "title": "Process Name",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "port",
+          "process_name",
+          "session_id"
+        ],
+        "title": "PreviewCandidate",
+        "type": "object"
+      },
+      "PreviewGrant": {
+        "description": "The user's permission to preview one loopback port. Times are ISO 8601,\nUTC. ``last_used_at`` is null until the first request. ``expires_at`` is\n2 h after the last request (or the grant's start) and at most 24 h after\nthe start; both move with traffic, which sends no event.",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "port": {
+            "title": "Port",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "id",
+          "port",
+          "session_id",
+          "created_at",
+          "last_used_at",
+          "expires_at"
+        ],
+        "title": "PreviewGrant",
+        "type": "object"
+      },
+      "PreviewsResponse": {
+        "description": "``GET /api/previews``. ``reason`` is null while ``enabled``; ``grants``\nlists every open grant of the agent, ``candidates`` only those of the\nsession that the query names.",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewGrant"
+            },
+            "title": "Grants",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "strict_mode",
+                  "previews_off",
+                  "relay_unsupported"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "enabled",
+          "reason",
+          "grants",
+          "candidates"
+        ],
+        "title": "PreviewsResponse",
+        "type": "object"
+      },
+      "PreviewsSettingsRequest": {
+        "description": "``PUT /api/agent/settings/previews``: allow dev-server previews on this\ncomputer, or turn them off and close every open preview.",
+        "properties": {
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed"
+        ],
+        "title": "PreviewsSettingsRequest",
+        "type": "object"
+      },
+      "PreviewsSettingsStatus": {
+        "description": "The \"Allow previews\" switch. On by default: each grant still needs\nan explicit user action for its port.",
+        "properties": {
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed"
+        ],
+        "title": "PreviewsSettingsStatus",
+        "type": "object"
+      },
       "RefreshRequest": {
         "properties": {
           "refresh_token": {
@@ -5767,6 +5966,47 @@
         ]
       }
     },
+    "/api/agent/settings/previews": {
+      "put": {
+        "operationId": "put_previews_api_agent_settings_previews_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewsSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Previews",
+        "tags": [
+          "agent-settings"
+        ]
+      }
+    },
     "/api/agent/update/force_now": {
       "post": {
         "description": "Trigger the staged-binary updater immediately, bypassing idle deferral.\n\nReturns the updater outcome string verbatim (``\"staged\"``,\n``\"signature_failed\"``, ``\"no_change\"``, ``\"deferred\"``) so the client\ncan surface a meaningful toast. On ``\"staged\"`` the supervisor restart\nis scheduled as a FastAPI background task that runs *after* the HTTP\nresponse is flushed, so the client receives the 200 reliably before\nthe agent exits with code ``EXIT_RESTART_REQUESTED``.",
@@ -6714,6 +6954,139 @@
         "summary": "Health",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/api/previews": {
+      "get": {
+        "operationId": "get_previews_api_previews_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Previews",
+        "tags": [
+          "previews"
+        ]
+      },
+      "post": {
+        "operationId": "create_preview_api_previews_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewGrant"
+                }
+              }
+            },
+            "description": "A grant for this port was open already."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewGrant"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Preview",
+        "tags": [
+          "previews"
+        ]
+      }
+    },
+    "/api/previews/{grant_id}": {
+      "delete": {
+        "operationId": "delete_preview_api_previews__grant_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Preview",
+        "tags": [
+          "previews"
         ]
       }
     },

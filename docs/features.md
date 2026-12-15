@@ -392,6 +392,18 @@ An opt-in setting per agent stops the agent's computer from going to sleep while
 - **Status.** When the agent cannot keep the computer awake, the clients show why under the checkbox. When the agent has a note on how it keeps the computer awake (the Windows screen case above), they show it there as plain text. An agent inside WSL reports `unsupported`: Windows decides when that computer sleeps, so turn the setting on for an agent installed on Windows itself.
 - **Older agents.** An agent without `capabilities.agent_settings.keep_awake` shows "runs a Mobaide agent without this setting".
 
+## Dev-server Preview
+
+A private preview of a dev server that runs on the user's computer (for example Vite or Next.js on `http://localhost:5173`), for a browser tab on the phone or in the web client. The page travels through the Mobaide relay, so no tunnel or network setup is needed. Only the agent part is built so far: the relay's preview hosts and the client screens come next. Wire details are in [PROTOCOL.md](../PROTOCOL.md), "Dev-server preview".
+
+- **Grants.** The user allows one port at a time. The agent refuses its own port, ports below 1024 and ports where nothing listens, and connects only to `127.0.0.1` or `::1`. A dev server that listens on `::1` only works. At most 8 previews are open on one computer.
+- **Expiry.** A preview closes after 2 hours without traffic and 24 hours after it opened. An agent restart closes every preview.
+- **Port hints.** For a session, the agent lists the ports that the session's processes listen on, so the user does not have to type the port.
+- **Allow previews.** An agent setting, on by default. Turning it off closes every preview. Previews are off in strict mode, because preview pages pass the relay without end-to-end encryption.
+- **Who can open one.** While a device is enrolled with the computer, previews open and close only from an enrolled device (or from the computer itself), never by a plaintext request of the relay.
+- **What the dev server sees.** The agent sends each request as if the browser were at `http://localhost:<port>`, so the host checks of Vite, Next.js and similar servers pass, and hot reload works over the same path.
+- **Known limits.** A dev server with HTTPS, or with its own HMR client port (Vite `server.hmr.clientPort`). Absolute `http://localhost:…` URLs inside response bodies. OAuth callbacks to `localhost`. A dev server inside WSL2 that the Windows process tree does not show: its port is not listed as a hint, but the user can still enter it.
+
 ## Git Management
 
 An in-app screen, reachable from Edit Workspace on git-backed workspaces and from a session's ⋯ → Git → Branches…

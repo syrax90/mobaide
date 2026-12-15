@@ -3,8 +3,7 @@
 ``ok`` needs every threshold below; ``low_resources`` lists what falls short
 (the apps warn, the user may still enable); ``unsupported`` means voice cannot
 run here at all (no runtime wheel for this platform, or the disk cannot hold
-the remaining install). Stdlib and ctypes only: ``psutil`` is a dev-only
-dependency of the agent.
+the remaining install).
 """
 from __future__ import annotations
 

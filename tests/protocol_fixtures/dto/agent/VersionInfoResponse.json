@@ -172,7 +172,8 @@
         "capabilities": {
           "agent_settings": {
             "keep_awake": true,
-            "antigravity_key": true
+            "antigravity_key": true,
+            "previews": true
           }
         },
         "latest_agent_version": "0.3.40"
