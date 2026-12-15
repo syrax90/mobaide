@@ -12,7 +12,11 @@ export function cleanupNoticeText(agentName: string): string {
     'model: Claude Haiku for Claude Code, GPT Luna for Codex, a Gemini model on low thinking for Antigravity, ' +
     'Junie Lite for Junie; OpenCode, GitHub Copilot, Cursor and Pi use their default models. ' +
     'It runs under your own account: the text goes to that agent’s provider and counts toward ' +
-    'your usage. Mobaide doesn’t store it.'
+    'your usage. Mobaide doesn’t store it. ' +
+    'Antigravity on a Google login: Google may treat this cleanup as outside its Antigravity terms. ' +
+    'Google can then suspend your Antigravity access, but not your Google account. ' +
+    'A Gemini API key avoids this risk: add one in this computer’s settings under Antigravity ' +
+    'and turn on Voice cleanup.'
   );
 }
 
