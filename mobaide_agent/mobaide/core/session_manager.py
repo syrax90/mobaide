@@ -78,6 +78,7 @@ class SessionManager:
         event_bus: Any | None = None,
         on_session_created: Callable[[TerminalSession], Awaitable[None] | None] | None = None,
         on_session_removed: Callable[[str], Awaitable[None] | None] | None = None,
+        on_session_released: Callable[[str], Awaitable[None] | None] | None = None,
         session_dto_factory: Callable[[SessionInfo], dict] | None = None,
         backend_factory: Callable[[], PtyBackend] = create_pty_backend,
         chat_agents: Mapping[str, ChatAgentSpec] | None = None,
@@ -105,6 +106,11 @@ class SessionManager:
         self._event_bus = event_bus
         self._on_session_created = on_session_created
         self._on_session_removed = on_session_removed
+        # Runs instead of ``on_session_removed`` for a crashed session, which
+        # leaves the registry without an announcement.
+        self._on_session_released = on_session_released
+        # Crashed sessions the last liveness pass kept listed.
+        self._crashed_seen: set[str] = set()
         self._session_dto_factory = session_dto_factory or session_to_wire_dict
         # Per-session PTY backend constructor. Defaults to the real
         # platform backend; ``create_app`` swaps in ``FakePtyBackend`` when
@@ -616,14 +622,21 @@ class SessionManager:
             force=force,
             via="session_manager",
         )
-        if self._on_session_removed is not None:
-            try:
-                result = self._on_session_removed(session_id)
-                if asyncio.iscoroutine(result):
-                    await result
-            except Exception:
-                logger.exception("session_manager.on_removed_hook_failed")
+        await self._run_hook(self._on_session_removed, session_id)
         await self._publish_sessions_changed()
+
+    @staticmethod
+    async def _run_hook(
+        hook: Callable[[str], Awaitable[None] | None] | None, session_id: str,
+    ) -> None:
+        if hook is None:
+            return
+        try:
+            result = hook(session_id)
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception:
+            logger.exception("session_manager.hook_failed", session_id=session_id)
 
     async def stop_all(self) -> None:
         """Stop all sessions concurrently."""
@@ -660,7 +673,6 @@ class SessionManager:
 
     async def _check_liveness(self) -> None:
         """Detect sessions whose underlying process has died unexpectedly."""
-        dead_ids: list[str] = []
         # Snapshot under the lock: concurrent create_session/stop_session mutate
         # _sessions (under the same lock), so iterating the live dict here would
         # risk "dictionary changed size during iteration".
@@ -690,32 +702,43 @@ class SessionManager:
                     runtime_seconds=runtime_seconds,
                 )
                 session.mark_process_exited()
-                dead_ids.append(sid)
 
-        # Clean up STOPPED/CRASHED sessions. One found dead in this pass stays
-        # until the next: its fanout publishes the crash and the ``ended``
-        # attention only while the session is still listed.
+        # Clean up STOPPED/CRASHED sessions. A crashed one stays for the pass
+        # after the one that first finds it crashed, whether this poller or
+        # the reader at EOF saw the exit: its fanout publishes the crash and
+        # the ``ended`` attention only while the session is still listed.
+        seen, self._crashed_seen = self._crashed_seen, set()
         finished: list[str] = []
+        crashed: list[TerminalSession | ChatSession] = []
         async with self._lock:
             for sid in list(self._sessions):
-                if sid in dead_ids:
+                session = self._sessions[sid]
+                state = session.state
+                if state is SessionState.CRASHED and sid not in seen:
+                    self._crashed_seen.add(sid)
                     continue
-                state = self._sessions[sid].state
                 if state in (SessionState.STOPPED, SessionState.CRASHED):
                     self._discard_launch_files(self._sessions.pop(sid))
                     logger.info("Cleaned up dead session: %s", sid)
                     if state is SessionState.STOPPED:
                         finished.append(sid)
+                    else:
+                        crashed.append(session)
+        # A crashed session leaves without an announcement, so the clients
+        # keep its row to show how it ended. Its PTY and fanout go all the same.
+        for session in crashed:
+            if isinstance(session, TerminalSession):
+                try:
+                    await session.release()
+                except Exception:
+                    logger.exception(
+                        "session_manager.release_failed", session_id=session.session_id,
+                    )
+            await self._run_hook(self._on_session_released, session.session_id)
         # A session that ended on its own (``exits_when_done``) leaves like one
         # the user stopped: its row goes from every client's list.
         for sid in finished:
-            if self._on_session_removed is not None:
-                try:
-                    result = self._on_session_removed(sid)
-                    if asyncio.iscoroutine(result):
-                        await result
-                except Exception:
-                    logger.exception("session_manager.on_removed_hook_failed")
+            await self._run_hook(self._on_session_removed, sid)
         if finished:
             await self._publish_sessions_changed()
 

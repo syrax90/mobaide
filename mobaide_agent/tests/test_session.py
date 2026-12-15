@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
 import sys
 import threading
 from collections.abc import Callable
@@ -16,7 +18,7 @@ from mobaide.core.attention_gate import HookKind
 from mobaide.core.da_responder import DA1_REPLY
 from mobaide.core.models import SessionConfig, SessionEvent, SessionKind, SessionState
 from mobaide.core.program_status import ProgramState, ProgramStatus
-from mobaide.core.pty_backend import PtyBackend
+from mobaide.core.pty_backend import LinuxPtyBackend, PtyBackend
 from mobaide.core.session import (
     EXECUTE_CLEAR_DELAY_SECONDS,
     GRACEFUL_TERM_SECONDS,
@@ -190,6 +192,31 @@ class TestTerminalSessionLifecycle:
             await asyncio.sleep(0.2)
 
         assert session.state in (SessionState.CRASHED, SessionState.STOPPED)
+
+    @skip_if_not_linux
+    @pytest.mark.parametrize("pty_io_mode", ["readiness", "thread"])
+    async def test_release_closes_the_master_of_a_crashed_session(
+        self, short_lived_config: SessionConfig, pty_io_mode: str,
+    ) -> None:
+        """The liveness monitor releases a session whose process ended on its
+        own. Its PTY master must not stay open for the life of the agent."""
+        backend = LinuxPtyBackend()
+        session = TerminalSession(short_lived_config, backend=backend, pty_io_mode=pty_io_mode)
+        await session.start()
+        master = backend.reader_fd()
+        try:
+            async with asyncio.timeout(5):
+                while (await session.event_queue.get()).event_type != "error":
+                    pass
+
+            await session.release()
+
+            assert session.state == SessionState.CRASHED
+            with pytest.raises(OSError) as closed:
+                os.fstat(master)
+            assert closed.value.errno == errno.EBADF
+        finally:
+            await session.stop()
 
     async def test_a_command_that_is_meant_to_end_stops_instead_of_crashing(
         self, short_lived_config: SessionConfig
