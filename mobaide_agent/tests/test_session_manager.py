@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -1123,9 +1124,10 @@ class TestTerminalWorktreeResolution:
 class _DeadBackend:
     """Minimal :class:`PtyBackend` stub reporting a dead process.
 
-    ``_check_liveness`` only consults ``is_alive()`` and ``get_pid()`` on the
-    backend, so this stub is enough to drive the RUNNING → CRASHED transition
-    without spawning a real process.
+    ``_check_liveness`` consults ``is_alive()`` and ``get_pid()`` on the
+    backend and closes it when it drops the crashed session, so this stub is
+    enough to drive the RUNNING → CRASHED transition without spawning a real
+    process.
     """
 
     def is_alive(self) -> bool:
@@ -1133,6 +1135,9 @@ class _DeadBackend:
 
     def get_pid(self) -> int | None:
         return 4242
+
+    def close(self) -> None:
+        return None
 
 
 def _crashable_session(session_id: str) -> TerminalSession:
@@ -1725,4 +1730,155 @@ class TestLivenessProcessExitAttention:
         finally:
             fanout.stop()
             await asyncio.gather(fanout._task, return_exceptions=True)
+            await mgr.shutdown()
+
+
+class _ExitingBackend:
+    """A terminal child that exits on cue, read on the thread path.
+
+    ``exit(read_ends=False)`` is a child that leaves a process holding the PTY
+    slave (a grandchild on Linux): the child is gone, but the read on the
+    master stays blocked until ``end_read()``.
+    """
+
+    def __init__(self) -> None:
+        self._alive = False
+        self._read_ends = threading.Event()
+        self.reading = threading.Event()
+        self.closed = threading.Event()
+        self.signals: list[bool] = []
+
+    def spawn(self, cmd, cwd, env, rows, cols) -> None:
+        self._alive = True
+
+    def read(self, size: int = 4096) -> bytes:
+        self.reading.set()
+        self._read_ends.wait()
+        return b""
+
+    def write(self, data: bytes) -> None:
+        return None
+
+    def resize(self, rows: int, cols: int) -> None:
+        return None
+
+    def is_alive(self) -> bool:
+        return self._alive
+
+    def get_pid(self) -> int | None:
+        return 4242
+
+    def wait_exit(self, timeout: float) -> int | None:
+        return None if self._alive else 0
+
+    def line_clear_keys(self) -> bytes | None:
+        return None
+
+    def terminate(self, force: bool = False, *, hangup: bool = False) -> None:
+        self.signals.append(force)
+        self._alive = False
+        self._read_ends.set()
+
+    def close(self) -> None:
+        self.closed.set()
+
+    def exit(self, *, read_ends: bool) -> None:
+        self._alive = False
+        if read_ends:
+            self._read_ends.set()
+
+    def end_read(self) -> None:
+        self._read_ends.set()
+
+
+async def _wait_for_event(sub: asyncio.Queue, event_type: str) -> None:
+    async with asyncio.timeout(2):
+        while (await sub.get()).event_type != event_type:
+            pass
+
+
+def _drain_bus(bus: asyncio.Queue) -> list:
+    events = []
+    while not bus.empty():
+        events.append(bus.get_nowait())
+    return events
+
+
+@pytest.mark.timeout(20)
+class TestCrashedSessionRelease:
+    """A terminal session whose process exits on its own keeps its crashed row
+    on every client, but the agent frees its PTY and its event fanout once the
+    liveness monitor drops it, whichever side saw the exit first."""
+
+    @pytest.mark.parametrize(
+        "reader_sees_exit", [True, False], ids=["reader-eof", "liveness-monitor"],
+    )
+    async def test_the_pty_and_fanout_go_and_the_crashed_row_stays(
+        self, test_mode_agent_config, reader_sees_exit,
+    ) -> None:
+        from mobaide.agent.app import create_app
+
+        app = create_app(config=test_mode_agent_config)
+        mgr = app.state.session_manager
+        backend = _ExitingBackend()
+        mgr._backend_factory = lambda: backend
+        bus = app.state.event_bus.subscribe()
+        config = _make_config("s1")
+        config.kind = SessionKind.CODEX
+        config.startup_stall_seconds = 0.0
+        try:
+            await mgr.create_session(config)
+            fanout = app.state.fanouts["s1"]
+            sub = fanout.subscribe()
+            assert await asyncio.to_thread(backend.reading.wait, 2.0)
+
+            backend.exit(read_ends=reader_sees_exit)
+            if reader_sees_exit:
+                await _wait_for_event(sub, "attention")
+            await mgr._check_liveness()
+            if not reader_sees_exit:
+                await _wait_for_event(sub, "attention")
+            await asyncio.sleep(0)
+
+            # The first pass keeps the row, so the crash and its ``ended``
+            # reach the clients before anything is freed.
+            assert [info.session_id for info in mgr.list_sessions()] == ["s1"]
+            published = _drain_bus(bus)
+            ended = [
+                (e.payload["session"]["attention"], e.payload["session"]["exit_reason"])
+                for e in published
+                if e.type == "session.attention"
+            ]
+            assert ended == [("ended", "process_exited")]
+            lists = [
+                {s["session_id"]: s["state"] for s in e.payload["sessions"]}
+                for e in published
+                if e.type == "sessions.changed"
+            ]
+            assert lists[-1] == {"s1": "crashed"}
+            assert app.state.fanouts["s1"] is fanout
+            assert not backend.closed.is_set()
+
+            await mgr._check_liveness()
+
+            assert mgr.list_sessions() == []
+            assert "s1" not in app.state.fanouts
+            await asyncio.wait({fanout._task}, timeout=2.0)
+            assert fanout._task.done()
+            # No list without the row: the clients keep the crashed row.
+            assert [e.type for e in _drain_bus(bus) if e.type == "sessions.changed"] == []
+            if reader_sees_exit:
+                assert backend.closed.is_set()
+            else:
+                # A read is still blocked on the master. Closing under it could
+                # read the next PTY that reuses the fd number.
+                assert not backend.closed.is_set()
+                backend.end_read()
+                assert await asyncio.to_thread(backend.closed.wait, 2.0)
+            # A release signals nothing: what outlived the child keeps running.
+            assert backend.signals == []
+        finally:
+            backend.end_read()
+            for leftover in list(app.state.fanouts.values()):
+                leftover.stop()
             await mgr.shutdown()
