@@ -794,7 +794,7 @@ class TestUninstallWindows:
             assert started == []
             return
         [command] = started
-        system = os.path.join(r"C:\Windows", "System32")
+        system = r"C:\Windows\System32"
         remove_python = f'rmdir /s /q "{os.path.join(str(prefix), "python")}"'
         assert command.startswith(f'"{os.path.join(system, "cmd.exe")}" /d /v:off /s /c "')
         assert -1 < command.find("PING.EXE") < command.find(remove_python)
