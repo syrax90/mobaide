@@ -8,6 +8,7 @@ import com.mobaide.app.data.network.dto.AgentSettingsResponse
 import com.mobaide.app.data.network.dto.AntigravityKeySaveResponse
 import com.mobaide.app.data.network.dto.antigravityKeyCapability
 import com.mobaide.app.data.network.dto.keepAwakeCapability
+import com.mobaide.app.data.network.dto.previewsSettingCapability
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,6 +56,9 @@ class AgentSettingsRepository(
     /** The agent can hold a Gemini API key for Antigravity, and has the CLI. */
     suspend fun antigravityKeySupported(): Boolean = restApi.getAgentVersion().antigravityKeyCapability()
 
+    /** `capabilities.agent_settings.previews`: the agent has the "Allow previews" switch. */
+    suspend fun previewsSettingSupported(): Boolean = restApi.getAgentVersion().previewsSettingCapability()
+
     /** A snapshot that arrived while this request was in flight is newer and wins. */
     suspend fun refresh(): AgentSettingsResponse {
         val before = events.get()
@@ -67,6 +71,14 @@ class AgentSettingsRepository(
     suspend fun setKeepAwake(enabled: Boolean): AgentSettingsResponse {
         val before = events.get()
         val answer = restApi.setKeepAwake(enabled)
+        if (events.get() == before) _settings.value = answer
+        return answer
+    }
+
+    /** Turning previews off closes every preview of the agent. */
+    suspend fun setPreviewsAllowed(allowed: Boolean): AgentSettingsResponse {
+        val before = events.get()
+        val answer = restApi.setPreviewsAllowed(allowed)
         if (events.get() == before) _settings.value = answer
         return answer
     }

@@ -1317,6 +1317,36 @@ rendered as a read-only preview. Web has no composer, so the body is the
 selection and stays editable, and — as with the management editor
 below — the dialog survives a failed save.
 
+## Dev-server preview (#1139)
+
+**Preview…** in the ⋯ menu of the chat and terminal screens opens a dialog for
+the session's computer. Behaviour and texts are in docs/features.md,
+"Dev-server Preview"; this section covers the web specifics.
+
+| Piece | File |
+|---|---|
+| DTOs (zod) | `src/protocol/dto/previews.ts`; capabilities in `src/protocol/dto/agentVersion.ts` and `src/api/bootstrap.ts` (`ServerInfo.preview`) |
+| Calls | `src/api/previewRepository.ts`: the grant routes and the switch through `createAgentClient` (so an enrolled browser uses the request channel), the launch route as a plain `fetch` to the relay with the agent token |
+| Cache | `queryKeys.previews(agentId, sessionId)`; `src/realtime/previewsCache.ts` writes each `previews.changed` into every cached list of the agent and keeps its candidates; its `readPreviews` (the GET of the cache) lets an event that came during the GET win over the answer |
+| Entry, dialogs | `src/routes/preview/`: `usePreviewEntry` (menu item, link handler, dialogs), `PreviewDialog`, `PreviewLinkDialog`, `usePreviewOpener` |
+| Link rule, texts | `src/previews/previewLink.ts`, `src/previews/previewText.ts` (Android and iOS hold the same rule and texts) |
+
+- **Opening a tab.** `usePreviewOpener` calls `window.open('about:blank')`
+  inside the click, sets `opener = null`, and writes "Opening preview…" into
+  the tab. After the grant and launch calls it runs `location.replace(url)`;
+  on an error it closes the tab. `noopener` is not usable, because it returns
+  no handle. The URL must be `http` or `https` and must not be the SPA's own
+  origin, so a bad answer never loads into a Mobaide origin.
+- **Popup blocked.** When `window.open` returns `null`, the dialog shows the
+  launch link as a plain `<a target="_blank" rel="noopener noreferrer">`.
+- **Links.** `Markdown.tsx` and `ChatItems.tsx` render links through
+  `PreviewAwareLink`. A plain left click on a matching link goes to
+  `PreviewLinkContext`; any other click (middle click, a modifier key) keeps
+  the browser's own behaviour.
+- **Allow previews.** A checkbox in `AgentSettingsDialog` after keep awake.
+  The "Agent settings" button of the switched-off state opens that dialog in
+  place.
+
 ## Desktop keyboard & shortcuts (WEB-06)
 
 The input model on top of the terminal. Native keystrokes are the **only** input
@@ -1879,6 +1909,10 @@ viewport; a phone has neither:
 - The clipboard copy on a template pick: a template on mobile lands in the app's
   own composer and is submitted immediately, so no collapsed placeholder is ever
   left for the user to expand.
+- Dev-server preview (#1139): the tab opened inside the click and the fallback
+  link for a blocked popup exist because of browser popup rules. Android and
+  iOS open the launch link in a Custom Tab or an `SFSafariViewController`
+  instead. Everything else of the feature is the same on all three clients.
 
 ### Tracked divergences
 

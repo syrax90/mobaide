@@ -148,6 +148,52 @@
           "use_for": []
         }
       }
+    },
+    {
+      "name": "previews_allowed",
+      "wire": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off",
+          "message": null
+        },
+        "antigravity": null,
+        "previews": {
+          "allowed": true
+        }
+      },
+      "decoded_canonical": {
+        "keep_awake": {
+          "enabled": false,
+          "state": "off"
+        },
+        "previews": {
+          "allowed": true
+        }
+      }
+    },
+    {
+      "name": "previews_not_allowed",
+      "wire": {
+        "keep_awake": {
+          "enabled": true,
+          "state": "active",
+          "message": null
+        },
+        "antigravity": null,
+        "previews": {
+          "allowed": false
+        }
+      },
+      "decoded_canonical": {
+        "keep_awake": {
+          "enabled": true,
+          "state": "active"
+        },
+        "previews": {
+          "allowed": false
+        }
+      }
     }
   ]
 }

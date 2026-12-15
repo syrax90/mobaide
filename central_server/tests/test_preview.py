@@ -14,6 +14,7 @@ import json
 import logging
 import time
 import tracemalloc
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -49,6 +50,7 @@ from central_server.preview.frames import (
     encode_frame,
 )
 from central_server.preview.host import PreviewResponseAborted
+from central_server.preview.router import PreviewLaunchRequest, PreviewLaunchResponse
 from central_server.preview.service import ACCESS_CACHE_SECONDS, PreviewService
 from central_server.preview.usage import UsageMeter
 from central_server.relay.envelope import CH_CONTROL, PROTOCOL_VERSION, encode
@@ -619,7 +621,39 @@ class TestSwitchOff:
 
 
 async def test_the_version_route_offers_previews_when_they_are_on(client, service):
-    assert (await client.get("/api/version")).json()["capabilities"] == {"preview": True}
+    golden = _golden_case("agent/VersionInfoResponse", "relay_preview_capability")
+
+    assert (await client.get("/api/version")).json()["capabilities"] == golden["capabilities"]
+
+
+# Golden fixtures shared with the clients ------------------------------------------
+
+# Resolved from this file, never the CWD.
+_FIXTURE_DIR = Path(__file__).resolve().parents[2] / "tests" / "protocol_fixtures" / "dto"
+
+
+def _golden(path: str) -> list[dict]:
+    doc = json.loads((_FIXTURE_DIR / f"{path}.json").read_text(encoding="utf-8"))
+    assert doc["type"] == path.rsplit("/", 1)[-1]
+    assert doc["cases"], f"{path} has no cases — the golden would assert nothing"
+    return doc["cases"]
+
+
+def _golden_case(path: str, name: str) -> dict:
+    [wire] = [case["wire"] for case in _golden(path) if case["name"] == name]
+    return wire
+
+
+@pytest.mark.parametrize(
+    ("model", "case"),
+    [
+        pytest.param(model, case, id=f"{model.__name__}:{case['name']}")
+        for model in (PreviewLaunchRequest, PreviewLaunchResponse)
+        for case in _golden(f"central/{model.__name__}")
+    ],
+)
+def test_launch_goldens_round_trip_through_the_route_models(model, case):
+    assert model.model_validate(case["wire"]).model_dump(mode="json") == case["wire"]
 
 
 # The preview socket -------------------------------------------------------------

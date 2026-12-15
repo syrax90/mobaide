@@ -144,9 +144,22 @@ private struct SelectableTextView: UIViewRepresentable {
     let wraps: Bool
     let accent: UIColor
 
-    final class Coordinator {
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
         var spec: SelectableTextSpec?
         var measured: (width: CGFloat, size: CGSize)?
+        /// SwiftUI's `openURL` where this text shows, so a link tap goes where
+        /// a `Text` link would: a session screen sends dev-server links to Preview.
+        var openURL: OpenURLAction?
+
+        func textView(
+            _ textView: UITextView,
+            primaryActionFor textItem: UITextItem,
+            defaultAction: UIAction
+        ) -> UIAction? {
+            guard case .link(let url) = textItem.content, let openURL else { return defaultAction }
+            return UIAction { _ in openURL(url) }
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -162,6 +175,7 @@ private struct SelectableTextView: UIViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.dataDetectorTypes = []
+        view.delegate = context.coordinator
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         if !wraps {
             view.textContainer.widthTracksTextView = false
@@ -173,6 +187,7 @@ private struct SelectableTextView: UIViewRepresentable {
     func updateUIView(_ view: SelectableUITextView, context: Context) {
         view.tintColor = accent
         view.linkTextAttributes = [.foregroundColor: accent]
+        context.coordinator.openURL = context.environment.openURL
         guard context.coordinator.spec != spec else { return }
         context.coordinator.spec = spec
         context.coordinator.measured = nil
