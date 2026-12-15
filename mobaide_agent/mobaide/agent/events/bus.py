@@ -35,6 +35,9 @@ class AgentEvent:
         - ``agent_settings.changed`` — payload: <full AgentSettingsResponse>
           (on every settings write, and when keep-awake gains or loses its
           lock by itself)
+        - ``previews.changed``  — payload: {"enabled": ..., "reason": ...,
+          "grants": [...]} (when a preview grant opens or closes, and when
+          previews turn on or off)
     """
 
     type: str

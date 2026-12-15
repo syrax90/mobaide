@@ -76,7 +76,7 @@ async def test_get_version(client) -> None:
             "cleanup_kinds": ["claude", "codex", "antigravity", "opencode", "copilot", "cursor", "junie", "pi"],
         },
         "fs": {"dirs": True, "windows_paths": sys.platform == "win32"},
-        "agent_settings": {"keep_awake": True, "antigravity_key": True},
+        "agent_settings": {"keep_awake": True, "antigravity_key": True, "previews": True},
         "chat": {
             "claude": {"resume": True, "live": False},
             "codex": {"resume": True, "live": sys.platform != "win32"},
@@ -86,6 +86,7 @@ async def test_get_version(client) -> None:
             "junie": {"resume": True, "live": False},
             "pi": {"resume": True, "live": False},
         },
+        "preview": True,
     }
     # The signed manifest body now travels inline over the relay WebSocket
     # — it is not exposed via this REST surface.

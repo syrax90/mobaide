@@ -29,6 +29,8 @@ from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
 
+from mobaide._ws_liveness import StampedConnection, abort_transport, wait_for_silence
+
 from mobaide.core.cli_launcher import (
     await_model_cache_warmup,
     build_cli_capabilities,
@@ -177,12 +179,16 @@ from mobaide.agent.settings.models import (
     AntigravityKeyRequest,
     AntigravityUseForRequest,
     KeepAwakeSettingsRequest,
+    PreviewsSettingsRequest,
 )
 from mobaide.agent.settings.service import (
     EVENT_TYPE as AGENT_SETTINGS_EVENT,
     AgentSettingsError,
     AgentSettingsService,
 )
+from mobaide.preview.models import PREVIEWS_EVENT, CreatePreviewRequest
+from mobaide.preview.service import PreviewError, PreviewService
+from mobaide.preview.socket import PREVIEW_SOCKET_PATH, PreviewSocket
 from mobaide.voice.errors import VoiceError
 from mobaide.voice.errors import http_error_for as voice_http_error_for
 from mobaide.voice.models import (
@@ -357,9 +363,15 @@ _AGENT_SETTINGS_PATHS = frozenset(
         _AGENT_SETTINGS_PATH + "/keep_awake",
         _AGENT_SETTINGS_PATH + "/antigravity_key",
         _AGENT_SETTINGS_PATH + "/antigravity_use_for",
+        _AGENT_SETTINGS_PATH + "/previews",
     }
 )
 MAX_SETTINGS_PROXY_TASKS = 8
+# A grant checks the port with a TCP connect and the list scans the session's
+# processes, so preview routes run aside too.
+_PREVIEWS_PATH = "/api/previews"
+_PREVIEW_GRANT_ROUTE = re.compile(r"^/api/previews/([^/]+)$")
+MAX_PREVIEW_PROXY_TASKS = 8
 
 # PTY frame type bytes — must stay in sync with agent/ws/session_io.py.
 FRAME_OUTPUT = b"o"
@@ -476,16 +488,8 @@ class RelayReadTimeout(ConnectionError):
     seconds: the path is gone without a reset."""
 
 
-class _TunnelConnection(ClientConnection):
-    """The connection of the relay tunnel. It stamps each read from the
-    socket, so the read watchdog measures the path, not the progress of a
-    reader that is busy with a slow handler."""
-
-    last_data_at = 0.0
-
-    def data_received(self, data: bytes) -> None:
-        self.last_data_at = time.monotonic()
-        super().data_received(data)
+# The connection of the relay tunnel: it stamps each read for the watchdog.
+_TunnelConnection = StampedConnection
 
 
 # Control-frame type for the relay's uninstall order; the relay sends it on
@@ -740,6 +744,7 @@ class RelayClient:
         # and are cancelled only by ``stop()``.
         self._voice_proxy_tasks: set[asyncio.Task] = set()
         self._settings_proxy_tasks: set[asyncio.Task] = set()
+        self._preview_proxy_tasks: set[asyncio.Task] = set()
         # In-flight ``/api/chat/{kind}/sessions`` listings, run aside for the
         # same reason (the first one starts the agent process).
         self._chat_proxy_tasks: set[asyncio.Task] = set()
@@ -830,6 +835,20 @@ class RelayClient:
                 on_enrolled=record_device_enrolled,
                 settings=secure_channel.settings,
             )
+        previews = getattr(app_state, "previews", None)
+        self._previews = previews if isinstance(previews, PreviewService) else None
+        self._preview_socket: PreviewSocket | None = None
+        if self._previews is not None:
+            self._preview_socket = PreviewSocket(
+                service=self._previews,
+                url=config.server_url.rstrip("/") + PREVIEW_SOCKET_PATH,
+                ssl_context=self._ssl_context,
+                auth_message=self._preview_auth_message,
+                reconnect_base_delay=config.reconnect_base_delay,
+                reconnect_max_delay=config.reconnect_max_delay,
+                reconnect_stability_threshold=config.reconnect_stability_threshold,
+                read_timeout=config.read_timeout,
+            )
 
     async def start(self) -> None:
         """Start the relay client background task."""
@@ -853,6 +872,7 @@ class RelayClient:
         for task in [
             *self._voice_proxy_tasks,
             *self._settings_proxy_tasks,
+            *self._preview_proxy_tasks,
             *self._chat_proxy_tasks,
             *self._autoscan_proxy_tasks,
             *self._git_proxy_tasks,
@@ -876,6 +896,8 @@ class RelayClient:
             except Exception:
                 pass
             self._ws = None
+        if self._preview_socket is not None:
+            await self._preview_socket.stop()
         logger.info("relay.stopped")
 
     async def _connect_loop(self) -> None:
@@ -971,6 +993,8 @@ class RelayClient:
 
             self._last_frame_at = time.monotonic()
             self._read_timed_out = False
+            if self._preview_socket is not None:
+                self._preview_socket.tunnel_up()
             try:
                 self._read_watchdog_task = asyncio.create_task(
                     self._read_watchdog(ws), name="relay-read-watchdog"
@@ -1002,6 +1026,8 @@ class RelayClient:
             finally:
                 self._cancel_all_subtasks()
                 self._ws = None
+                if self._preview_socket is not None:
+                    self._preview_socket.tunnel_down()
                 if self._secure is not None:
                     # The relay closes the device side of each connection
                     # when this tunnel goes away.
@@ -1093,6 +1119,11 @@ class RelayClient:
             isinstance(relay_capabilities, dict)
             and relay_capabilities.get("plaintext_streams") is True
         )
+        if self._previews is not None:
+            self._previews.set_relay_supported(
+                isinstance(relay_capabilities, dict)
+                and relay_capabilities.get("preview") is True
+            )
         self._plaintext_events = 0
         self._plaintext_sessions_list = 0
         self._plaintext_sessions = {}
@@ -1170,7 +1201,7 @@ class RelayClient:
         return not self._plaintext_demand or self._plaintext_sessions_list > 0
 
     def _handshake_capabilities(self) -> dict[str, bool]:
-        capabilities: dict[str, bool] = {"custom_agent_types": True}
+        capabilities: dict[str, bool] = {"custom_agent_types": True, "preview": True}
         if self._on_uninstall_requested:
             capabilities["uninstall"] = True
         if self._secure is not None:
@@ -1199,6 +1230,9 @@ class RelayClient:
             return strict
         self._strict = strict
         logger.info("relay.secure_mode strict=%s", strict)
+        if self._previews is not None:
+            # Strict mode closes every grant and the preview socket.
+            self._previews.settle()
         notices: list[dict] = [{"type": "secure_mode", "strict": strict}]
         if strict:
             notices.extend(self._stop_plaintext_inputs())
@@ -1487,6 +1521,14 @@ class RelayClient:
             self._spawn_voice_proxy(ctrl)
         elif path == _AGENT_SETTINGS_PATH or path.startswith(_AGENT_SETTINGS_PATH + "/"):
             self._spawn_settings_proxy(ctrl)
+        elif path == _PREVIEWS_PATH or path.startswith(_PREVIEWS_PATH + "/"):
+            self._spawn_aside(
+                ctrl,
+                self._preview_proxy_tasks,
+                MAX_PREVIEW_PROXY_TASKS,
+                self._run_previews_proxy,
+                "relay-previews-proxy",
+            )
         elif (
             match_chat_sessions_route(path) is not None
             or match_chat_session_route(path) is not None
@@ -1645,6 +1687,12 @@ class RelayClient:
                 )
             except Exception:
                 logger.exception("relay.events_snapshot.agent_settings_failed")
+
+        if self._previews is not None:
+            try:
+                events.append((PREVIEWS_EVENT, self._previews.snapshot()))
+            except Exception:
+                logger.exception("relay.events_snapshot.previews_failed")
 
         custom_types = getattr(self._app_state, "custom_agent_types", None)
         if isinstance(custom_types, CustomAgentTypesStore):
@@ -2466,6 +2514,7 @@ class RelayClient:
                         ),
                         "agent_settings": AGENT_SETTINGS_CAPABILITIES,
                         "custom_agent_types": CUSTOM_AGENT_TYPES_CAPABILITIES,
+                        "preview": True,
                     },
                     "latest_agent_version": newer_version(
                         (manifest or {}).get("version"), __version__
@@ -3452,7 +3501,9 @@ class RelayClient:
         method = str(ctrl.get("method", "GET")).upper()
         path = str(ctrl.get("path", ""))
         try:
-            result = await self._dispatch_agent_settings(method, path, ctrl.get("body"))
+            result = await self._dispatch_agent_settings(
+                method, path, ctrl.get("body"), secure=callable(ctrl.get("_reply"))
+            )
             if result is None:
                 result = {
                     "status": 404,
@@ -3464,11 +3515,12 @@ class RelayClient:
         await self._send_proxy_result(ctrl, result)
 
     async def _dispatch_agent_settings(
-        self, method: str, path: str, body: dict | None
+        self, method: str, path: str, body: dict | None, *, secure: bool = False
     ) -> dict | None:
         """``/api/agent/settings`` with the same service calls, models and
         error bodies as ``mobaide.agent.settings.router``; ``None`` for any
-        other path."""
+        other path. ``secure``: the request came on a device's secure request
+        channel."""
         if path not in _AGENT_SETTINGS_PATHS:
             return None
         service = getattr(self._app_state, "agent_settings", None)
@@ -3496,13 +3548,95 @@ class RelayClient:
             elif method == "PUT" and path.endswith("/antigravity_use_for"):
                 use_request = AntigravityUseForRequest.model_validate(body or {})
                 resp = await service.set_antigravity_use_for(list(use_request.use_for))
+            elif method == "PUT" and path.endswith("/previews"):
+                if self._previews is not None:
+                    self._previews.require_change_path(secure=secure)
+                previews_request = PreviewsSettingsRequest.model_validate(body or {})
+                resp = await service.set_previews_allowed(previews_request.allowed)
             else:
                 return None
         except ValidationError as exc:
             return {"status": 422, "body": {"detail": _scrub_validation_errors(exc)}}
         except AgentSettingsError as exc:
             return {"status": exc.status, "body": {"detail": exc.detail()}}
+        except PreviewError as exc:
+            return {"status": exc.status, "body": {"detail": exc.detail()}}
         return {"status": 200, "body": resp.model_dump(mode="json")}
+
+    async def _run_previews_proxy(self, ctrl: dict) -> None:
+        method = str(ctrl.get("method", "GET")).upper()
+        path = str(ctrl.get("path", ""))
+        try:
+            result = await self._dispatch_previews(
+                method,
+                path,
+                ctrl.get("body"),
+                ctrl.get("query"),
+                secure=callable(ctrl.get("_reply")),
+            )
+        except Exception as exc:
+            logger.warning("relay.proxy_request_failed path=%s: %s", path, exc)
+            result = {"status": 500, "body": {"detail": str(exc)}}
+        await self._send_proxy_result(ctrl, result)
+
+    async def _dispatch_previews(
+        self,
+        method: str,
+        path: str,
+        body: dict | None,
+        query: dict | None,
+        *,
+        secure: bool,
+    ) -> dict:
+        """``/api/previews`` with the same service calls, models and error
+        bodies as ``mobaide.preview.router``. ``secure``: the request came on
+        a device's secure request channel."""
+        service = self._previews
+        if service is None:
+            return {
+                "status": 503,
+                "body": {
+                    "detail": {
+                        "code": "previews_unavailable",
+                        "message": "Previews are not available.",
+                    }
+                },
+            }
+        grant_route = _PREVIEW_GRANT_ROUTE.match(path)
+        try:
+            if path == _PREVIEWS_PATH and method == "GET":
+                session_id = (query or {}).get("session_id")
+                resp = await service.status(
+                    session_id if isinstance(session_id, str) and session_id else None
+                )
+                return {"status": 200, "body": resp.model_dump(mode="json")}
+            if path == _PREVIEWS_PATH and method == "POST":
+                service.require_change_path(secure=secure)
+                request = CreatePreviewRequest.model_validate(body or {})
+                grant, created = await service.create(request.port, request.session_id)
+                return {"status": 201 if created else 200, "body": grant.model_dump(mode="json")}
+            if grant_route is not None and method == "DELETE":
+                service.require_change_path(secure=secure)
+                await service.delete(grant_route.group(1))
+                return {"status": 204, "body": None}
+        except ValidationError as exc:
+            return {"status": 422, "body": {"detail": _scrub_validation_errors(exc)}}
+        except PreviewError as exc:
+            return {"status": exc.status, "body": {"detail": exc.detail()}}
+        if path == _PREVIEWS_PATH or grant_route is not None:
+            return {"status": 405, "body": {"detail": "Method Not Allowed"}}
+        return {"status": 404, "body": {"detail": f"Unknown proxy route: {method} {path}"}}
+
+    def _preview_auth_message(self) -> dict[str, object]:
+        """The first message of the preview socket: the tunnel's auth shape."""
+        return {
+            "type": "auth",
+            "agent_id": self._config.agent_id,
+            "token": self._config.agent_token,
+            "protocol_version": PROTOCOL_VERSION,
+            "agent_version": __version__,
+            "capabilities": {"preview": True},
+        }
 
     def _spawn_autoscan_proxy(self, ctrl: dict, ws: ClientConnection) -> None:
         """Run an Auto Scan route aside from the tunnel reader: each call to
@@ -4177,31 +4311,23 @@ class RelayClient:
     async def _read_watchdog(self, ws: ClientConnection) -> None:
         """Abort a tunnel that brings no data for ``read_timeout`` seconds.
 
-        The relay pings at least every 30 s, so a quiet tunnel is dead. It
-        aborts the transport rather than closing: a close waits for the send
-        buffer, which on a dead path never drains. Data counts when it reaches
-        the socket (``_TunnelConnection``), not when the reader takes it.
+        The relay pings at least every 30 s, so a quiet tunnel is dead. Data
+        counts when it reaches the socket (``_TunnelConnection``), not when
+        the reader takes it.
         """
         timeout = self._config.read_timeout
         if timeout <= 0:
             return
-        step = min(5.0, timeout / 4)
-        while True:
-            await asyncio.sleep(step)
-            arrived = getattr(ws, "last_data_at", 0.0)
-            last = max(self._last_frame_at, arrived if isinstance(arrived, float) else 0.0)
-            idle = time.monotonic() - last
-            if idle > timeout:
-                break
+        idle = await wait_for_silence(
+            ws, timeout, last_seen=lambda: self._last_frame_at, clock=time.monotonic
+        )
         self._read_timed_out = True
         logger.warning(
             "relay.read_timeout agent_id=%s idle=%.0fs",
             self._config.agent_id,
             idle,
         )
-        transport = getattr(ws, "transport", None)
-        if transport is not None and not transport.is_closing():
-            transport.abort()
+        abort_transport(ws)
 
     async def _send_stale_attention_clears(self, ws: ClientConnection) -> None:
         """On a new tunnel, clear the announced attention that ended while

@@ -59,7 +59,9 @@ class TestCapabilityAdvertisement:
         await client._authenticate(ws)
 
         sent = json.loads(ws.send.call_args[0][0])
-        assert sent["capabilities"] == {"uninstall": True, "custom_agent_types": True}
+        assert sent["capabilities"] == {
+            "uninstall": True, "custom_agent_types": True, "preview": True,
+        }
 
 
 class TestUninstallAsAuthReply:

@@ -9,7 +9,8 @@
           "state": "off",
           "message": null
         },
-        "antigravity": null
+        "antigravity": null,
+        "previews": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -26,7 +27,8 @@
           "state": "active",
           "message": null
         },
-        "antigravity": null
+        "antigravity": null,
+        "previews": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -43,7 +45,8 @@
           "state": "failed",
           "message": "systemd-inhibit: Failed to inhibit: Access denied"
         },
-        "antigravity": null
+        "antigravity": null,
+        "previews": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -61,7 +64,8 @@
           "state": "unsupported",
           "message": "This agent runs inside WSL, and Windows decides when the computer sleeps. Turn this on for a Mobaide agent installed on Windows itself."
         },
-        "antigravity": null
+        "antigravity": null,
+        "previews": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -79,7 +83,8 @@
           "state": "paused_by_os",
           "message": null
         },
-        "antigravity": null
+        "antigravity": null,
+        "previews": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -102,7 +107,8 @@
             "chat",
             "auto_scan"
           ]
-        }
+        },
+        "previews": null
       },
       "decoded_canonical": {
         "keep_awake": {
@@ -129,7 +135,8 @@
         "antigravity": {
           "key_saved": false,
           "use_for": []
-        }
+        },
+        "previews": null
       },
       "decoded_canonical": {
         "keep_awake": {
