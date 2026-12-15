@@ -1702,6 +1702,34 @@ class TestOpenCodeModelProbe:
         cli.finished()
         await _wait_for(lambda: len(api.calls) == 4)
 
+    async def test_a_pick_older_than_ten_minutes_runs_on_the_default_and_probes_again(
+        self, work_dir, opencode_binary, caplog
+    ):
+        api = _OpenCodeApi()
+        cli = self._cli(api, work_dir, opencode_binary)
+        run = _Claude(_opencode_answer("Hi."))
+        cleaner = TranscriptCleaner(clis={"opencode": cli}, work_dir=work_dir, run=run)
+        await self._probed(cli)
+        # Ten minutes on, as ``time.monotonic`` sees it.
+        cli._probed_at -= 601
+        api.gate = threading.Event()
+        try:
+            with caplog.at_level(logging.INFO, logger="mobaide.voice.cleanup"):
+                assert await cleaner.clean("hi", "opencode") == "Hi."
+
+            assert "--model" not in run.calls[0]["argv"]
+            (done,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("voice.cleanup_done")]
+            assert done.startswith("voice.cleanup_done kind=opencode model=default ")
+            await _wait_for(lambda: len(api.calls) == 3)
+        finally:
+            api.gate.set()
+        await _wait_for(lambda: cli._probe.done())
+
+        await cleaner.clean("hi", "opencode")
+
+        assert _model_of(run.calls[1]["argv"]) == "anthropic/claude-haiku-5"
+        assert len(api.calls) == 4
+
     @pytest.mark.parametrize(
         ("reply", "rc"),
         [
