@@ -687,3 +687,124 @@ def tapped_agent(request, xprocess, e2e_stack):
     agent.restart({"RELAY_SERVER_URL": tap.ws_base})
     client.wait_agent_online(agent.agent_id)
     return TappedAgent(agent=agent, tap=tap, device=device, token=token)
+
+
+PREVIEW_DOMAIN_HOST = "preview.e2e.test"
+
+
+@dataclass
+class PreviewStack:
+    """What ``preview_stack`` hands to a test: a relay with dev-server previews
+    on and an agent on it. The agent was registered over REST and has no
+    enrolled device, so the plaintext relay route may open its grants.
+    Preview hosts are ``<label>.preview.e2e.test:<server_port>``; no DNS name
+    resolves them, so a test connects to 127.0.0.1 and sends ``Host`` itself."""
+
+    server_base: str
+    server_port: int
+    agent_id: str
+    mobile_token: str
+    client: MockMobileClient
+    tmp: Path
+    server_log: Path
+    agent_log: Path
+
+
+@pytest.fixture(scope="module")
+def preview_stack(request, xprocess):
+    """A relay of its own with previews on (plain HTTP, as ``manual_stack up
+    --preview``), so the shared ``e2e_stack`` relay keeps them off."""
+    tmp = Path(tempfile.mkdtemp(prefix="cla78-preview-"))
+    request.addfinalizer(lambda: shutil.rmtree(tmp, ignore_errors=True))
+
+    server_port = _free_port()
+    server_name = f"cla78_preview_server_{server_port}"
+    server_dir = tmp / "server"
+    server_dir.mkdir(parents=True, exist_ok=True)
+    request.addfinalizer(lambda: _terminate(xprocess, server_name))
+    trust = _make_relay_trust()
+    server_env = {
+        **os.environ,
+        "MOBAIDE_ENV": "test",
+        "JWT_SECRET_KEY": secrets.token_urlsafe(32),
+        "MANIFEST_SIGNING_PUBLIC_KEY": trust.release_public_key,
+        "MANIFEST_SIGNING_PRIVATE_KEY": "",
+        "RELAY_PAIRING_PRIVATE_KEY": trust.pairing_private_key,
+        "RELEASE_AUTH_TOKEN": trust.release_token,
+        "PUBLIC_BASE_URL": "",
+        "EMAIL_VERIFICATION_REQUIRED": "false",
+        "HOST": "127.0.0.1",
+        "PORT": str(server_port),
+        "DB_PATH": str(server_dir / "central.db"),
+        "MANIFEST_STORE_PATH": str(server_dir / "manifest.json"),
+        "PREVIEW_ENABLED": "true",
+        "PREVIEW_DOMAIN": f"{PREVIEW_DOMAIN_HOST}:{server_port}",
+        "PREVIEW_INSECURE_HTTP": "true",
+        "LOG_FORMAT": "console",
+        "LOG_LEVEL": "INFO",
+        "PYTHONUNBUFFERED": "1",
+    }
+    _pid, server_log = xprocess.ensure(
+        server_name,
+        _make_starter(
+            args=[sys.executable, "-u", "-m", "central_server"],
+            env=server_env,
+            cwd=tmp,
+            ready=_server_ready(server_port),
+        ),
+    )
+
+    server_base = f"http://127.0.0.1:{server_port}"
+    client = MockMobileClient(server_base)
+    request.addfinalizer(client.close)
+    client.register_and_login(E2E_EMAIL, E2E_PASSWORD)
+    httpx.post(
+        f"{server_base}/api/internal/agent_manifest",
+        json=trust.signed_manifest,
+        headers={"X-Release-Token": trust.release_token},
+        timeout=30,
+    ).raise_for_status()
+
+    agent_id, agent_token = client.create_agent("e2e-preview-agent")
+    agent_port = _free_port()
+    agent_name = f"cla78_preview_agent_{agent_port}"
+    prefix = tmp / "agent"
+    prefix.mkdir(parents=True, exist_ok=True)
+    request.addfinalizer(lambda: _terminate(xprocess, agent_name))
+    agent_env = {
+        **_agent_base_env(),
+        "RELAY_SERVER_URL": f"ws://127.0.0.1:{server_port}",
+        "RELAY_AGENT_ID": agent_id,
+        "RELAY_AGENT_TOKEN": agent_token,
+        "MOBAIDE_ENV": "test",
+        "JWT_SECRET_KEY": secrets.token_urlsafe(32),
+        "HOST": "127.0.0.1",
+        "PORT": str(agent_port),
+        "MOBAIDE_AGENT_ALLOW_INSECURE_WS": "1",
+        "MOBAIDE_AGENT_PREFIX": str(prefix),
+        "MOBAIDE_WORKTREES_DIR": str(prefix / "worktrees"),
+        "LOG_FORMAT": "console",
+        "LOG_LEVEL": "INFO",
+        "PYTHONUNBUFFERED": "1",
+    }
+    _pid, agent_log = xprocess.ensure(
+        agent_name,
+        _make_starter(
+            args=[sys.executable, "-u", "-m", "mobaide"],
+            env=agent_env,
+            cwd=tmp,
+            ready=_agent_ready(agent_port),
+        ),
+    )
+    client.wait_agent_online(agent_id)
+
+    return PreviewStack(
+        server_base=server_base,
+        server_port=server_port,
+        agent_id=agent_id,
+        mobile_token=client.mint_mobile_token(agent_id),
+        client=client,
+        tmp=tmp,
+        server_log=Path(server_log),
+        agent_log=Path(agent_log),
+    )

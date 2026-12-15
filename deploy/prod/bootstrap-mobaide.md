@@ -181,6 +181,17 @@ GOOGLE_ADS_OAUTH_REFRESH_TOKEN=
 GOOGLE_ADS_CONVERSION_ACTION_ID=
 ```
 
+Dev-server previews are off unless you set both values below. The preview domain must be a registrable domain of its own (never `mobaide.com` or a host under it), proxied by Cloudflare, with a Cloudflare Origin certificate for `*.<domain>` saved as `/opt/mobaide/tls/preview-cert.pem` and `preview-key.pem`. Follow "Dev-server previews" in [`docs/deployment.md`](../../docs/deployment.md) for the DNS, certificate and cache settings:
+
+```
+PREVIEW_ENABLED=true
+PREVIEW_DOMAIN=previews.example.net
+# Optional (defaults shown; 0 = no limit):
+# PREVIEW_USER_DAILY_BYTES=2147483648
+# PREVIEW_GLOBAL_DAILY_BYTES=53687091200
+# PREVIEW_BLOCKED_EMAILS=
+```
+
 ```bash
 nano /opt/mobaide/.env
 chmod 600 /opt/mobaide/.env
