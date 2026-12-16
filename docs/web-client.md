@@ -741,8 +741,9 @@ and is released only when the server's own order matches it exactly.
 **Workspace delete is deferred-commit**, not mobile's immediate delete with a
 recreating Undo: the compensating `POST` cannot restore `linear_api_key` (the
 server never echoes it) or the workspace's `order`. Android and iOS follow in
-CLA-240 / CLA-241. Only one deletion is in flight at a time — there is no batch
-endpoint — so a second delete commits the first and opens a fresh window.
+CLA-240 / CLA-241. There is no batch endpoint, so a second delete commits the
+first and opens a fresh window. Each committed row stays hidden until its own
+DELETE settles, so more than one can be in flight.
 
 **The workspace form tracks the live snapshot.** React Hook Form's `values` +
 `resetOptions: { keepDirtyValues: true }` re-seed every untouched field while
