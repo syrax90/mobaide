@@ -58,6 +58,7 @@ from .authenticate import (
     open_with_key,
     wants_key_in_env,
 )
+from .cards import lend as card_lend
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstallError
 from .presence import PresenceHold
 from .rpc import (
@@ -874,21 +875,7 @@ class ChatSession:
             )
             if not await self._ensure_trusted():
                 return
-            setup_params: dict[str, Any] = {"cwd": self._plan.cwd, "mcpServers": []}
-            sdk_options = dict(self._plan.claude_sdk_options)
-            if self._plan.hook_port is not None:
-                # claude-agent-acp hands these settings to the CLI as its
-                # ``--settings`` tier, for a new and for a loaded session.
-                sdk_options["settings"] = chat_hook_settings(self.session_id, self._plan.hook_port)
-            if sdk_options:
-                setup_params["_meta"] = {"claudeCode": {"options": sdk_options}}
-            if self._plan.additional_dirs and self._session_cap("additionalDirectories"):
-                setup_params["additionalDirectories"] = list(self._plan.additional_dirs)
-            if self._plan.system_prompt_append and self._session_cap("systemPrompt"):
-                setup_params["systemPrompt"] = {
-                    "mode": "append",
-                    "content": [{"type": "text", "text": self._plan.system_prompt_append}],
-                }
+            setup_params = self._setup_params()
             if load_id:
                 if not self._agent_caps.get("loadSession"):
                     raise AcpProcessError("This agent cannot open earlier sessions")
@@ -970,6 +957,35 @@ class ChatSession:
                 self._sign_in.offer()
         except (AcpProcessError, TimeoutError, OSError) as exc:
             self._fail_start(str(exc) or "The agent did not respond")
+
+    def _setup_params(self) -> dict[str, Any]:
+        """What ``session/new`` and ``session/load`` send, but the session id."""
+        plan = self._plan
+        params: dict[str, Any] = {"cwd": plan.cwd, "mcpServers": []}
+        sdk_options = dict(plan.claude_sdk_options)
+        if plan.hook_port is not None:
+            # claude-agent-acp hands these settings to the CLI as its
+            # ``--settings`` tier, for a new and for a loaded session.
+            sdk_options["settings"] = chat_hook_settings(self.session_id, plan.hook_port)
+        if plan.rich_answers:
+            # The agent starts the tool server itself, for this session only.
+            server = card_lend.stdio_server(self.session_id)
+            params["mcpServers"] = [server]
+            if plan.sdk_allowed_tools:
+                sdk_options["allowedTools"] = [
+                    *sdk_options.get("allowedTools", ()),
+                    card_lend.claude_tool_name(server["name"]),
+                ]
+        if sdk_options:
+            params["_meta"] = {"claudeCode": {"options": sdk_options}}
+        if plan.additional_dirs and self._session_cap("additionalDirectories"):
+            params["additionalDirectories"] = list(plan.additional_dirs)
+        if plan.system_prompt_append and self._session_cap("systemPrompt"):
+            params["systemPrompt"] = {
+                "mode": "append",
+                "content": [{"type": "text", "text": plan.system_prompt_append}],
+            }
+        return params
 
     def _client_capabilities(self) -> dict[str, Any]:
         caps = dict(CLIENT_CAPABILITIES)

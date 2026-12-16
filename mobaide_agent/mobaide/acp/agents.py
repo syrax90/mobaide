@@ -317,6 +317,14 @@ class ChatLaunchPlan:
     # blocks next to the text. Off for an agent that mishandles them: it then
     # gets the ``@path`` in the text only.
     prompt_links: bool = True
+    # Lend the ``show_card`` tool to the session (see :mod:`.cards.lend`):
+    # the agent can then add a card to its answer. Only for an agent whose
+    # spec has ``rich_answers``.
+    rich_answers: bool = False
+    # The agent takes the Agent SDK's ``allowedTools`` (claude-agent-acp): a
+    # tool that Mobaide lends is named there, so the agent runs it without
+    # asking. A deny or ask rule in the user's own settings still wins.
+    sdk_allowed_tools: bool = False
 
 
 class ChatAgentSpec(Protocol):
@@ -329,6 +337,9 @@ class ChatAgentSpec(Protocol):
     lists_all_folders: bool
     # ``session/list`` matches its ``cwd`` filter to the exact real path.
     lists_real_folder: bool
+    # A chat of this agent may get the ``show_card`` tool
+    # (``ChatLaunchPlan.rich_answers``): checked with the real agent.
+    rich_answers: bool
 
     def available(self) -> bool: ...
 
@@ -780,6 +791,7 @@ class _ChatSpecBase:
     live_sessions = False
     lists_all_folders = False
     lists_real_folder = False
+    rich_answers = False
     command_env = ""
     fake_flavor: str | None = None
 
@@ -908,6 +920,7 @@ class ClaudeChatSpec(_AdapterSpec):
 
     kind = "claude"
     display_name = "Claude Code"
+    rich_answers = True
     adapter = CLAUDE_ADAPTER
     command_env = CLAUDE_ACP_COMMAND_ENV
 
@@ -977,6 +990,7 @@ class ClaudeChatSpec(_AdapterSpec):
             claude_sdk_options={"debug": True} if options.debug else {},
             subagents=True,
             fork_at_answer=True,
+            sdk_allowed_tools=True,
         )
 
     def _claude_bin(self) -> str | None:
@@ -998,6 +1012,7 @@ class CodexChatSpec(_AdapterSpec):
 
     kind = "codex"
     display_name = "Codex"
+    rich_answers = True
     adapter = CODEX_ADAPTER
     command_env = CODEX_ACP_COMMAND_ENV
     fake_flavor = "codex"
