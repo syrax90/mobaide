@@ -193,37 +193,43 @@ class SessionManager:
             or config.junie_options is not None
             or config.pi_options is not None
         )
-        if config.project_name is not None:
-            if managed:
-                await self._apply_workspace_launch(config)
-            else:
-                await self._resolve_workspace_cwd(config)
-        elif managed:
-            await self._apply_adhoc_launch(config)
-        async with self._lock:
-            if len(self._sessions) >= self._max_sessions:
-                raise MaxSessionsError(
-                    f"Maximum session limit ({self._max_sessions}) reached",
+        # Checked before the launch step too: that step can create a worktree,
+        # a branch and a hook settings file that a refusal would strand.
+        self._check_session_limit()
+        try:
+            if config.project_name is not None:
+                if managed:
+                    await self._apply_workspace_launch(config)
+                else:
+                    await self._resolve_workspace_cwd(config)
+            elif managed:
+                await self._apply_adhoc_launch(config)
+            async with self._lock:
+                self._check_session_limit()
+                if config.session_id in self._sessions:
+                    raise ValueError(
+                        f"Session with id '{config.session_id}' already exists",
+                    )
+                session = TerminalSession(
+                    config,
+                    backend=self._backend_factory(),
+                    attention_dedupe=self._attention_dedupe,
+                    size_memory=self._terminal_sizes,
+                    pty_io_mode=self._pty_io_mode,
                 )
-            if config.session_id in self._sessions:
-                raise ValueError(
-                    f"Session with id '{config.session_id}' already exists",
+                await session.start()
+                self._sessions[config.session_id] = session
+                logger.info(
+                    "session.created",
+                    session_id=config.session_id,
+                    active=len(self._sessions),
+                    max_sessions=self._max_sessions,
                 )
-            session = TerminalSession(
-                config,
-                backend=self._backend_factory(),
-                attention_dedupe=self._attention_dedupe,
-                size_memory=self._terminal_sizes,
-                pty_io_mode=self._pty_io_mode,
-            )
-            await session.start()
-            self._sessions[config.session_id] = session
-            logger.info(
-                "session.created",
-                session_id=config.session_id,
-                active=len(self._sessions),
-                max_sessions=self._max_sessions,
-            )
+        except BaseException:
+            # A live session with this id still owns the hook file.
+            if config.session_id not in self._sessions:
+                self._discard_unspawned_hooks(config)
+            raise
         await self._after_create(session)
         return session
 
@@ -591,6 +597,20 @@ class SessionManager:
     def list_sessions(self) -> list[SessionInfo]:
         """Return lightweight DTOs for all sessions."""
         return [s.to_info() for s in self._sessions.values()]
+
+    def _check_session_limit(self) -> None:
+        if len(self._sessions) >= self._max_sessions:
+            raise MaxSessionsError(
+                f"Maximum session limit ({self._max_sessions}) reached",
+            )
+
+    def _discard_unspawned_hooks(self, config: SessionConfig) -> None:
+        """Remove the hook settings file of a launch that never spawned: its
+        ``SessionEnd`` hook, which normally deletes the file, never fires."""
+        if config.claude_options is not None and self._launcher is not None:
+            self._launcher.discard_session_hooks(config.session_id)
+        if config.junie_options is not None and self._junie_launcher is not None:
+            self._junie_launcher.discard_session_hooks(config.session_id)
 
     def _discard_launch_files(self, session: TerminalSession | ChatSession) -> None:
         """Remove a gone Junie session's hook config.
