@@ -10,7 +10,8 @@ signing in from the chat (``sign_in`` and ``/login``),
 turns that another app on the PC runs in a shared Codex session (a Stop it
 never answers, a turn already running when the chat opens), Codex's async
 questions (a card that does not hold the turn), extra folders
-(``additionalDirectories``), the Antigravity model name resolved into the
+(``additionalDirectories``), the ``show_card`` tool server lent with the
+session (``mcpServers``), the Antigravity model name resolved into the
 session's options, Antigravity's "conversation already open" lock,
 Cursor's own requests (questions, a plan to accept or to start, tasks), and
 Claude Code's hooks in a Claude chat (work a turn leaves behind, turns the
@@ -60,6 +61,7 @@ from mobaide.acp.agents import (
     pi_sign_in_methods,
     resolve_antigravity_config,
 )
+from mobaide.acp.cards import lend as card_lend
 from mobaide.acp.fork import STALE_POINT, answer_fingerprint
 from mobaide.acp.install import AdapterInstallError
 from mobaide.acp.presence import ConversationPresence
@@ -3603,6 +3605,76 @@ class TestAdditionalDirectories:
         params = _setup_params(log)
         assert params["cwd"] == str(tmp_path)
         assert params["additionalDirectories"] == ["/srv/shared", "/srv/docs"]
+
+
+class TestRichAnswers:
+    """The ``show_card`` tool server (``mobaide/acp/cards``) in the session setup."""
+
+    @pytest.mark.parametrize("load_session_id", [None, "conv-9"], ids=["new", "load"])
+    async def test_no_server_is_lent_unless_the_plan_asks(self, open_chat, tmp_path, load_session_id):
+        log = tmp_path / "agent.log"
+
+        m = await open_chat(
+            load_session_id=load_session_id,
+            argv=_params_agent(log, advertises_dirs=False),
+            sdk_allowed_tools=True,
+        )
+
+        assert m.status == "ready"
+        params = _setup_params(log)
+        assert params["mcpServers"] == []
+        assert "_meta" not in params
+
+    @pytest.mark.parametrize("load_session_id", [None, "conv-9"], ids=["new", "load"])
+    @pytest.mark.parametrize("names_allowed_tools", [True, False], ids=["claude", "codex"])
+    async def test_the_card_server_goes_to_the_agent_with_the_session(
+        self, open_chat, tmp_path, load_session_id, names_allowed_tools
+    ):
+        """Only an agent that takes the Agent SDK's ``allowedTools`` gets the
+        tool named there, so that it runs the tool without asking."""
+        log = tmp_path / "agent.log"
+
+        m = await open_chat(
+            load_session_id=load_session_id,
+            argv=_params_agent(log, advertises_dirs=False),
+            rich_answers=True,
+            sdk_allowed_tools=names_allowed_tools,
+        )
+
+        assert m.status == "ready"
+        params = _setup_params(log)
+        [server] = params["mcpServers"]
+        assert server == card_lend.stdio_server(m.session.session_id)
+        assert re.fullmatch(r"mobaide_cards_[0-9a-f]{6}", server["name"])
+        assert (server["command"], server["args"][0], server["env"]) == (sys.executable, "-I", [])
+        if names_allowed_tools:
+            tool = f"mcp__{server['name']}__show_card"
+            assert params["_meta"] == {"claudeCode": {"options": {"allowedTools": [tool]}}}
+        else:
+            assert "_meta" not in params
+
+    async def test_the_card_tool_joins_the_sdk_options_of_the_plan(self, open_chat, tmp_path):
+        log = tmp_path / "agent.log"
+        sdk_options = {"debug": True, "allowedTools": ["Read"]}
+
+        m = await open_chat(
+            argv=_params_agent(log, advertises_dirs=False),
+            hook_port=HOOK_PORT,
+            claude_sdk_options=sdk_options,
+            rich_answers=True,
+            sdk_allowed_tools=True,
+        )
+
+        assert m.status == "ready"
+        params = _setup_params(log)
+        tool = f"mcp__{params['mcpServers'][0]['name']}__show_card"
+        assert params["_meta"]["claudeCode"]["options"] == {
+            "debug": True,
+            "settings": chat_hook_settings(m.session.session_id, HOOK_PORT),
+            "allowedTools": ["Read", tool],
+        }
+        # The plan serves every restart of the chat: the tool is not added to it.
+        assert sdk_options == {"debug": True, "allowedTools": ["Read"]}
 
 
 class TestAntigravityModel:

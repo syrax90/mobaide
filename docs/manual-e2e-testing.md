@@ -117,6 +117,8 @@ Chat sessions follow the same switch. In production mode they run the real ACP a
 
 This is safe on a machine with a production agent install: the auto-updater is fail-closed (no trust key in the throwaway prefix), and the explicit child environment + throwaway `MOBAIDE_AGENT_PREFIX` keep the test agent away from any real install's `.env`, stores, and state.
 
+The `show_card` tool has its own check with the real Claude Code and the real Codex, without the stack: `cd mobaide_agent && MOBAIDE_REAL_AGENT_TESTS=1 python -m pytest tests/test_real_agent_cards.py -s`. It is skipped without that variable. It uses the logins of your PC, spends a few small model requests, and prints the model, the versions and one line per prompt. The file's first lines say what keeps the run harmless.
+
 ## What the script writes into your checkout
 
 Only three files, **all gitignored** — `git status` stays clean and there is

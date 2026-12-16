@@ -451,6 +451,9 @@ class TestPrepare:
         assert plan.title == "Tests"
         assert plan.created_files == ["/work/.mcp.json"]
         assert launcher.built[0][2] is None
+        # No chat gets the card tool by itself; a Claude chat that gets it
+        # names it in the Agent SDK's allowedTools.
+        assert (plan.rich_answers, plan.sdk_allowed_tools) == (False, True)
 
     async def test_missing_claude_binary_leaves_the_adapter_default(self, bin_dir):
         spec = ClaudeChatSpec(FakeLauncher(binary=None), command_override="adapter")
@@ -812,6 +815,7 @@ class TestCodexPrepare:
         assert plan.shared_host is False
         assert isinstance(plan.trust, CodexFolderTrust)
         assert plan.trust.is_trusted() is True
+        assert (plan.rich_answers, plan.sdk_allowed_tools) == (False, False)
 
     async def test_a_chat_is_built_without_the_sign_in_check(self, bin_dir, tmp_path):
         launcher = FakeCodexLauncher()
