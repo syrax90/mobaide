@@ -204,6 +204,9 @@ export class WebSocketChannel {
    * caller re-entering during the backoff window would open a rival socket.
    */
   connect(): void {
+    // A re-arm from a stop gets a fresh mint budget; a repeat call on a running
+    // channel keeps the count, so it cannot make the retries endless.
+    if (!this.shouldReconnect || this.gaveUp) this.unbuildableUrlAttempts = 0;
     this.shouldReconnect = true;
     this.gaveUp = false;
     if (this.stopResumeSignal === null && this.options.resumeSignal !== undefined) {
@@ -240,6 +243,7 @@ export class WebSocketChannel {
     this.generation += 1;
     this.cancelPendingReconnect();
     this.backoff.reset();
+    this.unbuildableUrlAttempts = 0;
     this.closeSocket('Force reconnect');
     void this.doConnect();
   }
