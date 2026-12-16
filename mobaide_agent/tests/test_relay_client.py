@@ -28,6 +28,7 @@ from mobaide.relay.client import (
     FRAME_STATE,
     FRAME_SUBMIT,
     MAX_SESSION_CREATE_TASKS,
+    MAX_UPDATE_PROXY_TASKS,
     MAX_VERSION_PROXY_TASKS,
     UNKNOWN_SESSION_NOTIFY_CAP,
     RelayClient,
@@ -6148,6 +6149,110 @@ class TestVersionProbeRunsAside:
         await client.stop()
 
         await _wait_until(lambda: warmup.cancelled == 1)
+        assert _control_replies(ws) == []
+
+
+class _SlowInstall:
+    """``updater`` stand-in whose ``force_update_now`` holds every install
+    until ``opened`` is set, the way a release download and pip build do."""
+
+    def __init__(self) -> None:
+        self.opened = asyncio.Event()
+        self.entered: list[str] = []
+        self.cancelled = 0
+
+    async def force_update_now(
+        self, manifest_body, signature_b64, latest_version, *, exit_after_stage=True,
+    ) -> str:
+        self.entered.append(latest_version)
+        try:
+            await self.opened.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        return "up_to_date"
+
+
+def _install_now(request_id: str) -> bytes:
+    return _proxy_request(request_id, "POST", "/api/agent/update/force_now")
+
+
+class TestInstallNowRunsAside:
+    """"Install now" stages a release for minutes; inline behind the proxy
+    lock it froze session input, the pings and every other request."""
+
+    @pytest.fixture
+    async def tunnel(self, client, mock_app_state, mock_session_manager):
+        install = _SlowInstall()
+        mock_app_state.updater = install
+        mock_session_manager.list_sessions = MagicMock(return_value=[])
+        client._latest_manifest = {
+            "version": "0.2.0", "manifest_body": {"version": "0.2.0"},
+            "manifest_signature": "sig",
+        }
+        ws = AsyncMock()
+        client._ws = ws
+        yield client, ws, install
+        install.opened.set()
+        await client.stop()
+
+    async def test_a_slow_install_does_not_hold_up_the_tunnel_reader(self, tunnel):
+        client, ws, install = tunnel
+
+        await asyncio.wait_for(client._handle_control(_install_now("u-1"), ws), 1)
+        await _wait_until(lambda: install.entered == ["0.2.0"])
+        assert _control_replies(ws) == []
+
+        list_frame = _proxy_request("r-list", "GET", "/api/sessions")
+        await asyncio.wait_for(client._handle_control(list_frame, ws), 1)
+        assert [(r["request_id"], r["status"]) for r in _control_replies(ws)] == [
+            ("r-list", 200),
+        ]
+
+        install.opened.set()
+        await asyncio.gather(*client._update_proxy_tasks)
+        reply = _control_replies(ws)[-1]
+        assert (reply["request_id"], reply["status"], reply["body"]) == (
+            "u-1", 200, {"outcome": "up_to_date"},
+        )
+
+    async def test_a_second_install_while_one_runs_is_refused(self, tunnel):
+        client, ws, install = tunnel
+        assert MAX_UPDATE_PROXY_TASKS == 1
+        await asyncio.wait_for(client._handle_control(_install_now("u-1"), ws), 1)
+        await _wait_until(lambda: len(install.entered) == 1)
+
+        await asyncio.wait_for(client._handle_control(_install_now("u-2"), ws), 1)
+        await _wait_until(lambda: len(_control_replies(ws)) == 1)
+
+        (reply,) = _control_replies(ws)
+        assert (reply["request_id"], reply["status"], reply["body"]) == (
+            "u-2", 503, {"detail": "An update is already being installed."},
+        )
+        assert len(install.entered) == 1
+
+    async def test_an_install_is_accepted_again_once_the_last_one_ended(self, tunnel):
+        client, ws, install = tunnel
+        install.opened.set()
+        await asyncio.wait_for(client._handle_control(_install_now("u-1"), ws), 1)
+        await _wait_until(lambda: not client._update_proxy_tasks)
+
+        await asyncio.wait_for(client._handle_control(_install_now("u-2"), ws), 1)
+        await _wait_until(lambda: len(_control_replies(ws)) == 2)
+
+        assert [(r["request_id"], r["status"]) for r in _control_replies(ws)] == [
+            ("u-1", 200), ("u-2", 200),
+        ]
+        assert len(install.entered) == 2
+
+    async def test_stop_cancels_an_in_flight_install(self, tunnel):
+        client, ws, install = tunnel
+        await asyncio.wait_for(client._handle_control(_install_now("u-1"), ws), 1)
+        await _wait_until(lambda: len(install.entered) == 1)
+
+        await client.stop()
+
+        await _wait_until(lambda: install.cancelled == 1)
         assert _control_replies(ws) == []
 
 
