@@ -914,11 +914,11 @@ class CreateSessionViewModel @Inject constructor(
     private val customPathSuggestions = PathSuggestionsController(pathSuggestionRepository, viewModelScope)
     val customPathSuggestionState: StateFlow<PathSuggestionsUi> = customPathSuggestions.state
 
-    private val _navigateToSession = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    val navigateToSession: SharedFlow<String> = _navigateToSession.asSharedFlow()
+    private val _navigateToSession = Channel<String>(Channel.BUFFERED)
+    val navigateToSession: Flow<String> = _navigateToSession.receiveAsFlow()
 
-    private val _navigateToAutoScan = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    val navigateToAutoScan: SharedFlow<String> = _navigateToAutoScan.asSharedFlow()
+    private val _navigateToAutoScan = Channel<String>(Channel.BUFFERED)
+    val navigateToAutoScan: Flow<String> = _navigateToAutoScan.receiveAsFlow()
 
     private val _transientMessages = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val transientMessages: SharedFlow<String> = _transientMessages.asSharedFlow()
@@ -2190,7 +2190,7 @@ class CreateSessionViewModel @Inject constructor(
                 preferencesStore.setLastUsedWorkspaceName(workspaceName)
                 preferencesStore.setLastUsedAutoScanOptions(state.toAutoScanLaunchPrefs())
                 _uiState.update { it.copy(autoScanStarting = false) }
-                _navigateToAutoScan.tryEmit(workspaceName)
+                _navigateToAutoScan.trySend(workspaceName)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2234,7 +2234,7 @@ class CreateSessionViewModel @Inject constructor(
                 preferencesStore.setLastUsedWorkspaceName(workspaceName)
                 preferencesStore.setLastUsedAutoScanOptions(state.toAutoScanLaunchPrefs())
                 _uiState.update { it.copy(autoScanStarting = false) }
-                _navigateToAutoScan.tryEmit(workspaceName)
+                _navigateToAutoScan.trySend(workspaceName)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -3297,7 +3297,7 @@ class CreateSessionViewModel @Inject constructor(
                 }
                 preferencesStore.setLastUsedSessionId(response.session_id)
                 _uiState.update { it.copy(submitting = false) }
-                _navigateToSession.tryEmit(response.session_id)
+                _navigateToSession.trySend(response.session_id)
             } catch (e: Exception) {
                 if (e is ApiException && isCodexAuthRequired(e.errorBody)) {
                     // Codex is installed but not signed in: prompt for an API key

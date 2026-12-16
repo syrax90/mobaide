@@ -77,7 +77,7 @@ import org.junit.Test
  * (WorkspaceSelect -> ModePick -> StandardConfig / AutoScanConfig), worktree
  * clamping when the selected workspace is non-git, the `submit()` ->
  * [CreateSessionRequest] payload shape, the AutoScan preset defaults, the
- * navigation SharedFlow emissions on success, and the error state on
+ * one-shot navigation events on success, and the error state on
  * repository failure.
  *
  * [MainDispatcherRule] installs a StandardTestDispatcher so that the two
@@ -323,6 +323,34 @@ class CreateSessionViewModelTest {
         coVerify(exactly = 1) { fx.prefs.setLastUsedClaudeOptions(any()) }
         coVerify(exactly = 1) { fx.prefs.setLastUsedSessionId("sess-123") }
         assertFalse(vm.uiState.value.submitting)
+    }
+
+    @Test
+    fun submit_answerArrivesWithNoCollector_isDeliveredOnceTheScreenCollectsAgain() = runTest {
+        val fx = newFixture()
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        coEvery { fx.sessionRepo.createSession(any()) } returns
+            SessionResponse(
+                session_id = "sess-rotated",
+                state = "starting",
+                created_at = "2026-04-11T00:00:00Z",
+            )
+
+        vm.selectWorkspace("alpha")
+        vm.selectStandardMode()
+        // No collector: the activity is being recreated when the create answers.
+        vm.submit()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.submitting)
+
+        vm.navigateToSession.test {
+            assertEquals("sess-rotated", awaitItem())
+            expectNoEvents()
+        }
+        vm.navigateToSession.test {
+            expectNoEvents()
+        }
     }
 
     @Test
@@ -884,6 +912,28 @@ class CreateSessionViewModelTest {
         coVerify(exactly = 1) { fx.prefs.setLastUsedAutoScanOptions(any()) }
         coVerify(exactly = 0) { fx.prefs.setLastUsedClaudeOptions(any()) }
         assertFalse(vm.uiState.value.autoScanStarting)
+    }
+
+    @Test
+    fun submitAutoScan_startedWithNoCollector_isDeliveredOnceTheScreenCollectsAgain() = runTest {
+        val fx = newFixture(autoScanPrompt = "seed")
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        coEvery { fx.autoScanRepo.startScan("alpha", any<ClaudeOptionsModel>()) } just Runs
+
+        vm.selectWorkspace("alpha")
+        vm.selectAutoScanMode()
+        vm.submitAutoScan()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.autoScanStarting)
+
+        vm.navigateToAutoScan.test {
+            assertEquals("alpha", awaitItem())
+            expectNoEvents()
+        }
+        vm.navigateToAutoScan.test {
+            expectNoEvents()
+        }
     }
 
     @Test
