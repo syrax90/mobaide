@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -51,6 +52,11 @@ WS_CLOSE_STREAM_DESYNC = 4013
 AGENT_UNINSTALL_TYPE = "agent_uninstall"
 
 
+# Bound on each send and close of an admin or teardown disconnect: a peer that
+# stopped reading holds both until TCP gives up, which takes minutes.
+_SEND_CLOSE_TIMEOUT_S = 5.0
+
+
 async def safe_send_reason_and_close(
     websocket: WebSocket, code: int, reason_code: str
 ) -> None:
@@ -59,16 +65,33 @@ async def safe_send_reason_and_close(
     Both the send and the close are wrapped in try/except so an
     already-closed or never-accepted socket is a no-op rather than a
     raise (FastAPI issue #4672 — receiving a ``WebSocketDisconnect``
-    on an already-closed socket is a known footgun).
+    on an already-closed socket is a known footgun). Each has a time limit,
+    so a peer that stopped reading cannot hold up the caller.
     """
     try:
-        await websocket.send_text(json.dumps({"reason": reason_code}))
+        await asyncio.wait_for(
+            websocket.send_text(json.dumps({"reason": reason_code})),
+            timeout=_SEND_CLOSE_TIMEOUT_S,
+        )
     except Exception:
         pass
     try:
-        await websocket.close(code=code, reason=reason_code)
+        await asyncio.wait_for(
+            websocket.close(code=code, reason=reason_code),
+            timeout=_SEND_CLOSE_TIMEOUT_S,
+        )
     except Exception:
         pass
+
+
+async def _close_all(
+    clients: Iterable[MobileClient | UserClient], code: int, reason_code: str
+) -> None:
+    """Close the sockets in parallel, so one stalled peer delays none of the rest."""
+    await asyncio.gather(*(
+        safe_send_reason_and_close(client.websocket, code, reason_code)
+        for client in clients
+    ))
 
 
 def try_enqueue_control(
@@ -420,10 +443,7 @@ class RoutingTable:
         that were closed (zero when the user has no live sessions).
         """
         clients = self._user_clients.pop(user_id, set())
-        for client in clients:
-            await safe_send_reason_and_close(
-                client.websocket, code, reason_code
-            )
+        await _close_all(clients, code, reason_code)
         if clients:
             logger.info(
                 "routing.user_clients_disconnected user_id=%s count=%d "
@@ -464,8 +484,7 @@ class RoutingTable:
         user_clients.difference_update(users)
         if not user_clients:
             self._user_clients.pop(user_id, None)
-        for client in [*mobiles, *users]:
-            await safe_send_reason_and_close(client.websocket, code, reason_code)
+        await _close_all([*mobiles, *users], code, reason_code)
         closed = len(mobiles) + len(users)
         if closed:
             logger.info(
@@ -503,18 +522,29 @@ class RoutingTable:
         if conn is None:
             return 0
         mobiles = self.unregister_agent(agent_id, conn.conn_id)
+        await asyncio.gather(
+            self._close_agent_socket(
+                conn, code, agent_reason_code or reason_code, agent_control
+            ),
+            _close_all(mobiles, code, reason_code),
+        )
+        return 1 + len(mobiles)
+
+    @staticmethod
+    async def _close_agent_socket(
+        conn: AgentConnection,
+        code: int,
+        reason_code: str,
+        agent_control: dict | None,
+    ) -> None:
         if agent_control is not None:
             try:
-                await conn.websocket.send_bytes(
-                    encode(CH_CONTROL, "", json.dumps(agent_control).encode())
+                await asyncio.wait_for(
+                    conn.websocket.send_bytes(
+                        encode(CH_CONTROL, "", json.dumps(agent_control).encode())
+                    ),
+                    timeout=_SEND_CLOSE_TIMEOUT_S,
                 )
             except Exception:
                 pass
-        await safe_send_reason_and_close(
-            conn.websocket, code, agent_reason_code or reason_code
-        )
-        for client in mobiles:
-            await safe_send_reason_and_close(
-                client.websocket, code, reason_code
-            )
-        return 1 + len(mobiles)
+        await safe_send_reason_and_close(conn.websocket, code, reason_code)

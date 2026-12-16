@@ -102,7 +102,7 @@ def notify_plaintext_streams(routing: RoutingTable, agent_id: str) -> None:
         )
 
 
-_strict_close_tasks: set[asyncio.Task] = set()
+_aside_close_tasks: set[asyncio.Task] = set()
 
 
 def close_plaintext_for_strict_agent(routing: RoutingTable, agent_id: str) -> int:
@@ -121,20 +121,25 @@ def close_plaintext_for_strict_agent(routing: RoutingTable, agent_id: str) -> in
     )
     notify_plaintext_streams(routing, agent_id)
     for client in clients:
-        task = asyncio.create_task(
-            _close_bounded(
-                client.websocket,
-                SECURE_CHANNEL_REQUIRED_CLOSE_CODE,
-                SECURE_CHANNEL_REQUIRED_REASON,
-            ),
-            name="relay-strict-close",
+        close_aside(
+            client.websocket,
+            SECURE_CHANNEL_REQUIRED_CLOSE_CODE,
+            SECURE_CHANNEL_REQUIRED_REASON,
         )
-        _strict_close_tasks.add(task)
-        task.add_done_callback(_strict_close_tasks.discard)
     return len(clients)
 
 
-async def _close_bounded(websocket: WebSocket, code: int, reason: str) -> None:
+def close_aside(websocket: WebSocket, code: int, reason: str) -> None:
+    """Run ``close_bounded`` as a background task the caller does not await."""
+    task = asyncio.create_task(
+        close_bounded(websocket, code, reason), name="relay-close-aside"
+    )
+    _aside_close_tasks.add(task)
+    task.add_done_callback(_aside_close_tasks.discard)
+
+
+async def close_bounded(websocket: WebSocket, code: int, reason: str) -> None:
+    """Close the socket, giving up after a time limit and on any error."""
     try:
         await asyncio.wait_for(
             websocket.close(code=code, reason=reason), timeout=_DESYNC_CLOSE_TIMEOUT_S

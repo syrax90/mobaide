@@ -29,6 +29,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from starlette.testclient import TestClient
 
+from central_server.relay import mobile_ws as relay_mobile_ws
 from central_server.relay.envelope import (
     CH_AUTOSCAN,
     CH_CONTROL,
@@ -310,12 +311,16 @@ class TestAgentOriginatedCloseAutoscan:
             "subscription_id": subscription_id,
             "reason": "capacity_reached",
         }
+        before = set(relay_mobile_ws._aside_close_tasks)
         await _handle_control_json(
             websocket=MagicMock(app=app),
             agent_id=agent_id,
             ctrl=ctrl,
             routing=app.state.routing,
         )
+        # The close runs aside the tunnel reader.
+        closes = relay_mobile_ws._aside_close_tasks - before
+        await asyncio.wait_for(asyncio.gather(*closes), 1.0)
 
         mobile_ws.close.assert_awaited_once()
         _args, kwargs = mobile_ws.close.await_args
@@ -323,3 +328,51 @@ class TestAgentOriginatedCloseAutoscan:
         assert kwargs.get("reason") == "capacity_reached"
 
         app.state.routing.unregister_mobile(agent_id, channel_key, client)
+
+    async def test_a_peer_that_stopped_reading_does_not_hold_up_the_tunnel_reader(
+        self, monkeypatch
+    ):
+        from central_server.relay.agent_ws import (
+            AUTOSCAN_DECLINED_CODE,
+            _handle_control_json,
+        )
+        from central_server.relay.routing import MobileClient, RoutingTable
+
+        monkeypatch.setattr(relay_mobile_ws, "_DESYNC_CLOSE_TIMEOUT_S", 0.05)
+        routing = RoutingTable()
+        closed: dict[str, tuple[int, str]] = {}
+
+        class _Socket:
+            def __init__(self, name: str, *, stalled: bool) -> None:
+                self.name, self.stalled = name, stalled
+
+            async def close(self, code: int, reason: str = "") -> None:
+                if self.stalled:
+                    await asyncio.Event().wait()
+                closed[self.name] = (code, reason)
+
+        for name, stalled in (("stalled", True), ("reading", False)):
+            routing.register_mobile(
+                "agent-1", "autoscan:sub-1",
+                MobileClient(device_id=name, websocket=_Socket(name, stalled=stalled)),
+            )
+        before = set(relay_mobile_ws._aside_close_tasks)
+
+        # Returns before any close has run: the reader awaits none of them.
+        await asyncio.wait_for(
+            _handle_control_json(
+                MagicMock(),
+                "agent-1",
+                {"type": "close_autoscan", "subscription_id": "sub-1",
+                 "reason": "capacity_reached"},
+                routing,
+            ),
+            1.0,
+        )
+        assert closed == {}
+
+        closes = relay_mobile_ws._aside_close_tasks - before
+        assert len(closes) == 2
+        await asyncio.wait_for(asyncio.gather(*closes), 1.0)
+        assert closed == {"reading": (AUTOSCAN_DECLINED_CODE, "capacity_reached")}
+        assert not relay_mobile_ws._aside_close_tasks & closes
