@@ -10,12 +10,15 @@ import com.mobaide.app.data.repository.ResetPasswordFailure
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -43,8 +46,10 @@ class ResetPasswordViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ResetPasswordUiState())
     val uiState: StateFlow<ResetPasswordUiState> = _uiState.asStateFlow()
 
-    private val _navEvents = MutableSharedFlow<ResetPasswordNavEvent>(extraBufferCapacity = 1)
-    val navEvents: SharedFlow<ResetPasswordNavEvent> = _navEvents.asSharedFlow()
+    // A Channel buffers the event while the screen is recreated (rotation, fold),
+    // where a SharedFlow with no collector would drop it.
+    private val _navEvents = Channel<ResetPasswordNavEvent>(Channel.BUFFERED)
+    val navEvents: Flow<ResetPasswordNavEvent> = _navEvents.receiveAsFlow()
 
     private val _errorEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val errorEvents: SharedFlow<String> = _errorEvents.asSharedFlow()
@@ -88,7 +93,7 @@ class ResetPasswordViewModel @Inject constructor(
             try {
                 authRepository.resetPassword(state.email, state.code, state.newPassword)
                 _uiState.update { it.copy(isLoading = false) }
-                _navEvents.tryEmit(ResetPasswordNavEvent.Success)
+                _navEvents.trySend(ResetPasswordNavEvent.Success)
             } catch (e: ResetPasswordFailure) {
                 _uiState.update { it.copy(isLoading = false) }
                 when (val reason = e.reason) {

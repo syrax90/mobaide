@@ -14,12 +14,15 @@ import com.mobaide.app.data.repository.AuthResult
 import com.mobaide.app.data.repository.LoginRateLimitedException
 import com.mobaide.app.data.repository.loginRateLimitedMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -47,8 +50,10 @@ class LoginViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(LoginUiState())
     val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
 
-    private val _navEvents = MutableSharedFlow<LoginNavEvent>(extraBufferCapacity = 1)
-    val navEvents: SharedFlow<LoginNavEvent> = _navEvents.asSharedFlow()
+    // A Channel buffers the event while the screen is recreated (rotation, fold),
+    // where a SharedFlow with no collector would drop it.
+    private val _navEvents = Channel<LoginNavEvent>(Channel.BUFFERED)
+    val navEvents: Flow<LoginNavEvent> = _navEvents.receiveAsFlow()
 
     // One-shot error channel so duplicate error messages still trigger the snackbar.
     private val _errorEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
@@ -98,6 +103,7 @@ class LoginViewModel @Inject constructor(
 
     fun loginWithPassword() {
         val state = _uiState.value
+        if (state.isLoading) return
         if (state.email.isBlank() || state.password.isBlank()) {
             emitError("Email and password are required")
             return
@@ -110,9 +116,9 @@ class LoginViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = false) }
                 when (result) {
                     is AuthResult.Success ->
-                        _navEvents.tryEmit(LoginNavEvent.Success(result.email))
+                        _navEvents.trySend(LoginNavEvent.Success(result.email))
                     is AuthResult.VerificationRequired ->
-                        _navEvents.tryEmit(LoginNavEvent.VerificationRequired(result.email))
+                        _navEvents.trySend(LoginNavEvent.VerificationRequired(result.email))
                 }
             } catch (e: AdminLoginNotSupportedException) {
                 emitError(ADMIN_LOGIN_USER_MESSAGE)
@@ -159,9 +165,9 @@ class LoginViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = false) }
                 when (result) {
                     is AuthResult.Success ->
-                        _navEvents.tryEmit(LoginNavEvent.Success(result.email))
+                        _navEvents.trySend(LoginNavEvent.Success(result.email))
                     is AuthResult.VerificationRequired ->
-                        _navEvents.tryEmit(LoginNavEvent.VerificationRequired(result.email))
+                        _navEvents.trySend(LoginNavEvent.VerificationRequired(result.email))
                 }
             } catch (e: AdminLoginNotSupportedException) {
                 emitError(ADMIN_LOGIN_USER_MESSAGE)

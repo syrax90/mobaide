@@ -393,4 +393,49 @@ class RegisterViewModelTest {
         assertNull(vm.uiState.value.error)
         assertEquals("alice@example.com", vm.uiState.value.email)
     }
+
+    // ---- In-flight guard / buffered nav event ------------------------------
+
+    @Test
+    fun register_whileRequestInFlight_secondCallDoesNotHitRepositoryAgain() = runTest {
+        val vm = primed(RegisterViewModel(authRepository))
+        val gate = CompletableDeferred<Unit>()
+        coEvery {
+            authRepository.register("alice@example.com", "secret-pass")
+        } coAnswers {
+            gate.await()
+            AuthResult.VerificationRequired("alice@example.com")
+        }
+
+        vm.register()
+        runCurrent()
+        assertTrue(vm.uiState.value.isLoading)
+
+        // IME Done on the confirm-password field while the first request runs.
+        vm.register()
+        runCurrent()
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { authRepository.register("alice@example.com", "secret-pass") }
+        assertFalse(vm.uiState.value.isLoading)
+    }
+
+    @Test
+    fun register_navEventSentBeforeAnyCollector_isDeliveredToLaterCollector() = runTest {
+        val vm = primed(RegisterViewModel(authRepository))
+        coEvery {
+            authRepository.register("alice@example.com", "secret-pass")
+        } returns AuthResult.VerificationRequired("alice@example.com")
+
+        // No collector while the request completes (screen being recreated).
+        vm.register()
+        advanceUntilIdle()
+
+        vm.navEvents.test {
+            assertEquals(RegisterNavEvent.VerificationRequired("alice@example.com"), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
 }
