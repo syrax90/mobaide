@@ -41,8 +41,10 @@ from .routing import (
     WS_CLOSE_STREAM_DESYNC,
     MobileClient,
     RoutingTable,
+    close_quietly,
     safe_send_reason_and_close,
     try_enqueue_control,
+    wait_close_bounded,
 )
 
 logger = logging.getLogger(__name__)
@@ -139,13 +141,10 @@ def close_aside(websocket: WebSocket, code: int, reason: str) -> None:
 
 
 async def close_bounded(websocket: WebSocket, code: int, reason: str) -> None:
-    """Close the socket, giving up after a time limit and on any error."""
-    try:
-        await asyncio.wait_for(
-            websocket.close(code=code, reason=reason), timeout=_DESYNC_CLOSE_TIMEOUT_S
-        )
-    except Exception:
-        pass
+    """Close the socket; wait at most ``_DESYNC_CLOSE_TIMEOUT_S`` for it."""
+    await wait_close_bounded(
+        close_quietly(websocket, code, reason), _DESYNC_CLOSE_TIMEOUT_S
+    )
 
 
 def _unregister_plaintext(
@@ -520,22 +519,16 @@ async def _close_desynced(
             client.send_queue.get_nowait()
         except asyncio.QueueEmpty:
             break
-    try:
-        await asyncio.wait_for(
-            websocket.close(
-                code=WS_CLOSE_STREAM_DESYNC, reason="Stream desynchronized"
-            ),
-            timeout=_DESYNC_CLOSE_TIMEOUT_S,
-        )
-    except asyncio.TimeoutError:
+    closed = await wait_close_bounded(
+        close_quietly(websocket, WS_CLOSE_STREAM_DESYNC, "Stream desynchronized"),
+        _DESYNC_CLOSE_TIMEOUT_S,
+    )
+    if not closed:
         logger.warning(
             "relay.stream_desync.close_timeout device=%s session=%s",
             client.device_id,
             session_id,
         )
-    except Exception:
-        # Already closed by the peer; same as safe_send_reason_and_close.
-        pass
 
 
 async def _mobile_reader(websocket: WebSocket, client: MobileClient) -> None:

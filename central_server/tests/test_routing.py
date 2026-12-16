@@ -461,7 +461,7 @@ class _StalledWs:
         self.events.append(("close", (code, reason)))
 
 
-async def _until_closed(ws: _RecordingWs) -> None:
+async def _until_closed(ws: _RecordingWs | _StalledWs) -> None:
     for _ in range(200):
         if any(kind == "close" for kind, _ in ws.events):
             return
@@ -471,31 +471,39 @@ async def _until_closed(ws: _RecordingWs) -> None:
 
 class TestStalledPeer:
     """A peer that stopped reading holds a send or a close until TCP gives
-    up. Each send and close is bounded, and the admin disconnects close their
-    sockets side by side, so one such peer delays none of the others."""
+    up. A disconnect waits for it only up to a bound, the frames still go out
+    once the peer reads again, and the admin disconnects close their sockets
+    side by side, so one such peer delays none of the others."""
 
-    async def test_send_and_close_each_give_up_after_the_bound(self, monkeypatch):
+    async def test_the_caller_returns_at_the_bound_and_the_frames_go_out_later(
+        self, monkeypatch
+    ):
         monkeypatch.setattr(routing_mod, "_SEND_CLOSE_TIMEOUT_S", 0.01)
         stalled = _StalledWs()
 
         await asyncio.wait_for(
             safe_send_reason_and_close(stalled, 4010, "admin_revoked"), 1.0
         )
-
         assert stalled.events == []
 
-    async def test_a_stalled_send_still_lets_the_close_go_out(self, monkeypatch):
-        monkeypatch.setattr(routing_mod, "_SEND_CLOSE_TIMEOUT_S", 0.01)
+        # The peer reads again: a close cancelled at the bound would leave a
+        # revoked device with a live socket and no routing entry.
+        stalled.release.set()
+        await _until_closed(stalled)
+        assert stalled.events == [
+            ("text", json.dumps({"reason": "admin_revoked"})),
+            ("close", (4010, "admin_revoked")),
+        ]
+
+    async def test_a_failed_send_still_lets_the_close_go_out(self):
         ws = _RecordingWs()
 
-        async def stalled_send(data: str) -> None:
-            await asyncio.Event().wait()
+        async def failed_send(data: str) -> None:
+            raise RuntimeError("socket already gone")
 
-        ws.send_text = stalled_send
+        ws.send_text = failed_send
 
-        await asyncio.wait_for(
-            safe_send_reason_and_close(ws, 4010, "admin_revoked"), 1.0
-        )
+        await safe_send_reason_and_close(ws, 4010, "admin_revoked")
 
         assert ws.events == [("close", (4010, "admin_revoked"))]
 
@@ -593,7 +601,9 @@ class TestStalledPeer:
 
         count = await asyncio.wait_for(
             routing.disconnect_agent(
-                "a1", agent_control={"type": "agent_uninstall"}
+                "a1",
+                agent_control={"type": "agent_uninstall"},
+                agent_reason_code="agent_uninstalled",
             ),
             1.0,
         )
@@ -601,3 +611,16 @@ class TestStalledPeer:
         assert count == 2
         assert routing.is_agent_online("a1") is False
         assert routing.get_all_mobile_for_agent("a1") == []
+        assert agent.events == mobile.events == []
+
+        # Both peers read again: every frame still goes out, in order.
+        agent.release.set()
+        mobile.release.set()
+        await _until_closed(agent)
+        await _until_closed(mobile)
+        assert [kind for kind, _ in agent.events] == ["bytes", "text", "close"]
+        assert agent.events[-1] == ("close", (4010, "agent_uninstalled"))
+        assert mobile.events == [
+            ("text", json.dumps({"reason": "admin_revoked"})),
+            ("close", (4010, "admin_revoked")),
+        ]

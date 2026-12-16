@@ -9,9 +9,10 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Iterable
+from collections.abc import Coroutine, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import WebSocket
 
@@ -52,9 +53,46 @@ WS_CLOSE_STREAM_DESYNC = 4013
 AGENT_UNINSTALL_TYPE = "agent_uninstall"
 
 
-# Bound on each send and close of an admin or teardown disconnect: a peer that
-# stopped reading holds both until TCP gives up, which takes minutes.
+# How long a disconnect waits for its frames: a peer that stopped reading holds
+# a send or a close until TCP gives up, which takes minutes.
 _SEND_CLOSE_TIMEOUT_S = 5.0
+
+_late_closes: set[asyncio.Task] = set()
+
+
+async def wait_close_bounded(close: Coroutine[Any, Any, None], timeout: float) -> bool:
+    """Wait up to ``timeout`` for ``close``; return False when the time ran out.
+
+    The close is not cancelled at the limit: it goes on in the background, so
+    a peer that reads again still gets the close and its endpoint ends. A
+    cancelled close would leave that socket open with no routing entry.
+    ``close`` must not raise.
+    """
+    task = asyncio.ensure_future(close)
+    _late_closes.add(task)
+    task.add_done_callback(_late_closes.discard)
+    try:
+        await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+    except TimeoutError:
+        return False
+    return True
+
+
+async def close_quietly(websocket: WebSocket, code: int, reason: str) -> None:
+    try:
+        await websocket.close(code=code, reason=reason)
+    except Exception:
+        pass
+
+
+async def _send_reason_and_close(
+    websocket: WebSocket, code: int, reason_code: str
+) -> None:
+    try:
+        await websocket.send_text(json.dumps({"reason": reason_code}))
+    except Exception:
+        pass
+    await close_quietly(websocket, code, reason_code)
 
 
 async def safe_send_reason_and_close(
@@ -65,23 +103,12 @@ async def safe_send_reason_and_close(
     Both the send and the close are wrapped in try/except so an
     already-closed or never-accepted socket is a no-op rather than a
     raise (FastAPI issue #4672 — receiving a ``WebSocketDisconnect``
-    on an already-closed socket is a known footgun). Each has a time limit,
-    so a peer that stopped reading cannot hold up the caller.
+    on an already-closed socket is a known footgun). The caller waits at
+    most ``_SEND_CLOSE_TIMEOUT_S``; the close goes on after that.
     """
-    try:
-        await asyncio.wait_for(
-            websocket.send_text(json.dumps({"reason": reason_code})),
-            timeout=_SEND_CLOSE_TIMEOUT_S,
-        )
-    except Exception:
-        pass
-    try:
-        await asyncio.wait_for(
-            websocket.close(code=code, reason=reason_code),
-            timeout=_SEND_CLOSE_TIMEOUT_S,
-        )
-    except Exception:
-        pass
+    await wait_close_bounded(
+        _send_reason_and_close(websocket, code, reason_code), _SEND_CLOSE_TIMEOUT_S
+    )
 
 
 async def _close_all(
@@ -537,14 +564,14 @@ class RoutingTable:
         reason_code: str,
         agent_control: dict | None,
     ) -> None:
-        if agent_control is not None:
-            try:
-                await asyncio.wait_for(
-                    conn.websocket.send_bytes(
+        async def control_then_close() -> None:
+            if agent_control is not None:
+                try:
+                    await conn.websocket.send_bytes(
                         encode(CH_CONTROL, "", json.dumps(agent_control).encode())
-                    ),
-                    timeout=_SEND_CLOSE_TIMEOUT_S,
-                )
-            except Exception:
-                pass
-        await safe_send_reason_and_close(conn.websocket, code, reason_code)
+                    )
+                except Exception:
+                    pass
+            await _send_reason_and_close(conn.websocket, code, reason_code)
+
+        await wait_close_bounded(control_then_close(), _SEND_CLOSE_TIMEOUT_S)

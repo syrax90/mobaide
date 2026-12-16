@@ -441,17 +441,23 @@ class TestAgentApprovalTicketsHandshake:
 
 
 class _PeerSocket:
-    """A mobile or user socket; a stalled one never finishes a close, as a
-    peer that stopped reading."""
+    """A mobile or user socket; a stalled one finishes a close only once
+    released, as a peer that stopped reading and then reads again."""
 
     def __init__(self, *, stalled: bool = False) -> None:
         self.stalled = stalled
+        self.release = asyncio.Event()
         self.closed: tuple[int, str] | None = None
 
     async def close(self, code: int, reason: str = "") -> None:
         if self.stalled:
-            await asyncio.Event().wait()
+            await self.release.wait()
         self.closed = (code, reason)
+
+
+async def _until_peer_closed(peer: _PeerSocket) -> None:
+    while peer.closed is None:
+        await asyncio.sleep(0.01)
 
 
 def _status_notices(user_client: UserClient) -> list[dict]:
@@ -515,6 +521,11 @@ class TestTunnelTeardown:
         assert await _last_seen(app, viewer_user["id"], agent_id) == (
             conn.last_heartbeat.isoformat()
         )
+
+        # The close outlived the bound: the phone still gets it once it reads.
+        stalled.release.set()
+        await asyncio.wait_for(_until_peer_closed(stalled), 1.0)
+        assert stalled.closed == (WS_CLOSE_AGENT_TRANSIENT_OFFLINE, "Agent disconnected")
 
 
 class TestHandshakeFailureAfterRegistration:
