@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -26,6 +27,8 @@ from mobaide.linear.models import (
 )
 from mobaide.linear.scanner import AutoScanInstance
 from mobaide.linear.sources import ScanIssue
+
+from .git_repo_support import init_repo, requires_git, run_git_sync
 
 
 def _make_config(tmp_path, *, auto_remove_worktrees: bool = True) -> AutoScanConfig:
@@ -946,6 +949,39 @@ class TestWorktreeCleanup:
         await inst._cleanup_completed_worktrees()
 
         assert await inst._workitems_store.count() == 1
+
+    @requires_git
+    @pytest.mark.asyncio
+    async def test_cleanup_drops_item_whose_worktree_git_no_longer_knows(self, tmp_path):
+        """Regression: a worktree folder deleted by hand and then pruned made
+        ``git worktree remove`` fail on every cycle, so the item was never
+        dropped."""
+        from mobaide.linear.workitems import ActiveWorkItem, now_iso_utc
+        from mobaide.linear.worktree import WorktreeManager
+
+        repo = init_repo(Path(tmp_path / "repo").as_posix())
+        linked = Path(tmp_path / "worktrees" / "cla-11").as_posix()
+        run_git_sync(repo, "worktree", "add", "-q", "-b", "cla-11", linked)
+        shutil.rmtree(linked)
+        run_git_sync(repo, "worktree", "prune")
+
+        client = AsyncMock()
+        client.get_issue_state.return_value = IssueState(id="state-done", name="Done")
+        wt_mgr = WorktreeManager(
+            worktrees_dir=str(tmp_path / "worktrees"),
+            legacy_worktree_base="mobaide_worktree",
+            branch_prefix="feature/mobaide",
+            main_branch="main",
+        )
+        inst = _make_instance(tmp_path, client=client, worktree_mgr=wt_mgr)
+        await inst._workitems_store.write([ActiveWorkItem(
+            id="CLA-11", uuid="uuid-11", slug="cla-11",
+            worktree_path=linked, project_root=repo, added_at=now_iso_utc(),
+        )])
+
+        await inst._cleanup_completed_worktrees()
+
+        assert await inst._workitems_store.count() == 0
 
     @pytest.mark.asyncio
     async def test_scan_once_skips_cleanup_when_auto_remove_disabled(self, tmp_path):

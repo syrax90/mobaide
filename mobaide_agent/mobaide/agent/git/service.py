@@ -606,6 +606,10 @@ async def _delete_one(
                     kind=item.kind, target=item.worktree_path, ok=False,
                     error=_worktree_error_code(exc), error_detail=exc.stderr,
                 ), False
+        else:
+            # git still registers a worktree whose folder was deleted by hand
+            # and refuses to delete its branch until the registration is pruned.
+            await ctx.manager.prune_worktrees(ctx.workspace_root)
         try:
             await ctx.manager.delete_branch(
                 ctx.workspace_root, item.branch, force=item.force,

@@ -865,11 +865,46 @@ class WorktreeManager:
         async with self._lock_for(workspace_root):
             rc, _, stderr = await _run_git(*args, cwd=workspace_root)
             if rc != 0:
+                # A folder deleted by hand whose registration git has since
+                # pruned leaves nothing to remove; failing here would keep the
+                # work item and retry it every cycle.
+                if await self._worktree_gone(workspace_root, path):
+                    logger.info("Worktree already removed: %s", path)
+                    return True
                 logger.error("Failed to remove worktree %s: %s", path, stderr.strip())
                 return False
             logger.info("Worktree removed: %s", path)
             audit_event("audit.worktree.removed", target=path, outcome="ok")
             return True
+
+    async def _worktree_gone(self, workspace_root: str, path: str) -> bool:
+        """True when ``path`` is missing on disk and git no longer lists it.
+
+        A failed listing counts as not gone, so the caller keeps today's
+        retry. ``_same_dir`` cannot compare a missing path.
+        """
+        if os.path.lexists(path):
+            return False
+        try:
+            worktrees = await self.list_worktrees(workspace_root)
+        except RuntimeError as exc:
+            logger.warning("Could not list worktrees of %s: %s", workspace_root, exc)
+            return False
+        target = _canonical_root(path)
+        return all(_canonical_root(wt.path) != target for wt in worktrees)
+
+    async def prune_worktrees(self, workspace_root: str) -> None:
+        """Drop the registrations of linked worktrees whose folder is gone.
+
+        git refuses to delete a branch that a registered worktree still holds,
+        even after that worktree's folder was deleted by hand. Never raises.
+        """
+        async with self._lock_for(workspace_root):
+            rc, _, stderr = await _run_git("worktree", "prune", cwd=workspace_root)
+            if rc != 0:
+                logger.warning(
+                    "git worktree prune failed in %s: %s", workspace_root, stderr.strip(),
+                )
 
     async def list_branches(self, workspace_root: str) -> list[BranchInfo]:
         """Enumerate local branches via ``git for-each-ref refs/heads/``."""
