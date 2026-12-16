@@ -224,6 +224,7 @@ class TerminalSession:
         self._scrollback: collections.deque[bytes] = collections.deque(
             maxlen=config.scrollback_size,
         )
+        self._scrollback_bytes = 0
         # Raw byte ring for binary-WS replay on reconnect.
         self._ring = bytearray()
         self._ring_cap = config.ring_buffer_bytes
@@ -466,7 +467,7 @@ class TerminalSession:
         if self._status_tap is not None and self._status_gate is not None:
             for report in self._status_tap.feed(data):
                 self._status_gate.handle(report)
-        self._scrollback.append(data)
+        self._append_scrollback(data)
         self._append_ring(data)
         self._startup_output_bytes += len(data)
         if (
@@ -585,6 +586,19 @@ class TerminalSession:
                 self.session_id,
                 exc,
             )
+
+    def _append_scrollback(self, data: bytes) -> None:
+        # Bounded by bytes as well as by count: at 4 KiB per read the count
+        # cap alone lets one session hold ~40 MB the ring already covers.
+        sb = self._scrollback
+        if sb.maxlen == 0:
+            return
+        if len(sb) == sb.maxlen:
+            self._scrollback_bytes -= len(sb[0])
+        sb.append(data)
+        self._scrollback_bytes += len(data)
+        while self._scrollback_bytes > self._ring_cap and len(sb) > 1:
+            self._scrollback_bytes -= len(sb.popleft())
 
     def _append_ring(self, data: bytes) -> None:
         # Scrub terminal query/response bytes in-line so the ring is always
