@@ -85,7 +85,13 @@ class IssueSource(Protocol):
 
 
 class LinearIssueSource:
-    """Issues assigned to the Linear API key's user, matched by state and label."""
+    """Issues assigned to the Linear API key's user, matched by state and label.
+
+    Taking an issue moves it to ``active_state`` and removes
+    ``removal_label``, so it stops matching. When neither step takes it out
+    of the filter, the issue would match again on every cycle; it is then
+    skipped until the scan restarts.
+    """
 
     kind = "linear"
     label = "Linear"
@@ -93,6 +99,7 @@ class LinearIssueSource:
     def __init__(self, client: LinearApiClient, filter_cfg: AutoScanFilter) -> None:
         self._client = client
         self.filter = filter_cfg
+        self._stuck: set[str] = set()
 
     async def connect(self) -> str:
         try:
@@ -113,13 +120,14 @@ class LinearIssueSource:
 
     async def fetch(self) -> list[ScanIssue]:
         issues = await self._client.get_auto_scan_issues(self.filter)
-        return [ScanIssue.from_linear(issue) for issue in issues]
+        return [ScanIssue.from_linear(issue) for issue in issues if issue.id not in self._stuck]
 
     async def claim(self, issue: ScanIssue, emit: EmitStep) -> None:
         raw = issue.raw
         assert isinstance(raw, LinearIssue)
         target_state_name = self.filter.active_state
         target_state = next((s for s in raw.team_states if s.name == target_state_name), None)
+        state_moved = False
         emit(issue, "state_update", "started", None)
         if target_state is None:
             emit(
@@ -128,28 +136,46 @@ class LinearIssueSource:
             )
         else:
             try:
-                ok = await self._client.update_issue_state(raw.id, target_state.id)
+                state_moved = bool(await self._client.update_issue_state(raw.id, target_state.id))
                 emit(
-                    issue, "state_update", "ok" if ok else "failed",
-                    None if ok else "Linear API returned failure",
+                    issue, "state_update", "ok" if state_moved else "failed",
+                    None if state_moved else "Linear API returned failure",
                 )
             except Exception as exc:
                 emit(issue, "state_update", "failed", str(exc))
 
         removal_name = self.filter.removal_label
         auto_label = next((l for l in raw.labels if l.name == removal_name), None)
+        label_removed = False
         emit(issue, "label_removal", "started", None)
+        status = "ok"
+        error: str | None = None
         if auto_label is None:
-            emit(
-                issue, "label_removal", "ok",
-                f"label '{removal_name}' not present on issue",
-            )
+            error = f"label '{removal_name}' not present on issue"
         else:
             try:
-                await self._client.remove_issue_label(raw.id, auto_label.id)
-                emit(issue, "label_removal", "ok", None)
+                label_removed = bool(await self._client.remove_issue_label(raw.id, auto_label.id))
+                if not label_removed:
+                    status, error = "failed", "Linear API returned failure"
             except Exception as exc:
-                emit(issue, "label_removal", "failed", str(exc))
+                status, error = "failed", str(exc)
+        removed_id = auto_label.id if label_removed and auto_label is not None else None
+        if self._still_matches(raw, state_moved, removed_id):
+            self._stuck.add(raw.id)
+            note = "this scan will not take the issue again"
+            error = f"{error}; {note}" if error else note
+        emit(issue, "label_removal", status, error)
+
+    def _still_matches(
+        self, raw: LinearIssue, state_moved: bool, removed_label_id: str | None,
+    ) -> bool:
+        if state_moved and self.filter.active_state not in self.filter.state_names:
+            return False
+        return any(
+            label.name in self.filter.label_names
+            for label in raw.labels
+            if label.id != removed_label_id
+        )
 
     async def is_done(self, item: ActiveWorkItem) -> bool | None:
         state = await self._client.get_issue_state(item.uuid)

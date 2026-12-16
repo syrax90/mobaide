@@ -1605,3 +1605,184 @@ class TestAutoScanTerminalSize:
         call = sess_mgr.create_session.await_args
         spawned: SessionConfig = call.args[0] if call.args else call.kwargs["config"]
         assert (spawned.rows, spawned.cols) == expected
+
+
+class TestFailedClaimIsNotTakenAgain:
+    """A claim that leaves the issue in the trigger filter would start a new
+    agent in the same worktree on every cycle; the scan skips such an issue
+    until it restarts. A claim that takes the issue out of the filter does
+    not mark it."""
+
+    NOTE = "this scan will not take the issue again"
+
+    @staticmethod
+    def _client(issue: LinearIssue, *, state_result: Any, label_result: Any) -> AsyncMock:
+        client = AsyncMock()
+        client.get_auto_scan_issues.return_value = [issue]
+        client.get_issue_state.return_value = None
+        if isinstance(state_result, Exception):
+            client.update_issue_state.side_effect = state_result
+        else:
+            client.update_issue_state.return_value = state_result
+        if isinstance(label_result, Exception):
+            client.remove_issue_label.side_effect = label_result
+        else:
+            client.remove_issue_label.return_value = label_result
+        return client
+
+    @staticmethod
+    def _instance(tmp_path, client, auto_scan_filter: AutoScanFilter | None = None):
+        sess_mgr = AsyncMock()
+        sess_mgr.create_session.return_value = MagicMock(pid=1)
+        inst = _make_instance(
+            tmp_path,
+            client=client,
+            session_manager=sess_mgr,
+            launcher=_launcher_with_worktree(str(tmp_path / "worktree")),
+            workspace_config=_make_workspace_config(
+                tmp_path, auto_scan_filter=auto_scan_filter,
+            ),
+        )
+        return inst, sess_mgr
+
+    @staticmethod
+    def _label_removal_result(inst) -> tuple[str, str | None]:
+        events = [
+            e.payload for e in inst._recent_events
+            if e.type == "issue" and e.payload["step"] == "label_removal"
+            and e.payload["status"] != "started"
+        ]
+        assert len(events) == 1
+        return events[0]["status"], events[0]["error"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("state_result", "label_result"),
+        [
+            pytest.param(RuntimeError("Linear down"), RuntimeError("label gone"), id="both_raise"),
+            pytest.param(False, RuntimeError("label gone"), id="state_refused_label_raises"),
+        ],
+    )
+    async def test_issue_whose_claim_fails_is_not_taken_on_the_next_cycle(
+        self, tmp_path, state_result, label_result,
+    ):
+        client = self._client(_make_issue(), state_result=state_result, label_result=label_result)
+        inst, sess_mgr = self._instance(tmp_path, client)
+
+        await inst._scan_once()
+        status, error = self._label_removal_result(inst)
+        assert status == "failed"
+        assert error == f"label gone; {self.NOTE}"
+
+        await inst._scan_once()
+
+        assert client.get_auto_scan_issues.await_count == 2
+        assert client.update_issue_state.await_count == 1
+        assert client.remove_issue_label.await_count == 1
+        assert sess_mgr.create_session.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_stuck_issue_is_taken_again_after_the_scan_restarts(self, tmp_path):
+        client = self._client(
+            _make_issue(), state_result=RuntimeError("Linear down"),
+            label_result=RuntimeError("label gone"),
+        )
+        first, _ = self._instance(tmp_path, client)
+        await first._scan_once()
+        await first._scan_once()
+        assert client.update_issue_state.await_count == 1
+
+        restarted, sess_mgr = self._instance(tmp_path, client)
+        await restarted._scan_once()
+
+        assert client.update_issue_state.await_count == 2
+        assert sess_mgr.create_session.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_issue_whose_claim_succeeds_is_processed_and_not_marked(self, tmp_path):
+        client = self._client(_make_issue(), state_result=True, label_result=True)
+        inst, sess_mgr = self._instance(tmp_path, client)
+
+        await inst._scan_once()
+        assert self._label_removal_result(inst) == ("ok", None)
+        assert sess_mgr.create_session.await_count == 1
+
+        # Linear still reports it (a user reset it): the scan takes it again.
+        await inst._scan_once()
+        assert client.update_issue_state.await_count == 2
+        assert sess_mgr.create_session.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("state_result", "label_result"),
+        [
+            pytest.param(True, RuntimeError("label gone"), id="state_moved_out"),
+            pytest.param(False, True, id="trigger_label_removed"),
+            pytest.param(RuntimeError("Linear down"), True, id="state_raises_label_removed"),
+        ],
+    )
+    async def test_one_step_that_takes_the_issue_out_of_the_filter_is_enough(
+        self, tmp_path, state_result, label_result,
+    ):
+        client = self._client(_make_issue(), state_result=state_result, label_result=label_result)
+        inst, _ = self._instance(tmp_path, client)
+
+        await inst._scan_once()
+        _, error = self._label_removal_result(inst)
+        assert error is None or self.NOTE not in error
+
+        await inst._scan_once()
+        assert client.update_issue_state.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_another_trigger_label_keeps_the_issue_in_the_filter(self, tmp_path):
+        issue = _make_issue()
+        issue.labels.append(IssueLabel(id="label-agent", name="Agent"))
+        client = self._client(issue, state_result=False, label_result=True)
+        inst, _ = self._instance(
+            tmp_path, client,
+            AutoScanFilter(label_names=["AutoPipeline", "Agent"]),
+        )
+
+        await inst._scan_once()
+        assert self._label_removal_result(inst) == ("ok", self.NOTE)
+
+        await inst._scan_once()
+        assert client.update_issue_state.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_missing_removal_label_note_is_extended(self, tmp_path):
+        issue = _make_issue()
+        issue.labels[:] = [IssueLabel(id="label-agent", name="Agent")]
+        client = self._client(issue, state_result=RuntimeError("Linear down"), label_result=True)
+        inst, _ = self._instance(
+            tmp_path, client,
+            AutoScanFilter(label_names=["AutoPipeline", "Agent"]),
+        )
+
+        await inst._scan_once()
+
+        assert self._label_removal_result(inst) == (
+            "ok", f"label 'AutoPipeline' not present on issue; {self.NOTE}",
+        )
+        client.remove_issue_label.assert_not_awaited()
+        await inst._scan_once()
+        assert client.update_issue_state.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_active_state_inside_the_trigger_states_does_not_take_the_issue_out(
+        self, tmp_path,
+    ):
+        client = self._client(
+            _make_issue(), state_result=True, label_result=RuntimeError("label gone"),
+        )
+        inst, _ = self._instance(
+            tmp_path, client,
+            AutoScanFilter(state_names=["Proposals", "In Progress"]),
+        )
+
+        await inst._scan_once()
+        assert self._label_removal_result(inst) == ("failed", f"label gone; {self.NOTE}")
+
+        await inst._scan_once()
+        assert client.update_issue_state.await_count == 1
