@@ -1,10 +1,33 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { stubLocalStorage } from '../test/localStorageStub';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stubLocalStorage, stubWebStorage } from '../test/localStorageStub';
+
+/** A relay that accepts the mint POST and never answers, like a stalled connection. */
+const mintRequests = vi.hoisted(() => [] as { signal?: AbortSignal }[]);
+
+vi.mock('../api/clients', () => ({
+  relayClient: {
+    POST: (_path: string, init: { signal?: AbortSignal }) => {
+      mintRequests.push(init);
+      return new Promise((_resolve, reject) => {
+        // What `fetch` does with an aborted signal: reject with its reason.
+        init.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason as Error);
+        });
+      });
+    },
+  },
+}));
 
 // Before any persisted store is imported.
 stubLocalStorage();
+stubWebStorage('sessionStorage');
 
-const { clearAgentToken, clearAgentTokens, getAgentToken } = await import('./agentTokens');
+const { clearAgentToken, clearAgentTokens, ensureAgentToken, getAgentToken } = await import(
+  './agentTokens'
+);
+const { adoptSession, resetSessionTransport } = await import('./sessionTransport');
+const { resetSingleFlight } = await import('./singleFlight');
+const { REFRESH_TIMEOUT_MS } = await import('./userSessionApi');
 
 const STORAGE_KEY = 'mobaide-agent-tokens';
 
@@ -66,6 +89,70 @@ describe('cross-tab deletion', () => {
     seed();
 
     expect(getAgentToken('a1')).toBeNull();
+  });
+});
+
+describe('ensureAgentToken mint deadline', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // `AbortSignal.timeout` runs on the runtime's own timer, which fake timers
+    // do not reach; this one keeps the same contract on the faked clock.
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => {
+        controller.abort(new DOMException('signal timed out', 'TimeoutError'));
+      }, ms);
+      return controller.signal;
+    });
+    mintRequests.length = 0;
+    resetSingleFlight();
+    adoptSession({
+      accessToken: 'user-jwt',
+      userId: 'user-1',
+      email: 'user@example.com',
+      role: 'viewer',
+      scheduledDeletionAt: null,
+    });
+  });
+
+  afterEach(() => {
+    resetSessionTransport();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('settles a mint the relay never answers once the deadline passes', async () => {
+    // Unbounded, the stalled POST held the single-flight slot (and the
+    // cross-tab Web Lock) for good, so the computer stayed "connecting".
+    let outcome: string | null = null;
+    void ensureAgentToken('a1').then(
+      () => (outcome = 'resolved'),
+      (error: unknown) => (outcome = (error as DOMException).name),
+    );
+
+    await vi.advanceTimersByTimeAsync(REFRESH_TIMEOUT_MS - 1);
+    expect(outcome).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome).toBe('TimeoutError');
+    expect(getAgentToken('a1')).toBeNull();
+  });
+
+  it('starts a new mint on the next call after a timed-out one', async () => {
+    const first = ensureAgentToken('a1');
+    const settled = expect(first).rejects.toMatchObject({ name: 'TimeoutError' });
+    // A caller arriving while the stalled mint is in flight joins it.
+    void ensureAgentToken('a1').catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mintRequests).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(REFRESH_TIMEOUT_MS);
+    await settled;
+
+    void ensureAgentToken('a1').catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mintRequests).toHaveLength(2);
+    expect(mintRequests[1]?.signal?.aborted).toBe(false);
   });
 });
 
