@@ -187,9 +187,8 @@ export function TemplatesPicker({
 
   const needle = filter.trim();
   // Memoised because the parent re-renders far more often than this input
-  // changes: `TerminalView` reads the whole view store, which `sampleFollow()`
-  // writes once per parsed PTY chunk while the grid is scrolled up. Without
-  // this, every one of those frames re-lowercases every name and body.
+  // changes (connection, status, voice and git state). Without this, every one
+  // of those renders re-lowercases every name and body.
   // `templates.data` is reference-stable across renders (TanStack structural
   // sharing), so the memo recomputes only on a real list or filter change.
   const data = templates.data;

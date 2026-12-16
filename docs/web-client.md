@@ -960,7 +960,11 @@ never for a session it has already seen alive, so a session ending or being
 stopped under the user leaves the output on screen instead. Because the route
 is directly reachable with no session list ever mounted, it holds the agent's
 events channel for its own lifetime. The terminal on screen is also exempt from
-`evictTerminalSessions`'s death-driven eviction. Creating a session seeds the
+`evictTerminalSessions`'s death-driven eviction; a model reported gone while
+on screen (or ejected by `useSessionGone`) is disposed when the screen leaves,
+so its socket stops reconnecting to a session the agent no longer has. The
+check is reset when the route swaps to another session in place (a
+notification tap). Creating a session seeds the
 sessions cache synchronously from the create response before navigating, so the
 gap before the agent's own `sessions.changed` echo cannot read as the session
 already being gone.
