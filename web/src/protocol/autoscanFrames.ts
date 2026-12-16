@@ -10,9 +10,7 @@
  * The cursor here is the *wire* cursor, and it is what makes resume correct
  * across reconnects: it is seeded from `resume_from_seq`, advanced by every
  * inbound event — snapshot-buffered and live alike — and the subscribe frame is
- * rebuilt from it on every reopen. Android instead re-sends the map captured at
- * connect time, so a reconnect there resumes from a stale mark; iOS fixed that
- * and this is the iOS behaviour.
+ * rebuilt from it on every reopen, as on Android and iOS.
  *
  * Server-side resume is best-effort: if its ring has already rolled past the
  * cursor it replays the whole ring, so dropping `seq <= cursor` on the client is

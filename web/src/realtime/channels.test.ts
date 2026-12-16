@@ -156,9 +156,8 @@ describe('SessionIoChannel', () => {
 
 describe('AutoScanChannel', () => {
   it('subscribes from the live cursor on every open', async () => {
-    // Android re-sends the map captured at connect time and resumes from a
-    // stale mark; the cursor is rebuilt here so a reconnect resumes at the true
-    // high-water mark.
+    // A map captured at connect time would resume from a stale mark; the
+    // cursor is rebuilt here so a reconnect resumes at the true high-water mark.
     const seams = testSeams();
     const scan = new AutoScanChannel('a1', {
       subscribe: ['proj-a'],
