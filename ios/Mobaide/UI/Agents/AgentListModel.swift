@@ -754,9 +754,8 @@ final class AgentListModel {
         }
     }
 
-    /// Cancel the poll and reset to idle without touching sheet presentation —
-    /// the sheet's `onDismiss` calls this so a swipe-to-close still tears the
-    /// poll down cleanly.
+    /// Cancel the poll and reset to idle without touching sheet presentation
+    /// or the request at the relay.
     func resetDeviceCodePairing() {
         deviceCodeMintTask?.cancel()
         deviceCodeMintTask = nil
