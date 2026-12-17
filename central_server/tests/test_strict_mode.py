@@ -275,13 +275,13 @@ class TestPlaintextWebSockets:
         routing.register_mobile("agent-1", "session_io:s1", MobileClient("d2", reading))
         secure_client = MobileClient("d3", secure)
         routing.register_mobile("agent-1", "secure:c1", secure_client)
-        before = set(mobile_ws._strict_close_tasks)
+        before = set(mobile_ws._aside_close_tasks)
 
         # The tunnel reader calls it without an await.
         assert mobile_ws.close_plaintext_for_strict_agent(routing, "agent-1") == 2
         assert routing.get_all_mobile_for_agent("agent-1") == [secure_client]
 
-        closes = mobile_ws._strict_close_tasks - before
+        closes = mobile_ws._aside_close_tasks - before
         await asyncio.wait_for(asyncio.gather(*closes), 1.0)
         assert (reading.closed, stalled.closed, secure.closed) == ((4026, REQUIRED), None, None)
 

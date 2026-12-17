@@ -31,7 +31,12 @@ from .envelope import (
     encode,
 )
 from . import secure_ws
-from .mobile_ws import close_plaintext_for_strict_agent, notify_plaintext_streams
+from .mobile_ws import (
+    close_aside,
+    close_bounded,
+    close_plaintext_for_strict_agent,
+    notify_plaintext_streams,
+)
 from .routing import (
     AGENT_UNINSTALL_TYPE,
     WS_CLOSE_AGENT_TRANSIENT_OFFLINE,
@@ -160,117 +165,117 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         return
 
     conn = routing.register_agent(agent_id, websocket)
-    # Stamp the negotiated version on the live connection before the first
-    # await: the DB handshake write below can lose a race between two
-    # overlapping tunnels, but routing always describes the current one.
-    conn.protocol_version = client_protocol_version
-    handshake_capabilities = auth_msg.get("capabilities")
-    conn.secure_channel = (
-        isinstance(handshake_capabilities, dict)
-        and handshake_capabilities.get("secure_channel") is True
-    )
-    conn.strict_mode = (
-        isinstance(handshake_capabilities, dict)
-        and handshake_capabilities.get("strict_mode") is True
-    )
-    conn.custom_agent_types = (
-        isinstance(handshake_capabilities, dict)
-        and handshake_capabilities.get("custom_agent_types") is True
-    )
-    if conn.strict_mode:
-        # Plaintext clients that outlived the previous tunnel.
-        close_plaintext_for_strict_agent(routing, agent_id)
-    # Secure connections that outlived the previous tunnel carry connection
-    # IDs this one never saw: close them so each device runs a new handshake.
-    secure_ws.close_all_for_agent(routing, agent_id)
-    # Resolve owner once at registration so the offline-broadcast path
-    # (which runs after the tunnel is torn down) doesn't have to hit the DB.
-    conn.owner_user_id = await db.get_agent_owner(agent_id)
-    reported_version = auth_msg.get("agent_version")
-    if not (isinstance(reported_version, str) and reported_version):
-        reported_version = None
-    conn.agent_version = reported_version
-    # update_agent_handshake_info also bumps last_seen_at, so the connect
-    # path issues a single UPDATE+commit. Heartbeats after this point are
-    # in-memory only (RoutingTable.last_heartbeat); they reach the DB via
-    # app.py's periodic batched flush and the disconnect flush below.
-    capabilities = auth_msg.get("capabilities")
-    supports_uninstall = (
-        isinstance(capabilities, dict) and capabilities.get("uninstall") is True
-    )
-    supports_device_orders = (
-        isinstance(capabilities, dict)
-        and capabilities.get("device_orders") is True
-    )
-    supports_approval_tickets = (
-        isinstance(capabilities, dict)
-        and capabilities.get("approval_tickets") is True
-    )
-    await db.update_agent_handshake_info(
-        agent_id, reported_version, client_protocol_version,
-        supports_uninstall=supports_uninstall,
-        supports_device_orders=supports_device_orders,
-        supports_approval_tickets=supports_approval_tickets,
-        strict_mode=conn.strict_mode,
-    )
-
-    manifest_record = _read_manifest(websocket.app)
-    auth_ok_payload: dict[str, object] = {
-        "type": "auth_ok",
-        "server_protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
-        "min_client_protocol_version": MIN_CLIENT_PROTOCOL_VERSION,
-        "server_version": __version__,
-        # This relay reports the plaintext listeners of each stream, so the
-        # agent can stop sending a stream in plaintext when nobody reads it.
-        "capabilities": {"plaintext_streams": True},
-        "latest_agent_version": None,
-        "manifest_body": None,
-        "manifest_signature": None,
-    }
-    if manifest_record is not None:
-        auth_ok_payload["latest_agent_version"] = manifest_record.body.get("version")
-        auth_ok_payload["manifest_body"] = manifest_record.body
-        auth_ok_payload["manifest_signature"] = manifest_record.signature_b64
-    await websocket.send_text(json.dumps(auth_ok_payload))
-    logger.info(
-        "agent_tunnel.authenticated agent_id=%s protocol=%s",
-        agent_id, client_protocol_version,
-    )
-
-    # Notify all of the owner's user-scoped WebSocket clients that the
-    # agent just came online. Queue-only; if a client's queue is full we
-    # drop the notification (the client's reconnect logic will call
-    # `refreshAgents()` to resync).
-    if conn.owner_user_id:
-        _broadcast_status(
-            routing, conn.owner_user_id, agent_id, online=True,
-            agent_protocol_version=client_protocol_version,
+    try:
+        # Stamp the negotiated version on the live connection before the first
+        # await: the DB handshake write below can lose a race between two
+        # overlapping tunnels, but routing always describes the current one.
+        conn.protocol_version = client_protocol_version
+        handshake_capabilities = auth_msg.get("capabilities")
+        conn.secure_channel = (
+            isinstance(handshake_capabilities, dict)
+            and handshake_capabilities.get("secure_channel") is True
+        )
+        conn.strict_mode = (
+            isinstance(handshake_capabilities, dict)
+            and handshake_capabilities.get("strict_mode") is True
+        )
+        conn.custom_agent_types = (
+            isinstance(handshake_capabilities, dict)
+            and handshake_capabilities.get("custom_agent_types") is True
+        )
+        if conn.strict_mode:
+            # Plaintext clients that outlived the previous tunnel.
+            close_plaintext_for_strict_agent(routing, agent_id)
+        # Secure connections that outlived the previous tunnel carry connection
+        # IDs this one never saw: close them so each device runs a new handshake.
+        secure_ws.close_all_for_agent(routing, agent_id)
+        # Resolve owner once at registration so the offline-broadcast path
+        # (which runs after the tunnel is torn down) doesn't have to hit the DB.
+        conn.owner_user_id = await db.get_agent_owner(agent_id)
+        reported_version = auth_msg.get("agent_version")
+        if not (isinstance(reported_version, str) and reported_version):
+            reported_version = None
+        conn.agent_version = reported_version
+        # update_agent_handshake_info also bumps last_seen_at, so the connect
+        # path issues a single UPDATE+commit. Heartbeats after this point are
+        # in-memory only (RoutingTable.last_heartbeat); they reach the DB via
+        # app.py's periodic batched flush and the disconnect flush below.
+        capabilities = auth_msg.get("capabilities")
+        supports_uninstall = (
+            isinstance(capabilities, dict) and capabilities.get("uninstall") is True
+        )
+        supports_device_orders = (
+            isinstance(capabilities, dict)
+            and capabilities.get("device_orders") is True
+        )
+        supports_approval_tickets = (
+            isinstance(capabilities, dict)
+            and capabilities.get("approval_tickets") is True
+        )
+        await db.update_agent_handshake_info(
+            agent_id, reported_version, client_protocol_version,
+            supports_uninstall=supports_uninstall,
+            supports_device_orders=supports_device_orders,
+            supports_approval_tickets=supports_approval_tickets,
             strict_mode=conn.strict_mode,
         )
 
-    # The previous agent tunnel may have died while mobiles stayed put.
-    # Replay ``mobile_session_attach`` for each currently-attached mobile
-    # session so the new agent re-sends the PTY handshake (state/replay/ring)
-    # and those mobiles don't get stuck on a grayed-out keyboard waiting
-    # for a state frame that will never arrive.
-    notify_plaintext_streams(routing, agent_id)
-    for sid in routing.list_attached_sessions(agent_id):
-        _enqueue_attach(conn, sid)
+        manifest_record = _read_manifest(websocket.app)
+        auth_ok_payload: dict[str, object] = {
+            "type": "auth_ok",
+            "server_protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
+            "min_client_protocol_version": MIN_CLIENT_PROTOCOL_VERSION,
+            "server_version": __version__,
+            # This relay reports the plaintext listeners of each stream, so the
+            # agent can stop sending a stream in plaintext when nobody reads it.
+            "capabilities": {"plaintext_streams": True},
+            "latest_agent_version": None,
+            "manifest_body": None,
+            "manifest_signature": None,
+        }
+        if manifest_record is not None:
+            auth_ok_payload["latest_agent_version"] = manifest_record.body.get("version")
+            auth_ok_payload["manifest_body"] = manifest_record.body
+            auth_ok_payload["manifest_signature"] = manifest_record.signature_b64
+        await websocket.send_text(json.dumps(auth_ok_payload))
+        logger.info(
+            "agent_tunnel.authenticated agent_id=%s protocol=%s",
+            agent_id, client_protocol_version,
+        )
 
-    reader_task = asyncio.create_task(
-        _reader(websocket, agent_id, routing),
-        name=f"agent-reader-{agent_id}",
-    )
-    writer_task = asyncio.create_task(
-        _writer(websocket, conn),
-        name=f"agent-writer-{agent_id}",
-    )
-    pinger_task = asyncio.create_task(
-        _pinger(websocket, agent_id, routing, config),
-        name=f"agent-pinger-{agent_id}",
-    )
+        # Notify all of the owner's user-scoped WebSocket clients that the
+        # agent just came online. Queue-only; if a client's queue is full we
+        # drop the notification (the client's reconnect logic will call
+        # `refreshAgents()` to resync).
+        if conn.owner_user_id:
+            _broadcast_status(
+                routing, conn.owner_user_id, agent_id, online=True,
+                agent_protocol_version=client_protocol_version,
+                strict_mode=conn.strict_mode,
+            )
 
-    try:
+        # The previous agent tunnel may have died while mobiles stayed put.
+        # Replay ``mobile_session_attach`` for each currently-attached mobile
+        # session so the new agent re-sends the PTY handshake (state/replay/ring)
+        # and those mobiles don't get stuck on a grayed-out keyboard waiting
+        # for a state frame that will never arrive.
+        notify_plaintext_streams(routing, agent_id)
+        for sid in routing.list_attached_sessions(agent_id):
+            _enqueue_attach(conn, sid)
+
+        reader_task = asyncio.create_task(
+            _reader(websocket, agent_id, routing),
+            name=f"agent-reader-{agent_id}",
+        )
+        writer_task = asyncio.create_task(
+            _writer(websocket, conn),
+            name=f"agent-writer-{agent_id}",
+        )
+        pinger_task = asyncio.create_task(
+            _pinger(websocket, agent_id, routing, config),
+            name=f"agent-pinger-{agent_id}",
+        )
+
         done, pending = await asyncio.wait(
             {reader_task, writer_task, pinger_task},
             return_when=asyncio.FIRST_COMPLETED,
@@ -279,14 +284,12 @@ async def agent_tunnel(websocket: WebSocket) -> None:
             task.cancel()
     finally:
         disconnected_clients = routing.unregister_agent(agent_id, conn.conn_id)
-        for client in disconnected_clients:
-            try:
-                await client.websocket.close(
-                    code=AGENT_DISCONNECTED_CODE,
-                    reason="Agent disconnected",
-                )
-            except Exception:
-                pass
+        await asyncio.gather(*(
+            close_bounded(
+                client.websocket, AGENT_DISCONNECTED_CODE, "Agent disconnected"
+            )
+            for client in disconnected_clients
+        ))
         # Persist the final heartbeat and notify the owner's user-scoped
         # clients that the agent is now offline — but ONLY if no newer tunnel
         # has already replaced this one. `unregister_agent` above
@@ -454,14 +457,10 @@ async def _handle_control_json(
         channel_key = f"autoscan:{subscription_id}"
         # Snapshot the client set before we start closing sockets — the
         # writer tasks of closed sockets will concurrently unregister
-        # themselves via their ``finally`` handlers.
+        # themselves via their ``finally`` handlers. The closes run aside: this
+        # is the tunnel reader, and a peer that stopped reading can hold one.
         for client in list(routing.get_mobile_clients(agent_id, channel_key)):
-            try:
-                await client.websocket.close(
-                    code=AUTOSCAN_DECLINED_CODE, reason=reason
-                )
-            except Exception:
-                pass
+            close_aside(client.websocket, AUTOSCAN_DECLINED_CODE, reason)
 
     elif msg_type == "user_event":
         _handle_user_event(websocket, agent_id, ctrl, routing)

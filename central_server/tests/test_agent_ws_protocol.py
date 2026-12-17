@@ -10,22 +10,31 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from starlette.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from central_server import __version__
 from central_server.manifest.store import ManifestStore, canonical_json
+from central_server.relay import mobile_ws
 from central_server.relay.envelope import (
     MIN_CLIENT_PROTOCOL_VERSION,
     PROTOCOL_INCOMPATIBLE_CLOSE_CODE,
     PROTOCOL_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS,
 )
+from central_server.relay.routing import (
+    WS_CLOSE_AGENT_TRANSIENT_OFFLINE,
+    MobileClient,
+    UserClient,
+)
+
+from tests.conftest import AsgiWebSocket
 
 
 class TestAgentTunnelProtocolHandshake:
@@ -429,3 +438,155 @@ class TestAgentApprovalTicketsHandshake:
             ))
 
         assert listed == [(True, True), (True, False), (False, True), (True, False)]
+
+
+class _PeerSocket:
+    """A mobile or user socket; a stalled one finishes a close only once
+    released, as a peer that stopped reading and then reads again."""
+
+    def __init__(self, *, stalled: bool = False) -> None:
+        self.stalled = stalled
+        self.release = asyncio.Event()
+        self.closed: tuple[int, str] | None = None
+
+    async def close(self, code: int, reason: str = "") -> None:
+        if self.stalled:
+            await self.release.wait()
+        self.closed = (code, reason)
+
+
+async def _until_peer_closed(peer: _PeerSocket) -> None:
+    while peer.closed is None:
+        await asyncio.sleep(0.01)
+
+
+def _status_notices(user_client: UserClient) -> list[dict]:
+    notices = []
+    while not user_client.send_queue.empty():
+        envelope = json.loads(user_client.send_queue.get_nowait())
+        if envelope["type"] == "agent.status_changed":
+            notices.append(envelope["payload"])
+    return notices
+
+
+async def _start_tunnel(app, agent_id: str, raw_token: str) -> AsgiWebSocket:
+    tunnel = AsgiWebSocket(app, "/ws/agent-tunnel", "")
+    assert (await tunnel.sent())["type"] == "websocket.accept"
+    tunnel.client_sends(json.dumps({
+        "type": "auth",
+        "agent_id": agent_id,
+        "token": raw_token,
+        "protocol_version": PROTOCOL_VERSION,
+    }))
+    return tunnel
+
+
+async def _last_seen(app, owner_id: str, agent_id: str):
+    rows = await app.state.db.list_agents_for_user(owner_id)
+    return {r["agent_id"]: r for r in rows}[agent_id]["last_seen_at"]
+
+
+class TestTunnelTeardown:
+    """Driven straight through ASGI: the TestClient cancels the tunnel task on
+    exit, so its teardown would never run to the end."""
+
+    async def test_a_stalled_mobile_holds_up_neither_the_others_nor_the_offline_notice(
+        self, app, registered_agent, viewer_user, monkeypatch
+    ):
+        monkeypatch.setattr(mobile_ws, "_DESYNC_CLOSE_TIMEOUT_S", 0.05)
+        agent_id, raw_token = registered_agent
+        routing = app.state.routing
+        owner = UserClient(
+            user_id=viewer_user["id"], device_id="log-1", websocket=_PeerSocket()
+        )
+        routing.register_user_client(viewer_user["id"], owner)
+        tunnel = await _start_tunnel(app, agent_id, raw_token)
+        assert json.loads((await tunnel.sent())["text"])["type"] == "auth_ok"
+        stalled, reading = _PeerSocket(stalled=True), _PeerSocket()
+        routing.register_mobile(agent_id, "events", MobileClient("d1", stalled))
+        routing.register_mobile(
+            agent_id, "session_io:s1", MobileClient("d2", reading)
+        )
+        _status_notices(owner)
+        conn = routing.get_agent(agent_id)
+
+        tunnel.client_closes()
+        await tunnel.endpoint_ended()
+
+        assert reading.closed == (WS_CLOSE_AGENT_TRANSIENT_OFFLINE, "Agent disconnected")
+        assert stalled.closed is None
+        assert routing.get_agent(agent_id) is None
+        assert routing.get_all_mobile_for_agent(agent_id) == []
+        assert _status_notices(owner) == [{"agent_id": agent_id, "online": False}]
+        assert await _last_seen(app, viewer_user["id"], agent_id) == (
+            conn.last_heartbeat.isoformat()
+        )
+
+        # The close outlived the bound: the phone still gets it once it reads.
+        stalled.release.set()
+        await asyncio.wait_for(_until_peer_closed(stalled), 1.0)
+        assert stalled.closed == (WS_CLOSE_AGENT_TRANSIENT_OFFLINE, "Agent disconnected")
+
+
+class TestHandshakeFailureAfterRegistration:
+    """A handshake that fails after the agent entered routing must still run
+    the teardown, or the agent stays listed online with no tunnel behind it."""
+
+    @pytest.mark.parametrize(
+        "failing_call", ["get_agent_owner", "update_agent_handshake_info"]
+    )
+    async def test_the_agent_leaves_routing_and_its_mobiles_get_4012(
+        self, app, registered_agent, viewer_user, monkeypatch, failing_call
+    ):
+        agent_id, raw_token = registered_agent
+        routing = app.state.routing
+        owner = UserClient(
+            user_id=viewer_user["id"], device_id="log-1", websocket=_PeerSocket()
+        )
+        routing.register_user_client(viewer_user["id"], owner)
+        # A mobile that outlived the previous tunnel.
+        leftover = _PeerSocket()
+        routing.register_mobile(agent_id, "events", MobileClient("d1", leftover))
+
+        async def fail(*args, **kwargs):
+            raise RuntimeError("agent closed during the handshake")
+
+        monkeypatch.setattr(app.state.db, failing_call, fail)
+        before = await _last_seen(app, viewer_user["id"], agent_id)
+
+        tunnel = await _start_tunnel(app, agent_id, raw_token)
+        with pytest.raises(RuntimeError, match="during the handshake"):
+            await tunnel.endpoint_ended()
+
+        assert routing.get_agent(agent_id) is None
+        assert routing.is_agent_online(agent_id) is False
+        assert leftover.closed == (WS_CLOSE_AGENT_TRANSIENT_OFFLINE, "Agent disconnected")
+        assert routing.get_all_mobile_for_agent(agent_id) == []
+        assert before is None
+        assert await _last_seen(app, viewer_user["id"], agent_id) is not None
+        # The owner is known only once its lookup succeeded.
+        expected = (
+            [] if failing_call == "get_agent_owner"
+            else [{"agent_id": agent_id, "online": False}]
+        )
+        assert _status_notices(owner) == expected
+
+    async def test_a_failed_auth_ok_send_unregisters_the_agent(
+        self, app, registered_agent, monkeypatch
+    ):
+        agent_id, raw_token = registered_agent
+        routing = app.state.routing
+        real_send_text = WebSocket.send_text
+
+        async def send_text(self, data: str) -> None:
+            if json.loads(data).get("type") == "auth_ok":
+                raise RuntimeError("agent closed during the handshake")
+            await real_send_text(self, data)
+
+        monkeypatch.setattr(WebSocket, "send_text", send_text)
+
+        tunnel = await _start_tunnel(app, agent_id, raw_token)
+        with pytest.raises(RuntimeError, match="during the handshake"):
+            await tunnel.endpoint_ended()
+
+        assert routing.get_agent(agent_id) is None
