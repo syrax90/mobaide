@@ -125,6 +125,15 @@ jobs:
           java-version: "21"
           cache: gradle
 
+      # Robolectric fetches its android-all jars from Maven Central at test
+      # time, outside the Gradle cache: one network error there fails every
+      # test of the class that asked for them.
+      - name: Cache Robolectric android-all jars
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('android/gradle/libs.versions.toml') }}
+
       - name: Run Android unit tests
         working-directory: android
         run: ./gradlew testDebugUnitTest --console=plain --stacktrace
