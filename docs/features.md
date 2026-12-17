@@ -344,7 +344,7 @@ A per-session replay buffer ensures seamless reconnect after network drops. Ther
 | Buffer | Size | Used by |
 |---|---|---|
 | Rolling ring, `RING_MAX_BYTES` (`core/session.py`) | 4 MiB | The realtime WS path, which replays byte-exactly |
-| Deque of read *chunks*, `scrollback_size` | 10,000 entries | The REST `/scrollback` endpoint |
+| Deque of read *chunks*, `scrollback_size` | 10,000 entries, at most `ring_buffer_bytes` (4 MiB) | The REST `/scrollback` endpoint |
 
 So "10K lines" is not the reconnect guarantee.
 
