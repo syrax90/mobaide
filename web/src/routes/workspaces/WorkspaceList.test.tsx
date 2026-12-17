@@ -25,6 +25,12 @@ const api = vi.hoisted(() => ({
   /** While set, a DELETE hangs until the test calls `settleDelete`. */
   holdDeletes: false,
   settleDelete: null as (() => void) | null,
+  /** Every held DELETE's settle, by workspace name. */
+  settleDeleteOf: new Map<string, () => void>(),
+  updates: [] as { currentName: string; body: Record<string, unknown> }[],
+  /** While set, a PUT hangs until the test calls `settleUpdate`. */
+  holdUpdates: false,
+  settleUpdate: null as (() => void) | null,
 }));
 
 vi.mock('../../api/workspaceRepository', async (importOriginal) => {
@@ -43,6 +49,25 @@ vi.mock('../../api/workspaceRepository', async (importOriginal) => {
       if (!api.holdDeletes) return Promise.resolve();
       return new Promise<void>((resolve) => {
         api.settleDelete = resolve;
+        api.settleDeleteOf.set(name, resolve);
+      });
+    },
+    // A rename moves the row in the fake's list, as the agent does, so the
+    // dialog's own refetch sees the new name.
+    updateWorkspace: (_agentId: string, currentName: string, body: Record<string, unknown>) => {
+      api.updates.push({ currentName, body });
+      const apply = () => {
+        const renamed = typeof body.name === 'string' ? body.name : currentName;
+        api.workspaces = api.workspaces.map((row) =>
+          row.name === currentName ? { ...row, name: renamed } : row,
+        );
+        return workspace(renamed, 0);
+      };
+      if (!api.holdUpdates) return Promise.resolve(apply());
+      return new Promise<WorkspaceInfo>((resolve) => {
+        api.settleUpdate = () => {
+          resolve(apply());
+        };
       });
     },
   };
@@ -90,6 +115,10 @@ beforeEach(async () => {
   api.deletes.length = 0;
   api.holdDeletes = false;
   api.settleDelete = null;
+  api.settleDeleteOf.clear();
+  api.updates.length = 0;
+  api.holdUpdates = false;
+  api.settleUpdate = null;
   useToastStore.setState({ toasts: [] });
   renderList();
   await waitFor(() => {
@@ -154,6 +183,91 @@ describe('WorkspaceList editor against a vanishing target', () => {
   });
 });
 
+describe('WorkspaceList editor during the user\'s own rename', () => {
+  const toastMessages = () => useToastStore.getState().toasts.map((toast) => toast.message);
+
+  function renameBeta(to: string) {
+    fireEvent.click(within(row('beta')).getByRole('button', { name: /^beta/ }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: to } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  }
+
+  it('follows the new name when the dialog\'s own refetch shows it', async () => {
+    renameBeta('delta');
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(api.updates).toEqual([{ currentName: 'beta', body: { name: 'delta' } }]);
+    expect(rowNames()).toEqual(['alpha', 'delta', 'gamma']);
+    expect(toastMessages()).toEqual([]);
+  });
+
+  it('keeps the dialog saving when the renamed list is pushed before the PUT answers', async () => {
+    api.holdUpdates = true;
+    renameBeta('  delta  ');
+    await waitFor(() => {
+      expect(api.updates).toHaveLength(1);
+    });
+    expect(api.updates[0]?.body).toEqual({ name: 'delta' });
+
+    // `projects.changed` for the rename beats the PUT's 200.
+    act(() => {
+      client.setQueryData(queryKeys.workspaces('agent-1'), [
+        workspace('alpha', 0),
+        workspace('delta', 1),
+        workspace('gamma', 2),
+      ]);
+    });
+    await waitFor(() => {
+      expect(rowNames()).toEqual(['alpha', 'delta', 'gamma']);
+    });
+
+    // Still the same edit, still saving: not closed, not turned into a create.
+    expect(screen.getByRole('dialog', { name: 'Edit workspace' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Saving…' })).toBeInTheDocument();
+    expect(toastMessages()).toEqual([]);
+
+    const settle = api.settleUpdate;
+    if (settle === null) throw new Error('the PUT was never sent');
+    settle();
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(toastMessages()).toEqual([]);
+  });
+
+  it('still closes with the notice when another client renames it to a different name', async () => {
+    api.holdUpdates = true;
+    renameBeta('delta');
+    await waitFor(() => {
+      expect(api.updates).toHaveLength(1);
+    });
+
+    act(() => {
+      client.setQueryData(queryKeys.workspaces('agent-1'), [
+        workspace('alpha', 0),
+        workspace('epsilon', 1),
+        workspace('gamma', 2),
+      ]);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(toastMessages()).toEqual(['That workspace no longer exists.']);
+
+    // Let the abandoned PUT end so nothing is left in flight for the next test.
+    act(() => {
+      api.settleUpdate?.();
+    });
+    await waitFor(() => {
+      expect(rowNames()).toEqual(['alpha', 'delta', 'gamma']);
+    });
+  });
+});
+
 describe('WorkspaceList deferred delete', () => {
   it('keeps the row hidden while the committed DELETE is still in flight', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -190,6 +304,60 @@ describe('WorkspaceList deferred delete', () => {
     await waitFor(() => {
       expect(rowNames()).toEqual(['alpha', 'gamma']);
     });
+    expect(useToastStore.getState().toasts).toEqual([]);
+  });
+
+  it('keeps an earlier row hidden while its DELETE is in flight and a second window is open', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    api.holdDeletes = true;
+
+    fireEvent.click(within(row('alpha')).getByRole('button', { name: 'Delete' }));
+    // A second delete inside the window commits the first one.
+    fireEvent.click(within(row('beta')).getByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => {
+      expect(api.deletes).toEqual(['alpha']);
+    });
+    expect(screen.getByText('Deleted ‘beta’')).toBeInTheDocument();
+    expect(rowNames()).toEqual(['gamma']);
+
+    // The second window ends too: two DELETEs are now in flight at once.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UNDO_WINDOW_MS);
+    });
+    expect(api.deletes).toEqual(['alpha', 'beta']);
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument();
+    expect(rowNames()).toEqual(['gamma']);
+    vi.useRealTimers();
+
+    // alpha settles first; beta is still on the agent until its own DELETE ends.
+    api.workspaces = [
+      { name: 'beta', order: 1 },
+      { name: 'gamma', order: 2 },
+    ];
+    act(() => {
+      api.settleDeleteOf.get('alpha')?.();
+    });
+    await waitFor(() => {
+      expect(
+        client.getQueryData<WorkspaceInfo[]>(queryKeys.workspaces('agent-1'))?.map((w) => w.name),
+      ).toEqual(['beta', 'gamma']);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(rowNames()).toEqual(['gamma']);
+
+    api.workspaces = [{ name: 'gamma', order: 2 }];
+    act(() => {
+      api.settleDeleteOf.get('beta')?.();
+    });
+    await waitFor(() => {
+      expect(
+        client.getQueryData<WorkspaceInfo[]>(queryKeys.workspaces('agent-1'))?.map((w) => w.name),
+      ).toEqual(['gamma']);
+    });
+    expect(rowNames()).toEqual(['gamma']);
     expect(useToastStore.getState().toasts).toEqual([]);
   });
 });
