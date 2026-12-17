@@ -65,6 +65,7 @@ final class ContinueSessionModel {
         guard let cursor = nextCursor, !loadingMore, !loading else { return }
         let mine = generation
         loadingMore = true
+        error = nil
         do {
             let page = try await agentAPI.listChatSessions(kind: kind, cwd: cwd, cursor: cursor)
             guard mine == generation else { return }
