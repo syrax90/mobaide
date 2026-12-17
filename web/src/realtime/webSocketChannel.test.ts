@@ -572,4 +572,118 @@ describe('WebSocketChannel unbuildable agent URLs', () => {
 
     expect(sockets).toHaveLength(1);
   });
+
+  function failingMintHarness(axis: 'agent' | 'user' = 'agent') {
+    const timers = fakeScheduler();
+    const { sockets, socketFactory } = recordingSocketFactory();
+    let mints = 0;
+    let resume: (() => void) | null = null;
+    const channel = new WebSocketChannel({
+      name: 'agent-events:A1',
+      axis,
+      buildUrl: () => {
+        mints += 1;
+        return Promise.resolve(null);
+      },
+      resumeSignal: (listener) => {
+        resume = listener;
+        return () => {
+          resume = null;
+        };
+      },
+      scheduler: timers.scheduler,
+      random: () => 1,
+      socketFactory,
+    });
+    /** Run every armed retry until the channel stops. */
+    const drain = async (): Promise<void> => {
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        await settle();
+        if (timers.pending.length === 0) break;
+        timers.runNext();
+      }
+    };
+    return { channel, sockets, timers, drain, fireResume: () => resume?.(), mints: () => mints };
+  }
+
+  it('gives a channel re-armed by connect() after a give-up a fresh mint budget', async () => {
+    const h = failingMintHarness();
+    h.channel.connect();
+    await h.drain();
+    expect(h.mints()).toBe(5);
+    expect(h.channel.currentState.status).toBe('stopped');
+
+    h.channel.connect();
+    await settle();
+
+    expect(h.timers.pending).toHaveLength(1);
+    expect(h.channel.currentState.status).toBe('connecting');
+    await h.drain();
+    expect(h.mints()).toBe(10);
+    expect(h.channel.currentState.status).toBe('stopped');
+  });
+
+  it('gives a channel re-armed by its resume signal after a give-up a fresh mint budget', async () => {
+    const h = failingMintHarness();
+    h.channel.connect();
+    await h.drain();
+    expect(h.channel.currentState.status).toBe('stopped');
+
+    h.fireResume();
+    await settle();
+
+    expect(h.timers.pending).toHaveLength(1);
+    expect(h.channel.currentState.status).toBe('connecting');
+  });
+
+  it('gives a forced reconnect a fresh mint budget', async () => {
+    const h = failingMintHarness();
+    h.channel.connect();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await settle();
+      h.timers.runNext();
+    }
+    await settle();
+    expect(h.mints()).toBe(4);
+    expect(h.timers.pending).toHaveLength(1);
+
+    h.channel.forceReconnect();
+    await settle();
+
+    expect(h.mints()).toBe(5);
+    expect(h.timers.pending).toHaveLength(1);
+    expect(h.channel.currentState.status).toBe('connecting');
+    await h.drain();
+    expect(h.mints()).toBe(9);
+  });
+
+  it('keeps the count when connect() is called on a channel that is still retrying', async () => {
+    const h = failingMintHarness();
+    h.channel.connect();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await settle();
+      h.timers.runNext();
+    }
+    await settle();
+
+    h.channel.connect();
+    await h.drain();
+
+    expect(h.mints()).toBe(5);
+    expect(h.channel.currentState.status).toBe('stopped');
+  });
+
+  it('still stops on the first unbuildable URL of a user channel that was re-armed', async () => {
+    const h = failingMintHarness('user');
+    h.channel.connect();
+    await settle();
+    expect(h.channel.currentState.status).toBe('stopped');
+
+    h.channel.connect();
+    await settle();
+
+    expect(h.mints()).toBe(2);
+    expect(h.timers.pending).toHaveLength(0);
+    expect(h.channel.currentState.status).toBe('stopped');
+  });
 });
