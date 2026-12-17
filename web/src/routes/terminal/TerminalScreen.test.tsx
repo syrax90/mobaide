@@ -10,7 +10,7 @@ import {
   type RenderResult,
 } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PromptTemplate } from '../../api/templateRepository';
 import { recordingClipboard, refusingClipboard } from '../../test/clipboardStub';
@@ -211,6 +211,20 @@ vi.mock('../../api/voiceRepository', async (importOriginal) => {
   };
 });
 
+/** Renders of the terminal view: it calls `useKeyboardLock` once per render. */
+const viewRenders = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('../../keyboard/useKeyboardLock', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../keyboard/useKeyboardLock')>();
+  return {
+    ...actual,
+    useKeyboardLock: () => {
+      viewRenders.count += 1;
+      return actual.useKeyboardLock();
+    },
+  };
+});
+
 // Before any persisted store is imported: the sessions panel's pin lives in
 // one, and Node's own `localStorage` throws without `--localstorage-file`.
 stubLocalStorage();
@@ -298,6 +312,121 @@ describe('TerminalScreen eviction exemption', () => {
     evictTerminalSessions('a1', ['s1']);
 
     expect(model()).toBeUndefined();
+  });
+
+  it('disposes the model reported gone while on screen once the screen leaves', () => {
+    // The report is not repeated: the next snapshot no longer names the
+    // session. Kept past the screen, the model's socket would go on
+    // reconnecting to a session the agent refuses.
+    const attached = acquireTerminal('a1', 's1');
+    const { unmount } = renderTerminal();
+    evictTerminalSessions('a1', ['s1']);
+    expect(model()).toBe(attached);
+
+    unmount();
+
+    expect(model()).toBeUndefined();
+  });
+
+  it('keeps a live session resident when the screen leaves', () => {
+    // Only a model reported gone goes with the screen: a revisit to a running
+    // session must not cost a fresh replay.
+    const attached = acquireTerminal('a1', 's1');
+    const { unmount } = renderTerminal();
+
+    unmount();
+
+    expect(model()).toBe(attached);
+  });
+
+  it('disposes the model of a session that was already gone when the screen opened', async () => {
+    // A link or a notification for a stopped session: the synced list never
+    // names it, so no snapshot reports it removed. The eject has to mark the
+    // model it built, or its socket keeps reconnecting with no screen at all.
+    markSessionsSynced('a1');
+    sessions.rows = [];
+    acquireTerminal('a1', 's1');
+    renderTerminal();
+
+    // The navigation away lands after the toast.
+    await waitFor(() => {
+      expect(model()).toBeUndefined();
+    });
+    expect(toastMessage()).toBe('That session has ended.');
+  });
+
+  it('disposes the gone model when the user switches to another session', () => {
+    // The sessions panel swaps the route in place, so the screen stays
+    // mounted and only its key changes.
+    let navigate: NavigateFunction = () => undefined;
+    function NavigateProbe() {
+      navigate = useNavigate();
+      return null;
+    }
+    acquireTerminal('a1', 's1');
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/agents/a1/sessions/s1']}>
+          <NavigateProbe />
+          <Routes>
+            <Route path="/agents/:agentId/sessions/:sessionId" element={<TerminalScreen />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    evictTerminalSessions('a1', ['s1']);
+
+    act(() => {
+      void navigate('/agents/a1/sessions/s2');
+    });
+
+    expect(model()).toBeUndefined();
+    expect(useTerminalStore.getState().models[sessionChannelName('a1', 's2')]).toBeDefined();
+  });
+});
+
+describe('TerminalScreen jump to bottom', () => {
+  const jump = (): HTMLElement => screen.getByRole('button', { name: /^Jump to bottom/ });
+
+  it('counts new lines on the button without re-rendering the terminal view', () => {
+    // `unread` rises once per parsed chunk while scrolled up; the view holds
+    // the header and both panels, so only the button may follow it.
+    const model = acquireTerminal('a1', 's1');
+    renderTerminal();
+    act(() => {
+      model.state.setState({ pinned: false });
+    });
+    expect(jump()).toHaveAccessibleName('Jump to bottom');
+    const before = viewRenders.count;
+
+    act(() => {
+      model.state.setState({ unread: 1 });
+    });
+    act(() => {
+      model.state.setState({ unread: 3 });
+    });
+
+    expect(jump()).toHaveAccessibleName('Jump to bottom, 3 new lines');
+    expect(viewRenders.count).toBe(before);
+
+    // The counter does see the view: a field the view renders still re-renders it.
+    act(() => {
+      model.state.setState({ connection: 'live' });
+    });
+    expect(viewRenders.count).toBeGreaterThan(before);
+  });
+
+  it('scrolls the terminal to the tail when clicked', () => {
+    const model = acquireTerminal('a1', 's1');
+    const toTail = vi.spyOn(model, 'jumpToBottom').mockImplementation(() => undefined);
+    renderTerminal();
+    act(() => {
+      model.state.setState({ pinned: false });
+    });
+
+    fireEvent.click(jump());
+
+    expect(toTail).toHaveBeenCalledTimes(1);
   });
 });
 

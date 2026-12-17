@@ -11,6 +11,13 @@
  * Once the session is known to exist it is never treated as missing again: a
  * session ending, or being stopped, while the user is reading it must leave the
  * output on screen rather than eject them.
+ *
+ * Both latches belong to one route. A notification tap navigates
+ * terminal→terminal, which swaps the params without remounting this hook, and
+ * the incoming session has to be checked like a fresh mount.
+ *
+ * Call it after the screen's acquire and mount effects: on an eject it marks
+ * the session's model gone, which needs the model to exist and be on screen.
  */
 import { useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -19,6 +26,7 @@ import { listSessions } from '../../api/sessionRepository';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { useAgentEvents, useSessionsSynced } from '../../realtime';
 import { useToastStore } from '../../stores/toastStore';
+import { evictTerminals } from '../../terminal/terminalEviction';
 
 export function useSessionGone(agentId: string, sessionId: string): void {
   const navigate = useNavigate();
@@ -41,6 +49,8 @@ export function useSessionGone(agentId: string, sessionId: string): void {
     ...wsBackedQueryOptions,
   });
 
+  const route = `${agentId}/${sessionId}`;
+  const latchedRoute = useRef(route);
   const everSeenAlive = useRef(false);
   const left = useRef(false);
 
@@ -50,13 +60,21 @@ export function useSessionGone(agentId: string, sessionId: string): void {
   const listed = sessions.data?.some((session) => session.session_id === sessionId) ?? false;
 
   useEffect(() => {
+    if (latchedRoute.current !== route) {
+      latchedRoute.current = route;
+      everSeenAlive.current = false;
+      left.current = false;
+    }
     if (listed) {
       everSeenAlive.current = true;
       return;
     }
     if (!loaded || !synced || everSeenAlive.current || left.current) return;
     left.current = true;
+    // No snapshot will ever name this session as removed, so the model the
+    // screen built for it is marked here; the screen drops it as it leaves.
+    evictTerminals(agentId, [sessionId]);
     showToast('That session has ended.');
     void navigate('/', { replace: true });
-  }, [listed, loaded, synced, navigate, showToast]);
+  }, [route, agentId, sessionId, listed, loaded, synced, navigate, showToast]);
 }

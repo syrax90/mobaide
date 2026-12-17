@@ -52,7 +52,6 @@ export function ChatScreen() {
 }
 
 function ChatRoute({ agentId, sessionId }: { agentId: string; sessionId: string }) {
-  useSessionGone(agentId, sessionId);
   const headerLabel = useSessionHeaderLabel(agentId, sessionId);
   const sessionRows = useSessionRows(agentId);
   const session = sessionRows?.find((row) => row.session_id === sessionId);
@@ -72,6 +71,9 @@ function ChatRoute({ agentId, sessionId }: { agentId: string; sessionId: string 
       releaseChat(key);
     };
   }, [key]);
+
+  // After the two effects above, so an eject finds the model built and on screen.
+  useSessionGone(agentId, sessionId);
 
   if (model === undefined) {
     return (

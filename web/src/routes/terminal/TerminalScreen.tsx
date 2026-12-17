@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
+import { useShallow } from 'zustand/react/shallow';
 import { MenuButton } from '../../components/MenuButton';
 import { writeClipboardText } from '../../lib/clipboard';
 import { sessionChannelName } from '../../realtime/channels';
@@ -9,6 +10,7 @@ import { useUnloadGuard } from '../../keyboard/useUnloadGuard';
 import {
   acquireTerminal,
   clearMountedTerminal,
+  releaseTerminal,
   setMountedTerminal,
   useTerminalStore,
 } from '../../terminal/terminalStore';
@@ -61,7 +63,6 @@ interface TerminalRouteProps {
 }
 
 function TerminalRoute({ agentId, sessionId }: TerminalRouteProps) {
-  useSessionGone(agentId, sessionId);
   const headerLabel = useSessionHeaderLabel(agentId, sessionId);
   const session = useSessionRow(agentId, sessionId);
   const key = sessionChannelName(agentId, sessionId);
@@ -81,13 +82,18 @@ function TerminalRoute({ agentId, sessionId }: TerminalRouteProps) {
 
   // Exempt this terminal from death-driven eviction while it is on screen, so a
   // session ending under the user leaves its output readable instead of being
-  // disposed and re-acquired as an empty emulator.
+  // disposed and re-acquired as an empty emulator. A model reported gone in
+  // that time goes when the screen leaves.
   useEffect(() => {
     setMountedTerminal(key);
     return () => {
       clearMountedTerminal(key);
+      releaseTerminal(key);
     };
   }, [key]);
+
+  // After the two effects above, so an eject finds the model built and on screen.
+  useSessionGone(agentId, sessionId);
 
   if (model === undefined) {
     return <section className="terminal-page terminal-page-empty">Attaching…</section>;
@@ -130,7 +136,19 @@ interface TerminalViewProps {
 }
 
 function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
-  const view = model.state();
+  // Not `unread`: `sampleFollow()` raises it once per parsed chunk while the
+  // grid is scrolled up, and this view holds the header, the sessions panel and
+  // the git panel. `JumpToBottom` reads it alone.
+  const view = model.state(
+    useShallow((state) => ({
+      connection: state.connection,
+      channelStopped: state.channelStopped,
+      suspended: state.suspended,
+      replayPainting: state.replayPainting,
+      status: state.status,
+      pinned: state.pinned,
+    })),
+  );
   const passCtrlV = useTerminalPrefsStore((state) => state.passCtrlVToTerminal);
   const setPassCtrlV = useTerminalPrefsStore((state) => state.setPassCtrlVToTerminal);
   const [panel, setPanel] = useState<TemplatePanel>({ kind: 'none' });
@@ -349,12 +367,7 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
             }
           />
           {!view.pinned && (
-            <JumpToBottom
-              unread={view.unread}
-              onJump={() => {
-                model.jumpToBottom();
-              }}
-            />
+            <JumpToBottom model={model} />
           )}
         </div>
 

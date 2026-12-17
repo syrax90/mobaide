@@ -1,21 +1,27 @@
+import type { TerminalSessionModel } from '../../terminal/sessionModel';
 import { unreadLabel } from '../../terminal/terminalFollow';
 
 interface JumpToBottomProps {
-  unread: number;
-  onJump: () => void;
+  model: TerminalSessionModel;
 }
 
 /**
  * Shown only while the viewport is off the tail, with the unread badge both
  * mobile clients carry. The count is rows that entered the scrollback while
  * unpinned — never scroll events (CLA-183).
+ *
+ * Reads `unread` itself: it changes once per parsed chunk while scrolled up,
+ * so only this button re-renders for it, not the whole terminal screen.
  */
-export function JumpToBottom({ unread, onJump }: JumpToBottomProps) {
+export function JumpToBottom({ model }: JumpToBottomProps) {
+  const unread = model.state((state) => state.unread);
   return (
     <button
       type="button"
       className="terminal-jump"
-      onClick={onJump}
+      onClick={() => {
+        model.jumpToBottom();
+      }}
       aria-label={
         unread > 0
           ? `Jump to bottom, ${unreadLabel(unread)} new lines`
