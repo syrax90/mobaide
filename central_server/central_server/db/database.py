@@ -1130,9 +1130,16 @@ class Database:
             return False
         return secrets.compare_digest(_hash_token(raw_token), row["token_hash"])
 
-    async def reregister_agent(self, agent_id: str) -> str:
-        """Regenerate agent credentials. Returns new raw_token."""
-        raw_token = secrets.token_urlsafe(32)
+    async def reregister_agent(
+        self, agent_id: str, raw_token: str | None = None
+    ) -> str:
+        """Regenerate agent credentials. Returns new raw_token.
+
+        A caller that must publish the token before it is stored passes its
+        own.
+        """
+        if raw_token is None:
+            raw_token = secrets.token_urlsafe(32)
         token_hash = _hash_token(raw_token)
         await self.conn.execute(
             "UPDATE agents SET token_hash = ? WHERE agent_id = ?",
@@ -3729,12 +3736,17 @@ class Database:
         row = await cursor.fetchone()
         if row is None:
             return None
-        # Rotate: revoke the consumed token so the caller must issue a fresh one.
-        await self.conn.execute(
-            "UPDATE mobile_refresh_tokens SET revoked_at = ? WHERE token_hash = ?",
+        # Rotate: revoke the consumed token so the caller must issue a fresh
+        # one. Compare-and-set, so two concurrent refreshes cannot both pass
+        # the SELECT above and both mint a successor.
+        cursor = await self.conn.execute(
+            "UPDATE mobile_refresh_tokens SET revoked_at = ? "
+            "WHERE token_hash = ? AND revoked_at IS NULL",
             (now, token_hash),
         )
         await self.conn.commit()
+        if cursor.rowcount != 1:
+            return None
         return row["mobile_device_id"], row["agent_id"]
 
     async def store_user_refresh_token(
@@ -3803,11 +3815,14 @@ class Database:
         row = await cursor.fetchone()
         if row is None:
             return None
-        await self.conn.execute(
-            "UPDATE user_refresh_tokens SET revoked_at = ? WHERE token_hash = ?",
+        cursor = await self.conn.execute(
+            "UPDATE user_refresh_tokens SET revoked_at = ? "
+            "WHERE token_hash = ? AND revoked_at IS NULL",
             (now, token_hash),
         )
         await self.conn.commit()
+        if cursor.rowcount != 1:
+            return None
         return row["user_id"], row["device_id"], row["auth_time"]
 
     async def revoke_user_refresh_token(self, raw_token: str) -> bool:
