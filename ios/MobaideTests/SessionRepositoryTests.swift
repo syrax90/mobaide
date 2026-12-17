@@ -331,6 +331,66 @@ final class SessionRepositoryTests: XCTestCase {
         XCTAssertTrue(noReplay, "a cleared notice must not re-toast on the next subscriber")
     }
 
+    /// Seeds computer A's list, holds the POST at `path` in flight, switches
+    /// to computer B (whose list is ["b"]), then lets A's answer land.
+    private func createAcrossComputerSwitch(
+        path: String,
+        _ create: @escaping @MainActor (SessionRepository) async throws -> SessionResponse
+    ) async throws -> (repo: SessionRepository, response: SessionResponse) {
+        StubURLProtocol.reset()
+        let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
+        let bus = AgentEventBus(
+            webSocketFactory: WebSocketCoreFactory.live(transportFactory: FakeWebSocketTransportFactory(), sleeper: RecordingSleeper()),
+            sessionManager: harness.sessionManager,
+            tokenStore: harness.tokenStore
+        )
+        let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+        let agentAPI = AgentAPI(baseURL: { "http://agent.example.com" }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client)
+        let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness), sessionManager: harness.sessionManager)
+        repo.start()
+        StubURLProtocol.enqueue(status: 200, body: "[\(session("a"))]")
+        try await repo.listSessions()
+        XCTAssertEqual(repo.currentSessions.map(\.session_id), ["a"])
+
+        StubURLProtocol.enqueue(status: 200, body: session("new"))
+        StubURLProtocol.hold = { $0.httpMethod == "POST" }
+        let pending = Task { try await create(repo) }
+        await waitUntil { StubURLProtocol.requests.contains { $0.httpMethod == "POST" && $0.url?.path == path } }
+
+        await harness.sessionManager.agentDisconnect()
+        _ = await waitFor(repo) { $0.isEmpty }
+        StubURLProtocol.enqueue(status: 200, body: "[\(session("b"))]")
+        try await repo.listSessions()
+        XCTAssertEqual(repo.currentSessions.map(\.session_id), ["b"])
+
+        StubURLProtocol.releaseHeld()
+        let response = try await pending.value
+        StubURLProtocol.reset()
+        return (repo, response)
+    }
+
+    func testCreateSessionAnswerOfTheComputerBeforeIsReturnedButNotPublished() async throws {
+        let (repo, response) = try await createAcrossComputerSwitch(path: "/api/sessions") {
+            try await $0.createSession(CreateSessionRequest(workspace_name: "p", cli: "codex"))
+        }
+        XCTAssertEqual(response.session_id, "new", "the caller still gets the answer")
+        XCTAssertEqual(
+            repo.currentSessions.map(\.session_id), ["b"],
+            "a session of the computer before must not land in the list of the next one"
+        )
+    }
+
+    func testGitHubSetupAnswerOfTheComputerBeforeIsReturnedButNotPublished() async throws {
+        let (repo, response) = try await createAcrossComputerSwitch(path: "/api/autoscan/github/setup") {
+            try await $0.createGitHubSetupSession(workspaceName: "p", action: .install)
+        }
+        XCTAssertEqual(response.session_id, "new", "the caller still gets the answer")
+        XCTAssertEqual(
+            repo.currentSessions.map(\.session_id), ["b"],
+            "a session of the computer before must not land in the list of the next one"
+        )
+    }
+
     func testCreateSessionPublishesResponseWithKind() async throws {
         StubURLProtocol.reset()
         StubURLProtocol.enqueue(

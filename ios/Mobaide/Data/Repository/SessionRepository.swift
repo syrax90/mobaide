@@ -150,7 +150,9 @@ final class SessionRepository {
     }
 
     func createSession(_ request: CreateSessionRequest) async throws -> SessionResponse {
+        let epoch = computerEpoch
         let response = try await agentAPI.createSession(request)
+        guard epoch == computerEpoch else { return response }
         // Publish the created session before the caller navigates into its
         // terminal: the terminal screen resolves the session kind (per-kind
         // control keys) from `currentSessions`, and the bus `sessions.changed`
@@ -169,9 +171,11 @@ final class SessionRepository {
     /// Opens the terminal session that installs the GitHub CLI or signs it in
     /// for Auto Scan, published like a created session.
     func createGitHubSetupSession(workspaceName: String, action: GitHubSetupAction) async throws -> SessionResponse {
+        let epoch = computerEpoch
         let response = try await agentAPI.startGitHubSetup(
             GitHubSetupRequest(workspace_name: workspaceName, action: action)
         )
+        guard epoch == computerEpoch else { return response }
         upsert(response)
         return response
     }
