@@ -336,6 +336,10 @@ MAX_FILES_PROXY_TASKS = 8
 # the tunnel reader. Waiters share one refresh, so the cap only bounds memory;
 # a low one would 503 devices reconnecting together after a restart.
 MAX_VERSION_PROXY_TASKS = 32
+# "Install now" downloads and builds a release, which takes minutes, so it
+# runs aside too. One at a time: a second tap while one installs gets a 503.
+_FORCE_UPDATE_PATH = "/api/agent/update/force_now"
+MAX_UPDATE_PROXY_TASKS = 1
 # Session creation runs aside as well: a worktree create fetches from the
 # remote and holds the repo lock, and an inline await would freeze input to
 # every session and the pings until it ends.
@@ -751,6 +755,10 @@ class RelayClient:
         self._files_proxy_tasks: set[asyncio.Task] = set()
         # In-flight ``GET /api/version`` probes (may wait on a model refresh).
         self._version_proxy_tasks: set[asyncio.Task] = set()
+        # In-flight "Install now" requests, and manifest pointers handed to
+        # the updater: staging a release must not stop the tunnel reader.
+        self._update_proxy_tasks: set[asyncio.Task] = set()
+        self._manifest_tasks: set[asyncio.Task] = set()
         # In-flight session creates (``POST /api/sessions`` and the legacy
         # ``create_session`` control message).
         self._session_create_tasks: set[asyncio.Task] = set()
@@ -859,6 +867,8 @@ class RelayClient:
             *self._worktree_bases_tasks,
             *self._files_proxy_tasks,
             *self._version_proxy_tasks,
+            *self._update_proxy_tasks,
+            *self._manifest_tasks,
             *self._session_create_tasks,
             *self._secure_request_tasks,
             *self._mode_notice_tasks,
@@ -1101,7 +1111,7 @@ class RelayClient:
             "manifest_body": resp.get("manifest_body"),
             "manifest_signature": resp.get("manifest_signature"),
         }
-        await self._maybe_dispatch_manifest_update(self._latest_manifest)
+        self._spawn_manifest_update(self._latest_manifest)
 
     def _handle_plaintext_streams(self, ctrl: dict) -> None:
         """Take the relay's count of plaintext listeners for each stream."""
@@ -1262,6 +1272,16 @@ class RelayClient:
             return
         notice = {"type": "secure_close", "connection_id": connection_id, "code": code}
         await ws.send(encode(CH_CONTROL, "", json.dumps(notice).encode()))
+
+    def _spawn_manifest_update(self, manifest: dict[str, object]) -> None:
+        """Hand a manifest pointer to the updater in its own task: staging a
+        release takes minutes, and the tunnel reader must keep reading."""
+        task = asyncio.create_task(
+            self._maybe_dispatch_manifest_update(manifest),
+            name="relay-manifest-update",
+        )
+        self._manifest_tasks.add(task)
+        task.add_done_callback(self._manifest_tasks.discard)
 
     async def _maybe_dispatch_manifest_update(
         self, manifest: dict[str, object]
@@ -1446,7 +1466,7 @@ class RelayClient:
                 "manifest_signature": ctrl.get("manifest_signature"),
             }
             self._latest_manifest = manifest
-            await self._maybe_dispatch_manifest_update(manifest)
+            self._spawn_manifest_update(manifest)
 
         elif msg_type == AGENT_UNINSTALL_TYPE:
             self._request_uninstall()
@@ -1517,6 +1537,18 @@ class RelayClient:
                 MAX_VERSION_PROXY_TASKS,
                 lambda c: self._run_proxy_aside(c, ws),
                 "relay-version",
+            )
+        elif (
+            path == _FORCE_UPDATE_PATH
+            and str(ctrl.get("method", "GET")).upper() == "POST"
+        ):
+            self._spawn_aside(
+                ctrl,
+                self._update_proxy_tasks,
+                MAX_UPDATE_PROXY_TASKS,
+                lambda c: self._run_proxy_aside(c, ws),
+                "relay-force-update",
+                busy_detail="An update is already being installed.",
             )
         elif (
             path == "/api/sessions"
@@ -2473,7 +2505,7 @@ class RelayClient:
                 },
             }
 
-        if method == "POST" and path == "/api/agent/update/force_now":
+        if method == "POST" and path == _FORCE_UPDATE_PATH:
             updater = getattr(self._app_state, "updater", None)
             if updater is None:
                 return {
