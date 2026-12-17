@@ -2321,12 +2321,17 @@ class TestDeviceTokenRevocationMigration:
         await db.upsert_mobile_device(device_id="dev-live", user_id=owner, name="B")
         await db.revoke_mobile_device("dev-gone", owner)
         await db.store_user_refresh_token("r-legacy", owner, 60)
-        cursor = await db.conn.execute(
-            "SELECT revoked_at FROM mobile_devices WHERE device_id = 'dev-gone'"
+        # Fixed times far from a second boundary: some SQLite builds round
+        # ``strftime('%s')`` of x.9995 s up, where ``int()`` truncates.
+        revoked_at = "2026-12-16T20:39:36.250000+00:00"
+        legacy_created_at = "2026-12-16T20:40:01.500000+00:00"
+        await db.conn.execute(
+            "UPDATE mobile_devices SET revoked_at = ? WHERE device_id = 'dev-gone'",
+            (revoked_at,),
         )
-        revoked_at = (await cursor.fetchone())[0]
-        cursor = await db.conn.execute("SELECT created_at FROM user_refresh_tokens")
-        legacy_created_at = (await cursor.fetchone())[0]
+        await db.conn.execute(
+            "UPDATE user_refresh_tokens SET created_at = ?", (legacy_created_at,)
+        )
         # Simulate a v21 on-disk schema: drop the new table and columns and
         # roll user_version back so reopening replays the v22 block. The
         # device row keeps its ``revoked_at``.

@@ -77,10 +77,14 @@ final class SessionRepository {
             }
         }
         // Only a full authoritative snapshot sets the flag; any non-connected
-        // bus state clears it.
+        // bus state clears it. The stream buffers every state while the
+        // events task runs apart, so a `.connecting` read after the bus is
+        // back up is stale: clearing then would undo the snapshot that
+        // followed it (Android's conflated StateFlow never delivers it).
         let connectionStream = agentEventBus.connectionStates()
-        connectionSubscription = Task { [weak self] in
+        connectionSubscription = Task { [weak self, agentEventBus] in
             for await state in connectionStream where state != .connected {
+                guard agentEventBus.currentConnectionState != .connected else { continue }
                 await self?.setSynced(false)
             }
         }

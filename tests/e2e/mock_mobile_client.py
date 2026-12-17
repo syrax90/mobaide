@@ -227,6 +227,10 @@ class SecureConnection:
                     await conn.wait_closed(timeout),
                     result.get("reason"),
                 )
+        except websockets.ConnectionClosed as exc:
+            # The relay can accept and close (agent offline) before the
+            # hello goes out: then the send fails, not the receive.
+            raise SecureChannelClosed(_close_code(exc)) from exc
         except BaseException:
             await ws.close()
             raise
