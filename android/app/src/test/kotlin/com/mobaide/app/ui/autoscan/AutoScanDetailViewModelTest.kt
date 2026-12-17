@@ -16,8 +16,10 @@ import io.mockk.every
 import io.mockk.slot
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -590,6 +592,123 @@ class AutoScanDetailViewModelTest {
         assertTrue(s.stopped)
         assertEquals(listOf("old run"), s.logLines.map { it.text.text })
         assertEquals(5L, s.lastSeq)
+        assertEquals(1, fx.resumes.size)
+    }
+
+    @Test
+    fun reconnectSnapshot_namingANewRun_restartsTheDetailWithoutACursor() = runTest {
+        val fx = newFixture()
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        fx.frames.tryEmit(
+            AutoScanWsClient.Frame.Snapshot(
+                scans = listOf(instance(startedAt = 1.0)),
+                events = mapOf(
+                    WORKSPACE to listOf(
+                        parsedEvent(seq = 1, payload = phase("scan_started")),
+                        parsedEvent(seq = 2, payload = issue(id = "ISS-1"), type = "issue"),
+                    ),
+                ),
+            ),
+        )
+        fx.frames.tryEmit(logEvent(seq = 3, line = "old run"))
+        advanceUntilIdle()
+        assertEquals(3L, vm.uiState.value.lastSeq)
+
+        // The socket reconnected by itself and the PC now runs a new run, whose seq restarts at 1.
+        fx.frames.tryEmit(AutoScanWsClient.Frame.Connected)
+        fx.frames.tryEmit(
+            AutoScanWsClient.Frame.Snapshot(
+                scans = listOf(instance(startedAt = 2.0)),
+                events = mapOf(WORKSPACE to listOf(parsedEvent(seq = 1, payload = phase("scan_started")))),
+            ),
+        )
+        advanceUntilIdle()
+
+        val s = vm.uiState.value
+        assertEquals(0L, s.lastSeq)
+        assertTrue(s.logLines.isEmpty())
+        assertTrue(s.recentIssues.isEmpty())
+        assertNull(s.instance)
+        assertEquals(listOf(emptyMap<String, Long>(), emptyMap()), fx.resumes)
+
+        // The reopened stream's own snapshot fills the detail and does not restart it again.
+        fx.frames.tryEmit(
+            AutoScanWsClient.Frame.Snapshot(
+                scans = listOf(instance(startedAt = 2.0)),
+                events = mapOf(WORKSPACE to listOf(logEvent(seq = 1, line = "new run").event)),
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(listOf("new run"), vm.uiState.value.logLines.map { it.text.text })
+        assertEquals(1L, vm.uiState.value.lastSeq)
+        assertEquals(2.0, vm.uiState.value.instance!!.started_at, 0.0)
+        assertEquals(2, fx.resumes.size)
+    }
+
+    @Test
+    fun newRunRestart_doesNotReduceAFrameTheOldStreamHadAlreadyBuffered() = runTest {
+        val fx = newFixture()
+        // Like the real socket flow (a channel), a cancelled stream still hands over buffered frames.
+        val streams = mutableListOf<Channel<AutoScanWsClient.Frame>>()
+        every { fx.repository.observeDetailFrames(WORKSPACE, any()) } answers {
+            fx.resumes += secondArg<Map<String, Long>>()
+            Channel<AutoScanWsClient.Frame>(Channel.UNLIMITED).also { streams += it }.receiveAsFlow()
+        }
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        streams[0].trySend(
+            AutoScanWsClient.Frame.Snapshot(scans = listOf(instance(startedAt = 1.0)), events = emptyMap()),
+        )
+        streams[0].trySend(logEvent(seq = 3, line = "old run"))
+        advanceUntilIdle()
+
+        // The new run's snapshot and its first live event arrive together on the old stream.
+        streams[0].trySend(
+            AutoScanWsClient.Frame.Snapshot(scans = listOf(instance(startedAt = 2.0)), events = emptyMap()),
+        )
+        streams[0].trySend(logEvent(seq = 1, line = "queued on the old stream"))
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.logLines.isEmpty())
+        assertEquals(0L, vm.uiState.value.lastSeq)
+        assertEquals(2, streams.size)
+        assertEquals(listOf(emptyMap<String, Long>(), emptyMap()), fx.resumes)
+
+        // The fresh stream replays the event once.
+        streams[1].trySend(
+            AutoScanWsClient.Frame.Snapshot(
+                scans = listOf(instance(startedAt = 2.0)),
+                events = mapOf(WORKSPACE to listOf(logEvent(seq = 1, line = "new run").event)),
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(listOf("new run"), vm.uiState.value.logLines.map { it.text.text })
+    }
+
+    @Test
+    fun reconnectSnapshot_forTheSameRun_keepsTheDetailAndTheStream() = runTest {
+        val fx = newFixture()
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        fx.frames.tryEmit(
+            AutoScanWsClient.Frame.Snapshot(scans = listOf(instance(startedAt = 1.0)), events = emptyMap()),
+        )
+        fx.frames.tryEmit(logEvent(seq = 4, line = "seen"))
+        advanceUntilIdle()
+
+        // The client dropped the replayed events, so the snapshot carries only new ones.
+        fx.frames.tryEmit(AutoScanWsClient.Frame.Connected)
+        fx.frames.tryEmit(
+            AutoScanWsClient.Frame.Snapshot(
+                scans = listOf(instance(startedAt = 1.0)),
+                events = mapOf(WORKSPACE to listOf(logEvent(seq = 5, line = "next").event)),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf("seen", "next"), vm.uiState.value.logLines.map { it.text.text })
+        assertEquals(5L, vm.uiState.value.lastSeq)
         assertEquals(1, fx.resumes.size)
     }
 

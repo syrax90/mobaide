@@ -21,8 +21,14 @@ import kotlinx.serialization.json.put
 /**
  * Connects to /ws/autoscan and emits structured [Frame]s.
  *
- * Sends an initial config frame containing optional `subscribe` and
- * `resume_from_seq` immediately after the socket opens.
+ * Sends a config frame containing optional `subscribe` and
+ * `resume_from_seq` every time the socket opens.
+ *
+ * The socket reconnects by itself and the agent replays its event ring after
+ * the cursor it is sent, so `resume_from_seq` comes from a per-workspace
+ * cursor advanced on every event (snapshot and live), not from the map given
+ * to [connect]. Events at or below the cursor are dropped (at-least-once
+ * replay).
  */
 class AutoScanWsClient(
     private val webSocketManager: WebSocketManager,
@@ -53,6 +59,8 @@ class AutoScanWsClient(
         resumeFromSeq: Map<String, Long> = emptyMap(),
     ): Flow<Frame> = callbackFlow {
         val conn = webSocketManager.createConnection("ws/autoscan")
+        // Confined to the collector coroutine, so it needs no lock.
+        val cursor = resumeFromSeq.toMutableMap()
         val collectorJob = launch {
             conn.events.collect { ev ->
                 when (ev) {
@@ -60,7 +68,7 @@ class AutoScanWsClient(
                         val cfg = buildJsonObject {
                             put("subscribe", json.encodeToJsonElement(subscribe))
                             val rfs = buildJsonObject {
-                                resumeFromSeq.forEach { (k, v) -> put(k, v) }
+                                cursor.forEach { (k, v) -> put(k, v) }
                             }
                             put("resume_from_seq", rfs)
                         }
@@ -68,7 +76,7 @@ class AutoScanWsClient(
                         trySend(Frame.Connected)
                     }
                     is WsEvent.Message -> {
-                        val frame = parseFrame(ev.text)
+                        val frame = parseFrame(ev.text, cursor)
                         if (frame != null) trySend(frame)
                     }
                     is WsEvent.Disconnected -> trySend(Frame.Disconnected(null))
@@ -84,7 +92,10 @@ class AutoScanWsClient(
         }
     }
 
-    private fun parseFrame(text: String): Frame? {
+    /** Decodes one frame with a throwaway cursor (no de-duplication). */
+    internal fun decodeFrame(text: String): Frame? = parseFrame(text, mutableMapOf())
+
+    private fun parseFrame(text: String, cursor: MutableMap<String, Long>): Frame? {
         return try {
             val obj = json.parseToJsonElement(text).jsonObject
             when (obj["type"]?.jsonPrimitive?.contentOrNull) {
@@ -97,9 +108,10 @@ class AutoScanWsClient(
                     val eventsObj = data["events"]?.jsonObject
                     val events: MutableMap<String, List<ParsedEvent>> = mutableMapOf()
                     eventsObj?.forEach { (proj, arr) ->
-                        events[proj] = arr.jsonArray.mapNotNull { evEl ->
-                            parseEventDict(proj, evEl.jsonObject)
+                        val parsed = arr.jsonArray.mapNotNull { evEl ->
+                            parseEventDict(proj, evEl.jsonObject, cursor)
                         }
+                        if (parsed.isNotEmpty()) events[proj] = parsed
                     }
                     Frame.Snapshot(scans, events)
                 }
@@ -107,7 +119,7 @@ class AutoScanWsClient(
                 "event" -> {
                     val proj = obj["project_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val evObj = obj["event"]?.jsonObject ?: return null
-                    val parsed = parseEventDict(proj, evObj) ?: return null
+                    val parsed = parseEventDict(proj, evObj, cursor) ?: return null
                     Frame.Event(parsed)
                 }
                 else -> null
@@ -117,9 +129,14 @@ class AutoScanWsClient(
         }
     }
 
-    private fun parseEventDict(workspaceName: String, ev: JsonObject): ParsedEvent? {
+    private fun parseEventDict(
+        workspaceName: String,
+        ev: JsonObject,
+        cursor: MutableMap<String, Long>,
+    ): ParsedEvent? {
         return try {
             val seq = ev["seq"]?.jsonPrimitive?.long ?: 0L
+            if (seq <= (cursor[workspaceName] ?: 0L)) return null
             val ts = ev["ts"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val type = ev["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val payload = ev["payload"]?.jsonObject ?: JsonObject(emptyMap())
@@ -129,7 +146,7 @@ class AutoScanWsClient(
                 ts = ts,
                 type = type,
                 payload = ScanPayloadParser.parse(type, payload),
-            )
+            ).also { cursor[workspaceName] = seq }
         } catch (_: Exception) {
             null
         }
