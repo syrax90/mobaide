@@ -318,4 +318,48 @@ class VerifyEmailViewModelTest {
 
         assertEquals(0, vm.uiState.value.cooldownSeconds)
     }
+
+    // ---- In-flight guard / buffered nav event ------------------------------
+
+    @Test
+    fun submit_whileRequestInFlight_secondCallDoesNotHitRepositoryAgain() = runTest {
+        val vm = primed(VerifyEmailViewModel(authRepository))
+        vm.updateCode("123456")
+        val gate = kotlinx.coroutines.CompletableDeferred<AuthResult.Success>()
+        coEvery {
+            authRepository.verifyEmail("alice@example.com", "123456")
+        } coAnswers { gate.await() }
+
+        vm.submit()
+        runCurrent()
+        assertTrue(vm.uiState.value.isLoading)
+
+        // IME Done on the code field while the first request runs.
+        vm.submit()
+        runCurrent()
+
+        gate.complete(AuthResult.Success("alice@example.com"))
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { authRepository.verifyEmail("alice@example.com", "123456") }
+        assertFalse(vm.uiState.value.isLoading)
+    }
+
+    @Test
+    fun submit_navEventSentBeforeAnyCollector_isDeliveredToLaterCollector() = runTest {
+        val vm = primed(VerifyEmailViewModel(authRepository))
+        vm.updateCode("123456")
+        coEvery {
+            authRepository.verifyEmail("alice@example.com", "123456")
+        } returns AuthResult.Success("alice@example.com")
+
+        // No collector while the request completes (screen being recreated).
+        vm.submit()
+        advanceUntilIdle()
+
+        vm.navEvents.test {
+            assertEquals(VerifyEmailNavEvent.Success, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
 }
