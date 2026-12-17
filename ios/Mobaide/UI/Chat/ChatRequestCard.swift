@@ -217,7 +217,10 @@ enum ChatFormValue: Equatable {
         case "number", "integer":
             switch field.defaultValue {
             case .int(let value)?: return .text(String(value))
-            case .double(let value)?: return .text(value.rounded() == value ? String(Int(value)) : String(value))
+            case .double(let value)?:
+                // `String(Int(value))` traps beyond Int range; a default that
+                // large arrives as `.double` (JSONValue's Int decode overflows).
+                return .text(value.rounded() == value ? String(format: "%.0f", value) : String(value))
             default: return .text("")
             }
         default:

@@ -159,7 +159,7 @@ struct ChatScreen: View {
         .toolbar { toolbar }
         .toast(Bindable(model).message)
         .sheet(isPresented: $showTemplates) {
-            TemplatesPickerSheet(loadTemplates: loadTemplates, onPick: applyTemplate)
+            TemplatesPickerSheet(loadTemplates: loadTemplates, onPick: applyTemplate, message: Bindable(model).message)
         }
         .sheet(isPresented: Bindable(voice).setupVisible, onDismiss: { voice.hideSetup() }) {
             VoiceSetupSheet(voice: voice)
@@ -617,8 +617,19 @@ struct ChatScreen: View {
     }
 
     private func loadTemplates() async -> [TemplateDto] {
-        guard let token = await container.userTokenProvider.userToken() else { return [] }
-        return (try? await container.centralAPI.listTemplates(userToken: token)) ?? []
+        guard let token = await container.userTokenProvider.userToken() else {
+            model.message = ToastMessage(text: "Failed to load templates: not signed in", tone: .danger)
+            return []
+        }
+        do {
+            return try await container.centralAPI.listTemplates(userToken: token)
+        } catch {
+            // Closing the picker mid-load cancels its task: not a failure.
+            if !Task.isCancelled, !(error is CancellationError) {
+                model.message = ToastMessage(text: "Failed to load templates: \(ErrorText.message(for: error))", tone: .danger)
+            }
+            return []
+        }
     }
 
     private func applyTemplate(_ template: TemplateDto) {
@@ -637,9 +648,18 @@ struct ChatScreen: View {
         guard !name.isEmpty, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let centralAPI = container.centralAPI
         let tokens = container.userTokenProvider
-        Task {
-            guard let token = await tokens.userToken() else { return }
-            _ = try? await centralAPI.createTemplate(userToken: token, name: name, body: body)
+        Task { [model] in
+            guard let token = await tokens.userToken() else {
+                model.message = ToastMessage(text: "Failed to save template: not signed in", tone: .danger)
+                return
+            }
+            do {
+                _ = try await centralAPI.createTemplate(userToken: token, name: name, body: body)
+                model.message = ToastMessage(text: "Saved template \"\(name)\"", tone: .ok)
+            } catch is CancellationError {
+            } catch {
+                model.message = ToastMessage(text: "Failed to save template: \(ErrorText.message(for: error))", tone: .danger)
+            }
         }
     }
 
