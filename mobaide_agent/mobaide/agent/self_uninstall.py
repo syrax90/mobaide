@@ -97,6 +97,13 @@ PREFIX_ENTRIES: tuple[str, ...] = (
     # unreadable file (mobaide/agent/custom_types/store.py).
     "custom_agent_types.json",
     "custom_agent_types.json.bak",
+    # The agent-wide settings (mobaide/agent/settings/service.py), the last
+    # terminal size (mobaide/core/terminal_size.py), and the saved Gemini API
+    # key with its agy settings file (mobaide/core/antigravity_auth.py).
+    "agent_settings.json",
+    "terminal_size.json",
+    "antigravity-gemini-key",
+    "antigravity-key-settings.json",
     # The agent key, the device list and the pairing-secret hashes of the
     # secure channel (mobaide/secure_channel/store.py).
     "secure_channel",
