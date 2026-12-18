@@ -1,5 +1,26 @@
 # mobaide_agent Changelog
 
+## [0.3.50](https://github.com/syrax90/mobaide/compare/agent-v0.3.49...agent-v0.3.50) (2026-12-18)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run OpenCode voice cleanup on the default provider's small model ([#1142](https://github.com/syrax90/mobaide/issues/1142)) ([8f2f28d](https://github.com/syrax90/mobaide/commit/8f2f28dc46aab5758469ef3d37fe8878e8377155))
+
+
+### Bug Fixes
+
+* **agent:** clean up branches and Auto Scan worktrees whose folder was deleted by hand ([#1178](https://github.com/syrax90/mobaide/issues/1178)) ([1298440](https://github.com/syrax90/mobaide/commit/129844045851d5169be8a780d14d8205b23fb010))
+* **agent:** clean up when a terminal session fails to start ([#1177](https://github.com/syrax90/mobaide/issues/1177)) ([583ebc6](https://github.com/syrax90/mobaide/commit/583ebc6138f901f113341f78f4f2228faa6556a3))
+* **agent:** free the PTY and event fanout of a terminal session that exits on its own ([#1143](https://github.com/syrax90/mobaide/issues/1143)) ([6266c4a](https://github.com/syrax90/mobaide/commit/6266c4a015f5e4489291c428c957c5ad6f44ae94))
+* **agent:** keep an agent update from freezing the relay tunnel ([#1165](https://github.com/syrax90/mobaide/issues/1165)) ([dd60bf0](https://github.com/syrax90/mobaide/commit/dd60bf0402114ea6cee8dfe86d562bde3634af31))
+* **agent:** stop re-taking a Linear issue whose claim failed; write the Auto Scan work-item file atomically ([#1160](https://github.com/syrax90/mobaide/issues/1160)) ([91af4d1](https://github.com/syrax90/mobaide/commit/91af4d10fa04d2865045c6291194b1b8ce2cd7fe))
+
+
+### Performance Improvements
+
+* **agent:** cap terminal scrollback by bytes and skip the DA filter's per-CSI copy ([#1176](https://github.com/syrax90/mobaide/issues/1176)) ([6e9a915](https://github.com/syrax90/mobaide/commit/6e9a9155cb0a1f3c1f3b315e8118f75370a273b9))
+
 ## [0.3.49](https://github.com/syrax90/mobaide/compare/agent-v0.3.48...agent-v0.3.49) (2026-12-14)
 
 

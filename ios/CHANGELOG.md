@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.1.23](https://github.com/syrax90/mobaide/compare/ios-v1.1.22...ios-v1.1.23) (2026-12-18)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run OpenCode voice cleanup on the default provider's small model ([#1142](https://github.com/syrax90/mobaide/issues/1142)) ([8f2f28d](https://github.com/syrax90/mobaide/commit/8f2f28dc46aab5758469ef3d37fe8878e8377155))
+* **server,android,ios,web:** warn about Antigravity terms in the voice-cleanup notice ([#1140](https://github.com/syrax90/mobaide/issues/1140)) ([76a240e](https://github.com/syrax90/mobaide/commit/76a240ec1875a3466c55a55b26763ba86bf425c2))
+
+
+### Bug Fixes
+
+* **android:** stop the Auto Scan detail replaying its log on reconnect and keep the log following ([#1159](https://github.com/syrax90/mobaide/issues/1159)) ([6df9b0d](https://github.com/syrax90/mobaide/commit/6df9b0d50adc43df2f2d5a8db72e9a1d32122268))
+* **ios:** cancel a swiped-away pairing code and reload a computer's device list when it comes online ([#1169](https://github.com/syrax90/mobaide/issues/1169)) ([3aa1219](https://github.com/syrax90/mobaide/commit/3aa121934c110390711bcfcc9f09fa62afbcec4b))
+* **ios:** keep stale async answers out of the next account or computer ([#1170](https://github.com/syrax90/mobaide/issues/1170)) ([57112dc](https://github.com/syrax90/mobaide/commit/57112dc3dd2e82c55e10691f4a6fc97ea91ca4b3))
+* **ios:** report template save and load results and stop a form-default crash ([#1166](https://github.com/syrax90/mobaide/issues/1166)) ([93930f1](https://github.com/syrax90/mobaide/commit/93930f17400b784f8e79d0917e78a58fdec52833))
+* **ios:** restart the Auto Scan detail when a reconnect lists a new run ([#1186](https://github.com/syrax90/mobaide/issues/1186)) ([5faa307](https://github.com/syrax90/mobaide/commit/5faa307314131b869366785bdc19a1a9d07d3c34))
+* **ios:** show the session kind for a blank title and clear a stale "Load more" error ([#1179](https://github.com/syrax90/mobaide/issues/1179)) ([bb9b748](https://github.com/syrax90/mobaide/commit/bb9b7487f0cfe988b78d47bf4e8e5c2f520d938c))
+* **ios:** stop a late connection state from unsyncing the sessions list, and fix flaky CI tests ([#1180](https://github.com/syrax90/mobaide/issues/1180)) ([9a7606b](https://github.com/syrax90/mobaide/commit/9a7606b8021d387addd7027731cc7fb0907fd58d))
+
 ## [1.1.22](https://github.com/syrax90/mobaide/compare/ios-v1.1.21...ios-v1.1.22) (2026-12-14)
 
 
