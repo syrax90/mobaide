@@ -1,4 +1,4 @@
-import { useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useState, type ReactNode, type RefObject } from 'react';
 import { useNavigate } from 'react-router';
 import type { MenuGroup } from '../../../components/MenuButton';
 import { NO_GIT_CAPABILITIES, hasGitSync } from '../../../protocol/dto/agentVersion';
@@ -123,6 +123,17 @@ export function useSessionGitMenu({
           ],
         };
 
+  // Stable, so the memoized panel skips the owner's re-renders.
+  const closeChanges = useCallback(() => {
+    setChangesOpen(false);
+    setCommitRequest(0);
+    setSyncRequest(0);
+    setRebaseRequest(0);
+    // Back to the menu button: the viewer was reached from the header,
+    // and a keyboard user is still up there.
+    moreRef.current?.focus();
+  }, [moreRef]);
+
   const panel = changesOpen ? (
     <GitChangesPanel
       agentId={agentId}
@@ -131,15 +142,7 @@ export function useSessionGitMenu({
       syncRequest={syncRequest}
       rebaseRequest={rebaseRequest}
       workspaceName={session?.project_name ?? null}
-      onClose={() => {
-        setChangesOpen(false);
-        setCommitRequest(0);
-        setSyncRequest(0);
-        setRebaseRequest(0);
-        // Back to the menu button: the viewer was reached from the header,
-        // and a keyboard user is still up there.
-        moreRef.current?.focus();
-      }}
+      onClose={closeChanges}
     />
   ) : null;
 

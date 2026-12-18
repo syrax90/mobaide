@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -109,8 +110,11 @@ interface PanelNotice {
  * resolved — here, or by `git add` in the terminal — and an editor with unsaved
  * text must not vanish with its row. Every way out of a dirty editor (another
  * row, View diff, Escape, Close) asks first.
+ *
+ * Memoized: the owning screen re-renders on every sessions-list push, and the
+ * file list and diff here run to thousands of rows that did not change.
  */
-export function GitChangesPanel({
+export const GitChangesPanel = memo(function GitChangesPanel({
   agentId,
   sessionId,
   commitRequest = 0,
@@ -959,4 +963,4 @@ export function GitChangesPanel({
       )}
     </div>
   );
-}
+});

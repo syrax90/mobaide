@@ -342,7 +342,11 @@ export function Composer({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    // Safari fires `compositionend` before the keydown of the Enter that
+    // confirms a conversion, so `isComposing` is already false there and only
+    // `keyCode === 229` says the IME owns the key. Same guard as
+    // `TemplatesPicker` and `keyboard/recordChord.ts`.
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (open) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();

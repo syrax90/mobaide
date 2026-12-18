@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router';
 import { useShallow } from 'zustand/react/shallow';
 import { MenuButton } from '../../components/MenuButton';
 import { writeClipboardText } from '../../lib/clipboard';
+import { hasFinePointer } from '../../lib/finePointer';
 import { sessionChannelName } from '../../realtime/channels';
 import { useKeyboardLock } from '../../keyboard/useKeyboardLock';
 import { useReloadGuard } from '../../keyboard/useReloadGuard';
@@ -323,7 +324,13 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
                   ? 'Leave full screen (hold Esc)'
                   : 'Full screen: every key goes to the terminal, even the ones the browser takes'
               }
-              onClick={immersive.active ? immersive.exit : immersive.enter}
+              onClick={() => {
+                if (immersive.active) immersive.exit();
+                else immersive.enter();
+                // Back to the grid: left on this button, the next Space or
+                // Enter would press it again and leave full screen.
+                if (hasFinePointer()) model.focus();
+              }}
             >
               {immersive.active ? <CollapseIcon /> : <ExpandIcon />}
             </button>
@@ -362,6 +369,9 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
                 ? () => {
                     block?.retry?.();
                     model.retryConnection();
+                    // The button leaves with the stopped state; without this,
+                    // focus falls to <body> and typing reaches nothing.
+                    if (hasFinePointer()) model.focus();
                   }
                 : undefined
             }

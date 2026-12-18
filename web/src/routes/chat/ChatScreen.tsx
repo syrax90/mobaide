@@ -8,6 +8,7 @@ import { chatStatusLine, type StatusLine } from '../../chat/chatFormat';
 import { imageFilesFrom } from '../../chat/chatImages';
 import { parseForkResult, type ChatState } from '../../chat/chatWire';
 import { MenuButton, type MenuGroup } from '../../components/MenuButton';
+import { hasFinePointer } from '../../lib/finePointer';
 import { queryKeys } from '../../lib/queryKeys';
 import { useFullscreen } from '../../lib/useFullscreen';
 import { isChatSession, type SessionResponse } from '../../protocol/dto/session';
@@ -323,7 +324,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
   // where focusing would pop the keyboard over the conversation.
   useEffect(() => {
     if (handOff?.overlayOpen === true) return;
-    if (window.matchMedia('(pointer: fine)').matches) composerRef.current?.focus();
+    if (hasFinePointer()) composerRef.current?.focus();
   }, [handOff]);
 
   const viewGroup: MenuGroup = {
@@ -465,7 +466,13 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
               aria-label={fullscreen.active ? 'Leave full screen' : 'Full screen'}
               title={fullscreen.active ? 'Leave full screen' : 'Full screen'}
               aria-pressed={fullscreen.active}
-              onClick={fullscreen.active ? fullscreen.exit : fullscreen.enter}
+              onClick={() => {
+                if (fullscreen.active) fullscreen.exit();
+                else fullscreen.enter();
+                // Back to the composer: left on this button, the next Space or
+                // Enter would press it again and leave full screen.
+                if (hasFinePointer()) composerRef.current?.focus();
+              }}
             >
               {fullscreen.active ? <CollapseIcon /> : <ExpandIcon />}
             </button>
@@ -503,6 +510,9 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
                 ? () => {
                     block?.retry?.();
                     model.retryConnection();
+                    // The button leaves with the stopped state; without this,
+                    // focus falls to <body> and typing reaches nothing.
+                    if (hasFinePointer()) composerRef.current?.focus();
                   }
                 : undefined
             }
