@@ -519,8 +519,8 @@ describe('WebSocketChannel agent credential rotation', () => {
 
 describe('WebSocketChannel unbuildable agent URLs', () => {
   it('stops retrying a mint that keeps failing, instead of looping forever', async () => {
-    // `ensureAgentToken` collapses every error to null, including the permanent
-    // 403 that follows a 4003 "user does not own this agent" close.
+    // `agentChannelTarget` turns every failed mint into null, including the
+    // permanent 403 that follows a 4003 "user does not own this agent" close.
     const timers = fakeScheduler();
     const { sockets, socketFactory } = recordingSocketFactory();
     const channel = new WebSocketChannel({
@@ -671,6 +671,33 @@ describe('WebSocketChannel unbuildable agent URLs', () => {
 
     expect(h.mints()).toBe(5);
     expect(h.channel.currentState.status).toBe('stopped');
+  });
+
+  it.each([
+    {
+      // Chat and the Auto Scan monitor re-arm with `forceReconnect()` alone.
+      name: 'lets forceReconnect() re-arm an agent channel that gave up on its mint',
+      axis: 'agent' as const,
+      mints: 6,
+      status: 'connecting',
+    },
+    {
+      name: 'keeps a user channel stopped on forceReconnect() once it had no URL',
+      axis: 'user' as const,
+      mints: 1,
+      status: 'stopped',
+    },
+  ])('$name', async ({ axis, mints, status }) => {
+    const h = failingMintHarness(axis);
+    h.channel.connect();
+    await h.drain();
+    expect(h.channel.currentState.status).toBe('stopped');
+
+    h.channel.forceReconnect();
+    await settle();
+
+    expect(h.mints()).toBe(mints);
+    expect(h.channel.currentState.status).toBe(status);
   });
 
   it('still stops on the first unbuildable URL of a user channel that was re-armed', async () => {
