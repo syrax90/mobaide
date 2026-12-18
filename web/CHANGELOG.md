@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.45](https://github.com/syrax90/mobaide/compare/web-v0.1.44...web-v0.1.45) (2026-12-18)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run OpenCode voice cleanup on the default provider's small model ([#1142](https://github.com/syrax90/mobaide/issues/1142)) ([8f2f28d](https://github.com/syrax90/mobaide/commit/8f2f28dc46aab5758469ef3d37fe8878e8377155))
+* **server,android,ios,web:** warn about Antigravity terms in the voice-cleanup notice ([#1140](https://github.com/syrax90/mobaide/issues/1140)) ([76a240e](https://github.com/syrax90/mobaide/commit/76a240ec1875a3466c55a55b26763ba86bf425c2))
+
+
+### Bug Fixes
+
+* **android:** stop the Auto Scan detail replaying its log on reconnect and keep the log following ([#1159](https://github.com/syrax90/mobaide/issues/1159)) ([6df9b0d](https://github.com/syrax90/mobaide/commit/6df9b0d50adc43df2f2d5a8db72e9a1d32122268))
+* **web:** bound the agent-token mint so a stalled request cannot block a computer ([#1173](https://github.com/syrax90/mobaide/issues/1173)) ([5897445](https://github.com/syrax90/mobaide/commit/58974451f7c2e79395677982d1cadd9c0485c079))
+* **web:** give a re-armed agent channel a fresh token-mint budget ([#1171](https://github.com/syrax90/mobaide/issues/1171)) ([4409990](https://github.com/syrax90/mobaide/commit/44099906595574f381ec56c32e47ae61d4fd44b4))
+* **web:** keep the sessions panel's scroll position when switching sessions ([#1146](https://github.com/syrax90/mobaide/issues/1146)) ([f8b62f0](https://github.com/syrax90/mobaide/commit/f8b62f0a362b429a89424818eb7ffc7e1715ae77))
+* **web:** keep the workspace editor open on its own rename and hide every in-flight workspace delete ([#1172](https://github.com/syrax90/mobaide/issues/1172)) ([91c649c](https://github.com/syrax90/mobaide/commit/91c649cbf32aa5df367bd658c546679d08dea942))
+* **web:** release ended terminals and keep immersive mode across session switches ([#1164](https://github.com/syrax90/mobaide/issues/1164)) ([59c3011](https://github.com/syrax90/mobaide/commit/59c3011a5a1fedf153efbf80ba2d551db0b4b87a))
+* **web:** restart the Auto Scan detail when a snapshot lists a new run ([#1184](https://github.com/syrax90/mobaide/issues/1184)) ([97f6eca](https://github.com/syrax90/mobaide/commit/97f6eca2537f354ad34ee1dc361d07d864f3c8a7))
+
 ## [0.1.44](https://github.com/syrax90/mobaide/compare/web-v0.1.43...web-v0.1.44) (2026-12-14)
 
 
