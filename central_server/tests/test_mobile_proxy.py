@@ -7,8 +7,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from central_server.relay.envelope import CH_CONTROL, PROTOCOL_VERSION, decode
 from central_server.relay.mobile_proxy import MobileProxy, router
-from central_server.relay.routing import RoutingTable
+from central_server.relay.routing import AgentConnection, RoutingTable
+
+from tests.conftest import AsgiWebSocket
 
 
 # ---------------------------------------------------------------------------
@@ -30,6 +33,12 @@ def _mock_ws() -> MagicMock:
 @pytest.fixture
 def proxy(routing: RoutingTable) -> MobileProxy:
     return MobileProxy(routing)
+
+
+def _queued_request_id(conn: AgentConnection) -> str:
+    """The request_id of the proxy_request waiting in the tunnel's send queue."""
+    _channel, _sid, payload = decode(conn.send_queue.get_nowait())
+    return json.loads(payload)["request_id"]
 
 
 class TestMobileProxyForward:
@@ -144,6 +153,124 @@ class TestMobileProxyResolve:
         result = await task
         await resolve_task
         assert result["body"]["first"] is True
+
+
+class TestMobileProxyFailPending:
+    """MobileProxy.fail_pending() — the tunnel a request went out on has ended."""
+
+    async def test_answers_503_on_the_ended_tunnel_only(
+        self, proxy: MobileProxy, routing: RoutingTable
+    ):
+        from fastapi import HTTPException
+
+        old = routing.register_agent("agent-1", _mock_ws())
+        on_old = asyncio.create_task(proxy.forward("agent-1", "GET", "/api/sessions"))
+        await asyncio.sleep(0)
+        new = routing.register_agent("agent-1", _mock_ws())
+        on_new = asyncio.create_task(proxy.forward("agent-1", "GET", "/api/projects"))
+        await asyncio.sleep(0)
+        _queued_request_id(old)
+        new_request_id = _queued_request_id(new)
+
+        proxy.fail_pending(old.conn_id)
+
+        # Far below forward's 30 s timeout: no answer can come any more.
+        with pytest.raises(HTTPException) as exc_info:
+            await asyncio.wait_for(on_old, 1.0)
+        assert exc_info.value.status_code == 503
+        assert "offline" in exc_info.value.detail.lower()
+        assert not on_new.done()
+        assert list(proxy._pending) == [new_request_id]
+
+        proxy.resolve(new_request_id, {"status": 200, "body": []})
+        assert (await on_new)["status"] == 200
+        assert proxy._pending == {}
+
+    async def test_an_answer_that_came_before_the_tunnel_ended_is_kept(
+        self, proxy: MobileProxy, routing: RoutingTable
+    ):
+        conn = routing.register_agent("agent-1", _mock_ws())
+        task = asyncio.create_task(proxy.forward("agent-1", "GET", "/api/sessions"))
+        await asyncio.sleep(0)
+        request_id = _queued_request_id(conn)
+
+        # The agent answers and its tunnel ends before the handler resumes.
+        proxy.resolve(request_id, {"status": 200, "body": {"sessions": []}})
+        proxy.fail_pending(conn.conn_id)
+
+        result = await task
+        assert result == {"status": 200, "body": {"sessions": []}}
+        assert proxy._pending == {}
+
+
+async def _open_tunnel(app, agent_id: str, raw_token: str) -> AsgiWebSocket:
+    tunnel = AsgiWebSocket(app, "/ws/agent-tunnel", "")
+    assert (await tunnel.sent())["type"] == "websocket.accept"
+    tunnel.client_sends(json.dumps({
+        "type": "auth",
+        "agent_id": agent_id,
+        "token": raw_token,
+        "protocol_version": PROTOCOL_VERSION,
+    }))
+    assert json.loads((await tunnel.sent())["text"])["type"] == "auth_ok"
+    return tunnel
+
+
+async def _next_proxy_request(tunnel: AsgiWebSocket) -> dict:
+    """The next proxy_request the relay writes on the agent's socket."""
+    for _ in range(20):
+        frame = await tunnel.sent()
+        if frame.get("bytes") is None:
+            continue
+        channel, _sid, payload = decode(frame["bytes"])
+        if channel == CH_CONTROL:
+            msg = json.loads(payload)
+            if msg.get("type") == "proxy_request":
+                return msg
+    raise AssertionError("no proxy_request reached the agent")
+
+
+class TestTunnelEndFailsItsRequests:
+    """The agent answers a request only on the socket that delivered it, so
+    an ending tunnel answers 503 at once to the requests it carried."""
+
+    async def test_each_ending_tunnel_fails_its_own_requests_at_once(
+        self, app, registered_agent
+    ):
+        from fastapi import HTTPException
+
+        agent_id, raw_token = registered_agent
+        proxy = MobileProxy(app.state.routing)
+        app.state.mobile_proxy = proxy
+
+        # Driven straight through ASGI: the TestClient cancels the tunnel task
+        # on exit, so its teardown would never run to the end.
+        superseded = await _open_tunnel(app, agent_id, raw_token)
+        on_superseded = asyncio.create_task(
+            proxy.forward(agent_id, "GET", "/api/sessions")
+        )
+        await _next_proxy_request(superseded)
+        current = await _open_tunnel(app, agent_id, raw_token)
+        on_current = asyncio.create_task(
+            proxy.forward(agent_id, "GET", "/api/projects")
+        )
+        await _next_proxy_request(current)
+
+        superseded.client_closes()
+        await superseded.endpoint_ended()
+        with pytest.raises(HTTPException) as superseded_failed:
+            await asyncio.wait_for(on_superseded, 1.0)
+        current_survived = not on_current.done()
+
+        current.client_closes()
+        await current.endpoint_ended()
+        with pytest.raises(HTTPException) as current_failed:
+            await asyncio.wait_for(on_current, 1.0)
+
+        assert superseded_failed.value.status_code == 503
+        assert current_survived
+        assert current_failed.value.status_code == 503
+        assert proxy._pending == {}
 
 
 # ---------------------------------------------------------------------------
