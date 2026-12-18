@@ -532,6 +532,280 @@ class TestHandleMobileAttach:
         assert json.loads(pl[1:]) == {"status": "stopped"}
 
 
+class _Fanout:
+    """The session's event fan-out: each subscriber gets every live event."""
+
+    def __init__(self, maxsize: int = 1000) -> None:
+        self._maxsize = maxsize
+        self.queues: list[asyncio.Queue] = []
+
+    def subscribe(self) -> asyncio.Queue:
+        queue: asyncio.Queue = asyncio.Queue(maxsize=self._maxsize)
+        self.queues.append(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue) -> None:
+        self.queues.remove(queue)
+
+    def output(self, data: bytes) -> None:
+        for queue in self.queues:
+            queue.put_nowait(SessionEvent(event_type="output", session_id="s1", data=data))
+
+
+class _DrainingTunnel:
+    """A tunnel whose ``send`` suspends after the write, as websockets does in
+    ``drain()`` once its write buffer passes the limit. ``during_send`` runs
+    at each write, for the PTY output that arrives meanwhile."""
+
+    state = State.OPEN
+
+    def __init__(self, during_send=None) -> None:
+        self.frames: list[bytes] = []
+        self._during_send = during_send
+
+    async def send(self, data: bytes) -> None:
+        channel, session_id, payload = decode(data)
+        assert (channel, session_id) == (CH_SESSION_IO, "s1")
+        self.frames.append(payload)
+        if self._during_send is not None:
+            self._during_send(payload)
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+
+def _busy_session(ring: bytes) -> AsyncMock:
+    session = AsyncMock()
+    session.session_id = "s1"
+    session.state = SessionState.RUNNING
+    session.pid = 42
+    session.iter_ring_chunks = MagicMock(
+        side_effect=_mock_iter_ring_chunks(ring, chunk_size=4),
+    )
+    return session
+
+
+async def _settle() -> None:
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+async def _stop_bridges(client: RelayClient) -> None:
+    bridges = list(client._bridges.values())
+    client._cancel_all_subtasks()
+    await asyncio.gather(*bridges, return_exceptions=True)
+
+
+_ATTACH_S1 = json.dumps({"type": "mobile_session_attach", "session_id": "s1"}).encode()
+_HANDSHAKE_S1 = [
+    _state_frame("running", 42),
+    FRAME_REPLAY,
+    FRAME_OUTPUT + b"old-",
+    FRAME_OUTPUT + b"hist",
+    FRAME_OUTPUT + b"ory",
+    FRAME_REPLAY_END,
+]
+
+
+class TestAttachReplayOrder:
+    """PROTOCOL.md: state, replay, the output chunks, replay end, then live
+    frames. A client writes each output frame in arrival order, so live
+    output sent between two replay chunks is drawn inside the old history."""
+
+    async def test_live_output_during_a_replay_follows_the_replay_end(
+        self, client, mock_session_manager, mock_app_state,
+    ):
+        fanout = _Fanout()
+        mock_app_state.fanouts["s1"] = fanout
+        session = _busy_session(b"old-history")
+        mock_session_manager.get_session = AsyncMock(return_value=session)
+        live = [b"live-1", b"live-2", b"live-3"]
+        pending = list(live)
+
+        def pty_writes_while_the_tunnel_drains(payload: bytes) -> None:
+            if payload in _HANDSHAKE_S1[2:5] and pending:
+                fanout.output(pending.pop(0))
+
+        tunnel = _DrainingTunnel(pty_writes_while_the_tunnel_drains)
+        client._ws = tunnel
+        client._bridge_session(session, tunnel)
+
+        await client._handle_control(_ATTACH_S1, tunnel)
+        await _wait_until(lambda: len(tunnel.frames) >= len(_HANDSHAKE_S1) + len(live))
+        await _settle()
+
+        assert tunnel.frames == _HANDSHAKE_S1 + [FRAME_OUTPUT + data for data in live]
+        await _stop_bridges(client)
+
+    async def test_an_attach_during_a_replay_sends_a_second_whole_replay(
+        self, client, mock_session_manager, mock_app_state,
+    ):
+        fanout = _Fanout()
+        mock_app_state.fanouts["s1"] = fanout
+        session = _busy_session(b"old-history")
+        mock_session_manager.get_session = AsyncMock(return_value=session)
+
+        def pty_writes_at_each_replay_marker(payload: bytes) -> None:
+            if payload == FRAME_REPLAY:
+                fanout.output(b"live")
+
+        tunnel = _DrainingTunnel(pty_writes_at_each_replay_marker)
+        client._ws = tunnel
+        client._bridge_session(session, tunnel)
+
+        await client._handle_control(_ATTACH_S1, tunnel)
+        await _wait_until(lambda: len(tunnel.frames) >= 3)
+        await client._handle_control(_ATTACH_S1, tunnel)
+        await _wait_until(lambda: len(tunnel.frames) >= 2 * len(_HANDSHAKE_S1) + 2)
+        await _settle()
+
+        # A second attach in the middle of the first replay waits for its
+        # end, and the live output of each replay comes after that replay.
+        live = FRAME_OUTPUT + b"live"
+        assert tunnel.frames == _HANDSHAKE_S1 + [live] + _HANDSHAKE_S1 + [live]
+        await _stop_bridges(client)
+
+    async def test_attach_on_a_new_tunnel_gets_the_replay_there(
+        self, client, mock_session_manager, mock_app_state,
+    ):
+        """A bridge still on the closing tunnel must not take the replay a
+        client asked for on the new one."""
+        mock_app_state.fanouts["s1"] = _Fanout()
+        session = _busy_session(b"old-history")
+        mock_session_manager.get_session = AsyncMock(return_value=session)
+        old, new = _DrainingTunnel(), _DrainingTunnel()
+        client._ws = new
+        client._bridge_session(session, old)
+
+        await client._handle_control(_ATTACH_S1, new)
+        await _settle()
+
+        assert new.frames == _HANDSHAKE_S1
+        assert old.frames == []
+        await _stop_bridges(client)
+
+    async def test_attach_with_a_full_bridge_queue_still_sends_the_replay(
+        self, client, mock_session_manager, mock_app_state,
+    ):
+        fanout = _Fanout(maxsize=1)
+        mock_app_state.fanouts["s1"] = fanout
+        session = _busy_session(b"old-history")
+        mock_session_manager.get_session = AsyncMock(return_value=session)
+        tunnel = _DrainingTunnel()
+        client._ws = tunnel
+        client._bridge_session(session, tunnel)
+        fanout.output(b"live")
+
+        await client._send_session_handshake("s1", session, tunnel)
+
+        # The handshake went out directly, not into the full queue.
+        assert [f for f in tunnel.frames if f != FRAME_OUTPUT + b"live"] == _HANDSHAKE_S1
+        await _wait_until(lambda: len(tunnel.frames) >= len(_HANDSHAKE_S1) + 1)
+        await _settle()
+        assert [f for f in tunnel.frames if f != FRAME_OUTPUT + b"live"] == _HANDSHAKE_S1
+        assert tunnel.frames.count(FRAME_OUTPUT + b"live") == 1
+        await _stop_bridges(client)
+
+    async def test_attach_after_the_bridge_ended_sends_the_replay(
+        self, client, mock_session_manager, mock_app_state,
+    ):
+        """A bridge that stopped (its send failed) no longer reads its queue:
+        a replay left there would never reach the client."""
+        fanout = _Fanout()
+        mock_app_state.fanouts["s1"] = fanout
+        session = _busy_session(b"old-history")
+        mock_session_manager.get_session = AsyncMock(return_value=session)
+        tunnel = _DrainingTunnel()
+        failing = AsyncMock()
+        failing.send = AsyncMock(side_effect=ConnectionClosedError(None, None))
+        client._ws = tunnel
+        client._bridge_session(session, failing)
+        bridge = client._bridges["s1"]
+        fanout.output(b"live")
+        await asyncio.gather(bridge, return_exceptions=True)
+        assert fanout.queues == []
+
+        await client._handle_control(_ATTACH_S1, tunnel)
+        await _settle()
+
+        assert tunnel.frames == _HANDSHAKE_S1
+
+        # The session can be bridged again, and the new bridge takes the
+        # next replay.
+        client._bridge_session(session, tunnel)
+        fanout.output(b"after")
+        await client._handle_control(_ATTACH_S1, tunnel)
+        await _wait_until(lambda: len(tunnel.frames) >= 2 * len(_HANDSHAKE_S1) + 1)
+        await _settle()
+        assert tunnel.frames == _HANDSHAKE_S1 + [FRAME_OUTPUT + b"after"] + _HANDSHAKE_S1
+        await _stop_bridges(client)
+
+    async def test_attaches_before_the_pump_takes_the_replay_share_it(
+        self, client, mock_session_manager, mock_app_state,
+    ):
+        """The relay sends each frame of a session to every client it has
+        registered before the attach, so one queued replay serves all the
+        attaches that come before the pump takes it. A new snapshot of the
+        ring for each one would only hold memory while the tunnel drains."""
+        fanout = _Fanout()
+        mock_app_state.fanouts["s1"] = fanout
+        session = _busy_session(b"old-history")
+        mock_session_manager.get_session = AsyncMock(return_value=session)
+        tunnel = _DrainingTunnel()
+        client._ws = tunnel
+        client._bridge_session(session, tunnel)
+
+        await client._send_session_handshake("s1", session, tunnel)
+        fanout.output(b"live")
+        await client._send_session_handshake("s1", session, tunnel)
+        await client._send_session_handshake("s1", session, tunnel)
+        await _wait_until(lambda: len(tunnel.frames) >= len(_HANDSHAKE_S1) + 1)
+        await _settle()
+
+        assert tunnel.frames == _HANDSHAKE_S1 + [FRAME_OUTPUT + b"live"]
+
+        # Once the pump has sent that replay, the next attach gets its own.
+        await client._send_session_handshake("s1", session, tunnel)
+        await _wait_until(lambda: len(tunnel.frames) >= 2 * len(_HANDSHAKE_S1) + 1)
+        await _settle()
+        assert tunnel.frames == (
+            _HANDSHAKE_S1 + [FRAME_OUTPUT + b"live"] + _HANDSHAKE_S1
+        )
+        await _stop_bridges(client)
+
+    async def test_a_replay_lost_with_its_bridge_does_not_hold_back_the_next(
+        self, client, mock_session_manager, mock_app_state,
+    ):
+        """A bridge that ends with a replay still in its queue never sends it.
+        The next bridge of the session must take a new replay, not count on
+        the lost one."""
+        fanout = _Fanout()
+        mock_app_state.fanouts["s1"] = fanout
+        session = _busy_session(b"old-history")
+        mock_session_manager.get_session = AsyncMock(return_value=session)
+        boom = FRAME_OUTPUT + b"boom"
+
+        def tunnel_fails_at_boom(payload: bytes) -> None:
+            if payload == boom:
+                raise ConnectionClosedError(None, None)
+
+        tunnel = _DrainingTunnel(tunnel_fails_at_boom)
+        client._ws = tunnel
+        client._bridge_session(session, tunnel)
+        bridge = client._bridges["s1"]
+        fanout.output(b"boom")
+        await client._send_session_handshake("s1", session, tunnel)
+        await asyncio.gather(bridge, return_exceptions=True)
+        assert tunnel.frames == [boom]
+
+        client._bridge_session(session, tunnel)
+        await client._send_session_handshake("s1", session, tunnel)
+        await _wait_until(lambda: len(tunnel.frames) >= 1 + len(_HANDSHAKE_S1))
+        await _settle()
+
+        assert tunnel.frames == [boom] + _HANDSHAKE_S1
+        await _stop_bridges(client)
+
+
 # -- _handle_request_events_snapshot ------------------------------------------
 
 
@@ -2198,6 +2472,8 @@ class TestCancelAllSubtasks:
 
         bridge_task = asyncio.create_task(_forever())
         client._bridges["sess-1"] = bridge_task
+        client._bridge_queues["sess-1"] = (asyncio.Queue(), AsyncMock())
+        client._pending_replays.add("sess-1")
 
         pump_task = asyncio.create_task(_forever())
         client._input_pumps["sess-1"] = pump_task
@@ -2215,6 +2491,8 @@ class TestCancelAllSubtasks:
         client._cancel_all_subtasks()
 
         assert len(client._bridges) == 0
+        assert len(client._bridge_queues) == 0
+        assert len(client._pending_replays) == 0
         assert len(client._input_pumps) == 0
         assert len(client._input_queues) == 0
 

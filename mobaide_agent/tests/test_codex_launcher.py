@@ -616,6 +616,74 @@ def test_run_codex_models_argv_with_and_without_json_flag(monkeypatch):
     assert seen[1][-3:] == ["debug", "models", "--json"]
 
 
+def test_run_codex_models_puts_the_binary_folder_first_on_path(monkeypatch):
+    """The probe gets the PATH a session gets: the Codex folder first, the
+    agent's own PATH and environment after it."""
+    seen = []
+
+    def _fake_run(argv, **kw):
+        seen.append(kw.get("env"))
+        return subprocess.CompletedProcess(argv, 0, b"[]", b"")
+
+    monkeypatch.setattr(codex_launcher.subprocess, "run", _fake_run)
+    monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
+    monkeypatch.setenv("MOBAIDE_PROBE_MARKER", "kept")
+    binary = os.path.join("/opt", "nvm", "bin", "codex")
+
+    _REAL_RUN_CODEX_MODELS(binary, json_flag=False)
+
+    env = seen[0]
+    assert env is not None
+    assert env["PATH"].split(os.pathsep) == [
+        os.path.join("/opt", "nvm", "bin"), "/usr/bin", "/bin",
+    ]
+    assert env["MOBAIDE_PROBE_MARKER"] == "kept"
+    assert os.environ["PATH"] == os.pathsep.join(["/usr/bin", "/bin"])
+
+
+def _npm_codex(bin_dir: Path, node_stdout: str) -> Path:
+    """An npm-installed Codex: a ``#!/usr/bin/env node`` launcher with a
+    ``node`` beside it, as nvm/fnm/mise/asdf lay them out. The fake ``node``
+    prints ``node_stdout`` whatever script it is given."""
+    bin_dir.mkdir(parents=True)
+    node = bin_dir / "node"
+    node.write_text(f"#!/bin/sh\ncat <<'EOF'\n{node_stdout}\nEOF\n")
+    codex = bin_dir / "codex"
+    codex.write_text("#!/usr/bin/env node\n")
+    for path in (node, codex):
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return codex
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shebang launcher")
+@pytest.mark.asyncio
+async def test_list_models_runs_an_npm_codex_under_a_service_path(
+    tmp_path: Path, monkeypatch,
+):
+    """A launchd/systemd service PATH has no node-version-manager folder.
+    Enumeration must still find the ``node`` beside the Codex launcher, as
+    a session does, and serve the real catalog with its reasoning levels,
+    not the curated fallback."""
+    codex = _npm_codex(
+        tmp_path / "nvm" / "versions" / "node" / "v22.0.0" / "bin",
+        '{"models": [{"slug": "gpt-real", "default_reasoning_level": "low",'
+        ' "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]}]}',
+    )
+    monkeypatch.setattr(
+        codex_launcher, "_resolve_codex_binary", lambda *_a, **_k: str(codex),
+    )
+    monkeypatch.setattr(codex_launcher, "_run_codex_models", _REAL_RUN_CODEX_MODELS)
+    monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
+    launcher = CodexLauncher()
+
+    models = await launcher.list_models()
+
+    assert models == ["gpt-real"]
+    assert launcher.cached_model_details == (
+        {"id": "gpt-real", "efforts": ["low", "high"], "default_effort": "low"},
+    )
+
+
 @pytest.mark.asyncio
 async def test_list_models_parses_json_and_memoizes(monkeypatch):
     """A successful plain enumeration memoizes the parsed list without ever
