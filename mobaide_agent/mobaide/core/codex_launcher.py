@@ -129,11 +129,17 @@ def _run_codex_models(binary: str, json_flag: bool) -> str | None:
     args = ["debug", "models"]
     if json_flag:
         args.append("--json")
+    # The npm launcher runs ``#!/usr/bin/env node``: give it the PATH a
+    # session gets, so a Codex found in an nvm/fnm/mise/asdf folder finds the
+    # ``node`` beside it under a service PATH.
+    env = os.environ.copy()
+    prepend_path_dir(env, os.path.dirname(binary))
     completed = subprocess.run(
         shim_safe_argv(binary, *args),
         capture_output=True,
         timeout=_MODELS_TIMEOUT,
         creationflags=WINDOWS_NO_WINDOW,
+        env=env,
     )
     if completed.returncode != 0:
         return None
