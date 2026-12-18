@@ -1,5 +1,48 @@
-import { describe, expect, it } from 'vitest';
-import { postAuthPath, safeNextPath } from './guards';
+import { createMemoryRouter } from 'react-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useSessionStore } from '../auth/sessionStore';
+import { postAuthPath, requireAuthMiddleware, safeNextPath } from './guards';
+
+describe('requireAuthMiddleware', () => {
+  afterEach(() => {
+    useSessionStore.setState({ authState: { kind: 'unauthenticated' } });
+  });
+
+  it('replaces the guarded entry with /login, so Back leaves the page after the session is restored', async () => {
+    // The router starts before the stored session is restored, so a first
+    // load of a guarded page always goes to /login. A pushed /login entry,
+    // which `RequireAnonymous` then replaces with the guarded page, would leave
+    // two entries of one page, and Back would stay on it.
+    useSessionStore.setState({ authState: { kind: 'unauthenticated' } });
+    const router = createMemoryRouter(
+      [
+        { path: '/previous' },
+        { path: '/login' },
+        { middleware: [requireAuthMiddleware], children: [{ path: '/settings' }] },
+      ],
+      { initialEntries: ['/previous', '/settings'], initialIndex: 1 },
+    );
+    const idleAt = async (pathname: string): Promise<void> => {
+      await vi.waitFor(() => {
+        expect(router.state.navigation.state).toBe('idle');
+        expect(router.state.location.pathname).toBe(pathname);
+      });
+    };
+
+    await idleAt('/login');
+    expect(router.state.location.search).toBe('?next=%2Fsettings');
+    expect(router.state.historyAction).toBe('REPLACE');
+
+    // The session is back; `RequireAnonymous` sends the user on with replace.
+    useSessionStore.setState({ authState: { kind: 'userOnly' } });
+    await router.navigate('/settings', { replace: true });
+    await idleAt('/settings');
+
+    await router.navigate(-1);
+    await idleAt('/previous');
+    router.dispose();
+  });
+});
 
 describe('safeNextPath', () => {
 

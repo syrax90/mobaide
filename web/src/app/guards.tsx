@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import {
   Navigate,
   Outlet,
-  redirect,
+  replace,
   useLocation,
   useNavigate,
   type MiddlewareFunction,
@@ -34,11 +34,13 @@ function loginRedirect(url: string): string {
  */
 export const requireAuthMiddleware: MiddlewareFunction = ({ request }) => {
   if (!isAuthenticated(useSessionStore.getState().authState)) {
-    // Throwing the Response that `redirect()` returns is React Router's own
+    // Throwing the Response that `replace()` returns is React Router's own
     // control-flow contract for aborting a match, not an error path — hence
-    // the exemption from only-throw-error.
+    // the exemption from only-throw-error. `replace`, not `redirect`: on the
+    // first load the session is not restored yet, and a pushed `/login` entry
+    // would make Back land on the same page.
     // eslint-disable-next-line @typescript-eslint/only-throw-error
-    throw redirect(loginRedirect(request.url));
+    throw replace(loginRedirect(request.url));
   }
 };
 
