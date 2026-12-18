@@ -939,8 +939,8 @@ export class TerminalSessionModel {
    * Re-arm a channel that gave up.
    *
    * `WebSocketChannel` stops for good after a terminal close code, five
-   * unbuildable URLs (an agent-token mint failing through a network outage
-   * reaches that in seconds), or a throwing `buildUrl` — and nothing re-arms it
+   * unbuildable URLs (an agent-token mint failing through a network outage of
+   * a minute or two), or a throwing `buildUrl` — and nothing re-arms it
    * after the constructor, so without this the screen is bricked until the tab
    * reloads or the model is evicted. `connect()` sets `shouldReconnect` again
    * and is idempotent on a healthy channel.

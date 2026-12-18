@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import {
@@ -8,6 +8,8 @@ import {
   mintDeviceCode,
   type DeviceCodeMint,
 } from '../../api/agentRepository';
+import { isAuthenticated } from '../../auth/authState';
+import { useSessionStore } from '../../auth/sessionStore';
 import { CopyableCode } from '../../components/CopyableCode';
 import { queryKeys } from '../../lib/queryKeys';
 import { useSelectedAgentStore } from '../../stores/selectedAgentStore';
@@ -33,6 +35,15 @@ const POLL_INTERVAL_MS = 2_000;
  * unscheduled — no pairing code lives 24 days.
  */
 const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Fire-and-forget: cancelling is a courtesy to the agent waiting on its
+ * WebSocket, and a failed cancel changes nothing the user can act on — the
+ * request expires on its own either way.
+ */
+function abandon(requestId: string): void {
+  void cancelDeviceCode(requestId).catch(() => undefined);
+}
 
 function expiredMessage(kind: 'waitingForHost' | 'confirming'): string {
   return kind === 'confirming'
@@ -88,6 +99,24 @@ export function PairHost() {
     phase.kind === 'waitingForHost' || phase.kind === 'confirming'
       ? phase.mint.requestId
       : null;
+
+  // Leaving the page cancels an open request, as Cancel does, so the code
+  // cannot be redeemed or confirmed later. Read at unmount only: `claiming`
+  // also clears the id, and a cancel there would kill a confirmed pairing.
+  // After a sign-out the cancel has no session to send it with.
+  const openRequestRef = useRef<string | null>(null);
+  useEffect(() => {
+    openRequestRef.current = activeRequestId;
+  }, [activeRequestId]);
+  useEffect(
+    () => () => {
+      const requestId = openRequestRef.current;
+      if (requestId === null) return;
+      if (!isAuthenticated(useSessionStore.getState().authState)) return;
+      abandon(requestId);
+    },
+    [],
+  );
 
   const mint = useMutation({
     mutationFn: mintDeviceCode,
@@ -232,13 +261,6 @@ export function PairHost() {
       });
     }
   }, [phase, wait.online, wait.timedOut]);
-
-  const abandon = (requestId: string) => {
-    // Fire-and-forget: cancelling is a courtesy to the agent waiting on its
-    // WebSocket, and a failed cancel changes nothing the user can act on — the
-    // request expires on its own either way.
-    void cancelDeviceCode(requestId).catch(() => undefined);
-  };
 
   const reset = () => {
     if (activeRequestId !== null) abandon(activeRequestId);

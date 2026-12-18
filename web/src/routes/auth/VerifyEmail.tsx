@@ -30,7 +30,7 @@ export function VerifyEmail() {
   // Reached without an email (deep link, reload): there is nothing to verify
   // against, and the server keys the code by address.
   if (email === null) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={{ pathname: '/login', search: location.search }} replace />;
   }
 
   const settle = (outcome: AuthOutcome) => {
@@ -129,7 +129,7 @@ export function VerifyEmail() {
       </button>
 
       <p className="auth-footer">
-        <Link to="/register">Use a different email</Link>
+        <Link to={{ pathname: '/register', search: location.search }}>Use a different email</Link>
       </p>
     </div>
   );
