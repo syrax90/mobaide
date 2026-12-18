@@ -209,6 +209,82 @@ describe('snapshot', () => {
     }
   });
 
+  describe('after a reconnect', () => {
+    const row = (startedAt: number) => ({
+      project_name: WORKSPACE,
+      status: 'scanning',
+      started_at: startedAt,
+      last_activity_at: startedAt,
+      cycle_number: 1,
+    });
+    const followed = () =>
+      drive([
+        snapshot([row(100)], {
+          [WORKSPACE]: [event(1n, 'log', { line: 'old one' }), event(2n, 'log', { line: 'old two' })],
+        }),
+        { kind: 'caughtUp' },
+        frame(event(3n, 'log', { line: 'old three' })),
+        { kind: 'disconnected' },
+        { kind: 'connected' },
+      ]);
+
+    it('asks for a restart when the snapshot lists a different run, and ignores what follows', () => {
+      // The new run's seq starts at 1 again: reduced on the old cursor, every
+      // event up to seq 3 would vanish.
+      const before = followed();
+      const resnapshot = reduceAutoScanFrame(
+        before,
+        snapshot([row(200)], { [WORKSPACE]: [event(1n, 'log', { line: 'new one' })] }),
+      );
+
+      expect(resnapshot.restartRequired).toBe(true);
+      expect(texts(resnapshot)).toEqual(['old one', 'old two', 'old three']);
+
+      const after = drive(
+        [{ kind: 'caughtUp' }, frame(event(4n, 'log', { line: 'new four' }))],
+        resnapshot,
+      );
+      expect(after).toBe(resnapshot);
+    });
+
+    it('asks for a restart when a new run follows a snapshot that dropped the row', () => {
+      const stopped = reduceAutoScanFrame(followed(), snapshot([]));
+      expect(stopped.restartRequired).toBe(false);
+
+      const restarted = reduceAutoScanFrame(stopped, snapshot([row(200)]));
+
+      expect(restarted.restartRequired).toBe(true);
+    });
+
+    it('keeps following the same run with no restart and no duplicate line', () => {
+      const resnapshot = reduceAutoScanFrame(
+        followed(),
+        snapshot([row(100)], {
+          [WORKSPACE]: [
+            event(2n, 'log', { line: 'old two' }),
+            event(3n, 'log', { line: 'old three' }),
+            event(4n, 'log', { line: 'old four' }),
+          ],
+        }),
+      );
+
+      expect(resnapshot.restartRequired).toBe(false);
+      expect(texts(resnapshot)).toEqual(['old one', 'old two', 'old three', 'old four']);
+      expect(resnapshot.lastSeq).toBe(4n);
+    });
+
+    it('does not restart a fresh mount whose first snapshot lists the run', () => {
+      // A remount starts with no cursor: its first snapshot is the run to follow.
+      const state = drive([
+        snapshot([row(200)], { [WORKSPACE]: [event(1n, 'log', { line: 'new one' })] }),
+        snapshot([row(200)]),
+      ]);
+
+      expect(state.restartRequired).toBe(false);
+      expect(texts(state)).toEqual(['new one']);
+    });
+  });
+
   it('still replays buffered events for a workspace literally named __proto__', () => {
     // Hardening must not silently drop a workspace the agent really reported —
     // `autoscanFrames.ts` goes out of its way to keep that key.
@@ -495,67 +571,5 @@ describe('connection state', () => {
     const state = drive(BUSY_CYCLE);
     expect(reduceAutoScanFrames(state, [])).toBe(state);
     expect(reduceAutoScanFrames(state, [frame(event(1n, 'log', { line: 'old' }))])).toBe(state);
-  });
-});
-
-describe('a reconnect snapshot of another run', () => {
-  const listing = (startedAt: number, events: AutoScanEvent[] = []): DetailFrame => ({
-    kind: 'snapshot',
-    scans: [
-      {
-        project_name: WORKSPACE,
-        status: 'scanning',
-        started_at: startedAt,
-        last_activity_at: startedAt,
-        cycle_number: 1,
-      },
-    ],
-    events: { [WORKSPACE]: events },
-  });
-  const following = () =>
-    drive([
-      listing(1751800000.5),
-      frame(event(5n, 'log', { line: 'old run' })),
-      { kind: 'caughtUp' },
-    ]);
-
-  it('asks for a fresh start, and ignores the rest of the old stream', () => {
-    // A new run's seq restarts at 1, so the old cursor would drop its events.
-    const changed = reduceAutoScanFrame(
-      following(),
-      listing(1751800900.5, [event(1n, 'log', { line: 'new run' })]),
-    );
-    expect(changed.runChanged).toBe(true);
-
-    const after = drive([frame(event(6n, 'log', { line: 'late' }))], changed);
-    expect(after).toBe(changed);
-
-    // The remount starts from a fresh state, which resumes with no cursor.
-    expect(resumeFromState(initialAutoScanDetailState(WORKSPACE))).toEqual({});
-  });
-
-  it('keeps the log and the cursor for the same run, with no duplicate lines', () => {
-    const resumed = drive(
-      [
-        listing(1751800000.5, [event(5n, 'log', { line: 'old run' })]),
-        frame(event(6n, 'log', { line: 'after reconnect' })),
-      ],
-      following(),
-    );
-
-    expect(resumed.runChanged).toBe(false);
-    expect(texts(resumed)).toEqual(['old run', 'after reconnect']);
-    expect(resumeFromState(resumed)).toEqual({ [WORKSPACE]: 6n });
-  });
-
-  it('adopts a new run without a restart when no event moved the cursor yet', () => {
-    const state = drive([
-      listing(1751800000.5),
-      listing(1751800900.5, [event(1n, 'log', { line: 'first' })]),
-    ]);
-
-    expect(state.runChanged).toBe(false);
-    expect(state.instance?.started_at).toBe(1751800900.5);
-    expect(texts(state)).toEqual(['first']);
   });
 });
