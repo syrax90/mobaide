@@ -497,3 +497,65 @@ describe('connection state', () => {
     expect(reduceAutoScanFrames(state, [frame(event(1n, 'log', { line: 'old' }))])).toBe(state);
   });
 });
+
+describe('a reconnect snapshot of another run', () => {
+  const listing = (startedAt: number, events: AutoScanEvent[] = []): DetailFrame => ({
+    kind: 'snapshot',
+    scans: [
+      {
+        project_name: WORKSPACE,
+        status: 'scanning',
+        started_at: startedAt,
+        last_activity_at: startedAt,
+        cycle_number: 1,
+      },
+    ],
+    events: { [WORKSPACE]: events },
+  });
+  const following = () =>
+    drive([
+      listing(1751800000.5),
+      frame(event(5n, 'log', { line: 'old run' })),
+      { kind: 'caughtUp' },
+    ]);
+
+  it('asks for a fresh start, and ignores the rest of the old stream', () => {
+    // A new run's seq restarts at 1, so the old cursor would drop its events.
+    const changed = reduceAutoScanFrame(
+      following(),
+      listing(1751800900.5, [event(1n, 'log', { line: 'new run' })]),
+    );
+    expect(changed.runChanged).toBe(true);
+
+    const after = drive([frame(event(6n, 'log', { line: 'late' }))], changed);
+    expect(after).toBe(changed);
+
+    // The remount starts from a fresh state, which resumes with no cursor.
+    expect(resumeFromState(initialAutoScanDetailState(WORKSPACE))).toEqual({});
+  });
+
+  it('keeps the log and the cursor for the same run, with no duplicate lines', () => {
+    const resumed = drive(
+      [
+        listing(1751800000.5, [event(5n, 'log', { line: 'old run' })]),
+        frame(event(6n, 'log', { line: 'after reconnect' })),
+      ],
+      following(),
+    );
+
+    expect(resumed.runChanged).toBe(false);
+    expect(texts(resumed)).toEqual(['old run', 'after reconnect']);
+    expect(resumeFromState(resumed)).toEqual({ [WORKSPACE]: 6n });
+  });
+
+  it('adopts a new run without a restart when no event moved the cursor yet', () => {
+    const state = drive([
+      listing(1751800000.5),
+      listing(1751800900.5, [event(1n, 'log', { line: 'first' })]),
+    ]);
+
+    expect(state.runChanged).toBe(false);
+    expect(state.instance?.started_at).toBe(1751800900.5);
+    expect(texts(state)).toEqual(['first']);
+  });
+});

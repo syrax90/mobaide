@@ -95,6 +95,14 @@ export interface AutoScanDetailState {
   /** Reduction cursor; also what a reconnect resumes from. */
   readonly lastSeq: bigint;
   readonly nextLogId: number;
+  /** `started_at` of the last run a snapshot listed. */
+  readonly knownRun?: number;
+  /**
+   * A snapshot listed a different run while the screen held a cursor. A new
+   * run's `seq` restarts at 1, so the cursor would drop its events: the screen
+   * must start over with a fresh state and no cursor. Frames after it are ignored.
+   */
+  readonly runChanged: boolean;
 }
 
 function freshPhases(activeScan: boolean): Record<PhaseKey, PhaseStatus> {
@@ -118,6 +126,7 @@ export function initialAutoScanDetailState(workspaceName: string): AutoScanDetai
     stopped: false,
     lastSeq: 0n,
     nextLogId: 0,
+    runChanged: false,
   };
 }
 
@@ -170,6 +179,8 @@ interface Draft {
   stopped: boolean;
   lastSeq: bigint;
   nextLogId: number;
+  knownRun?: number;
+  runChanged: boolean;
   changed: boolean;
 }
 
@@ -183,8 +194,10 @@ function toDraft(state: AutoScanDetailState): Draft {
     stopped: state.stopped,
     lastSeq: state.lastSeq,
     nextLogId: state.nextLogId,
+    runChanged: state.runChanged,
     changed: false,
   };
+  if (state.knownRun !== undefined) draft.knownRun = state.knownRun;
   if (state.instance !== undefined) draft.instance = state.instance;
   if (state.nextScanAt !== undefined) draft.nextScanAt = state.nextScanAt;
   if (state.activePhase !== undefined) draft.activePhase = state.activePhase;
@@ -206,6 +219,8 @@ function fromDraft(state: AutoScanDetailState, draft: Draft): AutoScanDetailStat
     stopped: draft.stopped,
     lastSeq: draft.lastSeq,
     nextLogId: draft.nextLogId,
+    runChanged: draft.runChanged,
+    ...(draft.knownRun !== undefined && { knownRun: draft.knownRun }),
     ...(draft.instance !== undefined && { instance: draft.instance }),
     ...(draft.nextScanAt !== undefined && { nextScanAt: draft.nextScanAt }),
     ...(draft.activePhase !== undefined && { activePhase: draft.activePhase }),
@@ -324,6 +339,7 @@ function reduceEvent(draft: Draft, event: AutoScanEvent): void {
 }
 
 function reduceFrame(draft: Draft, state: AutoScanDetailState, frame: DetailFrame): void {
+  if (draft.runChanged) return;
   switch (frame.kind) {
     case 'connected':
       // Not `connected` yet: the subscribe frame has gone out but the snapshot
@@ -354,6 +370,18 @@ function reduceFrame(draft: Draft, state: AutoScanDetailState, frame: DetailFram
         match = decoded.data;
         break;
       }
+      if (
+        match !== undefined &&
+        draft.knownRun !== undefined &&
+        match.started_at !== draft.knownRun &&
+        draft.lastSeq > 0n
+      ) {
+        draft.knownRun = match.started_at;
+        draft.runChanged = true;
+        draft.changed = true;
+        break;
+      }
+      if (match !== undefined) draft.knownRun = match.started_at;
       // Assigned unconditionally, as iOS does: a snapshot that no longer carries
       // this workspace means the scan is gone, and holding the last row would leave
       // a stopped scan rendering "Scanning" and a frozen count for the life of

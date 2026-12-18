@@ -29,9 +29,9 @@ import { scanFailureHandler } from './autoscanMutations';
  */
 export function AutoScanDetailScreen() {
   const { agentId, workspaceName } = useParams();
-  // Bumped when a stopped scan is started again elsewhere: `ws/autoscan` only
-  // streams the scans that ran when it connected, and the new run's `seq`
-  // starts over, so a fresh mount is the one clean way to follow it.
+  // Bumped when a scan is started again elsewhere: `ws/autoscan` only streams
+  // the scans that ran when it connected, and the new run's `seq` starts over,
+  // so a fresh mount is the one clean way to follow it.
   const [run, setRun] = useState(0);
   if (agentId === undefined || workspaceName === undefined) {
     return <p className="auth-error">Unknown Auto Scan.</p>;
@@ -104,6 +104,11 @@ function AutoScanDetail({
     if (!state.stopped || listedStartedAt === undefined) return;
     if (listedStartedAt !== stoppedRunRef.current) onRestarted();
   }, [state.stopped, listedStartedAt, onRestarted]);
+
+  // A snapshot listed a new run while this mount held the old run's cursor.
+  useEffect(() => {
+    if (state.runChanged) onRestarted();
+  }, [state.runChanged, onRestarted]);
 
   // Stopped wins over the last instance row, as on iOS and Android: after a
   // Stop the row can linger until the next snapshot.
