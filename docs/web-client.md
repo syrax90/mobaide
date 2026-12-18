@@ -188,6 +188,14 @@ The secure request channel and the enrolment socket use the same deadline:
 a request connection that does not open fails its calls as unreachable, and
 an enrolment fails with `unreachable`.
 
+`pagehide` ends the deadline early, with the same result
+(`armConnectDeadline`, `pageLifecycle.ts`). Since Chrome 148 a page with
+WebSockets can enter the back/forward cache. A cached page runs no timers, so
+an upgrade that was still pending stayed pending for 240 s. Chrome lets one
+handshake per host wait at a time, so the next page in the tab could not
+connect for those 240 s. Open sockets are left alone: they do not hold that
+lock, and in Chrome 159 they stay open while the page is cached.
+
 **Deliberate divergence from mobile:** web adds 50–100 % jitter on top of
 the ladder, because a browser user commonly has several tabs and a relay
 restart would otherwise bring them all back in lockstep.
@@ -1569,7 +1577,10 @@ close event. `resumeOnFocus.ts` covers the two observable causes — `online`,
 and returning to a tab that was hidden longer than a minute — by
 force-reconnecting the events channels the registry owns, plus anything
 registered through its `onResume` seam. Not every `visibilitychange`:
-alt-tabbing is constant.
+alt-tabbing is constant. A page restored from the back/forward cache
+(`pageshow` with `persisted`) resumes the same way: it closed its connecting
+sockets on `pagehide`, and an open one may have died while the page was
+frozen.
 
 The auto-scan monitor's socket uses that seam while it is open: at the default
 300 s scan interval it is silent for most of every cycle, so a black-holed

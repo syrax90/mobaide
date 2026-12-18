@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeEventTarget, type FakeEventTarget } from '../realtime/__testing__/fakeEventTarget';
 import { FakeSocket, fakeScheduler, settle } from '../realtime/__testing__/fakeSocket';
 import { CONNECT_TIMEOUT_MS } from '../realtime/webSocketChannel';
 import type { SecureSocketRequest } from './secureConnect';
@@ -61,10 +62,12 @@ let store: InstanceType<typeof SecureChannelKeyStore>;
 let urls: string[];
 let confirmations: [string, string][];
 let timers: ReturnType<typeof fakeScheduler>;
+let win: FakeEventTarget;
 
 beforeEach(() => {
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);
-  vi.stubGlobal('window', { location: { origin: 'https://app.test' } });
+  win = fakeEventTarget();
+  vi.stubGlobal('window', { ...win, location: { origin: 'https://app.test' } });
   connect.token = 'agent-token';
   connect.requests.length = 0;
   connect.sockets.length = 0;
@@ -199,6 +202,21 @@ describe('enrolDevice', () => {
 
     expect(await result).toEqual({ kind: 'failed', reason: 'unreachable' });
     expect(socket.closed).toBe(true);
+    expect(await store.pinnedAgentKey(USER, AGENT)).toBeNull();
+  });
+
+  it('gives up as unreachable on pagehide before the relay accepted the connection', async () => {
+    // A page in the back/forward cache runs no timers, so the pending upgrade
+    // would hold up every socket of the next page in the tab.
+    const result = enrol(bytesToHex(await newKey()));
+    const { socket } = await connection();
+
+    win.fire('pagehide');
+
+    expect(await result).toEqual({ kind: 'failed', reason: 'unreachable' });
+    expect(socket.closed).toBe(true);
+    expect(timers.pending).toEqual([]);
+    expect(win.count('pagehide')).toBe(0);
     expect(await store.pinnedAgentKey(USER, AGENT)).toBeNull();
   });
 
