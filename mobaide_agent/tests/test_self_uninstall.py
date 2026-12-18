@@ -10,6 +10,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import ctypes
+import os
 import re
 import subprocess
 import sys
@@ -610,7 +612,7 @@ class TestUninstallWindows:
     @pytest.fixture
     def base_python(self, tmp_path, monkeypatch) -> Path:
         python = tmp_path / "Python312" / "pythonw.exe"
-        monkeypatch.setattr(self_uninstall, "_base_pythonw", lambda _p: python)
+        monkeypatch.setattr(self_uninstall, "_base_pythonw", lambda: python)
         return python
 
     @pytest.fixture(autouse=True)
@@ -663,9 +665,10 @@ class TestUninstallWindows:
             for node in tree.body
             if isinstance(node, ast.Assign)
             and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id in {"prefix", "entries"}
+            and node.targets[0].id == "prefix"
         }
-        assert literals == {"prefix": str(prefix), "entries": PREFIX_ENTRIES}
+        assert literals == {"prefix": str(prefix)}
+        assert repr(PREFIX_ENTRIES) in source
         assert "'MobaideAgentCleanup'" in source
 
     def test_cleanup_script_deletes_itself_and_then_the_emptied_prefix(
@@ -722,6 +725,138 @@ class TestUninstallWindows:
 
         assert _remaining(prefix) == set(_FOREIGN)
 
+    @pytest.mark.parametrize(
+        "folder", ["mobaide", "100%mobaide"], ids=["prefix", "prefix-with-percent"],
+    )
+    def test_cleanup_script_leaves_its_own_python_to_cmd_after_it_exits(
+        self, tmp_path, base_python, commands, monkeypatch, folder
+    ):
+        """On the agent's own Python the cleanup task runs on a tree under
+        ``<prefix>\\python``, whose files stay locked while it runs. The
+        script removes every other entry without waiting on them, deletes the
+        task and itself, and starts a cmd.exe that removes that folder and the
+        prefix once it has exited. A prefix with ``%`` is not handed to
+        cmd.exe, which would expand it into another path."""
+        prefix = _make_install(tmp_path / folder)
+        for name in _FOREIGN:
+            target = prefix / name
+            if target.is_dir():
+                (target / "keep.tar").unlink()
+                target.rmdir()
+            else:
+                target.unlink()
+        own_python = prefix / "python" / "cpython-3.13.18+20261124"
+        (own_python / "Lib").mkdir(parents=True)
+        (own_python / "pythonw.exe").write_text("", encoding="utf-8")
+        uninstall(prefix, platform="win32")
+        script = prefix / "uninstall_cleanup.py"
+        task_commands: list[list[str]] = []
+        started: list[str] = []
+        monkeypatch.setattr(
+            subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False
+        )
+        monkeypatch.setattr(
+            subprocess, "run", lambda cmd, **kwargs: task_commands.append(cmd)
+        )
+        monkeypatch.setattr(
+            subprocess, "Popen", lambda cmd, **kwargs: started.append(cmd)
+        )
+        def get_system_directory(buf, size: int) -> int:
+            buf.value = r"C:\Windows\System32"
+            return len(buf.value)
+
+        monkeypatch.setattr(
+            ctypes,
+            "windll",
+            SimpleNamespace(
+                kernel32=SimpleNamespace(GetSystemDirectoryW=get_system_directory)
+            ),
+            raising=False,
+        )
+        monkeypatch.setattr(sys, "base_prefix", str(own_python))
+
+        def no_sleep(_seconds: float) -> None:
+            raise AssertionError("cleanup waited on the interpreter's own files")
+
+        monkeypatch.setattr(time, "sleep", no_sleep)
+
+        exec(
+            compile(script.read_text(encoding="utf-8"), str(script), "exec"),
+            {"__file__": str(script), "__name__": "__main__"},
+        )
+
+        assert _remaining(prefix) == {"python"}
+        assert (own_python / "pythonw.exe").is_file()
+        assert task_commands == [
+            ["schtasks.exe", "/Delete", "/TN", "MobaideAgentCleanup", "/F"]
+        ]
+        if folder == "100%mobaide":
+            assert started == []
+            return
+        [command] = started
+        system = r"C:\Windows\System32"
+        remove_python = f'rmdir /s /q "{os.path.join(str(prefix), "python")}"'
+        assert command.startswith(f'"{os.path.join(system, "cmd.exe")}" /d /v:off /s /c "')
+        assert -1 < command.find("PING.EXE") < command.find(remove_python)
+        assert command.endswith(f' & rmdir "{prefix}""')
+
+    @pytest.mark.parametrize(
+        "reported, system",
+        [(r"D:\Win\System32", r"D:\Win\System32"), (None, r"C:\Windows\System32")],
+        ids=["system-directory", "no-answer"],
+    )
+    def test_cleanup_script_starts_cmd_from_the_system_directory_not_systemroot(
+        self, tmp_path, base_python, commands, monkeypatch, reported, system
+    ):
+        """The cleanup task runs elevated with the user's environment, which
+        unelevated programs can change, so cmd.exe and PING.EXE come from the
+        system directory Windows reports, never from %SystemRoot%. cmd.exe
+        runs no AutoRun command (/d) and expands no ``!`` in paths (/v:off)."""
+        prefix = _make_install(tmp_path / "mobaide")
+        own_python = prefix / "python" / "cpython-3.13.18+20261124"
+        own_python.mkdir(parents=True)
+        uninstall(prefix, platform="win32")
+        script = prefix / "uninstall_cleanup.py"
+        started: list[str] = []
+
+        def get_system_directory(buf, size: int) -> int:
+            if reported is None:
+                return 0
+            buf.value = reported
+            return len(reported)
+
+        monkeypatch.setattr(
+            ctypes,
+            "windll",
+            SimpleNamespace(
+                kernel32=SimpleNamespace(GetSystemDirectoryW=get_system_directory)
+            ),
+            raising=False,
+        )
+        monkeypatch.setattr(
+            subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False
+        )
+        monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: None)
+        monkeypatch.setattr(
+            subprocess, "Popen", lambda cmd, **kwargs: started.append(cmd)
+        )
+        monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+        planted = str(tmp_path / "planted")
+        monkeypatch.setenv("SystemRoot", planted)
+        monkeypatch.setattr(sys, "base_prefix", str(own_python))
+
+        exec(
+            compile(script.read_text(encoding="utf-8"), str(script), "exec"),
+            {"__file__": str(script), "__name__": "__main__"},
+        )
+
+        [command] = started
+        assert command.startswith(
+            f'"{os.path.join(system, "cmd.exe")}" /d /v:off /s /c "'
+        )
+        assert f'"{os.path.join(system, "PING.EXE")}" -n 6' in command
+        assert planted not in command
+
     def test_failed_task_registration_skips_run_but_still_deletes_agent_task(
         self, prefix, base_python, monkeypatch
     ):
@@ -761,7 +896,7 @@ class TestUninstallWindows:
     def test_no_interpreter_outside_prefix_only_deletes_agent_task(
         self, prefix, monkeypatch, commands
     ):
-        monkeypatch.setattr(self_uninstall, "_base_pythonw", lambda _p: None)
+        monkeypatch.setattr(self_uninstall, "_base_pythonw", lambda: None)
 
         uninstall(prefix, platform="win32")
 
@@ -883,23 +1018,21 @@ class TestBasePythonw:
             sys, "_base_executable", str(base / "python.exe"), raising=False
         )
 
-        assert self_uninstall._base_pythonw(tmp_path / "mobaide") == (
-            base / "pythonw.exe"
-        )
+        assert self_uninstall._base_pythonw() == base / "pythonw.exe"
 
-    def test_interpreter_inside_the_prefix_is_rejected(
+    def test_interpreter_inside_the_prefix_is_accepted(
         self, tmp_path, monkeypatch
     ):
         prefix = tmp_path / "mobaide"
-        venv = prefix / "releases" / "0.9.0" / "venv" / "Scripts"
-        venv.mkdir(parents=True)
-        (venv / "python.exe").write_text("")
-        (venv / "pythonw.exe").write_text("")
+        base_scripts = prefix / "python" / "cpython-3.13.18"
+        base_scripts.mkdir(parents=True)
+        (base_scripts / "python.exe").write_text("")
+        (base_scripts / "pythonw.exe").write_text("")
         monkeypatch.setattr(
-            sys, "_base_executable", str(venv / "python.exe"), raising=False
+            sys, "_base_executable", str(base_scripts / "python.exe"), raising=False
         )
 
-        assert self_uninstall._base_pythonw(prefix) is None
+        assert self_uninstall._base_pythonw() == base_scripts / "pythonw.exe"
 
 
 class TestRun:
