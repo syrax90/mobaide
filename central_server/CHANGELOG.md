@@ -1,5 +1,20 @@
 # central_server Changelog
 
+## [0.2.46](https://github.com/syrax90/mobaide/compare/server-v0.2.45...server-v0.2.46) (2026-12-19)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run OpenCode voice cleanup on the default provider's small model ([#1142](https://github.com/syrax90/mobaide/issues/1142)) ([8f2f28d](https://github.com/syrax90/mobaide/commit/8f2f28dc46aab5758469ef3d37fe8878e8377155))
+* **server,android,ios,web:** warn about Antigravity terms in the voice-cleanup notice ([#1140](https://github.com/syrax90/mobaide/issues/1140)) ([76a240e](https://github.com/syrax90/mobaide/commit/76a240ec1875a3466c55a55b26763ba86bf425c2))
+
+
+### Bug Fixes
+
+* **ios:** stop a late connection state from unsyncing the sessions list, and fix flaky CI tests ([#1180](https://github.com/syrax90/mobaide/issues/1180)) ([9a7606b](https://github.com/syrax90/mobaide/commit/9a7606b8021d387addd7027731cc7fb0907fd58d))
+* **server:** bound relay socket closes and clean up a tunnel whose handshake fails ([#1163](https://github.com/syrax90/mobaide/issues/1163)) ([25a16c8](https://github.com/syrax90/mobaide/commit/25a16c892cdab0336b33cfc643794c32ff01be7c))
+* **server:** stop losing pairing claims and racing refreshes from spending credentials ([#1161](https://github.com/syrax90/mobaide/issues/1161)) ([e538738](https://github.com/syrax90/mobaide/commit/e538738554165dbd4bd830ba71106613bdd187a7))
+
 ## [0.2.45](https://github.com/syrax90/mobaide/compare/server-v0.2.44...server-v0.2.45) (2026-12-14)
 
 
