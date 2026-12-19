@@ -34,7 +34,7 @@ private struct TemplatesContent: View {
             .task { await model.observeTemplates() }
             .task { await model.refresh() }
             .sheet(item: $model.editorTarget) { target in
-                CreateOrEditTemplateSheet(model: model, target: target.template)
+                CreateOrEditTemplateSheet(model: model, target: target.template, message: $toast)
             }
             .alert(
                 "Delete template?",
