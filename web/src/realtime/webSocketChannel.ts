@@ -8,9 +8,10 @@
  *   the mobile code rather than Android's KDoc — drops every event from a
  *   superseded socket, so a stale one cannot emit a phantom `disconnected` or
  *   trigger a reconnect.
- * - A socket that does not open within `CONNECT_TIMEOUT_MS` is closed and
- *   counts as a failed attempt. Browsers wait up to 240 s (Chrome) for a
- *   stalled TLS handshake or HTTP upgrade; this is OkHttp's 30 s on Android.
+ * - A socket that does not open within `CONNECT_TIMEOUT_MS`, or before
+ *   `pagehide`, is closed and counts as a failed attempt. Browsers wait up
+ *   to 240 s (Chrome) for a stalled TLS handshake or HTTP upgrade; this is
+ *   OkHttp's 30 s on Android.
  * - `buildUrl` is re-evaluated on every (re)connect attempt, so a rotated token
  *   is picked up without rebuilding the channel. Resolving to `null` means
  *   different things per axis: on the user axis it is "signed out" and stops,
@@ -28,6 +29,7 @@
 import { WS_CLOSE } from '../protocol/closeCodes';
 import { Backoff } from './backoff';
 import { closePolicyFor, type ChannelAxis, type TerminalOutcome } from './closePolicy';
+import { onPageHide, type PageSignal } from './pageLifecycle';
 
 export type ChannelEvent =
   | { kind: 'connected' }
@@ -120,6 +122,7 @@ export interface WebSocketChannelOptions {
   onClose?: (code: number, reason: string) => void;
   socketFactory?: (url: string) => WebSocketLike;
   scheduler?: Scheduler;
+  pageHide?: PageSignal;
   random?: () => number;
 }
 
@@ -130,6 +133,43 @@ const WS_READY_OPEN = 1;
  * its raw socket opens: the handshake after that has its own timers.
  */
 export const CONNECT_TIMEOUT_MS = 30_000;
+
+export type ConnectDeadlineCause = 'timeout' | 'pageHide';
+
+/**
+ * Arm the connect deadline of one socket. `expire` runs at most once: after
+ * `CONNECT_TIMEOUT_MS`, or on `pagehide`, whichever comes first. A page that
+ * fires `pagehide` may go into the back/forward cache, where the timer does not
+ * run and the pending upgrade holds up the next page (`pageLifecycle`).
+ * Returns the cancel.
+ */
+export function armConnectDeadline(
+  scheduler: Scheduler,
+  pageHide: PageSignal,
+  expire: (cause: ConnectDeadlineCause) => void,
+): () => void {
+  let done = false;
+  let stopPageHide: (() => void) | null = null;
+  let cancelTimer: (() => void) | null = null;
+  const cancel = (): void => {
+    if (done) return;
+    done = true;
+    cancelTimer?.();
+    stopPageHide?.();
+  };
+  const fire = (cause: ConnectDeadlineCause): void => {
+    if (done) return;
+    cancel();
+    expire(cause);
+  };
+  cancelTimer = scheduler.schedule(() => {
+    fire('timeout');
+  }, CONNECT_TIMEOUT_MS);
+  stopPageHide = pageHide(() => {
+    fire('pageHide');
+  });
+  return cancel;
+}
 
 /**
  * Consecutive failures to even open before the agent credential is assumed
@@ -161,6 +201,7 @@ export class WebSocketChannel {
   private readonly options: WebSocketChannelOptions;
   private readonly socketFactory: (url: string) => WebSocketLike;
   private readonly scheduler: Scheduler;
+  private readonly pageHide: PageSignal;
   private readonly backoff: Backoff;
   private readonly listeners = new Set<(event: ChannelEvent) => void>();
 
@@ -183,6 +224,7 @@ export class WebSocketChannel {
     this.name = options.name;
     this.socketFactory = options.socketFactory ?? defaultSocketFactory;
     this.scheduler = options.scheduler ?? realScheduler;
+    this.pageHide = options.pageHide ?? onPageHide;
     this.backoff = new Backoff(options.random);
   }
 
@@ -412,13 +454,14 @@ export class WebSocketChannel {
 
     // `closeSocket` detaches the handlers, so a late `open` or `close` of the
     // stalled socket is ignored. An `open` already queued behind this timer
-    // wins.
-    this.cancelConnectDeadline = this.scheduler.schedule(() => {
+    // wins. A page restored from the back/forward cache reconnects through the
+    // backoff reconnect that this close arms, or at once through `resumeOnFocus`.
+    this.cancelConnectDeadline = armConnectDeadline(this.scheduler, this.pageHide, (cause) => {
       this.cancelConnectDeadline = null;
       if (settled || this.socket !== socket || socket.readyState === WS_READY_OPEN) return;
-      this.closeSocket('Connect timeout');
+      this.closeSocket(cause === 'timeout' ? 'Connect timeout' : 'Page hidden');
       settle(1006, '');
-    }, CONNECT_TIMEOUT_MS);
+    });
 
     socket.onopen = () => {
       if (myGeneration !== this.generation) return;

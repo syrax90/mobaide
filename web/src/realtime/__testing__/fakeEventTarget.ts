@@ -6,6 +6,8 @@
  * module takes its event target by injection and every one of their tests needs
  * the same double.
  */
+import type { PageSignal } from '../pageLifecycle';
+
 export interface FakeEventTarget {
   hidden: boolean;
   addEventListener: (type: string, listener: () => void) => void;
@@ -32,5 +34,24 @@ export function fakeEventTarget(): FakeEventTarget {
       for (const listener of [...(listeners.get(type) ?? [])]) listener();
     },
     count: (type) => listeners.get(type)?.size ?? 0,
+  };
+}
+
+/** A `PageSignal` the test fires by hand. */
+export function fakePageSignal() {
+  const target = fakeEventTarget();
+  const signal: PageSignal = (listener) => {
+    target.addEventListener('page', listener);
+    return () => {
+      target.removeEventListener('page', listener);
+    };
+  };
+  return {
+    signal,
+    fire: () => {
+      target.fire('page');
+    },
+    /** How many listeners wait on the signal. */
+    count: () => target.count('page'),
   };
 }

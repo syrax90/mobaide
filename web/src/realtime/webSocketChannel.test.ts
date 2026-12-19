@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { WS_CLOSE } from '../protocol/closeCodes';
+import { fakePageSignal } from './__testing__/fakeEventTarget';
 import {
   FakeSocket,
   fakeScheduler,
@@ -9,7 +10,9 @@ import {
 import {
   CONNECT_TIMEOUT_MS,
   WebSocketChannel,
+  armConnectDeadline,
   type ChannelEvent,
+  type ConnectDeadlineCause,
   type ChannelState,
   type WebSocketChannelOptions,
 } from './webSocketChannel';
@@ -312,6 +315,87 @@ describe('WebSocketChannel connect deadline', () => {
     expect(h.kinds()).toEqual([]);
     secure.accept();
     expect(h.kinds()).toEqual(['connected']);
+  });
+
+  it('closes a socket that is still connecting on pagehide', async () => {
+    // A page in the back/forward cache runs no timers: the pending upgrade
+    // would hold Chrome's one handshake per host for 240 s, and every socket
+    // of the next page in the tab would wait behind it.
+    const page = fakePageSignal();
+    const h = harness({ pageHide: page.signal });
+    h.channel.connect();
+    await settle();
+    const stalled = h.sockets[0];
+    if (stalled === undefined) throw new Error('no socket was created');
+
+    page.fire();
+
+    expect(stalled.clientCloses).toEqual([WS_CLOSE.normal]);
+    expect(h.kinds()).toEqual(['disconnected']);
+    // The 30 s deadline went with it; only the backoff reconnect is left.
+    expect(h.timers.pending.map((entry) => entry.delayMs)).toEqual([1000]);
+    expect(page.count()).toBe(0);
+
+    stalled.accept();
+    stalled.serverClose(1006);
+    expect(h.kinds()).toEqual(['disconnected']);
+    expect(h.timers.pending).toHaveLength(1);
+
+    h.timers.runNext();
+    await settle();
+    expect(h.sockets).toHaveLength(2);
+    expect(page.count()).toBe(1);
+  });
+
+  it('leaves a socket that opened alone on pagehide', async () => {
+    // Chrome closes the open ones itself when it caches the page.
+    const page = fakePageSignal();
+    const h = harness({ pageHide: page.signal });
+    const socket = await connectAndAccept(h);
+
+    expect(page.count()).toBe(0);
+    page.fire();
+
+    expect(socket.clientCloses).toEqual([]);
+    expect(h.kinds()).toEqual(['connected']);
+    expect(h.channel.currentState.status).toBe('connected');
+  });
+});
+
+describe('armConnectDeadline', () => {
+  it.each<ConnectDeadlineCause>(['timeout', 'pageHide'])(
+    'expires once, on the %s that comes first, and stops watching the other',
+    (first) => {
+      const timers = fakeScheduler();
+      const page = fakePageSignal();
+      const causes: ConnectDeadlineCause[] = [];
+      armConnectDeadline(timers.scheduler, page.signal, (cause) => causes.push(cause));
+
+      if (first === 'timeout') expect(timers.runNext()).toBe(CONNECT_TIMEOUT_MS);
+      else page.fire();
+      page.fire();
+
+      expect(causes).toEqual([first]);
+      expect(timers.pending).toEqual([]);
+      expect(page.count()).toBe(0);
+    },
+  );
+
+  it('watches neither the clock nor the page after the cancel', () => {
+    // Every socket that opens cancels its deadline. A pagehide listener left
+    // behind would close a socket that is open and in use.
+    const timers = fakeScheduler();
+    const page = fakePageSignal();
+    const causes: ConnectDeadlineCause[] = [];
+    const cancel = armConnectDeadline(timers.scheduler, page.signal, (cause) => causes.push(cause));
+
+    cancel();
+    cancel();
+    page.fire();
+
+    expect(causes).toEqual([]);
+    expect(timers.pending).toEqual([]);
+    expect(page.count()).toBe(0);
   });
 });
 
