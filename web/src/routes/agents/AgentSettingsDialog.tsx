@@ -7,8 +7,7 @@ import {
   type KeepAwakeStatus,
   type PreviewsSettings,
 } from '../../protocol/dto/agentSettings';
-import { previewErrorCode } from '../../api/previewRepository';
-import { PREVIEW_TEXT, previewErrorText } from '../../previews/previewText';
+import { PREVIEW_TEXT, isSecureFirst } from '../../previews/previewText';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import { useVoiceReprobeOnline, voiceQueryFailed } from '../../voice/useVoiceStatus';
 import { AgentEncryptionDetails } from './AgentEncryption';
@@ -192,8 +191,8 @@ function PreviewsSetting({
       />
       {save.isError && (
         <p className="agent-settings-error" role="alert">
-          {previewErrorCode(save.error) === 'secure_channel_required'
-            ? previewErrorText(save.error, null)
+          {isSecureFirst(save.error)
+            ? PREVIEW_TEXT.secureFirstSetting
             : PREVIEW_TEXT.allowSaveFailed(agentName)}
         </p>
       )}

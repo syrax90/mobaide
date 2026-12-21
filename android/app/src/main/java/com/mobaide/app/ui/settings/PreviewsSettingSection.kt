@@ -70,7 +70,7 @@ fun PreviewsSettingSection(
         val error = when (state.saveError) {
             PreviewsSaveError.None -> null
             PreviewsSaveError.Failed -> PreviewCopy.allowSaveFailed(state.agentName)
-            PreviewsSaveError.SecureChannelRequired -> PreviewCopy.SECURE_CHANNEL_REQUIRED
+            PreviewsSaveError.SecureChannelRequired -> PreviewCopy.SECURE_FIRST_SETTING
         }
         if (error != null) {
             Text(

@@ -5,21 +5,35 @@ import SwiftUI
 struct PreviewSheet: View {
     @Bindable var model: PreviewModel
     let onOpenAgentSettings: () -> Void
+    let onSecure: () -> Void
+
+    private static let failureId = "failure"
 
     @State private var portText = ""
+    @State private var detent = PresentationDetent.medium
     @FocusState private var portFocused: Bool
     @Environment(\.mobaideColors) private var colors
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    content
-                    Text(PreviewCopy.note)
-                        .font(.footnote)
-                        .foregroundStyle(colors.textMuted)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        content
+                        Text(PreviewCopy.note)
+                            .font(.footnote)
+                            .foregroundStyle(colors.textMuted)
+                    }
+                    .padding(16)
                 }
-                .padding(16)
+                // The refusal of an Open shows below the lists: at half height it is off screen.
+                .onChange(of: model.error) { _, error in
+                    guard error != nil else { return }
+                    withAnimation {
+                        detent = .large
+                        scroll.scrollTo(Self.failureId, anchor: .bottom)
+                    }
+                }
             }
             .pixelScreenBackground()
             .navigationTitle(PreviewCopy.title)
@@ -31,7 +45,7 @@ struct PreviewSheet: View {
             }
         }
         .pixelSheet()
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
         .task(id: model.agent == .yes && model.launchPage == nil) { await model.pollWhileOpen() }
         .sheet(item: $model.launchPage) { page in
             SafariView(url: page.url).ignoresSafeArea()
@@ -121,10 +135,35 @@ struct PreviewSheet: View {
                 .foregroundStyle(colors.danger)
                 .accessibilityIdentifier("preview_port_error")
         }
-        if let error = model.error {
+        if model.secureFirst {
+            secureFirstNotice
+                .id(Self.failureId)
+        } else if let error = model.error {
             PixelErrorBanner(error)
                 .accessibilityIdentifier("preview_error")
+                .id(Self.failureId)
         }
+    }
+
+    /// Why the computer refused this device, and the action that lets it in.
+    private var secureFirstNotice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(PreviewCopy.secureFirstTitle, systemImage: "lock.open")
+                .font(.headline)
+                .foregroundStyle(colors.warning)
+            Text(PreviewCopy.secureFirst)
+                .font(.callout)
+                .foregroundStyle(colors.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(SecureChannelCopy.secureAction, action: onSecure)
+                .buttonStyle(.pixelPrimary)
+                .accessibilityIdentifier("preview_secure_action")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .overlay(Rectangle().strokeBorder(colors.warning, lineWidth: 2))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("preview_secure_first")
     }
 
     private func row<Actions: View>(port: Int, detail: String?, @ViewBuilder actions: () -> Actions) -> some View {
@@ -171,13 +210,24 @@ struct PreviewSheet: View {
 struct PreviewPresenter: ViewModifier {
     @Bindable var model: PreviewModel
     let onOpenAgentSettings: () -> Void
+    let onSecure: () -> Void
 
+    /// Runs `onSecure` once the sheet is gone: it opens another sheet, and
+    /// SwiftUI drops a sheet presented while one closes.
+    @State private var secureAfterSheet = false
     @Environment(\.openURL) private var openURL
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: sheetPresented) {
-                PreviewSheet(model: model, onOpenAgentSettings: onOpenAgentSettings)
+            .sheet(isPresented: sheetPresented, onDismiss: {
+                guard secureAfterSheet else { return }
+                secureAfterSheet = false
+                onSecure()
+            }) {
+                PreviewSheet(model: model, onOpenAgentSettings: onOpenAgentSettings) {
+                    secureAfterSheet = true
+                    model.closeSheet()
+                }
             }
             .sheet(item: screenLaunchPage) { page in
                 SafariView(url: page.url).ignoresSafeArea()
@@ -197,11 +247,19 @@ struct PreviewPresenter: ViewModifier {
                 Text(pending.url.absoluteString + "\n\n" + PreviewCopy.linkHint(pending.link.port))
             }
             .alert(
-                "Couldn’t open the preview",
+                model.secureFirst ? PreviewCopy.secureFirstTitle : "Couldn’t open the preview",
                 isPresented: linkErrorPresented,
                 presenting: model.error
             ) { _ in
-                Button("OK", role: .cancel) { model.dismissLink() }
+                if model.secureFirst {
+                    Button(SecureChannelCopy.secureAction) {
+                        model.dismissLink()
+                        onSecure()
+                    }
+                    Button("Cancel", role: .cancel) { model.dismissLink() }
+                } else {
+                    Button("OK", role: .cancel) { model.dismissLink() }
+                }
             } message: { error in
                 Text(error)
             }

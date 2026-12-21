@@ -276,6 +276,44 @@ class PreviewViewModelTest {
     }
 
     @Test
+    fun secureFirst_followsTheLastRefusal_ofAnOpenAStopAndAChatLink() = runTest {
+        val unencrypted =
+            ApiException(403, """{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}""")
+        val noListener = ApiException(409, """{"detail":{"code":"no_listener","message":"connect refused"}}""")
+        coEvery { repository.launchUrl(5173, SESSION, any()) } throws unencrypted
+        coEvery { repository.stop(GRANT.id) } throws unencrypted
+        snapshot.value = enabled(GRANT)
+        val vm = viewModel()
+        vm.openSheet()
+        runCurrent()
+
+        vm.open(5173, null)
+        runCurrent()
+        assertTrue(vm.uiState.value.secureFirst)
+
+        coEvery { repository.launchUrl(5173, SESSION, any()) } throws noListener
+        vm.open(5173, null)
+        runCurrent()
+        assertFalse(vm.uiState.value.secureFirst)
+        assertEquals("Nothing listens on port 5173.", vm.uiState.value.error)
+
+        vm.stop(GRANT)
+        runCurrent()
+        assertTrue(vm.uiState.value.secureFirst)
+
+        vm.closeSheet()
+        runCurrent()
+        assertFalse(vm.uiState.value.secureFirst)
+
+        coEvery { repository.launchUrl(5173, SESSION, any()) } throws unencrypted
+        vm.onLink("http://localhost:5173/")
+        vm.openLinkPreview()
+        runCurrent()
+        assertTrue(vm.uiState.value.secureFirst)
+        assertEquals("http://localhost:5173/", vm.uiState.value.link?.url)
+    }
+
+    @Test
     fun candidates_areReadEvery5sWhileTheSheetIsOpen_andOnlyThen() = runTest {
         snapshot.value = enabled()
         val vm = viewModel()

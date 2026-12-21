@@ -30,8 +30,13 @@ enum PreviewCopy {
     static let openLink = "Open link"
     static let allowLabel = "Allow previews"
     static let settingTitle = "Previews"
-    static let secureChannelRequired =
-        "This computer opens previews only for devices that use end-to-end encryption with it."
+    static let secureFirstTitle = "Secure this device first"
+    static let secureFirst =
+        "This computer already has a device with end-to-end encryption, so it opens previews only from "
+        + "encrypted devices. This device is not encrypted yet. Secure it once, then open the preview again."
+    static let secureFirstSetting =
+        "This computer already has a device with end-to-end encryption, so only encrypted devices can "
+        + "change this setting. Choose “Secure this computer” on this screen, then try again."
 
     static func linkHint(_ port: Int) -> String {
         "It points at port \(port) on the computer. Open preview shows that page through Mobaide; "
@@ -55,6 +60,9 @@ enum PreviewCopy {
         return detail
     }
 
+    /// The computer has enrolled devices, and this one is not encrypted: the user must secure it first.
+    static func isSecureFirst(_ error: Error) -> Bool { errorCode(error) == "secure_channel_required" }
+
     /// One short text for each refusal of the agent and the relay; the server's own message otherwise.
     static func errorText(_ error: Error, port: Int?) -> String {
         switch errorCode(error) {
@@ -62,7 +70,7 @@ enum PreviewCopy {
         case "port_is_agent": return "That port belongs to the Mobaide agent itself."
         case "port_out_of_range": return portOutOfRange
         case "too_many_grants": return "8 previews are open on this computer. Stop one first."
-        case "secure_channel_required": return secureChannelRequired
+        case "secure_channel_required": return secureFirst
         case "grant_not_found": return "That preview closed. Open it again."
         case "agent_offline": return "The computer is offline."
         case "preview_disabled": return "Previews are off on this server."

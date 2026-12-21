@@ -1353,7 +1353,7 @@ the session's computer. Behaviour and texts are in docs/features.md,
 | DTOs (zod) | `src/protocol/dto/previews.ts`; capabilities in `src/protocol/dto/agentVersion.ts` and `src/api/bootstrap.ts` (`ServerInfo.preview`) |
 | Calls | `src/api/previewRepository.ts`: the grant routes and the switch through `createAgentClient` (so an enrolled browser uses the request channel), the launch route as a plain `fetch` to the relay with the agent token |
 | Cache | `queryKeys.previews(agentId, sessionId)`; `src/realtime/previewsCache.ts` writes each `previews.changed` into every cached list of the agent and keeps its candidates; its `readPreviews` (the GET of the cache) lets an event that came during the GET win over the answer |
-| Entry, dialogs | `src/routes/preview/`: `usePreviewEntry` (menu item, link handler, dialogs), `PreviewDialog`, `PreviewLinkDialog`, `usePreviewOpener` |
+| Entry, dialogs | `src/routes/preview/`: `usePreviewEntry` (menu item, link handler, dialogs), `PreviewDialog`, `PreviewLinkDialog`, `PreviewSecureFirst` (the notice for a browser that is not encrypted), `usePreviewOpener` |
 | Link rule, texts | `src/previews/previewLink.ts`, `src/previews/previewText.ts` (Android and iOS hold the same rule and texts) |
 
 - **Opening a tab.** `usePreviewOpener` calls `window.open('about:blank')`

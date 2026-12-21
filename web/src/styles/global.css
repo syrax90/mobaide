@@ -3904,6 +3904,24 @@ body:has(dialog[open]) {
   white-space: normal;
 }
 
+.menu-item-with-icon {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+/* The 16px glyph sits on the middle of the label's first line. */
+.menu-item-with-icon > svg {
+  margin-top: calc((1lh - 16px) / 2);
+  color: var(--text-muted);
+}
+
+/* The check goes last, so every icon of a menu stands in one column. */
+.menu-item-with-icon > .menu-item-check {
+  order: 1;
+  margin-left: auto;
+}
+
 .menu-item-check {
   flex: none;
   width: 1em;
@@ -7152,6 +7170,17 @@ body:has(dialog[open]) {
 .preview-port-row .field-input {
   flex: 1;
   min-width: 0;
+}
+
+.preview-secure {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.preview-secure h3 {
+  margin: 0 0 0.25rem;
+  color: var(--warning);
 }
 
 .preview-off {

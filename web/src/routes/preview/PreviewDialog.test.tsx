@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../api/agentRepository';
 import { toApiError } from '../../api/errors';
@@ -12,6 +13,8 @@ import type {
   PreviewsResponse,
 } from '../../protocol/dto/previews';
 import { applyAgentEvent } from '../../realtime/queryBridge';
+import { ENCRYPTION_COPY } from '../../securechannel/encryptionCopy';
+import { useSecureChannelStore } from '../../securechannel/runtime';
 import { PreviewAwareLink } from './PreviewAwareLink';
 import { usePreviewEntry } from './usePreviewEntry';
 
@@ -28,6 +31,7 @@ const fakes = vi.hoisted(
     previews: () => Promise<PreviewsResponse>;
     create: () => Promise<PreviewGrant>;
     launch: () => Promise<PreviewLaunchResponse>;
+    stop: () => Promise<void>;
     probes: number;
     reads: number;
     creates: number[];
@@ -38,6 +42,7 @@ const fakes = vi.hoisted(
     previews: () => Promise.reject(new Error('set by each test')),
     create: () => Promise.reject(new Error('set by each test')),
     launch: () => Promise.reject(new Error('set by each test')),
+    stop: () => Promise.reject(new Error('set by each test')),
     probes: 0,
     reads: 0,
     creates: [],
@@ -80,6 +85,7 @@ vi.mock('../../api/previewRepository', async (importOriginal) => ({
     return fakes.create();
   },
   launchPreview: (): Promise<PreviewLaunchResponse> => fakes.launch(),
+  deletePreview: (): Promise<void> => fakes.stop(),
 }));
 
 const AGENT: Agent = {
@@ -89,7 +95,7 @@ const AGENT: Agent = {
   createdAt: '2026-11-01T00:00:00Z',
   lastSeenAt: null,
   agentVersion: null,
-  agentProtocolVersion: null,
+  agentProtocolVersion: 8,
   supportsUninstall: false,
   supportsDeviceOrders: false,
   strictMode: false,
@@ -162,7 +168,9 @@ const advance = (ms: number) =>
 async function mountScreen() {
   render(
     <QueryClientProvider client={client}>
-      <SessionScreen />
+      <MemoryRouter>
+        <SessionScreen />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
   await advance(1);
@@ -198,6 +206,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   client.clear();
+  useSecureChannelStore.setState(useSecureChannelStore.getInitialState(), true);
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -415,6 +424,60 @@ describe('PreviewDialog', () => {
     await advance(1);
 
     expect(screen.getByRole('alert')).toHaveTextContent(shown);
+  });
+
+  it.each([
+    [
+      'an Open',
+      async () => {
+        await openDialog();
+        fireEvent.click(screen.getByRole('button', { name: 'Open port 5173' }));
+      },
+    ],
+    [
+      'a Stop after a refused Open',
+      async () => {
+        await openDialog();
+        fireEvent.click(screen.getByRole('button', { name: 'Open port 5173' }));
+        await advance(1);
+        fireEvent.click(screen.getByRole('button', { name: 'Stop the preview of port 3000' }));
+      },
+    ],
+    [
+      'the preview of a chat link',
+      async () => {
+        clickLink('local link');
+        await advance(1);
+        fireEvent.click(screen.getByRole('button', { name: PREVIEW_TEXT.openPreview }));
+      },
+    ],
+  ])('offers to encrypt this device when the computer refuses %s, until it is enrolled', async (_label, refusedCall) => {
+    const refuse = () =>
+      Promise.reject(
+        toApiError(new Response(null, { status: 403 }), {
+          detail: { code: 'secure_channel_required', message: 'Use the secure channel.' },
+        }),
+      );
+    fakes.create = refuse;
+    fakes.stop = refuse;
+    useSecureChannelStore.setState({ keys: 'ready' });
+    await mountScreen();
+
+    await refusedCall();
+    await advance(1);
+
+    // One refusal at a time.
+    expect(screen.getByRole('alert')).toHaveTextContent(PREVIEW_TEXT.secureFirst);
+    expect(screen.getByRole('link', { name: ENCRYPTION_COPY.secureAction })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: ENCRYPTION_COPY.approveFromOtherDevice })).toBeInTheDocument();
+
+    act(() => {
+      useSecureChannelStore.setState({ pinned: new Map([['a1', 'fingerprint']]) });
+    });
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText(PREVIEW_TEXT.secured)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: ENCRYPTION_COPY.secureAction })).toBeNull();
   });
 
   it('offers the launch link to click when the browser blocked the new tab', async () => {

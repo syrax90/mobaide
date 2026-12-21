@@ -10,7 +10,7 @@ On a preview host:
 
 * ``/__mobaide/*`` belongs to the relay and is never forwarded. ``GET
   /__mobaide/launch?code=`` shows a page and does not spend the code (link
-  scanners and prefetchers load GET URLs); its ``Continue`` POST spends the code
+  scanners and prefetchers load GET URLs); its ``Open preview`` POST spends the code
   and sets the preview cookie.
 * Every other request needs the cookie of this label, the owner's live access
   and a same-origin context, then goes to the agent as one stream of its

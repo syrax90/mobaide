@@ -48,8 +48,14 @@ object PreviewCopy {
 
     fun allowSaveFailed(agentName: String) = "Couldn’t save this setting on $agentName. Try again."
 
-    const val SECURE_CHANNEL_REQUIRED =
-        "This computer opens previews only for devices that use end-to-end encryption with it."
+    const val SECURE_FIRST_TITLE = "Secure this device first"
+    const val SECURE_FIRST =
+        "This computer already has a device with end-to-end encryption, so it opens previews only from " +
+            "encrypted devices. This device is not encrypted yet. Secure it once, then open the preview again."
+    const val SECURED = "This device is encrypted now. Open the preview again."
+    const val SECURE_FIRST_SETTING =
+        "This computer already has a device with end-to-end encryption, so only encrypted devices can " +
+            "change this setting. Choose “Secure this computer” on this screen, then try again."
 
     /** One short text for each refusal of the agent and the relay; the server's own message otherwise. */
     fun errorText(error: Throwable, port: Int?): String {
@@ -59,7 +65,7 @@ object PreviewCopy {
             "port_is_agent" -> "That port belongs to the Mobaide agent itself."
             "port_out_of_range" -> PORT_OUT_OF_RANGE
             "too_many_grants" -> "8 previews are open on this computer. Stop one first."
-            "secure_channel_required" -> SECURE_CHANNEL_REQUIRED
+            "secure_channel_required" -> SECURE_FIRST
             "grant_not_found" -> "That preview closed. Open it again."
             "agent_offline" -> "The computer is offline."
             "preview_disabled" -> "Previews are off on this server."

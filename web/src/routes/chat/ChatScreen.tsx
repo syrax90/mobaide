@@ -29,7 +29,16 @@ import { useSessionGone } from '../terminal/useSessionGone';
 import { useSessionHeaderLabel } from '../terminal/useSessionHeaderLabel';
 import { useSessionRows } from '../terminal/useSessionRow';
 import { useSessionsPanelHost } from '../terminal/useSessionsPanelHost';
-import { CollapseIcon, ExpandIcon } from './ChatIcons';
+import {
+  CloseSessionIcon,
+  CollapseIcon,
+  ExpandIcon,
+  FocusIcon,
+  ForkIcon,
+  InfoIcon,
+  NewChatIcon,
+  RestartIcon,
+} from './ChatIcons';
 import { ChatTimelineView } from './ChatTimelineView';
 import { Composer, type ComposerHandle } from './Composer';
 import { ConfigChips, UsageIndicator } from './ConfigChips';
@@ -337,6 +346,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
       {
         id: 'focus',
         label: 'Focus view',
+        icon: <FocusIcon />,
         description: 'Answers and questions only; the steps fold into one line',
         checked: focusView,
         toggle: true,
@@ -352,13 +362,22 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     label: 'Session',
     items: [
       ...(state.status === 'error' && !closed
-        ? [{ id: 'restart', label: 'Restart agent', disabled: !live || restarting, onSelect: restart }]
+        ? [
+            {
+              id: 'restart',
+              label: 'Restart agent',
+              icon: <RestartIcon />,
+              disabled: !live || restarting,
+              onSelect: restart,
+            },
+          ]
         : []),
       ...(state.new_conversation && !closed
         ? [
             {
               id: 'new-conversation',
               label: 'New conversation',
+              icon: <NewChatIcon />,
               description: 'Clear the chat; keep the folder and settings',
               disabled: !canStartNew,
               onSelect: () => {
@@ -374,6 +393,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             {
               id: 'fork',
               label: 'Fork chat',
+              icon: <ForkIcon />,
               description: 'Copy the conversation into a new chat; this one stays',
               disabled: !canFork || !hasConversation,
               onSelect: () => {
@@ -386,6 +406,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
       {
         id: 'info',
         label: 'Session info',
+        icon: <InfoIcon />,
         onSelect: () => {
           setInfoOpen(true);
         },
@@ -396,6 +417,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             {
               id: 'close',
               label: 'Close session',
+              icon: <CloseSessionIcon />,
               onSelect: () => {
                 setStopOpen(true);
               },

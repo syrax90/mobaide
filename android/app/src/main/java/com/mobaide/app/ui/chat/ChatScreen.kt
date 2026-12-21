@@ -151,6 +151,7 @@ fun ChatScreen(
     /** Shown under the reconnect pill while the chat is not live: the steps of a computer that refuses this device. */
     connectionNotice: @Composable () -> Unit = {},
     onOpenAgentSettings: () -> Unit = {},
+    onGetApproval: () -> Unit = {},
     previewViewModel: PreviewViewModel = hiltViewModel(),
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
@@ -634,6 +635,7 @@ fun ChatScreen(
         state = previewState,
         viewModel = previewViewModel,
         onOpenAgentSettings = onOpenAgentSettings,
+        onGetApproval = onGetApproval,
         onOpenExternalLink = { url -> openExternalLink(context, url) },
     )
     if (showInfo) {

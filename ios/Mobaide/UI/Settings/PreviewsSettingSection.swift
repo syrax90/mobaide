@@ -38,7 +38,7 @@ final class PreviewsSettingModel {
             do {
                 try await repository.setPreviewsAllowed(on)
             } catch {
-                saveError = PreviewCopy.errorCode(error) == "secure_channel_required" ? .secureChannelRequired : .failed
+                saveError = PreviewCopy.isSecureFirst(error) ? .secureChannelRequired : .failed
             }
             saving = nil
         }
@@ -61,6 +61,7 @@ struct PreviewsSettingSection: View {
                             Text(PreviewCopy.allowHint(model.agentName))
                                 .font(.caption)
                                 .foregroundStyle(colors.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .disabled(model.saving != nil)
@@ -86,7 +87,7 @@ struct PreviewsSettingSection: View {
     private var errorText: String? {
         switch model.saveError {
         case .failed: PreviewCopy.allowSaveFailed(model.agentName)
-        case .secureChannelRequired: PreviewCopy.secureChannelRequired
+        case .secureChannelRequired: PreviewCopy.secureFirstSetting
         case nil: nil
         }
     }

@@ -198,7 +198,11 @@ struct ChatScreen: View {
             Button("Save") { saveTemplate() }
             Button("Cancel", role: .cancel) {}
         }
-        .modifier(PreviewPresenter(model: preview, onOpenAgentSettings: { router.navigate(to: .agentSettings) }))
+        .modifier(PreviewPresenter(
+            model: preview,
+            onOpenAgentSettings: { router.navigate(to: .agentSettings) },
+            onSecure: { container.secureConnectedAgent(router) }
+        ))
         .modifier(NewConversationConfirm(isPresented: $confirmNewConversation, message: newConversationMessage, confirm: { model.newConversation() }))
         .modifier(ChatForkConfirm(request: $forkRequest) { request in
             awaitingFork = true

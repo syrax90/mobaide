@@ -456,7 +456,11 @@ private struct TerminalScreenContent: View {
                 }
             }
         }
-        .modifier(PreviewPresenter(model: preview, onOpenAgentSettings: { router.navigate(to: .agentSettings) }))
+        .modifier(PreviewPresenter(
+            model: preview,
+            onOpenAgentSettings: { router.navigate(to: .agentSettings) },
+            onSecure: { appContainer?.secureConnectedAgent(router) }
+        ))
         .sheet(isPresented: $showTemplates) {
             TemplatesPickerSheet(model: model)
         }

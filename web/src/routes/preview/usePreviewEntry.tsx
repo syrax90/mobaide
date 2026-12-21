@@ -6,6 +6,7 @@ import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { matchPreviewLink, type PreviewLink } from '../../previews/previewLink';
 import { PREVIEW_TEXT } from '../../previews/previewText';
 import { AgentSettingsDialog } from '../agents/AgentSettingsDialog';
+import { CompassIcon } from '../chat/ChatIcons';
 import { PreviewDialog } from './PreviewDialog';
 import { PreviewLinkDialog } from './PreviewLinkDialog';
 import { usePreviewSupport } from './usePreviewSupport';
@@ -55,6 +56,7 @@ export function usePreviewEntry(agentId: string, sessionId: string): {
         ? {
             id: 'preview',
             label: PREVIEW_TEXT.menu,
+            icon: <CompassIcon />,
             description: 'Open a dev server of this computer in a browser tab',
             onSelect: () => {
               setOpen({ kind: 'dialog' });

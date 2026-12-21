@@ -47,6 +47,7 @@ final class PreviewModel {
     private(set) var openingPort: Int?
     private(set) var stoppingGrant: String?
     var error: String?
+    private var refusedUnencrypted = false
     var portError: String?
     var link: PendingLink?
     var sheetOpen = false
@@ -78,6 +79,9 @@ final class PreviewModel {
             agents.currentAgents.first(where: { $0.agent_id == agentId })?.strict_mode == true
         }
     }
+
+    /// `error` is the computer's refusal of a device that is not encrypted: the way out is to secure this one.
+    var secureFirst: Bool { error != nil && refusedUnencrypted }
 
     var strictMode: Bool { agentStrict() }
 
@@ -184,7 +188,7 @@ final class PreviewModel {
                 link = nil
                 launchPage = LaunchPage(url: url)
             } catch {
-                self.error = PreviewCopy.errorText(error, port: port)
+                fail(error, port: port)
             }
         }
     }
@@ -197,7 +201,7 @@ final class PreviewModel {
             do {
                 try await repository.stop(grantId: grant.id)
             } catch {
-                self.error = PreviewCopy.errorText(error, port: grant.port)
+                fail(error, port: grant.port)
             }
             stoppingGrant = nil
             await loadList()
@@ -221,6 +225,11 @@ final class PreviewModel {
         guard openingPort == nil else { return }
         link = nil
         error = nil
+    }
+
+    private func fail(_ error: Error, port: Int) {
+        refusedUnencrypted = PreviewCopy.isSecureFirst(error)
+        self.error = PreviewCopy.errorText(error, port: port)
     }
 
     private func loadList() async {

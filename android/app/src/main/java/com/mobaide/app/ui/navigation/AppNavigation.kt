@@ -460,6 +460,7 @@ fun AppNavigation(
                     onCreateSession = onCreateSession,
                     connectionNotice = strictNotice,
                     onOpenAgentSettings = openAgentSettings,
+                    onGetApproval = openGetApproval,
                 )
                 SessionScreenKind.Terminal -> TerminalScreen(
                     viewModel = hiltViewModel(),
@@ -477,6 +478,7 @@ fun AppNavigation(
                     onCreateSession = onCreateSession,
                     connectionNotice = strictNotice,
                     onOpenAgentSettings = openAgentSettings,
+                    onGetApproval = openGetApproval,
                 )
                 null -> SessionRouteLoading(onBack = onBack, notice = strictNotice)
             }

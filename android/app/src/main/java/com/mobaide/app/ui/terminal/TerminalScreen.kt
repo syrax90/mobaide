@@ -141,6 +141,7 @@ fun TerminalScreen(
     /** Shown under the connection pill while the stream is not live: the steps of a computer that refuses this device. */
     connectionNotice: @Composable () -> Unit = {},
     onOpenAgentSettings: () -> Unit = {},
+    onGetApproval: () -> Unit = {},
     previewViewModel: PreviewViewModel = hiltViewModel(),
 ) {
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
@@ -628,6 +629,7 @@ fun TerminalScreen(
         state = previewState,
         viewModel = previewViewModel,
         onOpenAgentSettings = onOpenAgentSettings,
+        onGetApproval = onGetApproval,
         onOpenExternalLink = { url -> openExternalLink(context, url) },
     )
 

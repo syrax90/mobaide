@@ -171,6 +171,35 @@ final class PreviewModelTests: XCTestCase {
         XCTAssertNil(model.portError)
     }
 
+    func testSecureFirstFollowsTheLastRefusal() async throws {
+        let model = makeModel(PreviewTestStack())
+        let unencrypted = #"{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}"#
+        StubURLProtocol.enqueue(status: 200, body: relayYes)
+        StubURLProtocol.enqueue(status: 200, body: agentYes)
+        await model.refresh()
+        model.sheetOpen = true
+
+        StubURLProtocol.enqueue(status: 403, body: unencrypted)
+        model.openTypedPort("5173")
+        await waitUntil { model.error != nil }
+        XCTAssertTrue(model.secureFirst)
+
+        StubURLProtocol.enqueue(status: 409, body: #"{"detail":{"code":"no_listener","message":"Nothing on 5173."}}"#)
+        model.openTypedPort("5173")
+        await waitUntil { model.error != nil && model.openingPort == nil }
+        XCTAssertEqual(model.error, "Nothing listens on port 5173.")
+        XCTAssertFalse(model.secureFirst)
+
+        StubURLProtocol.enqueue(status: 403, body: unencrypted)
+        StubURLProtocol.enqueue(status: 200, body: try list(enabled: true))
+        model.stop(PreviewTestStack.grant("g1", port: 5173))
+        await waitUntil { model.stoppingGrant == nil && model.candidates != nil }
+        XCTAssertTrue(model.secureFirst)
+
+        model.closeSheet()
+        XCTAssertFalse(model.secureFirst)
+    }
+
     func testAChatLinkOpensItsPathInSafariAndThePollWaitsMeanwhile() async throws {
         let model = makeModel(PreviewTestStack())
         let launch = "https://abc.preview.test/__mobaide/launch?code=c1"

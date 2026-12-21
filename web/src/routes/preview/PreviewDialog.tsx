@@ -4,9 +4,10 @@ import { deletePreview } from '../../api/previewRepository';
 import { Modal } from '../../components/Modal';
 import { queryKeys } from '../../lib/queryKeys';
 import { parsePreviewPort } from '../../previews/previewLink';
-import { PREVIEW_TEXT, previewErrorText } from '../../previews/previewText';
+import { PREVIEW_TEXT, isSecureFirst, previewErrorText } from '../../previews/previewText';
 import { PREVIEWS_OFF_REASON, type PreviewGrant } from '../../protocol/dto/previews';
 import { PreviewOpenStatus } from './PreviewOpenStatus';
+import { PreviewSecureFirst } from './PreviewSecureFirst';
 import { usePreviewOpener } from './usePreviewOpener';
 import { usePreviews } from './usePreviewSupport';
 
@@ -178,6 +179,8 @@ export function PreviewDialog({
                     disabled={stop.isPending && stop.variables.id === grant.id}
                     aria-label={`Stop the preview of port ${String(grant.port)}`}
                     onClick={() => {
+                      // One refusal at a time: a failed Open must not stay beside this one.
+                      if (opener.state.status === 'error') opener.reset();
                       stop.mutate(grant);
                     }}
                   >
@@ -217,12 +220,13 @@ export function PreviewDialog({
             </p>
           )}
         </form>
-        {stop.isError && (
+        {stop.isError && isSecureFirst(stop.error) && <PreviewSecureFirst agentId={agentId} />}
+        {stop.isError && !isSecureFirst(stop.error) && (
           <p className="agent-settings-error" role="alert">
             {previewErrorText(stop.error, stop.variables.port)}
           </p>
         )}
-        <PreviewOpenStatus state={opener.state} />
+        <PreviewOpenStatus agentId={agentId} state={opener.state} />
       </>
     );
   }

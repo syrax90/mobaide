@@ -889,7 +889,8 @@ class TestLaunch:
         for _ in range(2):
             shown = await live.page(f"/__mobaide/launch?code={code}").response()
             assert shown.status == 200
-            assert f"port {PORT} on test-agent".encode() in shown.body
+            assert b"<dd>test-agent</dd>" in shown.body
+            assert f"<dd>{PORT}</dd>".encode() in shown.body
         cross = await _launch_post(app, code, host=live.host, fetch_site="cross-site").response()
         no_origin = await _launch_post(app, code, host=live.host, fetch_site=None).response()
         spent = await _launch_post(app, code, host=live.host).response()
@@ -911,6 +912,12 @@ class TestLaunch:
         request, served = await _served(live, page)
         assert served.status == 200
         assert request["target"] == "/app/?tab=1"
+
+    def test_the_launch_page_escapes_the_computer_name(self):
+        page = pages.render_launch(port=PORT, computer_name="<img src=x>&co", code="c").decode()
+
+        assert "<dd>&lt;img src=x&gt;&amp;co</dd>" in page
+        assert "<img" not in page
 
     async def test_a_code_lives_60_seconds_and_only_on_its_own_label(
         self, app, client, live, clock
