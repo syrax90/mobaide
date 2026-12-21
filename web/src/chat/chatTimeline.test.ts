@@ -8,6 +8,7 @@ import {
   trimChatItems,
   type ChatTimeline,
 } from './chatTimeline';
+import { decodeCard } from './cards/cardModel';
 import {
   INITIAL_CHAT_STATE,
   type ChatEvent,
@@ -321,6 +322,22 @@ describe('trimChatItems', () => {
     expect(ids(trimmed.items)).toEqual(['m:2']);
     expect(trimmed.capped).toBe(true);
     expect(trimmed.droppedMessages).toBe(false);
+  });
+
+  it('keeps a finished tool call with a card, which is part of the answer', () => {
+    const card = decodeCard({
+      version: '1.0',
+      catalogId: 'mobaide.com:cards.v1',
+      title: 'Pick a planet',
+      components: [{ id: 'root', component: 'Button', label: 'Pick' }],
+      dataModel: {},
+    });
+    const items = [user('u:0'), { ...tool('card-1', 'completed'), card }, tool('call-2', 'completed'), agent('m:3')];
+
+    const trimmed = trimChatItems(items, 3);
+
+    expect(ids(trimmed.items)).toEqual(['u:0', 'card-1', 'm:3']);
+    expect(trimChatItems(items, 2).items.map((item) => item.id)).toEqual(['card-1', 'm:3']);
   });
 
   it('keeps the newest item even when it is a finished step', () => {

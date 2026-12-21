@@ -212,6 +212,11 @@ export const createSessionRequestSchema = z.strictObject({
     .nullish()
     .transform((value) => value ?? undefined),
   base_branch: optionalWireString(),
+  /** Chat only: lend the session the card tool (PROTOCOL.md "Rich answers"). Sent only as `true`. */
+  rich_answers: z
+    .boolean()
+    .nullish()
+    .transform((value) => value ?? undefined),
 });
 
 export type ClaudeOptionsWire = z.infer<typeof claudeOptionsSchema>;

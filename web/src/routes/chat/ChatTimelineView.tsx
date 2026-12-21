@@ -19,6 +19,8 @@ const BOTTOM_SLACK = 32;
 /** A scroll this soon after wheel, touch, key or press input is the user's. */
 const INPUT_WINDOW_MS = 800;
 
+const NOTHING_REMOVED: ReadonlySet<string> = new Set();
+
 interface ChatTimelineViewProps {
   model: ChatSessionModel;
   /** The kind label ("Claude Code"), until the agent names itself. */
@@ -27,6 +29,8 @@ interface ChatTimelineViewProps {
   /** Offers **Fork from here** on the answers marked `fork_point`; undefined offers none. */
   onFork?: (itemId: string) => void;
   forkDisabled?: boolean;
+  /** Queue ids of the messages this view removed from the queue. */
+  removedFromQueue?: ReadonlySet<string>;
   /** Floats over the timeline: the connection pill. */
   children?: ReactNode;
 }
@@ -37,6 +41,7 @@ export function ChatTimelineView({
   onRestart,
   onFork,
   forkDisabled = false,
+  removedFromQueue = NOTHING_REMOVED,
   children,
 }: ChatTimelineViewProps) {
   const items = useStore(model.store, (state) => state.timeline.items);
@@ -95,6 +100,9 @@ export function ChatTimelineView({
     }),
     [tree, waitingTools, live, model, openSteps, toggleSteps],
   );
+
+  // A tap on a card's button is a normal prompt: it queues while a turn runs.
+  const sendCardAction = useCallback((text: string) => model.prompt(text, []), [model]);
 
   const scrollToEnd = useCallback(() => {
     const scroller = scrollRef.current;
@@ -237,6 +245,8 @@ export function ChatTimelineView({
                 onFork={item.type === 'agent' && item.fork_point === true ? onFork : undefined}
                 forkDisabled={item.type === 'agent' && item.fork_point === true && forkDisabled}
                 forking={item.id === forkingItemId}
+                onCardSend={item.type === 'tool' && item.card !== undefined ? sendCardAction : undefined}
+                removedFromQueue={item.type === 'tool' && item.card !== undefined ? removedFromQueue : undefined}
               />
             </div>
           );

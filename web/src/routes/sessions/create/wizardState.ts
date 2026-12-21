@@ -86,6 +86,8 @@ export interface ClaudeBucket {
    * only, so it also opens the session there.
    */
   codeMode: boolean;
+  /** Claude Code chat only: "Rich answers (beta)", sent as `rich_answers`. Never in Auto Scan. */
+  richAnswers: boolean;
 }
 
 export interface CodexBucket {
@@ -102,6 +104,8 @@ export interface CodexBucket {
   reasoningEffort: CodexReasoningEffort | null;
   /** The classic terminal instead of the chat view. */
   terminalUi: boolean;
+  /** Chat only: "Rich answers (beta)", sent as `rich_answers`. Never in Auto Scan. */
+  richAnswers: boolean;
 }
 
 export interface AntigravityBucket {
@@ -316,6 +320,7 @@ const CLAUDE_DEFAULTS: ClaudeBucket = {
   initialPrompt: '',
   terminalUi: false,
   codeMode: false,
+  richAnswers: false,
 };
 
 /**
@@ -333,6 +338,7 @@ export const AUTO_SCAN_AGENT_DEFAULTS: AutoScanAgentBuckets = {
     autoReview: false,
     reasoningEffort: 'high',
     terminalUi: false,
+    richAnswers: false,
   },
   antigravity: {
     model: null,
@@ -369,6 +375,7 @@ export const INITIAL_WIZARD_STATE: WizardState = {
     autoReview: false,
     reasoningEffort: 'high',
     terminalUi: false,
+    richAnswers: false,
   },
   antigravity: {
     model: null,
@@ -642,6 +649,7 @@ function codexFromScan(options: CodexScanOptionsInput): CodexBucket {
     reasoningEffort:
       options.reasoning_effort === undefined ? defaults.reasoningEffort : options.reasoning_effort,
     terminalUi: false,
+    richAnswers: false,
   };
 }
 
@@ -763,7 +771,8 @@ export type WizardAction =
         | 'noMemory'
         | 'planMode'
         | 'terminalUi'
-        | 'codeMode';
+        | 'codeMode'
+        | 'richAnswers';
       value: boolean;
     }
   | {
@@ -792,6 +801,7 @@ export type WizardAction =
   | { type: 'setCodexSandbox'; sandbox: CodexSandbox; target?: AgentBucketTarget }
   | { type: 'setCodexApproval'; approval: CodexApproval; target?: AgentBucketTarget }
   | { type: 'setCodexTerminalUi'; value: boolean }
+  | { type: 'setCodexRichAnswers'; value: boolean }
   | { type: 'setAntigravityModel'; model: string | null; target?: AgentBucketTarget }
   | { type: 'setAntigravitySkipPermissions'; value: boolean; target?: AgentBucketTarget }
   | { type: 'setAntigravitySandbox'; value: boolean; target?: AgentBucketTarget }
@@ -1047,6 +1057,9 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 
     case 'setCodexTerminalUi':
       return { ...state, codex: { ...state.codex, terminalUi: action.value } };
+
+    case 'setCodexRichAnswers':
+      return { ...state, codex: { ...state.codex, richAnswers: action.value } };
 
     case 'setAntigravityModel':
       return withAgentBucket(state, 'antigravity', action.target, (antigravity) => ({

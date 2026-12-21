@@ -1,0 +1,453 @@
+/**
+ * Rich-answer cards (PROTOCOL.md, "Rich answers (cards)"): the `card` of a
+ * chat `tool` item, decoded once into a tree the renderer walks, and the
+ * message a tap on one of its buttons sends.
+ *
+ * A card is model output that the PC agent has checked; this is the client's
+ * own guard, so it enforces the protocol limits again. What fails decides what
+ * is left out, the same on every client:
+ *
+ * - another `version` or `catalogId`, a block this client does not know, no
+ *   `root`, or a card over a size, count or text limit: no card at all, and
+ *   the item shows as a tool row with its text version;
+ * - a component that does not parse on its own, a second component with an id
+ *   already used, or a second input on a path already used: that component,
+ *   and the blocks under it;
+ * - a child that names no component, a second parent, a cycle or a node deeper
+ *   than {@link MAX_DEPTH} levels: that child;
+ * - a block that no container names: that block.
+ *
+ * A tap sends only the inputs that are drawn, so the message matches what the
+ * user sees.
+ *
+ * Keys this client does not know are ignored everywhere: a newer agent can add
+ * some. The card holds text only: nothing here builds a link or HTML.
+ */
+import { z } from 'zod';
+import { codePointLength as codePoints } from '../../protocol/dto/customAgentTypes';
+
+export const CARD_VERSION = '1.0';
+export const CARD_CATALOG_ID = 'mobaide.com:cards.v1';
+const ROOT_ID = 'root';
+
+/** Of the card as compact JSON in UTF-8. */
+const MAX_CARD_BYTES = 32 * 1024;
+const MAX_COMPONENTS = 60;
+/** The root is level 1. */
+export const MAX_DEPTH = 8;
+const MAX_CHILDREN = 20;
+const MAX_BUTTONS = 4;
+const MAX_LABEL = 120;
+/** The text of a Tag and of a Stat. */
+const MAX_SHORT_TEXT = 40;
+const MAX_TEXT_BLOCK = 2000;
+const MAX_TOTAL_TEXT = 8000;
+const MAX_TITLE = 80;
+const MIN_OPTIONS = 2;
+const MAX_OPTIONS = 12;
+const MAX_FIELD_VALUE = 500;
+/** Of a component id, a path name and an option value. */
+const MAX_NAME = 64;
+/** Of the message a tap sends. */
+const MAX_MESSAGE = 4000;
+
+export const CARD_ICONS = [
+  'add',
+  'arrowForward',
+  'attachFile',
+  'check',
+  'close',
+  'delete',
+  'download',
+  'edit',
+  'error',
+  'folder',
+  'help',
+  'info',
+  'lock',
+  'play',
+  'refresh',
+  'search',
+  'settings',
+  'star',
+  'stop',
+  'warning',
+] as const;
+export type CardIconName = (typeof CARD_ICONS)[number];
+
+const TONES = ['neutral', 'ok', 'warn', 'bad'] as const;
+export type CardTone = (typeof TONES)[number];
+
+/**
+ * The characters the PC agent's checker refuses: control characters but tab
+ * and line breaks, the Unicode line separators, the bidi overrides and
+ * isolates (they can reorder the words on a button), lone surrogates and the
+ * invisible tag characters.
+ */
+// eslint-disable-next-line no-control-regex -- matching control characters is the point.
+const UNSAFE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069\ud800-\udfff\u{e0000}-\u{e007f}]/u;
+const LINE_BREAK = /\r\n|\r|\n/g;
+
+/** `text` cut to its first `max` code points. */
+function cutToCodePoints(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let count = 0;
+  let end = 0;
+  for (const point of text) {
+    if (count === max) break;
+    count += 1;
+    end += point.length;
+  }
+  return text.slice(0, end);
+}
+
+/** Visible text of at most `max` code points, with none of the {@link UNSAFE} characters. */
+function shownText(max: number, oneLine: boolean) {
+  // The unit bound first: it keeps the count below cheap on any input.
+  return z
+    .string()
+    .max(max * 2)
+    .refine(
+      (value) =>
+        value.trim() !== '' &&
+        codePoints(value) <= max &&
+        !UNSAFE.test(value) &&
+        !(oneLine && /[\r\n]/.test(value)),
+    );
+}
+
+const title = shownText(MAX_TITLE, true);
+const label = shownText(MAX_LABEL, true);
+const shortText = shownText(MAX_SHORT_TEXT, true);
+const name = z.string().min(1).max(MAX_NAME);
+const children = z.array(name).min(1).max(MAX_CHILDREN);
+
+/** `{"@path": "/name"}` → `name`: where an input keeps its value. */
+const binding = z
+  .object({ '@path': z.string().max(MAX_NAME + 1) })
+  .transform((ref) => (ref['@path'].startsWith('/') ? ref['@path'].slice(1) : ''))
+  .pipe(name);
+
+/** A bad `@accessibility` is dropped, not the component it describes. */
+const accessibility = z
+  .object({
+    label: label.optional().catch(undefined),
+    description: label.optional().catch(undefined),
+  })
+  .optional()
+  .catch(undefined);
+
+const tone = z.enum(TONES).catch('neutral');
+
+const base = { id: name, '@accessibility': accessibility };
+
+const textBlock = z.object({
+  ...base,
+  component: z.literal('Text'),
+  text: shownText(MAX_TEXT_BLOCK, false),
+  variant: z.enum(['body', 'caption']).catch('body'),
+});
+const headingBlock = z.object({
+  ...base,
+  component: z.literal('Heading'),
+  text: label,
+  level: z.union([z.literal(1), z.literal(2), z.literal(3)]).catch(2),
+});
+const rowBlock = z.object({ ...base, component: z.literal('Row'), children });
+const columnBlock = z.object({ ...base, component: z.literal('Column'), children });
+const listBlock = z.object({ ...base, component: z.literal('List'), children });
+const cardBlock = z.object({ ...base, component: z.literal('Card'), child: name });
+const dividerBlock = z.object({ ...base, component: z.literal('Divider') });
+/** Any name: one this client has no icon for draws nothing. `svgPath` is never read. */
+const iconBlock = z.object({ ...base, component: z.literal('Icon'), name: z.string().max(MAX_NAME) });
+const buttonBlock = z.object({ ...base, component: z.literal('Button'), label });
+const optionSchema = z.object({ label, value: name });
+const choicePickerBlock = z.object({
+  ...base,
+  component: z.literal('ChoicePicker'),
+  label,
+  variant: z.enum(['mutuallyExclusive', 'multipleSelection']).catch('mutuallyExclusive'),
+  options: z
+    .array(optionSchema)
+    .min(MIN_OPTIONS)
+    .max(MAX_OPTIONS)
+    .refine(
+      (options) =>
+        new Set(options.map((option) => option.value)).size === options.length &&
+        new Set(options.map((option) => option.label)).size === options.length,
+    ),
+  value: binding,
+});
+const checkBoxBlock = z.object({ ...base, component: z.literal('CheckBox'), label, value: binding });
+const textFieldBlock = z.object({ ...base, component: z.literal('TextField'), label, value: binding });
+const statBlock = z.object({ ...base, component: z.literal('Stat'), text: shortText, label, tone });
+const tagBlock = z.object({ ...base, component: z.literal('Tag'), text: shortText, tone });
+
+const blockSchema = z.discriminatedUnion('component', [
+  textBlock,
+  headingBlock,
+  rowBlock,
+  columnBlock,
+  listBlock,
+  cardBlock,
+  dividerBlock,
+  iconBlock,
+  buttonBlock,
+  choicePickerBlock,
+  checkBoxBlock,
+  textFieldBlock,
+  statBlock,
+  tagBlock,
+]);
+
+export type CardBlock = z.infer<typeof blockSchema>;
+export type CardBlockName = CardBlock['component'];
+export type ButtonBlock = z.infer<typeof buttonBlock>;
+export type ChoicePickerBlock = z.infer<typeof choicePickerBlock>;
+
+const BLOCK_NAMES: ReadonlySet<string> = new Set<CardBlockName>([
+  'Text',
+  'Heading',
+  'Row',
+  'Column',
+  'List',
+  'Card',
+  'Divider',
+  'Icon',
+  'Button',
+  'ChoicePicker',
+  'CheckBox',
+  'TextField',
+  'Stat',
+  'Tag',
+]);
+
+
+export interface CardNode {
+  block: CardBlock;
+  /** The children that are drawn, in order; empty for a block that holds none. */
+  children: readonly CardNode[];
+}
+
+/** What a tap reports about one input. */
+export type CardInput =
+  | { kind: 'checkbox'; path: string; label: string; start: boolean }
+  | { kind: 'text'; path: string; label: string; start: string }
+  | { kind: 'choice'; path: string; label: string; start: readonly string[]; block: ChoicePickerBlock };
+
+export interface RichCard {
+  title: string;
+  root: CardNode;
+  /** The inputs that are drawn, in tree order: depth first from the root, children in order. */
+  inputs: readonly CardInput[];
+  /** The drawn components by id. */
+  blocks: ReadonlyMap<string, CardBlock>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Bytes of `value` as compact JSON in UTF-8, or `Infinity` when it is no JSON. */
+function jsonBytes(value: unknown): number {
+  let json: string;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+  // UTF-8 never takes fewer bytes than UTF-16 units: a long string is over without encoding it.
+  if (json.length > MAX_CARD_BYTES) return json.length;
+  return new TextEncoder().encode(json).length;
+}
+
+function childIds(block: CardBlock): readonly string[] {
+  switch (block.component) {
+    case 'Row':
+    case 'Column':
+    case 'List':
+      return block.children;
+    case 'Card':
+      return [block.child];
+    default:
+      return [];
+  }
+}
+
+/** Characters of text the card shows, counted as the PC agent's checker counts them. */
+function textSize(block: CardBlock): number {
+  let size = 0;
+  switch (block.component) {
+    case 'Text':
+    case 'Heading':
+    case 'Tag':
+      size += codePoints(block.text);
+      break;
+    case 'Stat':
+      size += codePoints(block.text) + codePoints(block.label);
+      break;
+    case 'Button':
+    case 'CheckBox':
+    case 'TextField':
+      size += codePoints(block.label);
+      break;
+    case 'ChoicePicker':
+      size += codePoints(block.label);
+      for (const option of block.options) size += codePoints(option.label);
+      break;
+    default:
+      break;
+  }
+  const a11y = block['@accessibility'];
+  if (a11y !== undefined) {
+    size += codePoints(a11y.label ?? '') + codePoints(a11y.description ?? '');
+  }
+  return size;
+}
+
+/** The path an input block is bound to, or `null` for a block that is no input. */
+function inputPath(block: CardBlock): string | null {
+  switch (block.component) {
+    case 'CheckBox':
+    case 'TextField':
+    case 'ChoicePicker':
+      return block.value;
+    default:
+      return null;
+  }
+}
+
+/** The start value an input gets from `dataModel`, or its empty value. */
+function startInput(block: CardBlock, dataModel: Record<string, unknown>): CardInput | null {
+  switch (block.component) {
+    case 'CheckBox': {
+      const raw = dataModel[block.value];
+      return { kind: 'checkbox', path: block.value, label: block.label, start: raw === true };
+    }
+    case 'TextField': {
+      const raw = dataModel[block.value];
+      const start =
+        typeof raw === 'string' && codePoints(raw) <= MAX_FIELD_VALUE && !UNSAFE.test(raw)
+          ? raw.replace(LINE_BREAK, ' ')
+          : '';
+      return { kind: 'text', path: block.value, label: block.label, start };
+    }
+    case 'ChoicePicker': {
+      const raw = dataModel[block.value];
+      const known = new Set(block.options.map((option) => option.value));
+      const chosen = Array.isArray(raw)
+        ? [...new Set(raw.filter((value): value is string => typeof value === 'string' && known.has(value)))]
+        : [];
+      const start = block.variant === 'mutuallyExclusive' ? chosen.slice(0, 1) : chosen;
+      return { kind: 'choice', path: block.value, label: block.label, start, block };
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * The `card` of a tool item as a tree to draw, or `undefined` when it must
+ * not be drawn: the item then shows its text version.
+ */
+export function decodeCard(raw: unknown): RichCard | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (raw.version !== CARD_VERSION || raw.catalogId !== CARD_CATALOG_ID) return undefined;
+  if (jsonBytes(raw) > MAX_CARD_BYTES) return undefined;
+  const parsedTitle = title.safeParse(raw.title);
+  if (!parsedTitle.success) return undefined;
+  const components = raw.components;
+  if (!Array.isArray(components) || components.length === 0 || components.length > MAX_COMPONENTS) {
+    return undefined;
+  }
+
+  const blocks = new Map<string, CardBlock>();
+  let buttons = 0;
+  let text = 0;
+  for (const entry of components) {
+    if (isRecord(entry) && typeof entry.component === 'string' && !BLOCK_NAMES.has(entry.component)) {
+      return undefined;
+    }
+    const parsed = blockSchema.safeParse(entry);
+    if (!parsed.success || blocks.has(parsed.data.id)) continue;
+    blocks.set(parsed.data.id, parsed.data);
+    if (parsed.data.component === 'Button') buttons += 1;
+    text += textSize(parsed.data);
+  }
+  const dataModel = isRecord(raw.dataModel) ? raw.dataModel : {};
+  for (const value of Object.values(dataModel)) {
+    if (typeof value === 'string') text += codePoints(value);
+  }
+  if (buttons > MAX_BUTTONS || text > MAX_TOTAL_TEXT) return undefined;
+
+  const rootBlock = blocks.get(ROOT_ID);
+  if (rootBlock === undefined) return undefined;
+  const drawn = new Map<string, CardBlock>();
+  const inputs: CardInput[] = [];
+  const paths = new Set<string>();
+  const build = (block: CardBlock, depth: number): CardNode => {
+    drawn.set(block.id, block);
+    const input = startInput(block, dataModel);
+    if (input !== null) {
+      paths.add(input.path);
+      inputs.push(input);
+    }
+    const nodes: CardNode[] = [];
+    if (depth < MAX_DEPTH) {
+      for (const id of childIds(block)) {
+        const child = blocks.get(id);
+        // A missing child, a second parent or a cycle: the id is unknown or drawn.
+        if (child === undefined || drawn.has(id)) continue;
+        const path = inputPath(child);
+        if (path !== null && paths.has(path)) continue;
+        nodes.push(build(child, depth + 1));
+      }
+    }
+    return { block, children: nodes };
+  };
+  const root = build(rootBlock, 1);
+  // A root whose every child was left out would draw an empty frame.
+  if (root.children.length === 0 && childIds(rootBlock).length > 0) return undefined;
+  return { title: parsedTitle.data, root, inputs, blocks: drawn };
+}
+
+/** `value` as the input it belongs to holds it; anything else reads as the empty value. */
+function inputText(input: CardInput, value: unknown): string | null {
+  switch (input.kind) {
+    case 'checkbox':
+      return value === true ? 'Yes' : 'No';
+    case 'text': {
+      const line = typeof value === 'string' ? value.replace(LINE_BREAK, ' ').trim() : '';
+      return line === '' ? null : line;
+    }
+    case 'choice': {
+      const chosen = new Set(Array.isArray(value) ? (value as unknown[]) : []);
+      const labels = input.block.options
+        .filter((option) => chosen.has(option.value))
+        .map((option) => option.label);
+      return labels.length === 0 ? 'None' : labels.join(', ');
+    }
+  }
+}
+
+/**
+ * The text of the `prompt` a tap on the Button `buttonId` sends (PROTOCOL.md,
+ * "Action message rule"): its label, then `<label>: <value>` for each input in
+ * tree order. `values` holds what the user changed, by path name; an input it
+ * does not name keeps its start value. `null` when no drawn Button has that id.
+ */
+export function actionMessage(
+  card: RichCard,
+  buttonId: string,
+  values: Readonly<Record<string, unknown>>,
+): string | null {
+  const button = card.blocks.get(buttonId);
+  if (button?.component !== 'Button') return null;
+  const lines = [button.label];
+  for (const input of card.inputs) {
+    const value = Object.hasOwn(values, input.path) ? values[input.path] : input.start;
+    const shown = inputText(input, value);
+    if (shown !== null) lines.push(`${input.label}: ${shown}`);
+  }
+  return cutToCodePoints(lines.join('\n'), MAX_MESSAGE);
+}

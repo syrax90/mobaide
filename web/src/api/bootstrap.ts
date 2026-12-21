@@ -25,6 +25,8 @@ const versionSchema = z.object({
   min_client_version: z.number().default(0),
   google_client_id: z.string().nullish(),
   apple_web_client_id: z.string().nullish(),
+  // A shape this client cannot read must not fail the probe: it gates sign-in.
+  capabilities: z.looseObject({ rich_answers: z.unknown() }).nullish().catch(null),
 });
 
 export interface ServerInfo {
@@ -38,6 +40,11 @@ export interface ServerInfo {
    * leaves this null and the Apple button never mounts.
    */
   appleWebClientId: string | null;
+  /**
+   * `capabilities.rich_answers`, the server's kill switch of cards in chat
+   * answers. Only an explicit `true` lets the create wizard offer them.
+   */
+  richAnswers: boolean;
 }
 
 export async function fetchServerInfo(): Promise<ServerInfo> {
@@ -54,6 +61,7 @@ export async function fetchServerInfo(): Promise<ServerInfo> {
     minClientVersion: parsed.min_client_version,
     googleClientId: parsed.google_client_id ?? null,
     appleWebClientId: parsed.apple_web_client_id ?? null,
+    richAnswers: parsed.capabilities?.rich_answers === true,
   };
 }
 

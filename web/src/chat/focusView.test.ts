@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { decodeCard } from './cards/cardModel';
 import type { ChatItem } from './chatWire';
 import {
   resultPreview,
@@ -35,6 +36,20 @@ function tool(id: string, title = 'Run tests'): ChatItem {
     content: [],
     input: null,
   };
+}
+
+/** A finished `show_card` call whose card is drawn. */
+function cardTool(id: string): ChatItem {
+  const card = decodeCard({
+    version: '1.0',
+    catalogId: 'mobaide.com:cards.v1',
+    title: 'Pick a planet',
+    components: [{ id: 'root', component: 'Button', label: 'Pick' }],
+    dataModel: {},
+  });
+  const call = tool(id, 'Pick a planet');
+  if (call.type !== 'tool') throw new Error('not a tool item');
+  return { ...call, kind: 'other', status: 'completed', card };
 }
 
 function ownedTool(id: string, subagentId: string): ChatItem {
@@ -135,6 +150,14 @@ describe('timelineRows', () => {
     });
 
     expect(outline(list)).toEqual(['u:1', 'steps:t:2 ×1', 'tool-3', 'steps:tool-4 ×1']);
+  });
+
+  it('shows a tool call with a card in place and folds the message before it only when work follows', () => {
+    const last = rows([user('u:1'), thought('t:2'), agent('m:3'), cardTool('card-4'), agent('m:5')]);
+    expect(outline(last)).toEqual(['u:1', 'steps:t:2 ×1', 'm:3', 'card-4', 'm:5']);
+
+    const workAfter = rows([user('u:1'), agent('m:2'), cardTool('card-3'), tool('tool-4'), agent('m:5')]);
+    expect(outline(workAfter)).toEqual(['u:1', 'steps:m:2 ×1', 'card-3', 'steps:tool-4 ×1', 'm:5']);
   });
 
   it('shows notices, compaction and errors in place between runs', () => {
@@ -263,6 +286,13 @@ describe('subagent groups', () => {
     ]);
     // The agent message folds: the card after it counts as work.
     expect(outline(rows(items))).toEqual(['u:1', `${group('c1')} [sa:c1 sa:c2 sa:c3]`, 'steps:tool-2 ×3', 'sa:c4']);
+  });
+
+  it('ends a run of cards at a tool call with a card, which is no work', () => {
+    const items = [user('u:1'), card('c1'), cardTool('show-2'), card('c3'), agent('m:4')];
+
+    expect(outline(rows(items, { focus: false }))).toEqual(['u:1', 'sa:c1', 'show-2', 'sa:c3', 'm:4']);
+    expect(outline(rows(items))).toEqual(['u:1', 'sa:c1', 'show-2', 'sa:c3', 'm:4']);
   });
 
   it('keeps a card that needs the user out of its group, and opens a group only on request', () => {

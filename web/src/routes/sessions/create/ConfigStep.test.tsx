@@ -32,6 +32,7 @@ function renderStep(
   state: WizardState = STATE,
   capabilities?: AgentVersionInfo,
   onContinueSession?: () => void,
+  richAnswersAllowed?: boolean,
 ): WizardAction[] {
   const actions: WizardAction[] = [];
   render(
@@ -42,6 +43,7 @@ function renderStep(
       workspace={gitWorkspace}
       capabilities={capabilities}
       onContinueSession={onContinueSession}
+      richAnswersAllowed={richAnswersAllowed}
       customTypes={[]}
       submitting={false}
       error={null}
@@ -590,5 +592,54 @@ describe('ConfigStep — worktree base branch', () => {
     fireEvent.click(trigger());
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'Filter branches' }), { key: 'Escape' });
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+  });
+});
+
+describe('ConfigStep — Rich answers', () => {
+  const RICH = versionWithChat({
+    claude: { resume: true, rich_answers: true },
+    codex: { resume: true, live: true, rich_answers: true },
+    opencode: { resume: true, rich_answers: true },
+  });
+  const toggle = (): HTMLElement | null => screen.queryByLabelText('Rich answers (beta)');
+
+  it('offers it off by default for a Claude Code chat and stores the choice in the Claude bucket', () => {
+    const actions = renderStep('claude', STATE, RICH, undefined, true);
+
+    const box = toggle();
+    expect(box).not.toBeChecked();
+    if (box === null) throw new Error('no Rich answers toggle');
+    fireEvent.click(box);
+
+    expect(actions).toEqual([{ type: 'setClaudeFlag', bucket: 'claude', flag: 'richAnswers', value: true }]);
+    const next = actions.reduce(wizardReducer, STATE);
+    expect([next.claude.richAnswers, next.autoScan.richAnswers, next.codex.richAnswers]).toEqual([true, false, false]);
+  });
+
+  it('shows the stored Codex choice and stores a change in the Codex bucket only', () => {
+    const on: WizardState = { ...STATE, codex: { ...STATE.codex, richAnswers: true } };
+    const actions = renderStep('codex', on, RICH, undefined, true);
+
+    const box = toggle();
+    expect(box).toBeChecked();
+    if (box === null) throw new Error('no Rich answers toggle');
+    fireEvent.click(box);
+
+    const next = actions.reduce(wizardReducer, on);
+    expect([next.codex.richAnswers, next.claude.richAnswers]).toEqual([false, false]);
+  });
+
+  it.each<[string, WizardMode, WizardState, AgentVersionInfo | undefined, boolean]>([
+    ['the central server turns cards off', 'claude', STATE, RICH, false],
+    ['the agent does not offer them for the kind', 'claude', STATE, versionWithChat({ claude: { resume: true } }), true],
+    ['the agent has not answered yet', 'claude', STATE, undefined, true],
+    ['a Claude Code session opens in the terminal', 'claude', TERMINAL_STATE, RICH, true],
+    ['a Codex session opens in the terminal', 'codex', { ...STATE, codex: { ...STATE.codex, terminalUi: true } }, RICH, true],
+    ['the kind has no such option', 'opencode', STATE, RICH, true],
+    ['the launch is an Auto Scan', 'auto_scan', STATE, RICH, true],
+  ])('hides it when %s', (_name, mode, state, capabilities, allowed) => {
+    renderStep(mode, state, capabilities, undefined, allowed);
+
+    expect(toggle()).not.toBeInTheDocument();
   });
 });

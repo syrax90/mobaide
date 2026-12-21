@@ -4,8 +4,10 @@
  *
  * Folded ("steps"): thinking, tool calls, and agent messages that more work
  * follows in the same turn. Shown in place: user messages, the agent messages
- * that end a turn (the answer), tool calls waiting for approval, notices,
- * errors, compaction and turn-end lines. A turn ends at the next user message
+ * that end a turn (the answer), tool calls waiting for approval, tool calls
+ * with a card (part of the answer, and no work: an agent message before one
+ * folds only when work follows the card; a card also ends a run of subagent
+ * cards), notices, errors, compaction and turn-end lines. A turn ends at the next user message
  * or notice: a turn sent from another app on the PC starts with a notice, not
  * with a user message, and must not fold the answer before it.
  *
@@ -55,8 +57,9 @@ export function stepsRowId(firstItemId: string): string {
   return `steps:${firstItemId}`;
 }
 
+/** A tool call with a card is part of the answer, not work. */
 function isWork(item: ChatItem): boolean {
-  return item.type === 'thought' || item.type === 'tool';
+  return item.type === 'thought' || (item.type === 'tool' && item.card === undefined);
 }
 
 function stepLabel(item: ChatItem): string {

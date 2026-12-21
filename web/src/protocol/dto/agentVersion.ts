@@ -388,6 +388,21 @@ export type ChatSupport =
   | { kind: 'outdated' }
   | { kind: 'unavailable' };
 
+/**
+ * `capabilities.chat.<kind>.rich_answers` (PROTOCOL.md "Rich answers"): the
+ * agent can lend this kind's chat sessions the card tool. Explicit `true`
+ * only; the central server's switch must allow it too.
+ */
+export function chatRichAnswers(info: AgentVersionInfo | undefined, agentKind: string): boolean {
+  if (info === undefined) return false;
+  const chat = info.capabilities.chat;
+  if (typeof chat !== 'object' || chat === null || Array.isArray(chat) || !Object.hasOwn(chat, agentKind)) {
+    return false;
+  }
+  const entry = (chat as Record<string, unknown>)[agentKind];
+  return typeof entry === 'object' && entry !== null && (entry as Record<string, unknown>).rich_answers === true;
+}
+
 export function chatSupport(info: AgentVersionInfo | undefined, agentKind: string): ChatSupport {
   if (info === undefined) return { kind: 'unknown' };
   const chat = info.capabilities.chat;
