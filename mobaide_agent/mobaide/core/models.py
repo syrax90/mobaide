@@ -252,6 +252,10 @@ class SessionEvent:
     # ``ended``). ``None`` marks a *clear* (user responded), which refreshes the
     # snapshot but is not a notification trigger.
     attention: str | None = None
+    # For ``output`` events whose bytes went into the replay ring unchanged:
+    # their number in the session. A replay taken when the session's
+    # ``output_seq`` was N already holds every such event up to N.
+    seq: int | None = None
 
 
 def _resolve_session_kind(

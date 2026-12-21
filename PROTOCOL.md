@@ -2368,6 +2368,7 @@ A start without the chosen agent's object runs it without asking: Codex `full_au
 
 * A GitHub scan takes the open issues that carry any of `labels` (and, when `assignee` is set, are assigned to it; `@me` is the signed-in `gh` account). Label names match without regard to case, as on GitHub. Taking an issue adds `active_label` (the `state_update` step) and removes the trigger labels it has, in the issue's own spelling (the `label_removal` step), so it is not taken again; an issue whose current labels no longer include a trigger label is skipped even when the label search still lists it. When GitHub refuses the removal, the scan skips the issue until it restarts. A **closed** issue is done: its worktree is removed without `--force`, so git keeps a worktree with uncommitted changes and the scan tries again next cycle (anyone who opened an issue can close it).
 * A Linear scan takes an issue by moving it to `active_state` (the `state_update` step) and removing `removal_label` (the `label_removal` step). When neither step takes the issue out of the trigger filter (a key without write access, a state the team does not have, a failed call), the scan skips the issue until it restarts, and the `label_removal` step says "this scan will not take the issue again".
+* A done issue (closed on GitHub, at `done_state` on Linear) keeps its worktree while a session runs in that worktree or in a folder below it, because the session would lose its working directory. The scan tries again next cycle.
 * Issue events keep their shape. GitHub identifiers are `#<number>`; worktree folders and branches use `gh-<number>-<title words>`.
 * The repository is the one `gh repo view` resolves in the workspace folder (it honours `gh repo set-default` and ranks `upstream` before `origin`); its host is the one checked for sign-in. Remote hosts are read like `gh` reads them: an ssh alias resolves through `ssh -G`, and `*.github.com` (such as `ssh.github.com`) counts as `github.com`. Sign-in is checked with `gh auth status --active`, so a stale second account does not block. The `gh` binary: `MOBAIDE_GH_BIN`, then PATH, then the Homebrew, Linux and Windows install folders. It is looked up on every call, so an install made from the app is found at once. `gh` calls run on their own 4-thread pool.
 * Over the relay, the three GitHub routes, `POST /api/autoscan/start` and `GET /api/projects/{name}/linear/(labels|states)` run outside the tunnel reader (at most 4 at once, else `503`), and answer `504` after 25 s. The template routes are local file reads and writes, answered inline.
@@ -4001,6 +4002,8 @@ Wire shape (delta from proto-v2).
 #### Reconnect handshake frames
 
 Reconnect handshake on ``/ws/session/<id>`` and on the ``CH_SESSION_IO`` envelope channel through ``central_server``: ``state-frame → FRAME_REPLAY → N × FRAME_OUTPUT(chunk) → FRAME_REPLAY_END → (live frames…)``. ``N >= 1`` always; an empty ring still emits one empty ``FRAME_OUTPUT`` between the markers so clients can rely on at least one output frame inside the replay span.
+
+Through ``central_server`` (the ``CH_SESSION_IO`` channel and secure session I/O), the live frames after ``FRAME_REPLAY_END`` start with the first output that the replay does not hold: output that the replay holds is not sent again.
 
 #### ReplayingBuffer state
 
