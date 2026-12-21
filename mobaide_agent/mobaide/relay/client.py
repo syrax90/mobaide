@@ -599,6 +599,31 @@ class _Replay(NamedTuple):
     frames: list[bytes]
 
 
+def _queue_replay(queue: asyncio.Queue, replay: _Replay, replayed_seq: int) -> None:
+    """Put ``replay`` in the bridge queue, behind the events already in it.
+
+    Never beside the queue: the pump can be in the middle of an earlier
+    replay, and a second writer would mix the two. A full queue holds only
+    events from before the snapshot. The output events the replay holds make
+    room; if that is not enough, the oldest events go, since the replay's
+    state frame is newer than all of them.
+    """
+    try:
+        queue.put_nowait(replay)
+        return
+    except asyncio.QueueFull:
+        pass
+    kept = []
+    while not queue.empty():
+        event = queue.get_nowait()
+        if isinstance(event, _Replay) or not in_replay(event, replayed_seq):
+            kept.append(event)
+    del kept[: max(0, len(kept) + 1 - queue.maxsize)]
+    for event in kept:
+        queue.put_nowait(event)
+    queue.put_nowait(replay)
+
+
 async def session_event_frame(
     session_manager: Any, session_id: str, event: SessionEvent
 ) -> bytes | None:
@@ -4086,15 +4111,12 @@ class RelayClient:
             # The relay sends each frame of a session to all its clients, so
             # the queued replay, not started yet, reaches this client too.
             return
-        frames, self._replayed_seq[session_id] = replay_snapshot(session)
+        frames, seq = replay_snapshot(session)
+        self._replayed_seq[session_id] = seq
         if bridged:
-            try:
-                entry[0].put_nowait(_Replay(frames))
-            except asyncio.QueueFull:
-                pass
-            else:
-                self._pending_replays.add(session_id)
-                return
+            _queue_replay(entry[0], _Replay(frames), seq)
+            self._pending_replays.add(session_id)
+            return
         try:
             for frame in frames:
                 await ws.send(encode(CH_SESSION_IO, session_id, frame))

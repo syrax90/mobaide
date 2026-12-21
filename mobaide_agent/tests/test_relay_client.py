@@ -709,26 +709,33 @@ class TestAttachReplayOrder:
         assert old.frames == []
         await _stop_bridges(client)
 
-    async def test_attach_with_a_full_bridge_queue_still_sends_the_replay(
+    async def test_attach_with_a_full_bridge_queue_waits_for_the_replay_in_flight(
         self, client, mock_session_manager, mock_app_state,
     ):
-        fanout = _Fanout(maxsize=1)
+        """While a replay waits in drain(), live output fills the bridge queue.
+        A second replay sent beside the pump would mix with the first one:
+        the client clears on its marker and takes the rest of the first
+        replay as live output."""
+        fanout = _Fanout(maxsize=2)
         mock_app_state.fanouts["s1"] = fanout
         session = _busy_session(b"old-history")
+        session.output_seq = 5
         mock_session_manager.get_session = AsyncMock(return_value=session)
         tunnel = _DrainingTunnel()
         client._ws = tunnel
         client._bridge_session(session, tunnel)
-        fanout.output(b"live")
 
         await client._send_session_handshake("s1", session, tunnel)
-
-        # The handshake went out directly, not into the full queue.
-        assert [f for f in tunnel.frames if f != FRAME_OUTPUT + b"live"] == _HANDSHAKE_S1
-        await _wait_until(lambda: len(tunnel.frames) >= len(_HANDSHAKE_S1) + 1)
+        await _wait_until(lambda: len(tunnel.frames) >= 2)
+        fanout.output(b"live-6", seq=6)
+        fanout.output(b"live-7", seq=7)
+        session.output_seq = 7
+        await client._send_session_handshake("s1", session, tunnel)
+        await _wait_until(lambda: len(tunnel.frames) >= 2 * len(_HANDSHAKE_S1))
         await _settle()
-        assert [f for f in tunnel.frames if f != FRAME_OUTPUT + b"live"] == _HANDSHAKE_S1
-        assert tunnel.frames.count(FRAME_OUTPUT + b"live") == 1
+
+        # The second replay holds the output that filled the queue.
+        assert tunnel.frames == _HANDSHAKE_S1 + _HANDSHAKE_S1
         await _stop_bridges(client)
 
     async def test_attach_after_the_bridge_ended_sends_the_replay(
