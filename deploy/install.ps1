@@ -4,8 +4,8 @@
 #     irm https://get.mobaide.com/install.ps1 | iex
 #
 # Self-elevates via UAC if run unelevated (Scheduled Task registration and
-# %ProgramFiles%\MobaideAgent writes both require admin). Auto-installs
-# Python 3.12 via winget if no qualifying interpreter is on PATH.
+# %ProgramFiles%\MobaideAgent writes both require admin). Without a suitable
+# Python on PATH it gets the agent its own Python (Install-ManagedPython).
 #
 # Installs the agent as a per-user Scheduled Task ``MobaideAgent`` pinned
 # to the installing user with ``-LogonType Interactive``, triggered
@@ -73,8 +73,31 @@ $Script:WindowsLauncherUrl = if ($env:MOBAIDE_AGENT_WINDOWS_LAUNCHER_URL) {
     "https://get.mobaide.com/windows_launcher.py"
 }
 # Opt out of the auto-Python-install path for CI / locked-down hosts; the
-# installer then falls back to the legacy "fail if no Python 3.12+" behaviour.
+# installer then requires a Python 3.12+ on PATH.
 $Script:SkipPythonInstall = [bool]$env:MOBAIDE_AGENT_SKIP_PYTHON_INSTALL
+# The agent's own Python: python-build-standalone CPython, unpacked into
+# <prefix>\python\cpython-<version>+<build> when no suitable Python is on PATH,
+# as install.sh does on macOS and Linux. Keep the version, build and default
+# mirror equal to MANAGED_PYTHON_* in deploy/install.sh: release_agent.py
+# refuses a release when they differ, and copies the pin of both scripts into
+# the signed manifest, from which the updater moves agents on this Python to
+# newer builds. MOBAIDE_AGENT_PYTHON_MIRROR (an https:// or file:// URL)
+# replaces the download source; the SHA-256 check still applies.
+$Script:ManagedPythonDefaultMirror = "https://github.com/astral-sh/python-build-standalone/releases/download"
+$Script:PythonMirror = if ($env:MOBAIDE_AGENT_PYTHON_MIRROR) {
+    $env:MOBAIDE_AGENT_PYTHON_MIRROR
+} else {
+    $Script:ManagedPythonDefaultMirror
+}
+$Script:ManagedPythonVersion = "3.13.18"
+$Script:ManagedPythonBuild = "20261124"
+# SHA-256 of cpython-<version>+<build>-<triple>-install_only_stripped.tar.gz,
+# from the SHA256SUMS file of that release. Keep the triples in
+# LOCK_TARGET_PLATFORMS (deploy/prod/release_agent.py).
+$Script:ManagedPythonSha256 = @{
+    'aarch64-pc-windows-msvc' = 'cacad3e38a40d320a9c0ef604efba46b3126239eeaa7cd4ad8765af9382d7e21'
+    'x86_64-pc-windows-msvc'  = 'a455077dd29dd8637b3ab6d745fc0a210d3504a0dd6bd31195ce1e11a81ec9ae'
+}
 
 function Write-Info  { param($Msg) Write-Host "[INFO]  $Msg" }
 function Write-Warn  { param($Msg) Write-Warning $Msg }
@@ -154,6 +177,12 @@ function Invoke-AgentDownload {
             TimeoutSec      = $TimeoutSec
         }
         if ($UserAgent) { $iwrArgs['UserAgent'] = $UserAgent }
+        # PowerShell 7.4+ applies TimeoutSec only until the response headers
+        # arrive; without this a server that stops sending mid-body hangs the
+        # install. Windows PowerShell 5.1 has a 300 s read timeout of its own.
+        if ((Get-Command Invoke-WebRequest).Parameters.ContainsKey('OperationTimeoutSeconds')) {
+            $iwrArgs['OperationTimeoutSeconds'] = 120
+        }
         Invoke-WebRequest @iwrArgs
     } finally {
         $ProgressPreference = $oldProgress
@@ -198,6 +227,7 @@ function Get-ElevatedInstallCommand {
         'MOBAIDE_AGENT_TRUST_KEY_B64', 'MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH',
         'MOBAIDE_AGENT_INSTALL_URL', 'MOBAIDE_AGENT_WINDOWS_LAUNCHER_URL',
         'MOBAIDE_AGENT_SKIP_INSTALL_QR', 'MOBAIDE_AGENT_SKIP_PYTHON_INSTALL',
+        'MOBAIDE_AGENT_PYTHON_MIRROR',
         'MOBAIDE_AGENT_CLAUDE_BIN_HINT', 'MOBAIDE_AGENT_CODEX_BIN_HINT',
         'MOBAIDE_AGENT_AGY_BIN_HINT', 'MOBAIDE_AGENT_COPILOT_BIN_HINT',
         'MOBAIDE_AGENT_CURSOR_BIN_HINT', 'MOBAIDE_AGENT_JUNIE_BIN_HINT',
@@ -286,7 +316,14 @@ function Assert-AdminOrElevate {
     exit 0
 }
 
+# A Python 3.13+ on PATH, or 3.12+ with MOBAIDE_AGENT_SKIP_PYTHON_INSTALL.
+# Python 3.12 has had no Windows builds since 3.12.10, so its CPython and
+# OpenSSL get no more security fixes there; the agent then gets its own Python.
+# So does a Python the agent cannot run on (Get-UnsupportedPythonBuild), as in
+# install.sh; with MOBAIDE_AGENT_SKIP_PYTHON_INSTALL Assert-SupportedPython
+# stops the install on it instead.
 function Find-Python {
+    $minimumMinor = if ($Script:SkipPythonInstall) { 12 } else { 13 }
     $candidates = @("py", "python", "python3")
     foreach ($cmd in $candidates) {
         $exe = Get-Command $cmd -ErrorAction SilentlyContinue
@@ -300,9 +337,17 @@ function Find-Python {
             if ($LASTEXITCODE -ne 0) { continue }
             $parts = $version.Trim().Split('.')
             $major = [int]$parts[0]; $minor = [int]$parts[1]
-            if ($major -gt 3 -or ($major -eq 3 -and $minor -ge 12)) {
+            if ($major -gt 3 -or ($major -eq 3 -and $minor -ge $minimumMinor)) {
+                $unsupported = if ($Script:SkipPythonInstall) { $null } else { Get-UnsupportedPythonBuild -PythonExe $exe.Source }
+                if ($unsupported) {
+                    Write-Info "Not using $($exe.Source): it is $unsupported."
+                    continue
+                }
                 Write-Info "Using $($exe.Source) ($version)"
                 return $exe.Source
+            }
+            if ($major -eq 3 -and $minor -eq 12) {
+                Write-Info "Not using $($exe.Source) (Python $($version.Trim())): Python 3.12 gets no more security fixes on Windows."
             }
         } catch {}
     }
@@ -340,10 +385,10 @@ function Resolve-Pythonw {
 Could not find a GUI-subsystem Python (pythonw.exe / pyw.exe) alongside
 $PythonExe. The per-user Scheduled Task action must launch a no-console
 Python so the agent does not pop a window into the user's session at
-logon. Re-install Python from https://www.python.org/downloads/release/python-3120/
-(the standard distribution ships pythonw.exe next to python.exe), or
-set MOBAIDE_AGENT_SKIP_PYTHON_INSTALL=1 and point your interpreter at a
-distribution that includes pythonw.exe.
+logon. Re-install 64-bit Python 3.13 or newer from
+https://www.python.org/downloads/windows/ (the standard distribution ships
+pythonw.exe next to python.exe), or remove this Python from PATH so the
+installer gets the agent its own Python.
 "@
 }
 
@@ -693,163 +738,193 @@ function Set-PiBinIfMissing {
     }
 }
 
-# Both auto-install paths (winget and python.org) edit the persistent PATH
-# but not the in-flight process environment. Recompose the in-session PATH
-# from the Machine + User registry scopes so Find-Python can resolve the
-# freshly-installed interpreter without a shell restart.
+# Recompose this session's PATH from the Machine + User registry scopes, so a
+# PATH entry this script adds works without a shell restart.
 function Update-CurrentSessionPath {
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
                 [Environment]::GetEnvironmentVariable('Path', 'User')
 }
 
-# Fast path: winget install Python.Python.3.12 at machine scope so the
-# Scheduled Task's `Execute` path (pinned to this Python at install
-# time) stays valid across user-account changes and is discoverable
-# from any logged-in session. Returns $true on success, $false on any
-# failure (caller falls back to the python.org installer).
-function Install-PythonViaWinget {
-    Write-Info "Installing Python 3.12 via winget (machine scope, silent)..."
-    # `| Out-Host` so winget's progress chatter prints to the operator but
-    # doesn't pile onto the function's success pipeline. A `[bool]` return
-    # mixed with an `[object[]]` of stdout lines would make
-    # `if (Install-PythonViaWinget) { ... }` truthy even on failure (any
-    # non-empty array is truthy in PowerShell, regardless of contents).
-    & winget install --id Python.Python.3.12 --silent `
-        --accept-package-agreements --accept-source-agreements `
-        --scope machine --disable-interactivity | Out-Host
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warn "winget install Python.Python.3.12 failed (exit $LASTEXITCODE)."
+# python-build-standalone target triple of this computer's CPU. The value of
+# the machine, not of this process: Windows on ARM can run this PowerShell as
+# an emulated x64 process. Mirrors managed_python_triple in install.sh and
+# _managed_python_triple in mobaide.agent.updater.
+function Get-ManagedPythonTriple {
+    $arch = $null
+    try {
+        $arch = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -Name PROCESSOR_ARCHITECTURE -ErrorAction Stop).PROCESSOR_ARCHITECTURE
+    } catch {}
+    if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
+    switch ($arch) {
+        'AMD64' { return 'x86_64-pc-windows-msvc' }
+        'ARM64' { return 'aarch64-pc-windows-msvc' }
+    }
+    return $null
+}
+
+function Test-PythonCanBuildVenv {
+    param([Parameter(Mandatory=$true)] [string] $PythonExe)
+    if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) { return $false }
+    try {
+        & $PythonExe -I -c "import ensurepip, ssl, venv" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
         return $false
     }
-    Update-CurrentSessionPath
-    return $true
 }
 
-# Fallback path: download the official python.org installer and run it
-# silently with per-machine scope. Used when winget is absent (Windows 10
-# LTSC, Server <2025, Sandbox, fresh user profiles, GPO-locked Store) or
-# when the winget invocation itself fails.
-#
-# Returns $true on success, $false otherwise. The pinned 3.12.x patch
-# version is bumpable in source — python.org serves no stable "latest"
-# alias, so every release has its own versioned URL.
-function Install-PythonFromPythonOrg {
-    $version = "3.12.10"
-    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
-    $url = "https://www.python.org/ftp/python/$version/python-$version-$arch.exe"
-    $tmp = Join-Path $env:TEMP ("python-installer-" + [guid]::NewGuid() + ".exe")
-    Write-Info "Downloading Python $version ($arch) from python.org..."
-    $oldProgress = $ProgressPreference
-    $ProgressPreference = 'SilentlyContinue'
+# A complete agent Python: a real folder (not a junction or link) with the
+# .installed marker, whose python.exe can build a venv.
+function Test-ManagedPythonTree {
+    param([Parameter(Mandatory=$true)] [string] $Dir)
+    $item = Get-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue
+    if (-not $item -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $Dir '.installed') -PathType Leaf)) { return $false }
+    return (Test-PythonCanBuildVenv -PythonExe (Join-Path $Dir 'python.exe'))
+}
+
+# True when $PythonExe lies in <prefix>\python: the agent's own Python.
+function Test-IsManagedPython {
+    param([Parameter(Mandatory=$true)] [string] $PythonExe)
+    $root = (Join-Path $Script:Prefix "python").TrimEnd('\') + '\'
+    return $PythonExe.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)
+}
+
+# True when the current release of the installed agent runs on the agent's
+# own Python (the "home" of its venv). A re-run keeps such an agent on it,
+# also when a Python is on PATH by now.
+function Test-AgentOnManagedPython {
+    $venvHome = $null
     try {
-        try {
-            Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -TimeoutSec 300
-        } catch {
-            Write-Warn "Failed to download Python installer from ${url}: $($_.Exception.Message)"
-            return $false
+        $version = (Get-Content -Raw -LiteralPath (Join-Path $Script:Prefix "current_version") -ErrorAction Stop).Trim()
+        if ($version -and $version -notmatch '[\\/:]') {
+            $cfg = Join-Path $Script:Prefix "releases\$version\venv\pyvenv.cfg"
+            foreach ($line in (Get-Content -LiteralPath $cfg -ErrorAction Stop)) {
+                if ($line -match '^\s*home\s*=\s*(.+?)\s*$') { $venvHome = $Matches[1]; break }
+            }
         }
-        # Defense-in-depth on top of TLS: verify the downloaded .exe is
-        # Authenticode-signed by the Python Software Foundation before
-        # running it as admin. Closes the rogue-CA / python.org-compromise
-        # gap relative to the manifest/wheel path (which already verifies
-        # Ed25519 + SHA-256). Authenticode roots in Microsoft's program,
-        # independent of the host's TLS trust store.
-        Write-Info "Verifying Authenticode signature on the downloaded installer..."
-        $sig = Get-AuthenticodeSignature -FilePath $tmp
-        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*Python Software Foundation*') {
-            Write-Warn "python.org installer failed Authenticode verification (status=$($sig.Status), subject=$($sig.SignerCertificate.Subject))."
-            return $false
-        }
-        Write-Info "Running Python $version installer (silent, machine scope)..."
-        # Machine-scope (InstallAllUsers=1) matches the prior winget
-        # --scope machine choice. The Scheduled Task action's Execute
-        # path is recorded at install time; using a machine-scope
-        # install keeps that path valid across user-account changes
-        # and discoverable from any logged-in session. SimpleInstall=1
-        # suppresses the optional-features page; Include_test=0 trims
-        # the install footprint.
-        try {
-            $proc = Start-Process -FilePath $tmp -Wait -PassThru -ArgumentList `
-                '/quiet', 'InstallAllUsers=1', 'PrependPath=1', `
-                'Include_test=0', 'Include_launcher=1', 'SimpleInstall=1'
-        } catch {
-            Write-Warn "Python installer process failed to start: $($_.Exception.Message)"
-            return $false
-        }
-        # 0 = success; 3010 = success but reboot pending (the rest of the
-        # install still works); any other code is a real failure.
-        if ($proc.ExitCode -eq 3010) {
-            Write-Warn "Python installer reported reboot pending (exit 3010); continuing."
-        } elseif ($proc.ExitCode -ne 0) {
-            Write-Warn "Python installer exited with code $($proc.ExitCode)."
-            return $false
-        }
-        Update-CurrentSessionPath
-        return $true
-    } finally {
-        $ProgressPreference = $oldProgress
-        Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+    } catch {
+        return $false
     }
+    return [bool]$venvHome -and (Test-IsManagedPython -PythonExe (Join-Path $venvHome 'python.exe'))
 }
 
-# Two-stage fallback chain:
-#   1. winget (fast path, present on modern Windows 11 / 10).
-#   2. official python.org installer (works on every Windows SKU,
-#      including LTSC / Server / Sandbox / GPO-locked hosts where winget
-#      is absent).
-# Hard-fails only when both stages fail.
-function Install-Python {
-    $wingetAvailable = [bool](Get-Command winget -ErrorAction SilentlyContinue)
-    if ($wingetAvailable) {
-        if (Install-PythonViaWinget) { return }
-        Write-Warn "Falling back to python.org installer."
-    } else {
-        Write-Info "winget is not available on PATH; using python.org installer."
-    }
-    if (Install-PythonFromPythonOrg) { return }
-    Write-Fail @"
-Python 3.12+ is required but could not be auto-installed (both the winget
-path and the python.org fallback failed). Install Python 3.12 manually from
-https://www.python.org/downloads/release/python-3120/ (choose
-'Add python.exe to PATH' and 'Install for all users'), then re-run:
-    irm $Script:InstallUrl | iex
-Or set MOBAIDE_AGENT_SKIP_PYTHON_INSTALL=1 to require a pre-installed
-interpreter (CI / locked-down hosts).
+# Install (or reuse) the agent's own CPython under <prefix>\python and return
+# its python.exe. Same layout, URL and SHA-256 check as install_managed_python
+# in install.sh and the updater, which later moves the agent to a newer build
+# that a signed manifest names. A complete tree of the pinned build is reused:
+# the Scheduled Task runs it elevated from this admin-only prefix anyway.
+function Install-ManagedPython {
+    $hint = @"
+Install 64-bit Python 3.13 or newer from https://www.python.org/downloads/windows/
+and make it the first python on PATH, or set MOBAIDE_AGENT_PYTHON_MIRROR to a
+copy of the python-build-standalone release assets, and run the installer again.
 "@
+    $triple = Get-ManagedPythonTriple
+    if (-not $triple) {
+        Write-Fail "The installer has no Python build for this computer ($env:PROCESSOR_ARCHITECTURE). The Mobaide agent needs a 64-bit x86-64 or ARM64 computer."
+    }
+    $expected = $Script:ManagedPythonSha256[$triple]
+    $name = "cpython-$($Script:ManagedPythonVersion)+$($Script:ManagedPythonBuild)"
+    $root = Join-Path $Script:Prefix "python"
+    $dir = Join-Path $root $name
+    # Like the updater, never work through a link at <prefix>\python.
+    $rootItem = Get-Item -LiteralPath $root -Force -ErrorAction SilentlyContinue
+    if ($rootItem -and ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Write-Info "Removing the link at $root"
+        $rootItem.Delete()
+    }
+    if (Test-ManagedPythonTree -Dir $dir) {
+        Write-Info "Using the agent's own Python $($Script:ManagedPythonVersion) ($dir)."
+        return (Join-Path $dir "python.exe")
+    }
+    # Not from %SystemRoot%: this elevated process takes its environment from
+    # the user's profile, which unelevated programs can change.
+    $tar = Join-Path ([Environment]::SystemDirectory) "tar.exe"
+    if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) {
+        Write-Fail "$tar is missing (Windows 10 version 1803 and newer have it); the installer needs it to unpack Python for the agent.`n$hint"
+    }
+    $url = "$($Script:PythonMirror.TrimEnd('/'))/$($Script:ManagedPythonBuild)/$name-$triple-install_only_stripped.tar.gz"
+    Write-Info "Getting Python $($Script:ManagedPythonVersion) for the agent (about 30 MB) into $dir"
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $staging = Join-Path $root ".staging-$PID"
+    if (Test-Path -LiteralPath $staging) { Remove-Item -Recurse -Force -LiteralPath $staging }
+    New-Item -ItemType Directory -Path $staging | Out-Null
+    try {
+        $archive = Join-Path $staging "python.tar.gz"
+        try {
+            Invoke-AgentDownload -Url $url -OutFile $archive -UserAgent "mobaide-agent-installer"
+        } catch {
+            Write-Fail "Could not download Python for the agent from ${url}: $($_.Exception.Message)`n$hint"
+        }
+        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+        if ($actual -ne $expected) {
+            Write-Fail "The Python download from $url has the wrong SHA-256 (expected $expected, got $actual).`n$hint"
+        }
+        & $tar -xzf $archive -C $staging | Out-Host
+        if ($LASTEXITCODE -ne 0) { Write-Fail "Could not unpack the Python download (tar exited $LASTEXITCODE)." }
+        $unpacked = Join-Path $staging "python"
+        if (-not (Test-PythonCanBuildVenv -PythonExe (Join-Path $unpacked "python.exe"))) {
+            Write-Fail "The downloaded Python does not run on this computer.`n$hint"
+        }
+        [System.IO.File]::WriteAllText((Join-Path $unpacked ".installed"), "")
+        # An incomplete tree from an earlier run moves aside and goes with the
+        # staging dir.
+        if (Test-Path -LiteralPath $dir) {
+            Move-Item -LiteralPath $dir -Destination (Join-Path $staging "old")
+        }
+        Move-Item -LiteralPath $unpacked -Destination $dir
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $staging -ErrorAction SilentlyContinue
+    }
+    Write-Info "Installed Python $($Script:ManagedPythonVersion) for the agent."
+    return (Join-Path $dir "python.exe")
 }
 
+# The Python the agent runs on. An agent already on its own Python stays on
+# it, so a re-run never moves it off the Python the updater keeps current
+# (install.sh does not have this rule). Otherwise a suitable Python on PATH
+# (Find-Python) wins, as in install.sh; without one the installer gets the
+# agent its own Python, unless MOBAIDE_AGENT_SKIP_PYTHON_INSTALL is set.
 function Resolve-Python {
+    if (-not $Script:SkipPythonInstall -and (Test-AgentOnManagedPython)) {
+        Write-Info "The agent runs on its own Python; keeping it."
+        return Install-ManagedPython
+    }
     $py = Find-Python
     if ($py) { return $py }
     if ($Script:SkipPythonInstall) {
-        Write-Fail "Python 3.12+ is required (MOBAIDE_AGENT_SKIP_PYTHON_INSTALL is set, so the installer will not auto-install it)."
+        Write-Fail "Python 3.12+ is required (MOBAIDE_AGENT_SKIP_PYTHON_INSTALL is set, so the installer does not get Python itself). Install 64-bit Python from https://www.python.org/downloads/windows/, make it the first python on PATH, and run the installer again."
     }
-    Install-Python
-    $py = Find-Python
-    if (-not $py) {
-        Write-Fail "Python 3.12+ still not found after auto-install. Try re-running, or install manually from https://www.python.org/downloads/."
-    }
-    return $py
+    return Install-ManagedPython
 }
 
 # The agent installs binary packages only, and its dependency lock has them for
 # 64-bit Python on x86-64 and ARM64. Keep in sync with LOCK_TARGET_PLATFORMS in
-# deploy/prod/release_agent.py. A probe that does not answer lets the install
-# go on.
-function Assert-SupportedPython {
+# deploy/prod/release_agent.py. Returns what $PythonExe is ("a 32-bit Python
+# for x86") when the agent cannot run on it, else $null. A probe that does not
+# answer lets the install go on.
+function Get-UnsupportedPythonBuild {
     param([Parameter(Mandatory=$true)] $PythonExe)
     $probe = @'
 import platform, struct
 print(platform.machine(), struct.calcsize("P") * 8)
 '@
     $build = (Invoke-PythonScript -PythonExe $PythonExe -Script $probe | Out-String).Trim()
-    if (-not $build) { return }
+    if (-not $build) { return $null }
     $machine, $bits = $build -split '\s+', 2
     if ($bits -eq '64' -and @('AMD64', 'ARM64', 'x86_64', 'aarch64', 'arm64') -contains $machine) {
-        return
+        return $null
     }
+    return "a $bits-bit Python for $machine"
+}
+
+function Assert-SupportedPython {
+    param([Parameter(Mandatory=$true)] $PythonExe)
+    $unsupported = Get-UnsupportedPythonBuild -PythonExe $PythonExe
+    if (-not $unsupported) { return }
     Write-Fail @"
-$PythonExe is a $bits-bit Python for $machine. The Mobaide agent needs 64-bit Python 3.12 or newer on an x86-64 or ARM64 computer: it installs prebuilt packages, and they exist only for those.
+$PythonExe is $unsupported. The Mobaide agent needs 64-bit Python 3.12 or newer on an x86-64 or ARM64 computer: it installs prebuilt packages, and they exist only for those.
 Install 64-bit Python from https://www.python.org/downloads/windows/, make it the first python on PATH, and run the installer again.
 "@
 }
@@ -1632,6 +1707,36 @@ absolute path in $Script:Prefix\mobaide_agent\.env and restart:
     }
 }
 
+# The updater downloads later builds of the agent's own Python. A non-default
+# MOBAIDE_AGENT_PYTHON_MIRROR goes into the agent's .env, where the updater
+# reads it (install.sh puts it into the service environment); a value left by
+# an earlier install is cleared. A URL with credentials, or with characters
+# outside A-Z a-z 0-9 . _ ~ : / + = , -, is not written, and the updater then
+# uses the default source.
+function Set-AgentPythonMirror {
+    param($Version, $PythonExe)
+    if (-not (Test-IsManagedPython -PythonExe $PythonExe)) { return }
+    $envFile = Join-Path $Script:Prefix "mobaide_agent\.env"
+    $mirror = ''
+    if ($Script:PythonMirror -ne $Script:ManagedPythonDefaultMirror) {
+        if ($Script:PythonMirror.Contains('@')) {
+            Write-Warn "MOBAIDE_AGENT_PYTHON_MIRROR holds credentials; the agent's .env gets none, and its updater gets Python from the default source."
+        } elseif ($Script:PythonMirror -notmatch '^[A-Za-z0-9._~:/+=,-]+$') {
+            Write-Warn "MOBAIDE_AGENT_PYTHON_MIRROR has characters the agent's .env cannot hold; its updater gets Python from the default source."
+        } else {
+            $mirror = $Script:PythonMirror
+        }
+    }
+    if (-not $mirror -and -not (Read-EnvValue -Path $envFile -Key 'MOBAIDE_AGENT_PYTHON_MIRROR')) { return }
+    $releasePython = Join-Path $Script:Prefix "releases\$Version\venv\Scripts\python.exe"
+    # "--value=" keeps an empty value: PowerShell 5.1 drops an empty argument.
+    & $releasePython -m mobaide.agent.config set-env --prefix $Script:Prefix `
+        --key MOBAIDE_AGENT_PYTHON_MIRROR "--value=$mirror" | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "Could not write MOBAIDE_AGENT_PYTHON_MIRROR to $envFile; the agent's updater gets Python from the default source."
+    }
+}
+
 # Parse a KEY=VALUE line from <prefix>/mobaide_agent/.env. Single
 # lookup, no global caching: this helper is called twice per install
 # (port for /api/health, future fields if added) and the file is small.
@@ -1772,6 +1877,26 @@ nonce on its own. Run: $($Cli.Command) show-qr
     }
 }
 
+# The Scheduled Task runs the supervisor on the agent's own Python through a
+# venv of its own, <prefix>\svc\runtime. Its pythonw.exe keeps its path while
+# the updater moves the agent to newer Python builds: mobaide.launcher points
+# the venv's "home" at the Python of the release it starts, and the next task
+# start runs the supervisor there. Returns that pythonw.exe.
+function New-SupervisorRuntime {
+    param(
+        [Parameter(Mandatory=$true)] [string] $PythonExe,
+        [Parameter(Mandatory=$true)] [string] $Runtime
+    )
+    if (Test-Path -LiteralPath $Runtime) { Remove-Item -Recurse -Force -LiteralPath $Runtime }
+    & $PythonExe -m venv --without-pip $Runtime | Out-Host
+    $pythonw = Join-Path $Runtime "Scripts\pythonw.exe"
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $pythonw -PathType Leaf)) {
+        Write-Fail "Could not create the supervisor's Python environment at $Runtime (python -m venv exited $LASTEXITCODE)."
+    }
+    Write-Info "Using $pythonw for the Scheduled Task (no console window)."
+    return $pythonw
+}
+
 function Install-Service {
     param($PythonExe, $PythonwExe)
     # Registers the agent as a per-user Scheduled Task pinned to the
@@ -1786,7 +1911,8 @@ function Install-Service {
     # ``$PythonwExe`` (GUI subsystem) is the action target so the task
     # never allocates a console window. Console / install-time work
     # (e.g., wheel install) still uses ``$PythonExe`` in PowerShell's
-    # own console.
+    # own console. On the agent's own Python the target is the pythonw.exe
+    # of New-SupervisorRuntime instead.
     #
     # Function name preserved (`Install-Service`) so Main's call site
     # and the ordering pin in tests/test_install_ps1.py stay stable.
@@ -1841,6 +1967,16 @@ function Install-Service {
     if ($existingTask) {
         Write-Info "Unregistering existing Scheduled Task $Script:ServiceName before re-registering"
         Unregister-ScheduledTask -TaskName $Script:ServiceName -Confirm:$false -ErrorAction Stop
+    }
+
+    # Only stopped processes leave the runtime venv free to rebuild. On any
+    # other Python a runtime left by an earlier install goes: its pyvenv.cfg
+    # would keep an unused agent Python from being removed.
+    $runtime = Join-Path $svcDir "runtime"
+    if (Test-IsManagedPython -PythonExe $PythonExe) {
+        $PythonwExe = New-SupervisorRuntime -PythonExe $PythonExe -Runtime $runtime
+    } elseif (Test-Path -LiteralPath $runtime) {
+        Remove-Item -Recurse -Force -LiteralPath $runtime
     }
 
     # Fetch the supervisor module from the same distribution channel as
@@ -2071,6 +2207,7 @@ function Main {
     }
 
     Write-AgentEnv -Version $version
+    Set-AgentPythonMirror -Version $version -PythonExe $python
 
     # New ordering (the fix for the original "service doesn't start +
     # QR shows but pairing doesn't land" report):

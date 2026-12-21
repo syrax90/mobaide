@@ -143,20 +143,17 @@ def test_install_ps1_parses_cleanly() -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-def test_pythonorg_installer_runs_only_with_a_valid_psf_signature() -> None:
-    """The downloaded python.org installer runs elevated, so the Authenticode
-    check (status ``Valid``, signer PSF) must return before ``Start-Process``
-    — a rogue root CA on the host could otherwise swap the binary."""
-    body = _strip_powershell_comments(
-        _function_body_text("Install-PythonFromPythonOrg")
-    )
-    auth_at = body.find("Get-AuthenticodeSignature")
-    start_at = body.find("Start-Process")
-    assert -1 < auth_at < start_at, body
-    gate = body[auth_at:start_at]
-    assert re.search(r"['\"]Valid['\"]", gate), body
-    assert "Python Software Foundation" in gate, body
-    assert re.search(r"\breturn\s+\$false\b", gate), body
+def test_python_is_never_installed_by_a_downloaded_installer() -> None:
+    """The agent's Python is the pinned managed archive, whose SHA-256 is
+    checked before it is unpacked; no winget or python.org installer runs
+    elevated."""
+    text = _read_install_ps1_text()
+    assert "Install-PythonFromPythonOrg" not in text
+    assert "Install-PythonViaWinget" not in text
+    body = _strip_powershell_comments(_function_body_text("Install-ManagedPython"))
+    hash_at = body.find("Get-FileHash")
+    tar_at = body.find("& $tar")
+    assert -1 < hash_at < tar_at, body
 
 
 def test_install_ps1_does_not_pass_a_script_variable_to_python_dash_c() -> None:
@@ -187,7 +184,7 @@ def test_assert_supported_python_refuses_a_python_without_binary_packages(
     before anything is staged, not fail later inside pip."""
     result = _run_ps_file(
         tmp_path,
-        ("Write-Fail", "Assert-SupportedPython"),
+        ("Write-Fail", "Get-UnsupportedPythonBuild", "Assert-SupportedPython"),
         "function Invoke-PythonScript { param($PythonExe, $Script, $Arguments) "
         f"'{_ps_quote(build)}' }}\n"
         "Assert-SupportedPython -PythonExe 'C:\\Python\\python.exe'\n"
