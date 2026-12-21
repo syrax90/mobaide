@@ -4,10 +4,15 @@ import UIKit
 /// Inline spans for one block: Foundation's inline-only Markdown, then the
 /// safety pass. Raw HTML stays literal text; only `http`, `https` and `mailto`
 /// links stay tappable; an image becomes a link labelled with its alt text and
-/// is never loaded.
+/// is never loaded. With `links` off, links and images are plain text.
 @MainActor
 enum MarkdownInline {
-    private static var cache: [String: AttributedString] = [:]
+    private struct Key: Hashable {
+        let source: String
+        let links: Bool
+    }
+
+    private static var cache: [Key: AttributedString] = [:]
     private static var cacheBytes = 0
     private static let cacheLimit = 4000
     private static let cacheByteLimit = 2_000_000
@@ -16,21 +21,22 @@ enum MarkdownInline {
     private static let allowedSchemes: Set<String> = ["http", "https", "mailto"]
     private static let codeBackground = Color(uiColor: MobaideColorScheme.dynamic(\.surface2))
 
-    static func render(_ source: String) -> AttributedString {
+    static func render(_ source: String, links: Bool = true) -> AttributedString {
         let bytes = source.utf8.count
-        guard bytes <= maxCachedSourceBytes else { return build(source) }
-        if let cached = cache[source] { return cached }
-        let rendered = build(source)
+        guard bytes <= maxCachedSourceBytes else { return build(source, links: links) }
+        let key = Key(source: source, links: links)
+        if let cached = cache[key] { return cached }
+        let rendered = build(source, links: links)
         if cache.count >= cacheLimit || cacheBytes + bytes > cacheByteLimit {
             cache.removeAll(keepingCapacity: true)
             cacheBytes = 0
         }
-        cache[source] = rendered
+        cache[key] = rendered
         cacheBytes += bytes
         return rendered
     }
 
-    private static func build(_ source: String) -> AttributedString {
+    private static func build(_ source: String, links: Bool) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
@@ -43,8 +49,8 @@ enum MarkdownInline {
             let range = run.range
             if let image = run.imageURL {
                 text[range].imageURL = nil
-                text[range].link = isAllowed(image) ? image : nil
-            } else if let link = run.link, !isAllowed(link) {
+                text[range].link = links && isAllowed(image) ? image : nil
+            } else if let link = run.link, !links || !isAllowed(link) {
                 text[range].link = nil
             }
             if run.inlinePresentationIntent?.contains(.code) == true {
@@ -78,20 +84,23 @@ enum MarkdownDocumentCache {
 }
 
 /// Renders chat Markdown. `cacheKey` names the owner of the text for parse
-/// memoization; `muted` draws the whole block in the muted colour (thoughts).
+/// memoization; `muted` draws the whole block in the muted colour (thoughts);
+/// `links` off draws links and images as plain text.
 /// Prose and code select by word (`SelectableText`); table cells copy whole.
 struct ChatMarkdownView: View {
     let text: String
     var cacheKey: String?
     var muted = false
     var textStyle: UIFont.TextStyle = .body
+    var links = true
 
     var body: some View {
         MarkdownBlocksView(
             blocks: MarkdownDocumentCache.blocks(for: cacheKey, text: text),
             muted: muted,
             textStyle: textStyle,
-            struck: false
+            struck: false,
+            links: links
         )
         .font(.system(Self.swiftUIStyle(textStyle)))
     }
@@ -113,6 +122,7 @@ private struct MarkdownBlocksView: View {
     let muted: Bool
     let textStyle: UIFont.TextStyle
     let struck: Bool
+    let links: Bool
 
     @Environment(\.mobaideColors) private var colors
 
@@ -131,13 +141,14 @@ private struct MarkdownBlocksView: View {
         switch block {
         case .paragraph(let source):
             SelectableText(
-                markdown: MarkdownInline.render(source), style: textStyle, color: textColor, strikethrough: struck
+                markdown: MarkdownInline.render(source, links: links), style: textStyle, color: textColor,
+                strikethrough: struck
             )
             .frame(maxWidth: .infinity, alignment: .leading)
         case .heading(let level, let source):
             let heading = Self.headingStyle(level)
             SelectableText(
-                markdown: MarkdownInline.render(source), style: heading.style, weight: heading.weight,
+                markdown: MarkdownInline.render(source, links: links), style: heading.style, weight: heading.weight,
                 color: textColor, strikethrough: struck
             )
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -152,14 +163,14 @@ private struct MarkdownBlocksView: View {
                 Rectangle()
                     .fill(colors.rule)
                     .frame(width: 3)
-                MarkdownBlocksView(blocks: inner, muted: true, textStyle: textStyle, struck: struck)
+                MarkdownBlocksView(blocks: inner, muted: true, textStyle: textStyle, struck: struck, links: links)
             }
             .fixedSize(horizontal: false, vertical: true)
         case .rule:
             PixelDivider()
                 .padding(.vertical, 4)
         case .table(let table):
-            MarkdownTableView(table: table)
+            MarkdownTableView(table: table, links: links)
         }
     }
 
@@ -172,7 +183,8 @@ private struct MarkdownBlocksView: View {
                         blocks: item.blocks,
                         muted: muted || item.task == true,
                         textStyle: textStyle,
-                        struck: struck || item.task == true
+                        struck: struck || item.task == true,
+                        links: links
                     )
                 }
             }
@@ -257,6 +269,7 @@ struct MarkdownCodeBlock: View {
 
 private struct MarkdownTableView: View {
     let table: MarkdownTable
+    let links: Bool
 
     @Environment(\.mobaideColors) private var colors
 
@@ -282,7 +295,7 @@ private struct MarkdownTableView: View {
 
     private func cellView(_ source: String, column: Int, header: Bool) -> some View {
         let alignment = column < table.alignments.count ? table.alignments[column] : .leading
-        return Text(MarkdownInline.render(source))
+        return Text(MarkdownInline.render(source, links: links))
             .font(header ? .footnote.weight(.semibold) : .footnote)
             .foregroundStyle(colors.text)
             .multilineTextAlignment(Self.textAlignment(alignment))

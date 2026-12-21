@@ -9,6 +9,21 @@ struct ChatComposerImage: Identifiable {
     let thumbnail: UIImage
 }
 
+/// One rich-answer card's view state, kept by the model so a card scrolled out
+/// of the list or a chat opened again comes back as it was left. It is never
+/// sent or stored: inputs reach the agent only in the message of a tap.
+@MainActor
+@Observable
+final class ChatCardState {
+    /// What the user changed, by path name; an input it does not name keeps its start value.
+    var values: [String: ChatCardValue] = [:]
+    var showsText = false
+    /// A tap is on its way or was sent: the card takes no more taps here.
+    fileprivate(set) var sent = false
+    /// The queue id of a tap the agent queued: removing that message undoes the tap.
+    fileprivate(set) var queueId: String?
+}
+
 /// Owns one chat session's socket and its client copy of the timeline. Cached
 /// by `ChatSessionStore`, so switching sessions re-renders at once and a
 /// reopened socket syncs only the missed events.
@@ -110,6 +125,8 @@ final class ChatSessionModel {
     /// Rows the user expanded; kept here so a row scrolled out of the lazy
     /// list comes back the way it was left.
     private(set) var expandedItems: Set<String> = []
+    /// Rich-answer card states by item id.
+    @ObservationIgnored private var cardStates: [String: ChatCardState] = [:]
 
     /// The `@` token (start, query) the last listing was asked for, so cursor moves do not ask again.
     @ObservationIgnored private var mentionRequest: (start: Int, query: String)?
@@ -169,10 +186,19 @@ final class ChatSessionModel {
         case restart
         case newConversation
         case fork
+        /// A tap on a button of the card of item `itemId`.
+        case cardPrompt(itemId: String)
 
         var configId: String? {
             if case .setConfig(let configId) = self { return configId }
             return nil
+        }
+
+        var isPrompt: Bool {
+            switch self {
+            case .prompt, .cardPrompt: return true
+            default: return false
+            }
         }
     }
 
@@ -462,7 +488,12 @@ final class ChatSessionModel {
             handleResult(result)
             return
         }
+        let epochBefore = timeline.epoch
         let (changes, sync) = timeline.apply(frame)
+        if let epochBefore, timeline.epoch != epochBefore {
+            // A restarted agent counts its queue ids from the start again.
+            for state in cardStates.values { state.queueId = nil }
+        }
         if case .snapshot = frame {
             lastSync = nil
             let inFlight = Set(pending.values.compactMap(\.configId))
@@ -548,7 +579,14 @@ final class ChatSessionModel {
                 message = ToastMessage(text: error, tone: .danger)
             }
         case .dequeue(let queueId):
-            guard !result.ok else { return }
+            guard !result.ok else {
+                // The queued tap of a card was removed: nothing was sent.
+                for state in cardStates.values where state.queueId == queueId {
+                    state.sent = false
+                    state.queueId = nil
+                }
+                return
+            }
             dequeuing.remove(queueId)
             if let error = result.error, error != "This message was already sent" {
                 message = ToastMessage(text: error, tone: .danger)
@@ -596,7 +634,22 @@ final class ChatSessionModel {
             if !result.ok {
                 formErrors[requestId] = result.error ?? "The sign-in did not respond"
             }
+        case .cardPrompt(let itemId):
+            guard result.ok else {
+                cardStates[itemId]?.sent = false
+                message = ToastMessage(text: result.error ?? "Could not send", tone: .danger)
+                return
+            }
+            cardStates[itemId]?.queueId = Self.queueId(of: result.data)
         }
+    }
+
+    /// The `queue_id` of a `prompt` answer that queued the message.
+    private static func queueId(of data: JSONValue?) -> String? {
+        guard case .object(let fields)? = data, fields["queued"] == .bool(true),
+              case .string(let id)? = fields["queue_id"]
+        else { return nil }
+        return id
     }
 
     private func connectionLost() {
@@ -613,7 +666,7 @@ final class ChatSessionModel {
     /// reconnect.
     private func dropInFlight() {
         let lostPrompts = pending.compactMap { id, command -> String? in
-            guard case .prompt = command, deadlines[id] != nil else { return nil }
+            guard command.isPrompt, deadlines[id] != nil else { return nil }
             return id
         }
         for id in lostPrompts.sorted(by: { Self.commandNumber($0) > Self.commandNumber($1) }) {
@@ -628,10 +681,7 @@ final class ChatSessionModel {
         forking = false
         forkingItemId = nil
         stoppingSubagents = []
-        pending = pending.filter { _, command in
-            if case .prompt = command { return true }
-            return false
-        }
+        pending = pending.filter { _, command in command.isPrompt }
     }
 
     private func sendFailed(_ commandId: String?, promptNotice: String = "Not sent. Check the connection.") {
@@ -655,6 +705,9 @@ final class ChatSessionModel {
             forkingItemId = nil
         case .cancelSubagent(let subagentId):
             stoppingSubagents.remove(subagentId)
+        case .cardPrompt(let itemId):
+            cardStates[itemId]?.sent = false
+            message = ToastMessage(text: promptNotice, tone: .danger)
         case .cancel:
             break
         }
@@ -747,6 +800,27 @@ final class ChatSessionModel {
             .prompt(id: id, text: text, images: images.map(\.payload), mentions: mentions),
             pending: .prompt(text: text, images: images, mentions: mentions)
         )
+    }
+
+    /// The view state of the card of item `itemId`, made on first use.
+    func cardState(_ itemId: String) -> ChatCardState {
+        if let state = cardStates[itemId] { return state }
+        let state = ChatCardState()
+        cardStates[itemId] = state
+        return state
+    }
+
+    /// A tap on a card's button sends its message as a normal prompt, so it
+    /// queues while a turn runs, and turns the card off in this app.
+    func sendCardAction(_ card: ChatCard, itemId: String, buttonId: String) {
+        let cardState = cardState(itemId)
+        guard canAct, !cardState.sent,
+              let text = card.actionMessage(buttonId: buttonId, values: cardState.values)
+        else { return }
+        cardState.sent = true
+        cardState.queueId = nil
+        followRequests &+= 1
+        enqueue(.prompt(id: nextCommandId(), text: text, images: []), pending: .cardPrompt(itemId: itemId))
     }
 
     func stop() {

@@ -127,9 +127,10 @@ struct ChatSubagentLayout {
 }
 
 /// Focus view: folds thinking, tool calls, and agent messages that more work
-/// follows in the same turn; everything else shows in place. A turn ends at the
-/// next user message or notice: a turn sent from another app on the PC starts
-/// with a notice, and must not fold the answer before it.
+/// follows in the same turn; everything else shows in place. A tool call with a
+/// card is part of the answer, not work. A turn ends at the next user message or
+/// notice: a turn sent from another app on the PC starts with a notice, and must
+/// not fold the answer before it.
 enum ChatFocusView {
     static func stepsId(firstItemId: String) -> String { "steps:\(firstItemId)" }
 
@@ -229,6 +230,8 @@ enum ChatFocusView {
             switch item.body {
             case .subagent:
                 if let node = layout.nodes[item.id] { run.append(node) }
+            case .tool(let call) where call.card != nil:
+                close()
             case .thought, .tool:
                 break
             default:
@@ -277,6 +280,8 @@ enum ChatFocusView {
             case .thought:
                 folded[index] = true
                 workAfter = true
+            case .tool(let call) where call.card != nil:
+                break
             case .tool:
                 folded[index] = !waitingToolIds.contains(item.id)
                 workAfter = true

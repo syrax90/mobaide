@@ -284,6 +284,18 @@ enum ChatCapability: Equatable, Sendable {
 }
 
 extension VersionInfoResponse {
+    /// Whether the agent's chat sessions of `kind` can add cards to answers
+    /// (`capabilities.chat.<kind>.rich_answers`). Only an explicit `true` counts.
+    func chatRichAnswers(_ kind: String) -> Bool {
+        capabilities["chat"]?[kind]?["rich_answers"] == .bool(true)
+    }
+
+    /// The central server's switch for rich answers (`capabilities.rich_answers`
+    /// of its `/api/version`): off, no client offers them.
+    var richAnswersAllowed: Bool {
+        capabilities["rich_answers"] == .bool(true)
+    }
+
     func chatCapability(_ kind: String) -> ChatCapability {
         guard let chat = capabilities["chat"]?.objectValue else { return .unsupportedAgent }
         guard let entry = chat[kind] else { return .unavailable }
