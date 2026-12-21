@@ -483,6 +483,66 @@ final class ChatFrameFixtureTests: XCTestCase {
         XCTAssertNil(timeline.state.retry)
     }
 
+    func testCardEventsDrawTheGoldenCardIgnoreUnknownKeysAndKeepTheTextVersionOfARefusedCall() throws {
+        var timeline = try loaded()
+        for name in [
+            "events_batch", "events_remove", "events_sign_in", "events_background_cleared",
+            "events_limit_wait", "events_limit_wait_cleared", "events_subagent_running", "events_subagent_done",
+            "events_prompt_suggestions", "events_fork", "events_retry", "events_retry_cleared",
+        ] {
+            _ = timeline.apply(try server(name))
+        }
+
+        let result = timeline.apply(try server("events_card"))
+
+        XCTAssertNil(result.sync)
+        XCTAssertEqual(timeline.seq, 66)
+        let item = try XCTUnwrap(timeline.items.first { $0.id == "toolu_c1" })
+        guard case .tool(let call) = item.body else { return XCTFail("not a tool item") }
+        let card = try XCTUnwrap(call.card, "the golden card is drawn")
+        XCTAssertEqual(card.title, "Release check")
+        XCTAssertEqual(card.root.children.map(\.id), ["head", "summary", "stats", "box", "rule", "fails", "next", "notify", "note", "go"])
+        XCTAssertEqual(card.blocks.count, 18, "all 14 blocks of the catalog are drawn")
+        XCTAssertEqual(card.blocks["passed"]?.kind, .stat(text: "128", label: "Passed", tone: .ok))
+        XCTAssertEqual(card.blocks["docs_icon"]?.accessibility, ChatCardAccessibility(label: "Warning", description: nil))
+        XCTAssertEqual(card.startValue("next"), .choices(["fix"]))
+        XCTAssertEqual(card.startValue("note"), .text(""))
+        XCTAssertEqual(
+            call.cardText,
+            "Release check: 128 tests passed, 2 failed (test_login on Windows, test_upload).\nThe docs are out of date.\nNext step: fix the failures or ship anyway."
+        )
+
+        _ = timeline.apply(try server("events_card_unknown_fields"))
+
+        XCTAssertEqual(timeline.seq, 67)
+        let planet = try XCTUnwrap(timeline.items.first { $0.id == "toolu_c4" }?.card, "unknown keys are ignored")
+        XCTAssertEqual(planet.blocks["moons"]?.accessibility, ChatCardAccessibility(label: "Show the moons", description: nil))
+        XCTAssertEqual(planet.actionMessage(buttonId: "pick", values: [:]), "Pick\nPlanet: None\nShow moons: Yes")
+
+        _ = timeline.apply(try server("events_card_failed"))
+
+        XCTAssertEqual(timeline.seq, 68)
+        let refused = try XCTUnwrap(timeline.items.first { $0.id == "toolu_c2" })
+        guard case .tool(let refusedCall) = refused.body else { return XCTFail("not a tool item") }
+        XCTAssertNil(refusedCall.card)
+        XCTAssertEqual(refusedCall.status, "failed")
+        XCTAssertEqual(refusedCall.cardText, "A map of the office.")
+    }
+
+    func testAReplayedSnapshotDrawsTheCardOfItsHistory() throws {
+        guard case .snapshot(let frame) = try server("snapshot_card_replayed") else {
+            return XCTFail("snapshot_card_replayed is not a snapshot")
+        }
+        var timeline = ChatTimeline()
+
+        _ = timeline.apply(.snapshot(frame))
+
+        XCTAssertEqual(timeline.items.map(\.id), ["u:1", "toolu_c3", "m:2"])
+        let card = try XCTUnwrap(timeline.items[1].card)
+        XCTAssertEqual(card.title, "Pick a planet")
+        XCTAssertEqual(card.actionMessage(buttonId: "pick", values: [:]), "Pick\nPlanet: None\nShow moons: No")
+    }
+
     func testResultsDecode() throws {
         guard case .result(let ok) = try server("result_ok") else { return XCTFail("result_ok is not a result") }
         XCTAssertEqual(ok, ChatResultFrame(

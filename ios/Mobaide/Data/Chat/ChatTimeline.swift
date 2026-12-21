@@ -158,10 +158,12 @@ struct ChatTimeline: Sendable {
     }
 }
 
+/// A tool call with a card is part of the answer, not a step (PROTOCOL.md "Rich answers").
 private extension ChatItem {
     var isStep: Bool {
         switch body {
-        case .tool, .thought: true
+        case .thought: true
+        case .tool(let call): call.card == nil
         default: false
         }
     }
@@ -169,7 +171,7 @@ private extension ChatItem {
     var isFinishedStep: Bool {
         switch body {
         case .thought: true
-        case .tool(let call): call.status != "pending" && call.status != "in_progress"
+        case .tool(let call): call.card == nil && call.status != "pending" && call.status != "in_progress"
         default: false
         }
     }

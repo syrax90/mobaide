@@ -34,6 +34,11 @@ final class ChatTimelineTests: XCTestCase {
         #"{"id":"\#(id)","type":"tool","title":"Run tests","kind":"execute","status":"\#(status)"}"#
     }
 
+    /// A finished `show_card` call with its card.
+    private func cardTool(_ id: String) -> String {
+        #"{"id":"\#(id)","type":"tool","title":"Pick","kind":"other","status":"completed","card":{"version":"1.0","catalogId":"mobaide.com:cards.v1","title":"Pick","components":[{"id":"root","component":"Button","label":"Pick"}],"dataModel":{}}}"#
+    }
+
     private func append(_ seq: Int, _ id: String, _ text: String) -> String {
         #"{"type":"append","seq":\#(seq),"id":"\#(id)","text":"\#(text)"}"#
     }
@@ -251,5 +256,16 @@ final class ChatTimelineTests: XCTestCase {
 
         XCTAssertEqual(timeline.items.map(\.id), ["h:1"])
         XCTAssertTrue(timeline.truncated)
+    }
+
+    func testCapKeepsAToolCallWithACardLikeAMessage() throws {
+        let timeline = try loaded(
+            seq: 1,
+            items: "[\(cardTool("card-0")), \(thought("h:1")), \(cardTool("card-2")), \(thought("h:3")), \(agent("m:4"))]",
+            maxItems: 2
+        )
+
+        XCTAssertEqual(timeline.items.map(\.id), ["card-2", "m:4"], "the thoughts go first, then the oldest card")
+        XCTAssertTrue(timeline.truncated, "a dropped card is part of an answer, not a step")
     }
 }

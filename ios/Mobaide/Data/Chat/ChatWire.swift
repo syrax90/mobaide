@@ -139,6 +139,10 @@ struct ChatToolCall: Equatable, Sendable {
     var content: [ChatContentPart]
     var input: String?
     var subagentId: String? = nil
+    /// The checked card of a completed `show_card` call; nil on every other
+    /// item and for a card this client must not draw (the row then shows the
+    /// card's text version from `content`).
+    var card: ChatCard? = nil
 
     var diffStats: (added: Int, removed: Int)? {
         guard ["edit", "delete", "move"].contains(kind) else { return nil }
@@ -227,7 +231,8 @@ struct ChatItem: Identifiable, Equatable, Sendable, Decodable {
                 locations: c.list(ChatLocation.self, "locations"),
                 content: c.list(ChatContentPart.self, "content"),
                 input: c.string("input"),
-                subagentId: c.string("subagent_id")
+                subagentId: c.string("subagent_id"),
+                card: c.value(JSONValue.self, "card").flatMap(ChatCard.init(json:))
             ))
         case "notice":
             body = .notice(severity: c.string("severity") ?? "info", title: c.string("title") ?? "", text: text)

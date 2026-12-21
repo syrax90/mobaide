@@ -237,6 +237,15 @@ final class CreateSessionModel {
     /// agent can run it.
     var codexTerminalUI = false
 
+    // Rich answers (beta): cards in a Claude Code or Codex chat session.
+    var claudeRichAnswers = false
+    var codexRichAnswers = false
+    /// `capabilities.chat.<kind>.rich_answers` of the agent.
+    private(set) var claudeRichAnswersSupported = false
+    private(set) var codexRichAnswersSupported = false
+    /// The central server's switch (`capabilities.rich_answers`); off until it answers.
+    private(set) var richAnswersAllowed = false
+
     /// The autonomy preset the sandbox / approval pair matches; nil for a
     /// hand-picked pair (Android `codexPreset`, web `codexPreset`).
     var codexPreset: CodexAutonomyPreset? {
@@ -380,6 +389,8 @@ final class CreateSessionModel {
     /// on another device shows while the wizard is open. Optional so a model
     /// built without it keeps the one-shot `load()` snapshot.
     private let workspacesRepository: WorkspacesRepository?
+    /// The central server's `/api/version`; without it rich answers are never offered.
+    private let serverVersion: (@Sendable () async throws -> VersionInfoResponse)?
     private let navBroadcaster = Broadcaster<String>(replay: .none)
     /// Carries a workspace name to the Auto Scan monitor. Separate from
     /// `navBroadcaster` (which carries a session id) because the two lead to
@@ -416,9 +427,11 @@ final class CreateSessionModel {
         autoScanRepository: AutoScanRepository,
         workspacesRepository: WorkspacesRepository? = nil,
         autoScanWorkspace: String? = nil,
-        workspace: String? = nil
+        workspace: String? = nil,
+        serverVersion: (@Sendable () async throws -> VersionInfoResponse)? = nil
     ) {
         self.agentAPI = agentAPI
+        self.serverVersion = serverVersion
         self.sessionRepository = sessionRepository
         self.preferencesStore = preferencesStore
         self.tokenStore = tokenStore
@@ -474,6 +487,14 @@ final class CreateSessionModel {
 
     /// The Codex session will open in the chat view.
     var codexUsesChat: Bool { !codexTerminalUI && !codexChatUnavailable }
+
+    /// "Rich answers (beta)" shows for a chat session when the central server
+    /// and the agent both allow it.
+    var claudeOffersRichAnswers: Bool { claudeUsesChat && claudeRichAnswersOffered }
+    var codexOffersRichAnswers: Bool { codexUsesChat && codexRichAnswersOffered }
+
+    private var claudeRichAnswersOffered: Bool { richAnswersAllowed && claudeRichAnswersSupported }
+    private var codexRichAnswersOffered: Bool { richAnswersAllowed && codexRichAnswersSupported }
 
     var codexChatUnavailableReason: String? { Self.chatUnavailableReason(codexChatCapability) }
 
@@ -890,11 +911,19 @@ final class CreateSessionModel {
         step = .config
     }
 
+    private func serverRichAnswersAllowed() async -> Bool {
+        guard let serverVersion, let version = try? await serverVersion() else { return false }
+        return version.richAnswersAllowed
+    }
+
     func refreshCliAvailability() async {
+        async let serverAllowsRichAnswers = serverRichAnswersAllowed()
         guard let version = try? await agentAPI.getAgentVersion() else {
             autoScanSetup.applyProbe(nil)
             return
         }
+        claudeRichAnswersSupported = version.chatRichAnswers("claude")
+        codexRichAnswersSupported = version.chatRichAnswers("codex")
         autoScanSetup.applyProbe(version)
         Task { [weak self, customAgentTypesRepository] in
             await customAgentTypesRepository.applyAgentCapability(version)
@@ -933,6 +962,7 @@ final class CreateSessionModel {
         // agent may reject.
         let details = version.cliModelDetails("codex")
         codexModelDetails = details
+        richAnswersAllowed = await serverAllowsRichAnswers
         // models_pending: the agent's startup enumeration was still warming
         // when it answered, so absent details are provisional — no reconcile
         // (the marker itself proves a catalog-era agent, so a persisted
@@ -1809,7 +1839,8 @@ final class CreateSessionModel {
                     baseBranch: effectiveBase,
                     codeMode: claudeCodeMode && !claudeUsesChat
                 ),
-                ui: claudeUsesChat ? "chat" : "terminal"
+                ui: claudeUsesChat ? "chat" : "terminal",
+                rich_answers: claudeOffersRichAnswers && claudeRichAnswers ? true : nil
             )
         case .codex:
             return CreateSessionRequest(
@@ -1817,7 +1848,8 @@ final class CreateSessionModel {
                 workspace_name: workspaceName,
                 cli: "codex",
                 codex_options: codexOptions(worktree: effectiveWorktree, branchName: effectiveBranch, baseBranch: effectiveBase),
-                ui: codexUsesChat ? "chat" : "terminal"
+                ui: codexUsesChat ? "chat" : "terminal",
+                rich_answers: codexOffersRichAnswers && codexRichAnswers ? true : nil
             )
         case .antigravity:
             return CreateSessionRequest(
@@ -2028,7 +2060,8 @@ final class CreateSessionModel {
             fullAuto: codexFullAuto,
             autoReview: codexAutoReview,
             reasoningEffort: codexReasoningEffort,
-            terminalUI: codexTerminalUI
+            terminalUI: codexTerminalUI,
+            richAnswers: codexRichAnswers
         )
     }
 
@@ -2053,7 +2086,8 @@ final class CreateSessionModel {
                 cli: "codex",
                 codex_options: codexOptions(worktree: false, branchName: nil),
                 ui: "chat",
-                chat_resume_id: stored.session_id
+                chat_resume_id: stored.session_id,
+                rich_answers: codexRichAnswersOffered && codexRichAnswers ? true : nil
             )
         }
         if mode == .antigravity {
@@ -2122,7 +2156,8 @@ final class CreateSessionModel {
             cli: "claude",
             claude_options: claudeOptions(worktree: false, branchName: nil),
             ui: "chat",
-            chat_resume_id: stored.session_id
+            chat_resume_id: stored.session_id,
+            rich_answers: claudeRichAnswersOffered && claudeRichAnswers ? true : nil
         )
     }
 
@@ -2194,7 +2229,8 @@ final class CreateSessionModel {
             debug: claudeDebug,
             focusMode: focusMode,
             terminalUI: terminalUI,
-            codeMode: claudeCodeMode
+            codeMode: claudeCodeMode,
+            richAnswers: claudeRichAnswers
         )
     }
 
@@ -2285,6 +2321,7 @@ final class CreateSessionModel {
             focusMode = claude.focusMode
             terminalUI = claude.terminalUI
             claudeCodeMode = claude.codeMode
+            claudeRichAnswers = claude.richAnswers
         }
         if let autoScan = preferencesStore.getLastUsedAutoScanOptions() {
             autoScanClaudeModel = autoScan.model
@@ -2307,6 +2344,7 @@ final class CreateSessionModel {
             codexAutoReview = codex.autoReview
             codexReasoningEffort = codex.reasoningEffort
             codexTerminalUI = codex.terminalUI
+            codexRichAnswers = codex.richAnswers
         }
         if let antigravity = preferencesStore.getLastUsedAntigravityOptions() {
             antigravityModel = antigravity.model

@@ -236,6 +236,8 @@ struct CreateSessionRequest: Codable, Equatable, Sendable {
     let ui: String?
     let chat_resume_id: String?
     let base_branch: String?
+    /// Lets the agent add cards to its answers; sent only as `true`.
+    let rich_answers: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case command
@@ -258,6 +260,7 @@ struct CreateSessionRequest: Codable, Equatable, Sendable {
         case ui
         case chat_resume_id
         case base_branch
+        case rich_answers
     }
 
     init(
@@ -280,7 +283,8 @@ struct CreateSessionRequest: Codable, Equatable, Sendable {
         branch_name: String? = nil,
         ui: String? = nil,
         chat_resume_id: String? = nil,
-        base_branch: String? = nil
+        base_branch: String? = nil,
+        rich_answers: Bool? = nil
     ) {
         self.command = command
         self.cwd = cwd
@@ -302,6 +306,7 @@ struct CreateSessionRequest: Codable, Equatable, Sendable {
         self.ui = ui
         self.chat_resume_id = chat_resume_id
         self.base_branch = base_branch
+        self.rich_answers = rich_answers
     }
 }
 
@@ -328,6 +333,7 @@ extension CreateSessionRequest {
         ui = try container.decodeIfPresent(String.self, forKey: .ui)
         chat_resume_id = try container.decodeIfPresent(String.self, forKey: .chat_resume_id)
         base_branch = try container.decodeIfPresent(String.self, forKey: .base_branch)
+        rich_answers = try container.decodeIfPresent(Bool.self, forKey: .rich_answers)
     }
 }
 

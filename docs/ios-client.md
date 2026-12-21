@@ -740,6 +740,53 @@ buffer is legitimate to expand into.
   `"\n"` nor `"\r"`. Otherwise a CRLF-line-ending prompt would read as
   single-line, skip the bracketed-paste wrap and submit at the first line break.
 
+### Rich answers (cards)
+
+The contract is in PROTOCOL.md, "Delta 2026-12-21: Rich answers (cards)". The
+user-facing rules are in [features.md](features.md) ("Rich answers").
+
+**The toggle.** The New session config step shows "Rich answers (beta)" in
+"Open sessions in" for a Claude Code or Codex chat only. Two flags must both be
+`true`: the agent's `capabilities.chat.<kind>.rich_answers`
+(`VersionInfoResponse.chatRichAnswers`) and the central server's
+`capabilities.rich_answers` (`richAnswersAllowed`, the kill switch).
+`CreateSessionModel` reads the central `/api/version` again each time the
+wizard probes the agent; a failed read hides the toggle. The toggle is off by
+default and is kept per kind in `ClaudeLaunchPrefs` (the Claude Code bucket
+only, never Auto Scan) and `CodexLaunchPrefs`. Create and continue requests
+carry `rich_answers: true` only when both flags are `true` and the toggle is
+on; otherwise the key is absent.
+
+**Decoding.** `Data/Chat/ChatCard.swift` checks the item's `card` again with
+the agent's limits, as `web/src/chat/cards/cardModel.ts` does. A card that
+fails a card-level check, or that names an unknown block type, decodes to nil:
+`ChatToolCall.card` stays nil and the row is a normal tool row with the text
+version. A block that fails its own check is left out, with the blocks under
+it. A missing child, a second parent, a cycle and a level past 8 leave out only
+that child. The decoder is pure and `Sendable`, because a large frame decodes
+off the main actor.
+
+**Drawing.** `UI/Chat/Cards/ChatCardView.swift` draws the tree as text only:
+Markdown through `ChatMarkdownView` with `links: false` (links and images are
+plain text), no `Icon.svgPath`. Icons are SF Symbols from a fixed map of the 20
+names; an unknown name draws nothing. Card text uses system text styles, so it
+follows Dynamic Type. "Show as text" shows the text version with a Copy button.
+The card's TextField is a UIKit field (`ChatCardTextField`): the timeline's
+tap hides the keyboard, and it skips the tap that began in a card field.
+
+**A tap.** `ChatCard.actionMessage` builds the message (the golden cases are
+`tests/protocol_fixtures/cards/actions.json`).
+`ChatSessionModel.sendCardAction` sends it as a normal `prompt`, so it queues
+while a turn runs. The card's controls then turn off in this chat only.
+`ChatCardState` keeps the values and the sent flag in the model, so a row that
+scrolls out of the list comes back as it was; nothing is stored. A failed or
+lost send turns the controls on again and shows a toast. A tap that was queued
+and that the user then removes from the queue turns them on again too.
+
+**Steps.** A tool item with a card is part of the answer. The focus view never
+folds it into a steps row, and the client cap does not drop it as a finished
+step. Inside a subagent card, a card shows as a tool row with its text version.
+
 ## Layout
 
 ```

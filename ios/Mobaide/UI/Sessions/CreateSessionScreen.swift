@@ -66,7 +66,8 @@ private struct CreateSessionContent: View {
             autoScanRepository: container.autoScanRepository,
             workspacesRepository: container.workspacesRepository,
             autoScanWorkspace: autoScanWorkspace,
-            workspace: workspace
+            workspace: workspace,
+            serverVersion: { [centralAPI = container.centralAPI] in try await centralAPI.getVersion() }
         ))
         _pathSuggestions = State(initialValue: PathSuggestionsModel(repository: container.pathSuggestionRepository))
     }
@@ -895,7 +896,8 @@ private struct CreateSessionContent: View {
         sessionViewSection(
             $model.terminalUI,
             usesChat: model.claudeUsesChat,
-            unavailableReason: model.chatUnavailableReason
+            unavailableReason: model.chatUnavailableReason,
+            richAnswers: model.claudeOffersRichAnswers ? $model.claudeRichAnswers : nil
         )
         Section(header: PixelSectionHeader("Claude")) {
             claudeModelAndEffortPickers(
@@ -964,16 +966,26 @@ private struct CreateSessionContent: View {
 
     /// "Open sessions in" for a normal agent session: Chat is `terminalUI`
     /// off. Placed first, so choosing a view never moves the rows below it.
+    /// `richAnswers` is set only where the chat session can offer them.
     private func sessionViewSection(
         _ terminalUI: Binding<Bool>,
         usesChat: Bool,
-        unavailableReason: String?
+        unavailableReason: String?,
+        richAnswers: Binding<Bool>? = nil
     ) -> some View {
         SessionViewChooserSection(
             chatSelected: usesChat,
             chatUnavailableReason: unavailableReason,
             onChoose: { terminalUI.wrappedValue = !$0 }
-        )
+        ) {
+            if let richAnswers {
+                Toggle("Rich answers (beta)", isOn: richAnswers)
+                    .accessibilityIdentifier("rich_answers_toggle")
+                Text("The agent can add cards with figures, choices and buttons to its answers.")
+                    .font(.footnote)
+                    .foregroundStyle(colors.textMuted)
+            }
+        }
     }
 
     /// "Code Mode": the agent writes JavaScript that makes several tool calls in one step.
@@ -1076,7 +1088,8 @@ private struct CreateSessionContent: View {
         sessionViewSection(
             $model.codexTerminalUI,
             usesChat: model.codexUsesChat,
-            unavailableReason: model.codexChatUnavailableReason
+            unavailableReason: model.codexChatUnavailableReason,
+            richAnswers: model.codexOffersRichAnswers ? $model.codexRichAnswers : nil
         )
         // Sandbox and approval live under Advanced, so the preset rows show
         // which one the current pair matches (none for a hand-picked pair).

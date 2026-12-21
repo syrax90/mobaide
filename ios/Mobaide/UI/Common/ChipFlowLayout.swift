@@ -8,6 +8,11 @@ import SwiftUI
 struct ChipFlowLayout: Layout {
     var horizontalSpacing: CGFloat = 6
     var verticalSpacing: CGFloat = 6
+    /// Measures a child at its ideal width first, so a child that fills any
+    /// width it gets (a text view, a flexible frame) still shares a row.
+    var hugsChildren = false
+    /// Centres each child on its row's height instead of its top.
+    var centersRows = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         packing(proposal: proposal, subviews: subviews).size
@@ -31,12 +36,19 @@ struct ChipFlowLayout: Layout {
         let childProposal = maxWidth.isFinite
             ? ProposedViewSize(width: maxWidth, height: nil)
             : ProposedViewSize.unspecified
-        let sizes = subviews.map { $0.sizeThatFits(childProposal) }
+        let sizes = subviews.map { subview -> CGSize in
+            if hugsChildren, maxWidth.isFinite {
+                let ideal = subview.sizeThatFits(.unspecified)
+                if ideal.width <= maxWidth { return ideal }
+            }
+            return subview.sizeThatFits(childProposal)
+        }
         return ChipFlowPacking.frames(
             sizes: sizes,
             maxWidth: maxWidth,
             horizontalSpacing: horizontalSpacing,
-            verticalSpacing: verticalSpacing
+            verticalSpacing: verticalSpacing,
+            centersRows: centersRows
         )
     }
 }
@@ -55,7 +67,8 @@ enum ChipFlowPacking {
         sizes: [CGSize],
         maxWidth: CGFloat,
         horizontalSpacing: CGFloat,
-        verticalSpacing: CGFloat
+        verticalSpacing: CGFloat,
+        centersRows: Bool = false
     ) -> (frames: [CGRect], size: CGSize) {
         var frames: [CGRect] = []
         frames.reserveCapacity(sizes.count)
@@ -65,11 +78,21 @@ enum ChipFlowPacking {
         var rowHeight: CGFloat = 0
         var totalWidth: CGFloat = 0
         var rowIsEmpty = true
+        var rowStart = 0
+
+        func closeRow() {
+            guard centersRows else { return }
+            for index in rowStart..<frames.count {
+                frames[index].origin.y += (rowHeight - frames[index].height) / 2
+            }
+            rowStart = frames.count
+        }
 
         for size in sizes {
             // The row-is-empty guard keeps a child wider than `maxWidth` on its
             // own row instead of wrapping forever.
             if !rowIsEmpty && x + size.width > maxWidth {
+                closeRow()
                 y += rowHeight + verticalSpacing
                 x = 0
                 rowHeight = 0
@@ -83,6 +106,7 @@ enum ChipFlowPacking {
             rowIsEmpty = false
         }
 
+        closeRow()
         let totalHeight = frames.isEmpty ? 0 : y + rowHeight
         return (frames, CGSize(width: totalWidth, height: totalHeight))
     }
