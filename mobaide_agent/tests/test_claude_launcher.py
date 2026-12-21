@@ -815,6 +815,80 @@ async def test_code_mode_on_an_older_claude_fails_with_what_to_do(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chat", "version", "refused"),
+    [
+        (False, (2, 1, 331), False),
+        (True, (2, 1, 331), True),
+        (True, (2, 1, 332), False),
+    ],
+    ids=["terminal", "chat-too-old", "chat-minimum"],
+)
+async def test_code_mode_in_the_chat_needs_a_later_claude(
+    tmp_path: Path, monkeypatch, chat, version, refused,
+):
+    """Claude Code runs Code Mode through the Agent SDK, which the chat view
+    uses, only from a later release than in its terminal UI."""
+    _claude_reports(monkeypatch, version)
+    check = ClaudeLauncher().check_code_mode(_make_workspace(str(tmp_path)), chat=chat)
+
+    if refused:
+        with pytest.raises(ValueError) as excinfo:
+            await check
+        assert "2.1.332" in str(excinfo.value)
+        assert "claude update" in str(excinfo.value)
+    else:
+        await check
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("version", "known"),
+    [((2, 1, 332), True), ((3, 0, 0), True), ((2, 1, 331), False), (None, False)],
+    ids=["minimum", "newer", "too-old", "unreadable"],
+)
+async def test_chat_code_mode_is_known_only_on_a_readable_new_enough_claude(
+    tmp_path: Path, monkeypatch, version, known,
+):
+    """A load sends Code Mode only to a Claude Code known to run it in a
+    chat: an unreadable version is no proof."""
+    import os
+
+    from mobaide.core import claude_launcher
+
+    binary = os.path.join("/opt", "claude", "bin", "claude")
+    monkeypatch.setattr(claude_launcher, "_resolve_claude_binary", lambda *_a, **_k: binary)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    asked: list[tuple[str, dict[str, str] | None]] = []
+
+    def _version(cli_bin, env=None):
+        asked.append((cli_bin, env))
+        return version
+
+    monkeypatch.setattr(claude_launcher, "cli_version", _version)
+
+    assert await ClaudeLauncher().chat_code_mode_known(_make_workspace(str(tmp_path))) is known
+    # The launch env, so an npm Claude Code finds its ``node``.
+    [(cli_bin, env)] = asked
+    assert cli_bin == binary
+    assert env is not None
+    assert env["PATH"].split(os.pathsep)[0] == os.path.join("/opt", "claude", "bin")
+
+
+@pytest.mark.asyncio
+async def test_chat_code_mode_is_not_known_without_a_claude(tmp_path: Path, monkeypatch):
+    from mobaide.core import claude_launcher
+    from mobaide.core.claude_launcher import ClaudeBinaryNotFoundError
+
+    def _raise(override=None):
+        raise ClaudeBinaryNotFoundError(searched_paths=["PATH:claude"])
+
+    monkeypatch.setattr(claude_launcher, "_resolve_claude_binary", _raise)
+
+    assert await ClaudeLauncher().chat_code_mode_known(_make_workspace(str(tmp_path))) is False
+
+
+@pytest.mark.asyncio
 async def test_code_mode_version_check_finds_the_node_next_to_an_npm_claude(
     tmp_path: Path, monkeypatch,
 ):

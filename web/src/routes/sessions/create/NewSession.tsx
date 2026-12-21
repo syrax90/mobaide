@@ -931,6 +931,7 @@ export function NewSession() {
       state: { ...state, selection: location.selection },
       mode: location.mode,
       workspace,
+      chat: chatSupport(capabilities.data, kind),
       codexAutoReview: cliFeature(capabilities.data, 'codex', 'auto_review'),
       copilotSandbox: cliFeature(capabilities.data, 'copilot', 'sandbox'),
     };

@@ -1169,7 +1169,44 @@ final class CreateSessionModelTests: XCTestCase {
         XCTAssertEqual(request.claude_options?.code_mode, true)
     }
 
-    func testClaudeContinueAndAutoScanNeverSendCodeMode() {
+    func testClaudeCodeModeIsSentWithAChatOnlyWhereTheAgentsChatHonoursIt() async throws {
+        for honoured in [false, true] {
+            StubURLProtocol.reset()
+            StubURLProtocol.enqueue(status: 200, body: #"""
+            {"name":"agent","server_version":"1.0.0","protocol_versions":[7],"min_client_version":1,
+             "capabilities":{"cli":{"claude":{"available":true}},
+              "autoscan":{"sources":["linear","github"],"clis":["claude"],"github_setup":true},
+              "chat":{"claude":{"resume":true,"live":true,"code_mode":\#(honoured)}}}}
+            """#)
+            let model = stubbedModel()
+            await model.refreshCliAvailability()
+            model.selection = .stored("a")
+            model.mode = .standard
+            model.claudeCodeMode = true
+
+            let request = try XCTUnwrap(model.buildRequest(mode: .standard))
+            XCTAssertEqual(request.ui, "chat")
+            XCTAssertEqual(request.claude_options?.code_mode, honoured, "an older agent refuses it in a chat")
+            let stored = ChatStoredSession(
+                session_id: "external-3333", cwd: "/srv/other", title: nil, updated_at: nil, open_session_id: nil
+            )
+            XCTAssertEqual(model.continueRequest(for: stored).claude_options?.code_mode, honoured)
+            model.claudeCodeMode = false
+            XCTAssertEqual(model.continueRequest(for: stored).claude_options?.code_mode, false)
+            model.claudeCodeMode = true
+
+            model.autoScanSetup.cli = "claude"
+            model.autoScanSetup.sessionView = .chat
+            model.autoScanSetup.claudeCodeMode = true
+            XCTAssertEqual(model.autoScanSetup.effectiveSessionView, .chat)
+            XCTAssertEqual(model.autoScanSetup.claudeCodeModeOffered, honoured)
+            XCTAssertEqual(model.autoScanClaudeOptions().code_mode, honoured, "an older agent ignores it in a chat scan")
+            model.autoScanSetup.sessionView = .terminal
+            XCTAssertEqual(model.autoScanClaudeOptions().code_mode, true)
+        }
+    }
+
+    func testClaudeContinueAndAutoScanSendNoCodeModeBeforeTheProbe() {
         let model = makeModel()
         model.mode = .standard
         model.selection = .stored("a")
@@ -1181,7 +1218,7 @@ final class CreateSessionModelTests: XCTestCase {
         let request = model.continueRequest(for: stored)
 
         XCTAssertEqual(request.ui, "chat")
-        XCTAssertEqual(request.claude_options?.code_mode, false, "the agent refuses it in the chat view")
+        XCTAssertEqual(request.claude_options?.code_mode, false, "an older agent refuses it in the chat view")
         XCTAssertEqual(model.autoScanClaudeOptions().code_mode, false)
     }
 

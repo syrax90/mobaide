@@ -78,13 +78,13 @@ async def test_get_version(client) -> None:
         "fs": {"dirs": True, "windows_paths": sys.platform == "win32"},
         "agent_settings": {"keep_awake": True, "antigravity_key": True},
         "chat": {
-            "claude": {"resume": True, "live": False},
-            "codex": {"resume": True, "live": sys.platform != "win32"},
-            "opencode": {"resume": True, "live": False},
-            "copilot": {"resume": True, "live": False},
-            "cursor": {"resume": True, "live": False},
-            "junie": {"resume": True, "live": False},
-            "pi": {"resume": True, "live": False},
+            "claude": {"resume": True, "live": False, "code_mode": True},
+            "codex": {"resume": True, "live": sys.platform != "win32", "code_mode": False},
+            "opencode": {"resume": True, "live": False, "code_mode": True},
+            "copilot": {"resume": True, "live": False, "code_mode": False},
+            "cursor": {"resume": True, "live": False, "code_mode": False},
+            "junie": {"resume": True, "live": False, "code_mode": False},
+            "pi": {"resume": True, "live": False, "code_mode": True},
         },
     }
     # The signed manifest body now travels inline over the relay WebSocket

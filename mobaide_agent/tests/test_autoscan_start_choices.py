@@ -331,26 +331,28 @@ class _OldCodeModeAgent(_Agent):
 
     def __init__(self) -> None:
         super().__init__(installed=True)
-        self.checked = 0
+        self.checks: list[dict[str, object]] = []
 
-    async def check_code_mode(self, target) -> None:  # noqa: ANN001
-        self.checked += 1
+    async def check_code_mode(self, target, **kwargs) -> None:  # noqa: ANN001
+        self.checks.append(kwargs)
         raise ValueError("Code Mode needs Pi 1.1.0 or later.")
 
 
 @pytest.mark.parametrize(
-    ("cli", "wire", "refused"),
+    ("cli", "wire", "checked"),
     [
-        pytest.param("pi", {"pi_options": {"code_mode": True}}, True, id="pi-code-mode"),
-        pytest.param("pi", {"pi_options": {"code_mode": False}}, False, id="pi-off"),
-        pytest.param("claude", {"claude_options": {"code_mode": True}, "ui": "terminal"}, True,
-                     id="claude-terminal"),
-        # A Claude chat ignores Code Mode, so its version does not matter.
-        pytest.param("claude", {"claude_options": {"code_mode": True}, "ui": "chat"}, False,
-                     id="claude-chat"),
+        pytest.param("pi", {"pi_options": {"code_mode": True}}, {}, id="pi-code-mode"),
+        pytest.param("pi", {"pi_options": {"code_mode": False}}, None, id="pi-off"),
+        pytest.param("claude", {"claude_options": {"code_mode": True}, "ui": "terminal"},
+                     {"chat": False}, id="claude-terminal"),
+        # A Claude chat runs Code Mode too, from a later Claude Code.
+        pytest.param("claude", {"claude_options": {"code_mode": True}, "ui": "chat"},
+                     {"chat": True}, id="claude-chat"),
+        pytest.param("claude", {"claude_options": {"code_mode": False}, "ui": "chat"}, None,
+                     id="claude-chat-off"),
     ],
 )
-async def test_code_mode_on_a_too_old_agent_refuses_the_start(tmp_path, cli, wire, refused):
+async def test_code_mode_on_a_too_old_agent_refuses_the_start(tmp_path, cli, wire, checked):
     store = _make_store(tmp_path)
     agent = _OldCodeModeAgent()
     chat = _ChatSessions({cli: _ChatAgent(True)})
@@ -366,13 +368,14 @@ async def test_code_mode_on_a_too_old_agent_refuses_the_start(tmp_path, cli, wir
     # As the router does: Claude's launch options travel on their own.
     claude = request.claude_options.to_options() if request.claude_options else None
 
-    if refused:
+    if checked is not None:
         with pytest.raises(AutoScanSourceError, match="Code Mode needs"):
             await mgr.start("alpha", client_options=claude, request=request.to_start())
         assert mgr.get("alpha") is None
+        assert agent.checks == [checked]
     else:
         await mgr.start("alpha", client_options=claude, request=request.to_start())
-        assert agent.checked == 0
+        assert agent.checks == []
     # The choice is remembered either way, so the wizard shows it again.
     assert _saved(store)[f"{cli}_options"]["code_mode"] is wire[f"{cli}_options"]["code_mode"]
 

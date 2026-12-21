@@ -16,7 +16,11 @@
  */
 import type { components } from '../../../api/generated/agent';
 import type { WorkspaceSummary } from '../../../api/workspaceRepository';
-import type { AutoScanCapability, ChatSupport } from '../../../protocol/dto/agentVersion';
+import {
+  chatCodeMode,
+  type AutoScanCapability,
+  type ChatSupport,
+} from '../../../protocol/dto/agentVersion';
 import type { AutoScanFilter } from '../../../protocol/dto/workspaces';
 import { isAutoScanAgentId } from '../../../autoscan/autoscanDisplay';
 import type { ChatStoredSession } from '../../../protocol/dto/chatSessions';
@@ -185,8 +189,8 @@ function placement({ state, workspace, worktreeBase }: BuildContext): Placement 
 }
 
 /**
- * `codeMode` is passed by the caller: Claude Code has it in the terminal UI
- * only, and Continue and an older agent's Auto Scan never send it.
+ * `codeMode` is passed by the caller: an older agent's Auto Scan never sends
+ * it, and a chat sends it only when the agent's chat honours it.
  */
 function claudeOptions(
   bucket: ClaudeBucket,
@@ -336,7 +340,7 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
           branchName: place.branchName,
           baseBranch: place.baseBranch,
         },
-        state.claude.codeMode && !chat,
+        state.claude.codeMode && (!chat || chatCodeMode(context.chat)),
       ),
       // Managed CLIs carry worktree intent inside their own options block; the
       // top-level flag is only read on the shell path.
@@ -503,7 +507,14 @@ export function buildResumeRequest(
                 ? { cli: 'junie', junie_options: junieOptions(state.junie, noWorktree) }
                 : kind === 'pi'
                   ? { cli: 'pi', pi_options: piOptions(state.pi, noWorktree) }
-                  : { cli: 'claude', claude_options: claudeOptions(state.claude, noWorktree) };
+                  : {
+                      cli: 'claude',
+                      claude_options: claudeOptions(
+                        state.claude,
+                        noWorktree,
+                        state.claude.codeMode && chatCodeMode(context.chat),
+                      ),
+                    };
   return {
     project_name: sameFolder ? workspace.name : undefined,
     cwd: sameFolder ? undefined : stored.cwd,
@@ -703,7 +714,9 @@ export function buildStartScanRequest(context: BuildContext): StartScanRequest |
       ? {
           claude_options: scanClaudeOptions(
             state.autoScan,
-            state.autoScan.codeMode && autoScanUi(state, context.autoScanChat) === 'terminal',
+            state.autoScan.codeMode &&
+              (autoScanUi(state, context.autoScanChat) === 'terminal' ||
+                chatCodeMode(context.autoScanChat)),
           ),
         }
       : scanAgentOptions(state, cli, context.codexAutoReview === true)),

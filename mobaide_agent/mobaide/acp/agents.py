@@ -30,7 +30,7 @@ from mobaide.core.antigravity_auth import (
     GeminiKeyError,
 )
 from mobaide.core.codex_auth import codex_login_with_api_key, sanitize_codex_output
-from mobaide.core.claude_launcher import CLAUDE_SESSION_PRESET_ENV
+from mobaide.core.claude_launcher import CLAUDE_SESSION_PRESET_ENV, CODE_MODE_ENV
 from mobaide.core.hook_settings import HOOK_TOKEN_ENV
 from mobaide.core.host_path import which_first
 from mobaide.core.pi_launcher import PI_CODE_MODE_ARGS
@@ -295,6 +295,11 @@ class ChatLaunchPlan:
     # Agent SDK options for claude-agent-acp, sent as
     # ``_meta.claudeCode.options`` with ``session/new`` and ``session/load``.
     claude_sdk_options: Mapping[str, Any] = field(default_factory=dict)
+    # Claude Code Mode: the agent's hooks must not refuse a tool call when
+    # they fail.
+    hooks_fail_open: bool = False
+    # Merged into ``claude_sdk_options["settings"]`` for ``session/load`` only.
+    load_settings: Mapping[str, Any] = field(default_factory=dict)
     # Declare ``clientCapabilities.subagents``: the agent reports its
     # subagents as child sessions (see :mod:`.subagents`). Only for an agent
     # whose child traffic the chat routes; others keep the flat tool calls.
@@ -323,6 +328,8 @@ class ChatAgentSpec(Protocol):
     kind: str
     display_name: str
     supports_resume: bool
+    # A chat session honours the ``code_mode`` launch option.
+    supports_code_mode: bool
     # Sessions stay live with the agent's own apps on the PC.
     live_sessions: bool
     # ``session/list`` ignores its ``cwd`` filter: the catalog filters.
@@ -777,6 +784,7 @@ class _ChatSpecBase:
     kind = ""
     display_name = ""
     supports_resume = True
+    supports_code_mode = False
     live_sessions = False
     lists_all_folders = False
     lists_real_folder = False
@@ -908,6 +916,7 @@ class ClaudeChatSpec(_AdapterSpec):
 
     kind = "claude"
     display_name = "Claude Code"
+    supports_code_mode = True
     adapter = CLAUDE_ADAPTER
     command_env = CLAUDE_ACP_COMMAND_ENV
 
@@ -944,9 +953,18 @@ class ClaudeChatSpec(_AdapterSpec):
 
     async def prepare(self, target: LaunchTarget, options: ClaudeOptions) -> ChatLaunchPlan:
         self._launch(os.environ)  # fail before the launcher creates a worktree
-        # Claude Code offers Code Mode in its terminal UI only.
-        options = replace(options, code_mode=False)
-        spec = await self._launcher.build(target, options, session_id=None)
+        fake = self.uses_fake_agent()
+        if options.code_mode and not fake:
+            await self._launcher.check_code_mode(target, chat=True)
+        # A load keeps a stored session in the mode it started in only with
+        # Code Mode on: Claude Code never adds it to a session that started
+        # without it, and drops it for good from one loaded without it.
+        keeps_code_mode = not fake and await self._launcher.chat_code_mode_known(target)
+        # Through the Agent SDK, Claude Code reads the Code Mode switch only
+        # from the launch's own settings (below), not from the environment.
+        spec = await self._launcher.build(
+            target, replace(options, code_mode=False), session_id=None,
+        )
         env = self._adapter_env(spec.env)
         argv, ensure = self._launch(env)
         hook_endpoint = None if self.uses_fake_agent() else self._launcher.hook_endpoint
@@ -973,8 +991,9 @@ class ClaudeChatSpec(_AdapterSpec):
                 self._claude_bin(), spec.env, fake=self.uses_fake_agent()
             ),
             hook_port=hook_endpoint[0] if hook_endpoint is not None else None,
-            # With no terminal, Claude Code writes the log to ~/.claude/debug/.
-            claude_sdk_options={"debug": True} if options.debug else {},
+            claude_sdk_options=_claude_sdk_options(options),
+            hooks_fail_open=options.code_mode or keeps_code_mode,
+            load_settings=_code_mode_settings() if keeps_code_mode else {},
             subagents=True,
             fork_at_answer=True,
         )
@@ -984,6 +1003,21 @@ class ClaudeChatSpec(_AdapterSpec):
             return self._launcher.resolve_binary()
         except CliBinaryNotFoundError:
             return None
+
+
+def _claude_sdk_options(options: ClaudeOptions) -> dict[str, Any]:
+    sdk_options: dict[str, Any] = {}
+    if options.debug:
+        # With no terminal, Claude Code writes the log to ~/.claude/debug/.
+        sdk_options["debug"] = True
+    if options.code_mode:
+        sdk_options["settings"] = _code_mode_settings()
+    return sdk_options
+
+
+def _code_mode_settings() -> dict[str, Any]:
+    # A "0" in the user's settings.json or managed settings still wins.
+    return {"env": {CODE_MODE_ENV: "1"}}
 
 
 class CodexChatSpec(_AdapterSpec):
@@ -1309,6 +1343,7 @@ class OpenCodeChatSpec(_ChatSpecBase):
 
     kind = "opencode"
     display_name = "OpenCode"
+    supports_code_mode = True
     command_env = OPENCODE_ACP_COMMAND_ENV
     fake_flavor = "opencode"
 
@@ -1633,6 +1668,7 @@ class PiChatSpec(_ChatSpecBase):
 
     kind = "pi"
     display_name = "Pi"
+    supports_code_mode = True
     command_env = PI_ACP_COMMAND_ENV
     fake_flavor = "pi"
 
@@ -1982,6 +2018,7 @@ def build_chat_capabilities(specs: Mapping[str, ChatAgentSpec]) -> dict[str, dic
                 caps[kind] = {
                     "resume": spec.supports_resume,
                     "live": bool(getattr(spec, "live_sessions", False)),
+                    "code_mode": bool(getattr(spec, "supports_code_mode", False)),
                 }
         except Exception:
             continue

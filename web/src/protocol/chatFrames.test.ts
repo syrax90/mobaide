@@ -509,8 +509,18 @@ describe('chat capability', () => {
   it('reads capabilities.chat', () => {
     const withChat = versions.cases.find((entry) => entry.name === 'chat_capability');
     const info = agentVersionSchema.parse(withChat?.wire);
-    expect(chatSupport(info, 'claude')).toEqual({ kind: 'available', resume: true, live: false });
-    expect(chatSupport(info, 'codex')).toEqual({ kind: 'available', resume: true, live: true });
+    expect(chatSupport(info, 'claude')).toEqual({
+      kind: 'available',
+      resume: true,
+      live: false,
+      codeMode: true,
+    });
+    expect(chatSupport(info, 'codex')).toEqual({
+      kind: 'available',
+      resume: true,
+      live: true,
+      codeMode: false,
+    });
     expect(chatSupport(info, 'antigravity')).toEqual({ kind: 'unavailable' });
     expect(chatSupport(agentVersionSchema.parse({ ...info, capabilities: {} }), 'claude')).toEqual({
       kind: 'outdated',
