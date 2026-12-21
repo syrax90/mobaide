@@ -312,14 +312,17 @@ async def list_worktree_bases(
     manager: WorktreeManager,
     *,
     last_used: str | None,
+    refresh: bool = False,
 ) -> WorktreeBasesResponse:
     """Local and remote-tracking branches a new worktree can start from.
 
     ``default`` comes first, then every other ref newest tip first. The
     remotes are fetched first so branches pushed since the last fetch are
     offered; offline, the cached remote-tracking refs are listed.
+    ``refresh`` is the picker's Refresh: it fetches even when a recent fetch
+    would be reused.
     """
-    await manager.refresh_remotes(workspace_root)
+    fetched = await manager.refresh_remotes(workspace_root, force=refresh)
     tips, remote_refs = await _ref_tips(workspace_root)
     remotes = await _remote_names(workspace_root)
     refs: list[WorktreeBaseRef] = []
@@ -352,6 +355,7 @@ async def list_worktree_bases(
         default=default,
         last_used=last_used if last_used in known else None,
         refs=refs,
+        fetch_failed=not fetched,
     )
 
 

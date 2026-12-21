@@ -2767,7 +2767,7 @@ Additive delta within proto-v7 (2026-11-09, choose the branch a new session's wo
 * ``default`` is the repository's default branch: ``origin/HEAD`` first, then ``origin/<MAIN_BRANCH>``, then the local ``<MAIN_BRANCH>`` (agent setting, default ``main``). ``null`` when none exists; the agent then branches from ``HEAD``.
 * ``last_used`` is the ``base_branch`` of the last worktree session created in this workspace, from any client. It is stored in the agent's ``projects.json`` (never in the public workspace row) and follows a rename. ``null`` when unset or when that ref no longer exists.
 * ``default`` and ``last_used`` are always ``null`` or a ``ref`` present in ``refs``.
-* The route first runs a best-effort ``git fetch --all --prune`` (no sign-in prompt, 10 s limit, 60 s backoff after a timeout, one shared fetch per repo, a fetch younger than 30 s is reused). Offline, it lists the cached refs, so the reply can take up to about 10 s on a slow remote. Errors are the workspace-git ones: ``404`` unknown workspace, ``400`` not a git repository, then the session git vocabulary.
+* The route first runs a best-effort ``git fetch --all --prune`` (no sign-in prompt, 10 s limit, 60 s backoff after a timeout, one shared fetch per repo, a fetch younger than 30 s is reused; ``?refresh=true`` skips the reuse and the backoff, see *Delta 2026-12-21: base-branch Refresh*). Offline, it lists the cached refs, so the reply can take up to about 10 s on a slow remote. Errors are the workspace-git ones: ``404`` unknown workspace, ``400`` not a git repository, then the session git vocabulary.
 
 Clients preselect ``last_used``, then ``default``, then nothing (the agent's own default).
 
@@ -2787,6 +2787,21 @@ Clients preselect ``last_used``, then ``default``, then nothing (the agent's own
 ``GET /api/version`` ``capabilities.git`` gains ``"worktree_base": true`` (both transports). Clients show the base-branch picker only behind it.
 
 Golden fixtures: new ``tests/protocol_fixtures/dto/agent/WorktreeBasesResponse.json``; the ``full`` cases of ``ClaudeOptionsModel``, ``CodexOptionsModel``, ``AntigravityOptionsModel`` and ``CreateSessionRequest`` gain ``base_branch``.
+
+### Delta 2026-12-21: base-branch Refresh
+
+No version change: one additive query parameter and one additive response field on ``GET /api/projects/{name}/git/worktree-bases`` (both transports). ``central_server`` is untouched.
+
+| Where | Change |
+|-------|--------|
+| Query ``refresh`` | ``bool``, default ``false``. ``true`` runs the remotes fetch even when a fetch younger than 30 s would be reused or the 60 s backoff after a timeout would skip it. A fetch that is already running for the repo is joined, not started twice (git's ref locks would fail the second one). The 10 s limit and the wait stay the same. A value that is not a boolean answers ``422`` on both transports. |
+| ``WorktreeBasesResponse.fetch_failed`` | ``bool``, default ``false``. ``true`` when the fetch behind this reply failed, timed out, was skipped by the backoff, or was still running when the reply was built. ``git fetch --all`` fails when any one remote fails, so the ``kind: "remote"`` refs of at least one remote are then those of its last successful fetch. A reused fetch reports its own outcome. |
+
+* Clients show a Refresh button in the open base-branch picker: the sheet header on Android, the sheet toolbar on iOS, next to the filter on web. It sends ``refresh=true``, keeps the shown list until the answer, then replaces it. A pick that the new list no longer has falls back to ``last_used``, then ``default``.
+* The picker shows a one-line notice when ``fetch_failed`` is ``true`` ("Couldn't fetch all remotes. Remote branches may be out of date.") or when the Refresh request itself failed ("Couldn't refresh branches. Showing the previous list.").
+* Older agents ignore ``refresh``, so Refresh reloads the list with the 30 s reuse, and never send ``fetch_failed``, which clients read as ``false``.
+
+Golden fixtures: ``tests/protocol_fixtures/dto/agent/WorktreeBasesResponse.json`` carries ``fetch_failed`` in every case and gains a ``fetch_failed`` case with ``true``.
 
 ### Delta 2026-11-08: Codex chat sessions, live Codex sessions, Send now
 

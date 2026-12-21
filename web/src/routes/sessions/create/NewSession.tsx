@@ -340,6 +340,20 @@ export function NewSession() {
     queryFn: () => listWorktreeBases(resolvedAgentId, worktreeBaseWorkspace ?? ''),
     enabled: resolvedAgentId !== '' && worktreeBaseWorkspace !== null,
   });
+  // The picker's Refresh: the agent fetches the remotes even if it fetched
+  // moments ago, and its answer replaces the cached list of that workspace.
+  const refreshBases = useMutation({
+    mutationFn: async ({ agentId, workspaceName }: { agentId: string; workspaceName: string }) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.worktreeBases(agentId, workspaceName) });
+      return listWorktreeBases(agentId, workspaceName, true);
+    },
+    onSuccess: (data, { agentId, workspaceName }) => {
+      queryClient.setQueryData(queryKeys.worktreeBases(agentId, workspaceName), data);
+    },
+  });
+  const refreshIsCurrent =
+    refreshBases.variables?.agentId === resolvedAgentId &&
+    refreshBases.variables.workspaceName === worktreeBaseWorkspace;
   // A failed refetch keeps the last good list usable.
   const worktreeBases: WorktreeBasesView = {
     status:
@@ -349,8 +363,19 @@ export function NewSession() {
           ? 'error'
           : 'loading',
     bases: worktreeBasesQuery.data,
+    refreshing: refreshIsCurrent && refreshBases.isPending,
+    // A later reload of the list (a `git.changed`) answers for the failed refresh.
+    refreshFailed:
+      refreshIsCurrent &&
+      refreshBases.isError &&
+      worktreeBasesQuery.dataUpdatedAt < refreshBases.submittedAt,
     retry: () => {
       void worktreeBasesQuery.refetch();
+    },
+    refresh: () => {
+      // A Refresh still running for another workspace or agent must not block this one.
+      if (worktreeBaseWorkspace === null || (refreshIsCurrent && refreshBases.isPending)) return;
+      refreshBases.mutate({ agentId: resolvedAgentId, workspaceName: worktreeBaseWorkspace });
     },
   };
 

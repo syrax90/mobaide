@@ -173,9 +173,11 @@ struct AgentAPI: Sendable {
         return try await execute(method: "GET", url: "\(try await base())/api/projects/\(name)/git/items?remote=true")
     }
 
-    func getWorktreeBases(workspaceName: String) async throws -> WorktreeBasesResponse {
+    /// `refresh` makes the agent fetch the remotes even when it fetched moments ago.
+    func getWorktreeBases(workspaceName: String, refresh: Bool = false) async throws -> WorktreeBasesResponse {
         let name = Self.encodePathSegment(workspaceName)
-        return try await execute(method: "GET", url: "\(try await base())/api/projects/\(name)/git/worktree-bases")
+        let query = refresh ? "?refresh=true" : ""
+        return try await execute(method: "GET", url: "\(try await base())/api/projects/\(name)/git/worktree-bases\(query)")
     }
 
     func createGitBranch(workspaceName: String, request: GitBranchCreateRequest) async throws -> GitBranchResponse {

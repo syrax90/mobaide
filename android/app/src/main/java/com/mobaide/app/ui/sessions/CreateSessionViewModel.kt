@@ -208,7 +208,12 @@ sealed interface WorkspaceSelection {
 sealed interface BaseBranchesLoad {
     data object Idle : BaseBranchesLoad
     data object Loading : BaseBranchesLoad
-    data class Loaded(val response: WorktreeBasesResponse) : BaseBranchesLoad
+    /** [refreshing]: the sheet's Refresh is running; [refreshFailed]: it did not answer. */
+    data class Loaded(
+        val response: WorktreeBasesResponse,
+        val refreshing: Boolean = false,
+        val refreshFailed: Boolean = false,
+    ) : BaseBranchesLoad
     data object Failed : BaseBranchesLoad
 }
 
@@ -1106,8 +1111,11 @@ class CreateSessionViewModel @Inject constructor(
             // Refs moved on the agent: refresh a list already on screen.
             gitRepository.changed.collect { name ->
                 val state = _uiState.value
+                val loaded = state.baseBranches as? BaseBranchesLoad.Loaded
+                // A running Refresh answers with these refs too; reloading would cancel it.
                 if (name == state.baseBranchesWorkspace &&
-                    state.baseBranches is BaseBranchesLoad.Loaded &&
+                    loaded != null &&
+                    !loaded.refreshing &&
                     state.showBaseBranchPicker
                 ) {
                     loadBaseBranches(name, silent = true)
@@ -2359,6 +2367,16 @@ class CreateSessionViewModel @Inject constructor(
 
     fun retryBaseBranches() = ensureBaseBranches(force = true)
 
+    /** The sheet's Refresh: the agent fetches the remotes even if it fetched moments ago. */
+    fun refreshBaseBranches() {
+        val state = _uiState.value
+        val loaded = state.baseBranches as? BaseBranchesLoad.Loaded ?: return
+        val workspace = state.baseBranchesWorkspace ?: return
+        if (loaded.refreshing || !state.showBaseBranchPicker || workspace != state.selectedWorkspaceName) return
+        _uiState.update { it.copy(baseBranches = loaded.copy(refreshing = true, refreshFailed = false)) }
+        loadBaseBranches(workspace, silent = true, refresh = true)
+    }
+
     private var baseBranchesJob: Job? = null
 
     /** Load the base-branch list once the picker shows, unless it is loaded or loading already. */
@@ -2372,8 +2390,11 @@ class CreateSessionViewModel @Inject constructor(
         loadBaseBranches(workspace, silent = false)
     }
 
-    /** [silent] keeps the shown list while it reloads and keeps it on a failure. */
-    private fun loadBaseBranches(workspace: String, silent: Boolean) {
+    /**
+     * [silent] keeps the shown list while it reloads and keeps it on a failure.
+     * [refresh] is the sheet's Refresh: a failure is shown on the kept list.
+     */
+    private fun loadBaseBranches(workspace: String, silent: Boolean, refresh: Boolean = false) {
         baseBranchesJob?.cancel()
         if (!silent) {
             _uiState.update {
@@ -2382,7 +2403,7 @@ class CreateSessionViewModel @Inject constructor(
         }
         baseBranchesJob = viewModelScope.launch {
             val response = try {
-                gitRepository.worktreeBases(workspace)
+                gitRepository.worktreeBases(workspace, refresh)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -2400,6 +2421,9 @@ class CreateSessionViewModel @Inject constructor(
                             baseBranchPicked = keepPick,
                         )
                     }
+                    refresh -> (state.baseBranches as? BaseBranchesLoad.Loaded)
+                        ?.let { state.copy(baseBranches = it.copy(refreshing = false, refreshFailed = true)) }
+                        ?: state
                     silent -> state
                     else -> state.copy(baseBranches = BaseBranchesLoad.Failed)
                 }

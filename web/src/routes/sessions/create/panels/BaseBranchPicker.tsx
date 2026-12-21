@@ -18,6 +18,12 @@ export interface BaseBranchPickerProps {
   value: string | null;
   onChange: (ref: string | null) => void;
   onRetry: () => void;
+  /** The Refresh button's request is running; the list stays until it answers. */
+  refreshing: boolean;
+  /** Why the list may be out of date, shown in the open panel. */
+  notice: string | null;
+  /** Makes the agent fetch the remotes even if it fetched moments ago. */
+  onRefresh: () => void;
 }
 
 /** Repositories can carry hundreds of branches; the filter narrows past this. */
@@ -38,7 +44,8 @@ interface Row {
  * with a filter input (an ARIA 1.2 combobox) over a listbox of refs. In flow
  * rather than floating, like `PathField`'s suggestions, so no scroll box clips
  * it. Keys in the filter: ↓/↑ move, Enter picks, Escape closes back to the
- * button; leaving the picker with Tab or a click closes it too.
+ * button; leaving the picker with Tab or a click closes it too. Refresh sits
+ * beside the filter and keeps the panel open while the agent fetches.
  */
 export function BaseBranchPicker({
   status,
@@ -46,6 +53,9 @@ export function BaseBranchPicker({
   value,
   onChange,
   onRetry,
+  refreshing,
+  notice,
+  onRefresh,
 }: BaseBranchPickerProps) {
   const id = useId();
   const labelId = `${id}-label`;
@@ -183,30 +193,59 @@ export function BaseBranchPicker({
       </button>
       {isOpen && (
         <div className="base-branch-panel">
-          <input
-            ref={filterRef}
-            className="field-input"
-            type="text"
-            role="combobox"
-            aria-label="Filter branches"
-            aria-autocomplete="list"
-            aria-expanded="true"
-            aria-controls={listId}
-            aria-activedescendant={
-              activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined
-            }
-            autoComplete="off"
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            placeholder="Filter branches"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setActive(0);
-            }}
-            onKeyDown={onFilterKeyDown}
-          />
+          <div className="base-branch-filter-row">
+            <input
+              ref={filterRef}
+              className="field-input"
+              type="text"
+              role="combobox"
+              aria-label="Filter branches"
+              aria-autocomplete="list"
+              aria-expanded="true"
+              aria-controls={listId}
+              aria-activedescendant={
+                activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined
+              }
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder="Filter branches"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setActive(0);
+              }}
+              onKeyDown={onFilterKeyDown}
+            />
+            {/* aria-disabled, not disabled: a disabled button drops its focus,
+                and that blur would close the panel. */}
+            <button
+              type="button"
+              className="button base-branch-refresh"
+              aria-disabled={refreshing}
+              // Keeps focus in the filter input.
+              onMouseDown={(event) => {
+                event.preventDefault();
+              }}
+              onClick={() => {
+                if (!refreshing) onRefresh();
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  closeToTrigger();
+                }
+              }}
+            >
+              {refreshing ? "Refreshing…" : "Refresh"}
+            </button>
+          </div>
+          {notice !== null && (
+            <p className="field-error" role="status">
+              {notice}
+            </p>
+          )}
           <ul
             id={listId}
             role="listbox"

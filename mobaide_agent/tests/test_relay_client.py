@@ -3427,6 +3427,47 @@ class TestProxyWorktreeBases:
         assert result == {"status": 200, "body": resp.model_dump()}
         assert mock_list.await_args.kwargs["last_used"] == "origin/dev"
 
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [(None, False), ({"refresh": "true"}, True), ({"refresh": "false"}, False)],
+    )
+    async def test_get_worktree_bases_forwards_the_parsed_refresh_flag(
+        self, client, mock_app_state, tmp_path, query, expected,
+    ):
+        from mobaide.agent.git.models import WorktreeBasesResponse
+
+        self._wire(mock_app_state, tmp_path)
+        resp = WorktreeBasesResponse(
+            default=None, last_used=None, refs=[], fetch_failed=True,
+        )
+        with patch(
+            "mobaide.relay.client.list_worktree_bases",
+            new=AsyncMock(return_value=resp),
+        ) as mock_list:
+            result = await client._dispatch_proxy(
+                "GET", "/api/projects/proj/git/worktree-bases", None, query, AsyncMock(),
+            )
+
+        assert result["status"] == 200
+        assert result["body"]["fetch_failed"] is True
+        assert mock_list.await_args.kwargs["refresh"] is expected
+
+    async def test_get_worktree_bases_rejects_a_non_boolean_refresh_flag_with_422(
+        self, client, mock_app_state, tmp_path,
+    ):
+        self._wire(mock_app_state, tmp_path)
+        with patch(
+            "mobaide.relay.client.list_worktree_bases", new=AsyncMock(),
+        ) as mock_list:
+            result = await client._dispatch_proxy(
+                "GET", "/api/projects/proj/git/worktree-bases", None,
+                {"refresh": "maybe"}, AsyncMock(),
+            )
+
+        assert result["status"] == 422
+        assert isinstance(result["body"]["detail"], list)
+        mock_list.assert_not_awaited()
+
     def _wire(self, mock_app_state, tmp_path) -> None:
         (tmp_path / ".git").mkdir(exist_ok=True)
         workspace = MagicMock()

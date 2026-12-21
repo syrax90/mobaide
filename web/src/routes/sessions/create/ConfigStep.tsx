@@ -30,7 +30,7 @@ import { chatAgentKind, terminalUiOf, usesChatView, type ChatAgentKind } from '.
 import { autoScanAgentOptions, autoScanBlocker, autoScanSources } from './autoScanSetup';
 import type { AutoScanSourcesView } from './useAutoScanSources';
 import type { AutoScanTemplatesView } from './useAutoScanTemplates';
-import { effectiveWorktreeBase } from './worktreeBase';
+import { effectiveWorktreeBase, worktreeBaseNotice } from './worktreeBase';
 import {
   addDirsError,
   isCustomMode,
@@ -44,7 +44,12 @@ import {
 export interface WorktreeBasesView {
   status: BaseBranchStatus;
   bases: WorktreeBases | undefined;
+  /** The picker's Refresh is running; `bases` stays shown until it answers. */
+  refreshing: boolean;
+  /** The last Refresh failed; `bases` is the list from before it. */
+  refreshFailed: boolean;
   retry: () => void;
+  refresh: () => void;
 }
 
 interface ConfigStepProps {
@@ -196,6 +201,11 @@ export function ConfigStep({
           },
           onRetry: () => {
             worktreeBases?.retry();
+          },
+          refreshing: worktreeBases?.refreshing ?? false,
+          notice: worktreeBaseNotice(worktreeBases?.bases, worktreeBases?.refreshFailed ?? false),
+          onRefresh: () => {
+            worktreeBases?.refresh();
           },
         }
       : null;

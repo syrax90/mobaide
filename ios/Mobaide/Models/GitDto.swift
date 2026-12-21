@@ -141,21 +141,39 @@ struct WorktreeBaseRef: Codable, Equatable, Sendable {
 
 /// `GET /api/projects/{name}/git/worktree-bases`. `default` comes first in
 /// `refs`, the rest newest first; `default` and `last_used` are nil or a `ref`
-/// present in `refs`.
+/// present in `refs`. `fetch_failed`: the agent could not fetch the remotes,
+/// so the remote branches are those of its last successful fetch.
 struct WorktreeBasesResponse: Codable, Equatable, Sendable {
     let `default`: String?
     let last_used: String?
     let refs: [WorktreeBaseRef]
+    let fetch_failed: Bool
 
-    init(default: String? = nil, last_used: String? = nil, refs: [WorktreeBaseRef] = []) {
+    init(
+        default: String? = nil,
+        last_used: String? = nil,
+        refs: [WorktreeBaseRef] = [],
+        fetch_failed: Bool = false
+    ) {
         self.default = `default`
         self.last_used = last_used
         self.refs = refs
+        self.fetch_failed = fetch_failed
     }
 
     /// The ref the picker starts on: the workspace's last base, then the
     /// repository default, then nil (the agent's own default).
     var preselected: String? { last_used ?? self.default }
+}
+
+extension WorktreeBasesResponse {
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.default = try container.decodeIfPresent(String.self, forKey: .default)
+        last_used = try container.decodeIfPresent(String.self, forKey: .last_used)
+        refs = try container.decode([WorktreeBaseRef].self, forKey: .refs)
+        fetch_failed = try container.decodeIfPresent(Bool.self, forKey: .fetch_failed) ?? false
+    }
 }
 
 struct GitDeleteItem: Codable, Equatable, Sendable {

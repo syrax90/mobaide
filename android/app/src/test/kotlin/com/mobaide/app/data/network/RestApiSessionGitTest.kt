@@ -115,6 +115,18 @@ class RestApiSessionGitTest {
     private val okBody = """{"ok":true}"""
 
     @Test
+    fun getWorktreeBases_sendsRefreshOnlyWhenAsked_andReadsFetchFailed() = runTest {
+        val (api, captured) = newApi("""{"default":null,"last_used":null,"refs":[],"fetch_failed":true}""")
+
+        assertTrue(api.getWorktreeBases("alpha", refresh = true).fetch_failed)
+        assertEquals("/api/projects/alpha/git/worktree-bases", captured.captured.url.encodedPath)
+        assertEquals("true", captured.captured.url.queryParameter("refresh"))
+
+        api.getWorktreeBases("alpha")
+        assertNull(captured.captured.url.encodedQuery)
+    }
+
+    @Test
     fun getSessionGitStatus_forwardsTheEtag() = runTest {
         val (api, captured) = newApi(statusBody)
 

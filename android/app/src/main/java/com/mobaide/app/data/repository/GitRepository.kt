@@ -181,8 +181,8 @@ class GitRepository(
     suspend fun listGitItems(workspaceName: String): List<GitItem> =
         restApi.getGitItems(workspaceName).items
 
-    suspend fun worktreeBases(workspaceName: String): WorktreeBasesResponse =
-        restApi.getWorktreeBases(workspaceName)
+    suspend fun worktreeBases(workspaceName: String, refresh: Boolean = false): WorktreeBasesResponse =
+        restApi.getWorktreeBases(workspaceName, refresh)
 
     /**
      * Batch delete. With [useJobs] (`capabilities.git.delete_jobs`) the batch

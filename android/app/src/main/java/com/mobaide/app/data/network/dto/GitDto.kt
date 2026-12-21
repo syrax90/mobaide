@@ -93,13 +93,15 @@ data class WorktreeBaseRef(
 /**
  * `GET /api/projects/{name}/git/worktree-bases`. [default] comes first in
  * [refs], the rest newest first; [default] and [last_used] are null or a ref
- * present in [refs].
+ * present in [refs]. [fetch_failed]: the agent could not fetch the remotes,
+ * so the remote branches are those of its last successful fetch.
  */
 @Serializable
 data class WorktreeBasesResponse(
     val default: String? = null,
     val last_used: String? = null,
     val refs: List<WorktreeBaseRef> = emptyList(),
+    val fetch_failed: Boolean = false,
 )
 
 @Serializable

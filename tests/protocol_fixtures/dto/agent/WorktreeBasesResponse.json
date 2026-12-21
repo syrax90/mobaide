@@ -25,7 +25,8 @@
             "subject": null,
             "committed_at": null
           }
-        ]
+        ],
+        "fetch_failed": false
       },
       "decoded_canonical": {
         "default": "origin/main",
@@ -47,7 +48,8 @@
             "ref": "wip/local",
             "kind": "local"
           }
-        ]
+        ],
+        "fetch_failed": false
       }
     },
     {
@@ -55,10 +57,40 @@
       "wire": {
         "default": null,
         "last_used": null,
-        "refs": []
+        "refs": [],
+        "fetch_failed": false
       },
       "decoded_canonical": {
-        "refs": []
+        "refs": [],
+        "fetch_failed": false
+      }
+    },
+    {
+      "name": "fetch_failed",
+      "wire": {
+        "default": "origin/main",
+        "last_used": null,
+        "refs": [
+          {
+            "ref": "origin/main",
+            "kind": "remote",
+            "subject": "Merge pull request #12",
+            "committed_at": "2026-11-08T10:15:00+00:00"
+          }
+        ],
+        "fetch_failed": true
+      },
+      "decoded_canonical": {
+        "default": "origin/main",
+        "refs": [
+          {
+            "ref": "origin/main",
+            "kind": "remote",
+            "subject": "Merge pull request #12",
+            "committed_at": "2026-11-08T10:15:00+00:00"
+          }
+        ],
+        "fetch_failed": true
       }
     }
   ]
