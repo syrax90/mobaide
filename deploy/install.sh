@@ -1426,6 +1426,9 @@ EOF
     install_systemd_uninstall_helper
     systemctl daemon-reload
     systemctl enable mobaide-agent
+    # A unit that crash-looped into start-limit-hit refuses even a manual
+    # start until its start-rate counter is flushed.
+    systemctl reset-failed mobaide-agent 2>/dev/null || true
     systemctl restart mobaide-agent
     if [ -f /etc/systemd/system/mobaide-agent-uninstall.path ]; then
         systemctl enable --now mobaide-agent-uninstall.path
@@ -1470,6 +1473,8 @@ if cd -P -- "\$PREFIX" 2>/dev/null && [ "\$(pwd -P)" = "\$PREFIX" ]; then
         agent.out.log agent.err.log users.json projects.json acp-adapters \\
         junie-trusted-folders.json autoscan_templates.json autoscan_templates.json.bak \\
         custom_agent_types.json custom_agent_types.json.bak \\
+        agent_settings.json terminal_size.json \\
+        antigravity-gemini-key antigravity-key-settings.json \\
         secure_channel voice voice-fake voice-cleanup voice-cleanup-cursor python
     cd /
     rmdir -- "\$PREFIX" 2>/dev/null || true

@@ -29,6 +29,9 @@ from mobaide.agent.self_uninstall import (
     remove_voice_files,
     uninstall,
 )
+from mobaide.agent.settings.service import SETTINGS_FILE_NAME
+from mobaide.core.antigravity_auth import KEY_FILE_NAME, KEY_SETTINGS_FILE_NAME
+from mobaide.core.terminal_size import TERMINAL_SIZE_FILE_NAME
 from mobaide.launcher import __main__ as launcher
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -81,6 +84,16 @@ def _make_install(prefix: Path) -> Path:
     )
     (prefix / "autoscan_templates.json").write_text("[]", encoding="utf-8")
     (prefix / "autoscan_templates.json.bak").write_text("{not json", encoding="utf-8")
+    # Named by the modules that write them, so a renamed state file that
+    # PREFIX_ENTRIES misses shows up here.
+    (prefix / SETTINGS_FILE_NAME).write_text("{}", encoding="utf-8")
+    (prefix / TERMINAL_SIZE_FILE_NAME).write_text(
+        '{"rows": 40, "cols": 120}', encoding="utf-8"
+    )
+    (prefix / KEY_FILE_NAME).write_text("AIza-test-key\n", encoding="utf-8")
+    (prefix / KEY_SETTINGS_FILE_NAME).write_text(
+        '{"modelProvider": "gemini"}', encoding="utf-8"
+    )
     (prefix / "secure_channel").mkdir()
     (prefix / "secure_channel" / "agent_key.json").write_text("{}", encoding="utf-8")
     _make_voice_root(prefix / "voice")
