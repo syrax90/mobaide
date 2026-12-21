@@ -33,7 +33,7 @@ data class ClaudeScanOptionsDto(
     @EncodeDefault val debug: Boolean = false,
     // null leaves Claude Code's view alone.
     @EncodeDefault val focus_mode: Boolean? = null,
-    // Terminal UI only: the agent ignores it in a chat scan.
+    // A chat scan ignores it on an agent without capabilities.chat.claude.code_mode.
     @EncodeDefault val code_mode: Boolean = false,
 )
 

@@ -63,7 +63,7 @@ export function ResetPassword() {
       useToastStore
         .getState()
         .show('Password updated. Sign in with your new password.', 'success');
-      void navigate('/login', { replace: true });
+      void navigate({ pathname: '/login', search: location.search }, { replace: true });
     } catch (cause) {
       setError(resetPasswordMessage(cause));
       if (shouldClearCode(cause)) setCode('');
@@ -100,7 +100,7 @@ export function ResetPassword() {
   };
 
   if (email === null) {
-    return <Navigate to="/forgot-password" replace />;
+    return <Navigate to={{ pathname: '/forgot-password', search: location.search }} replace />;
   }
 
   return (
@@ -151,7 +151,7 @@ export function ResetPassword() {
       </button>
 
       <p className="auth-footer">
-        <Link to="/login">Back to sign in</Link>
+        <Link to={{ pathname: '/login', search: location.search }}>Back to sign in</Link>
       </p>
     </div>
   );

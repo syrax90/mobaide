@@ -106,15 +106,11 @@ class UserEventBus @Inject constructor(
                 when (state) {
                     SessionManager.AuthState.Unauthenticated -> {
                         stop()
-                        // Account boundary: every logout/account-switch path
-                        // funnels through this state, so the account-scoped
-                        // caches are dropped here (not on IncompatibleServer,
-                        // which is an upgrade gate — the identity persists).
-                        // In-flight shortcut/custom-type requests that resolve
-                        // after this are discarded by those repositories'
-                        // owner guards; TemplatesRepository has no guard yet,
-                        // so a template request resolving after logout can
-                        // transiently repopulate its cache.
+                        // Account boundary: every sign-out or account switch
+                        // passes here, so the account caches drop here, not on
+                        // IncompatibleServer (the identity stays). Owner guards
+                        // discard in-flight answers that land later.
+                        agentRepository.clear()
                         templatesRepository.clear()
                         shortcutsRepository.clear()
                         customAgentTypesRepository.clear()

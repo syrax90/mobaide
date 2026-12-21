@@ -505,6 +505,106 @@ class TestClaimRepair:
         assert prior_owner["id"] != new_user["id"]
 
 
+class TestClaimThatLosesTheNonce:
+    """A claim that loses the nonce CAS to a concurrent claim (double tap,
+    client retry) answers 410 and leaves the agent's credentials alone."""
+
+    async def _agent_count(self, db) -> int:
+        cursor = await db.conn.execute("SELECT COUNT(*) FROM agents")
+        return (await cursor.fetchone())[0]
+
+    async def test_a_losing_re_pair_keeps_the_agent_token(
+        self, client, qr_app, api_auth_headers, registered_agent, monkeypatch
+    ):
+        agent_id, original_raw = registered_agent
+        db = qr_app.state.db
+        init_resp = await client.post(
+            "/api/pairing/initiate",
+            json={"hostname": "h", "current_agent_id": agent_id},
+        )
+        nonce = init_resp.json()["nonce"]
+        real_claim = db.claim_pairing_nonce_by_hash
+
+        async def winner_claims_first(**kwargs):
+            # The concurrent claim lands its CAS first; it rotates nothing
+            # here, so the agent's stored token is still the original.
+            assert await real_claim(
+                **{**kwargs, "claimed_token_raw": "winner-token"}
+            )
+            return await real_claim(**kwargs)
+
+        monkeypatch.setattr(db, "claim_pairing_nonce_by_hash", winner_claims_first)
+
+        resp = await client.post(
+            "/api/pairing/claim",
+            json={
+                "nonce": nonce,
+                "trust_key_fp": compute_trust_key_fp(qr_app.state._test_pub_b64),
+                "mobile_device_id": _CLAIM_DEV_UUID,
+            },
+            headers=api_auth_headers,
+        )
+
+        assert resp.status_code == 410
+        assert await db.verify_agent_token(agent_id, original_raw) is True
+        assert await self._agent_count(db) == 1
+
+    async def test_a_losing_first_pair_leaves_no_agent_row(
+        self, client, qr_app, api_auth_headers, monkeypatch
+    ):
+        db = qr_app.state.db
+        nonce = await TestClaim._initiate_nonce(self, client)
+        before = await self._agent_count(db)
+
+        async def lose(**_kwargs):
+            return False
+
+        monkeypatch.setattr(db, "claim_pairing_nonce_by_hash", lose)
+
+        resp = await client.post(
+            "/api/pairing/claim",
+            json={
+                "nonce": nonce,
+                "trust_key_fp": compute_trust_key_fp(qr_app.state._test_pub_b64),
+                "mobile_device_id": _CLAIM_DEV_UUID,
+            },
+            headers=api_auth_headers,
+        )
+
+        assert resp.status_code == 410
+        assert await self._agent_count(db) == before
+
+    async def test_a_winning_re_pair_stores_the_pushed_token(
+        self, client, qr_app, api_auth_headers, registered_agent
+    ):
+        agent_id, original_raw = registered_agent
+        db = qr_app.state.db
+        init_resp = await client.post(
+            "/api/pairing/initiate",
+            json={"hostname": "h", "current_agent_id": agent_id},
+        )
+        nonce = init_resp.json()["nonce"]
+        queue = await qr_app.state.pairing_ws_registry.register_waiter(
+            hash_pairing_nonce(nonce)
+        )
+
+        resp = await client.post(
+            "/api/pairing/claim",
+            json={
+                "nonce": nonce,
+                "trust_key_fp": compute_trust_key_fp(qr_app.state._test_pub_b64),
+                "mobile_device_id": _CLAIM_DEV_UUID,
+            },
+            headers=api_auth_headers,
+        )
+
+        assert resp.status_code == 200
+        push = json.loads((await queue.get()).decode("utf-8"))
+        assert push["agent_id"] == agent_id
+        assert await db.verify_agent_token(agent_id, push["agent_token"]) is True
+        assert await db.verify_agent_token(agent_id, original_raw) is False
+
+
 class TestClaimWsDispatch:
     async def test_claim_dispatches_signed_payload_when_waiter_registered(
         self, client, qr_app, api_auth_headers

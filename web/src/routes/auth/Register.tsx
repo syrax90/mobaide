@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { Link, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { useServerInfo } from '../../api/useServerInfo';
 import {
   loginWithApple,
@@ -27,6 +27,7 @@ interface RegisterForm {
 
 export function Register() {
   const navigate = useNavigate();
+  const { search } = useLocation();
   const afterAuth = useAfterAuth();
   const { data: serverInfo } = useServerInfo();
   const [error, setError] = useState<string | null>(null);
@@ -38,7 +39,7 @@ export function Register() {
 
   const settle = (outcome: AuthOutcome) => {
     if (outcome.kind === 'verificationRequired') {
-      void navigate('/verify-email', { state: { email: outcome.email } });
+      void navigate({ pathname: '/verify-email', search }, { state: { email: outcome.email } });
       return;
     }
     afterAuth(outcome.session);
@@ -159,7 +160,7 @@ export function Register() {
       )}
 
       <p className="auth-footer">
-        Already have an account? <Link to="/login">Sign in</Link>
+        Already have an account? <Link to={{ pathname: '/login', search }}>Sign in</Link>
       </p>
     </div>
   );

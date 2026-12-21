@@ -283,6 +283,76 @@ class WorkspacesViewModelTest {
     }
 
     @Test
+    fun swipeDelete_withStaleRowCopy_undoRecreatesTheCurrentSettings() = runTest {
+        // The swipe callback can hold the row's copy from before an edit; the
+        // UNDO snapshot and its POST must carry the settings the list shows now.
+        val f = newFixture()
+        advanceUntilIdle()
+        f.workspacesFlow.value = listOf(
+            workspace("alpha", order = 1, path = "/b", has_linear_key = true, conda_env = "ml"),
+            workspace("beta", order = 0),
+        )
+        advanceUntilIdle()
+        coEvery { f.workspacesRepo.deleteWorkspace("alpha") } just Runs
+        val bodySlot = slot<WorkspaceWrite>()
+        coEvery { f.workspacesRepo.createWorkspace(capture(bodySlot)) } returns workspace("alpha", path = "/b")
+
+        f.vm.events.test {
+            f.vm.onSwipeDelete(workspace("alpha", order = 1, path = "/a"))
+            advanceUntilIdle()
+            val snapshot = (awaitItem() as WorkspacesUiEvent.DeletedWithUndo).snapshot
+            assertEquals("/b", snapshot.path)
+            assertEquals("ml", snapshot.conda_env)
+            assertTrue(snapshot.has_linear_key)
+
+            f.vm.undoDelete(snapshot)
+            advanceUntilIdle()
+            assertEquals(WorkspacesUiEvent.LinearKeyReminder, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals("/b", bodySlot.captured.path)
+        assertEquals("ml", bodySlot.captured.conda_env)
+    }
+
+    @Test
+    fun swipeDelete_onBusyWorkspace_withStaleRowCopy_pendsTheCurrentEntry() = runTest {
+        val f = newFixture()
+        f.workspacesFlow.value = listOf(workspace("alpha", order = 1, path = "/b"))
+        f.scansFlow.value = listOf(
+            AutoScanInstanceDto(
+                workspace_name = "alpha",
+                status = "running",
+                started_at = 0.0,
+                last_activity_at = 0.0,
+            )
+        )
+        advanceUntilIdle()
+
+        f.vm.onSwipeDelete(workspace("alpha", order = 1, path = "/a"))
+        advanceUntilIdle()
+
+        assertEquals("/b", f.vm.uiState.value.pendingDelete?.path)
+        coVerify(exactly = 0) { f.workspacesRepo.deleteWorkspace(any()) }
+    }
+
+    @Test
+    fun swipeDelete_ofWorkspaceMissingFromList_snapshotsThePassedCopy() = runTest {
+        val f = newFixture()
+        advanceUntilIdle()
+        coEvery { f.workspacesRepo.deleteWorkspace("gamma") } just Runs
+
+        f.vm.events.test {
+            f.vm.onSwipeDelete(workspace("gamma", path = "/g"))
+            advanceUntilIdle()
+            val snapshot = (awaitItem() as WorkspacesUiEvent.DeletedWithUndo).snapshot
+            assertEquals("gamma", snapshot.name)
+            assertEquals("/g", snapshot.path)
+            cancelAndIgnoreRemainingEvents()
+        }
+        coVerify(exactly = 1) { f.workspacesRepo.deleteWorkspace("gamma") }
+    }
+
+    @Test
     fun undoDelete_callsCreateWorkspace() = runTest {
         val f = newFixture()
         advanceUntilIdle()

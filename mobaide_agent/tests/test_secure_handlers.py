@@ -720,6 +720,33 @@ class TestStreams:
         fanout.unsubscribe.assert_called_once_with(output)
         assert agent.tunnel.plaintext == []
 
+    async def test_output_that_the_replay_holds_is_not_sent_again_after_it(
+        self, agent, mock_session_manager, monkeypatch
+    ):
+        """The fan-out hands an event over after the ring got its bytes: the
+        event of the replay's last output can still reach a new connection."""
+        from mobaide.agent.ws import session_io
+
+        session = AsyncMock()
+        session.session_id = "s1"
+        session.state = SessionState.RUNNING
+        session.pid = 42
+        session.output_seq = 2
+        session.iter_ring_chunks = MagicMock(side_effect=lambda: iter([b"hello ", b"world"]))
+        mock_session_manager.get_session = AsyncMock(return_value=session)
+        fanout = MagicMock()
+        output: asyncio.Queue = asyncio.Queue()
+        output.put_nowait(SessionEvent(event_type="output", session_id="s1", data=b"world", seq=2))
+        output.put_nowait(SessionEvent(event_type="output", session_id="s1", data=b"live", seq=3))
+        fanout.subscribe.return_value = output
+        monkeypatch.setattr(session_io, "ensure_fanout", lambda _state, _session: fanout)
+
+        device = await agent.enrolled_device("c1", Purpose.SESSION_IO, session_id="s1")
+        while await device.receive() != FRAME_REPLAY_END:
+            pass
+
+        assert await device.receive() == FRAME_OUTPUT + b"live"
+
     async def test_with_no_plaintext_listener_live_output_goes_to_the_secure_connection_only(
         self, agent, mock_session_manager, monkeypatch
     ):

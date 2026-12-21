@@ -1435,8 +1435,7 @@ private fun StandardConfigSection(
         onAppendSystemPromptChange = viewModel::setClaudeAppendSystemPrompt,
         chatView = state.claudeUsesChat,
         leadingContent = {
-            // Like Focus view: Code Mode is a terminal option, so the chat view hides it.
-            if (!state.claudeUsesChat) {
+            if (!state.claudeUsesChat || state.claudeChatCodeMode) {
                 CodeModeToggle(
                     checked = state.claudeCodeMode,
                     hint = CLAUDE_CODE_MODE_HINT,
@@ -1507,8 +1506,8 @@ private fun AdvancedSection(content: @Composable () -> Unit) {
 
 internal const val CLAUDE_CODE_MODE_HINT =
     "Experimental. Claude writes JavaScript that makes several tool calls in one step. " +
-        "Terminal only. Claude Code asks you to confirm until you accept; " +
-        "turn Code Mode off here to stop the question."
+        "In the terminal, Claude Code asks you to confirm until you accept; " +
+        "turn Code Mode off here to stop the question. A continued chat keeps the mode it started in."
 internal const val OPENCODE_CODE_MODE_HINT =
     "OpenCode 2 calls MCP tools from JavaScript, several in one step. " +
         "Turn it off to have the model call each tool directly."
@@ -2524,6 +2523,9 @@ private fun WorktreeBranchFields(
         BaseBranchSheet(
             response = loaded.response,
             selected = state.baseBranch,
+            refreshing = loaded.refreshing,
+            notice = baseBranchNotice(loaded),
+            onRefresh = viewModel::refreshBaseBranches,
             onSelect = viewModel::selectBaseBranch,
             onDismiss = { basePickerOpen = false },
         )
@@ -2615,7 +2617,7 @@ internal fun AutoScanClaudeOptions(
         onAppendSystemPromptChange = viewModel::setAutoScanClaudeAppendSystemPrompt,
         chatView = state.autoScanUi == AUTO_SCAN_UI_CHAT,
         leadingContent = {
-            if (state.autoScanUi != AUTO_SCAN_UI_CHAT) {
+            if (state.autoScanUi != AUTO_SCAN_UI_CHAT || state.claudeChatCodeMode) {
                 CodeModeToggle(
                     checked = state.autoScanClaudeCodeMode,
                     hint = CLAUDE_CODE_MODE_HINT,

@@ -15,10 +15,6 @@ struct SecureDevicesSection: View {
         _model = State(initialValue: SecureDevicesModel(container: container))
     }
 
-    private var isOnline: Bool {
-        model.agentId.flatMap { container.agentRepository.agent(id: $0)?.online } ?? false
-    }
-
     var body: some View {
         if model.isSecured {
             Section {
@@ -27,7 +23,7 @@ struct SecureDevicesSection: View {
                 PixelSectionHeader(SecureDevicesCopy.header)
             }
             .pixelFormSection()
-            .task(id: isOnline) { await model.load() }
+            .task { await model.observeOnline(container.agentRepository.agents()) }
             .task { await model.observeChanges(container.agentEventBus.events()) }
             .alert(
                 SecureDevicesCopy.removeTitle,

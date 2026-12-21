@@ -12,6 +12,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -218,5 +219,54 @@ class TemplatesViewModelTest {
         // The dialog dismissal happens BEFORE the network call so the user
         // never sees a stuck modal — guard that here.
         assertNull(vm.uiState.value.deleteTarget)
+    }
+
+    // ---- saveFromEditor: in-flight guard ---------------------------------------
+
+    @Test
+    fun saveFromEditor_whileSaveInFlight_secondTapIsIgnored() = runTest {
+        val fx = newFixture()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { fx.repo.createTemplate(any(), any()) } coAnswers {
+            gate.await()
+            template("t-new")
+        }
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        vm.openCreateEditor()
+
+        // Two taps on Save before the first request returns.
+        vm.saveFromEditor("name", "body")
+        vm.saveFromEditor("name", "body")
+        runCurrent()
+        assertTrue(vm.uiState.value.isSaving)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { fx.repo.createTemplate("name", "body") }
+        assertFalse(vm.uiState.value.isSaving)
+        assertEquals(EditorState.Hidden, vm.uiState.value.editorState)
+    }
+
+    @Test
+    fun saveFromEditor_onFailure_clearsIsSaving_soRetryReachesRepository() = runTest {
+        val fx = newFixture()
+        coEvery { fx.repo.createTemplate(any(), any()) } throws RuntimeException("boom")
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        vm.openCreateEditor()
+
+        vm.saveFromEditor("name", "body")
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isSaving)
+
+        coEvery { fx.repo.createTemplate(any(), any()) } returns template("t-new")
+        vm.saveFromEditor("name", "body")
+        advanceUntilIdle()
+
+        coVerify(exactly = 2) { fx.repo.createTemplate("name", "body") }
+        assertFalse(vm.uiState.value.isSaving)
+        assertEquals(EditorState.Hidden, vm.uiState.value.editorState)
     }
 }

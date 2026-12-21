@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import AsyncMock
 
@@ -103,6 +104,7 @@ class TestAuthenticateExtensions:
             "manifest_signature": "abc",
         }))
         await client._authenticate(ws)
+        await asyncio.gather(*client._manifest_tasks)
 
         assert captured == [(body, "abc", "0.4.0")]
 
@@ -119,6 +121,7 @@ class TestAuthenticateExtensions:
             "manifest_signature": "s",
         }))
         await client._authenticate(ws)
+        await asyncio.gather(*client._manifest_tasks)
 
 
 class TestAgentManifestUpdateControl:
@@ -155,8 +158,101 @@ class TestAgentManifestUpdateControl:
             "manifest_signature": "sig7",
         }
         await client._handle_control(json.dumps(ctrl).encode(), ws)
+        await asyncio.gather(*client._manifest_tasks)
 
         assert captured == [(body, "sig7", "0.7.0")]
+
+
+class _SlowManifestCallback:
+    """Manifest callback stand-in that holds until ``opened`` is set, the way
+    ``updater.consider_manifest`` does while it stages a release."""
+
+    def __init__(self) -> None:
+        self.opened = asyncio.Event()
+        self.entered: list[object] = []
+        self.finished: list[object] = []
+        self.cancelled = 0
+
+    async def __call__(self, body, signature, version) -> None:
+        self.entered.append(version)
+        try:
+            await self.opened.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        self.finished.append(version)
+
+
+class TestManifestDispatchRunsAside:
+    """Staging a release takes minutes; awaited on the tunnel reader or in the
+    handshake it froze session input, the pings and every other request."""
+
+    @pytest.fixture
+    async def slow(self, client):
+        cb = _SlowManifestCallback()
+        client.set_manifest_update_callback(cb)
+        yield cb
+        cb.opened.set()
+        await client.stop()
+
+    async def test_a_slow_manifest_update_does_not_hold_up_the_tunnel_reader(
+        self, client, slow,
+    ):
+        body = {"version": "0.8.0"}
+        ctrl = {
+            "type": "agent_manifest_update",
+            "version": "0.8.0",
+            "manifest_body": body,
+            "manifest_signature": "sig8",
+        }
+        await asyncio.wait_for(
+            client._handle_control(json.dumps(ctrl).encode(), AsyncMock()), 1,
+        )
+
+        assert client.latest_manifest == {
+            "version": "0.8.0", "manifest_body": body, "manifest_signature": "sig8",
+        }
+        await asyncio.sleep(0)
+        assert (slow.entered, slow.finished) == (["0.8.0"], [])
+
+        slow.opened.set()
+        await asyncio.gather(*client._manifest_tasks)
+        assert slow.finished == ["0.8.0"]
+
+    async def test_a_slow_manifest_in_auth_ok_does_not_hold_up_the_handshake(
+        self, client, slow,
+    ):
+        ws = AsyncMock()
+        ws.recv = AsyncMock(return_value=json.dumps({
+            "type": "auth_ok",
+            "latest_agent_version": "0.9.0",
+            "manifest_body": {"version": "0.9.0"},
+            "manifest_signature": "sig9",
+        }))
+        await asyncio.wait_for(client._authenticate(ws), 1)
+
+        assert client.latest_manifest["version"] == "0.9.0"
+        await asyncio.sleep(0)
+        assert (slow.entered, slow.finished) == (["0.9.0"], [])
+
+    async def test_stop_cancels_an_in_flight_manifest_update(self, client, slow):
+        ctrl = {
+            "type": "agent_manifest_update",
+            "version": "1.0.0",
+            "manifest_body": {"version": "1.0.0"},
+            "manifest_signature": "s",
+        }
+        await asyncio.wait_for(
+            client._handle_control(json.dumps(ctrl).encode(), AsyncMock()), 1,
+        )
+        await asyncio.sleep(0)
+        assert slow.entered == ["1.0.0"]
+        tasks = set(client._manifest_tasks)
+
+        await client.stop()
+        await asyncio.wait(tasks, timeout=1)
+
+        assert (slow.cancelled, slow.finished) == (1, [])
 
 
 class TestUnknownControlTelemetry:

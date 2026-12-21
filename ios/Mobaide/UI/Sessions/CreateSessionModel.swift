@@ -215,8 +215,8 @@ final class CreateSessionModel {
     /// Off by default: a Claude Code session opens in the chat view whenever
     /// the agent can run it.
     var terminalUI = false
-    /// Claude Code's experimental Code Mode. It runs in the terminal UI only,
-    /// so it also opens the session there.
+    /// Claude Code's experimental Code Mode. The chat view sends it only when
+    /// the agent's chat honours it (`claudeChatCodeMode`).
     var claudeCodeMode = false
     /// `capabilities.chat.claude`; nil until the probe answers, and chat is
     /// then assumed available (the agent decides).
@@ -360,6 +360,10 @@ final class CreateSessionModel {
     private(set) var baseBranch: String?
     /// Set once the user picks, so a later list load does not overwrite it.
     private var baseBranchPicked = false
+    /// The picker's Refresh is running; the shown list stays until it answers.
+    private(set) var worktreeBasesRefreshing = false
+    /// The last Refresh did not answer; the previous list is still shown.
+    private(set) var worktreeBasesRefreshFailed = false
     private var worktreeBasesLoadedFor: String?
     private var worktreeBasesGeneration = 0
 
@@ -467,6 +471,9 @@ final class CreateSessionModel {
 
     /// The Claude Code session will open in the chat view.
     var claudeUsesChat: Bool { !terminalUI && !chatUnavailable }
+
+    /// The agent's Claude chat honours Code Mode; an older agent refuses it there.
+    var claudeChatCodeMode: Bool { chatCapability?.codeMode == true }
 
     var chatUnavailableReason: String? { Self.chatUnavailableReason(chatCapability) }
 
@@ -1150,6 +1157,8 @@ final class CreateSessionModel {
         worktreeBasesGeneration += 1
         let generation = worktreeBasesGeneration
         worktreeBases = .loading
+        worktreeBasesRefreshing = false
+        worktreeBasesRefreshFailed = false
         do {
             let response = try await agentAPI.getWorktreeBases(workspaceName: name)
             guard generation == worktreeBasesGeneration else { return }
@@ -1165,6 +1174,41 @@ final class CreateSessionModel {
                 worktreeBases = .failed
             }
         }
+    }
+
+    /// The picker's Refresh: the agent fetches the remotes even if it fetched
+    /// moments ago. A pick the new list no longer has falls back to the preselection.
+    func refreshWorktreeBases() async {
+        guard showsBaseBranchPicker, let name = Self.storedName(selection),
+              case .loaded = worktreeBases, !worktreeBasesRefreshing else { return }
+        worktreeBasesGeneration += 1
+        let generation = worktreeBasesGeneration
+        worktreeBasesRefreshing = true
+        worktreeBasesRefreshFailed = false
+        do {
+            let response = try await agentAPI.getWorktreeBases(workspaceName: name, refresh: true)
+            guard generation == worktreeBasesGeneration else { return }
+            worktreeBasesRefreshing = false
+            worktreeBases = .loaded(response)
+            let pickKept = baseBranchPicked
+                && (baseBranch == nil || response.refs.contains { $0.ref == baseBranch })
+            if !pickKept {
+                baseBranch = response.preselected
+                baseBranchPicked = false
+            }
+        } catch {
+            guard generation == worktreeBasesGeneration else { return }
+            worktreeBasesRefreshing = false
+            worktreeBasesRefreshFailed = true
+        }
+    }
+
+    /// Why the picker's list may be out of date, or nil when it is current.
+    var worktreeBasesNotice: String? {
+        guard case .loaded(let bases) = worktreeBases else { return nil }
+        if worktreeBasesRefreshFailed { return "Couldn't refresh branches. Showing the previous list." }
+        if bases.fetch_failed { return "Couldn't fetch all remotes. Remote branches may be out of date." }
+        return nil
     }
 
     func pickBaseBranch(_ ref: String?) {
@@ -1183,6 +1227,8 @@ final class CreateSessionModel {
         worktreeBasesGeneration += 1
         worktreeBasesLoadedFor = nil
         worktreeBases = .idle
+        worktreeBasesRefreshing = false
+        worktreeBasesRefreshFailed = false
         baseBranch = nil
         baseBranchPicked = false
     }
@@ -1707,7 +1753,7 @@ final class CreateSessionModel {
             focus_mode: autoScanFocusMode,
             // The older-agent panel has no Code Mode toggle.
             code_mode: autoScanSetup.isAvailable && autoScanSetup.claudeCodeMode
-                && autoScanSetup.effectiveSessionView == .terminal
+                && autoScanSetup.claudeCodeModeOffered
         )
     }
 
@@ -1807,7 +1853,7 @@ final class CreateSessionModel {
                     worktree: effectiveWorktree,
                     branchName: effectiveBranch,
                     baseBranch: effectiveBase,
-                    codeMode: claudeCodeMode && !claudeUsesChat
+                    codeMode: claudeCodeMode && (!claudeUsesChat || claudeChatCodeMode)
                 ),
                 ui: claudeUsesChat ? "chat" : "terminal"
             )
@@ -1891,8 +1937,8 @@ final class CreateSessionModel {
         }
     }
 
-    /// `codeMode` comes from the caller: Claude Code has it in the terminal UI
-    /// only, so Continue (always the chat view) never sends it.
+    /// `codeMode` comes from the caller: a chat sends it only when the agent's
+    /// chat honours it.
     private func claudeOptions(
         worktree: Bool,
         branchName: String?,
@@ -2120,7 +2166,11 @@ final class CreateSessionModel {
             cwd: cwd,
             workspace_name: workspaceName,
             cli: "claude",
-            claude_options: claudeOptions(worktree: false, branchName: nil),
+            claude_options: claudeOptions(
+                worktree: false,
+                branchName: nil,
+                codeMode: claudeCodeMode && claudeChatCodeMode
+            ),
             ui: "chat",
             chat_resume_id: stored.session_id
         )

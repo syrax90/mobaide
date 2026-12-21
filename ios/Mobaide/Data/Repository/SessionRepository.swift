@@ -77,10 +77,14 @@ final class SessionRepository {
             }
         }
         // Only a full authoritative snapshot sets the flag; any non-connected
-        // bus state clears it.
+        // bus state clears it. The stream buffers every state while the
+        // events task runs apart, so a `.connecting` read after the bus is
+        // back up is stale: clearing then would undo the snapshot that
+        // followed it (Android's conflated StateFlow never delivers it).
         let connectionStream = agentEventBus.connectionStates()
-        connectionSubscription = Task { [weak self] in
+        connectionSubscription = Task { [weak self, agentEventBus] in
             for await state in connectionStream where state != .connected {
+                guard agentEventBus.currentConnectionState != .connected else { continue }
                 await self?.setSynced(false)
             }
         }
@@ -150,7 +154,9 @@ final class SessionRepository {
     }
 
     func createSession(_ request: CreateSessionRequest) async throws -> SessionResponse {
+        let epoch = computerEpoch
         let response = try await agentAPI.createSession(request)
+        guard epoch == computerEpoch else { return response }
         // Publish the created session before the caller navigates into its
         // terminal: the terminal screen resolves the session kind (per-kind
         // control keys) from `currentSessions`, and the bus `sessions.changed`
@@ -169,9 +175,11 @@ final class SessionRepository {
     /// Opens the terminal session that installs the GitHub CLI or signs it in
     /// for Auto Scan, published like a created session.
     func createGitHubSetupSession(workspaceName: String, action: GitHubSetupAction) async throws -> SessionResponse {
+        let epoch = computerEpoch
         let response = try await agentAPI.startGitHubSetup(
             GitHubSetupRequest(workspace_name: workspaceName, action: action)
         )
+        guard epoch == computerEpoch else { return response }
         upsert(response)
         return response
     }

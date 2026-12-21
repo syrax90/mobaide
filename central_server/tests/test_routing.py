@@ -7,11 +7,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from central_server.relay import routing as routing_mod
 from central_server.relay.envelope import CH_CONTROL, decode
 from central_server.relay.routing import (
     MobileClient,
     RoutingTable,
     UserClient,
+    safe_send_reason_and_close,
     try_enqueue_control,
 )
 
@@ -436,3 +438,189 @@ class TestDisconnectDevice:
         assert await routing.disconnect_device("u1", "dev-1") == 1
         assert "u1" not in routing._user_clients
         assert await routing.disconnect_device("ghost", "dev-1") == 0
+
+
+class _StalledWs:
+    """A peer that stopped reading: each send and close waits until released,
+    as uvicorn's waits on a paused transport, then records the call."""
+
+    def __init__(self) -> None:
+        self.release = asyncio.Event()
+        self.events: list[tuple[str, object]] = []
+
+    async def send_bytes(self, data: bytes) -> None:
+        await self.release.wait()
+        self.events.append(("bytes", data))
+
+    async def send_text(self, data: str) -> None:
+        await self.release.wait()
+        self.events.append(("text", data))
+
+    async def close(self, code: int, reason: str) -> None:
+        await self.release.wait()
+        self.events.append(("close", (code, reason)))
+
+
+async def _until_closed(ws: _RecordingWs | _StalledWs) -> None:
+    for _ in range(200):
+        if any(kind == "close" for kind, _ in ws.events):
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the healthy socket was never closed")
+
+
+class TestStalledPeer:
+    """A peer that stopped reading holds a send or a close until TCP gives
+    up. A disconnect waits for it only up to a bound, the frames still go out
+    once the peer reads again, and the admin disconnects close their sockets
+    side by side, so one such peer delays none of the others."""
+
+    async def test_the_caller_returns_at_the_bound_and_the_frames_go_out_later(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(routing_mod, "_SEND_CLOSE_TIMEOUT_S", 0.01)
+        stalled = _StalledWs()
+
+        await asyncio.wait_for(
+            safe_send_reason_and_close(stalled, 4010, "admin_revoked"), 1.0
+        )
+        assert stalled.events == []
+
+        # The peer reads again: a close cancelled at the bound would leave a
+        # revoked device with a live socket and no routing entry.
+        stalled.release.set()
+        await _until_closed(stalled)
+        assert stalled.events == [
+            ("text", json.dumps({"reason": "admin_revoked"})),
+            ("close", (4010, "admin_revoked")),
+        ]
+
+    async def test_a_failed_send_still_lets_the_close_go_out(self):
+        ws = _RecordingWs()
+
+        async def failed_send(data: str) -> None:
+            raise RuntimeError("socket already gone")
+
+        ws.send_text = failed_send
+
+        await safe_send_reason_and_close(ws, 4010, "admin_revoked")
+
+        assert ws.events == [("close", (4010, "admin_revoked"))]
+
+    async def test_disconnect_user_closes_the_others_while_one_peer_stalls(
+        self, routing: RoutingTable
+    ):
+        # Two of each, so set order cannot put every healthy socket first.
+        stalled = [_StalledWs(), _StalledWs()]
+        healthy = [_RecordingWs(), _RecordingWs()]
+        for n, ws in enumerate([*stalled, *healthy]):
+            routing.register_user_client(
+                "u1", UserClient(user_id="u1", device_id=f"log-{n}", websocket=ws)
+            )
+
+        task = asyncio.create_task(routing.disconnect_user("u1"))
+        for ws in healthy:
+            await _until_closed(ws)
+
+        assert not task.done()
+        assert "u1" not in routing._user_clients
+        for ws in stalled:
+            ws.release.set()
+        assert await asyncio.wait_for(task, 1.0) == 4
+        for ws in (*stalled, *healthy):
+            assert ws.events == [
+                ("text", json.dumps({"reason": "admin_revoked"})),
+                ("close", (4010, "admin_revoked")),
+            ]
+
+    async def test_disconnect_device_closes_the_others_while_one_peer_stalls(
+        self, routing: RoutingTable
+    ):
+        stalled, healthy_mobile, healthy_user = (
+            _StalledWs(), _RecordingWs(), _RecordingWs()
+        )
+        routing.register_mobile(
+            "a1", "events", MobileClient(device_id="dev-1", websocket=stalled)
+        )
+        routing.register_mobile(
+            "a2", "events",
+            MobileClient(device_id="dev-1", websocket=healthy_mobile),
+        )
+        routing.register_user_client(
+            "u1",
+            UserClient(
+                user_id="u1", device_id="log-1", websocket=healthy_user,
+                token_device_id="dev-1",
+            ),
+        )
+
+        task = asyncio.create_task(routing.disconnect_device("u1", "dev-1"))
+        await _until_closed(healthy_mobile)
+        await _until_closed(healthy_user)
+
+        assert not task.done()
+        stalled.release.set()
+        assert await asyncio.wait_for(task, 1.0) == 3
+
+    async def test_disconnect_agent_closes_the_mobiles_while_the_agent_stalls(
+        self, routing: RoutingTable
+    ):
+        agent = _StalledWs()
+        routing.register_agent("a1", agent)
+        mobile = _RecordingWs()
+        routing.register_mobile(
+            "a1", "session_io:s1", MobileClient(device_id="dev-1", websocket=mobile)
+        )
+
+        task = asyncio.create_task(
+            routing.disconnect_agent(
+                "a1",
+                agent_control={"type": "agent_uninstall"},
+                agent_reason_code="agent_uninstalled",
+            )
+        )
+        await _until_closed(mobile)
+
+        assert not task.done()
+        assert routing.is_agent_online("a1") is False
+        agent.release.set()
+        assert await asyncio.wait_for(task, 1.0) == 2
+        # The control frame still goes first on the agent socket.
+        assert [kind for kind, _ in agent.events] == ["bytes", "text", "close"]
+        assert agent.events[-1] == ("close", (4010, "agent_uninstalled"))
+
+    async def test_disconnect_agent_gives_up_on_a_stalled_control_frame(
+        self, routing: RoutingTable, monkeypatch
+    ):
+        monkeypatch.setattr(routing_mod, "_SEND_CLOSE_TIMEOUT_S", 0.01)
+        agent, mobile = _StalledWs(), _StalledWs()
+        routing.register_agent("a1", agent)
+        routing.register_mobile(
+            "a1", "events", MobileClient(device_id="dev-1", websocket=mobile)
+        )
+
+        count = await asyncio.wait_for(
+            routing.disconnect_agent(
+                "a1",
+                agent_control={"type": "agent_uninstall"},
+                agent_reason_code="agent_uninstalled",
+            ),
+            1.0,
+        )
+
+        assert count == 2
+        assert routing.is_agent_online("a1") is False
+        assert routing.get_all_mobile_for_agent("a1") == []
+        assert agent.events == mobile.events == []
+
+        # Both peers read again: every frame still goes out, in order.
+        agent.release.set()
+        mobile.release.set()
+        await _until_closed(agent)
+        await _until_closed(mobile)
+        assert [kind for kind, _ in agent.events] == ["bytes", "text", "close"]
+        assert agent.events[-1] == ("close", (4010, "agent_uninstalled"))
+        assert mobile.events == [
+            ("text", json.dumps({"reason": "admin_revoked"})),
+            ("close", (4010, "admin_revoked")),
+        ]

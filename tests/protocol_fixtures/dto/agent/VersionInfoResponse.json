@@ -105,7 +105,8 @@
         "capabilities": {
           "chat": {
             "claude": {
-              "resume": true
+              "resume": true,
+              "code_mode": true
             },
             "codex": {
               "resume": true,

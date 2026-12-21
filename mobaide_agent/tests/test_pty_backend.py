@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import errno
 import logging
+import os
 import signal
 import sys
 import time
@@ -449,3 +451,39 @@ def test_terminate_sends_the_signal_its_flags_ask_for(
     finally:
         backend.terminate(force=True)
         backend.close()
+
+
+
+@skip_if_not_linux
+@pytest.mark.parametrize(
+    "missing", ["cwd", "binary"], ids=["moved-workspace-folder", "missing-binary"],
+)
+def test_a_process_that_cannot_start_closes_both_pty_ends(
+    missing: str, tmp_path, monkeypatch,
+) -> None:
+    """Each failed start used to leave the master and the slave open for the
+    life of the agent."""
+    import pty
+
+    opened: list[int] = []
+    real_openpty = pty.openpty
+
+    def recording_openpty() -> tuple[int, int]:
+        fds = real_openpty()
+        opened.extend(fds)
+        return fds
+
+    monkeypatch.setattr(pty, "openpty", recording_openpty)
+    gone = str(tmp_path / "gone")
+    cmd = [gone] if missing == "binary" else [sys.executable, "-c", "pass"]
+    cwd = gone if missing == "cwd" else None
+    backend = LinuxPtyBackend()
+
+    with pytest.raises(FileNotFoundError):
+        backend.spawn(cmd, cwd=cwd, env=None, rows=24, cols=80)
+
+    assert len(opened) == 2
+    for fd in opened:
+        with pytest.raises(OSError) as closed:
+            os.fstat(fd)
+        assert closed.value.errno == errno.EBADF

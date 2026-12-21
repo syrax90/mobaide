@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { fakePageSignal } from '../realtime/__testing__/fakeEventTarget';
 import { fakeScheduler, settle } from '../realtime/__testing__/fakeSocket';
 import { CONNECT_TIMEOUT_MS } from '../realtime/webSocketChannel';
 import {
@@ -52,6 +53,7 @@ function harness(openSocket?: () => Promise<RequestSocketResult>) {
   const hooks: RequestSocketHooks[] = [];
   const connectFailures: { code: number; transportOpened: boolean }[] = [];
   const timers = fakeScheduler();
+  const page = fakePageSignal();
   const clock = { now: 0 };
   let ids = 0;
   const channel = new AgentRequestChannel({
@@ -67,6 +69,7 @@ function harness(openSocket?: () => Promise<RequestSocketResult>) {
     },
     now: () => clock.now,
     scheduler: timers.scheduler,
+    pageHide: page.signal,
     newRequestId: () => {
       ids += 1;
       return `id-${String(ids)}`;
@@ -92,7 +95,7 @@ function harness(openSocket?: () => Promise<RequestSocketResult>) {
     entry.fn();
   }
 
-  return { channel, sockets, hooks, connectFailures, clock, timers, open, fire };
+  return { channel, sockets, hooks, connectFailures, clock, timers, page, open, fire };
 }
 
 const GET_SESSIONS = { method: 'GET', path: '/api/sessions' } as const;
@@ -321,6 +324,40 @@ describe('AgentRequestChannel', () => {
     void h.channel.request(GET_SESSIONS);
     await settle();
     expect(h.sockets).toHaveLength(2);
+  });
+
+  it('drops a connection the relay has not accepted on pagehide, and keeps an accepted one', async () => {
+    // A page in the back/forward cache runs no timers, so the pending upgrade
+    // would hold up every socket of the next page in the tab for 240 s.
+    const h = harness();
+    const waiting = h.channel.request(GET_SESSIONS);
+    await settle();
+    const stalled = h.sockets[0];
+    if (stalled === undefined) throw new Error('no socket was created');
+
+    h.page.fire();
+
+    await expect(waiting).rejects.toBeInstanceOf(RequestChannelUnreachableError);
+    expect(stalled.closed).toBe(true);
+    expect(h.connectFailures).toEqual([{ code: 1006, transportOpened: false }]);
+    expect(h.timers.pending).toEqual([]);
+
+    // The handshake after the relay accepted has its own timers, and Chrome
+    // closes an open socket itself when it caches the page.
+    const next = h.channel.request(GET_SESSIONS);
+    await settle();
+    const accepted = h.sockets[1];
+    if (accepted === undefined) throw new Error('no second socket was created');
+    h.hooks[1]?.onTransportOpen();
+    h.page.fire();
+
+    expect(accepted.closed).toBe(false);
+    expect(h.connectFailures).toHaveLength(1);
+    accepted.onopen?.();
+    await settle();
+    expect(accepted.sent).toEqual([{ request_id: 'id-2', method: 'GET', path: '/api/sessions' }]);
+    accepted.respond({ request_id: 'id-2', status: 200, body: [] });
+    expect(await next).toEqual({ status: 200, body: [] });
   });
 
   it('lets the handshake run past the connect deadline once the relay accepted the socket', async () => {

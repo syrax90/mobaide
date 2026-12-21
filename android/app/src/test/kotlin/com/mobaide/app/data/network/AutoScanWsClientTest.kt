@@ -72,6 +72,116 @@ class AutoScanWsClientTest {
         assertEquals(0L, rfs["proj-b"]!!.jsonPrimitive.longOrNull)
     }
 
+    // ---- Replay cursor across reconnects -------------------------------------
+
+    private fun eventFrame(workspace: String, seq: Long): String =
+        """{"type":"event","project_name":"$workspace","event":{"seq":$seq,"ts":"t","type":"log",""" +
+            """"payload":{"line":"l$seq","level":"info","ansi":false}}}"""
+
+    private fun logEv(seq: Long): String =
+        """{"seq":$seq,"ts":"t","type":"log","payload":{"line":"l$seq","level":"info","ansi":false}}"""
+
+    @Test
+    fun reconnect_resendsResumeFromSeq_advancedPastEveryEventSeen() = runTest {
+        val (client, connEvents, conn) = newFixture()
+        val sent = mutableListOf<String>()
+        every { conn.send(capture(sent)) } returns true
+
+        client.connect(
+            subscribe = listOf("proj-a", "proj-b"),
+            resumeFromSeq = mapOf("proj-a" to 3L),
+        ).test {
+            connEvents.emit(WsEvent.Connected)
+            awaitItem()
+            connEvents.emit(
+                WsEvent.Message("""{"type":"snapshot","data":{"scans":[],"events":{"proj-a":[${logEv(4)}]}}}"""),
+            )
+            awaitItem()
+            connEvents.emit(WsEvent.Message(eventFrame("proj-a", 5)))
+            connEvents.emit(WsEvent.Message(eventFrame("proj-b", 2)))
+            awaitItem()
+            awaitItem()
+
+            // The socket reconnects by itself: the new config frame must carry the advanced cursor.
+            connEvents.emit(WsEvent.Disconnected)
+            awaitItem()
+            connEvents.emit(WsEvent.Connected)
+            assertEquals(AutoScanWsClient.Frame.Connected, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        assertEquals(2, sent.size)
+        val first = Json.parseToJsonElement(sent[0]).jsonObject["resume_from_seq"]!!.jsonObject
+        assertEquals(mapOf("proj-a" to 3L), first.mapValues { it.value.jsonPrimitive.longOrNull })
+        val second = Json.parseToJsonElement(sent[1]).jsonObject["resume_from_seq"]!!.jsonObject
+        assertEquals(
+            mapOf("proj-a" to 5L, "proj-b" to 2L),
+            second.mapValues { it.value.jsonPrimitive.longOrNull },
+        )
+    }
+
+    @Test
+    fun replayedLiveEvents_atOrBelowTheCursor_areDropped_perWorkspace() = runTest {
+        val (client, connEvents, _) = newFixture()
+
+        client.connect(resumeFromSeq = mapOf("proj-a" to 5L)).test {
+            connEvents.emit(WsEvent.Connected)
+            awaitItem()
+
+            connEvents.emit(WsEvent.Message(eventFrame("proj-a", 4)))
+            connEvents.emit(WsEvent.Message(eventFrame("proj-a", 5)))
+            connEvents.emit(WsEvent.Message(eventFrame("proj-a", 6)))
+            assertEquals(6L, (awaitItem() as AutoScanWsClient.Frame.Event).event.seq)
+
+            // The agent replays its ring after a reconnect: seen seqs must not come back.
+            connEvents.emit(WsEvent.Connected)
+            awaitItem()
+            connEvents.emit(WsEvent.Message(eventFrame("proj-a", 6)))
+            // Another workspace has its own cursor.
+            connEvents.emit(WsEvent.Message(eventFrame("proj-b", 1)))
+            val other = awaitItem() as AutoScanWsClient.Frame.Event
+            assertEquals("proj-b", other.event.workspaceName)
+            assertEquals(1L, other.event.seq)
+            connEvents.emit(WsEvent.Message(eventFrame("proj-a", 7)))
+            assertEquals(7L, (awaitItem() as AutoScanWsClient.Frame.Event).event.seq)
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun replayedSnapshot_dropsSeenEvents_keepsScans_andOmitsAFullyReplayedWorkspace() = runTest {
+        val (client, connEvents, _) = newFixture()
+        val scan = """{"project_name":"proj-a","status":"running","started_at":1.0,"last_activity_at":1.0}"""
+
+        client.connect().test {
+            connEvents.emit(WsEvent.Connected)
+            awaitItem()
+            connEvents.emit(
+                WsEvent.Message(
+                    """{"type":"snapshot","data":{"scans":[$scan],""" +
+                        """"events":{"proj-a":[${logEv(1)},${logEv(2)}],"proj-b":[${logEv(1)}]}}}""",
+                ),
+            )
+            val first = awaitItem() as AutoScanWsClient.Frame.Snapshot
+            assertEquals(listOf(1L, 2L), first.events["proj-a"]!!.map { it.seq })
+
+            connEvents.emit(WsEvent.Connected)
+            awaitItem()
+            connEvents.emit(
+                WsEvent.Message(
+                    """{"type":"snapshot","data":{"scans":[$scan],""" +
+                        """"events":{"proj-a":[${logEv(1)},${logEv(2)},${logEv(3)}],"proj-b":[${logEv(1)}]}}}""",
+                ),
+            )
+            val second = awaitItem() as AutoScanWsClient.Frame.Snapshot
+            assertEquals(1, second.scans.size)
+            assertEquals(listOf(3L), second.events["proj-a"]!!.map { it.seq })
+            assertEquals(setOf("proj-a"), second.events.keys)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     // ---- Frame parsing: snapshot --------------------------------------------
 
     @Test

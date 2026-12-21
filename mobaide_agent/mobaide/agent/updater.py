@@ -49,10 +49,11 @@ State machine
 * Dependencies install only at the versions and hashes of the lock file
   that the signed manifest names.
 * Managed Python: an agent that runs on the CPython that ``deploy/install.sh``
-  put under ``<prefix>/python`` builds the new release on the newer build the
-  signed manifest names (``managed_python``), after a SHA-256 check of the
-  download. Older releases keep their own tree for rollback, and the launcher
-  removes a tree once no release venv uses it. Any other Python is kept.
+  or ``deploy/install.ps1`` put under ``<prefix>/python`` builds the new
+  release on the newer build the signed manifest names (``managed_python``),
+  after a SHA-256 check of the download. Older releases keep their own tree for
+  rollback, and the launcher removes a tree once no venv uses it. Any other
+  Python is kept.
 """
 from __future__ import annotations
 
@@ -66,16 +67,19 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 import time
 import urllib.parse
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import mobaide._http as _http
+from mobaide.agent._env_writer import env_path_for_prefix, parse_env_file
 from mobaide.agent.install_paths import RELEASE_SENTINEL, is_release_complete
 from mobaide.agent.trust_store import (
     record_manifest_trust,
@@ -134,7 +138,8 @@ _SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 # The agent's own CPython (python-build-standalone) lives in
 # <prefix>/python/cpython-<version>+<build>. The download source, the
 # archive name and the ".installed" marker match install_managed_python in
-# deploy/install.sh; MOBAIDE_AGENT_PYTHON_MIRROR has the same meaning there.
+# deploy/install.sh and Install-ManagedPython in deploy/install.ps1;
+# MOBAIDE_AGENT_PYTHON_MIRROR has the same meaning there.
 MANAGED_PYTHON_MIRROR_ENV = "MOBAIDE_AGENT_PYTHON_MIRROR"
 MANAGED_PYTHON_DEFAULT_MIRROR = (
     "https://github.com/astral-sh/python-build-standalone/releases/download"
@@ -157,6 +162,7 @@ _MANAGED_PYTHON_ARCH = {
     "arm64": "aarch64",
     "aarch64": "aarch64",
 }
+_MANAGED_PYTHON_WINDOWS_ARCH = {"win-amd64": "x86_64", "win-arm64": "aarch64"}
 
 
 def _install_env() -> dict[str, str]:
@@ -327,17 +333,28 @@ class ManagedPython:
         )
 
 
+def _is_link(path: Path) -> bool:
+    """True for a symlink, and for a junction on Windows."""
+    return path.is_symlink() or path.is_junction()
+
+
+def _managed_python_interpreter(tree: Path) -> Path:
+    """The interpreter of a python-build-standalone tree."""
+    if sys.platform == "win32":
+        return tree / "python.exe"
+    return tree / "bin" / "python3"
+
+
 def _running_managed_python(layout: InstallLayout) -> tuple[tuple[int, ...], int] | None:
     """Rank of the managed Python this process runs on, or None.
 
-    None on Windows and for any interpreter outside ``<prefix>/python``. A
-    symlinked ``<prefix>/python`` also gives None: the updater never follows it.
+    None for any interpreter outside ``<prefix>/python``. A ``<prefix>/python``
+    that is a symlink or a junction also gives None: the updater never
+    follows it.
     """
-    if sys.platform == "win32":
-        return None
     root = layout.python_dir
     try:
-        if root.is_symlink() or not root.is_dir():
+        if _is_link(root) or not root.is_dir():
             return None
         base = Path(sys.base_prefix).resolve(strict=True)
         if base.parent != root.resolve(strict=True):
@@ -353,9 +370,14 @@ def _running_managed_python(layout: InstallLayout) -> tuple[tuple[int, ...], int
 def _managed_python_triple() -> str | None:
     """This computer's python-build-standalone target triple.
 
-    Mirrors ``managed_python_triple`` in deploy/install.sh. The CPU comes from
-    the running interpreter, which is already the build install.sh chose.
+    Mirrors ``managed_python_triple`` in deploy/install.sh and
+    ``Get-ManagedPythonTriple`` in deploy/install.ps1. The CPU comes from the
+    running interpreter, which is already the build the installer chose.
     """
+    if sys.platform == "win32":
+        # The build of the interpreter: Windows on ARM also runs x64 programs.
+        arch = _MANAGED_PYTHON_WINDOWS_ARCH.get(sysconfig.get_platform())
+        return f"{arch}-pc-windows-msvc" if arch else None
     arch = _MANAGED_PYTHON_ARCH.get(platform.machine().lower())
     if arch is None:
         return None
@@ -417,14 +439,21 @@ def _managed_python_to_install(
     return candidate
 
 
-def _managed_python_mirrors() -> list[str]:
+def _managed_python_mirrors(env_file: Path | None = None) -> list[str]:
     """Download sources for a managed Python, in order.
 
     ``MOBAIDE_AGENT_PYTHON_MIRROR`` from the agent's environment first
-    (install.sh puts a non-default one into the service), then the default
+    (install.sh puts a non-default one into the service), else from
+    ``env_file`` (install.ps1 writes it into the agent's ``.env``, which the
+    Scheduled Task does not load into the environment), then the default
     source, so a mirror that went away does not stop updates.
     """
     configured = os.environ.get(MANAGED_PYTHON_MIRROR_ENV, "").strip()
+    if not configured and env_file is not None:
+        try:
+            configured = parse_env_file(env_file).get(MANAGED_PYTHON_MIRROR_ENV, "").strip()
+        except (OSError, ValueError):
+            configured = ""
     default = MANAGED_PYTHON_DEFAULT_MIRROR
     if not configured or configured.rstrip("/") == default:
         return [default]
@@ -451,18 +480,35 @@ def _check_managed_python(interpreter: Path) -> None:
         check=True,
         capture_output=True,
         timeout=120,
+        creationflags=_WINDOWS_NO_WINDOW,
         env=_install_env(),
     )
 
 
 def _is_managed_python_complete(tree: Path) -> bool:
-    if tree.is_symlink() or not (tree / MANAGED_PYTHON_MARKER).is_file():
+    if _is_link(tree) or not (tree / MANAGED_PYTHON_MARKER).is_file():
         return False
     try:
-        _check_managed_python(tree / "bin" / "python3")
+        _check_managed_python(_managed_python_interpreter(tree))
     except (OSError, subprocess.SubprocessError):
         return False
     return True
+
+
+def _local_path(url: str) -> Path:
+    """The file a ``file://`` URL or a bare path names.
+
+    On Windows a URL is read as install.ps1 reads it (``[System.Uri]``), so
+    ``file:///C:/m/x``, ``file://server/share/x`` and ``file://C:\\m\\x`` work.
+    Elsewhere ``file:///srv/m/x`` is percent-decoded and ``file://<path>`` is
+    taken as written.
+    """
+    if not url.startswith("file://"):
+        return Path(url)
+    if sys.platform == "win32":
+        return Path(urllib.request.url2pathname(url.removeprefix("file:")))
+    rest = url.removeprefix("file://")
+    return Path(urllib.parse.unquote(rest) if rest.startswith("/") else rest)
 
 
 def _wheel_basename_from_url(url: str) -> str:
@@ -474,13 +520,12 @@ def _wheel_basename_from_url(url: str) -> str:
     from the URL gives pip the filename it needs. A non-compliant URL is
     rejected fail-closed before any download begins.
 
-    ``file://`` URLs are handled with ``pathlib.Path`` because ``urlparse``
-    routes Windows paths like ``file://C:\\…\\foo.whl`` entirely into
-    ``netloc`` (no forward slashes ⇒ empty ``path``); the Path-based split
-    matches what the sibling ``_download_to`` already does.
+    ``file://`` URLs go through ``_local_path``, as in ``_download_to``,
+    because ``urlparse`` routes Windows paths like ``file://C:\\…\\foo.whl``
+    entirely into ``netloc`` (no forward slashes ⇒ empty ``path``).
     """
     if url.startswith("file://"):
-        name = Path(url.removeprefix("file://")).name
+        name = _local_path(url).name
     else:
         name = posixpath.basename(urllib.parse.urlparse(url).path)
     # Reject path-separator characters surviving in the basename: a
@@ -1013,7 +1058,7 @@ class StagedBinaryUpdater:
             *releases_dir.glob(".staging-*"),
             *releases_dir.glob(".old-*"),
         ]
-        if not python_dir.is_symlink():
+        if not _is_link(python_dir):
             scratches.extend(python_dir.glob(".staging-*"))
         for scratch in scratches:
             if (
@@ -1057,15 +1102,16 @@ class StagedBinaryUpdater:
     def _install_managed_python(self, python: ManagedPython) -> Path:
         """Put ``python`` under ``<prefix>/python`` and return its interpreter.
 
-        Same steps as ``install_managed_python`` in deploy/install.sh: reuse a
+        Same steps as ``install_managed_python`` in deploy/install.sh and
+        ``Install-ManagedPython`` in deploy/install.ps1: reuse a
         complete tree, else download, verify the signed SHA-256, unpack,
         test-run and rename into place, so a failure leaves no partial tree.
         """
         root = self._layout.python_dir
         target = root / python.name
-        interpreter = target / "bin" / "python3"
-        if root.is_symlink():
-            raise RuntimeError(f"{root} is a symlink; the agent's Python is not changed")
+        interpreter = _managed_python_interpreter(target)
+        if _is_link(root):
+            raise RuntimeError(f"{root} is a link; the agent's Python is not changed")
         if _is_managed_python_complete(target):
             return interpreter
         staging = root / f".staging-{os.getpid()}"
@@ -1077,10 +1123,10 @@ class StagedBinaryUpdater:
             with tarfile.open(archive, mode="r:gz") as tar:
                 tar.extractall(staging, filter="data")
             unpacked = staging / "python"
-            _check_managed_python(unpacked / "bin" / "python3")
+            _check_managed_python(_managed_python_interpreter(unpacked))
             (unpacked / MANAGED_PYTHON_MARKER).write_text("", encoding="utf-8")
             if not _is_managed_python_complete(target):
-                if target.exists() or target.is_symlink():
+                if target.exists() or _is_link(target):
                     os.replace(target, staging / "old")
                 os.replace(unpacked, target)
         except Exception as exc:
@@ -1096,7 +1142,7 @@ class StagedBinaryUpdater:
         """Download ``python`` to ``archive`` from the first source that
         serves the signed SHA-256; raise with every failure otherwise."""
         failures: list[str] = []
-        for mirror in _managed_python_mirrors():
+        for mirror in _managed_python_mirrors(env_path_for_prefix(self._layout.prefix)):
             url = python.url(mirror)
             logger.info("updater.managed_python_download python=%s url=%s", python.name, url)
             try:
@@ -1152,8 +1198,8 @@ class StagedBinaryUpdater:
 
     @staticmethod
     def _download_to(url: str, dest: Path, max_bytes: int | None = None) -> None:
-        if url.startswith("file://") or url.startswith("/"):
-            src = Path(url.removeprefix("file://"))
+        if url.startswith(("file://", "/")) or re.match(r"[A-Za-z]:[/\\]", url):
+            src = _local_path(url)
             if max_bytes is not None and src.stat().st_size > max_bytes:
                 raise ValueError(f"{url} is larger than {max_bytes} bytes")
             shutil.copyfile(src, dest)

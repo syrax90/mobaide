@@ -186,14 +186,14 @@ def test_chat_session_over_the_relay(e2e_stack, spawn_agent, tmp_path):
     version = client.proxy_request(agent_id, token, "GET", "api/version")
     assert version.status_code == 200
     assert version.json()["capabilities"]["chat"] == {
-        "claude": {"resume": True, "live": False},
-        "codex": {"resume": True, "live": False},
-        "antigravity": {"resume": True, "live": False},
-        "opencode": {"resume": True, "live": False},
-        "copilot": {"resume": True, "live": False},
-        "cursor": {"resume": True, "live": False},
-        "junie": {"resume": True, "live": False},
-        "pi": {"resume": True, "live": False},
+        "claude": {"resume": True, "live": False, "code_mode": True},
+        "codex": {"resume": True, "live": False, "code_mode": False},
+        "antigravity": {"resume": True, "live": False, "code_mode": False},
+        "opencode": {"resume": True, "live": False, "code_mode": True},
+        "copilot": {"resume": True, "live": False, "code_mode": False},
+        "cursor": {"resume": True, "live": False, "code_mode": False},
+        "junie": {"resume": True, "live": False, "code_mode": False},
+        "pi": {"resume": True, "live": False, "code_mode": True},
     }
 
     stored_path = f"api/chat/claude/sessions?cwd={quote(cwd)}"

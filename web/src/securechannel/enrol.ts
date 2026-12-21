@@ -11,8 +11,9 @@ import { ensureAgentToken } from '../auth/agentTokens';
 import { WS_CLOSE } from '../protocol/closeCodes';
 import { isValidAgentId } from '../protocol/ids';
 import { buildSecureWebSocketUrl } from '../protocol/relayUrls';
+import { onPageHide, type PageSignal } from '../realtime/pageLifecycle';
 import {
-  CONNECT_TIMEOUT_MS,
+  armConnectDeadline,
   realScheduler,
   type Scheduler,
   type WebSocketLike,
@@ -65,6 +66,7 @@ export interface EnrolRequest {
   confirmReplace: (pinnedFingerprint: string, newFingerprint: string) => Promise<boolean>;
   socketFactory?: (url: string) => WebSocketLike;
   scheduler?: Scheduler;
+  pageHide?: PageSignal;
 }
 
 type ConnectionEnd =
@@ -182,17 +184,21 @@ async function connectAndPin(
     }
     // Without this a stalled TLS handshake or upgrade keeps the pairing
     // screen waiting until the browser gives up, which is 240 s in Chrome.
-    cancelConnectDeadline = (request.scheduler ?? realScheduler).schedule(() => {
-      cancelConnectDeadline = null;
-      socket.onopen = null;
-      socket.onclose = null;
-      try {
-        socket.close();
-      } catch {
-        // Already closing or closed.
-      }
-      resolve({ kind: 'failed', reason: 'unreachable' });
-    }, CONNECT_TIMEOUT_MS);
+    cancelConnectDeadline = armConnectDeadline(
+      request.scheduler ?? realScheduler,
+      request.pageHide ?? onPageHide,
+      () => {
+        cancelConnectDeadline = null;
+        socket.onopen = null;
+        socket.onclose = null;
+        try {
+          socket.close();
+        } catch {
+          // Already closing or closed.
+        }
+        resolve({ kind: 'failed', reason: 'unreachable' });
+      },
+    );
     socket.onopen = () => {
       clearConnectDeadline();
       socket.onclose = null;

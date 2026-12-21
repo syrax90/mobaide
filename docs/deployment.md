@@ -795,7 +795,7 @@ The mobile and web apps never talk to the agent directly; they always go through
 
 - macOS 11 or newer on a Mac. The agent installs binary packages only, and its dependency lock has none for older macOS versions.
 - 64-bit Python on an x86-64 or ARM64 computer, for the same reason. The install scripts stop on a 32-bit Python or another CPU.
-- Python 3.12+ for the conda dev path. The production installers need no pre-installed Python: `install.ps1` on Windows auto-installs Python 3.12 via `winget` (python.org-installer fallback), and `install.sh` on macOS and Linux uses a suitable `python3` on `PATH` or downloads its own (see the Linux and macOS install steps below)
+- Python 3.12+ for the conda dev path. The production installers need no pre-installed Python: `install.ps1` on Windows uses a Python 3.13+ on `PATH` or downloads its own, and `install.sh` on macOS and Linux uses a suitable `python3` on `PATH` or downloads its own (see the Linux and macOS install steps below)
 - `git`, `curl`
 - Claude CLI installed on the same machine (the agent spawns `claude` via PTY — see https://claude.ai/code).
   - **v2.1.108 or newer is recommended.** The agent presets `ENABLE_PROMPT_CACHING_1H=1` on every spawn to enable the 1-hour prompt-cache TTL introduced in that release ([release notes](https://github.com/anthropics/claude-code/releases/tag/v2.1.108)); older CLIs ignore the variable.
@@ -846,7 +846,7 @@ irm https://get.mobaide.com/install.ps1 | iex
 The script does the following:
 
 1. Self-elevates via UAC.
-2. Auto-installs Python 3.12 (`winget` fast path, python.org installer fallback).
+2. Picks the Python: an agent already on its own Python keeps it; otherwise a 64-bit Python 3.13+ on `PATH`; otherwise it downloads the agent's own CPython (python-build-standalone, SHA-256 pinned in the script) into `<prefix>\python\`. Python 3.12 does not count: it has had no Windows builds, so no CPython or OpenSSL fixes, since 3.12.10. The auto-updater moves the agent's own Python to newer builds (see [Managed Python updates](versioning-and-updates.md#managed-python-updates)).
 3. Stages the signed release into `<prefix>\releases\<version>\venv\` (default prefix `C:\Program Files\MobaideAgent`).
 4. Writes `<prefix>\current_version`.
 5. Registers a **per-user Scheduled Task** named `MobaideAgent`.
@@ -876,16 +876,21 @@ The agent runs under a per-user Scheduled Task. The Scheduled Task action points
 │   ├── .installed               # completion sentinel — release is runnable
 │   └── venv\                    # per-release venv (mobaide + deps)
 ├── trust\central_server.pub     # pinned manifest-signing public key
+├── python\cpython-<v>+<build>\  # the agent's own Python, when the installer got it
 └── svc\
-    └── mobaide_launcher.py      # stdlib-only Scheduled-Task supervisor
+    ├── mobaide_launcher.py      # stdlib-only Scheduled-Task supervisor
+    └── runtime\                 # venv the task runs the supervisor with, on the agent's own Python
 ```
 
 The registered task action is:
 
 ```
-Execute  : <pythonw.exe resolved by Resolve-Pythonw at install time>
+Execute  : <prefix>\svc\runtime\Scripts\pythonw.exe on the agent's own Python,
+           else the pythonw.exe resolved by Resolve-Pythonw at install time
 Argument : -u "<prefix>\svc\mobaide_launcher.py" --prefix "<prefix>"
 ```
+
+The `svc\runtime` venv keeps the task's `Execute` path stable while the auto-updater moves the agent to a newer Python build: at each start, `mobaide.launcher` points the venv at the Python of the release it starts, and the supervisor runs there from the next task start.
 
 `mobaide_launcher.py` is fetched from `https://get.mobaide.com/windows_launcher.py` during install and is co-versioned with `install.ps1`. For self-hosted distributions, override the URL via `MOBAIDE_AGENT_WINDOWS_LAUNCHER_URL`.
 
@@ -901,7 +906,7 @@ The launcher does crash-loop detection + rollback exactly as on Linux/macOS: it 
 
 The agent's stderr is captured to `<prefix>\logs\agent.err.log` and its stdout (structlog records, uvicorn access logs, every `pairing_monitor.*` and `relay_client.*` event) to `<prefix>\logs\agent.out.log`. Each is rotated at 5 MB, one backup kept.
 
-> **CPython 3.13.0 caveat:** on CPython 3.13.0, `pythonw.exe` inside a venv still allocates a transient console due to [CPython issue #126084](https://github.com/python/cpython/issues/126084). This was fixed in 3.13.1; the installer's `winget` fast path targets Python 3.12, which is unaffected. On a self-managed 3.13.0 environment, upgrade to 3.13.1+.
+> **CPython 3.13.0 caveat:** on CPython 3.13.0, `pythonw.exe` inside a venv still allocates a transient console due to [CPython issue #126084](https://github.com/python/cpython/issues/126084). This was fixed in 3.13.1, and the agent's own Python is a later 3.13 build. On a self-managed 3.13.0 environment, upgrade to 3.13.1+.
 
 ##### Restart behaviour
 
@@ -1275,8 +1280,8 @@ The option appears only when the agent's build reported that it can uninstall it
      - `/usr/local/mobaide` itself stays behind (empty) when `/usr/local` is root-owned, and so does the command when `/usr/local/bin` is.
      - Run, it says the agent is gone and to `sudo rm` it.
    - **Windows:** the agent removes `<prefix>\bin` from the user's PATH and deletes the `MobaideAgent` Scheduled Task.
-     - It starts a one-shot `MobaideAgentCleanup` task, run by the base Python interpreter outside the install, that retries deleting `%ProgramFiles%\MobaideAgent` until the agent's files unlock, then removes itself.
-     - Python, which the installer may have installed, is left alone.
+     - It starts a one-shot `MobaideAgentCleanup` task, run by the agent's base Python interpreter, that retries deleting `%ProgramFiles%\MobaideAgent` until the agent's files unlock, then removes itself. When that interpreter is the agent's own Python under the install folder, a hidden `cmd.exe` deletes that folder a few seconds after the task has exited.
+     - A Python the user installed, also an older winget or python.org Python 3.12 that an earlier installer added, is left alone.
 4. The agent exits 0.
 
 #### Offline agents and reinstalls
@@ -1335,7 +1340,7 @@ Common causes:
 
 - Missing `JWT_SECRET_KEY` in `.env`
 - Port 8000 already in use (change `PORT`, or stop the other process)
-- Python version < 3.12 (only for a source or conda run; `install.sh` downloads its own Python when none is suitable)
+- Python version < 3.12 (only for a source or conda run; `install.sh` and `install.ps1` download their own Python when none is suitable)
 - Claude CLI not on the service's `PATH`.
   - The agent returns HTTP 503 with `claude_cli_missing: true` and a `searched_paths` list (each entry tagged with its source: `override:`, `env:`, `PATH:`, `fallback:`).
   - The Windows installer auto-detects `claude.cmd` in the installing user's `%APPDATA%\npm` and writes it as `MOBAIDE_CLAUDE_BIN` into the agent's `.env`, so a clean install on a host where the user already ran `npm install -g @anthropic-ai/claude-code` needs no manual edits.

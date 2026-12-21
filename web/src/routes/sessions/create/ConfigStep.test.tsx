@@ -299,18 +299,29 @@ describe('ConfigStep — Code Mode', () => {
     });
   });
 
-  it('keeps the Chat choice with Claude Code Mode on, and hides Code Mode in the chat view', () => {
+  it.each([
+    ['hides Code Mode in the chat view of an older agent', CLAUDE_CHAT, false],
+    [
+      'shows Code Mode in the chat view of an agent whose chat honours it',
+      versionWithChat({ claude: { resume: true, live: true, code_mode: true } }),
+      true,
+    ],
+  ])('keeps the Chat choice with Claude Code Mode on, and %s', (_name, capabilities, shown) => {
     renderStep(
       'claude',
       { ...STATE, claude: { ...STATE.claude, codeMode: true } },
-      CLAUDE_CHAT,
+      capabilities,
       () => undefined,
     );
 
     expect(chatChoice()).toBeChecked();
     expect(chatChoice()).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Continue a session…' })).toBeEnabled();
-    expect(screen.queryByLabelText('Code Mode')).not.toBeInTheDocument();
+    if (shown) {
+      expect(screen.getByLabelText('Code Mode')).toBeChecked();
+    } else {
+      expect(screen.queryByLabelText('Code Mode')).not.toBeInTheDocument();
+    }
   });
 
   it('offers no Code Mode for an Auto Scan', () => {
@@ -450,6 +461,7 @@ describe('ConfigStep — worktree base branch', () => {
       { ref: 'origin/develop', kind: 'remote', subject: null, committed_at: null },
       { ref: 'wip', kind: 'local', subject: null, committed_at: null },
     ],
+    fetch_failed: false,
   };
 
   function renderPicker(options: {
@@ -472,9 +484,12 @@ describe('ConfigStep — worktree base branch', () => {
         worktreeBases={{
           status: 'ready',
           bases: BASES,
+          refreshing: false,
+          refreshFailed: false,
           retry: () => {
             retries.push(1);
           },
+          refresh: () => undefined,
           ...options.view,
         }}
         submitting={false}

@@ -19,6 +19,8 @@ import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.CentralApi
 import com.mobaide.app.data.network.RestApi
+import com.mobaide.app.data.network.dto.AUTO_SCAN_SOURCE_GITHUB
+import com.mobaide.app.data.network.dto.AUTO_SCAN_UI_CHAT
 import com.mobaide.app.data.network.dto.AutoScanTemplateDto
 import com.mobaide.app.data.network.dto.ChatStoredSession
 import com.mobaide.app.data.network.dto.ClaudeOptionsModel
@@ -27,10 +29,12 @@ import com.mobaide.app.data.network.dto.CodexLoginResponse
 import com.mobaide.app.data.network.dto.CreateSessionRequest
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.FsDirsResponse
+import com.mobaide.app.data.network.dto.GitHubStatusDto
 import com.mobaide.app.data.network.dto.OpenCodeOptionsModel
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.SessionModeOrderDto
+import com.mobaide.app.data.network.dto.StartScanRequest
 import com.mobaide.app.data.network.dto.VersionInfoResponse
 import com.mobaide.app.data.network.dto.WorktreeBaseRef
 import com.mobaide.app.data.network.dto.WorktreeBasesResponse
@@ -60,6 +64,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -77,7 +82,7 @@ import org.junit.Test
  * (WorkspaceSelect -> ModePick -> StandardConfig / AutoScanConfig), worktree
  * clamping when the selected workspace is non-git, the `submit()` ->
  * [CreateSessionRequest] payload shape, the AutoScan preset defaults, the
- * navigation SharedFlow emissions on success, and the error state on
+ * one-shot navigation events on success, and the error state on
  * repository failure.
  *
  * [MainDispatcherRule] installs a StandardTestDispatcher so that the two
@@ -323,6 +328,34 @@ class CreateSessionViewModelTest {
         coVerify(exactly = 1) { fx.prefs.setLastUsedClaudeOptions(any()) }
         coVerify(exactly = 1) { fx.prefs.setLastUsedSessionId("sess-123") }
         assertFalse(vm.uiState.value.submitting)
+    }
+
+    @Test
+    fun submit_answerArrivesWithNoCollector_isDeliveredOnceTheScreenCollectsAgain() = runTest {
+        val fx = newFixture()
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        coEvery { fx.sessionRepo.createSession(any()) } returns
+            SessionResponse(
+                session_id = "sess-rotated",
+                state = "starting",
+                created_at = "2026-04-11T00:00:00Z",
+            )
+
+        vm.selectWorkspace("alpha")
+        vm.selectStandardMode()
+        // No collector: the activity is being recreated when the create answers.
+        vm.submit()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.submitting)
+
+        vm.navigateToSession.test {
+            assertEquals("sess-rotated", awaitItem())
+            expectNoEvents()
+        }
+        vm.navigateToSession.test {
+            expectNoEvents()
+        }
     }
 
     @Test
@@ -884,6 +917,28 @@ class CreateSessionViewModelTest {
         coVerify(exactly = 1) { fx.prefs.setLastUsedAutoScanOptions(any()) }
         coVerify(exactly = 0) { fx.prefs.setLastUsedClaudeOptions(any()) }
         assertFalse(vm.uiState.value.autoScanStarting)
+    }
+
+    @Test
+    fun submitAutoScan_startedWithNoCollector_isDeliveredOnceTheScreenCollectsAgain() = runTest {
+        val fx = newFixture(autoScanPrompt = "seed")
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        coEvery { fx.autoScanRepo.startScan("alpha", any<ClaudeOptionsModel>()) } just Runs
+
+        vm.selectWorkspace("alpha")
+        vm.selectAutoScanMode()
+        vm.submitAutoScan()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.autoScanStarting)
+
+        vm.navigateToAutoScan.test {
+            assertEquals("alpha", awaitItem())
+            expectNoEvents()
+        }
+        vm.navigateToAutoScan.test {
+            expectNoEvents()
+        }
     }
 
     @Test
@@ -5114,6 +5169,59 @@ class CreateSessionViewModelTest {
     }
 
     @Test
+    fun baseBranch_refresh_asksTheAgentToFetch_keepsTheListMeanwhile_andReplacesIt() = runTest {
+        val fx = newFixture()
+        coEvery { fx.gitRepo.worktreeBases("alpha") } returns bases("origin/main", null, "origin/main")
+        val answer = CompletableDeferred<WorktreeBasesResponse>()
+        coEvery { fx.gitRepo.worktreeBases("alpha", true) } coAnswers { answer.await() }
+        val vm = worktreeVm(fx)
+
+        vm.refreshBaseBranches()
+        runCurrent()
+        val running = vm.uiState.value.baseBranches as BaseBranchesLoad.Loaded
+        assertTrue(running.refreshing)
+        assertEquals(listOf("origin/main"), running.response.refs.map { it.ref })
+
+        // Neither a second tap nor a git.changed reload may restart or cancel it.
+        vm.refreshBaseBranches()
+        fx.gitChanged.emit("alpha")
+        runCurrent()
+        answer.complete(bases("origin/main", null, "origin/main", "origin/fresh"))
+        advanceUntilIdle()
+
+        val done = vm.uiState.value.baseBranches as BaseBranchesLoad.Loaded
+        assertFalse(done.refreshing)
+        assertFalse(done.refreshFailed)
+        assertEquals(listOf("origin/main", "origin/fresh"), done.response.refs.map { it.ref })
+        coVerify(exactly = 1) { fx.gitRepo.worktreeBases("alpha", true) }
+        coVerify(exactly = 1) { fx.gitRepo.worktreeBases("alpha", false) }
+    }
+
+    @Test
+    fun baseBranch_failedRefresh_keepsTheListAndPick_andFlagsIt_untilARefreshAnswers() = runTest {
+        val fx = newFixture()
+        coEvery { fx.gitRepo.worktreeBases("alpha") } returns
+            bases("origin/main", "origin/develop", "origin/main", "origin/develop")
+        coEvery { fx.gitRepo.worktreeBases("alpha", true) } throws RuntimeException("offline")
+        val vm = worktreeVm(fx)
+
+        vm.refreshBaseBranches()
+        advanceUntilIdle()
+
+        val failed = vm.uiState.value.baseBranches as BaseBranchesLoad.Loaded
+        assertTrue(failed.refreshFailed)
+        assertFalse(failed.refreshing)
+        assertEquals(listOf("origin/main", "origin/develop"), failed.response.refs.map { it.ref })
+        assertEquals("origin/develop", vm.uiState.value.baseBranch)
+
+        coEvery { fx.gitRepo.worktreeBases("alpha", true) } returns
+            bases("origin/main", "origin/develop", "origin/main", "origin/develop")
+        vm.refreshBaseBranches()
+        advanceUntilIdle()
+        assertFalse((vm.uiState.value.baseBranches as BaseBranchesLoad.Loaded).refreshFailed)
+    }
+
+    @Test
     fun baseBranch_capabilityAbsent_hidesPicker_andNeverLoadsOrSends() = runTest {
         val fx = newFixture()
         val slot = fx.captureCreate()
@@ -5209,9 +5317,11 @@ class CreateSessionViewModelTest {
         assertNull(slot.captured.claude_options!!.base_branch)
     }
 
-    private fun TestScope.claudeChatVm(fx: Fixture): CreateSessionViewModel {
-        coEvery { fx.sessionRepo.getAgentVersion() } returns
-            chatVersion("""{"claude":{"resume":true,"live":true}}""")
+    private fun TestScope.claudeChatVm(
+        fx: Fixture,
+        chat: String = """{"claude":{"resume":true,"live":true}}""",
+    ): CreateSessionViewModel {
+        coEvery { fx.sessionRepo.getAgentVersion() } returns chatVersion(chat)
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.refreshCliAvailability()
@@ -5253,6 +5363,77 @@ class CreateSessionViewModelTest {
     }
 
     @Test
+    fun claudeCodeMode_isSentWithTheChat_whenTheAgentsChatHonoursIt() = runTest {
+        val fx = newFixture()
+        val vm = claudeChatVm(fx, """{"claude":{"resume":true,"live":true,"code_mode":true}}""")
+        val requests = mutableListOf<CreateSessionRequest>()
+        coEvery { fx.sessionRepo.createSession(capture(requests)) } returns
+            SessionResponse("sess-chat-code-mode", "starting", "2026-12-21T00:00:00Z")
+
+        assertTrue(vm.uiState.value.claudeChatCodeMode)
+        vm.toggleClaudeCodeMode(true)
+        vm.submit()
+        advanceUntilIdle()
+
+        assertEquals(SessionResponse.UI_CHAT, requests.last().ui)
+        assertTrue(requests.last().claude_options!!.code_mode)
+
+        vm.toggleClaudeCodeMode(false)
+        vm.submit()
+        advanceUntilIdle()
+
+        assertFalse(requests.last().claude_options!!.code_mode)
+    }
+
+    @Test
+    fun submitAutoScan_claudeChat_sendsCodeModeOnlyWhenTheAgentsChatHonoursIt() = runTest {
+        for (agentChatCodeMode in listOf(false, true)) {
+            val fx = newFixture()
+            coEvery { fx.sessionRepo.getAgentVersion() } returns VersionInfoResponse(
+                name = "mobaide_agent",
+                server_version = "0.3.60",
+                protocol_versions = listOf(7),
+                min_client_version = 6,
+                capabilities = Json.parseToJsonElement(
+                    """{"autoscan":{"sources":["github"],"clis":["claude"]},""" +
+                        """"cli":{"claude":{"available":true}},""" +
+                        """"chat":{"claude":{"resume":true,"code_mode":$agentChatCodeMode}}}""",
+                ).jsonObject,
+            )
+            coEvery { fx.autoScanRepo.githubStatus("alpha") } returns
+                GitHubStatusDto(installed = true, signed_in = true, repo = "acme/app")
+            val requestSlot = slot<StartScanRequest>()
+            coEvery { fx.autoScanRepo.startScan(capture(requestSlot)) } just Runs
+            val vm = fx.buildVm()
+            advanceUntilIdle()
+            vm.selectWorkspace("alpha")
+            vm.refreshCliAvailability()
+            advanceUntilIdle()
+            vm.selectAutoScanMode()
+            advanceUntilIdle()
+            vm.setAutoScanSource(AUTO_SCAN_SOURCE_GITHUB)
+            vm.refreshGitHubStatus()
+            advanceUntilIdle()
+            vm.toggleAutoScanGitHubLabel("ai-ready")
+            vm.setAutoScanCli("claude")
+            vm.setAutoScanUi(AUTO_SCAN_UI_CHAT)
+            vm.toggleAutoScanClaudeCodeMode(true)
+
+            assertNull(vm.uiState.value.autoScanStartBlocker)
+            vm.submitAutoScan()
+            advanceUntilIdle()
+
+            val request = requestSlot.captured
+            assertEquals(AUTO_SCAN_UI_CHAT, request.ui)
+            assertEquals(
+                "an older agent ignores Code Mode in a chat scan",
+                agentChatCodeMode,
+                request.claude_options!!.code_mode,
+            )
+        }
+    }
+
+    @Test
     fun claudeCodeModeOff_opensTheChatView_andSendsItOff() = runTest {
         val fx = newFixture()
         val vm = claudeChatVm(fx)
@@ -5270,22 +5451,35 @@ class CreateSessionViewModelTest {
     }
 
     @Test
-    fun resumeChatSession_claude_neverSendsCodeMode() = runTest {
-        val fx = newFixture()
-        val vm = claudeChatVm(fx)
-        val requestSlot = slot<CreateSessionRequest>()
-        coEvery { fx.sessionRepo.createSession(capture(requestSlot)) } returns
-            SessionResponse("sess-resumed", "starting", "2026-11-20T00:00:00Z")
+    fun resumeChatSession_claude_sendsCodeModeOnlyWhenTheAgentsChatHonoursIt() = runTest {
+        for (agentChatCodeMode in listOf(false, true)) {
+            val fx = newFixture()
+            val vm = claudeChatVm(
+                fx,
+                """{"claude":{"resume":true,"live":true,"code_mode":$agentChatCodeMode}}""",
+            )
+            val requests = mutableListOf<CreateSessionRequest>()
+            coEvery { fx.sessionRepo.createSession(capture(requests)) } returns
+                SessionResponse("sess-resumed", "starting", "2026-11-20T00:00:00Z")
+            val stored = ChatStoredSession(session_id = "external-3333", cwd = "/p/alpha")
 
-        vm.toggleClaudeCodeMode(true)
-        vm.resumeChatSession("claude", ChatStoredSession(session_id = "external-3333", cwd = "/p/alpha"))
-        advanceUntilIdle()
+            vm.toggleClaudeCodeMode(true)
+            vm.resumeChatSession("claude", stored)
+            advanceUntilIdle()
 
-        assertEquals(SessionResponse.UI_CHAT, requestSlot.captured.ui)
-        assertFalse(
-            "the agent refuses Claude Code Mode in the chat view",
-            requestSlot.captured.claude_options!!.code_mode,
-        )
+            assertEquals(SessionResponse.UI_CHAT, requests.last().ui)
+            assertEquals(
+                "an older agent refuses Claude Code Mode in the chat view",
+                agentChatCodeMode,
+                requests.last().claude_options!!.code_mode,
+            )
+
+            vm.toggleClaudeCodeMode(false)
+            vm.resumeChatSession("claude", stored)
+            advanceUntilIdle()
+
+            assertFalse(requests.last().claude_options!!.code_mode)
+        }
     }
 
     @Test

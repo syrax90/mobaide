@@ -876,10 +876,25 @@ class ChatSession:
                 return
             setup_params: dict[str, Any] = {"cwd": self._plan.cwd, "mcpServers": []}
             sdk_options = dict(self._plan.claude_sdk_options)
+            settings = dict(sdk_options.pop("settings", None) or {})
+            # Only a session with stored turns: one with none starts afresh.
+            if load_id and (self._has_turns or self._load_session_id is not None):
+                for key, value in self._plan.load_settings.items():
+                    if isinstance(value, Mapping) and isinstance(settings.get(key), Mapping):
+                        value = {**settings[key], **value}
+                    settings[key] = value
             if self._plan.hook_port is not None:
+                settings.update(
+                    chat_hook_settings(
+                        self.session_id,
+                        self._plan.hook_port,
+                        fail_open=self._plan.hooks_fail_open,
+                    )
+                )
+            if settings:
                 # claude-agent-acp hands these settings to the CLI as its
                 # ``--settings`` tier, for a new and for a loaded session.
-                sdk_options["settings"] = chat_hook_settings(self.session_id, self._plan.hook_port)
+                sdk_options["settings"] = settings
             if sdk_options:
                 setup_params["_meta"] = {"claudeCode": {"options": sdk_options}}
             if self._plan.additional_dirs and self._session_cap("additionalDirectories"):
@@ -2383,6 +2398,11 @@ class ChatSession:
                 (forked - started) * 1000,
                 (time.monotonic() - forked) * 1000,
             )
+            if self._plan.after_fork is not None and source is not None:
+                try:
+                    await asyncio.to_thread(self._plan.after_fork, source, fork_id)
+                except Exception:
+                    logger.warning("chat.after_fork_failed session=%s", self.session_id, exc_info=True)
             assert self._fork_opener is not None
             # Shielded: a Stop of this chat must not cancel the new one halfway
             # (a spawned adapter the session manager never registered).

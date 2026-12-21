@@ -1324,6 +1324,33 @@ class TestRefreshTokens:
         assert await db.validate_and_consume_refresh("r1") is None
         assert await db.validate_and_consume_refresh("r2") is None
 
+    async def test_concurrent_mobile_refreshes_with_one_token_consume_it_once(
+        self, db: Database
+    ):
+        owner = await _create_test_user(db)
+        agent_id, _ = await db.register_agent("test", owner)
+        await db.store_refresh_token("shared", "device-1", agent_id, 60)
+
+        results = await asyncio.gather(
+            db.validate_and_consume_refresh("shared"),
+            db.validate_and_consume_refresh("shared"),
+        )
+
+        assert sorted(r is not None for r in results) == [False, True]
+
+    async def test_concurrent_user_refreshes_with_one_token_consume_it_once(
+        self, db: Database
+    ):
+        owner = await _create_test_user(db)
+        await db.store_user_refresh_token("shared", owner, 60, device_id="dev-1")
+
+        results = await asyncio.gather(
+            db.validate_and_consume_user_refresh("shared"),
+            db.validate_and_consume_user_refresh("shared"),
+        )
+
+        assert sorted(r is not None for r in results) == [False, True]
+
 
 class TestRefreshTokenNeverExpires:
     """store_refresh_token(expire_minutes=0) writes the year-9999 sentinel
@@ -2318,12 +2345,17 @@ class TestDeviceTokenRevocationMigration:
         await db.upsert_mobile_device(device_id="dev-live", user_id=owner, name="B")
         await db.revoke_mobile_device("dev-gone", owner)
         await db.store_user_refresh_token("r-legacy", owner, 60)
-        cursor = await db.conn.execute(
-            "SELECT revoked_at FROM mobile_devices WHERE device_id = 'dev-gone'"
+        # Fixed times far from a second boundary: some SQLite builds round
+        # ``strftime('%s')`` of x.9995 s up, where ``int()`` truncates.
+        revoked_at = "2026-12-16T20:39:36.250000+00:00"
+        legacy_created_at = "2026-12-16T20:40:01.500000+00:00"
+        await db.conn.execute(
+            "UPDATE mobile_devices SET revoked_at = ? WHERE device_id = 'dev-gone'",
+            (revoked_at,),
         )
-        revoked_at = (await cursor.fetchone())[0]
-        cursor = await db.conn.execute("SELECT created_at FROM user_refresh_tokens")
-        legacy_created_at = (await cursor.fetchone())[0]
+        await db.conn.execute(
+            "UPDATE user_refresh_tokens SET created_at = ?", (legacy_created_at,)
+        )
         # Simulate a v21 on-disk schema: drop the new table and columns and
         # roll user_version back so reopening replays the v22 block. The
         # device row keeps its ``revoked_at``.

@@ -2686,6 +2686,26 @@ body.sortable-dragging * {
   gap: 0.35rem;
 }
 
+.base-branch-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.base-branch-filter-row .field-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.base-branch-refresh {
+  flex: none;
+}
+
+.base-branch-refresh[aria-disabled="true"] {
+  cursor: progress;
+  opacity: 0.6;
+}
+
 .base-branch-list {
   max-height: 16rem;
   overflow-y: auto;

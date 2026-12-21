@@ -224,9 +224,11 @@ class TerminalSession:
         self._scrollback: collections.deque[bytes] = collections.deque(
             maxlen=config.scrollback_size,
         )
+        self._scrollback_bytes = 0
         # Raw byte ring for binary-WS replay on reconnect.
         self._ring = bytearray()
         self._ring_cap = config.ring_buffer_bytes
+        self._output_seq = 0
         self._event_queue: asyncio.Queue[SessionEvent] = asyncio.Queue(
             maxsize=EVENT_QUEUE_MAXSIZE,
         )
@@ -466,8 +468,9 @@ class TerminalSession:
         if self._status_tap is not None and self._status_gate is not None:
             for report in self._status_tap.feed(data):
                 self._status_gate.handle(report)
-        self._scrollback.append(data)
-        self._append_ring(data)
+        self._append_scrollback(data)
+        in_ring = self._append_ring(data)
+        self._output_seq += 1
         self._startup_output_bytes += len(data)
         if (
             self._attention == "awaiting_os_permission"
@@ -479,7 +482,10 @@ class TerminalSession:
         # Drop-oldest policy: never stall the PTY reader due to slow
         # consumers.  Stale output frames are acceptable to lose —
         # the ring buffer holds recent bytes for reconnect replay.
-        event = SessionEvent("output", self._config.session_id, data, time.time())
+        event = SessionEvent(
+            "output", self._config.session_id, data, time.time(),
+            seq=self._output_seq if in_ring else None,
+        )
         self._enqueue_drop_oldest(event)
 
     def _send_replies(self, replies: bytes) -> None:
@@ -586,7 +592,21 @@ class TerminalSession:
                 exc,
             )
 
-    def _append_ring(self, data: bytes) -> None:
+    def _append_scrollback(self, data: bytes) -> None:
+        # Bounded by bytes as well as by count: at 4 KiB per read the count
+        # cap alone lets one session hold ~40 MB the ring already covers.
+        sb = self._scrollback
+        if sb.maxlen == 0:
+            return
+        if len(sb) == sb.maxlen:
+            self._scrollback_bytes -= len(sb[0])
+        sb.append(data)
+        self._scrollback_bytes += len(data)
+        while self._scrollback_bytes > self._ring_cap and len(sb) > 1:
+            self._scrollback_bytes -= len(sb.popleft())
+
+    def _append_ring(self, data: bytes) -> bool:
+        """Append ``data`` to the ring; ``True`` when it went in unchanged."""
         # Scrub terminal query/response bytes in-line so the ring is always
         # clean. Replay senders rely on this — without the per-write strip
         # they'd have to snapshot-then-strip the entire (up to 4 MB) ring on
@@ -594,11 +614,21 @@ class TerminalSession:
         # the ring-only neutralization point for CPR/DSR (see _RING_SCRUB_RE).
         cleaned = _RING_SCRUB_RE.sub(b"", data)
         if not cleaned:
-            return
+            return False
         self._ring += cleaned
         overflow = len(self._ring) - self._ring_cap
         if overflow > 0:
             del self._ring[:overflow]
+        return cleaned == data
+
+    @property
+    def output_seq(self) -> int:
+        """The number of the last output event, whose bytes are in the ring.
+
+        The fan-out hands events to its subscribers later than the ring gets
+        their bytes, so a replay can hold output whose event still comes.
+        """
+        return self._output_seq
 
     def get_ring(self) -> bytes:
         """Snapshot of the recent raw PTY bytes for binary-WS replay."""

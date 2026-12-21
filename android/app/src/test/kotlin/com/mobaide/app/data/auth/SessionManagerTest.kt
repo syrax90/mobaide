@@ -22,6 +22,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -486,6 +487,167 @@ class SessionManagerTest {
             assertEquals(SessionManager.RefreshResult.Terminal, result)
             assertEquals(SessionManager.AuthState.Unauthenticated, sm.authState.value)
         }
+    }
+
+    // ---- Late completer after a cancelling transition ----------------------
+    //
+    // Cancelling the in-flight Deferred cannot stop the blocking execute(), so
+    // the superseded refresh still reaches its completer once the answer lands.
+
+    private class HeldRefresh(
+        val client: OkHttpClient,
+        val entered: CompletableDeferred<Unit> = CompletableDeferred(),
+        val release: CompletableDeferred<Unit> = CompletableDeferred(),
+        // doRefresh closes the response after its completer returns.
+        val completed: CountDownLatch = CountDownLatch(1),
+    )
+
+    private fun heldRefresh(code: Int, bodyJson: String): HeldRefresh {
+        val held = HeldRefresh(mockk<OkHttpClient>())
+        val call = mockk<Call>()
+        val reqSlot = slot<Request>()
+        every { held.client.newCall(capture(reqSlot)) } returns call
+        every { call.execute() } answers {
+            held.entered.complete(Unit)
+            runBlocking { held.release.await() }
+            val body = bodyJson.toResponseBody(jsonType)
+            responseFor(reqSlot.captured, code, bodyJson).newBuilder()
+                .body(
+                    object : ResponseBody() {
+                        override fun contentType() = body.contentType()
+                        override fun contentLength() = body.contentLength()
+                        override fun source() = body.source()
+                        override fun close() {
+                            body.close()
+                            held.completed.countDown()
+                        }
+                    },
+                )
+                .build()
+        }
+        return held
+    }
+
+    private fun refreshAcross(
+        sm: SessionManager,
+        held: HeldRefresh,
+        transition: () -> Unit,
+    ): SessionManager.RefreshResult = runBlocking {
+        val caller = async(Dispatchers.IO) { sm.refresh() }
+        held.entered.await()
+        transition()
+        held.release.complete(Unit)
+        val result = caller.await()
+        assertTrue("late refresh never finished", held.completed.await(5, TimeUnit.SECONDS))
+        result
+    }
+
+    // Keeps the stored refresh token like the real store, so a late completer
+    // can compare it with the token its request sent.
+    private fun statefulTokenStore(): TokenStore {
+        val refresh = AtomicReference<String?>("refresh-initial")
+        val store = stubTokenStore()
+        every { store.getRefreshToken() } answers { refresh.get() }
+        every { store.clear() } answers { refresh.set(null) }
+        every { store.saveTokens(any(), any()) } answers { refresh.set(secondArg()) }
+        return store
+    }
+
+    private val incompatible = SessionManager.AuthState.IncompatibleServer(
+        reason = "client_too_old",
+        minClientVersion = 99,
+        playStoreUrl = "market://details?id=com.mobaide.app",
+        playStoreFallbackUrl = "https://play.google.com/store/apps/details?id=com.mobaide.app",
+    )
+
+    @Test
+    fun refresh_lateSuccessAfterAgentDisconnect_keepsTokensCleared_andStaysUserOnly() {
+        val store = statefulTokenStore()
+        val userStore = stubUserIdentityStore(loggedIn = true)
+        val held = heldRefresh(200, """{"access_token":"a-late","refresh_token":"r-late"}""")
+        val sm = newSessionManager(store, userStore, held.client)
+
+        val result = refreshAcross(sm, held) { sm.agentDisconnect() }
+
+        assertEquals(SessionManager.RefreshResult.Terminal, result)
+        verify(exactly = 0) { store.saveTokens(any(), any()) }
+        verify(exactly = 1) { store.clear() }
+        assertEquals(SessionManager.AuthState.UserOnly, sm.authState.value)
+    }
+
+    @Test
+    fun refresh_lateSuccessAfterAgentSwitch_keepsNextAgentTokens_andNextRefreshStillApplies() {
+        val store = statefulTokenStore()
+        val userStore = stubUserIdentityStore(loggedIn = true)
+        val held = heldRefresh(200, """{"access_token":"a-late","refresh_token":"r-late"}""")
+        val sm = newSessionManager(store, userStore, held.client)
+
+        val result = refreshAcross(sm, held) {
+            sm.agentDisconnect()
+            sm.tryMarkAgentConnected { store.saveTokens("a-next", "r-next") }
+        }
+
+        assertEquals(SessionManager.RefreshResult.Terminal, result)
+        verify(exactly = 1) { store.saveTokens(any(), any()) }
+        verify(exactly = 1) { store.saveTokens("a-next", "r-next") }
+        assertEquals(SessionManager.AuthState.FullyConnected, sm.authState.value)
+
+        // A refresh that starts after the switch is current, so its answer applies.
+        val next = runBlocking { sm.refresh() }
+
+        assertEquals(SessionManager.RefreshResult.Success, next)
+        verify(exactly = 1) { store.saveTokens("a-late", "r-late") }
+    }
+
+    @Test
+    fun refresh_late401AfterAgentSwitch_keepsNextAgentTokens_andStaysFullyConnected() {
+        val store = statefulTokenStore()
+        val userStore = stubUserIdentityStore(loggedIn = true)
+        val held = heldRefresh(401, """{"detail":"invalid_token"}""")
+        val sm = newSessionManager(store, userStore, held.client)
+
+        val result = refreshAcross(sm, held) {
+            sm.agentDisconnect()
+            sm.tryMarkAgentConnected { store.saveTokens("a-next", "r-next") }
+        }
+
+        assertEquals(SessionManager.RefreshResult.Terminal, result)
+        // The one clear() is agentDisconnect's own; the late 401 adds none.
+        verify(exactly = 1) { store.clear() }
+        verify(exactly = 1) { store.saveTokens(any(), any()) }
+        verify(exactly = 1) { store.saveTokens("a-next", "r-next") }
+        assertEquals(SessionManager.AuthState.FullyConnected, sm.authState.value)
+    }
+
+    @Test
+    fun refresh_lateSuccessAfterIncompatibleServer_keepsUpgradeGate_andSavesRotatedPair() {
+        // The server consumed the sent refresh token and the gate keeps the
+        // stored tokens, so the late pair must be saved or the next refresh fails.
+        val store = statefulTokenStore()
+        val userStore = stubUserIdentityStore(loggedIn = true)
+        val held = heldRefresh(200, """{"access_token":"a-late","refresh_token":"r-late"}""")
+        val sm = newSessionManager(store, userStore, held.client)
+
+        val result = refreshAcross(sm, held) { sm.markIncompatibleServer(incompatible) }
+
+        assertEquals(SessionManager.RefreshResult.Terminal, result)
+        verify(exactly = 1) { store.saveTokens(any(), any()) }
+        verify(exactly = 1) { store.saveTokens("a-late", "r-late") }
+        assertEquals(incompatible, sm.authState.value)
+    }
+
+    @Test
+    fun refresh_late401AfterIncompatibleServer_keepsUpgradeGate_andTokens() {
+        val store = statefulTokenStore()
+        val userStore = stubUserIdentityStore(loggedIn = true)
+        val held = heldRefresh(401, """{"detail":"invalid_token"}""")
+        val sm = newSessionManager(store, userStore, held.client)
+
+        val result = refreshAcross(sm, held) { sm.markIncompatibleServer(incompatible) }
+
+        assertEquals(SessionManager.RefreshResult.Terminal, result)
+        verify(exactly = 0) { store.clear() }
+        assertEquals(incompatible, sm.authState.value)
     }
 
     // ---- invalidateUserSession / sessionEvents -----------------------------

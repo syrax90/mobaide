@@ -10,12 +10,15 @@ import com.mobaide.app.data.repository.AuthRepository
 import com.mobaide.app.data.repository.AuthResult
 import com.mobaide.app.data.repository.passwordLengthError
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -42,8 +45,10 @@ class RegisterViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(RegisterUiState())
     val uiState: StateFlow<RegisterUiState> = _uiState.asStateFlow()
 
-    private val _navEvents = MutableSharedFlow<RegisterNavEvent>(extraBufferCapacity = 1)
-    val navEvents: SharedFlow<RegisterNavEvent> = _navEvents.asSharedFlow()
+    // A Channel buffers the event while the screen is recreated (rotation, fold),
+    // where a SharedFlow with no collector would drop it.
+    private val _navEvents = Channel<RegisterNavEvent>(Channel.BUFFERED)
+    val navEvents: Flow<RegisterNavEvent> = _navEvents.receiveAsFlow()
 
     private val _errorEvents = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val errorEvents: SharedFlow<String> = _errorEvents.asSharedFlow()
@@ -62,6 +67,7 @@ class RegisterViewModel @Inject constructor(
 
     fun register() {
         val state = _uiState.value
+        if (state.isLoading) return
         if (state.email.isBlank() || state.password.isBlank()) {
             emitError("Email and password are required")
             return
@@ -82,9 +88,9 @@ class RegisterViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = false) }
                 when (result) {
                     is AuthResult.Success ->
-                        _navEvents.tryEmit(RegisterNavEvent.Success(result.email))
+                        _navEvents.trySend(RegisterNavEvent.Success(result.email))
                     is AuthResult.VerificationRequired ->
-                        _navEvents.tryEmit(RegisterNavEvent.VerificationRequired(result.email))
+                        _navEvents.trySend(RegisterNavEvent.VerificationRequired(result.email))
                 }
             } catch (e: AdminLoginNotSupportedException) {
                 emitError(ADMIN_LOGIN_USER_MESSAGE)
@@ -131,9 +137,9 @@ class RegisterViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = false) }
                 when (result) {
                     is AuthResult.Success ->
-                        _navEvents.tryEmit(RegisterNavEvent.Success(result.email))
+                        _navEvents.trySend(RegisterNavEvent.Success(result.email))
                     is AuthResult.VerificationRequired ->
-                        _navEvents.tryEmit(RegisterNavEvent.VerificationRequired(result.email))
+                        _navEvents.trySend(RegisterNavEvent.VerificationRequired(result.email))
                 }
             } catch (e: AdminLoginNotSupportedException) {
                 emitError(ADMIN_LOGIN_USER_MESSAGE)

@@ -128,7 +128,7 @@ def _build_settings(session_id: str, port: int, token: str, *, fail_open: bool =
     }
 
 
-def chat_hook_settings(session_id: str, port: int) -> dict:
+def chat_hook_settings(session_id: str, port: int, *, fail_open: bool = False) -> dict:
     """The hook settings of a chat session, as a settings object.
 
     The adapter hands the object to the CLI as a ``--settings`` argument, which
@@ -137,15 +137,19 @@ def chat_hook_settings(session_id: str, port: int) -> dict:
     not read that variable sends no valid token, and the session works as one
     with no hooks. ``StopFailure`` is newer than ``REGISTERED_HOOK_EVENTS`` but
     safe here: with no terminal, an unknown event is dropped and no dialog blocks.
+    ``fail_open`` is for a Code Mode session, as in :func:`write_session_hooks`.
     """
     def hook(kind: HookKind, timeout: int = _HOOK_TIMEOUT_SECONDS) -> dict:
-        return {
+        entry: dict = {
             "type": "http",
             "url": _hook_url(session_id, port, kind),
             "timeout": timeout,
             "headers": {HOOK_TOKEN_HEADER: f"${HOOK_TOKEN_ENV}"},
             "allowedEnvVars": [HOOK_TOKEN_ENV],
         }
+        if fail_open:
+            entry["onFailure"] = "continue"
+        return entry
 
     return {
         "hooks": {

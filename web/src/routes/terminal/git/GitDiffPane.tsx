@@ -1,4 +1,4 @@
-import { Fragment, type CSSProperties } from 'react';
+import { Fragment, memo, useMemo, type CSSProperties } from 'react';
 import {
   isSessionGitError,
   isTerminalSessionGitError,
@@ -223,6 +223,10 @@ const ROW_PX = 19;
 const HUNK_HEAD_PX = 28;
 
 function DiffBody({ path, diff, busy, error, onRetry }: DiffBodyProps) {
+  // Once per diff, not per render: the panel re-renders on every job progress
+  // frame, and a full-file view runs to thousands of lines. `diff` keeps its
+  // identity until its content changes (TanStack structural sharing).
+  const view = useMemo(() => (diff === undefined ? null : diffView(diff)), [diff]);
   if (isTerminalSessionGitError(error) && isSessionGitError(error)) {
     return error.kind === 'agentOutdated' ? (
       <SessionGitState
@@ -233,7 +237,7 @@ function DiffBody({ path, diff, busy, error, onRetry }: DiffBodyProps) {
       <SessionGitState title="Session ended" body="This session is no longer running on the agent." />
     );
   }
-  if (diff === undefined) {
+  if (view === null) {
     if (error !== undefined && error !== null) {
       return (
         <SessionGitState
@@ -245,7 +249,6 @@ function DiffBody({ path, diff, busy, error, onRetry }: DiffBodyProps) {
     }
     return <p className="page-note state-loading">Loading diff…</p>;
   }
-  const view = diffView(diff);
   const style = { '--git-gutter': `${String(view.gutterDigits + 1)}ch` } as CSSProperties;
   return (
     <div
@@ -272,7 +275,7 @@ function DiffBody({ path, diff, busy, error, onRetry }: DiffBodyProps) {
   );
 }
 
-function Hunk({ hunk }: { hunk: DiffHunkView }) {
+const Hunk = memo(function Hunk({ hunk }: { hunk: DiffHunkView }) {
   // The height longhand only: the shorthand would also pin an intrinsic
   // *width* on a skipped hunk, inflating the horizontal scroll extent.
   const style: CSSProperties = {
@@ -310,4 +313,4 @@ function Hunk({ hunk }: { hunk: DiffHunkView }) {
       ))}
     </div>
   );
-}
+});

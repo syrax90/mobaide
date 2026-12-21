@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from 'react';
 import { SelectField } from '../../../../components/form/SelectField';
 import { TextAreaField } from '../../../../components/form/TextAreaField';
-import type { CliModelDetail } from '../../../../protocol/dto/agentVersion';
+import { chatCodeMode, type CliModelDetail } from '../../../../protocol/dto/agentVersion';
 import type { WorkspaceSummary } from '../../../../api/workspaceRepository';
 import {
   AUTO_SCAN_CHAT_UNKNOWN_HINT,
@@ -172,6 +172,7 @@ export function AutoScanPanel({
           state={state}
           models={models}
           inChat={setup.ui === 'chat' && chosenAgent?.chat === true}
+          chatCodeMode={chatCodeMode(chosenAgent?.chatSupport)}
           dispatch={dispatch}
         />
       </ScanStep>
@@ -318,12 +319,15 @@ function AgentOptions({
   state,
   models,
   inChat,
+  chatCodeMode: inChatCodeMode,
   dispatch,
 }: {
   state: WizardState;
   models: AutoScanModels;
   /** The sessions open in the chat view, so terminal-only options are hidden. */
   inChat: boolean;
+  /** The agent's chat honours `code_mode`. */
+  chatCodeMode: boolean;
   dispatch: (action: WizardAction) => void;
 }) {
   const agents = state.autoScanAgents;
@@ -342,7 +346,7 @@ function AgentOptions({
             bucket={state.autoScan}
             bucketId="autoScan"
             dispatch={dispatch}
-            codeMode={!inChat}
+            codeMode={!inChat || inChatCodeMode}
             chatView={inChat}
           />
         </>

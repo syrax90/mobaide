@@ -2359,6 +2359,26 @@ class TestFork:
         assert fork.state["title"] == "next"
         assert fork.session.to_info().title == "next"
 
+    async def test_a_fork_is_handed_to_the_plan_before_the_new_chat_opens_it(self, open_chat):
+        """A Claude Code Mode chat marks its fork (``after_fork``) before the
+        new chat loads it; a failing hook does not stop the fork."""
+        calls: list[tuple[str, str, int]] = []
+        opener = _ForkOpener(open_chat)
+
+        def after_fork(source: str, fork_id: str) -> None:
+            calls.append((source, fork_id, len(opener.calls)))
+            raise OSError("transcript is gone")
+
+        m = await open_chat(fork_opener=opener, fork_at_answer=True, after_fork=after_fork)
+        await m.command("prompt", text="hi")
+        await m.until(lambda: m.status == "ready" and len(_fork_points(m)) == 1)
+
+        result = await m.command("fork")
+
+        assert result["ok"] is True
+        [(fork_id, _answer, _config)] = opener.calls
+        assert calls == [(m.state["acp_session_id"], fork_id, 0)]
+
     async def test_a_codex_fork_is_made_in_a_process_of_its_own_so_the_new_chat_can_open_it(
         self, open_chat, monkeypatch
     ):
@@ -3567,6 +3587,12 @@ for line in sys.stdin:
         result = {"sessionId": "params-1"}
     elif method == "session/load":
         result = {}
+    elif method == "session/prompt":
+        if any(block.get("text") == "crash" for block in msg["params"]["prompt"]):
+            sys.exit(3)
+        send({"method": "session/update", "params": {"sessionId": "params-1", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}}})
+        result = {"stopReason": "end_turn"}
     else:
         send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
         continue
@@ -3584,6 +3610,16 @@ def _setup_params(log) -> dict[str, Any]:
         if entry["method"] in ("session/new", "session/load"):
             return entry["params"]
     raise AssertionError("the agent got neither session/new nor session/load")
+
+
+def _setups(log) -> list[tuple[str, dict[str, Any]]]:
+    """Every ``session/new`` and ``session/load`` the agent got, in order."""
+    entries = [orjson.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    return [
+        (entry["method"], entry["params"])
+        for entry in entries
+        if entry["method"] in ("session/new", "session/load")
+    ]
 
 
 class TestAdditionalDirectories:
@@ -5954,6 +5990,100 @@ class TestClaudeHooks:
         if port is not None:
             expected["settings"] = chat_hook_settings(m.session.session_id, port)
         assert _setup_params(log)["_meta"] == {"claudeCode": {"options": expected}}
+
+    @pytest.mark.parametrize(
+        ("load_session_id", "port"),
+        [(None, HOOK_PORT), ("conv-9", HOOK_PORT), (None, None)],
+        ids=["new", "load", "no-hook-port"],
+    )
+    async def test_code_mode_settings_go_to_the_agent_beside_fail_open_hooks(
+        self, open_chat, tmp_path, load_session_id, port
+    ):
+        """Claude Code reads the Code Mode switch only from the launch's own
+        settings: the hooks must not replace it, for a new and for a loaded
+        session, and in Code Mode they must not refuse a tool call."""
+        log = tmp_path / "agent.log"
+        code_mode = {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}
+
+        m = await open_chat(
+            load_session_id=load_session_id,
+            argv=_params_agent(log, advertises_dirs=False),
+            hook_port=port,
+            claude_sdk_options={"settings": code_mode},
+            hooks_fail_open=True,
+        )
+
+        assert m.status == "ready"
+        expected = dict(code_mode)
+        if port is not None:
+            expected.update(chat_hook_settings(m.session.session_id, port, fail_open=True))
+        assert _setup_params(log)["_meta"] == {"claudeCode": {"options": {"settings": expected}}}
+
+    @pytest.mark.parametrize("toggle_env", [None, {"OTHER": "x"}], ids=["no-toggle", "toggle"])
+    @pytest.mark.parametrize("port", [HOOK_PORT, None], ids=["hooks", "no-hooks"])
+    @pytest.mark.parametrize("load_session_id", [None, "conv-9"], ids=["new", "load"])
+    async def test_load_settings_go_only_with_a_loaded_session(
+        self, open_chat, tmp_path, load_session_id, port, toggle_env
+    ):
+        """A stored session keeps the mode it started in only when every
+        load sends Code Mode; a new conversation follows the toggle alone.
+        The load's ``env`` merges into the toggle's, and the hooks stay."""
+        log = tmp_path / "agent.log"
+        load_env = {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}
+        sdk_options = {"settings": {"env": dict(toggle_env)}} if toggle_env else {}
+
+        m = await open_chat(
+            load_session_id=load_session_id,
+            argv=_params_agent(log, advertises_dirs=False),
+            hook_port=port,
+            claude_sdk_options=sdk_options,
+            load_settings={"env": load_env},
+            hooks_fail_open=True,
+        )
+
+        assert m.status == "ready"
+        env = {**(toggle_env or {}), **(load_env if load_session_id else {})}
+        settings: dict[str, Any] = {"env": env} if env else {}
+        if port is not None:
+            settings.update(chat_hook_settings(m.session.session_id, port, fail_open=True))
+        expected = {"claudeCode": {"options": {"settings": settings}}} if settings else None
+        assert _setup_params(log).get("_meta") == expected
+        # The plan is not changed: a restart builds the same settings again.
+        assert sdk_options == ({"settings": {"env": toggle_env}} if toggle_env else {})
+
+    @pytest.mark.parametrize("toggle", [False, True], ids=["toggle-off", "toggle-on"])
+    @pytest.mark.parametrize("turn", [False, True], ids=["before-first-turn", "after-a-turn"])
+    async def test_a_restart_keeps_code_mode_only_for_a_conversation_with_turns(
+        self, open_chat, tmp_path, turn, toggle
+    ):
+        """A restart before the first turn loads a conversation with no
+        stored history: it gets the toggle's settings as a new one would, not
+        the load's. After a turn it is a stored session and keeps its mode."""
+        log = tmp_path / "agent.log"
+        code_mode = {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}
+
+        m = await open_chat(
+            argv=_params_agent(log, advertises_dirs=False),
+            claude_sdk_options={"settings": code_mode} if toggle else {},
+            load_settings=code_mode,
+            hooks_fail_open=True,
+        )
+        assert m.status == "ready"
+        if turn:
+            await m.command("prompt", text="hi")
+            await m.until(_turn_done(m, "done"))
+        await m.command("prompt", text="crash")
+        await m.until(lambda: m.status == "error")
+        assert (await m.command("restart"))["ok"] is True
+        await m.until(lambda: m.status == "ready" and len(_setups(log)) == 2)
+
+        [(first, _), (method, params)] = _setups(log)
+        assert (first, method) == ("session/new", "session/load")
+        assert params["sessionId"] == "params-1"
+        expected = (
+            {"claudeCode": {"options": {"settings": code_mode}}} if toggle or turn else None
+        )
+        assert params.get("_meta") == expected
 
     @pytest.mark.parametrize(
         ("left_behind", "activity"), [("workflow", "working"), ("shell", "waiting")]

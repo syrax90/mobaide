@@ -178,8 +178,11 @@ the relay would reject it.
 `WebSocketCore`: backoff sleeps the current ladder value then doubles it
 (1 s → 30 s), reset on open and on `forceReconnect()`. A generation counter,
 incremented only by `forceReconnect()`, drops events from a superseded socket.
-`buildUrl` is re-evaluated on every attempt so a rotated token is picked up,
-and resolving to `null` stops without burning the ladder. A socket that has
+`buildUrl` is re-evaluated on every attempt so a rotated token is picked up.
+On the user axis, resolving to `null` stops without burning the ladder. On the
+agent axis `null` means the token mint failed (a network error included), so
+the channel retries it up to five times and then stops until a resume or
+`connect()` re-arms it. A socket that has
 not opened 30 s after it was created is closed and handled as a 1006 close
 (failed attempt, backoff reconnect); Chrome would otherwise wait up to 240 s
 for a stalled TLS handshake or HTTP upgrade. For a secure channel the clock
@@ -187,6 +190,14 @@ stops when the raw socket opens, because the handshake has its own timers.
 The secure request channel and the enrolment socket use the same deadline:
 a request connection that does not open fails its calls as unreachable, and
 an enrolment fails with `unreachable`.
+
+`pagehide` ends the deadline early, with the same result
+(`armConnectDeadline`, `pageLifecycle.ts`). Since Chrome 148 a page with
+WebSockets can enter the back/forward cache. A cached page runs no timers, so
+an upgrade that was still pending stayed pending for 240 s. Chrome lets one
+handshake per host wait at a time, so the next page in the tab could not
+connect for those 240 s. Open sockets are left alone: they do not hold that
+lock, and in Chrome 159 they stay open while the page is cached.
 
 **Deliberate divergence from mobile:** web adds 50–100 % jitter on top of
 the ladder, because a browser user commonly has several tabs and a relay
@@ -516,7 +527,8 @@ So the route is public. It does the following in order:
 2. Stashes the payload under `sessionStorage` key `mobaide-pairing`.
 3. Scrubs the URL.
 4. Only then sends a signed-out visitor to `/login?next=/pair` — `useAfterAuth`
-   brings them back.
+   brings them back. Every link and redirect between the auth screens keeps the
+   query, so a sign-up, an email check or a password reset returns there too.
 
 The scrub is `navigate({… hash: ''},
 {replace: true})`, never `location.hash = ''`: assigning to `location.hash`
@@ -672,7 +684,11 @@ instead.
 bounce through sign-in to drop. It mints a code from
 `POST /api/pairing/device-code`, polls `GET .../device-code/{id}` for the
 agent's redeem, and confirms through `POST .../confirm` — the same completion
-path `/pair`'s claim uses. See [qr-pairing.md](qr-pairing.md) for the protocol
+path `/pair`'s claim uses. Leaving the page with an open request cancels it,
+as the Cancel button does, so the code can no longer be redeemed or confirmed.
+An agent that already waits on its WebSocket still waits until the nonce's
+deadline (see [qr-pairing.md](qr-pairing.md#cancelling)).
+See [qr-pairing.md](qr-pairing.md) for the protocol
 and the account-level `trust_key_fp` pin.
 
 ### Secure channel (proto-v8)
@@ -741,8 +757,9 @@ and is released only when the server's own order matches it exactly.
 **Workspace delete is deferred-commit**, not mobile's immediate delete with a
 recreating Undo: the compensating `POST` cannot restore `linear_api_key` (the
 server never echoes it) or the workspace's `order`. Android and iOS follow in
-CLA-240 / CLA-241. Only one deletion is in flight at a time — there is no batch
-endpoint — so a second delete commits the first and opens a fresh window.
+CLA-240 / CLA-241. There is no batch endpoint, so a second delete commits the
+first and opens a fresh window. Each committed row stays hidden until its own
+DELETE settles, so more than one can be in flight.
 
 **The workspace form tracks the live snapshot.** React Hook Form's `values` +
 `resetOptions: { keepDirtyValues: true }` re-seed every untouched field while
@@ -960,7 +977,11 @@ never for a session it has already seen alive, so a session ending or being
 stopped under the user leaves the output on screen instead. Because the route
 is directly reachable with no session list ever mounted, it holds the agent's
 events channel for its own lifetime. The terminal on screen is also exempt from
-`evictTerminalSessions`'s death-driven eviction. Creating a session seeds the
+`evictTerminalSessions`'s death-driven eviction; a model reported gone while
+on screen (or ejected by `useSessionGone`) is disposed when the screen leaves,
+so its socket stops reconnecting to a session the agent no longer has. The
+check is reset when the route swaps to another session in place (a
+notification tap). Creating a session seeds the
 sessions cache synchronously from the create response before navigating, so the
 gap before the agent's own `sessions.changed` echo cannot read as the session
 already being gone.
@@ -1594,7 +1615,10 @@ close event. `resumeOnFocus.ts` covers the two observable causes — `online`,
 and returning to a tab that was hidden longer than a minute — by
 force-reconnecting the events channels the registry owns, plus anything
 registered through its `onResume` seam. Not every `visibilitychange`:
-alt-tabbing is constant.
+alt-tabbing is constant. A page restored from the back/forward cache
+(`pageshow` with `persisted`) resumes the same way: it closed its connecting
+sockets on `pagehide`, and an open one may have died while the page was
+frozen.
 
 The auto-scan monitor's socket uses that seam while it is open: at the default
 300 s scan interval it is silent for most of every cycle, so a black-holed

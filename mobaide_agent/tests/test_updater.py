@@ -31,6 +31,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from mobaide.agent._env_writer import env_path_for_prefix
 from mobaide.agent.install_paths import RELEASE_SENTINEL, is_release_complete
 from mobaide.agent.trust_store import ManifestTrust, load_manifest_trust
 from mobaide.agent.updater import (
@@ -38,6 +39,7 @@ from mobaide.agent.updater import (
     DEPENDENCY_LOCK_NAME,
     IDLE_CHECKS_BEFORE_RETRY,
     InstallLayout,
+    ManagedPython,
     StagedBinaryUpdater,
     _assert_safe_version,
     _build_venv_without_pip,
@@ -2439,7 +2441,7 @@ _PYTHON_TRIPLE = "x86_64-unknown-linux-gnu"
 _RUNNING_PYTHON = "cpython-3.13.9+20250601"
 _PINNED_PYTHON = "cpython-3.13.10+20250701"
 _skip_on_windows = pytest.mark.skipif(
-    sys.platform == "win32", reason="the agent manages its own Python on macOS and Linux only"
+    sys.platform == "win32", reason="these tests build a POSIX python-build-standalone tree with a shell-script python3"
 )
 
 
@@ -2833,3 +2835,78 @@ def test_pinned_python_is_taken_only_when_newer_than_the_running_one(
     assert (chosen.name if chosen else None) == (
         f"cpython-{version}+{build}" if newer else None
     )
+
+
+@_skip_on_windows
+async def test_a_python_mirror_in_the_agent_env_file_counts_when_the_environment_has_none(
+    layout, on_managed_python, default_python_source, tmp_path, monkeypatch
+) -> None:
+    """The Windows Scheduled Task starts the agent without an environment of
+    its own, so install.ps1 writes a non-default MOBAIDE_AGENT_PYTHON_MIRROR
+    (an https:// or file:// URL) into the agent's ``.env``. The updater must
+    read it there, or an agent that cannot reach the default source never
+    gets a newer Python."""
+    monkeypatch.delenv("MOBAIDE_AGENT_PYTHON_MIRROR", raising=False)
+    mirror = _PythonMirror(tmp_path / "python-mirror-from-env-file")
+    build = _fake_python_build()
+    mirror.serve(build)
+    env_file = env_path_for_prefix(layout.prefix)
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text(
+        f"RELAY_AGENT_ID=agent-42\nMOBAIDE_AGENT_PYTHON_MIRROR={mirror.root.as_uri()}\n",
+        encoding="utf-8",
+    )
+    public_key_b64, body, signature_b64 = _signed_manifest(
+        layout.prefix / "tmp", extra=_python_pin(build),
+    )
+    updater, base_pythons = _updater_recording_base_python(layout, public_key_b64)
+
+    outcome = await updater.consider_manifest(body, signature_b64, body["version"])
+
+    assert outcome == "staged"
+    assert base_pythons == [layout.python_dir / _PINNED_PYTHON / "bin" / "python3"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions exist on Windows only")
+@pytest.mark.parametrize("python_dir", ["real-folder", "junction"])
+def test_windows_agent_takes_the_pinned_python_only_through_a_real_python_folder(
+    layout, tmp_path, monkeypatch, python_triple, python_dir: str
+) -> None:
+    """An agent on its own Python moves to a newer signed build on Windows
+    too. A ``<prefix>\\python`` that is a junction is never followed: the
+    elevated agent would put its next Python wherever the junction points."""
+    import _winapi
+
+    target = tmp_path / "elsewhere" if python_dir == "junction" else layout.python_dir
+    (target / _RUNNING_PYTHON).mkdir(parents=True)
+    if python_dir == "junction":
+        _winapi.CreateJunction(str(target), str(layout.python_dir))
+    monkeypatch.setattr(sys, "base_prefix", str(layout.python_dir / _RUNNING_PYTHON))
+    body = {
+        "managed_python": {
+            "version": "3.13.10",
+            "build": "20250701",
+            "sha256": {_PYTHON_TRIPLE: "a" * 64},
+        }
+    }
+
+    chosen = _managed_python_to_install(body, layout)
+
+    assert (chosen.name if chosen else None) == (
+        _PINNED_PYTHON if python_dir == "real-folder" else None
+    )
+
+
+def test_a_file_url_python_mirror_is_read_from_the_file_it_names(tmp_path) -> None:
+    """MOBAIDE_AGENT_PYTHON_MIRROR may be a file:// URL, which install.ps1
+    hands to the updater through the agent's ``.env``. The updater reads the
+    archive below the folder the URL names, on Windows too, where that URL
+    is ``file:///C:/...``."""
+    mirror = _PythonMirror(tmp_path / "python-mirror")
+    mirror.serve(b"python build")
+    python = ManagedPython("3.13.10", "20250701", _PYTHON_TRIPLE, "a" * 64)
+    dest = tmp_path / "python.tar.gz"
+
+    StagedBinaryUpdater._download_to(python.url(mirror.root.as_uri()), dest)
+
+    assert dest.read_bytes() == b"python build"

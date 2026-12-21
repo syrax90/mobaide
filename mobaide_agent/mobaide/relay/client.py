@@ -19,7 +19,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import certifi
@@ -123,6 +123,7 @@ from mobaide.agent.git.models import (
     GitDeleteRequest,
     GitItemsQuery,
     GitItemsResponse,
+    WorktreeBasesQuery,
 )
 from mobaide.agent.git.service import (
     GitItemBusyError,
@@ -342,6 +343,10 @@ MAX_FILES_PROXY_TASKS = 8
 # the tunnel reader. Waiters share one refresh, so the cap only bounds memory;
 # a low one would 503 devices reconnecting together after a restart.
 MAX_VERSION_PROXY_TASKS = 32
+# "Install now" downloads and builds a release, which takes minutes, so it
+# runs aside too. One at a time: a second tap while one installs gets a 503.
+_FORCE_UPDATE_PATH = "/api/agent/update/force_now"
+MAX_UPDATE_PROXY_TASKS = 1
 # Session creation runs aside as well: a worktree create fetches from the
 # remote and holds the repo lock, and an inline await would freeze input to
 # every session and the pings until it ends.
@@ -575,6 +580,55 @@ def session_handshake_frames(session: Any):
     yield FRAME_REPLAY_END
 
 
+def replay_snapshot(session: Any) -> tuple[list[bytes], int]:
+    """The handshake frames of an attach and the session's ``output_seq`` at
+    that moment, taken together with no await between them."""
+    frames = list(session_handshake_frames(session))
+    seq = getattr(session, "output_seq", 0)
+    return frames, seq if isinstance(seq, int) else 0
+
+
+def in_replay(event: SessionEvent, replayed_seq: int) -> bool:
+    """Whether a replay taken at ``replayed_seq`` already holds ``event``.
+
+    Sent after the replay end, its output would be drawn a second time.
+    """
+    return event.seq is not None and event.seq <= replayed_seq
+
+
+class _Replay(NamedTuple):
+    """The handshake frames of one attach, queued for the session's bridge
+    pump: live output sent between two replay chunks would be drawn inside
+    the replayed history."""
+
+    frames: list[bytes]
+
+
+def _queue_replay(queue: asyncio.Queue, replay: _Replay, replayed_seq: int) -> None:
+    """Put ``replay`` in the bridge queue, behind the events already in it.
+
+    Never beside the queue: the pump can be in the middle of an earlier
+    replay, and a second writer would mix the two. A full queue holds only
+    events from before the snapshot. The output events the replay holds make
+    room; if that is not enough, the oldest events go, since the replay's
+    state frame is newer than all of them.
+    """
+    try:
+        queue.put_nowait(replay)
+        return
+    except asyncio.QueueFull:
+        pass
+    kept = []
+    while not queue.empty():
+        event = queue.get_nowait()
+        if isinstance(event, _Replay) or not in_replay(event, replayed_seq):
+            kept.append(event)
+    del kept[: max(0, len(kept) + 1 - queue.maxsize)]
+    for event in kept:
+        queue.put_nowait(event)
+    queue.put_nowait(replay)
+
+
 async def session_event_frame(
     session_manager: Any, session_id: str, event: SessionEvent
 ) -> bytes | None:
@@ -717,8 +771,16 @@ class RelayClient:
         self._sesslist_fwd_task: asyncio.Task | None = None
         self._session_watch_task: asyncio.Task | None = None
 
-        # Session bridge state: session_id -> bridge pump task.
+        # Session bridge state: session_id -> bridge pump task, and the
+        # pump's queue and tunnel. An attach puts its replay in that queue,
+        # so one task sends every frame of the session in order.
         self._bridges: dict[str, asyncio.Task] = {}
+        self._bridge_queues: dict[str, tuple[asyncio.Queue, ClientConnection]] = {}
+        # Sessions whose queued replay the pump has not taken yet.
+        self._pending_replays: set[str] = set()
+        # The ``output_seq`` of each session's last replay on the tunnel: the
+        # pump drops the events that replay holds.
+        self._replayed_seq: dict[str, int] = {}
 
         # Inbound PTY-frame dispatch: session_id -> (queue, consumer task).
         # CH_SESSION_IO frames must not be awaited inline in the tunnel
@@ -756,6 +818,10 @@ class RelayClient:
         self._files_proxy_tasks: set[asyncio.Task] = set()
         # In-flight ``GET /api/version`` probes (may wait on a model refresh).
         self._version_proxy_tasks: set[asyncio.Task] = set()
+        # In-flight "Install now" requests, and manifest pointers handed to
+        # the updater: staging a release must not stop the tunnel reader.
+        self._update_proxy_tasks: set[asyncio.Task] = set()
+        self._manifest_tasks: set[asyncio.Task] = set()
         # In-flight session creates (``POST /api/sessions`` and the legacy
         # ``create_session`` control message).
         self._session_create_tasks: set[asyncio.Task] = set()
@@ -879,6 +945,8 @@ class RelayClient:
             *self._worktree_bases_tasks,
             *self._files_proxy_tasks,
             *self._version_proxy_tasks,
+            *self._update_proxy_tasks,
+            *self._manifest_tasks,
             *self._session_create_tasks,
             *self._secure_request_tasks,
             *self._mode_notice_tasks,
@@ -1132,7 +1200,7 @@ class RelayClient:
             "manifest_body": resp.get("manifest_body"),
             "manifest_signature": resp.get("manifest_signature"),
         }
-        await self._maybe_dispatch_manifest_update(self._latest_manifest)
+        self._spawn_manifest_update(self._latest_manifest)
 
     def _handle_plaintext_streams(self, ctrl: dict) -> None:
         """Take the relay's count of plaintext listeners for each stream."""
@@ -1296,6 +1364,16 @@ class RelayClient:
             return
         notice = {"type": "secure_close", "connection_id": connection_id, "code": code}
         await ws.send(encode(CH_CONTROL, "", json.dumps(notice).encode()))
+
+    def _spawn_manifest_update(self, manifest: dict[str, object]) -> None:
+        """Hand a manifest pointer to the updater in its own task: staging a
+        release takes minutes, and the tunnel reader must keep reading."""
+        task = asyncio.create_task(
+            self._maybe_dispatch_manifest_update(manifest),
+            name="relay-manifest-update",
+        )
+        self._manifest_tasks.add(task)
+        task.add_done_callback(self._manifest_tasks.discard)
 
     async def _maybe_dispatch_manifest_update(
         self, manifest: dict[str, object]
@@ -1480,7 +1558,7 @@ class RelayClient:
                 "manifest_signature": ctrl.get("manifest_signature"),
             }
             self._latest_manifest = manifest
-            await self._maybe_dispatch_manifest_update(manifest)
+            self._spawn_manifest_update(manifest)
 
         elif msg_type == AGENT_UNINSTALL_TYPE:
             self._request_uninstall()
@@ -1559,6 +1637,18 @@ class RelayClient:
                 MAX_VERSION_PROXY_TASKS,
                 lambda c: self._run_proxy_aside(c, ws),
                 "relay-version",
+            )
+        elif (
+            path == _FORCE_UPDATE_PATH
+            and str(ctrl.get("method", "GET")).upper() == "POST"
+        ):
+            self._spawn_aside(
+                ctrl,
+                self._update_proxy_tasks,
+                MAX_UPDATE_PROXY_TASKS,
+                lambda c: self._run_proxy_aside(c, ws),
+                "relay-force-update",
+                busy_detail="An update is already being installed.",
             )
         elif (
             path == "/api/sessions"
@@ -2522,7 +2612,7 @@ class RelayClient:
                 },
             }
 
-        if method == "POST" and path == "/api/agent/update/force_now":
+        if method == "POST" and path == _FORCE_UPDATE_PATH:
             updater = getattr(self._app_state, "updater", None)
             if updater is None:
                 return {
@@ -3170,10 +3260,18 @@ class RelayClient:
 
         if route == "worktree-bases" and method == "GET":
             try:
+                bases_query = WorktreeBasesQuery.model_validate(query or {})
+            except ValidationError as exc:
+                return {
+                    "status": 422,
+                    "body": {"detail": _scrub_validation_errors(exc)},
+                }
+            try:
                 bases = await list_worktree_bases(
                     workspace_root,
                     manager,
                     last_used=store.get_last_worktree_base(workspace.name),
+                    refresh=bases_query.refresh,
                 )
             except Exception as exc:
                 mapped = git_changes_http_error_for(exc)
@@ -4140,8 +4238,30 @@ class RelayClient:
         relay tunnel and for the mobile emulator to process each chunk
         within a UI frame on append.
         """
+        # The snapshot and the queued request go together, with no await
+        # between them: the pump sends the replay where it is in the queue
+        # and drops the events whose output the snapshot already holds; the
+        # fan-out can still be handing those over.
+        bridge = self._bridges.get(session_id)
+        entry = self._bridge_queues.get(session_id)
+        bridged = (
+            bridge is not None
+            and not bridge.done()
+            and entry is not None
+            and entry[1] is ws
+        )
+        if bridged and session_id in self._pending_replays:
+            # The relay sends each frame of a session to all its clients, so
+            # the queued replay, not started yet, reaches this client too.
+            return
+        frames, seq = replay_snapshot(session)
+        self._replayed_seq[session_id] = seq
+        if bridged:
+            _queue_replay(entry[0], _Replay(frames), seq)
+            self._pending_replays.add(session_id)
+            return
         try:
-            for frame in session_handshake_frames(session):
+            for frame in frames:
                 await ws.send(encode(CH_SESSION_IO, session_id, frame))
         except Exception as exc:
             logger.debug(
@@ -4173,6 +4293,8 @@ class RelayClient:
             name=f"relay-bridge-{sid}",
         )
         self._bridges[sid] = task
+        self._bridge_queues[sid] = (consumer_queue, ws)
+        self._pending_replays.discard(sid)
 
     async def _session_output_pump(
         self,
@@ -4184,13 +4306,23 @@ class RelayClient:
         """Pump session events and send as CH_SESSION_IO envelopes."""
         try:
             while True:
-                event: SessionEvent = await queue.get()
+                event: SessionEvent | _Replay = await queue.get()
+                if isinstance(event, _Replay):
+                    self._pending_replays.discard(session_id)
                 if self._ws is None:
                     break
                 if not self._plaintext_session_wanted(session_id):
                     # Only secure connections read this session now.
                     continue
+                if not isinstance(event, _Replay) and in_replay(
+                    event, self._replayed_seq.get(session_id, 0),
+                ):
+                    continue
                 try:
+                    if isinstance(event, _Replay):
+                        for frame in event.frames:
+                            await ws.send(encode(CH_SESSION_IO, session_id, frame))
+                        continue
                     frame = await session_event_frame(
                         self._session_manager, session_id, event
                     )
@@ -4208,6 +4340,11 @@ class RelayClient:
         finally:
             fanout.unsubscribe(queue)
             self._bridges.pop(session_id, None)
+            entry = self._bridge_queues.get(session_id)
+            if entry is not None and entry[0] is queue:
+                del self._bridge_queues[session_id]
+                self._pending_replays.discard(session_id)
+                self._replayed_seq.pop(session_id, None)
 
     async def _watch_session_changes(self, ws: ClientConnection) -> None:
         """Watch EventBus for new/removed sessions and auto-bridge."""
@@ -4380,6 +4517,9 @@ class RelayClient:
             if not task.done():
                 task.cancel()
         self._bridges.clear()
+        self._bridge_queues.clear()
+        self._pending_replays.clear()
+        self._replayed_seq.clear()
         for task in list(self._input_pumps.values()):
             if not task.done():
                 task.cancel()

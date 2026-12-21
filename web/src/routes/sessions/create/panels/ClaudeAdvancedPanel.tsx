@@ -1,13 +1,13 @@
 import { CheckboxField } from '../../../../components/form/CheckboxField';
 import { TextAreaField } from '../../../../components/form/TextAreaField';
-import type { ChatSupport } from '../../../../protocol/dto/agentVersion';
+import { chatCodeMode, type ChatSupport } from '../../../../protocol/dto/agentVersion';
 import type { ClaudeBucket, ClaudeBucketId, WizardAction } from '../wizardState';
 import { chatBlocked } from './SessionViewField';
 
 export const CLAUDE_CODE_MODE_HINT =
   'Experimental. Claude writes JavaScript that makes several tool calls in one step. ' +
-  'Terminal only. Claude Code asks you to confirm until you accept; ' +
-  'turn Code Mode off here to stop the question.';
+  'In the terminal, Claude Code asks you to confirm until you accept; ' +
+  'turn Code Mode off here to stop the question. A continued chat keeps the mode it started in.';
 
 export const NO_MEMORY_HINT = 'Claude Code does not read or write its auto memory. CLAUDE.md files still load.';
 
@@ -18,11 +18,14 @@ interface ClaudeAdvancedPanelProps {
   bucket: ClaudeBucket;
   bucketId: ClaudeBucketId;
   dispatch: (action: WizardAction) => void;
-  /** Claude Code only: this PC's chat support, which hides Code Mode in the chat view. */
+  /**
+   * Claude Code only: this PC's chat support. The chat view hides Code Mode
+   * unless the agent's chat honours it.
+   */
   chat?: ChatSupport;
   /**
    * Offer Code Mode without `chat`: Auto Scan, whose view is chosen apart from
-   * this bucket; it passes false for the chat view, which hides Code Mode like Focus view.
+   * this bucket; it passes false for a chat view that cannot run Code Mode.
    */
   codeMode?: boolean;
   /** Auto Scan only: whether its sessions open in the chat view. */
@@ -45,7 +48,7 @@ export function ClaudeAdvancedPanel({
       <details className="advanced advanced-stack">
         <summary>Advanced</summary>
         {/* Not for an older agent's Auto Scan, which cannot keep it. */}
-        {codeMode && terminal && (
+        {codeMode && (terminal || chatCodeMode(chat)) && (
           <CheckboxField
             label="Code Mode"
             checked={bucket.codeMode}

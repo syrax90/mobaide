@@ -79,7 +79,12 @@ from .workitems import (
     active_workitems_path,
     now_iso_utc,
 )
-from .worktree import WorktreeCreationError, WorktreeManager, convert_to_worktree_slug
+from .worktree import (
+    WorktreeCreationError,
+    WorktreeManager,
+    _canonical_root,
+    convert_to_worktree_slug,
+)
 
 logger = get_logger(__name__)
 
@@ -1105,6 +1110,15 @@ class AutoScanInstance:
                 kept += 1
                 continue
 
+            busy = self._worktree_session(item.worktree_path)
+            if busy is not None:
+                logger.info(
+                    "autoscan.cleanup.busy id=%s session=%s — keeping for retry",
+                    item.id, busy,
+                )
+                kept += 1
+                continue
+
             logger.info(
                 "autoscan.cleanup.remove id=%s worktree=%s",
                 item.id, item.worktree_path,
@@ -1137,6 +1151,24 @@ class AutoScanInstance:
             "autoscan.cleanup.summary workspace=%s removed=%d remaining=%d",
             self._workspace_name, removed, kept,
         )
+
+    def _worktree_session(self, worktree_path: str) -> str | None:
+        """The ID of a session that runs at or below ``worktree_path``.
+
+        Removing the worktree would delete that session's working directory.
+        """
+        root = _canonical_root(worktree_path)
+        try:
+            sessions = list(self._session_manager.list_sessions())
+        except Exception:
+            return None
+        for info in sessions:
+            if not info.cwd:
+                continue
+            path = _canonical_root(info.cwd)
+            if path == root or path.startswith(root.rstrip(os.sep) + os.sep):
+                return info.session_id
+        return None
 
     def _emit(self, type_: str, payload: dict) -> ScanEvent:
         self._seq += 1
@@ -1510,19 +1542,21 @@ class AutoScanSessionManager:
         req: AutoScanStart,
     ) -> None:
         """Refuse a start whose agent is too old for the chosen Code Mode,
-        before any issue is claimed. A chat with Claude Code ignores Code
-        Mode, and OpenCode 1 has none to turn on."""
+        before any issue is claimed. OpenCode 1 has no Code Mode to turn on."""
         if cli == "claude":
-            wanted = ui == "terminal" and client_options is not None and client_options.code_mode
+            wanted = client_options is not None and client_options.code_mode
+            # Claude Code offers Code Mode in a chat only from a later release.
+            check_options = {"chat": ui == "chat"}
         elif cli == "pi":
             wanted = bool((req.agent_options or {}).get("code_mode"))
+            check_options = {}
         else:
             return
         check = getattr(self._launchers.get(cli), "check_code_mode", None)
         if not wanted or check is None:
             return
         try:
-            await check(workspace)
+            await check(workspace, **check_options)
         except CliBinaryNotFoundError:
             return
         except ValueError as exc:

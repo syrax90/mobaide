@@ -203,4 +203,21 @@ class ForgotPasswordViewModelTest {
 
         assertEquals(0, vm.uiState.value.cooldownSeconds)
     }
+
+    @Test
+    fun submit_navEventSentBeforeAnyCollector_isDeliveredToLaterCollector() = runTest {
+        val vm = primed(ForgotPasswordViewModel(authRepository))
+        coEvery {
+            authRepository.requestPasswordReset("alice@example.com")
+        } returns PasswordResetOutcome.Sent
+
+        // No collector while the request completes (screen being recreated).
+        vm.submit()
+        advanceUntilIdle()
+
+        vm.navEvents.test {
+            assertEquals(ForgotPasswordNavEvent.CodeSent("alice@example.com"), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
 }

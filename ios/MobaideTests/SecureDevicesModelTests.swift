@@ -73,11 +73,12 @@ final class SecureDevicesModelTests: XCTestCase {
             """)
     }
 
-    /// A loaded model for that computer. `accountDevices` answers the
+    /// A model for that computer, not loaded yet, and the agent repository
+    /// that lists the computer as `online`. `accountDevices` answers the
     /// account's device list on the relay.
-    private func loadedModel(
-        _ agent: DeviceListAgent, accountDevices: (status: Int, body: String)
-    ) async throws -> SecureDevicesModel {
+    private func makeModel(
+        _ agent: DeviceListAgent, accountDevices: (status: Int, body: String)?, online: Bool = true
+    ) async throws -> (SecureDevicesModel, AgentRepository) {
         StubURLProtocol.reset()
         let harness = AgentHarness()
         let keyring = SecureChannelKeyring(
@@ -107,10 +108,12 @@ final class SecureDevicesModelTests: XCTestCase {
         status.refresh()
         StubURLProtocol.enqueue(
             status: 200,
-            body: #"[{"agent_id":"A1","name":"Desk","online":true,"created_at":"t","agent_protocol_version":8}]"#
+            body: #"[{"agent_id":"A1","name":"Desk","online":\#(online),"created_at":"t","agent_protocol_version":8}]"#
         )
         try await harness.agentRepository.refreshAgents()
-        StubURLProtocol.enqueue(status: accountDevices.status, body: accountDevices.body)
+        if let accountDevices {
+            StubURLProtocol.enqueue(status: accountDevices.status, body: accountDevices.body)
+        }
         let agentId = agentId
         agentTask = Task {
             try await agent.serve(try await plain.connection(1, timeout: .seconds(30)), agentId: agentId)
@@ -122,6 +125,14 @@ final class SecureDevicesModelTests: XCTestCase {
             agentRepository: harness.agentRepository,
             agentId: agentId
         )
+        return (model, harness.agentRepository)
+    }
+
+    /// A loaded model for that computer.
+    private func loadedModel(
+        _ agent: DeviceListAgent, accountDevices: (status: Int, body: String)
+    ) async throws -> SecureDevicesModel {
+        let (model, _) = try await makeModel(agent, accountDevices: accountDevices)
         await model.load()
         XCTAssertEqual(model.availability, .loaded)
         XCTAssertEqual(model.strictMode, false)
@@ -144,6 +155,30 @@ final class SecureDevicesModelTests: XCTestCase {
             outsiders, ["Pixel", "Unnamed device", "Unnamed device", "Old phone"],
             "a blank ID on the list matches no device"
         )
+    }
+
+    /// `AgentRepository` is not observable, so the section follows its agent
+    /// list: a computer that comes back online has its list read again, and
+    /// one that goes away shows as offline.
+    func testTheListIsReadAgainEachTimeTheComputerGoesOnlineOrOffline() async throws {
+        let agent = agentWithThisDevice()
+        let (model, agents) = try await makeModel(agent, accountDevices: nil, online: false)
+        let observer = Task { await model.observeOnline(agents.agents()) }
+        defer { observer.cancel() }
+
+        await waitUntil { model.availability == .offline }
+        XCTAssertEqual(model.availability, .offline)
+
+        await agents.updateAgentOnline(agentId: agentId, online: true, protocolVersion: nil)
+        await waitUntil(timeout: .seconds(10)) { model.availability == .loaded }
+
+        XCTAssertEqual(model.availability, .loaded)
+        XCTAssertEqual(model.devices.map(\.device_key), [thisDeviceKey])
+
+        await agents.updateAgentOnline(agentId: agentId, online: false, protocolVersion: nil)
+        await waitUntil { model.availability == .offline }
+
+        XCTAssertEqual(model.availability, .offline)
     }
 
     /// Turning strict mode on sends nothing until the user answers the

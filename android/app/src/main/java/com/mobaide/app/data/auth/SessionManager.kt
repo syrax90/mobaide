@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Named
@@ -146,6 +147,12 @@ class SessionManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlight = AtomicReference<Deferred<RefreshResult>?>(null)
 
+    // Cancelling [inFlight] cannot stop the blocking HTTP call inside
+    // [doRefresh], so a superseded refresh still reaches its completer.
+    // Every transition that cancels it bumps this counter, and the
+    // completers drop a result whose captured generation is stale.
+    private val refreshGeneration = AtomicInteger(0)
+
     private val _authState = MutableStateFlow(resolveInitialState())
     val authState: StateFlow<AuthState> = _authState.asStateFlow()
 
@@ -230,7 +237,7 @@ class SessionManager @Inject constructor(
     @Synchronized
     fun markIncompatibleServer(state: AuthState.IncompatibleServer) {
         _authState.value = state
-        inFlight.getAndSet(null)?.cancel()
+        cancelInFlightRefresh()
     }
 
     /**
@@ -243,7 +250,7 @@ class SessionManager @Inject constructor(
         if (_authState.value is AuthState.FullyConnected) {
             _authState.value = AuthState.UserOnly
         }
-        inFlight.getAndSet(null)?.cancel()
+        cancelInFlightRefresh()
     }
 
     /**
@@ -298,7 +305,7 @@ class SessionManager @Inject constructor(
         scope.launch { runCatching { preferencesStore.removeAllRecentCustomPaths() } }
         tokenStore.clear()
         _authState.value = AuthState.Unauthenticated
-        inFlight.getAndSet(null)?.cancel()
+        cancelInFlightRefresh()
         when (reason) {
             is InvalidationReason.TokenRejected,
             is InvalidationReason.AccountRemoved -> _sessionEvents.tryEmit(reason)
@@ -325,7 +332,8 @@ class SessionManager @Inject constructor(
                     RefreshResult.Terminal
                 }
             }
-            val fresh = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) { doRefresh() }
+            val generation = refreshGeneration.get()
+            val fresh = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) { doRefresh(generation) }
             if (inFlight.compareAndSet(null, fresh)) {
                 return try {
                     fresh.await()
@@ -340,15 +348,21 @@ class SessionManager @Inject constructor(
         }
     }
 
-    private fun doRefresh(): RefreshResult {
-        val refreshToken = tokenStore.getRefreshToken() ?: return terminalAgentOnly()
+    private fun cancelInFlightRefresh() {
+        refreshGeneration.incrementAndGet()
+        inFlight.getAndSet(null)?.cancel()
+    }
+
+    private fun doRefresh(generation: Int): RefreshResult {
+        if (refreshGeneration.get() != generation) return RefreshResult.Terminal
+        val refreshToken = tokenStore.getRefreshToken() ?: return terminalAgentOnly(generation)
 
         val payload = json.encodeToString(
             RefreshRequestDto.serializer(),
             RefreshRequestDto(refreshToken),
         )
 
-        val serverUrl = tokenStore.getRelayServerUrl() ?: return terminalAgentOnly()
+        val serverUrl = tokenStore.getRelayServerUrl() ?: return terminalAgentOnly(generation)
         val refreshUrl = "$serverUrl/api/mobile/refresh"
 
         val request = Request.Builder()
@@ -366,9 +380,9 @@ class SessionManager @Inject constructor(
                             TokenResponseDto.serializer(),
                             body,
                         )
-                        applyRefreshSuccess(dto.access_token, dto.refresh_token)
+                        applyRefreshSuccess(dto.access_token, dto.refresh_token, refreshToken, generation)
                     }
-                    response.code == 401 -> terminalAgentOnly()
+                    response.code == 401 -> terminalAgentOnly(generation)
                     else -> RefreshResult.Transient
                 }
             }
@@ -379,10 +393,22 @@ class SessionManager @Inject constructor(
         }
     }
 
-    /** Atomically apply a successful refresh to `TokenStore` + `_authState`. */
+    /**
+     * Atomically apply a successful refresh to `TokenStore` + `_authState`,
+     * unless a transition superseded it (stale [generation]) or the session
+     * was killed outright. The server consumes [sent] on use, so a superseded
+     * refresh still keeps the new pair when [sent] is still on file (the
+     * upgrade gate keeps tokens); it never touches [_authState].
+     */
     @Synchronized
-    private fun applyRefreshSuccess(access: String, refresh: String): RefreshResult {
-        if (_authState.value is AuthState.Unauthenticated) {
+    private fun applyRefreshSuccess(
+        access: String,
+        refresh: String,
+        sent: String,
+        generation: Int,
+    ): RefreshResult {
+        if (refreshGeneration.get() != generation || _authState.value is AuthState.Unauthenticated) {
+            if (tokenStore.getRefreshToken() == sent) tokenStore.saveTokens(access, refresh)
             return RefreshResult.Terminal
         }
         tokenStore.saveTokens(access, refresh)
@@ -391,12 +417,14 @@ class SessionManager @Inject constructor(
     }
 
     /**
-     * Return a terminal refresh result after clearing only the agent-connection tokens.
-     * Transitions to [AuthState.UserOnly] if the user identity is still valid,
-     * otherwise to [AuthState.Unauthenticated].
+     * Return [RefreshResult.Terminal] after clearing the agent tokens, keeping the user
+     * identity when still valid. A superseded refresh (stale [generation]) changes
+     * nothing: a late 401 must not clear the next agent's tokens or demote
+     * [AuthState.IncompatibleServer].
      */
     @Synchronized
-    private fun terminalAgentOnly(): RefreshResult {
+    private fun terminalAgentOnly(generation: Int): RefreshResult {
+        if (refreshGeneration.get() != generation) return RefreshResult.Terminal
         tokenStore.clear()
         _authState.value = if (userIdentityStore.isUserLoggedIn()) {
             AuthState.UserOnly

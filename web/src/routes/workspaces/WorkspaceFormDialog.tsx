@@ -37,6 +37,12 @@ interface WorkspaceFormDialogProps {
   editing: WorkspaceInfo | null;
   /** Create only: the saved workspace, called just before `onClose`. */
   onCreated?: (workspace: WorkspaceInfo) => void;
+  /**
+   * Edit only: the new name just before a Save that renames is sent, and
+   * `undefined` when that Save fails. The list can show the new name before
+   * the dialog closes.
+   */
+  onRenaming?: (renamingTo: string | undefined) => void;
   onClose: () => void;
 }
 
@@ -69,6 +75,7 @@ export function WorkspaceFormDialog({
   agentId,
   editing,
   onCreated,
+  onRenaming,
   onClose,
 }: WorkspaceFormDialogProps) {
   const queryClient = useQueryClient();
@@ -169,6 +176,7 @@ export function WorkspaceFormDialog({
       onClose();
     },
     onError: (error: unknown) => {
+      onRenaming?.(undefined);
       // A 409 is a duplicate name, a rename collision, or a rename blocked by an
       // active auto-scan — all of them about the name, so both mobile forms show
       // it under that field rather than as a toast.
@@ -200,7 +208,11 @@ export function WorkspaceFormDialog({
         onSubmit={(event) => {
           event.preventDefault();
           if (!submittable) return;
-          save.mutate({ values: form.getValues(), flags, filter, filterInWizard });
+          const submitted = form.getValues();
+          // The same comparison `buildWorkspaceUpdate` makes to send `name`.
+          const renamingTo = submitted.name.trim();
+          if (editing !== null && renamingTo !== editing.name) onRenaming?.(renamingTo);
+          save.mutate({ values: submitted, flags, filter, filterInWizard });
         }}
       >
         <TextField

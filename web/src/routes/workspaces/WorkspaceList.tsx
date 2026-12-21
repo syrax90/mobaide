@@ -24,7 +24,15 @@ interface WorkspaceListProps {
   online: boolean;
 }
 
-type Editor = { kind: 'none' } | { kind: 'create' } | { kind: 'edit'; name: string };
+/**
+ * `renamingTo` is the name a Save in flight renames the workspace to. The list
+ * can switch to that name before the dialog closes, and the guard below must
+ * read that as the user's own rename, not as the target leaving.
+ */
+type Editor =
+  | { kind: 'none' }
+  | { kind: 'create' }
+  | { kind: 'edit'; name: string; renamingTo?: string | undefined };
 
 export function WorkspaceList({ agentId, online }: WorkspaceListProps) {
   const queryClient = useQueryClient();
@@ -33,6 +41,9 @@ export function WorkspaceList({ agentId, online }: WorkspaceListProps) {
   const [pendingOrder, setPendingOrder] = useState<string[] | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [dragIndex, setDragIndex] = useState<number | null>(null);
+  // Names whose committed DELETE has not settled yet. A second delete inside
+  // the undo window commits the first one, so two can be in flight at once.
+  const [deleting, setDeleting] = useState<ReadonlySet<string>>(() => new Set());
 
   useAgentEvents(agentId);
   // While encryption blocks the computer, every call answers 503. The block
@@ -62,8 +73,8 @@ export function WorkspaceList({ agentId, online }: WorkspaceListProps) {
       await queryClient.invalidateQueries({ queryKey: queryKeys.workspaces(agentId) });
     },
     onError: (error: unknown) => {
-      // A 409 is the auto-scan guard. The row is already back — the hide-set
-      // drops with the window — so all that is left is to say why.
+      // A 409 is the auto-scan guard. `onSettled` brings the row back, so all
+      // that is left is to say why.
       useToastStore
         .getState()
         .show(
@@ -76,10 +87,19 @@ export function WorkspaceList({ agentId, online }: WorkspaceListProps) {
         );
       void queryClient.invalidateQueries({ queryKey: queryKeys.workspaces(agentId) });
     },
+    // Runs once per DELETE, after `onSuccess` has awaited the refetch.
+    onSettled: (_data, _error, workspace) => {
+      setDeleting((current) => {
+        const next = new Set(current);
+        next.delete(workspace.name);
+        return next;
+      });
+    },
   });
 
   const deferredDelete = useDeferredCommit<WorkspaceInfo>({
     onCommit: (workspace) => {
+      setDeleting((current) => new Set(current).add(workspace.name));
       remove.mutate(workspace);
     },
   });
@@ -111,22 +131,30 @@ export function WorkspaceList({ agentId, online }: WorkspaceListProps) {
     if (pendingOrder !== null && view.pendingOrder === null) setPendingOrder(null);
   }, [pendingOrder, view.pendingOrder]);
 
-  // Hidden while the window is open **and** while the DELETE it committed is in
-  // flight: `useDeferredCommit` clears its payload before invoking `onCommit`,
-  // so without the second term the row paints again for the length of the
-  // request — long enough for the user to press Delete a second time and get a
-  // spurious "not found".
-  const pendingDeleteName =
-    deferredDelete.pending?.name ?? (remove.isPending ? (remove.variables?.name ?? null) : null);
-  const visible = view.workspaces.filter((workspace) => workspace.name !== pendingDeleteName);
+  // Hidden while the window is open **and** while every DELETE it committed is
+  // in flight: `useDeferredCommit` clears its payload before invoking
+  // `onCommit`, so without `deleting` the row paints again for the length of
+  // the request — long enough for the user to press Delete a second time and
+  // get a spurious "not found".
+  const pendingDeleteName = deferredDelete.pending?.name ?? null;
+  const visible = view.workspaces.filter(
+    (workspace) => workspace.name !== pendingDeleteName && !deleting.has(workspace.name),
+  );
 
   // Close the editor if its target leaves the list. `editing` is resolved by
   // name, so a workspace deleted or renamed by another client would otherwise
   // turn the open dialog into a *create* form — same title, same dirty fields,
-  // but Save now calls `createWorkspace`, Linear key included.
+  // but Save now calls `createWorkspace`, Linear key included. The user's own
+  // rename is the one exception: the editor follows the new name.
   useEffect(() => {
-    if (editor.kind !== 'edit' || workspaces.data === undefined) return;
-    if (!workspaces.data.some((workspace) => workspace.name === editor.name)) {
+    const list = workspaces.data;
+    if (editor.kind !== 'edit' || list === undefined) return;
+    const listed = (name: string) => list.some((workspace) => workspace.name === name);
+    if (!listed(editor.name)) {
+      if (editor.renamingTo !== undefined && listed(editor.renamingTo)) {
+        setEditor({ kind: 'edit', name: editor.renamingTo });
+        return;
+      }
       setEditor({ kind: 'none' });
       useToastStore.getState().show('That workspace no longer exists.', 'info');
     }
@@ -243,6 +271,11 @@ export function WorkspaceList({ agentId, online }: WorkspaceListProps) {
         <WorkspaceFormDialog
           agentId={agentId}
           editing={editing}
+          onRenaming={(renamingTo) => {
+            setEditor((current) =>
+              current.kind === 'edit' ? { kind: 'edit', name: current.name, renamingTo } : current,
+            );
+          }}
           onClose={() => {
             setEditor({ kind: 'none' });
           }}

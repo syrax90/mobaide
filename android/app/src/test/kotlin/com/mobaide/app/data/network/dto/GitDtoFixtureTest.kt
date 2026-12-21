@@ -83,6 +83,7 @@ class GitDtoFixtureTest {
 
         val full = fixture.decode(WorktreeBasesResponse.serializer(), "full")
         val empty = fixture.decode(WorktreeBasesResponse.serializer(), "no_default_no_refs")
+        val fetchFailed = fixture.decode(WorktreeBasesResponse.serializer(), "fetch_failed")
 
         assertEquals("origin/main", full.default)
         assertEquals("origin/develop", full.last_used)
@@ -95,6 +96,8 @@ class GitDtoFixtureTest {
         assertNull(empty.default)
         assertNull(empty.last_used)
         assertTrue(empty.refs.isEmpty())
+        assertFalse(full.fetch_failed)
+        assertTrue(fetchFailed.fetch_failed)
     }
 
     @Test

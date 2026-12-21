@@ -22,6 +22,12 @@
  * With no argument every key is captured, Escape included — leaving fullscreen
  * then needs a press-and-hold, which is the documented Chrome behaviour and the
  * whole point: an Esc that exits the browser chrome is an Esc the TUI never got.
+ *
+ * Immersive mode outlives the view, like the chat's plain full screen: the
+ * terminal view remounts on every session switch, and full screen stays on
+ * through it. The new view takes the lock again, or Esc would leave full
+ * screen instead of reaching the TUI. `lock()` needs no user activation, only
+ * the full screen this page already holds.
  */
 import { useCallback, useEffect, useState } from 'react';
 
@@ -34,6 +40,23 @@ function keyboardApi(): KeyboardLockApi | null {
   if (typeof navigator === 'undefined') return null;
   const candidate = (navigator as Navigator & { keyboard?: KeyboardLockApi }).keyboard;
   return candidate !== undefined && typeof candidate.lock === 'function' ? candidate : null;
+}
+
+/** Set by a successful `enter()`; cleared when this page leaves full screen. */
+let immersive = false;
+let watchingFullscreen = false;
+
+/** Once per page, so leaving full screen clears the flag with no view mounted. */
+function watchFullscreenExit(): void {
+  if (watchingFullscreen) return;
+  watchingFullscreen = true;
+  document.addEventListener('fullscreenchange', () => {
+    if (document.fullscreenElement === null) immersive = false;
+  });
+}
+
+function resumesImmersive(): boolean {
+  return immersive && typeof document !== 'undefined' && document.fullscreenElement !== null;
 }
 
 export function keyboardLockSupported(): boolean {
@@ -49,7 +72,7 @@ export interface KeyboardLockControls {
 }
 
 export function useKeyboardLock(): KeyboardLockControls {
-  const [active, setActive] = useState(false);
+  const [active, setActive] = useState(resumesImmersive);
   const [error, setError] = useState<string | null>(null);
   const supported = keyboardLockSupported();
 
@@ -69,12 +92,23 @@ export function useKeyboardLock(): KeyboardLockControls {
     };
   }, [supported]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // A later `lock()` rejects the pending one (StrictMode's second mount, or a
+    // quick second switch), so only this view's own failure clears the state.
+    let cancelled = false;
+    const api = keyboardApi();
+    if (api !== null && resumesImmersive()) {
+      api.lock().catch(() => {
+        if (cancelled) return;
+        immersive = false;
+        setActive(false);
+      });
+    }
+    return () => {
+      cancelled = true;
       keyboardApi()?.unlock();
-    },
-    [],
-  );
+    };
+  }, []);
 
   const enter = useCallback(() => {
     const api = keyboardApi();
@@ -84,10 +118,13 @@ export function useKeyboardLock(): KeyboardLockControls {
       .lock()
       .then(() => document.documentElement.requestFullscreen())
       .then(() => {
+        watchFullscreenExit();
+        immersive = true;
         setActive(true);
       })
       .catch((cause: unknown) => {
         api.unlock();
+        immersive = false;
         setActive(false);
         setError(
           cause instanceof Error && cause.name === 'NotAllowedError'
@@ -99,6 +136,7 @@ export function useKeyboardLock(): KeyboardLockControls {
 
   const exit = useCallback(() => {
     keyboardApi()?.unlock();
+    immersive = false;
     setActive(false);
     if (document.fullscreenElement !== null) {
       void document.exitFullscreen().catch(() => undefined);

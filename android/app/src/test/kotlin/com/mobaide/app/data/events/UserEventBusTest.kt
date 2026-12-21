@@ -107,6 +107,7 @@ class UserEventBusTest {
         val agentRepository = mockk<AgentRepository>()
         every { agentRepository.updateAgentOnline(any(), any()) } just Runs
         coEvery { agentRepository.refreshAgents() } just Runs
+        every { agentRepository.clear() } just Runs
 
         val templatesRepository = mockk<TemplatesRepository>()
         every { templatesRepository.applyUpserted(any()) } just Runs
@@ -893,12 +894,13 @@ class UserEventBusTest {
     fun unauthenticated_transition_clearsAccountScopedCaches() = runTest {
         // Every logout/account-switch path funnels through
         // AuthState.Unauthenticated — the single seam where the previous
-        // account's templates/shortcuts/custom-type caches must be dropped.
+        // account's agent/template/shortcut/custom-type caches must be dropped.
         val fx = newBus(initiallyLoggedIn = true)
         awaitAuthCollector(fx)
 
         fx.authStateFlow.value = SessionManager.AuthState.Unauthenticated
 
+        verify(timeout = 2000, exactly = 1) { fx.agentRepository.clear() }
         verify(timeout = 2000, exactly = 1) { fx.templatesRepository.clear() }
         verify(timeout = 2000, exactly = 1) { fx.shortcutsRepository.clear() }
         verify(timeout = 2000, exactly = 1) { fx.customAgentTypesRepository.clear() }

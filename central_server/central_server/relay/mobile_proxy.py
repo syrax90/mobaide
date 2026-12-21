@@ -55,7 +55,8 @@ class MobileProxy:
 
     def __init__(self, routing: RoutingTable) -> None:
         self._routing = routing
-        self._pending: dict[str, asyncio.Future[dict]] = {}
+        # request_id -> (future, conn_id of the tunnel the request went out on)
+        self._pending: dict[str, tuple[asyncio.Future[dict], str]] = {}
 
     async def forward(
         self,
@@ -69,7 +70,8 @@ class MobileProxy:
         """Send a proxy request to the agent and await the response.
 
         Returns the agent's response dict (contains ``status`` and ``body``).
-        Raises HTTPException on timeout or agent offline.
+        Raises HTTPException on timeout, on agent offline, and when the tunnel
+        the request went out on ends first.
         """
         agent_conn = self._routing.get_agent(agent_id)
         if agent_conn is None:
@@ -81,7 +83,7 @@ class MobileProxy:
         request_id = uuid.uuid4().hex
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict] = loop.create_future()
-        self._pending[request_id] = future
+        self._pending[request_id] = (future, agent_conn.conn_id)
 
         control_msg: dict[str, object] = {
             "type": "proxy_request",
@@ -118,9 +120,24 @@ class MobileProxy:
 
     def resolve(self, request_id: str, response: dict) -> None:
         """Called by agent_ws when a proxy_response control message arrives."""
-        future = self._pending.get(request_id)
-        if future is not None and not future.done():
-            future.set_result(response)
+        entry = self._pending.get(request_id)
+        if entry is not None and not entry[0].done():
+            entry[0].set_result(response)
+
+    def fail_pending(self, conn_id: str) -> None:
+        """Answer 503 to every request still waiting on the tunnel ``conn_id``.
+
+        Called when that tunnel ends: the agent answers a request only on the
+        socket that delivered it, so no answer can arrive any more.
+        """
+        for future, pending_conn_id in self._pending.values():
+            if pending_conn_id == conn_id and not future.done():
+                future.set_exception(
+                    HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Agent is offline",
+                    )
+                )
 
 
 async def _resolve_custom_kind(

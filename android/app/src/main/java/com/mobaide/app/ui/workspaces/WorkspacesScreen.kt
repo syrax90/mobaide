@@ -278,10 +278,14 @@ private fun WorkspaceList(
                 // resulting Modifier is pure data and can be applied deeper
                 // in the tree — in this case, to the drag-handle icon.
                 val handleModifier = Modifier.draggableHandle(onDragStopped = { commitDrop() })
+                // The swipe state keeps its first confirmValueChange for the row's lifetime,
+                // and the row outlives edits because it is keyed by name. Read the current
+                // workspace so UNDO re-creates it with its latest settings.
+                val currentWorkspace by rememberUpdatedState(workspace)
                 val dismissState = rememberSwipeToDismissBoxState(
                     confirmValueChange = { value ->
                         if (value == SwipeToDismissBoxValue.EndToStart) {
-                            onSwipeDelete(workspace)
+                            onSwipeDelete(currentWorkspace)
                         }
                         // Return false so SwipeToDismissBox doesn't lock the card in the
                         // dismissed position. The VM drives list updates via the

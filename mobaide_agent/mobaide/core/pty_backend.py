@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import logging
 import ntpath
@@ -245,11 +246,7 @@ class LinuxPtyBackend:
         import struct
         import termios
 
-        master_fd, slave_fd = pty.openpty()
-
         winsize = struct.pack("HHHH", rows, cols, 0, 0)
-        fcntl.ioctl(master_fd, termios.TIOCSWINSZ, winsize)
-
         spawn_env = _terminal_env(env)
 
         # Runs in the forked child after the slave fd is dup'd onto stdin and
@@ -261,17 +258,27 @@ class LinuxPtyBackend:
         def _acquire_controlling_tty() -> None:
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-        self._process = subprocess.Popen(
-            cmd,
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            cwd=cwd,
-            env=spawn_env,
-            start_new_session=True,
-            preexec_fn=_acquire_controlling_tty,
-            close_fds=True,
-        )
+        master_fd, slave_fd = pty.openpty()
+        try:
+            fcntl.ioctl(master_fd, termios.TIOCSWINSZ, winsize)
+            self._process = subprocess.Popen(
+                cmd,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                cwd=cwd,
+                env=spawn_env,
+                start_new_session=True,
+                preexec_fn=_acquire_controlling_tty,
+                close_fds=True,
+            )
+        except BaseException:
+            # A process that never started (a missing cwd or binary) must not
+            # leave both PTY ends open for the life of the agent.
+            for fd in (master_fd, slave_fd):
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            raise
 
         # Close slave fd in parent — child owns it now
         os.close(slave_fd)

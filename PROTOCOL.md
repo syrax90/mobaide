@@ -1123,6 +1123,24 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
 
 **Relay logs and metrics.** No preview path, query, header or body reaches a log: only agent IDs, grant IDs, counters and error codes. ``monitoring.sample`` adds ``preview_bytes_in``, ``preview_bytes_out``, ``preview_streams_opened``, ``preview_stream_resets`` and ``preview_budget_refusals`` (totals since start), and ``preview_sockets`` and ``preview_streams`` (now).
 
+### Delta 2026-12-21: Claude Code Mode in chat
+
+No version change: one additive flag in ``capabilities.chat``, and one refusal removed. ``central_server`` is untouched.
+
+| Where | Change |
+|-------|--------|
+| ``capabilities.chat.<kind>.code_mode`` | ``bool``. ``true`` when a chat session of that kind honours the ``code_mode`` launch option: ``claude``, ``opencode`` and ``pi``. A missing key reads as ``false``. |
+| ``POST /api/sessions`` with ``ui: "chat"`` and ``claude_options.code_mode: true`` | Was ``422``. Now starts the chat in Code Mode. |
+| ``POST /api/autoscan/start`` with ``ui: "chat"`` and ``claude_options.code_mode: true`` | Was ignored. Now each issue's chat runs in Code Mode. |
+
+* Through the Agent SDK, Claude Code turns Code Mode on only from the launch's own settings. The environment and ``~/.claude/settings.json`` do not turn it on there. The agent sends ``{"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}`` in ``_meta.claudeCode.options.settings`` of ``session/new`` and ``session/load``, merged with its chat hooks. A ``0`` in the user's ``settings.json``, ``~/.claude.json`` or managed settings still wins.
+* It needs Claude Code 2.1.332 or later on the PC: an older ``claude`` answers ``400`` with the Code Mode version message (for Auto Scan, before any issue is claimed).
+* In these sessions the chat hooks carry ``"onFailure": "continue"``, as in the terminal. Claude Code asks no opt-in question in a chat.
+* A load keeps a stored Claude session in the mode it started in. On Claude Code 2.1.332 or later (a version the agent can read), every Claude ``session/load`` of a stored session (Continue, fork, a restart after the first turn) carries the Code Mode env, and the chat hooks carry ``"onFailure": "continue"`` (a failed HTTP hook blocks nothing outside Code Mode). Claude Code never adds Code Mode to a session that started without it, and it drops Code Mode for good from a Code Mode session loaded without the env. A ``session/new`` (a new chat, New conversation) follows ``code_mode``.
+* A fork copies a stored session through the Agent SDK, which leaves out Claude Code's own Code Mode entry. Without it, Claude Code runs the copy with the ordinary tools. So for a source in Code Mode, the agent adds that entry to the copy before the new chat loads it.
+* Continue sends the toggle as it stands, as for Pi and OpenCode: with Code Mode on it also checks the version, and a New conversation in that chat starts in Code Mode.
+* Clients send ``code_mode: true`` with ``ui: "chat"`` (new session, Continue, Auto Scan) only when ``capabilities.chat.claude.code_mode`` is ``true``, and show the Claude Code Mode toggle in the chat view only then. An old agent answers ``422`` to a session start and ignores the field in an Auto Scan start.
+
 ## proto-v7 (superseded by proto-v8)
 
 ### Version constants and rollout order
@@ -1594,6 +1612,8 @@ A start without the chosen agent's object runs it without asking: Codex `full_au
 **`AutoScanTemplate`** is `{id, name, updated_at, settings}`. `updated_at` is ISO 8601 UTC. `settings` has `source`, `cli`, `ui`, `interval_minutes`, `initial_prompt` and the eight `<kind>_options`, each possibly `null`, plus `linear_filter` and `github_filter` as drafts: the same fields, but any may still be empty (a GitHub filter without labels, a Linear filter with blank states), so a template can hold a half-made filter. A template never holds a Linear API key. The templates live in `autoscan_templates.json` next to the agent's workspaces file. An entry this agent does not accept (one a newer agent wrote, for example) is left out of the answers but kept in the file; a file that is not a JSON list is moved to `autoscan_templates.json.bak` before the next save.
 
 * A GitHub scan takes the open issues that carry any of `labels` (and, when `assignee` is set, are assigned to it; `@me` is the signed-in `gh` account). Label names match without regard to case, as on GitHub. Taking an issue adds `active_label` (the `state_update` step) and removes the trigger labels it has, in the issue's own spelling (the `label_removal` step), so it is not taken again; an issue whose current labels no longer include a trigger label is skipped even when the label search still lists it. When GitHub refuses the removal, the scan skips the issue until it restarts. A **closed** issue is done: its worktree is removed without `--force`, so git keeps a worktree with uncommitted changes and the scan tries again next cycle (anyone who opened an issue can close it).
+* A Linear scan takes an issue by moving it to `active_state` (the `state_update` step) and removing `removal_label` (the `label_removal` step). When neither step takes the issue out of the trigger filter (a key without write access, a state the team does not have, a failed call), the scan skips the issue until it restarts, and the `label_removal` step says "this scan will not take the issue again".
+* A done issue (closed on GitHub, at `done_state` on Linear) keeps its worktree while a session runs in that worktree or in a folder below it, because the session would lose its working directory. The scan tries again next cycle.
 * Issue events keep their shape. GitHub identifiers are `#<number>`; worktree folders and branches use `gh-<number>-<title words>`.
 * The repository is the one `gh repo view` resolves in the workspace folder (it honours `gh repo set-default` and ranks `upstream` before `origin`); its host is the one checked for sign-in. Remote hosts are read like `gh` reads them: an ssh alias resolves through `ssh -G`, and `*.github.com` (such as `ssh.github.com`) counts as `github.com`. Sign-in is checked with `gh auth status --active`, so a stale second account does not block. The `gh` binary: `MOBAIDE_GH_BIN`, then PATH, then the Homebrew, Linux and Windows install folders. It is looked up on every call, so an install made from the app is found at once. `gh` calls run on their own 4-thread pool.
 * Over the relay, the three GitHub routes, `POST /api/autoscan/start` and `GET /api/projects/{name}/linear/(labels|states)` run outside the tunnel reader (at most 4 at once, else `503`), and answer `504` after 25 s. The template routes are local file reads and writes, answered inline.
@@ -1974,7 +1994,7 @@ Additive delta within proto-v7 (2026-11-09, choose the branch a new session's wo
 * ``default`` is the repository's default branch: ``origin/HEAD`` first, then ``origin/<MAIN_BRANCH>``, then the local ``<MAIN_BRANCH>`` (agent setting, default ``main``). ``null`` when none exists; the agent then branches from ``HEAD``.
 * ``last_used`` is the ``base_branch`` of the last worktree session created in this workspace, from any client. It is stored in the agent's ``projects.json`` (never in the public workspace row) and follows a rename. ``null`` when unset or when that ref no longer exists.
 * ``default`` and ``last_used`` are always ``null`` or a ``ref`` present in ``refs``.
-* The route first runs a best-effort ``git fetch --all --prune`` (no sign-in prompt, 10 s limit, 60 s backoff after a timeout, one shared fetch per repo, a fetch younger than 30 s is reused). Offline, it lists the cached refs, so the reply can take up to about 10 s on a slow remote. Errors are the workspace-git ones: ``404`` unknown workspace, ``400`` not a git repository, then the session git vocabulary.
+* The route first runs a best-effort ``git fetch --all --prune`` (no sign-in prompt, 10 s limit, 60 s backoff after a timeout, one shared fetch per repo, a fetch younger than 30 s is reused; ``?refresh=true`` skips the reuse and the backoff, see *Delta 2026-12-21: base-branch Refresh*). Offline, it lists the cached refs, so the reply can take up to about 10 s on a slow remote. Errors are the workspace-git ones: ``404`` unknown workspace, ``400`` not a git repository, then the session git vocabulary.
 
 Clients preselect ``last_used``, then ``default``, then nothing (the agent's own default).
 
@@ -1994,6 +2014,21 @@ Clients preselect ``last_used``, then ``default``, then nothing (the agent's own
 ``GET /api/version`` ``capabilities.git`` gains ``"worktree_base": true`` (both transports). Clients show the base-branch picker only behind it.
 
 Golden fixtures: new ``tests/protocol_fixtures/dto/agent/WorktreeBasesResponse.json``; the ``full`` cases of ``ClaudeOptionsModel``, ``CodexOptionsModel``, ``AntigravityOptionsModel`` and ``CreateSessionRequest`` gain ``base_branch``.
+
+### Delta 2026-12-21: base-branch Refresh
+
+No version change: one additive query parameter and one additive response field on ``GET /api/projects/{name}/git/worktree-bases`` (both transports). ``central_server`` is untouched.
+
+| Where | Change |
+|-------|--------|
+| Query ``refresh`` | ``bool``, default ``false``. ``true`` runs the remotes fetch even when a fetch younger than 30 s would be reused or the 60 s backoff after a timeout would skip it. A fetch that is already running for the repo is joined, not started twice (git's ref locks would fail the second one). The 10 s limit and the wait stay the same. A value that is not a boolean answers ``422`` on both transports. |
+| ``WorktreeBasesResponse.fetch_failed`` | ``bool``, default ``false``. ``true`` when the fetch behind this reply failed, timed out, was skipped by the backoff, or was still running when the reply was built. ``git fetch --all`` fails when any one remote fails, so the ``kind: "remote"`` refs of at least one remote are then those of its last successful fetch. A reused fetch reports its own outcome. |
+
+* Clients show a Refresh button in the open base-branch picker: the sheet header on Android, the sheet toolbar on iOS, next to the filter on web. It sends ``refresh=true``, keeps the shown list until the answer, then replaces it. A pick that the new list no longer has falls back to ``last_used``, then ``default``.
+* The picker shows a one-line notice when ``fetch_failed`` is ``true`` ("Couldn't fetch all remotes. Remote branches may be out of date.") or when the Refresh request itself failed ("Couldn't refresh branches. Showing the previous list.").
+* Older agents ignore ``refresh``, so Refresh reloads the list with the 30 s reuse, and never send ``fetch_failed``, which clients read as ``false``.
+
+Golden fixtures: ``tests/protocol_fixtures/dto/agent/WorktreeBasesResponse.json`` carries ``fetch_failed`` in every case and gains a ``fetch_failed`` case with ``true``.
 
 ### Delta 2026-11-08: Codex chat sessions, live Codex sessions, Send now
 
@@ -3228,6 +3263,8 @@ Wire shape (delta from proto-v2).
 
 Reconnect handshake on ``/ws/session/<id>`` and on the ``CH_SESSION_IO`` envelope channel through ``central_server``: ``state-frame → FRAME_REPLAY → N × FRAME_OUTPUT(chunk) → FRAME_REPLAY_END → (live frames…)``. ``N >= 1`` always; an empty ring still emits one empty ``FRAME_OUTPUT`` between the markers so clients can rely on at least one output frame inside the replay span.
 
+Through ``central_server`` (the ``CH_SESSION_IO`` channel and secure session I/O), the live frames after ``FRAME_REPLAY_END`` start with the first output that the replay does not hold: output that the replay holds is not sent again.
+
 #### ReplayingBuffer state
 
 Mobile clients now hold *ReplayingBuffer* state until ``'e'`` is received; chunked ``'o'`` frames in between are appended without state transitions.
@@ -3297,7 +3334,7 @@ The following codes are used in the application-private range (4000–4999). The
 | 4002 | ``PROTOCOL_INCOMPATIBLE_CLOSE_CODE`` | server → agent | Agent's ``protocol_version`` is not in the server's ``SUPPORTED_PROTOCOL_VERSIONS``. Details below. |
 | 4010 | ``WS_CLOSE_ADMIN_REVOKED`` | server → client/agent | Admin permanently deleted the user or unregistered the agent, **or** the user self-scheduled deletion via ``POST /api/auth/me/delete`` (CLA-61) and the server is tearing the live session down before committing the schedule. Details below. |
 | 4011 | ``WS_CLOSE_ADMIN_FORCE_DISCONNECT`` | server → client/agent | Admin issued a non-destructive force-disconnect. Credentials remain valid; the client/agent **may** reconnect. Deliberately distinct from 4001 so Android does not treat this as an auth failure. |
-| 4012 | ``WS_CLOSE_AGENT_TRANSIENT_OFFLINE`` | server → mobile client | The mobile client tried to attach to a per-agent relay endpoint while the agent's tunnel was not currently connected (transient: agent restart, crash, network blip, deploy). Details below. |
+| 4012 | ``WS_CLOSE_AGENT_TRANSIENT_OFFLINE`` | server → mobile client/agent | The mobile client tried to attach to a per-agent relay endpoint while the agent's tunnel was not currently connected (transient: agent restart, crash, network blip, deploy). Details below. |
 | 4013 | ``WS_CLOSE_STREAM_DESYNC`` | server → mobile client | The relay could not queue a ``session_io`` frame for this client (its send queue was full), so the ordered byte stream has a hole. Reconnect to get a clean replay. Details below. |
 
 The codes ``4020`` to ``4028`` belong to the proto-v8 secure channel. See [Secure channel close codes](#secure-channel-close-codes).
@@ -3323,7 +3360,8 @@ The codes ``4020`` to ``4028`` belong to the proto-v8 secure channel. See [Secur
 ### Close code 4012 details
 
 * Also emitted to paired mobile clients when an agent's tunnel disconnects mid-session.
-* Credentials remain valid; the client **must** continue its exponential-backoff reconnect loop.
+* Sent to the agent's tunnel, with the reason ``credentials_rotated``, when its owner rotates its token: a re-pair, or ``POST /api/agents/{agent_id}/reregister``. The old token stops working at once; the agent's next connect with it gets ``4001``. The paired mobile clients get ``4012`` as for any tunnel loss.
+* The mobile client's credentials remain valid; it **must** continue its exponential-backoff reconnect loop.
 * Deliberately distinct from 4010 so Android does not treat a transient agent restart as a destructive admin-revoke.
 
 ### Close code 4013 details

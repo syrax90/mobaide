@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from mobaide.core.antigravity_launcher import AntigravityOptions
-from mobaide.core.claude_launcher import AdHocLaunch, ClaudeOptions, LaunchSpec
+from mobaide.core.claude_launcher import AdHocLaunch, ClaudeLauncher, ClaudeOptions, LaunchSpec
 from mobaide.core.codex_launcher import CodexOptions
 from mobaide.core.copilot_launcher import CopilotOptions
 from mobaide.core.cursor_launcher import CursorOptions
@@ -1881,4 +1881,161 @@ class TestCrashedSessionRelease:
             backend.end_read()
             for leftover in list(app.state.fanouts.values()):
                 leftover.stop()
+            await mgr.shutdown()
+
+
+
+class _HookWritingClaudeLauncher(ClaudeLauncher):
+    """A Claude launcher whose build writes the real per-session hook file
+    (the part a failed start strands) and returns a plain shell argv, so the
+    test needs no ``claude`` binary. ``discard_session_hooks`` is the real
+    one."""
+
+    def __init__(self, on_build=None) -> None:
+        super().__init__(hook_port=9100, hook_token="tok")
+        self.builds = 0
+        self._on_build = on_build
+
+    async def build(self, target, options, session_id=None) -> LaunchSpec:
+        self.builds += 1
+        hook_settings.write_session_hooks(session_id, 9100, "tok")
+        if self._on_build is not None:
+            await self._on_build()
+        return LaunchSpec(argv=default_shell(), cwd=target.cwd, env={})
+
+
+class _HookWritingJunieLauncher(JunieLauncher):
+    def __init__(self, on_build=None) -> None:
+        super().__init__(hook_port=9100, hook_token="tok")
+        self.builds = 0
+        self._on_build = on_build
+
+    async def build(self, target, options, session_id=None) -> LaunchSpec:
+        self.builds += 1
+        hook_settings.write_junie_session_hooks(session_id, 9100)
+        if self._on_build is not None:
+            await self._on_build()
+        return LaunchSpec(argv=default_shell(), cwd=target.cwd, env={}, hook_driven=True)
+
+
+class _UnstartableBackend:
+    """A PTY whose process cannot start, as for a workspace folder that was
+    moved away."""
+
+    def spawn(self, cmd, cwd, env, rows, cols) -> None:
+        raise FileNotFoundError(2, "No such file or directory", cwd)
+
+    def close(self) -> None:
+        return None
+
+
+@pytest.mark.timeout(20)
+class TestFailedStartHookCleanup:
+    """A Claude or Junie launch writes a per-session hook settings file (the
+    Claude one holds the hook token). Its ``SessionEnd`` hook never fires for
+    a session that never started, so a refused or failed start must remove
+    the file itself, but never the file of a live session with the same id."""
+
+    @pytest.fixture(autouse=True)
+    def _hooks_tmp(self, monkeypatch, tmp_path) -> None:
+        monkeypatch.setattr(hook_settings.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    @staticmethod
+    def _manager(kind: SessionKind, launcher, **kwargs) -> SessionManager:
+        if kind == SessionKind.CLAUDE:
+            return SessionManager(launcher=launcher, **kwargs)
+        return SessionManager(junie_launcher=launcher, **kwargs)
+
+    @staticmethod
+    def _launcher(kind: SessionKind, on_build=None):
+        if kind == SessionKind.CLAUDE:
+            return _HookWritingClaudeLauncher(on_build)
+        return _HookWritingJunieLauncher(on_build)
+
+    @staticmethod
+    def _config(session_id: str, kind: SessionKind, cwd) -> SessionConfig:
+        config = SessionConfig(
+            session_id=session_id,
+            command=default_shell(),
+            cwd=str(cwd),
+            rows=24, cols=80, scrollback_size=50,
+            kind=kind,
+        )
+        if kind == SessionKind.CLAUDE:
+            config.claude_options = ClaudeOptions()
+        else:
+            config.junie_options = JunieOptions()
+        return config
+
+    @pytest.mark.parametrize("kind", [SessionKind.CLAUDE, SessionKind.JUNIE], ids=["claude", "junie"])
+    async def test_a_process_that_cannot_start_leaves_no_hook_file(
+        self, kind, tmp_path,
+    ) -> None:
+        launcher = self._launcher(kind)
+        mgr = self._manager(kind, launcher, backend_factory=_UnstartableBackend)
+        try:
+            with pytest.raises(FileNotFoundError):
+                await mgr.create_session(self._config("s1", kind, tmp_path))
+
+            assert launcher.builds == 1
+            assert not hook_settings._settings_path(9100, "s1").exists()
+            assert mgr.list_sessions() == []
+        finally:
+            await mgr.shutdown()
+
+    @pytest.mark.parametrize("kind", [SessionKind.CLAUDE, SessionKind.JUNIE], ids=["claude", "junie"])
+    async def test_a_full_agent_refuses_before_the_launch_writes_anything(
+        self, kind, tmp_path,
+    ) -> None:
+        launcher = self._launcher(kind)
+        mgr = self._manager(kind, launcher, max_sessions=1, backend_factory=FakePtyBackend)
+        try:
+            await mgr.create_session(_make_config("shell"))
+
+            with pytest.raises(MaxSessionsError, match=r"limit \(1\)"):
+                await mgr.create_session(self._config("s1", kind, tmp_path))
+
+            assert launcher.builds == 0
+            assert not hook_settings._settings_path(9100, "s1").exists()
+            assert [info.session_id for info in mgr.list_sessions()] == ["shell"]
+        finally:
+            await mgr.shutdown()
+
+    @pytest.mark.parametrize("kind", [SessionKind.CLAUDE, SessionKind.JUNIE], ids=["claude", "junie"])
+    async def test_a_slot_taken_during_the_launch_still_removes_the_hook_file(
+        self, kind, tmp_path,
+    ) -> None:
+        mgr: SessionManager | None = None
+
+        async def take_the_last_slot() -> None:
+            await mgr.create_session(_make_config("other"))
+
+        launcher = self._launcher(kind, take_the_last_slot)
+        mgr = self._manager(kind, launcher, max_sessions=1, backend_factory=FakePtyBackend)
+        try:
+            with pytest.raises(MaxSessionsError):
+                await mgr.create_session(self._config("s1", kind, tmp_path))
+
+            assert launcher.builds == 1
+            assert not hook_settings._settings_path(9100, "s1").exists()
+            assert [info.session_id for info in mgr.list_sessions()] == ["other"]
+        finally:
+            await mgr.shutdown()
+
+    @pytest.mark.parametrize("kind", [SessionKind.CLAUDE, SessionKind.JUNIE], ids=["claude", "junie"])
+    async def test_a_duplicate_id_keeps_the_live_sessions_hook_file(
+        self, kind, tmp_path,
+    ) -> None:
+        launcher = self._launcher(kind)
+        mgr = self._manager(kind, launcher, backend_factory=FakePtyBackend)
+        try:
+            await mgr.create_session(self._config("s1", kind, tmp_path))
+
+            with pytest.raises(ValueError, match="already exists"):
+                await mgr.create_session(self._config("s1", kind, tmp_path))
+
+            assert launcher.builds == 2
+            assert hook_settings._settings_path(9100, "s1").exists()
+            assert [info.session_id for info in mgr.list_sessions()] == ["s1"]
+        finally:
             await mgr.shutdown()

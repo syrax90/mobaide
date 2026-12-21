@@ -1254,7 +1254,7 @@
         "type": "object"
       },
       "ClaudeScanOptionsModel": {
-        "description": "The Claude options an Auto Scan keeps (saved per workspace and in\ntemplates): every launch option but the per-launch prompt, worktree and\nnaming fields. ``code_mode`` works only in the terminal UI: a chat\nsession ignores it.\n\n``effort`` is ``Literal``-typed so an invalid level is rejected with a 422 at\nthe wire boundary; ``model`` stays free-form (the client curates the alias\nlist). ``protected_namespaces=()`` silences pydantic's ``model_*`` guard for\nthe legitimately-named ``model`` field.",
+        "description": "The Claude options an Auto Scan keeps (saved per workspace and in\ntemplates): every launch option but the per-launch prompt, worktree and\nnaming fields.\n\n``effort`` is ``Literal``-typed so an invalid level is rejected with a 422 at\nthe wire boundary; ``model`` stays free-form (the client curates the alias\nlist). ``protected_namespaces=()`` silences pydantic's ``model_*`` guard for\nthe legitimately-named ``model`` field.",
         "properties": {
           "append_system_prompt": {
             "anyOf": [
@@ -5755,7 +5755,7 @@
         "type": "object"
       },
       "WorktreeBasesResponse": {
-        "description": "``GET /worktree-bases``: the base-branch picker of the New Session\nscreen. ``default`` is the repository's default branch (``origin/HEAD``\nfirst) and ``last_used`` the base of the last worktree created in this\nworkspace; both are ``null`` or a ``ref`` present in ``refs``. Clients\npreselect ``last_used``, then ``default``.",
+        "description": "``GET /worktree-bases``: the base-branch picker of the New Session\nscreen. ``default`` is the repository's default branch (``origin/HEAD``\nfirst) and ``last_used`` the base of the last worktree created in this\nworkspace; both are ``null`` or a ``ref`` present in ``refs``. Clients\npreselect ``last_used``, then ``default``. ``fetch_failed`` is true when the\nremotes could not be fetched for this reply, so the remote branches are\nthe ones of the last successful fetch.",
         "properties": {
           "default": {
             "anyOf": [
@@ -5767,6 +5767,11 @@
               }
             ],
             "title": "Default"
+          },
+          "fetch_failed": {
+            "default": false,
+            "title": "Fetch Failed",
+            "type": "boolean"
           },
           "last_used": {
             "anyOf": [
@@ -7608,7 +7613,7 @@
     },
     "/api/projects/{name}/git/worktree-bases": {
       "get": {
-        "description": "Return the base branches a new session's worktree can start from.",
+        "description": "Return the base branches a new session's worktree can start from;\n``refresh`` fetches the remotes even when a recent fetch would be reused.",
         "operationId": "list_worktree_bases_endpoint_api_projects__name__git_worktree_bases_get",
         "parameters": [
           {
@@ -7618,6 +7623,16 @@
             "schema": {
               "title": "Name",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
             }
           }
         ],

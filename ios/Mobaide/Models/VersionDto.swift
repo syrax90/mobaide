@@ -279,8 +279,9 @@ enum ChatCapability: Equatable, Sendable {
     /// `capabilities.chat` without this kind: the PC cannot run it (no Node.js).
     case unavailable
     /// `resume`: it can list and continue stored sessions; `live`: those
-    /// sessions stay in sync with the agent's own apps on the PC.
-    case available(resume: Bool, live: Bool)
+    /// sessions stay in sync with the agent's own apps on the PC; `codeMode`:
+    /// its chat honours the `code_mode` launch option.
+    case available(resume: Bool, live: Bool, codeMode: Bool = false)
 
     var isAvailable: Bool {
         if case .available = self { return true }
@@ -288,12 +289,17 @@ enum ChatCapability: Equatable, Sendable {
     }
 
     var canResume: Bool {
-        if case .available(true, _) = self { return true }
+        if case .available(true, _, _) = self { return true }
         return false
     }
 
     var isLive: Bool {
-        if case .available(_, true) = self { return true }
+        if case .available(_, true, _) = self { return true }
+        return false
+    }
+
+    var codeMode: Bool {
+        if case .available(_, _, true) = self { return true }
         return false
     }
 }
@@ -304,7 +310,8 @@ extension VersionInfoResponse {
         guard let entry = chat[kind] else { return .unavailable }
         return .available(
             resume: entry["resume"]?.boolValue == true,
-            live: entry["live"]?.boolValue == true
+            live: entry["live"]?.boolValue == true,
+            codeMode: entry["code_mode"]?.boolValue == true
         )
     }
 }

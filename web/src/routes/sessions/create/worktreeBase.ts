@@ -39,6 +39,19 @@ export function effectiveWorktreeBase(
   return preselectedWorktreeBase(bases);
 }
 
+/** Why the picker's list may be out of date, or `null` when it is current. */
+export function worktreeBaseNotice(
+  bases: WorktreeBases | undefined,
+  refreshFailed: boolean,
+): string | null {
+  if (bases === undefined) return null;
+  if (refreshFailed) return "Couldn't refresh branches. Showing the previous list.";
+  if (bases.fetch_failed === true) {
+    return "Couldn't fetch all remotes. Remote branches may be out of date.";
+  }
+  return null;
+}
+
 /** Case-insensitive substring match on the ref name; order is the agent's. */
 export function filterWorktreeBases(
   refs: readonly WorktreeBaseRef[],

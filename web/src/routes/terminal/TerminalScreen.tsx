@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
+import { useShallow } from 'zustand/react/shallow';
 import { MenuButton } from '../../components/MenuButton';
 import { writeClipboardText } from '../../lib/clipboard';
+import { hasFinePointer } from '../../lib/finePointer';
 import { sessionChannelName } from '../../realtime/channels';
 import { useKeyboardLock } from '../../keyboard/useKeyboardLock';
 import { useReloadGuard } from '../../keyboard/useReloadGuard';
@@ -9,6 +11,7 @@ import { useUnloadGuard } from '../../keyboard/useUnloadGuard';
 import {
   acquireTerminal,
   clearMountedTerminal,
+  releaseTerminal,
   setMountedTerminal,
   useTerminalStore,
 } from '../../terminal/terminalStore';
@@ -63,7 +66,6 @@ interface TerminalRouteProps {
 }
 
 function TerminalRoute({ agentId, sessionId }: TerminalRouteProps) {
-  useSessionGone(agentId, sessionId);
   const headerLabel = useSessionHeaderLabel(agentId, sessionId);
   const session = useSessionRow(agentId, sessionId);
   const key = sessionChannelName(agentId, sessionId);
@@ -83,13 +85,18 @@ function TerminalRoute({ agentId, sessionId }: TerminalRouteProps) {
 
   // Exempt this terminal from death-driven eviction while it is on screen, so a
   // session ending under the user leaves its output readable instead of being
-  // disposed and re-acquired as an empty emulator.
+  // disposed and re-acquired as an empty emulator. A model reported gone in
+  // that time goes when the screen leaves.
   useEffect(() => {
     setMountedTerminal(key);
     return () => {
       clearMountedTerminal(key);
+      releaseTerminal(key);
     };
   }, [key]);
+
+  // After the two effects above, so an eject finds the model built and on screen.
+  useSessionGone(agentId, sessionId);
 
   if (model === undefined) {
     return <section className="terminal-page terminal-page-empty">Attaching…</section>;
@@ -132,7 +139,19 @@ interface TerminalViewProps {
 }
 
 function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
-  const view = model.state();
+  // Not `unread`: `sampleFollow()` raises it once per parsed chunk while the
+  // grid is scrolled up, and this view holds the header, the sessions panel and
+  // the git panel. `JumpToBottom` reads it alone.
+  const view = model.state(
+    useShallow((state) => ({
+      connection: state.connection,
+      channelStopped: state.channelStopped,
+      suspended: state.suspended,
+      replayPainting: state.replayPainting,
+      status: state.status,
+      pinned: state.pinned,
+    })),
+  );
   const passCtrlV = useTerminalPrefsStore((state) => state.passCtrlVToTerminal);
   const setPassCtrlV = useTerminalPrefsStore((state) => state.setPassCtrlVToTerminal);
   const [panel, setPanel] = useState<TemplatePanel>({ kind: 'none' });
@@ -315,7 +334,13 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
                   ? 'Leave full screen (hold Esc)'
                   : 'Full screen: every key goes to the terminal, even the ones the browser takes'
               }
-              onClick={immersive.active ? immersive.exit : immersive.enter}
+              onClick={() => {
+                if (immersive.active) immersive.exit();
+                else immersive.enter();
+                // Back to the grid: left on this button, the next Space or
+                // Enter would press it again and leave full screen.
+                if (hasFinePointer()) model.focus();
+              }}
             >
               {immersive.active ? <CollapseIcon /> : <ExpandIcon />}
             </button>
@@ -354,17 +379,15 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
                 ? () => {
                     block?.retry?.();
                     model.retryConnection();
+                    // The button leaves with the stopped state; without this,
+                    // focus falls to <body> and typing reaches nothing.
+                    if (hasFinePointer()) model.focus();
                   }
                 : undefined
             }
           />
           {!view.pinned && (
-            <JumpToBottom
-              unread={view.unread}
-              onJump={() => {
-                model.jumpToBottom();
-              }}
-            />
+            <JumpToBottom model={model} />
           )}
         </div>
 

@@ -17,6 +17,7 @@ from typing import cast
 import pytest
 
 from mobaide.core import SessionKind, SessionManager, WorkspacesStore
+from mobaide.core.models import SessionInfo, SessionState
 from mobaide.core import claude_launcher, codex_launcher, hook_settings, junie_launcher, pi_launcher
 from mobaide.core.antigravity_launcher import AntigravityLauncher
 from mobaide.core.claude_launcher import ClaudeBinaryNotFoundError, ClaudeLauncher
@@ -91,10 +92,22 @@ class _FakeWorktrees:
 class _RecordingSessions:
     def __init__(self) -> None:
         self.configs: list = []
+        self.open: list[SessionInfo] = []
 
     async def create_session(self, config):
         self.configs.append(config)
         return type("Session", (), {"pid": 4242})()
+
+    def list_sessions(self) -> list[SessionInfo]:
+        return list(self.open)
+
+
+def _open_session(session_id: str, cwd: str) -> SessionInfo:
+    return SessionInfo(
+        session_id=session_id, state=SessionState.RUNNING,
+        created_at=datetime(2026, 12, 1, tzinfo=timezone.utc), pid=4242,
+        command=["pi"], cwd=cwd,
+    )
 
 
 class _Store:
@@ -606,6 +619,82 @@ async def test_cleanup_forces_away_uncommitted_work_only_on_a_linear_scan(
 
     # Anyone can close a GitHub issue; that must not delete unsaved work.
     assert list(zip(worktrees.removed, worktrees.forced)) == [("/wt/gh-7", forced)]
+
+
+def _done_item(inst: AutoScanInstance, worktree: Path, source_kind: str) -> ActiveWorkItem:
+    worktree.mkdir(parents=True)
+    return ActiveWorkItem(
+        id="#7", uuid="7", slug="gh-7", worktree_path=worktree.as_posix(),
+        project_root=inst._workspace_config.path, added_at=now_iso_utc(), source=source_kind,
+    )
+
+
+@pytest.mark.parametrize("source_kind", ["github", "linear"])
+@pytest.mark.parametrize("subfolder", ["", "packages/app"], ids=["root", "subfolder"])
+async def test_cleanup_keeps_a_done_worktree_while_a_session_runs_in_it(
+    tmp_path, source_kind, subfolder,
+):
+    source = _FakeSource([], done={"7": True})
+    source.kind = source_kind
+    inst, worktrees, sessions = _instance(tmp_path, cli="pi", launcher=PiLauncher(), source=source)
+    worktree = tmp_path / "worktrees" / "gh-7"
+    item = _done_item(inst, worktree, source_kind)
+    await inst._workitems_store.write([item])
+    sessions.open = [_open_session("s-7", (worktree / subfolder).as_posix())]
+
+    await inst._cleanup_completed_worktrees()
+
+    # Removing the folder would delete the session's working directory and
+    # its uncommitted work.
+    assert source.checked == ["7"]
+    assert worktrees.removed == []
+    assert [i.id for i in await inst.list_workitems()] == ["#7"]
+
+    sessions.open = []
+    await inst._cleanup_completed_worktrees()
+
+    # The next cycle removes it once the session is gone.
+    assert worktrees.removed == [worktree.as_posix()]
+    assert await inst.list_workitems() == []
+
+
+async def test_cleanup_removes_a_done_worktree_when_sessions_run_elsewhere(tmp_path):
+    source = _FakeSource([], done={"7": True})
+    inst, worktrees, sessions = _instance(tmp_path, cli="pi", launcher=PiLauncher(), source=source)
+    worktree = tmp_path / "worktrees" / "gh-7"
+    await inst._workitems_store.write([_done_item(inst, worktree, "github")])
+    sibling = tmp_path / "worktrees" / "gh-70"
+    sibling.mkdir()
+    sessions.open = [
+        _open_session("s-sibling", sibling.as_posix()),
+        _open_session("s-root", inst._workspace_config.path),
+        _open_session("s-parent", (tmp_path / "worktrees").as_posix()),
+        _open_session("s-no-cwd", ""),
+    ]
+
+    await inst._cleanup_completed_worktrees()
+
+    # A folder whose name only starts with the worktree's name, and the
+    # folders above it, do not hold the worktree.
+    assert worktrees.removed == [worktree.as_posix()]
+    assert await inst.list_workitems() == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+async def test_cleanup_sees_a_session_that_entered_the_worktree_through_a_symlink(tmp_path):
+    source = _FakeSource([], done={"7": True})
+    inst, worktrees, sessions = _instance(tmp_path, cli="pi", launcher=PiLauncher(), source=source)
+    worktree = tmp_path / "worktrees" / "gh-7"
+    await inst._workitems_store.write([_done_item(inst, worktree, "github")])
+    link = tmp_path / "shortcut"
+    link.symlink_to(worktree, target_is_directory=True)
+    sessions.open = [_open_session("s-7", (link / "src").as_posix())]
+
+    await inst._cleanup_completed_worktrees()
+
+    assert source.checked == ["7"]
+    assert worktrees.removed == []
+    assert [i.id for i in await inst.list_workitems()] == ["#7"]
 
 
 class _WindowsAgent:

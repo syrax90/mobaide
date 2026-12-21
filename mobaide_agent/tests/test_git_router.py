@@ -373,6 +373,8 @@ class _FakeManager:
     def __init__(self) -> None:
         self.delete_branch_calls: list[tuple[str, str, bool]] = []
         self.remove_worktree_calls: list[tuple[str, str, bool]] = []
+        self.prune_worktrees_calls: list[str] = []
+        self.order: list[str] = []
         self.delete_branch_error: Exception | None = None
         self.remove_worktree_error: Exception | None = None
 
@@ -380,6 +382,7 @@ class _FakeManager:
         self, workspace_root: str, name: str, *, force: bool = False,
     ) -> None:
         self.delete_branch_calls.append((workspace_root, name, force))
+        self.order.append("delete_branch")
         if self.delete_branch_error is not None:
             raise self.delete_branch_error
 
@@ -387,8 +390,13 @@ class _FakeManager:
         self, workspace_root: str, path: str, *, force: bool = False,
     ) -> None:
         self.remove_worktree_calls.append((workspace_root, path, force))
+        self.order.append("remove_worktree")
         if self.remove_worktree_error is not None:
             raise self.remove_worktree_error
+
+    async def prune_worktrees(self, workspace_root: str) -> None:
+        self.prune_worktrees_calls.append(workspace_root)
+        self.order.append("prune_worktrees")
 
 
 class _FakeBus:
@@ -520,6 +528,7 @@ class TestDeleteGitItems:
         )
         assert manager.remove_worktree_calls == [(str(tmp_path), wt_path, False)]
         assert manager.delete_branch_calls == [(str(tmp_path), "feature/x", False)]
+        assert manager.prune_worktrees_calls == []
         assert response.results[0].ok is True
         # ``tmp_path`` is not a git repo, so toplevel/common_dir resolve None.
         assert bus.published == [
@@ -528,6 +537,35 @@ class TestDeleteGitItems:
                 {"project_name": "alpha", "toplevel": None, "common_dir": None},
             ),
         ]
+
+    async def test_branch_with_deleted_worktree_prunes_before_deleting_the_branch(
+        self, tmp_path,
+    ):
+        wt_path = str(tmp_path / "wt" / "gone")
+        manager = _FakeManager()
+        request = GitDeleteRequest(items=[
+            GitDeleteItem(
+                kind="branch_with_worktree",
+                branch="feature/x",
+                worktree_path=wt_path,
+            ),
+        ])
+
+        response = await delete_git_items(
+            request,
+            workspace_name="alpha",
+            workspace_root=str(tmp_path),
+            manager=manager,
+            session_manager=None,
+            autoscan_manager=None,
+            event_bus=_FakeBus(),
+            actor="tester",
+        )
+
+        assert manager.order == ["prune_worktrees", "delete_branch"]
+        assert manager.prune_worktrees_calls == [str(tmp_path)]
+        assert manager.delete_branch_calls == [(str(tmp_path), "feature/x", False)]
+        assert response.results[0].ok is True
 
     async def test_orphan_worktree_lock_error_maps_to_locked(self, tmp_path):
         manager = _FakeManager()
@@ -895,6 +933,43 @@ class TestGitRouterEndpoints:
         assert all(i.get("branch") != "topic" for i in items)
         assert not os.path.exists(topic_wt)
 
+    @pytest.mark.parametrize("force", [False, True], ids=["unforced", "forced"])
+    async def test_branch_whose_worktree_folder_was_deleted_by_hand_can_be_deleted(
+        self, client_git, auth_headers_g, real_repo, force,
+    ):
+        """Regression: git kept the deleted folder's registration, so
+        ``git branch -d/-D`` refused the branch as used by a worktree on
+        every retry."""
+        topic_wt = os.path.join(real_repo, "wt", "topic")
+        shutil.rmtree(topic_wt)
+        before = await client_git.get(
+            "/api/projects/alpha/git/items", headers=auth_headers_g,
+        )
+        assert any(
+            i["kind"] == "branch_with_worktree" and i["branch"] == "topic"
+            for i in before.json()["items"]
+        )
+
+        resp = await client_git.post(
+            "/api/projects/alpha/git/items:delete",
+            headers=auth_headers_g,
+            json={"items": [{
+                "kind": "branch_with_worktree",
+                "branch": "topic",
+                "worktree_path": topic_wt,
+                "force": force,
+            }]},
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["results"][0]["ok"] is True, resp.text
+        listing = await client_git.get(
+            "/api/projects/alpha/git/items", headers=auth_headers_g,
+        )
+        assert {(i["kind"], i.get("branch")) for i in listing.json()["items"]} == {
+            ("branch_with_worktree", "main"), ("branch_only", "stale"),
+        }
+
     async def test_branch_merged_into_its_upstream_deletes_without_force(
         self, client_git, auth_headers_g, real_repo,
     ):
@@ -1075,6 +1150,27 @@ class TestGitBranchEndpoints:
         assert body["last_used"] == "main"
         assert [(r["ref"], r["kind"]) for r in body["refs"]][0] == ("origin/main", "remote")
         assert {r["ref"] for r in body["refs"]} == {"origin/main", "main"}
+        assert body["fetch_failed"] is False
+
+    async def test_get_worktree_bases_refresh_true_fetches_a_branch_pushed_moments_ago(
+        self, client_git, auth_headers_g, app_with_git, tmp_path,
+    ):
+        clone = clone_repo(seed_remote(str(tmp_path)), str(tmp_path / "beta"))
+        app_with_git.state.workspaces_store.create(WorkspaceRecord(name="beta", path=clone))
+        url = "/api/projects/beta/git/worktree-bases"
+        first = await client_git.get(url, headers=auth_headers_g)
+        assert first.status_code == 200, first.text
+        _run_git_sync(str(tmp_path / "seed"), "push", "-q", "origin", "main:refs/heads/fresh")
+
+        cached = await client_git.get(url, headers=auth_headers_g)
+        refreshed = await client_git.get(
+            url, params={"refresh": "true"}, headers=auth_headers_g,
+        )
+
+        assert "origin/fresh" not in {r["ref"] for r in cached.json()["refs"]}
+        assert refreshed.status_code == 200, refreshed.text
+        assert "origin/fresh" in {r["ref"] for r in refreshed.json()["refs"]}
+        assert refreshed.json()["fetch_failed"] is False
 
 
     async def test_post_items_delete_reports_a_remote_branch_row_with_no_such_remote(

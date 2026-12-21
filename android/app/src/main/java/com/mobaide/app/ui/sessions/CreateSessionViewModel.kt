@@ -208,7 +208,12 @@ sealed interface WorkspaceSelection {
 sealed interface BaseBranchesLoad {
     data object Idle : BaseBranchesLoad
     data object Loading : BaseBranchesLoad
-    data class Loaded(val response: WorktreeBasesResponse) : BaseBranchesLoad
+    /** [refreshing]: the sheet's Refresh is running; [refreshFailed]: it did not answer. */
+    data class Loaded(
+        val response: WorktreeBasesResponse,
+        val refreshing: Boolean = false,
+        val refreshFailed: Boolean = false,
+    ) : BaseBranchesLoad
     data object Failed : BaseBranchesLoad
 }
 
@@ -274,8 +279,8 @@ data class CreateSessionUiState(
     val claudeAppendSystemPrompt: String = "",
     // Claude Code only: start the classic terminal instead of the chat view.
     val claudeTerminalUi: Boolean = false,
-    // Claude Code only: the experimental Code Mode. It runs in the terminal UI
-    // only, so it also opens the session there.
+    // Claude Code only: the experimental Code Mode. The chat view sends it only
+    // when the agent's chat honours it (claudeChatCodeMode).
     val claudeCodeMode: Boolean = false,
     // capabilities.chat for Claude from the ModePick probe; null = not probed yet.
     val claudeChat: ChatSupport? = null,
@@ -293,7 +298,7 @@ data class CreateSessionUiState(
     val autoScanClaudeFastMode: Boolean = false,
     val autoScanClaudeUltracode: Boolean = false,
     val autoScanClaudeDebug: Boolean = false,
-    // Claude Code Mode for scans: forces the Terminal view, as in the Claude step.
+    // Claude Code Mode for scans; a chat scan sends it under the same rule as the Claude step.
     val autoScanClaudeCodeMode: Boolean = false,
     val autoScanFocusMode: Boolean = true,
     val autoScanClaudeAppendSystemPrompt: String = "",
@@ -491,6 +496,10 @@ val CreateSessionUiState.claudeUsesChat: Boolean
     get() = usesChat(claudeTerminalUi, claudeChat)
 
 val CreateSessionUiState.claudeChatUnavailableHint: String? get() = chatUnavailableHint(claudeChat)
+
+/** The agent's Claude chat honours Code Mode; an older agent refuses it there. */
+val CreateSessionUiState.claudeChatCodeMode: Boolean
+    get() = (claudeChat as? ChatSupport.Available)?.codeMode == true
 
 /** "Continue a session" is offered: chat view, and the agent can list stored sessions. */
 val CreateSessionUiState.claudeResumeAvailable: Boolean
@@ -914,11 +923,11 @@ class CreateSessionViewModel @Inject constructor(
     private val customPathSuggestions = PathSuggestionsController(pathSuggestionRepository, viewModelScope)
     val customPathSuggestionState: StateFlow<PathSuggestionsUi> = customPathSuggestions.state
 
-    private val _navigateToSession = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    val navigateToSession: SharedFlow<String> = _navigateToSession.asSharedFlow()
+    private val _navigateToSession = Channel<String>(Channel.BUFFERED)
+    val navigateToSession: Flow<String> = _navigateToSession.receiveAsFlow()
 
-    private val _navigateToAutoScan = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    val navigateToAutoScan: SharedFlow<String> = _navigateToAutoScan.asSharedFlow()
+    private val _navigateToAutoScan = Channel<String>(Channel.BUFFERED)
+    val navigateToAutoScan: Flow<String> = _navigateToAutoScan.receiveAsFlow()
 
     private val _transientMessages = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val transientMessages: SharedFlow<String> = _transientMessages.asSharedFlow()
@@ -1102,8 +1111,11 @@ class CreateSessionViewModel @Inject constructor(
             // Refs moved on the agent: refresh a list already on screen.
             gitRepository.changed.collect { name ->
                 val state = _uiState.value
+                val loaded = state.baseBranches as? BaseBranchesLoad.Loaded
+                // A running Refresh answers with these refs too; reloading would cancel it.
                 if (name == state.baseBranchesWorkspace &&
-                    state.baseBranches is BaseBranchesLoad.Loaded &&
+                    loaded != null &&
+                    !loaded.refreshing &&
                     state.showBaseBranchPicker
                 ) {
                     loadBaseBranches(name, silent = true)
@@ -2190,7 +2202,7 @@ class CreateSessionViewModel @Inject constructor(
                 preferencesStore.setLastUsedWorkspaceName(workspaceName)
                 preferencesStore.setLastUsedAutoScanOptions(state.toAutoScanLaunchPrefs())
                 _uiState.update { it.copy(autoScanStarting = false) }
-                _navigateToAutoScan.tryEmit(workspaceName)
+                _navigateToAutoScan.trySend(workspaceName)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2216,7 +2228,7 @@ class CreateSessionViewModel @Inject constructor(
         debug = autoScanClaudeDebug,
         focus_mode = autoScanFocusMode,
         append_system_prompt = autoScanClaudeAppendSystemPrompt.takeIf { it.isNotBlank() },
-        code_mode = autoScanClaudeCodeMode && autoScanUi != AUTO_SCAN_UI_CHAT,
+        code_mode = autoScanClaudeCodeMode && (autoScanUi != AUTO_SCAN_UI_CHAT || claudeChatCodeMode),
         worktree = true,
         initial_prompt = initialPrompt,
     )
@@ -2234,7 +2246,7 @@ class CreateSessionViewModel @Inject constructor(
                 preferencesStore.setLastUsedWorkspaceName(workspaceName)
                 preferencesStore.setLastUsedAutoScanOptions(state.toAutoScanLaunchPrefs())
                 _uiState.update { it.copy(autoScanStarting = false) }
-                _navigateToAutoScan.tryEmit(workspaceName)
+                _navigateToAutoScan.trySend(workspaceName)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -2355,6 +2367,16 @@ class CreateSessionViewModel @Inject constructor(
 
     fun retryBaseBranches() = ensureBaseBranches(force = true)
 
+    /** The sheet's Refresh: the agent fetches the remotes even if it fetched moments ago. */
+    fun refreshBaseBranches() {
+        val state = _uiState.value
+        val loaded = state.baseBranches as? BaseBranchesLoad.Loaded ?: return
+        val workspace = state.baseBranchesWorkspace ?: return
+        if (loaded.refreshing || !state.showBaseBranchPicker || workspace != state.selectedWorkspaceName) return
+        _uiState.update { it.copy(baseBranches = loaded.copy(refreshing = true, refreshFailed = false)) }
+        loadBaseBranches(workspace, silent = true, refresh = true)
+    }
+
     private var baseBranchesJob: Job? = null
 
     /** Load the base-branch list once the picker shows, unless it is loaded or loading already. */
@@ -2368,8 +2390,11 @@ class CreateSessionViewModel @Inject constructor(
         loadBaseBranches(workspace, silent = false)
     }
 
-    /** [silent] keeps the shown list while it reloads and keeps it on a failure. */
-    private fun loadBaseBranches(workspace: String, silent: Boolean) {
+    /**
+     * [silent] keeps the shown list while it reloads and keeps it on a failure.
+     * [refresh] is the sheet's Refresh: a failure is shown on the kept list.
+     */
+    private fun loadBaseBranches(workspace: String, silent: Boolean, refresh: Boolean = false) {
         baseBranchesJob?.cancel()
         if (!silent) {
             _uiState.update {
@@ -2378,7 +2403,7 @@ class CreateSessionViewModel @Inject constructor(
         }
         baseBranchesJob = viewModelScope.launch {
             val response = try {
-                gitRepository.worktreeBases(workspace)
+                gitRepository.worktreeBases(workspace, refresh)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -2396,6 +2421,9 @@ class CreateSessionViewModel @Inject constructor(
                             baseBranchPicked = keepPick,
                         )
                     }
+                    refresh -> (state.baseBranches as? BaseBranchesLoad.Loaded)
+                        ?.let { state.copy(baseBranches = it.copy(refreshing = false, refreshFailed = true)) }
+                        ?: state
                     silent -> state
                     else -> state.copy(baseBranches = BaseBranchesLoad.Failed)
                 }
@@ -2501,8 +2529,8 @@ class CreateSessionViewModel @Inject constructor(
             ultracode = state.claudeUltracode,
             debug = state.claudeDebug,
             focus_mode = state.focusMode,
-            // Never with the chat view: the agent rejects Code Mode there.
-            code_mode = state.claudeCodeMode && !state.claudeUsesChat,
+            // With the chat view only when the agent's chat honours it: an older agent refuses it.
+            code_mode = state.claudeCodeMode && (!state.claudeUsesChat || state.claudeChatCodeMode),
             append_system_prompt = state.claudeAppendSystemPrompt.takeIf { it.isNotBlank() },
             worktree = state.worktree,
             branch_name = state.branchName.takeIf { it.isNotBlank() },
@@ -2595,6 +2623,7 @@ class CreateSessionViewModel @Inject constructor(
                     ultracode = state.claudeUltracode,
                     debug = state.claudeDebug,
                     focus_mode = state.focusMode,
+                    code_mode = state.claudeCodeMode && state.claudeChatCodeMode,
                     append_system_prompt = state.claudeAppendSystemPrompt.takeIf { it.isNotBlank() },
                     worktree = false,
                 ),
@@ -3297,7 +3326,7 @@ class CreateSessionViewModel @Inject constructor(
                 }
                 preferencesStore.setLastUsedSessionId(response.session_id)
                 _uiState.update { it.copy(submitting = false) }
-                _navigateToSession.tryEmit(response.session_id)
+                _navigateToSession.trySend(response.session_id)
             } catch (e: Exception) {
                 if (e is ApiException && isCodexAuthRequired(e.errorBody)) {
                     // Codex is installed but not signed in: prompt for an API key

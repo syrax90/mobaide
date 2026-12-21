@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { Link, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { useServerInfo } from '../../api/useServerInfo';
 import {
   login,
@@ -27,6 +27,9 @@ interface LoginForm {
 
 export function Login() {
   const navigate = useNavigate();
+  // Carries `?next=` to every other auth screen: `useAfterAuth` reads it from
+  // the screen where the sign-in ends, which is not always this one.
+  const { search } = useLocation();
   const afterAuth = useAfterAuth();
   const consumeInvalidation = useSessionStore((state) => state.consumeInvalidation);
   const { data: serverInfo } = useServerInfo();
@@ -56,7 +59,7 @@ export function Login() {
 
   const settle = (outcome: AuthOutcome) => {
     if (outcome.kind === 'verificationRequired') {
-      void navigate('/verify-email', { state: { email: outcome.email } });
+      void navigate({ pathname: '/verify-email', search }, { state: { email: outcome.email } });
       return;
     }
     afterAuth(outcome.session);
@@ -64,7 +67,7 @@ export function Login() {
 
   const handleFailure = (cause: unknown) => {
     if (cause instanceof VerificationRequiredError) {
-      void navigate('/verify-email', { state: { email: cause.email } });
+      void navigate({ pathname: '/verify-email', search }, { state: { email: cause.email } });
       return;
     }
     if (cause instanceof AdminLoginNotSupportedError) {
@@ -121,7 +124,7 @@ export function Login() {
           autoComplete="current-password"
           registration={register('password')}
         />
-        <Link className="auth-link" to="/forgot-password">
+        <Link className="auth-link" to={{ pathname: '/forgot-password', search }}>
           Forgot password?
         </Link>
         <button
@@ -175,7 +178,7 @@ export function Login() {
       )}
 
       <p className="auth-footer">
-        Don&apos;t have an account? <Link to="/register">Create one</Link>
+        Don&apos;t have an account? <Link to={{ pathname: '/register', search }}>Create one</Link>
       </p>
     </div>
   );

@@ -13,10 +13,13 @@ import { disposeAllChannels } from './liveChannels';
 const auth = vi.hoisted<{
   userToken: string | null;
   agentToken: string | null;
+  /** Set: the agent-token mint rejects, as a fetch does when the network drops. */
+  agentTokenError: Error | null;
   refreshOutcome: { kind: string };
 }>(() => ({
   userToken: 'user-jwt',
   agentToken: 'agent-jwt',
+  agentTokenError: null,
   refreshOutcome: { kind: 'success' },
 }));
 
@@ -27,7 +30,10 @@ vi.mock('../auth/userTokens', () => ({
   ensureFreshUserToken: () => Promise.resolve(auth.refreshOutcome),
 }));
 vi.mock('../auth/agentTokens', () => ({
-  ensureAgentToken: () => Promise.resolve(auth.agentToken),
+  ensureAgentToken: () =>
+    auth.agentTokenError !== null
+      ? Promise.reject(auth.agentTokenError)
+      : Promise.resolve(auth.agentToken),
   clearAgentToken: () => undefined,
 }));
 
@@ -69,6 +75,7 @@ function byteFrame(value: string | ArrayBufferView | undefined): number[] {
 beforeEach(() => {
   auth.userToken = 'user-jwt';
   auth.agentToken = 'agent-jwt';
+  auth.agentTokenError = null;
   auth.refreshOutcome = { kind: 'success' };
 });
 
@@ -105,6 +112,28 @@ describe('channel URLs', () => {
 
     expect(seams.sockets).toHaveLength(0);
     expect(events).toEqual(['disconnected']);
+  });
+
+  it('retries a mint that failed on the network and connects once the network is back', async () => {
+    // openapi-fetch re-throws a rejected fetch. As a thrown `buildUrl` it
+    // stopped every agent channel for good on a short outage.
+    auth.agentTokenError = new TypeError('Failed to fetch');
+    const seams = testSeams();
+    const channel = createAgentEventsChannel('a1', seams.overrides);
+    const events: string[] = [];
+    channel.subscribe((event) => events.push(event.kind));
+
+    channel.connect();
+    await settle();
+    expect(events).toEqual(['disconnected']);
+    expect(channel.currentState.status).toBe('connecting');
+
+    auth.agentTokenError = null;
+    seams.runReconnect();
+    await settle();
+
+    expect(seams.sockets[0]?.url).toBe(`${wsOrigin()}/relay/ws/events/a1?token=agent-jwt`);
+    channel.disconnect();
   });
 });
 
@@ -156,9 +185,8 @@ describe('SessionIoChannel', () => {
 
 describe('AutoScanChannel', () => {
   it('subscribes from the live cursor on every open', async () => {
-    // Android re-sends the map captured at connect time and resumes from a
-    // stale mark; the cursor is rebuilt here so a reconnect resumes at the true
-    // high-water mark.
+    // A map captured at connect time would resume from a stale mark; the
+    // cursor is rebuilt here so a reconnect resumes at the true high-water mark.
     const seams = testSeams();
     const scan = new AutoScanChannel('a1', {
       subscribe: ['proj-a'],

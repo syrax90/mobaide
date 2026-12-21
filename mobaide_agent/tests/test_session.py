@@ -4,6 +4,7 @@ import asyncio
 import errno
 import json
 import os
+import random
 import sys
 import threading
 from collections.abc import Callable
@@ -409,13 +410,13 @@ class TestTerminalSessionTitleCoalescer:
             await session.stop()
 
 
-def _ring_config(ring_buffer_bytes: int) -> SessionConfig:
+def _ring_config(ring_buffer_bytes: int, scrollback_size: int = 100) -> SessionConfig:
     return SessionConfig(
         session_id="ring-session",
         command=["does-not-run"],
         rows=24,
         cols=80,
-        scrollback_size=100,
+        scrollback_size=scrollback_size,
         ring_buffer_bytes=ring_buffer_bytes,
     )
 
@@ -445,6 +446,42 @@ class TestRingBufferCap:
         ring = session.get_ring()
         assert len(ring) == 4
         assert ring == b"efgh"
+
+
+class TestScrollbackCap:
+    """The REST scrollback deque is bounded by ``ring_buffer_bytes`` as well
+    as by ``scrollback_size``, and its byte total stays exact when the count
+    cap drops the oldest entry."""
+
+    @pytest.mark.parametrize(
+        ("scrollback_size", "ring_buffer_bytes"),
+        [(4, 20), (100, 20), (4, 10_000), (1, 5)],
+    )
+    def test_keeps_newest_entries_within_both_caps(
+        self, scrollback_size: int, ring_buffer_bytes: int,
+    ) -> None:
+        session = TerminalSession(
+            _ring_config(ring_buffer_bytes=ring_buffer_bytes, scrollback_size=scrollback_size),
+        )
+        rng = random.Random(scrollback_size * 7919 + ring_buffer_bytes)
+        appended: list[bytes] = []
+        for n in range(200):
+            chunk = bytes([ord("a") + n % 26]) * rng.randint(1, 12)
+            session._process_chunk(chunk)
+            appended.append(chunk)
+
+            expected = appended[-scrollback_size:]
+            while sum(map(len, expected)) > ring_buffer_bytes and len(expected) > 1:
+                expected.pop(0)
+            assert session.get_scrollback() == [c.decode() for c in expected]
+            assert session._scrollback_bytes == sum(map(len, expected))
+
+    def test_zero_scrollback_size_keeps_nothing(self) -> None:
+        session = TerminalSession(_ring_config(ring_buffer_bytes=1024, scrollback_size=0))
+        session._process_chunk(b"hello")
+        assert session.get_scrollback() == []
+        assert session.get_ring() == b"hello"
+
 
 class TestRingScrub:
     """``_append_ring`` scrubs terminal *queries* (and DA replies) from the
