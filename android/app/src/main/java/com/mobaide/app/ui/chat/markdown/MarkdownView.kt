@@ -63,15 +63,19 @@ val CodeFontFamily: FontFamily = FontFamily.Monospace
 @Immutable
 private data class MdColors(val text: Color, val muted: Color, val link: Color, val codeBackground: Color)
 
-/** Renders [text] as Markdown; parsing is memoized on the text itself. */
+/**
+ * Renders [text] as Markdown; parsing is memoized on the text itself. With
+ * [links] off, links and images are plain text.
+ */
 @Composable
 fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = LocalContentColor.current,
     style: TextStyle = MaterialTheme.typography.bodyMedium,
+    links: Boolean = true,
 ) {
-    val blocks = remember(text) { Markdown.parse(text) }
+    val blocks = remember(text, links) { Markdown.parse(text).let { if (links) it else Markdown.withoutLinks(it) } }
     MarkdownBlocks(blocks = blocks, modifier = modifier, color = color, style = style)
 }
 

@@ -236,9 +236,10 @@ fun VersionInfoResponse.fsCapability(key: String): Boolean = runCatching {
 sealed interface ChatSupport {
     /**
      * The kind can start in the chat UI; [resume] = it can list and continue stored
-     * sessions; [live] = those sessions stay in sync with the agent's own apps on the PC.
+     * sessions; [live] = those sessions stay in sync with the agent's own apps on the PC;
+     * [richAnswers] = it can lend a new session the card tool (`rich_answers`).
      */
-    data class Available(val resume: Boolean, val live: Boolean = false) : ChatSupport
+    data class Available(val resume: Boolean, val live: Boolean = false, val richAnswers: Boolean = false) : ChatSupport
 
     /** `capabilities.chat` is missing: an agent that predates chat sessions. */
     data object AgentOutdated : ChatSupport
@@ -255,8 +256,15 @@ fun VersionInfoResponse.chatSupport(kind: String): ChatSupport {
     fun flag(key: String) = runCatching {
         entry[key]?.jsonPrimitive?.let { !it.isString && it.booleanOrNull == true }
     }.getOrNull() == true
-    return ChatSupport.Available(resume = flag("resume"), live = flag("live"))
+    return ChatSupport.Available(resume = flag("resume"), live = flag("live"), richAnswers = flag("rich_answers"))
 }
+
+/**
+ * The relay's kill switch for rich-answer cards (central `capabilities.rich_answers`).
+ * Explicit JSON `true` only: a relay that predates the key offers no cards.
+ */
+fun VersionInfoResponse.richAnswersAllowed(): Boolean =
+    (capabilities["rich_answers"] as? JsonPrimitive)?.let { !it.isString && it.booleanOrNull == true } == true
 
 /**
  * `capabilities.autoscan`: the issue sources and agents Auto Scan offers, and

@@ -83,6 +83,7 @@ import com.mobaide.app.data.chat.ChatUsage
 import com.mobaide.app.data.chat.ChatStatus
 import com.mobaide.app.data.network.dto.SessionFileEntry
 import com.mobaide.app.data.repository.SwitchDestination
+import com.mobaide.app.ui.chat.cards.ChatCardActions
 import com.mobaide.app.ui.common.dismissKeyboardOnTap
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
@@ -437,6 +438,18 @@ fun ChatScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     val agentName = ui.state.agent?.title ?: header.kindLabel
                     val status = ui.status
+                    val cardActions = remember(viewModel) {
+                        ChatCardActions(
+                            onValue = viewModel::setCardValue,
+                            onShowText = viewModel::showCardText,
+                            onPress = { itemId, buttonId ->
+                                if (viewModel.sendCardAction(itemId, buttonId)) {
+                                    stickToBottom = true
+                                    scope.launch { listState.scrollToItem(0) }
+                                }
+                            },
+                        )
+                    }
                     Box(modifier = Modifier.fillMaxSize().dismissKeyboardOnTap()) {
                         when {
                             // A refused device never loads: the strict notice says why.
@@ -467,6 +480,7 @@ fun ChatScreen(
                                 } else {
                                     null
                                 },
+                                cardActions = cardActions,
                             )
                         }
                     }

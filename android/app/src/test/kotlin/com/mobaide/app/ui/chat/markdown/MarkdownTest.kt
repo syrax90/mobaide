@@ -25,6 +25,44 @@ class MarkdownTest {
         }
     }
 
+    private fun blockLinks(blocks: List<MdBlock>): List<String> = blocks.flatMap { block ->
+        when (block) {
+            is MdBlock.Paragraph -> links(block.inlines)
+            is MdBlock.Heading -> links(block.inlines)
+            is MdBlock.Quote -> blockLinks(block.blocks)
+            is MdBlock.ListBlock -> block.items.flatMap { blockLinks(it.blocks) }
+            is MdBlock.Table -> (block.header + block.rows.flatten()).flatMap(::links)
+            is MdBlock.Code, MdBlock.Rule -> emptyList()
+        }
+    }
+
+    /** Card text (`MarkdownText(links = false)`): a link, an image or a bare address is its plain label. */
+    @Test
+    fun withoutLinks_drawsEveryLinkAsItsLabel_inEveryKindOfBlock() {
+        val source = listOf(
+            "## See [the guide](https://e.com/g)",
+            "",
+            "Read **[the docs](https://e.com/d)**, ![the map](https://e.com/m.png) and https://e.com/x",
+            "",
+            "> quoted <https://e.com/q>",
+            "",
+            "- item [a](https://e.com/a)",
+            "",
+            "| head [h](https://e.com/h) |",
+            "| --- |",
+            "| ~~[cell](https://e.com/c)~~ |",
+        ).joinToString("\n")
+        val parsed = Markdown.parse(source)
+        assertEquals(listOf(1, 3, 1, 1, 2), parsed.map { blockLinks(listOf(it)).size })
+
+        val plain = Markdown.withoutLinks(parsed)
+
+        assertEquals(emptyList<String>(), blockLinks(plain))
+        val paragraph = plain[1] as MdBlock.Paragraph
+        assertEquals("Read the docs, the map and https://e.com/x", Markdown.plain(paragraph.inlines))
+        assertTrue(paragraph.inlines.any { it is MdInline.Bold })
+    }
+
     @Test
     fun isSafeUrl_allowsOnlyWebAndMail() {
         listOf("https://example.com", " HTTP://A.B ", "mailto:dev@example.com").forEach {

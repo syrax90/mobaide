@@ -42,6 +42,7 @@ import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.GitRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
 import com.mobaide.app.data.repository.PathSuggestionRepository
+import com.mobaide.app.data.repository.VersionGateRepository
 import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.testing.MainDispatcherRule
@@ -185,6 +186,7 @@ class CreateSessionViewModelTest {
         customTypes: CustomAgentTypesRepository = customTypesRepo,
         computerTypes: ComputerCustomTypesRepository = accountListOnly(),
         deepWorkspace: String? = null,
+        versionGate: VersionGateRepository = relay(richAnswers = false),
     ): CreateSessionViewModel =
         CreateSessionViewModel(
             workspacesRepo, sessionRepo, autoScanRepo, prefs, tokenStore, customTypes,
@@ -193,6 +195,7 @@ class CreateSessionViewModelTest {
             mockk<LinearMetadataRepository>(relaxed = true),
             computerTypes,
             noAgents(),
+            versionGate,
             SavedStateHandle(mapOf(CreateSessionViewModel.ARG_WORKSPACE to deepWorkspace)),
         )
 
@@ -5361,6 +5364,113 @@ class CreateSessionViewModelTest {
         assertFalse(s.opencodeCodeMode)
         assertTrue(s.piCodeMode)
     }
+    @Test
+    fun claudeRichAnswers_isOfferedAndSent_onlyWhenTheRelayAndTheAgentAllowIt_inTheChatView() = runTest {
+        data class Case(
+            val name: String,
+            val claudeChat: String = """{"claude":{"resume":true,"rich_answers":true}}""",
+            val relayAllows: Boolean? = true,
+            val terminal: Boolean = false,
+            val toggled: Boolean = true,
+            val offered: Boolean = false,
+            val sent: Boolean? = null,
+        )
+        val cases = listOf(
+            Case("the relay and the agent allow it", offered = true, sent = true),
+            Case("the user left it off", toggled = false, offered = true),
+            Case("the relay's kill switch is off", relayAllows = false),
+            Case("the relay cannot be read", relayAllows = null),
+            Case("an agent without the capability", claudeChat = """{"claude":{"resume":true}}"""),
+            Case("an agent whose capability is off", claudeChat = """{"claude":{"resume":true,"rich_answers":false}}"""),
+            Case("the terminal view", terminal = true),
+        )
+        for (case in cases) {
+            val fx = newFixture()
+            coEvery { fx.sessionRepo.getAgentVersion() } returns chatVersion(case.claudeChat)
+            val requestSlot = slot<CreateSessionRequest>()
+            coEvery { fx.sessionRepo.createSession(capture(requestSlot)) } returns
+                SessionResponse("sess-rich", "starting", "2026-12-21T00:00:00Z")
+            val vm = fx.buildVm(versionGate = relay(case.relayAllows))
+            advanceUntilIdle()
+            vm.refreshCliAvailability()
+            advanceUntilIdle()
+            vm.selectWorkspace("alpha")
+            vm.toggleClaudeRichAnswers(case.toggled)
+            vm.toggleTerminalUi(case.terminal)
+
+            assertEquals(case.name, case.offered, vm.uiState.value.claudeOffersRichAnswers)
+
+            vm.submit()
+            advanceUntilIdle()
+
+            assertEquals(case.name, case.sent, requestSlot.captured.rich_answers)
+        }
+    }
+
+    @Test
+    fun aSlowRelay_delaysNoAgentField_andTheRichAnswersToggleShowsWhenItAnswers() = runTest {
+        val fx = newFixture()
+        coEvery { fx.sessionRepo.getAgentVersion() } returns
+            chatVersion("""{"claude":{"resume":true,"rich_answers":true}}""")
+        val relayAnswer = CompletableDeferred<VersionInfoResponse>()
+        val slowRelay = VersionGateRepository(mockk<CentralApi> { coEvery { getVersion() } coAnswers { relayAnswer.await() } })
+        val vm = fx.buildVm(versionGate = slowRelay)
+        advanceUntilIdle()
+        vm.refreshCliAvailability()
+        advanceUntilIdle()
+        vm.selectWorkspace("alpha")
+
+        assertFalse(vm.uiState.value.cliAvailabilityLoading)
+        assertTrue(vm.uiState.value.claudeResumeAvailable)
+        assertFalse(vm.uiState.value.claudeOffersRichAnswers)
+
+        relayAnswer.complete(relayVersion(richAnswers = true))
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.claudeOffersRichAnswers)
+    }
+
+    @Test
+    fun richAnswers_reachCodexAndResumedChats_andEachAgentKeepsItsOwnChoice() = runTest {
+        val fx = newFixture()
+        coEvery { fx.sessionRepo.getAgentVersion() } returns chatVersion(
+            """{"claude":{"resume":true,"rich_answers":true},"codex":{"resume":true,"rich_answers":true}}""",
+        )
+        val requests = mutableListOf<CreateSessionRequest>()
+        coEvery { fx.sessionRepo.createSession(capture(requests)) } returns
+            SessionResponse("sess-rich", "starting", "2026-12-21T00:00:00Z")
+        val codexPrefs = slot<CodexLaunchPrefs>()
+        coEvery { fx.prefs.setLastUsedCodexOptions(capture(codexPrefs)) } just Runs
+        val vm = fx.buildVm(versionGate = relay(richAnswers = true))
+        advanceUntilIdle()
+        vm.refreshCliAvailability()
+        advanceUntilIdle()
+
+        vm.selectWorkspace("alpha")
+        vm.selectCodexMode()
+        vm.toggleCodexRichAnswers(true)
+        vm.submitCodex()
+        advanceUntilIdle()
+
+        assertEquals("codex", requests.last().cli)
+        assertEquals(true, requests.last().rich_answers)
+        assertTrue(codexPrefs.captured.richAnswers)
+        assertFalse("the Claude Code toggle is its own", vm.uiState.value.claudeRichAnswers)
+
+        vm.resumeChatSession("codex", ChatStoredSession(session_id = "external-1", cwd = "/p/alpha"))
+        advanceUntilIdle()
+        assertEquals(true, requests.last().rich_answers)
+
+        vm.resumeChatSession("claude", ChatStoredSession(session_id = "external-2", cwd = "/p/alpha"))
+        advanceUntilIdle()
+        assertNull(requests.last().rich_answers)
+
+        vm.toggleClaudeRichAnswers(true)
+        vm.resumeChatSession("claude", ChatStoredSession(session_id = "external-3", cwd = "/p/alpha"))
+        advanceUntilIdle()
+        assertEquals("external-3", requests.last().chat_resume_id)
+        assertEquals(true, requests.last().rich_answers)
+    }
 }
 
 /** A computer without its own custom agent types: the account list applies. */
@@ -5372,3 +5482,22 @@ private fun accountListOnly(): ComputerCustomTypesRepository = mockk(relaxed = t
 private fun noAgents(): AgentRepository = mockk {
     every { observeAgents() } returns MutableStateFlow(emptyList())
 }
+
+/** A relay whose central `capabilities.rich_answers` is [richAnswers]; null = the relay cannot be read. */
+private fun relay(richAnswers: Boolean?): VersionGateRepository = VersionGateRepository(
+    mockk<CentralApi> {
+        if (richAnswers == null) {
+            coEvery { getVersion() } throws IOException("relay unreachable")
+        } else {
+            coEvery { getVersion() } returns relayVersion(richAnswers)
+        }
+    },
+)
+
+private fun relayVersion(richAnswers: Boolean) = VersionInfoResponse(
+    name = "central_server",
+    server_version = "0.4.0",
+    protocol_versions = listOf(7),
+    min_client_version = 6,
+    capabilities = Json.parseToJsonElement("""{"rich_answers":$richAnswers}""").jsonObject,
+)

@@ -1,5 +1,6 @@
 package com.mobaide.app.testing
 
+import com.mobaide.app.data.chat.CardActionFixtureTest
 import com.mobaide.app.data.chat.ChatFramesFixtureTest
 import com.mobaide.app.data.network.AutoScanFramesFixtureTest
 import com.mobaide.app.data.network.RelayMappingFixtureTest
@@ -29,6 +30,7 @@ internal object ProtocolFixtureCoverage {
      */
     val covered: Map<String, String> = mapOf(
         "ansi/ansi_sgr.json" to AnsiSgrFixtureTest::class.java.name,
+        "cards/actions.json" to CardActionFixtureTest::class.java.name,
         "frames/autoscan_frames.json" to AutoScanFramesFixtureTest::class.java.name,
         "frames/chat_frames.json" to ChatFramesFixtureTest::class.java.name,
         "frames/terminal_frames.json" to TerminalFramesFixtureTest::class.java.name,
@@ -46,8 +48,6 @@ internal object ProtocolFixtureCoverage {
 
     /** Fixture path to the reason no Android test reads it. */
     val deferred: Map<String, String> = mapOf(
-        "cards/actions.json" to
-            "Rich-answer cards are not drawn on Android yet: #1155 sends a card's taps and asserts this file.",
         "dto/agent/TokenRequest.json" to
             "Password sign-in to an agent: the app pairs through the relay and has no class for this body.",
         "dto/agent/TokenResponse.json" to
