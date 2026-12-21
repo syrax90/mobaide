@@ -284,7 +284,11 @@ class TerminalSessionCallback(
 
     override fun onTextChanged(changedSession: TerminalSession) {
         onScreenUpdated()
-        onInvalidate?.invoke()
+        // Only the view clears the scroll counter. Without one (the terminal is off screen while
+        // a git screen keeps the stream live), each update would re-add every earlier row to the
+        // unread tally, and the next view would shift its viewport by the whole total.
+        val invalidate = onInvalidate
+        if (invalidate != null) invalidate() else changedSession.emulator?.clearScrollCounter()
     }
     override fun onTitleChanged(changedSession: TerminalSession) {}
     override fun onSessionFinished(finishedSession: TerminalSession) {}

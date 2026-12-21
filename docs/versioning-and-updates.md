@@ -1315,9 +1315,11 @@ The Android client has four distinct update paths that work together:
   `latest_agent_version` only when it is higher than the running version
   (`null` otherwise), because the updater installs only a higher version.
   Mismatch → `SessionListScreen`
-  renders `AgentOutdatedBanner`. Dismissing it only hides the prompt; the
-  agent's staged-binary updater still installs silently once idle. The
-  banner's "Install now" CTA hits `POST /api/agent/update/force_now` on the
+  renders `AgentOutdatedBanner`. The result belongs to one computer: a switch
+  to another computer clears the banner until that computer's probe answers,
+  and a late answer from the previous computer is dropped. Dismissing the
+  banner only hides the prompt; the agent's staged-binary updater still
+  installs silently once idle. The banner's "Install now" CTA hits `POST /api/agent/update/force_now` on the
   agent, which routes through `StagedBinaryUpdater.force_update_now` to skip
   the idle deferral.
 
