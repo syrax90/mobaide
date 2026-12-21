@@ -15,9 +15,9 @@
  * - `buildUrl` is re-evaluated on every (re)connect attempt, so a rotated token
  *   is picked up without rebuilding the channel. Resolving to `null` means
  *   different things per axis: on the user axis it is "signed out" and stops,
- *   while on the agent axis it usually means the network token mint failed, so
- *   it retries — bounded, because a permanent 403 looks identical. Throwing
- *   emits `error` and stops.
+ *   while on the agent axis it usually means the token mint failed, on the
+ *   network or with an HTTP error, so it retries — bounded, because a
+ *   permanent 403 looks identical. Throwing emits `error` and stops.
  * - Terminal outcomes ride the event stream (iOS's shape) instead of Android's
  *   constructor callbacks.
  * - Subscribe before calling `connect()`: the whole cold-start burst —
@@ -183,11 +183,11 @@ const PRE_OPEN_FAILURES_BEFORE_REMINT = 3;
  * up.
  *
  * A null URL there usually means the token mint hit the network and failed, so
- * retrying is right — but `ensureAgentToken` collapses every error to null,
- * including the permanent `403 Not the owner of this agent` that follows a 4003
- * close. Without a bound that becomes one `/token` POST per backoff interval
- * forever. `connectAgentEvents` re-arms a stopped channel, so this is a pause,
- * not a dead end.
+ * retrying is right — but `agentChannelTarget` turns every failed mint into
+ * null, including the permanent `403 Not the owner of this agent` that follows
+ * a 4003 close. Without a bound that becomes one `/token` POST per backoff
+ * interval forever. `connectAgentEvents` re-arms a stopped channel, so this is
+ * a pause, not a dead end.
  */
 const MAX_UNBUILDABLE_URL_ATTEMPTS = 5;
 
@@ -393,11 +393,16 @@ export class WebSocketChannel {
       // the network, so a null usually means the mint just failed and stopping
       // would strand the channel on a blip; but the mint collapses a permanent
       // 403 into the same null, so the retry has to be bounded.
-      if (
-        this.options.axis === 'user' ||
-        this.unbuildableUrlAttempts >= MAX_UNBUILDABLE_URL_ATTEMPTS
-      ) {
+      if (this.options.axis === 'user') {
         this.shouldReconnect = false;
+        this.gaveUp = true;
+        this.setState({ ...this.state, status: 'stopped' });
+        return;
+      }
+      if (this.unbuildableUrlAttempts >= MAX_UNBUILDABLE_URL_ATTEMPTS) {
+        // `shouldReconnect` stays set, as after a throwing `buildUrl`: chat and
+        // the Auto Scan monitor re-arm on a resume with `forceReconnect()`,
+        // which does nothing once it is cleared.
         this.gaveUp = true;
         this.setState({ ...this.state, status: 'stopped' });
         return;

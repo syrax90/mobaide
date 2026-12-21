@@ -178,8 +178,11 @@ the relay would reject it.
 `WebSocketCore`: backoff sleeps the current ladder value then doubles it
 (1 s → 30 s), reset on open and on `forceReconnect()`. A generation counter,
 incremented only by `forceReconnect()`, drops events from a superseded socket.
-`buildUrl` is re-evaluated on every attempt so a rotated token is picked up,
-and resolving to `null` stops without burning the ladder. A socket that has
+`buildUrl` is re-evaluated on every attempt so a rotated token is picked up.
+On the user axis, resolving to `null` stops without burning the ladder. On the
+agent axis `null` means the token mint failed (a network error included), so
+the channel retries it up to five times and then stops until a resume or
+`connect()` re-arms it. A socket that has
 not opened 30 s after it was created is closed and handled as a 1006 close
 (failed attempt, backoff reconnect); Chrome would otherwise wait up to 240 s
 for a stalled TLS handshake or HTTP upgrade. For a secure channel the clock
@@ -524,7 +527,8 @@ So the route is public. It does the following in order:
 2. Stashes the payload under `sessionStorage` key `mobaide-pairing`.
 3. Scrubs the URL.
 4. Only then sends a signed-out visitor to `/login?next=/pair` — `useAfterAuth`
-   brings them back.
+   brings them back. Every link and redirect between the auth screens keeps the
+   query, so a sign-up, an email check or a password reset returns there too.
 
 The scrub is `navigate({… hash: ''},
 {replace: true})`, never `location.hash = ''`: assigning to `location.hash`
@@ -680,7 +684,11 @@ instead.
 bounce through sign-in to drop. It mints a code from
 `POST /api/pairing/device-code`, polls `GET .../device-code/{id}` for the
 agent's redeem, and confirms through `POST .../confirm` — the same completion
-path `/pair`'s claim uses. See [qr-pairing.md](qr-pairing.md) for the protocol
+path `/pair`'s claim uses. Leaving the page with an open request cancels it,
+as the Cancel button does, so the code can no longer be redeemed or confirmed.
+An agent that already waits on its WebSocket still waits until the nonce's
+deadline (see [qr-pairing.md](qr-pairing.md#cancelling)).
+See [qr-pairing.md](qr-pairing.md) for the protocol
 and the account-level `trust_key_fp` pin.
 
 ### Secure channel (proto-v8)

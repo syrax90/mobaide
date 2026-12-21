@@ -24,6 +24,8 @@ const api = vi.hoisted((): {
   statusError: Error | null;
   confirmResult: ClaimResult;
   confirmError: Error | null;
+  /** Leaves the confirm in flight, so the screen stays on `claiming`. */
+  confirmHeld: boolean;
   canceled: string[];
 } => ({
   agents: [],
@@ -50,6 +52,7 @@ const api = vi.hoisted((): {
     wsDelivered: true,
   },
   confirmError: null,
+  confirmHeld: false,
   canceled: [],
 }));
 
@@ -62,9 +65,11 @@ vi.mock('../../api/agentRepository', () => ({
       ? Promise.reject(api.statusError)
       : Promise.resolve(api.status),
   confirmDeviceCode: () =>
-    api.confirmError !== null
-      ? Promise.reject(api.confirmError)
-      : Promise.resolve(api.confirmResult),
+    api.confirmHeld
+      ? new Promise<never>(() => undefined)
+      : api.confirmError !== null
+        ? Promise.reject(api.confirmError)
+        : Promise.resolve(api.confirmResult),
   cancelDeviceCode: (requestId: string) => {
     api.canceled.push(requestId);
     return Promise.resolve();
@@ -74,6 +79,7 @@ vi.mock('../../api/agentRepository', () => ({
 // Before any persisted store is imported — same reason as `Pair.test.tsx`.
 stubLocalStorage();
 
+const { useSessionStore } = await import('../../auth/sessionStore');
 const { useSelectedAgentStore } = await import('../../stores/selectedAgentStore');
 const { PairHost } = await import('./PairHost');
 
@@ -142,9 +148,12 @@ beforeEach(() => {
     wsDelivered: true,
   };
   api.confirmError = null;
+  api.confirmHeld = false;
   api.statusError = null;
   api.canceled.length = 0;
   useSelectedAgentStore.setState({ selectedAgentId: null });
+  // The route is inside the auth guard, so the page only ever runs signed in.
+  useSessionStore.setState({ authState: { kind: 'userOnly' } } as never);
 });
 
 afterEach(() => {
@@ -382,5 +391,68 @@ describe('PairHost abandonment', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'expired before it was confirmed',
     );
+  });
+});
+
+describe('PairHost leaving the page', () => {
+  const reach = {
+    waitingForHost: async () => {
+      getCode();
+      await screen.findByTestId('device-code-command');
+    },
+    confirming: async () => {
+      api.status = redeemed();
+      getCode();
+      await screen.findByRole('dialog');
+    },
+    claiming: async () => {
+      api.status = redeemed();
+      api.confirmHeld = true;
+      getCode();
+      await screen.findByRole('dialog');
+      fireEvent.click(screen.getByRole('button', { name: 'Pair this machine' }));
+      await screen.findByText('Pairing…');
+    },
+  };
+
+  it.each([
+    {
+      name: 'cancels a code that no machine has entered yet',
+      phase: 'waitingForHost' as const,
+      signedIn: true,
+      canceled: ['req-1'],
+    },
+    {
+      // The agent's pair command waits on this request for the whole confirm
+      // window unless the relay hears that the browser left.
+      name: 'cancels a request that waits for the confirm',
+      phase: 'confirming' as const,
+      signedIn: true,
+      canceled: ['req-1'],
+    },
+    {
+      // The confirm is already on its way: a cancel now would kill a pairing
+      // the user approved.
+      name: 'leaves a confirm in flight alone',
+      phase: 'claiming' as const,
+      signedIn: true,
+      canceled: [],
+    },
+    {
+      name: 'sends nothing after a sign-out took the session',
+      phase: 'confirming' as const,
+      signedIn: false,
+      canceled: [],
+    },
+  ])('$name', async ({ phase, signedIn, canceled }) => {
+    const { unmount } = renderPairHost();
+    await reach[phase]();
+    if (!signedIn) {
+      useSessionStore.setState({ authState: { kind: 'unauthenticated' } } as never);
+    }
+
+    unmount();
+
+    expect(api.canceled).toEqual(canceled);
   });
 });
