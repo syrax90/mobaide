@@ -4071,7 +4071,7 @@ The following codes are used in the application-private range (4000–4999). The
 | 4002 | ``PROTOCOL_INCOMPATIBLE_CLOSE_CODE`` | server → agent | Agent's ``protocol_version`` is not in the server's ``SUPPORTED_PROTOCOL_VERSIONS``. Details below. |
 | 4010 | ``WS_CLOSE_ADMIN_REVOKED`` | server → client/agent | Admin permanently deleted the user or unregistered the agent, **or** the user self-scheduled deletion via ``POST /api/auth/me/delete`` (CLA-61) and the server is tearing the live session down before committing the schedule. Details below. |
 | 4011 | ``WS_CLOSE_ADMIN_FORCE_DISCONNECT`` | server → client/agent | Admin issued a non-destructive force-disconnect. Credentials remain valid; the client/agent **may** reconnect. Deliberately distinct from 4001 so Android does not treat this as an auth failure. |
-| 4012 | ``WS_CLOSE_AGENT_TRANSIENT_OFFLINE`` | server → mobile client | The mobile client tried to attach to a per-agent relay endpoint while the agent's tunnel was not currently connected (transient: agent restart, crash, network blip, deploy). Details below. |
+| 4012 | ``WS_CLOSE_AGENT_TRANSIENT_OFFLINE`` | server → mobile client/agent | The mobile client tried to attach to a per-agent relay endpoint while the agent's tunnel was not currently connected (transient: agent restart, crash, network blip, deploy). Details below. |
 | 4013 | ``WS_CLOSE_STREAM_DESYNC`` | server → mobile client | The relay could not queue a ``session_io`` frame for this client (its send queue was full), so the ordered byte stream has a hole. Reconnect to get a clean replay. Details below. |
 
 The codes ``4020`` to ``4028`` belong to the proto-v8 secure channel. See [Secure channel close codes](#secure-channel-close-codes).
@@ -4097,7 +4097,8 @@ The codes ``4020`` to ``4028`` belong to the proto-v8 secure channel. See [Secur
 ### Close code 4012 details
 
 * Also emitted to paired mobile clients when an agent's tunnel disconnects mid-session.
-* Credentials remain valid; the client **must** continue its exponential-backoff reconnect loop.
+* Sent to the agent's tunnel, with the reason ``credentials_rotated``, when its owner rotates its token: a re-pair, or ``POST /api/agents/{agent_id}/reregister``. The old token stops working at once; the agent's next connect with it gets ``4001``. The paired mobile clients get ``4012`` as for any tunnel loss.
+* The mobile client's credentials remain valid; it **must** continue its exponential-backoff reconnect loop.
 * Deliberately distinct from 4010 so Android does not treat a transient agent restart as a destructive admin-revoke.
 
 ### Close code 4013 details

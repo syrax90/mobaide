@@ -284,6 +284,12 @@ async def agent_tunnel(websocket: WebSocket) -> None:
             task.cancel()
     finally:
         disconnected_clients = routing.unregister_agent(agent_id, conn.conn_id)
+        # Before the first await: once unregistered, no new request can join
+        # this connection, and the ones on it can no longer be answered. A
+        # superseded tunnel fails only its own requests (keyed by conn_id).
+        mobile_proxy = getattr(websocket.app.state, "mobile_proxy", None)
+        if mobile_proxy is not None:
+            mobile_proxy.fail_pending(conn.conn_id)
         await asyncio.gather(*(
             close_bounded(
                 client.websocket, AGENT_DISCONNECTED_CODE, "Agent disconnected"
