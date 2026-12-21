@@ -4003,6 +4003,8 @@ Wire shape (delta from proto-v2).
 
 Reconnect handshake on ``/ws/session/<id>`` and on the ``CH_SESSION_IO`` envelope channel through ``central_server``: ``state-frame → FRAME_REPLAY → N × FRAME_OUTPUT(chunk) → FRAME_REPLAY_END → (live frames…)``. ``N >= 1`` always; an empty ring still emits one empty ``FRAME_OUTPUT`` between the markers so clients can rely on at least one output frame inside the replay span.
 
+Through ``central_server`` (the ``CH_SESSION_IO`` channel and secure session I/O), the live frames after ``FRAME_REPLAY_END`` start with the first output that the replay does not hold: output that the replay holds is not sent again.
+
 #### ReplayingBuffer state
 
 Mobile clients now hold *ReplayingBuffer* state until ``'e'`` is received; chunked ``'o'`` frames in between are appended without state transitions.

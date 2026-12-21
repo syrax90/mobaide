@@ -575,6 +575,22 @@ def session_handshake_frames(session: Any):
     yield FRAME_REPLAY_END
 
 
+def replay_snapshot(session: Any) -> tuple[list[bytes], int]:
+    """The handshake frames of an attach and the session's ``output_seq`` at
+    that moment, taken together with no await between them."""
+    frames = list(session_handshake_frames(session))
+    seq = getattr(session, "output_seq", 0)
+    return frames, seq if isinstance(seq, int) else 0
+
+
+def in_replay(event: SessionEvent, replayed_seq: int) -> bool:
+    """Whether a replay taken at ``replayed_seq`` already holds ``event``.
+
+    Sent after the replay end, its output would be drawn a second time.
+    """
+    return event.seq is not None and event.seq <= replayed_seq
+
+
 class _Replay(NamedTuple):
     """The handshake frames of one attach, queued for the session's bridge
     pump: live output sent between two replay chunks would be drawn inside
@@ -732,6 +748,9 @@ class RelayClient:
         self._bridge_queues: dict[str, tuple[asyncio.Queue, ClientConnection]] = {}
         # Sessions whose queued replay the pump has not taken yet.
         self._pending_replays: set[str] = set()
+        # The ``output_seq`` of each session's last replay on the tunnel: the
+        # pump drops the events that replay holds.
+        self._replayed_seq: dict[str, int] = {}
 
         # Inbound PTY-frame dispatch: session_id -> (queue, consumer task).
         # CH_SESSION_IO frames must not be awaited inline in the tunnel
@@ -4052,9 +4071,9 @@ class RelayClient:
         within a UI frame on append.
         """
         # The snapshot and the queued request go together, with no await
-        # between them: the pump sends the live events queued before it
-        # first (the client's replay marker wipes them) and every later one
-        # after the replay end.
+        # between them: the pump sends the replay where it is in the queue
+        # and drops the events whose output the snapshot already holds; the
+        # fan-out can still be handing those over.
         bridge = self._bridges.get(session_id)
         entry = self._bridge_queues.get(session_id)
         bridged = (
@@ -4067,7 +4086,7 @@ class RelayClient:
             # The relay sends each frame of a session to all its clients, so
             # the queued replay, not started yet, reaches this client too.
             return
-        frames = list(session_handshake_frames(session))
+        frames, self._replayed_seq[session_id] = replay_snapshot(session)
         if bridged:
             try:
                 entry[0].put_nowait(_Replay(frames))
@@ -4130,6 +4149,10 @@ class RelayClient:
                 if not self._plaintext_session_wanted(session_id):
                     # Only secure connections read this session now.
                     continue
+                if not isinstance(event, _Replay) and in_replay(
+                    event, self._replayed_seq.get(session_id, 0),
+                ):
+                    continue
                 try:
                     if isinstance(event, _Replay):
                         for frame in event.frames:
@@ -4156,6 +4179,7 @@ class RelayClient:
             if entry is not None and entry[0] is queue:
                 del self._bridge_queues[session_id]
                 self._pending_replays.discard(session_id)
+                self._replayed_seq.pop(session_id, None)
 
     async def _watch_session_changes(self, ws: ClientConnection) -> None:
         """Watch EventBus for new/removed sessions and auto-bridge."""
@@ -4338,6 +4362,7 @@ class RelayClient:
         self._bridges.clear()
         self._bridge_queues.clear()
         self._pending_replays.clear()
+        self._replayed_seq.clear()
         for task in list(self._input_pumps.values()):
             if not task.done():
                 task.cancel()

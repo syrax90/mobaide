@@ -547,9 +547,11 @@ class _Fanout:
     def unsubscribe(self, queue: asyncio.Queue) -> None:
         self.queues.remove(queue)
 
-    def output(self, data: bytes) -> None:
+    def output(self, data: bytes, seq: int | None = None) -> None:
         for queue in self.queues:
-            queue.put_nowait(SessionEvent(event_type="output", session_id="s1", data=data))
+            queue.put_nowait(
+                SessionEvent(event_type="output", session_id="s1", data=data, seq=seq)
+            )
 
 
 class _DrainingTunnel:
@@ -634,6 +636,30 @@ class TestAttachReplayOrder:
         await _settle()
 
         assert tunnel.frames == _HANDSHAKE_S1 + [FRAME_OUTPUT + data for data in live]
+        await _stop_bridges(client)
+
+    async def test_output_that_the_replay_holds_is_not_sent_again_after_it(
+        self, client, mock_session_manager, mock_app_state,
+    ):
+        """The ring gets the bytes of an event before the fan-out hands the
+        event to the bridge. An event still on its way at the attach is in
+        the replay; sent after the replay end it would be drawn twice."""
+        fanout = _Fanout()
+        mock_app_state.fanouts["s1"] = fanout
+        session = _busy_session(b"old-history")
+        session.output_seq = 7
+        mock_session_manager.get_session = AsyncMock(return_value=session)
+        tunnel = _DrainingTunnel()
+        client._ws = tunnel
+        client._bridge_session(session, tunnel)
+
+        await client._handle_control(_ATTACH_S1, tunnel)
+        fanout.output(b"ory", seq=7)
+        fanout.output(b"live", seq=8)
+        await _wait_until(lambda: len(tunnel.frames) >= len(_HANDSHAKE_S1) + 1)
+        await _settle()
+
+        assert tunnel.frames == _HANDSHAKE_S1 + [FRAME_OUTPUT + b"live"]
         await _stop_bridges(client)
 
     async def test_an_attach_during_a_replay_sends_a_second_whole_replay(
