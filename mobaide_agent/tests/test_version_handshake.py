@@ -14,6 +14,16 @@ from mobaide.relay.envelope import (
 )
 
 
+async def test_version_reports_no_rich_answers_while_the_relay_switch_is_off(app, client) -> None:
+    app.state.session_manager.rich_answers_allowed = False
+
+    response = await client.get("/api/version")
+
+    chat = response.json()["capabilities"]["chat"]
+    assert chat
+    assert {kind: caps["rich_answers"] for kind, caps in chat.items()} == dict.fromkeys(chat, False)
+
+
 async def test_get_version(client) -> None:
     response = await client.get("/api/version")
     assert response.status_code == 200
@@ -78,13 +88,13 @@ async def test_get_version(client) -> None:
         "fs": {"dirs": True, "windows_paths": sys.platform == "win32"},
         "agent_settings": {"keep_awake": True, "antigravity_key": True},
         "chat": {
-            "claude": {"resume": True, "live": False},
-            "codex": {"resume": True, "live": sys.platform != "win32"},
-            "opencode": {"resume": True, "live": False},
-            "copilot": {"resume": True, "live": False},
-            "cursor": {"resume": True, "live": False},
-            "junie": {"resume": True, "live": False},
-            "pi": {"resume": True, "live": False},
+            "claude": {"resume": True, "live": False, "rich_answers": True},
+            "codex": {"resume": True, "live": sys.platform != "win32", "rich_answers": True},
+            "opencode": {"resume": True, "live": False, "rich_answers": False},
+            "copilot": {"resume": True, "live": False, "rich_answers": False},
+            "cursor": {"resume": True, "live": False, "rich_answers": False},
+            "junie": {"resume": True, "live": False, "rich_answers": False},
+            "pi": {"resume": True, "live": False, "rich_answers": False},
         },
     }
     # The signed manifest body now travels inline over the relay WebSocket

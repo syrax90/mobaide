@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 from pathlib import Path
 
@@ -49,6 +50,14 @@ async def test_get_version_without_manifest(client) -> None:
     # over the relay WebSocket; it is not echoed back through ``/api/version``.
     assert "manifest_url" not in body
     assert "manifest_signature" not in body
+
+
+async def test_get_version_reports_the_rich_answers_kill_switch(client, app) -> None:
+    assert (await client.get("/api/version")).json()["capabilities"] == {"rich_answers": True}
+
+    app.state.config = dataclasses.replace(app.state.config, rich_answers_enabled=False)
+
+    assert (await client.get("/api/version")).json()["capabilities"] == {"rich_answers": False}
 
 
 async def test_get_version_reports_no_apple_web_client_id_when_unconfigured(

@@ -1098,6 +1098,10 @@ The feature is on when the first three are set and `CLOUD_VOICE_ENABLED` is not 
 
 `tests/e2e/manual_stack.py up --fake-cloud-voice` starts a built-in fake speech service (transcript `fake cloud transcript <ms> ms`). Creating the file `fake-cloud-voice.down` in the state folder makes it answer 503, which shows the "unavailable" flows. `up --cloud-voice` uses the real service named by `CLOUD_VOICE_URL`, `CLOUD_VOICE_API_KEY` and `CLOUD_VOICE_MODEL` in your shell environment. See [manual-e2e-testing.md](manual-e2e-testing.md).
 
+### Rich answers (cards)
+
+Claude Code and Codex chat sessions can add a card to an answer (see "Rich answers" in [features.md](features.md)). The central server's `RICH_ANSWERS_ENABLED` (default `true`) is the kill switch. `false` tells clients and agents at their next connect: clients hide the opt-in, and agents lend the card tool to no chat session that starts, restarts or reloads from then on. A session that runs keeps the tool until its agent process restarts. Cards already in a conversation still show. The server reads it at startup, so a change needs a restart (`docker compose up -d`). An agent that clients reach only on the LAN never hears the switch.
+
 ### Threat model
 
 The agent runs with the developer's full UID privileges and has read/write access to `$HOME`. A compromise of the relay channel — i.e. a stolen `RELAY_AGENT_TOKEN` or a compromised central server — gains the same access the developer has interactively:

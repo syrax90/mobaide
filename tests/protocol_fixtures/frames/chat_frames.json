@@ -472,6 +472,291 @@
       }
     },
     {
+      "name": "events_card",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 66,
+        "events": [
+          { "type": "state", "seq": 65, "patch": { "rich_answers": true } },
+          {
+            "type": "item",
+            "seq": 66,
+            "item": {
+              "id": "toolu_c1",
+              "type": "tool",
+              "title": "Release check",
+              "kind": "other",
+              "status": "completed",
+              "subtitle": null,
+              "locations": [],
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Release check: 128 tests passed, 2 failed (test_login on Windows, test_upload).\nThe docs are out of date.\nNext step: fix the failures or ship anyway."
+                }
+              ],
+              "input": null,
+              "card": {
+                "version": "1.0",
+                "catalogId": "mobaide.com:cards.v1",
+                "title": "Release check",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Column",
+                    "children": ["head", "summary", "stats", "box", "rule", "fails", "next", "notify", "note", "go"]
+                  },
+                  { "id": "head", "component": "Heading", "text": "Release check", "level": 1 },
+                  {
+                    "id": "summary",
+                    "component": "Text",
+                    "text": "The build is **green**, but two tests fail.",
+                    "variant": "body"
+                  },
+                  { "id": "stats", "component": "Row", "children": ["passed", "failed"] },
+                  { "id": "passed", "component": "Stat", "text": "128", "label": "Passed", "tone": "ok" },
+                  { "id": "failed", "component": "Stat", "text": "2", "label": "Failed", "tone": "bad" },
+                  { "id": "box", "component": "Card", "child": "docs_row" },
+                  { "id": "docs_row", "component": "Row", "children": ["docs_icon", "docs"] },
+                  {
+                    "id": "docs_icon",
+                    "@accessibility": { "label": "Warning" },
+                    "component": "Icon",
+                    "name": "warning"
+                  },
+                  { "id": "docs", "component": "Tag", "text": "Docs out of date", "tone": "warn" },
+                  { "id": "rule", "component": "Divider" },
+                  { "id": "fails", "component": "List", "children": ["fail_login", "fail_upload"] },
+                  {
+                    "id": "fail_login",
+                    "component": "Text",
+                    "text": "`test_login` fails on Windows",
+                    "variant": "caption"
+                  },
+                  {
+                    "id": "fail_upload",
+                    "component": "Text",
+                    "text": "`test_upload` times out",
+                    "variant": "caption"
+                  },
+                  {
+                    "id": "next",
+                    "component": "ChoicePicker",
+                    "label": "Next step",
+                    "variant": "mutuallyExclusive",
+                    "options": [{ "label": "Fix the failures", "value": "fix" }, { "label": "Ship anyway", "value": "ship" }],
+                    "value": { "@path": "/next" }
+                  },
+                  {
+                    "id": "notify",
+                    "component": "CheckBox",
+                    "label": "Tell the team",
+                    "value": { "@path": "/notify" }
+                  },
+                  { "id": "note", "component": "TextField", "label": "Note", "value": { "@path": "/note" } },
+                  { "id": "go", "component": "Button", "label": "Continue" }
+                ],
+                "dataModel": { "next": ["fix"], "notify": true }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "events_card_unknown_fields",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 67,
+        "events": [
+          {
+            "type": "item",
+            "seq": 67,
+            "item": {
+              "id": "toolu_c4",
+              "type": "tool",
+              "title": "Pick a planet",
+              "kind": "other",
+              "status": "completed",
+              "subtitle": null,
+              "locations": [],
+              "content": [{ "type": "text", "text": "Pick a planet: Mercury, Venus or Mars. Say if you want its moons too." }],
+              "input": null,
+              "card": {
+                "version": "1.0",
+                "catalogId": "mobaide.com:cards.v1",
+                "title": "Pick a planet",
+                "components": [
+                  { "id": "root", "component": "Column", "children": ["planet", "moons", "pick"] },
+                  {
+                    "id": "planet",
+                    "component": "ChoicePicker",
+                    "label": "Planet",
+                    "variant": "mutuallyExclusive",
+                    "options": [
+                      { "label": "Mercury", "value": "mercury", "badge": "hot" },
+                      { "label": "Venus", "value": "venus" },
+                      { "label": "Mars", "value": "mars" }
+                    ],
+                    "value": { "@path": "/planet" },
+                    "hint": "Closest to the Sun first"
+                  },
+                  {
+                    "id": "moons",
+                    "component": "CheckBox",
+                    "label": "Show moons",
+                    "value": { "@path": "/moons" },
+                    "@accessibility": { "label": "Show the moons", "role": "switch" }
+                  },
+                  { "id": "pick", "component": "Button", "label": "Pick", "style": "primary" }
+                ],
+                "dataModel": { "moons": true },
+                "layout": "compact"
+              },
+              "render_hint": "inline"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "events_card_failed",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 68,
+        "events": [
+          {
+            "type": "item",
+            "seq": 68,
+            "item": {
+              "id": "toolu_c2",
+              "type": "tool",
+              "title": "Office map",
+              "kind": "other",
+              "status": "failed",
+              "subtitle": null,
+              "locations": [],
+              "content": [{ "type": "text", "text": "A map of the office." }],
+              "input": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "snapshot_card_replayed",
+      "frame": {
+        "t": "snapshot",
+        "epoch": "4b8e2d9c1a7f",
+        "seq": 12,
+        "truncated": false,
+        "state": {
+          "status": "ready",
+          "error": null,
+          "agent": { "name": "@agentclientprotocol/claude-agent-acp", "title": "Claude Agent", "version": "0.110.1" },
+          "title": "Pick a planet",
+          "cwd": "/home/user/proj",
+          "acp_session_id": "7d5de896-463a-4ea9-98b4-c24e3e20398d",
+          "config": [
+            {
+              "id": "mode",
+              "name": "Mode",
+              "description": "Session permission mode",
+              "category": "mode",
+              "type": "select",
+              "value": "default",
+              "options": [
+                {
+                  "value": "default",
+                  "name": "Manual",
+                  "description": "Always ask before making changes",
+                  "group": null
+                },
+                { "value": "plan", "name": "Plan", "description": null, "group": null }
+              ]
+            },
+            {
+              "id": "model",
+              "name": "Model",
+              "description": null,
+              "category": "model",
+              "type": "select",
+              "value": "opus",
+              "options": [
+                { "value": "opus", "name": "Opus 5.5", "description": "For complex work", "group": null },
+                { "value": "sonnet", "name": "Sonnet 5.5", "description": null, "group": null }
+              ]
+            },
+            {
+              "id": "fast",
+              "name": "Fast mode",
+              "description": null,
+              "category": "model_config",
+              "type": "boolean",
+              "value": false,
+              "options": []
+            }
+          ],
+          "commands": [
+            { "name": "review", "description": "Review the current changes", "hint": "what to focus on" },
+            { "name": "compact", "description": "Compact the conversation", "hint": null }
+          ],
+          "usage": { "used": 53000, "size": 200000, "cost": { "amount": 0.045, "currency": "USD" } },
+          "plan": [],
+          "requests": [],
+          "queue": [],
+          "prompt_caps": { "image": true, "mentions": true },
+          "turn_started_at": null,
+          "cancelling": false,
+          "steering": true,
+          "background": null,
+          "new_conversation": true,
+          "rich_answers": false
+        },
+        "items": [
+          { "id": "u:1", "type": "user", "text": "Help me pick a planet", "at": "2026-12-21T10:00:00+00:00" },
+          {
+            "id": "toolu_c3",
+            "type": "tool",
+            "title": "Pick a planet",
+            "kind": "other",
+            "status": "completed",
+            "subtitle": null,
+            "locations": [],
+            "content": [{ "type": "text", "text": "Pick a planet: Mercury, Venus or Mars. Say if you want its moons too." }],
+            "input": null,
+            "card": {
+              "version": "1.0",
+              "catalogId": "mobaide.com:cards.v1",
+              "title": "Pick a planet",
+              "components": [
+                { "id": "root", "component": "Column", "children": ["planet", "moons", "pick"] },
+                {
+                  "id": "planet",
+                  "component": "ChoicePicker",
+                  "label": "Planet",
+                  "variant": "mutuallyExclusive",
+                  "options": [
+                    { "label": "Mercury", "value": "mercury" },
+                    { "label": "Venus", "value": "venus" },
+                    { "label": "Mars", "value": "mars" }
+                  ],
+                  "value": { "@path": "/planet" }
+                },
+                { "id": "moons", "component": "CheckBox", "label": "Show moons", "value": { "@path": "/moons" } },
+                { "id": "pick", "component": "Button", "label": "Pick" }
+              ],
+              "dataModel": {}
+            }
+          },
+          { "id": "m:2", "type": "agent", "text": "Pick a planet in the card." }
+        ]
+      }
+    },
+    {
       "name": "result_fork",
       "frame": {
         "t": "result",

@@ -277,6 +277,50 @@ class TestCreateSessionWorkspacePathErrors:
         assert "\\\\\\\\" not in resp.text
 
 
+class TestCreateSessionRichAnswers:
+    """``POST /api/sessions`` carries the chat's ``rich_answers`` opt-in to the
+    session config: only ``true`` turns it on."""
+
+    @pytest.mark.parametrize(("value", "lent"), [(True, True), (None, False), (False, False)], ids=["on", "null", "off"])
+    async def test_rich_answers_reach_the_session_config(self, app, client, auth_headers, value, lent):
+        from datetime import datetime, timezone
+
+        from mobaide.core.models import SessionInfo, SessionState
+
+        captured: dict = {}
+
+        class _FakeSession:
+            def __init__(self, config):
+                self.session_id = config.session_id
+                self._config = config
+
+            def to_info(self):
+                return SessionInfo(
+                    session_id=self.session_id,
+                    state=SessionState.RUNNING,
+                    created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    pid=123,
+                    command=self._config.command,
+                    cwd=self._config.cwd,
+                    kind=self._config.kind,
+                )
+
+        async def _capture(config):
+            captured["config"] = config
+            return _FakeSession(config)
+
+        app.state.session_manager.create_session = _capture
+
+        resp = await client.post(
+            "/api/sessions",
+            headers=auth_headers,
+            json={"cli": "claude", "ui": "chat", "rich_answers": value},
+        )
+
+        assert resp.status_code == 201, resp.text
+        assert (captured["config"].ui, captured["config"].rich_answers) == ("chat", lent)
+
+
 class TestCreateSessionCodex:
     """``POST /api/sessions`` with ``cli="codex"`` threads ``codex_options``
     through to a CODEX session and maps a missing Codex binary to a clean 503.

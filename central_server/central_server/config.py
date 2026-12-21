@@ -464,6 +464,10 @@ class CentralServerConfig:
     cloud_voice_max_concurrency: int = 4
     # When not empty, only these accounts are offered cloud voice input.
     cloud_voice_allowed_emails: tuple[str, ...] = ()
+    # Kill switch for rich answers (cards in chat answers). Off, agents stop
+    # lending the card tool to chat sessions that start from then on, and
+    # clients hide the opt-in.
+    rich_answers_enabled: bool = True
 
     @property
     def relay_pairing_public_key_b64(self) -> str | None:
@@ -747,6 +751,7 @@ class CentralServerConfig:
                 "CLOUD_VOICE_MAX_CONCURRENCY", 4, 1, 64
             ),
             cloud_voice_allowed_emails=_env_email_list("CLOUD_VOICE_ALLOWED_EMAILS"),
+            rich_answers_enabled=_env_bool("RICH_ANSWERS_ENABLED", True),
         )
         if (
             config.relay_pairing_private_key_b64

@@ -185,6 +185,10 @@ class SessionConfig:
     # Put before the chat's title (a fork's "Fork: "), so it reads apart from its
     # source: at the start, as lists cut long titles at the end.
     chat_title_prefix: str | None = None
+    # Chat sessions only, the user's choice at create time: lend the agent the
+    # ``show_card`` tool (``ChatLaunchPlan.rich_answers``). Ignored for an
+    # agent kind without support. Auto Scan never sets it.
+    rich_answers: bool = False
 
 
 @dataclass

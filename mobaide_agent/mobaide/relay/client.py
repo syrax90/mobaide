@@ -1093,6 +1093,7 @@ class RelayClient:
             isinstance(relay_capabilities, dict)
             and relay_capabilities.get("plaintext_streams") is True
         )
+        self._apply_rich_answers_switch(relay_capabilities)
         self._plaintext_events = 0
         self._plaintext_sessions_list = 0
         self._plaintext_sessions = {}
@@ -1102,6 +1103,20 @@ class RelayClient:
             "manifest_signature": resp.get("manifest_signature"),
         }
         await self._maybe_dispatch_manifest_update(self._latest_manifest)
+
+    def _apply_rich_answers_switch(self, relay_capabilities: object) -> None:
+        """The relay's kill switch for rich answers: only an explicit
+        ``false`` turns them off. A relay from before rich answers sends no
+        key, which allows them."""
+        allowed = not (
+            isinstance(relay_capabilities, dict)
+            and relay_capabilities.get("rich_answers") is False
+        )
+        manager = self._session_manager
+        if manager is None or getattr(manager, "rich_answers_allowed", True) == allowed:
+            return
+        manager.rich_answers_allowed = allowed
+        logger.info("relay.rich_answers allowed=%s", allowed)
 
     def _handle_plaintext_streams(self, ctrl: dict) -> None:
         """Take the relay's count of plaintext listeners for each stream."""
@@ -2076,6 +2091,7 @@ class RelayClient:
             kind_label=custom_label if isinstance(kind, str) else None,
             ui="chat" if ctrl.get("ui") == "chat" else "terminal",
             chat_resume_id=chat_resume_id,
+            rich_answers=ctrl.get("rich_answers") is True,
         )
         try:
             session = await self._session_manager.create_session(config)
@@ -2463,6 +2479,9 @@ class RelayClient:
                         "chat": await asyncio.to_thread(
                             build_chat_capabilities,
                             getattr(self._app_state, "chat_agents", None) or {},
+                            rich_answers=getattr(
+                                self._session_manager, "rich_answers_allowed", True
+                            ),
                         ),
                         "agent_settings": AGENT_SETTINGS_CAPABILITIES,
                         "custom_agent_types": CUSTOM_AGENT_TYPES_CAPABILITIES,
@@ -2641,6 +2660,7 @@ class RelayClient:
                 kind_label=custom_label if isinstance(kind, str) else None,
                 ui=parsed.ui or "terminal",
                 chat_resume_id=parsed.chat_resume_id,
+                rich_answers=parsed.rich_answers is True,
             )
             session = await self._session_manager.create_session(config)
             self._bridge_on_live_tunnel(session, ws)

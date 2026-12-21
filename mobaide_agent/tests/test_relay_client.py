@@ -2101,6 +2101,32 @@ class TestPlaintextOnDemand:
         assert pumps.sent() == []
 
 
+class TestRichAnswersSwitch:
+    """The relay's kill switch in ``auth_ok.capabilities``: only an explicit
+    ``false`` stops the lending of the card tool, and a relay from before
+    the switch allows it again."""
+
+    @pytest.mark.parametrize(
+        ("capabilities", "allowed"),
+        [
+            ({"plaintext_streams": True, "rich_answers": False}, False),
+            ({"plaintext_streams": True, "rich_answers": True}, True),
+            ({"plaintext_streams": True}, True),
+            (None, True),
+            ({"rich_answers": "false"}, True),
+        ],
+        ids=["off", "on", "old relay", "no capabilities", "not a bool"],
+    )
+    async def test_only_an_explicit_false_turns_rich_answers_off(
+        self, client, mock_session_manager, capabilities, allowed
+    ):
+        mock_session_manager.rich_answers_allowed = not allowed
+
+        await _open_tunnel(client, capabilities)
+
+        assert mock_session_manager.rich_answers_allowed is allowed
+
+
 class TestAttentionUserEvent:
     def test_extracts_wire_fields_and_drops_null_optionals(self):
         session = _attention_session_wire(
@@ -4239,6 +4265,79 @@ class TestHandleCreateSessionChat:
         resp = json.loads(decode(ws.send.call_args[0][0])[2])
         assert resp["type"] == "session_created"
 
+    @pytest.mark.parametrize(
+        ("value", "lent"), [(True, True), (None, False), ("true", False)], ids=["on", "absent", "not a bool"]
+    )
+    async def test_rich_answers_reach_the_session_config_only_when_true(
+        self, client, mock_session_manager, value, lent,
+    ):
+        captured = []
+
+        async def _capture(config):
+            captured.append(config)
+            s = MagicMock()
+            s.session_id = "chat-sess"
+            s.pid = 7
+            return s
+
+        mock_session_manager.chat_agents = {"claude": object()}
+        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
+        ctrl = {"type": "create_session", "session_id": "chat-sess", "cli": "claude", "ui": "chat"}
+        if value is not None:
+            ctrl["rich_answers"] = value
+
+        with patch.object(client, "_bridge_session"):
+            await _create_settled(client, json.dumps(ctrl).encode(), AsyncMock())
+
+        assert [c.rich_answers for c in captured] == [lent]
+
+    async def test_a_proxied_create_carries_rich_answers(self, client, mock_session_manager):
+        captured = []
+
+        async def _capture(config):
+            captured.append(config)
+            s = MagicMock()
+            s.session_id = "proxy-chat"
+            s.pid = 11
+            info = MagicMock()
+            info.session_id = "proxy-chat"
+            info.state = SessionState.RUNNING
+            info.created_at = datetime(2026, 6, 1, 9, 0, 0, tzinfo=timezone.utc)
+            info.pid = 11
+            info.command = []
+            info.cwd = None
+            info.title = None
+            info.project_name = None
+            info.kind = SessionKind.CLAUDE
+            info.kind_label = None
+            info.attention = None
+            info.exit_reason = None
+            info.ui = "chat"
+            info.activity = None
+            info.worktree_branch = None
+            info.worktree_workspace = None
+            info.attention_request = None
+            s.to_info = MagicMock(return_value=info)
+            return s
+
+        mock_session_manager.chat_agents = {"claude": object()}
+        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
+        ws = AsyncMock()
+        ctrl = {
+            "type": "proxy_request",
+            "request_id": "req-chat",
+            "method": "POST",
+            "path": "/api/sessions",
+            "body": {"cli": "claude", "ui": "chat", "rich_answers": True},
+        }
+
+        with patch.object(client, "_bridge_session"):
+            await _create_settled(client, json.dumps(ctrl).encode(), ws)
+
+        assert [(c.ui, c.rich_answers) for c in captured] == [("chat", True)]
+        resp = json.loads(decode(ws.send.call_args[0][0])[2])
+        assert (resp["type"], resp["status"]) == ("proxy_response", 201)
+
 
 class TestHandleProxyRequestCodex:
     """``POST /api/sessions`` proxied through the central relay
@@ -4351,6 +4450,15 @@ class TestHandleProxyRequestCodex:
             "PATH:codex",
             "/usr/local/bin/codex",
         ]
+
+
+class _ChatSpec:
+    supports_resume = True
+    live_sessions = False
+    rich_answers = True
+
+    def available(self) -> bool:
+        return True
 
 
 class TestProxyVersionCapabilities:
@@ -4474,6 +4582,23 @@ class TestProxyVersionCapabilities:
             "gpt-5.6-luna", "gpt-5.6-sol",
         ]
         assert mock_app_state.cli_models_warmup is not startup
+
+    @pytest.mark.parametrize("allowed", [True, False], ids=["on", "switched off"])
+    async def test_version_reports_rich_answers_as_the_relay_switch_allows(
+        self, client, mock_app_state, mock_session_manager, allowed,
+    ):
+        mock_app_state.cli_launchers = {}
+        mock_app_state.chat_agents = {"claude": _ChatSpec()}
+        mock_session_manager.rich_answers_allowed = allowed
+
+        result = await client._dispatch_proxy(
+            "GET", "/api/version", None, None, AsyncMock(),
+        )
+
+        assert result["status"] == 200
+        assert result["body"]["capabilities"]["chat"] == {
+            "claude": {"resume": True, "live": False, "rich_answers": allowed},
+        }
 
     @pytest.mark.parametrize(
         "published, reported",

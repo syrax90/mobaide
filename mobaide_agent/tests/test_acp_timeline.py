@@ -390,6 +390,15 @@ class TestTrimPlan:
         assert keep == [False, False, True]
         assert dropped_messages is False
 
+    def test_a_tool_call_that_shows_a_card_is_part_of_the_answer_and_not_a_step(self):
+        card = {**_tool("t:1"), "card": {"title": "Release check"}}
+        items = [_user("u:0"), card, _tool("t:2"), _thought("h:3"), _agent("m:4")]
+
+        keep, dropped_messages = trim_plan(items, [10] * 5, 30)
+
+        assert keep == [True, True, False, False, True]
+        assert dropped_messages is False
+
     def test_the_newest_item_stays_even_when_it_is_a_finished_step_over_the_budget(self):
         keep, dropped_messages = trim_plan([_agent("m:0"), _tool("t:1")], [10, 100], 50)
 

@@ -641,10 +641,11 @@ class TestClaudeConfigIntents:
 
 
 class _StubSpec:
-    def __init__(self, available, resume=True, live=False):
+    def __init__(self, available, resume=True, live=False, rich_answers=False):
         self._available = available
         self.supports_resume = resume
         self.live_sessions = live
+        self.rich_answers = rich_answers
 
     def available(self):
         if isinstance(self._available, Exception):
@@ -661,12 +662,24 @@ class TestCapabilitiesAndRegistry:
                 "broken": _StubSpec(RuntimeError("probe failed")),
                 "other": _StubSpec(True, resume=False),
                 "live": _StubSpec(True, live=True),
+                "cards": _StubSpec(True, rich_answers=True),
             }
         )
         assert caps == {
-            "claude": {"resume": True, "live": False},
-            "other": {"resume": False, "live": False},
-            "live": {"resume": True, "live": True},
+            "claude": {"resume": True, "live": False, "rich_answers": False},
+            "other": {"resume": False, "live": False, "rich_answers": False},
+            "live": {"resume": True, "live": True, "rich_answers": False},
+            "cards": {"resume": True, "live": False, "rich_answers": True},
+        }
+
+    def test_the_relay_switch_turns_rich_answers_off_for_every_kind(self):
+        specs = {"claude": _StubSpec(True, rich_answers=True), "other": _StubSpec(True)}
+
+        caps = build_chat_capabilities(specs, rich_answers=False)
+
+        assert caps == {
+            "claude": {"resume": True, "live": False, "rich_answers": False},
+            "other": {"resume": True, "live": False, "rich_answers": False},
         }
 
     def test_registry_has_a_spec_per_chat_capable_launcher(self, tmp_path):
@@ -1304,7 +1317,9 @@ class TestOpenCodePrepare:
         assert found["opencode"].command() == ["opencode-dev", "acp"]
         # Stored sessions can be continued; a session open in the terminal UI
         # too is not kept in sync live.
-        assert build_chat_capabilities(found) == {"opencode": {"resume": True, "live": False}}
+        assert build_chat_capabilities(found) == {
+            "opencode": {"resume": True, "live": False, "rich_answers": False}
+        }
         assert build_chat_capabilities(missing) == {}
 
 
