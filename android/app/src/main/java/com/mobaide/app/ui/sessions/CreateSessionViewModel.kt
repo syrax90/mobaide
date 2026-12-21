@@ -274,8 +274,8 @@ data class CreateSessionUiState(
     val claudeAppendSystemPrompt: String = "",
     // Claude Code only: start the classic terminal instead of the chat view.
     val claudeTerminalUi: Boolean = false,
-    // Claude Code only: the experimental Code Mode. It runs in the terminal UI
-    // only, so it also opens the session there.
+    // Claude Code only: the experimental Code Mode. The chat view sends it only
+    // when the agent's chat honours it (claudeChatCodeMode).
     val claudeCodeMode: Boolean = false,
     // capabilities.chat for Claude from the ModePick probe; null = not probed yet.
     val claudeChat: ChatSupport? = null,
@@ -293,7 +293,7 @@ data class CreateSessionUiState(
     val autoScanClaudeFastMode: Boolean = false,
     val autoScanClaudeUltracode: Boolean = false,
     val autoScanClaudeDebug: Boolean = false,
-    // Claude Code Mode for scans: forces the Terminal view, as in the Claude step.
+    // Claude Code Mode for scans; a chat scan sends it under the same rule as the Claude step.
     val autoScanClaudeCodeMode: Boolean = false,
     val autoScanFocusMode: Boolean = true,
     val autoScanClaudeAppendSystemPrompt: String = "",
@@ -491,6 +491,10 @@ val CreateSessionUiState.claudeUsesChat: Boolean
     get() = usesChat(claudeTerminalUi, claudeChat)
 
 val CreateSessionUiState.claudeChatUnavailableHint: String? get() = chatUnavailableHint(claudeChat)
+
+/** The agent's Claude chat honours Code Mode; an older agent refuses it there. */
+val CreateSessionUiState.claudeChatCodeMode: Boolean
+    get() = (claudeChat as? ChatSupport.Available)?.codeMode == true
 
 /** "Continue a session" is offered: chat view, and the agent can list stored sessions. */
 val CreateSessionUiState.claudeResumeAvailable: Boolean
@@ -2216,7 +2220,7 @@ class CreateSessionViewModel @Inject constructor(
         debug = autoScanClaudeDebug,
         focus_mode = autoScanFocusMode,
         append_system_prompt = autoScanClaudeAppendSystemPrompt.takeIf { it.isNotBlank() },
-        code_mode = autoScanClaudeCodeMode && autoScanUi != AUTO_SCAN_UI_CHAT,
+        code_mode = autoScanClaudeCodeMode && (autoScanUi != AUTO_SCAN_UI_CHAT || claudeChatCodeMode),
         worktree = true,
         initial_prompt = initialPrompt,
     )
@@ -2501,8 +2505,8 @@ class CreateSessionViewModel @Inject constructor(
             ultracode = state.claudeUltracode,
             debug = state.claudeDebug,
             focus_mode = state.focusMode,
-            // Never with the chat view: the agent rejects Code Mode there.
-            code_mode = state.claudeCodeMode && !state.claudeUsesChat,
+            // With the chat view only when the agent's chat honours it: an older agent refuses it.
+            code_mode = state.claudeCodeMode && (!state.claudeUsesChat || state.claudeChatCodeMode),
             append_system_prompt = state.claudeAppendSystemPrompt.takeIf { it.isNotBlank() },
             worktree = state.worktree,
             branch_name = state.branchName.takeIf { it.isNotBlank() },
@@ -2595,6 +2599,7 @@ class CreateSessionViewModel @Inject constructor(
                     ultracode = state.claudeUltracode,
                     debug = state.claudeDebug,
                     focus_mode = state.focusMode,
+                    code_mode = state.claudeCodeMode && state.claudeChatCodeMode,
                     append_system_prompt = state.claudeAppendSystemPrompt.takeIf { it.isNotBlank() },
                     worktree = false,
                 ),

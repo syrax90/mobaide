@@ -19,6 +19,8 @@ import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.CentralApi
 import com.mobaide.app.data.network.RestApi
+import com.mobaide.app.data.network.dto.AUTO_SCAN_SOURCE_GITHUB
+import com.mobaide.app.data.network.dto.AUTO_SCAN_UI_CHAT
 import com.mobaide.app.data.network.dto.AutoScanTemplateDto
 import com.mobaide.app.data.network.dto.ChatStoredSession
 import com.mobaide.app.data.network.dto.ClaudeOptionsModel
@@ -27,10 +29,12 @@ import com.mobaide.app.data.network.dto.CodexLoginResponse
 import com.mobaide.app.data.network.dto.CreateSessionRequest
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.FsDirsResponse
+import com.mobaide.app.data.network.dto.GitHubStatusDto
 import com.mobaide.app.data.network.dto.OpenCodeOptionsModel
 import com.mobaide.app.data.network.dto.WorkspaceInfo
 import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.network.dto.SessionModeOrderDto
+import com.mobaide.app.data.network.dto.StartScanRequest
 import com.mobaide.app.data.network.dto.VersionInfoResponse
 import com.mobaide.app.data.network.dto.WorktreeBaseRef
 import com.mobaide.app.data.network.dto.WorktreeBasesResponse
@@ -5259,9 +5263,11 @@ class CreateSessionViewModelTest {
         assertNull(slot.captured.claude_options!!.base_branch)
     }
 
-    private fun TestScope.claudeChatVm(fx: Fixture): CreateSessionViewModel {
-        coEvery { fx.sessionRepo.getAgentVersion() } returns
-            chatVersion("""{"claude":{"resume":true,"live":true}}""")
+    private fun TestScope.claudeChatVm(
+        fx: Fixture,
+        chat: String = """{"claude":{"resume":true,"live":true}}""",
+    ): CreateSessionViewModel {
+        coEvery { fx.sessionRepo.getAgentVersion() } returns chatVersion(chat)
         val vm = fx.buildVm()
         advanceUntilIdle()
         vm.refreshCliAvailability()
@@ -5303,6 +5309,77 @@ class CreateSessionViewModelTest {
     }
 
     @Test
+    fun claudeCodeMode_isSentWithTheChat_whenTheAgentsChatHonoursIt() = runTest {
+        val fx = newFixture()
+        val vm = claudeChatVm(fx, """{"claude":{"resume":true,"live":true,"code_mode":true}}""")
+        val requests = mutableListOf<CreateSessionRequest>()
+        coEvery { fx.sessionRepo.createSession(capture(requests)) } returns
+            SessionResponse("sess-chat-code-mode", "starting", "2026-12-21T00:00:00Z")
+
+        assertTrue(vm.uiState.value.claudeChatCodeMode)
+        vm.toggleClaudeCodeMode(true)
+        vm.submit()
+        advanceUntilIdle()
+
+        assertEquals(SessionResponse.UI_CHAT, requests.last().ui)
+        assertTrue(requests.last().claude_options!!.code_mode)
+
+        vm.toggleClaudeCodeMode(false)
+        vm.submit()
+        advanceUntilIdle()
+
+        assertFalse(requests.last().claude_options!!.code_mode)
+    }
+
+    @Test
+    fun submitAutoScan_claudeChat_sendsCodeModeOnlyWhenTheAgentsChatHonoursIt() = runTest {
+        for (agentChatCodeMode in listOf(false, true)) {
+            val fx = newFixture()
+            coEvery { fx.sessionRepo.getAgentVersion() } returns VersionInfoResponse(
+                name = "mobaide_agent",
+                server_version = "0.3.60",
+                protocol_versions = listOf(7),
+                min_client_version = 6,
+                capabilities = Json.parseToJsonElement(
+                    """{"autoscan":{"sources":["github"],"clis":["claude"]},""" +
+                        """"cli":{"claude":{"available":true}},""" +
+                        """"chat":{"claude":{"resume":true,"code_mode":$agentChatCodeMode}}}""",
+                ).jsonObject,
+            )
+            coEvery { fx.autoScanRepo.githubStatus("alpha") } returns
+                GitHubStatusDto(installed = true, signed_in = true, repo = "acme/app")
+            val requestSlot = slot<StartScanRequest>()
+            coEvery { fx.autoScanRepo.startScan(capture(requestSlot)) } just Runs
+            val vm = fx.buildVm()
+            advanceUntilIdle()
+            vm.selectWorkspace("alpha")
+            vm.refreshCliAvailability()
+            advanceUntilIdle()
+            vm.selectAutoScanMode()
+            advanceUntilIdle()
+            vm.setAutoScanSource(AUTO_SCAN_SOURCE_GITHUB)
+            vm.refreshGitHubStatus()
+            advanceUntilIdle()
+            vm.toggleAutoScanGitHubLabel("ai-ready")
+            vm.setAutoScanCli("claude")
+            vm.setAutoScanUi(AUTO_SCAN_UI_CHAT)
+            vm.toggleAutoScanClaudeCodeMode(true)
+
+            assertNull(vm.uiState.value.autoScanStartBlocker)
+            vm.submitAutoScan()
+            advanceUntilIdle()
+
+            val request = requestSlot.captured
+            assertEquals(AUTO_SCAN_UI_CHAT, request.ui)
+            assertEquals(
+                "an older agent ignores Code Mode in a chat scan",
+                agentChatCodeMode,
+                request.claude_options!!.code_mode,
+            )
+        }
+    }
+
+    @Test
     fun claudeCodeModeOff_opensTheChatView_andSendsItOff() = runTest {
         val fx = newFixture()
         val vm = claudeChatVm(fx)
@@ -5320,22 +5397,35 @@ class CreateSessionViewModelTest {
     }
 
     @Test
-    fun resumeChatSession_claude_neverSendsCodeMode() = runTest {
-        val fx = newFixture()
-        val vm = claudeChatVm(fx)
-        val requestSlot = slot<CreateSessionRequest>()
-        coEvery { fx.sessionRepo.createSession(capture(requestSlot)) } returns
-            SessionResponse("sess-resumed", "starting", "2026-11-20T00:00:00Z")
+    fun resumeChatSession_claude_sendsCodeModeOnlyWhenTheAgentsChatHonoursIt() = runTest {
+        for (agentChatCodeMode in listOf(false, true)) {
+            val fx = newFixture()
+            val vm = claudeChatVm(
+                fx,
+                """{"claude":{"resume":true,"live":true,"code_mode":$agentChatCodeMode}}""",
+            )
+            val requests = mutableListOf<CreateSessionRequest>()
+            coEvery { fx.sessionRepo.createSession(capture(requests)) } returns
+                SessionResponse("sess-resumed", "starting", "2026-11-20T00:00:00Z")
+            val stored = ChatStoredSession(session_id = "external-3333", cwd = "/p/alpha")
 
-        vm.toggleClaudeCodeMode(true)
-        vm.resumeChatSession("claude", ChatStoredSession(session_id = "external-3333", cwd = "/p/alpha"))
-        advanceUntilIdle()
+            vm.toggleClaudeCodeMode(true)
+            vm.resumeChatSession("claude", stored)
+            advanceUntilIdle()
 
-        assertEquals(SessionResponse.UI_CHAT, requestSlot.captured.ui)
-        assertFalse(
-            "the agent refuses Claude Code Mode in the chat view",
-            requestSlot.captured.claude_options!!.code_mode,
-        )
+            assertEquals(SessionResponse.UI_CHAT, requests.last().ui)
+            assertEquals(
+                "an older agent refuses Claude Code Mode in the chat view",
+                agentChatCodeMode,
+                requests.last().claude_options!!.code_mode,
+            )
+
+            vm.toggleClaudeCodeMode(false)
+            vm.resumeChatSession("claude", stored)
+            advanceUntilIdle()
+
+            assertFalse(requests.last().claude_options!!.code_mode)
+        }
     }
 
     @Test

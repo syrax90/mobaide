@@ -80,23 +80,38 @@ from tests.test_acp_install import fake_npm
 
 
 class FakeLauncher:
-    """What a chat spec uses of a ``ClaudeLauncher``: two calls and its hook endpoint."""
+    """What a chat spec uses of a ``ClaudeLauncher``: four calls and its hook endpoint."""
 
     def __init__(
         self,
         binary: str | None = "/opt/claude/bin/claude",
         env: dict[str, str] | None = None,
         hook_endpoint: tuple[int, str] | None = None,
+        code_mode_error: Exception | None = None,
+        chat_code_mode: bool = False,
     ) -> None:
         self.binary = binary
         self.env = env or {}
         self.hook_endpoint = hook_endpoint
+        self.code_mode_error = code_mode_error
+        self.chat_code_mode = chat_code_mode
         self.built: list[tuple[object, ClaudeOptions, str | None]] = []
+        self.code_mode_checks: list[tuple[object, bool]] = []
+        self.chat_code_mode_asked: list[object] = []
 
     def resolve_binary(self) -> str:
         if self.binary is None:
             raise ClaudeBinaryNotFoundError(["/nowhere/claude"])
         return self.binary
+
+    async def check_code_mode(self, target, *, chat: bool = False) -> None:
+        self.code_mode_checks.append((target, chat))
+        if self.code_mode_error is not None:
+            raise self.code_mode_error
+
+    async def chat_code_mode_known(self, target) -> bool:
+        self.chat_code_mode_asked.append(target)
+        return self.chat_code_mode
 
     async def build(self, target, options, session_id=None) -> LaunchSpec:
         self.built.append((target, options, session_id))
@@ -661,9 +676,29 @@ class TestCapabilitiesAndRegistry:
             }
         )
         assert caps == {
-            "claude": {"resume": True, "live": False},
-            "other": {"resume": False, "live": False},
-            "live": {"resume": True, "live": True},
+            "claude": {"resume": True, "live": False, "code_mode": False},
+            "other": {"resume": False, "live": False, "code_mode": False},
+            "live": {"resume": True, "live": True, "code_mode": False},
+        }
+
+    def test_capabilities_say_which_chats_honour_code_mode(self, bin_dir):
+        """A client offers Code Mode in a kind's chat only on this flag."""
+        specs = {
+            "claude": ClaudeChatSpec(FakeLauncher(), command_override="claude-adapter"),
+            "codex": CodexChatSpec(FakeCodexLauncher(), command_override="codex-adapter"),
+            "opencode": OpenCodeChatSpec(
+                FakeOpenCodeLauncher(), command_override="opencode-dev acp"
+            ),
+            "pi": PiChatSpec(FakePiLauncher(), command_override="pi-server"),
+        }
+
+        caps = build_chat_capabilities(specs)
+
+        assert {kind: entry["code_mode"] for kind, entry in caps.items()} == {
+            "claude": True,
+            "codex": False,
+            "opencode": True,
+            "pi": True,
         }
 
     def test_registry_has_a_spec_per_chat_capable_launcher(self, tmp_path):
@@ -1300,7 +1335,9 @@ class TestOpenCodePrepare:
         assert found["opencode"].command() == ["opencode-dev", "acp"]
         # Stored sessions can be continued; a session open in the terminal UI
         # too is not kept in sync live.
-        assert build_chat_capabilities(found) == {"opencode": {"resume": True, "live": False}}
+        assert build_chat_capabilities(found) == {
+            "opencode": {"resume": True, "live": False, "code_mode": True}
+        }
         assert build_chat_capabilities(missing) == {}
 
 
@@ -2453,18 +2490,94 @@ class TestPiPrepare:
 
 
 class TestCodeModePrepare:
-    async def test_claude_chat_never_asks_claude_code_for_code_mode(self, bin_dir):
-        """Claude Code offers Code Mode in its terminal UI only; the chat
-        runs through the Agent SDK, so the launcher must not turn it on (nor
-        refuse an older CLI for it)."""
+    @pytest.mark.parametrize(
+        ("options", "sdk_options"),
+        [
+            (
+                ClaudeOptions(code_mode=True, model="smart"),
+                {"settings": {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}},
+            ),
+            (
+                ClaudeOptions(code_mode=True, debug=True),
+                {
+                    "debug": True,
+                    "settings": {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}},
+                },
+            ),
+            (ClaudeOptions(model="smart"), {}),
+        ],
+        ids=["code-mode", "code-mode-and-debug", "off"],
+    )
+    async def test_claude_chat_turns_code_mode_on_in_the_launch_settings(
+        self, bin_dir, options, sdk_options
+    ):
+        """Through the Agent SDK, Claude Code reads the switch only from the
+        launch's own settings: the env the launcher builds must not carry it,
+        and only a Code Mode chat checks the CLI's version (the chat floor)."""
         launcher = FakeLauncher()
         spec = ClaudeChatSpec(launcher, command_override="adapter")
+        target = AdHocLaunch(cwd="/work")
 
-        await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions(code_mode=True, model="smart"))
+        plan = await spec.prepare(target, options)
 
         [(_target, built, _session_id)] = launcher.built
         assert built.code_mode is False
-        assert built.model == "smart"
+        assert built.model == options.model
+        assert "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" not in plan.env
+        assert plan.claude_sdk_options == sdk_options
+        assert plan.hooks_fail_open is options.code_mode
+        assert launcher.code_mode_checks == ([(target, True)] if options.code_mode else [])
+
+    async def test_claude_chat_on_an_older_claude_fails_before_the_worktree(self, bin_dir):
+        launcher = FakeLauncher(code_mode_error=ValueError("Code Mode needs Claude Code 2.1.332"))
+        spec = ClaudeChatSpec(launcher, command_override="adapter")
+
+        with pytest.raises(ValueError, match="2.1.332"):
+            await spec.prepare(
+                AdHocLaunch(cwd="/work"), ClaudeOptions(code_mode=True, worktree=True)
+            )
+
+        assert launcher.built == []
+
+    async def test_fake_claude_chat_checks_no_claude_version_for_code_mode(self, bin_dir):
+        """The fake agent runs no Claude Code: no version may refuse it, and
+        no stored session of it has a mode to keep."""
+        launcher = FakeLauncher(
+            code_mode_error=AssertionError("must not be asked"), chat_code_mode=True
+        )
+        spec = ClaudeChatSpec(launcher, test_mode=True)
+
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions(code_mode=True))
+
+        assert plan.claude_sdk_options == {
+            "settings": {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}
+        }
+        assert plan.load_settings == {}
+        assert launcher.code_mode_checks == []
+        assert launcher.chat_code_mode_asked == []
+
+    @pytest.mark.parametrize("code_mode", [False, True], ids=["toggle-off", "toggle-on"])
+    @pytest.mark.parametrize("known", [False, True], ids=["old-or-unreadable", "known-new"])
+    async def test_claude_chat_load_keeps_code_mode_only_on_a_known_new_claude(
+        self, bin_dir, code_mode, known
+    ):
+        """Claude Code drops Code Mode for good from a stored session loaded
+        without it, and never adds it to one that started without it: on a
+        Claude Code known to run it in a chat, every load sends it, whatever
+        the toggle. An older or unreadable one gets nothing it may not know."""
+        launcher = FakeLauncher(chat_code_mode=known)
+        spec = ClaudeChatSpec(launcher, command_override="adapter")
+        target = AdHocLaunch(cwd="/work")
+
+        plan = await spec.prepare(target, ClaudeOptions(code_mode=code_mode))
+
+        assert launcher.chat_code_mode_asked == [target]
+        assert plan.load_settings == (
+            {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}} if known else {}
+        )
+        assert plan.hooks_fail_open is (code_mode or known)
+        # A new conversation still follows the toggle alone.
+        assert ("settings" in plan.claude_sdk_options) is code_mode
 
     async def test_opencode_chat_turns_code_mode_off_like_the_terminal(
         self, tmp_path, monkeypatch

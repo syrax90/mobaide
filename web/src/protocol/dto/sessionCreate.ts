@@ -74,8 +74,8 @@ export const claudeOptionsSchema = z.strictObject({
    */
   focus_mode: z.boolean().nullish(),
   /**
-   * Claude Code's experimental Code Mode. The agent refuses it with
-   * `ui: 'chat'`: Claude Code offers it in the terminal UI only.
+   * Claude Code's experimental Code Mode. With `ui: 'chat'`, an agent without
+   * `capabilities.chat.claude.code_mode` refuses it.
    */
   code_mode: z.boolean().default(false),
 });

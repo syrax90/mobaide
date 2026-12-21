@@ -19,8 +19,7 @@ from mobaide.core.pi_launcher import PiOptions
 class ClaudeScanOptionsModel(BaseModel):
     """The Claude options an Auto Scan keeps (saved per workspace and in
     templates): every launch option but the per-launch prompt, worktree and
-    naming fields. ``code_mode`` works only in the terminal UI: a chat
-    session ignores it.
+    naming fields.
 
     ``effort`` is ``Literal``-typed so an invalid level is rejected with a 422 at
     the wire boundary; ``model`` stays free-form (the client curates the alias
@@ -339,15 +338,6 @@ class CreateSessionRequest(BaseModel):
     chat_resume_id: str | None = Field(
         default=None, max_length=CHAT_RESUME_ID_MAX, pattern=CHAT_RESUME_ID_PATTERN
     )
-
-    @model_validator(mode="after")
-    def _claude_code_mode_needs_terminal(self) -> CreateSessionRequest:
-        if self.ui == "chat" and self.claude_options is not None and self.claude_options.code_mode:
-            raise ValueError(
-                "Code Mode for Claude Code works only in the terminal UI: "
-                "turn on Terminal UI or turn Code Mode off"
-            )
-        return self
 
 
 class AttentionRequest(BaseModel):

@@ -215,8 +215,8 @@ final class CreateSessionModel {
     /// Off by default: a Claude Code session opens in the chat view whenever
     /// the agent can run it.
     var terminalUI = false
-    /// Claude Code's experimental Code Mode. It runs in the terminal UI only,
-    /// so it also opens the session there.
+    /// Claude Code's experimental Code Mode. The chat view sends it only when
+    /// the agent's chat honours it (`claudeChatCodeMode`).
     var claudeCodeMode = false
     /// `capabilities.chat.claude`; nil until the probe answers, and chat is
     /// then assumed available (the agent decides).
@@ -467,6 +467,9 @@ final class CreateSessionModel {
 
     /// The Claude Code session will open in the chat view.
     var claudeUsesChat: Bool { !terminalUI && !chatUnavailable }
+
+    /// The agent's Claude chat honours Code Mode; an older agent refuses it there.
+    var claudeChatCodeMode: Bool { chatCapability?.codeMode == true }
 
     var chatUnavailableReason: String? { Self.chatUnavailableReason(chatCapability) }
 
@@ -1707,7 +1710,7 @@ final class CreateSessionModel {
             focus_mode: autoScanFocusMode,
             // The older-agent panel has no Code Mode toggle.
             code_mode: autoScanSetup.isAvailable && autoScanSetup.claudeCodeMode
-                && autoScanSetup.effectiveSessionView == .terminal
+                && autoScanSetup.claudeCodeModeOffered
         )
     }
 
@@ -1807,7 +1810,7 @@ final class CreateSessionModel {
                     worktree: effectiveWorktree,
                     branchName: effectiveBranch,
                     baseBranch: effectiveBase,
-                    codeMode: claudeCodeMode && !claudeUsesChat
+                    codeMode: claudeCodeMode && (!claudeUsesChat || claudeChatCodeMode)
                 ),
                 ui: claudeUsesChat ? "chat" : "terminal"
             )
@@ -1891,8 +1894,8 @@ final class CreateSessionModel {
         }
     }
 
-    /// `codeMode` comes from the caller: Claude Code has it in the terminal UI
-    /// only, so Continue (always the chat view) never sends it.
+    /// `codeMode` comes from the caller: a chat sends it only when the agent's
+    /// chat honours it.
     private func claudeOptions(
         worktree: Bool,
         branchName: String?,
@@ -2120,7 +2123,11 @@ final class CreateSessionModel {
             cwd: cwd,
             workspace_name: workspaceName,
             cli: "claude",
-            claude_options: claudeOptions(worktree: false, branchName: nil),
+            claude_options: claudeOptions(
+                worktree: false,
+                branchName: nil,
+                codeMode: claudeCodeMode && claudeChatCodeMode
+            ),
             ui: "chat",
             chat_resume_id: stored.session_id
         )

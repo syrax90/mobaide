@@ -1940,8 +1940,7 @@ export interface components {
          * ClaudeScanOptionsModel
          * @description The Claude options an Auto Scan keeps (saved per workspace and in
          *     templates): every launch option but the per-launch prompt, worktree and
-         *     naming fields. ``code_mode`` works only in the terminal UI: a chat
-         *     session ignores it.
+         *     naming fields.
          *
          *     ``effort`` is ``Literal``-typed so an invalid level is rejected with a 422 at
          *     the wire boundary; ``model`` stays free-form (the client curates the alias

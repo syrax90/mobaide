@@ -381,10 +381,11 @@ export function gitCapabilities(info: AgentVersionInfo | undefined): GitCapabili
  * server decide then, but never send `chat` once they know it is unavailable.
  * `outdated` is an agent with no chat support at all; `unavailable` is one
  * that knows chat but cannot run this kind (no Node.js on the PC).
+ * `codeMode`: the kind's chat honours the `code_mode` launch option.
  */
 export type ChatSupport =
   | { kind: 'unknown' }
-  | { kind: 'available'; resume: boolean; live: boolean }
+  | { kind: 'available'; resume: boolean; live: boolean; codeMode: boolean }
   | { kind: 'outdated' }
   | { kind: 'unavailable' };
 
@@ -396,7 +397,17 @@ export function chatSupport(info: AgentVersionInfo | undefined, agentKind: strin
   }
   if (!Object.hasOwn(chat, agentKind)) return { kind: 'unavailable' };
   const entry = (chat as Record<string, unknown>)[agentKind];
-  const flag = (key: 'resume' | 'live') =>
+  const flag = (key: 'resume' | 'live' | 'code_mode') =>
     typeof entry === 'object' && entry !== null && (entry as Record<string, unknown>)[key] === true;
-  return { kind: 'available', resume: flag('resume'), live: flag('live') };
+  return {
+    kind: 'available',
+    resume: flag('resume'),
+    live: flag('live'),
+    codeMode: flag('code_mode'),
+  };
+}
+
+/** Whether a chat of the kind is known to honour `code_mode`; an older agent refuses it. */
+export function chatCodeMode(chat: ChatSupport | undefined): boolean {
+  return chat?.kind === 'available' && chat.codeMode;
 }

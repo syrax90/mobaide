@@ -1896,6 +1896,23 @@ No version change: one additive session field. ``central_server`` is untouched.
 * Only the grouping reads the field. Git menus and row labels still use ``project_name``, because the session does not run in the workspace folder.
 * Older agents never send the field, so their Auto Scan worktree sessions stay under "Other folders".
 
+### Delta 2026-12-21: Claude Code Mode in chat
+
+No version change: one additive flag in ``capabilities.chat``, and one refusal removed. ``central_server`` is untouched.
+
+| Where | Change |
+|-------|--------|
+| ``capabilities.chat.<kind>.code_mode`` | ``bool``. ``true`` when a chat session of that kind honours the ``code_mode`` launch option: ``claude``, ``opencode`` and ``pi``. A missing key reads as ``false``. |
+| ``POST /api/sessions`` with ``ui: "chat"`` and ``claude_options.code_mode: true`` | Was ``422``. Now starts the chat in Code Mode. |
+| ``POST /api/autoscan/start`` with ``ui: "chat"`` and ``claude_options.code_mode: true`` | Was ignored. Now each issue's chat runs in Code Mode. |
+
+* Through the Agent SDK, Claude Code turns Code Mode on only from the launch's own settings. The environment and ``~/.claude/settings.json`` do not turn it on there. The agent sends ``{"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}`` in ``_meta.claudeCode.options.settings`` of ``session/new`` and ``session/load``, merged with its chat hooks. A ``0`` in the user's ``settings.json``, ``~/.claude.json`` or managed settings still wins.
+* It needs Claude Code 2.1.332 or later on the PC: an older ``claude`` answers ``400`` with the Code Mode version message (for Auto Scan, before any issue is claimed).
+* In these sessions the chat hooks carry ``"onFailure": "continue"``, as in the terminal. Claude Code asks no opt-in question in a chat.
+* A load keeps a stored Claude session in the mode it started in. On Claude Code 2.1.332 or later (a version the agent can read), every Claude ``session/load`` of a stored session (Continue, fork, a restart after the first turn) carries the Code Mode env, and the chat hooks carry ``"onFailure": "continue"`` (a failed HTTP hook blocks nothing outside Code Mode). Claude Code never adds Code Mode to a session that started without it, and it drops Code Mode for good from a Code Mode session loaded without the env. A ``session/new`` (a new chat, New conversation) follows ``code_mode``.
+* Continue sends the toggle as it stands, as for Pi and OpenCode: with Code Mode on it also checks the version, and a New conversation in that chat starts in Code Mode.
+* Clients send ``code_mode: true`` with ``ui: "chat"`` (new session, Continue, Auto Scan) only when ``capabilities.chat.claude.code_mode`` is ``true``, and show the Claude Code Mode toggle in the chat view only then. An old agent answers ``422`` to a session start and ignores the field in an Auto Scan start.
+
 ## proto-v7 (superseded by proto-v8)
 
 ### Version constants and rollout order

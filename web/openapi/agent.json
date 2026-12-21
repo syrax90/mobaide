@@ -1234,7 +1234,7 @@
         "type": "object"
       },
       "ClaudeScanOptionsModel": {
-        "description": "The Claude options an Auto Scan keeps (saved per workspace and in\ntemplates): every launch option but the per-launch prompt, worktree and\nnaming fields. ``code_mode`` works only in the terminal UI: a chat\nsession ignores it.\n\n``effort`` is ``Literal``-typed so an invalid level is rejected with a 422 at\nthe wire boundary; ``model`` stays free-form (the client curates the alias\nlist). ``protected_namespaces=()`` silences pydantic's ``model_*`` guard for\nthe legitimately-named ``model`` field.",
+        "description": "The Claude options an Auto Scan keeps (saved per workspace and in\ntemplates): every launch option but the per-launch prompt, worktree and\nnaming fields.\n\n``effort`` is ``Literal``-typed so an invalid level is rejected with a 422 at\nthe wire boundary; ``model`` stays free-form (the client curates the alias\nlist). ``protected_namespaces=()`` silences pydantic's ``model_*`` guard for\nthe legitimately-named ``model`` field.",
         "properties": {
           "append_system_prompt": {
             "anyOf": [
