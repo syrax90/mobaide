@@ -1,3 +1,4 @@
+import { hasFinePointer } from '../../lib/finePointer';
 import type { TerminalSessionModel } from '../../terminal/sessionModel';
 import { unreadLabel } from '../../terminal/terminalFollow';
 
@@ -21,6 +22,9 @@ export function JumpToBottom({ model }: JumpToBottomProps) {
       className="terminal-jump"
       onClick={() => {
         model.jumpToBottom();
+        // This button unmounts as the grid pins, so focus would fall to
+        // <body> and the next keystroke would never reach the PTY.
+        if (hasFinePointer()) model.focus();
       }}
       aria-label={
         unread > 0

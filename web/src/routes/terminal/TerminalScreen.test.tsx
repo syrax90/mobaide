@@ -246,6 +246,9 @@ const { markSessionsSynced, resetSessionsSynced } = await import(
 const { useSecureChannelStore } = await import('../../securechannel/runtime');
 const { forgetStrictRefusals, noteStrictRefusal } = await import('../../securechannel/strictMode');
 
+/** What `hasFinePointer` asks: the focus hand-backs are for mouse and trackpad users. */
+const FINE_POINTER_QUERY = '(pointer: fine)';
+
 const toastKinds = (): string[] =>
   useToastStore.getState().toasts.map((toast) => toast.kind);
 
@@ -416,17 +419,60 @@ describe('TerminalScreen jump to bottom', () => {
     expect(viewRenders.count).toBeGreaterThan(before);
   });
 
-  it('scrolls the terminal to the tail when clicked', () => {
+  afterEach(() => {
+    stubMediaQuery(FINE_POINTER_QUERY, false);
+  });
+
+  it('scrolls the terminal to the tail and hands focus back to the grid when clicked', () => {
+    // The button unmounts as the grid pins, so without the hand-back focus
+    // falls to <body> and the next keystroke never reaches the PTY.
+    const pointer = stubMediaQuery(FINE_POINTER_QUERY, true);
     const model = acquireTerminal('a1', 's1');
     const toTail = vi.spyOn(model, 'jumpToBottom').mockImplementation(() => undefined);
+    const focus = vi.spyOn(model, 'focus').mockImplementation(() => undefined);
     renderTerminal();
     act(() => {
       model.state.setState({ pinned: false });
     });
+    const before = focus.mock.calls.length;
 
     fireEvent.click(jump());
 
     expect(toTail).toHaveBeenCalledTimes(1);
+    expect(focus).toHaveBeenCalledTimes(before + 1);
+
+    // On a touch screen the hand-back would pop the soft keyboard over the
+    // terminal, so the jump alone happens.
+    pointer.set(false);
+    fireEvent.click(jump());
+
+    expect(toTail).toHaveBeenCalledTimes(2);
+    expect(focus).toHaveBeenCalledTimes(before + 1);
+  });
+});
+
+describe('TerminalScreen reconnect', () => {
+  afterEach(() => {
+    stubMediaQuery(FINE_POINTER_QUERY, false);
+  });
+
+  it('re-arms the stopped channel and hands focus back to the grid', () => {
+    // The button leaves with the stopped state, so without the hand-back focus
+    // falls to <body> and typing reaches nothing until the grid is clicked.
+    stubMediaQuery(FINE_POINTER_QUERY, true);
+    const model = acquireTerminal('a1', 's1');
+    const retry = vi.spyOn(model, 'retryConnection').mockImplementation(() => undefined);
+    const focus = vi.spyOn(model, 'focus').mockImplementation(() => undefined);
+    renderTerminal();
+    act(() => {
+      model.state.setState({ channelStopped: true });
+    });
+    const before = focus.mock.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(focus).toHaveBeenCalledTimes(before + 1);
   });
 });
 
