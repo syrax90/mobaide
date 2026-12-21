@@ -247,6 +247,25 @@ class TestFetchBackoff:
         assert stalling.calls.count("fetch") == 2
         assert _wt._fetch_timed_out_at == {}
 
+    async def test_a_forced_remotes_refresh_fetches_inside_the_backoff(
+        self, tmp_path, monkeypatch,
+    ):
+        remote = seed_remote(str(tmp_path))
+        local = clone_repo(remote, str(tmp_path / "local"))
+        stalling = _StallingGit("fetch")
+        monkeypatch.setattr(_wt, "run_capped", stalling)
+        monkeypatch.setattr(_wt, "_REMOTES_FRESH_FOR", 0.0)
+        manager = _manager(tmp_path)
+
+        assert await manager.refresh_remotes(local) is False
+        stalling.stalled = "none"
+        assert await manager.refresh_remotes(local) is False
+        assert stalling.calls.count("fetch") == 1
+
+        assert await manager.refresh_remotes(local, force=True) is True
+        assert stalling.calls.count("fetch") == 2
+        assert _wt._fetch_timed_out_at == {}
+
     async def test_the_backoff_is_per_repo(self, tmp_path, monkeypatch):
         remote = seed_remote(str(tmp_path))
         first = clone_repo(remote, str(tmp_path / "first"))

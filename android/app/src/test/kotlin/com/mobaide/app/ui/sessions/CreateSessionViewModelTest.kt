@@ -60,6 +60,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -5161,6 +5162,59 @@ class CreateSessionViewModelTest {
 
         assertEquals("wip", vm.uiState.value.baseBranch)
         coVerify(exactly = 2) { fx.gitRepo.worktreeBases("alpha") }
+    }
+
+    @Test
+    fun baseBranch_refresh_asksTheAgentToFetch_keepsTheListMeanwhile_andReplacesIt() = runTest {
+        val fx = newFixture()
+        coEvery { fx.gitRepo.worktreeBases("alpha") } returns bases("origin/main", null, "origin/main")
+        val answer = CompletableDeferred<WorktreeBasesResponse>()
+        coEvery { fx.gitRepo.worktreeBases("alpha", true) } coAnswers { answer.await() }
+        val vm = worktreeVm(fx)
+
+        vm.refreshBaseBranches()
+        runCurrent()
+        val running = vm.uiState.value.baseBranches as BaseBranchesLoad.Loaded
+        assertTrue(running.refreshing)
+        assertEquals(listOf("origin/main"), running.response.refs.map { it.ref })
+
+        // Neither a second tap nor a git.changed reload may restart or cancel it.
+        vm.refreshBaseBranches()
+        fx.gitChanged.emit("alpha")
+        runCurrent()
+        answer.complete(bases("origin/main", null, "origin/main", "origin/fresh"))
+        advanceUntilIdle()
+
+        val done = vm.uiState.value.baseBranches as BaseBranchesLoad.Loaded
+        assertFalse(done.refreshing)
+        assertFalse(done.refreshFailed)
+        assertEquals(listOf("origin/main", "origin/fresh"), done.response.refs.map { it.ref })
+        coVerify(exactly = 1) { fx.gitRepo.worktreeBases("alpha", true) }
+        coVerify(exactly = 1) { fx.gitRepo.worktreeBases("alpha", false) }
+    }
+
+    @Test
+    fun baseBranch_failedRefresh_keepsTheListAndPick_andFlagsIt_untilARefreshAnswers() = runTest {
+        val fx = newFixture()
+        coEvery { fx.gitRepo.worktreeBases("alpha") } returns
+            bases("origin/main", "origin/develop", "origin/main", "origin/develop")
+        coEvery { fx.gitRepo.worktreeBases("alpha", true) } throws RuntimeException("offline")
+        val vm = worktreeVm(fx)
+
+        vm.refreshBaseBranches()
+        advanceUntilIdle()
+
+        val failed = vm.uiState.value.baseBranches as BaseBranchesLoad.Loaded
+        assertTrue(failed.refreshFailed)
+        assertFalse(failed.refreshing)
+        assertEquals(listOf("origin/main", "origin/develop"), failed.response.refs.map { it.ref })
+        assertEquals("origin/develop", vm.uiState.value.baseBranch)
+
+        coEvery { fx.gitRepo.worktreeBases("alpha", true) } returns
+            bases("origin/main", "origin/develop", "origin/main", "origin/develop")
+        vm.refreshBaseBranches()
+        advanceUntilIdle()
+        assertFalse((vm.uiState.value.baseBranches as BaseBranchesLoad.Loaded).refreshFailed)
     }
 
     @Test

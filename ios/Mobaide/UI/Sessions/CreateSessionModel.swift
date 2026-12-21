@@ -360,6 +360,10 @@ final class CreateSessionModel {
     private(set) var baseBranch: String?
     /// Set once the user picks, so a later list load does not overwrite it.
     private var baseBranchPicked = false
+    /// The picker's Refresh is running; the shown list stays until it answers.
+    private(set) var worktreeBasesRefreshing = false
+    /// The last Refresh did not answer; the previous list is still shown.
+    private(set) var worktreeBasesRefreshFailed = false
     private var worktreeBasesLoadedFor: String?
     private var worktreeBasesGeneration = 0
 
@@ -1150,6 +1154,8 @@ final class CreateSessionModel {
         worktreeBasesGeneration += 1
         let generation = worktreeBasesGeneration
         worktreeBases = .loading
+        worktreeBasesRefreshing = false
+        worktreeBasesRefreshFailed = false
         do {
             let response = try await agentAPI.getWorktreeBases(workspaceName: name)
             guard generation == worktreeBasesGeneration else { return }
@@ -1165,6 +1171,41 @@ final class CreateSessionModel {
                 worktreeBases = .failed
             }
         }
+    }
+
+    /// The picker's Refresh: the agent fetches the remotes even if it fetched
+    /// moments ago. A pick the new list no longer has falls back to the preselection.
+    func refreshWorktreeBases() async {
+        guard showsBaseBranchPicker, let name = Self.storedName(selection),
+              case .loaded = worktreeBases, !worktreeBasesRefreshing else { return }
+        worktreeBasesGeneration += 1
+        let generation = worktreeBasesGeneration
+        worktreeBasesRefreshing = true
+        worktreeBasesRefreshFailed = false
+        do {
+            let response = try await agentAPI.getWorktreeBases(workspaceName: name, refresh: true)
+            guard generation == worktreeBasesGeneration else { return }
+            worktreeBasesRefreshing = false
+            worktreeBases = .loaded(response)
+            let pickKept = baseBranchPicked
+                && (baseBranch == nil || response.refs.contains { $0.ref == baseBranch })
+            if !pickKept {
+                baseBranch = response.preselected
+                baseBranchPicked = false
+            }
+        } catch {
+            guard generation == worktreeBasesGeneration else { return }
+            worktreeBasesRefreshing = false
+            worktreeBasesRefreshFailed = true
+        }
+    }
+
+    /// Why the picker's list may be out of date, or nil when it is current.
+    var worktreeBasesNotice: String? {
+        guard case .loaded(let bases) = worktreeBases else { return nil }
+        if worktreeBasesRefreshFailed { return "Couldn't refresh branches. Showing the previous list." }
+        if bases.fetch_failed { return "Couldn't fetch all remotes. Remote branches may be out of date." }
+        return nil
     }
 
     func pickBaseBranch(_ ref: String?) {
@@ -1183,6 +1224,8 @@ final class CreateSessionModel {
         worktreeBasesGeneration += 1
         worktreeBasesLoadedFor = nil
         worktreeBases = .idle
+        worktreeBasesRefreshing = false
+        worktreeBasesRefreshFailed = false
         baseBranch = nil
         baseBranchPicked = false
     }

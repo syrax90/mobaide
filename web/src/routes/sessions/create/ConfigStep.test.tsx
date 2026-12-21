@@ -450,6 +450,7 @@ describe('ConfigStep — worktree base branch', () => {
       { ref: 'origin/develop', kind: 'remote', subject: null, committed_at: null },
       { ref: 'wip', kind: 'local', subject: null, committed_at: null },
     ],
+    fetch_failed: false,
   };
 
   function renderPicker(options: {
@@ -472,9 +473,12 @@ describe('ConfigStep — worktree base branch', () => {
         worktreeBases={{
           status: 'ready',
           bases: BASES,
+          refreshing: false,
+          refreshFailed: false,
           retry: () => {
             retries.push(1);
           },
+          refresh: () => undefined,
           ...options.view,
         }}
         submitting={false}

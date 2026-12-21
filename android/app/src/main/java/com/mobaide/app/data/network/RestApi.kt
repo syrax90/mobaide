@@ -338,9 +338,14 @@ class RestApi(
         return execute(Request.Builder().url(url).get().build())
     }
 
-    /** Cancellable: the new-session wizard drops a listing when the workspace changes. */
-    suspend fun getWorktreeBases(workspaceName: String): WorktreeBasesResponse {
-        val url = workspaceGitUrl(workspaceName, "worktree-bases").build()
+    /**
+     * Cancellable: the new-session wizard drops a listing when the workspace changes.
+     * [refresh] makes the agent fetch the remotes even when it fetched moments ago.
+     */
+    suspend fun getWorktreeBases(workspaceName: String, refresh: Boolean = false): WorktreeBasesResponse {
+        val url = workspaceGitUrl(workspaceName, "worktree-bases")
+            .apply { if (refresh) addQueryParameter("refresh", "true") }
+            .build()
         return executeCancellable(Request.Builder().url(url).get().build())
     }
 

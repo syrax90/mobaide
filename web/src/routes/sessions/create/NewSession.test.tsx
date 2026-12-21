@@ -34,7 +34,8 @@ const api = vi.hoisted(
     workspaceWrites: { name: string; path: string }[];
     requests: CreateSessionRequest[];
     create: (request: CreateSessionRequest) => Promise<SessionResponse>;
-    worktreeBases: () => Promise<WorktreeBases>;
+    /** `refresh`: the picker's Refresh asked the agent to fetch again. */
+    worktreeBases: (refresh: boolean, workspaceName: string) => Promise<WorktreeBases>;
   } => ({
     workspaces: [],
     workspaceLists: 0,
@@ -96,7 +97,11 @@ vi.mock('../../../api/agentCapabilities', async () => {
 
 vi.mock('../../../api/gitRepository', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../api/gitRepository')>();
-  return { ...actual, listWorktreeBases: () => api.worktreeBases() };
+  return {
+    ...actual,
+    listWorktreeBases: (_agentId: string, workspaceName: string, refresh = false) =>
+      api.worktreeBases(refresh, workspaceName),
+  };
 });
 
 vi.mock('../../../api/customAgentTypeRepository', async (importOriginal) => {
@@ -543,8 +548,105 @@ describe('NewSession worktree options', () => {
       { ref: 'origin/develop', kind: 'remote', subject: null, committed_at: null },
       { ref: 'wip', kind: 'local', subject: null, committed_at: null },
     ],
+    fetch_failed: false,
   };
   const baseTrigger = (): HTMLElement => screen.getByRole('button', { name: /^Base branch/ });
+  const FRESH: WorktreeBases = {
+    ...BASES,
+    refs: [...BASES.refs, { ref: 'origin/fresh', kind: 'remote', subject: null, committed_at: null }],
+  };
+
+  it('Refresh asks the agent to fetch again, keeps the list meanwhile and swaps in the answer', async () => {
+    const asked: boolean[] = [];
+    let answer!: (bases: WorktreeBases) => void;
+    api.worktreeBases = (refresh) => {
+      asked.push(refresh);
+      if (!refresh) return Promise.resolve(BASES);
+      return new Promise<WorktreeBases>((resolve) => {
+        answer = resolve;
+      });
+    };
+    await renderWizard('?step=config&mode=claude&workspace=alpha');
+    fireEvent.click(screen.getByLabelText('Create worktree'));
+    await waitFor(() => {
+      expect(baseTrigger()).toHaveTextContent('origin/develop');
+    });
+    fireEvent.click(baseTrigger());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    const busy = await screen.findByRole('button', { name: 'Refreshing…' });
+    expect(busy).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(busy);
+    expect(screen.getByRole('option', { name: /wip/ })).toBeInTheDocument();
+    await act(async () => {
+      answer(FRESH);
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByRole('option', { name: /origin\/fresh/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toHaveAttribute('aria-disabled', 'false');
+    expect(asked).toEqual([false, true]);
+  });
+
+  it('a Refresh still running for another workspace does not block Refresh here', async () => {
+    api.workspaces = [gitWorkspace('alpha'), gitWorkspace('beta')];
+    const refreshed: string[] = [];
+    api.worktreeBases = (refresh, workspaceName) => {
+      if (!refresh) return Promise.resolve(BASES);
+      refreshed.push(workspaceName);
+      return workspaceName === 'alpha'
+        ? new Promise<WorktreeBases>(() => undefined)
+        : Promise.resolve(FRESH);
+    };
+    await renderWizard('?step=config&mode=claude&workspace=alpha');
+    fireEvent.click(screen.getByLabelText('Create worktree'));
+    await waitFor(() => {
+      expect(baseTrigger()).toHaveTextContent('origin/develop');
+    });
+    fireEvent.click(baseTrigger());
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByRole('button', { name: 'Refreshing…' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByRole('heading', { name: 'What should it run?' });
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByRole('heading', { name: 'Where should it run?' });
+    fireEvent.click(screen.getByRole('button', { name: /^beta/ }));
+    await screen.findByRole('heading', { name: 'What should it run?' });
+    fireEvent.click(screen.getByRole('button', { name: /^Claude/ }));
+    await waitFor(() => {
+      expect(baseTrigger()).toHaveTextContent('origin/develop');
+    });
+    fireEvent.click(baseTrigger());
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    expect(await screen.findByRole('option', { name: /origin\/fresh/ })).toBeInTheDocument();
+    expect(refreshed).toEqual(['alpha', 'beta']);
+  });
+
+  it('a failed Refresh keeps the list and says so until a Refresh answers', async () => {
+    let refreshes = 0;
+    api.worktreeBases = (refresh) => {
+      if (!refresh) return Promise.resolve(BASES);
+      refreshes += 1;
+      return refreshes === 1 ? Promise.reject(new Error('offline')) : Promise.resolve(FRESH);
+    };
+    await renderWizard('?step=config&mode=claude&workspace=alpha');
+    fireEvent.click(screen.getByLabelText('Create worktree'));
+    await waitFor(() => {
+      expect(baseTrigger()).toHaveTextContent('origin/develop');
+    });
+    fireEvent.click(baseTrigger());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText(/couldn.t refresh branches/i)).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /wip/ })).toBeInTheDocument();
+    expect(baseTrigger()).toHaveTextContent('origin/develop');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByRole('option', { name: /origin\/fresh/ })).toBeInTheDocument();
+    expect(screen.queryByText(/couldn.t refresh branches/i)).not.toBeInTheDocument();
+  });
 
   it('launches from the preselected base, then from a manual pick', async () => {
     api.worktreeBases = () => Promise.resolve(BASES);

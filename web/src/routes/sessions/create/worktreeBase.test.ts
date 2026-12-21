@@ -15,6 +15,7 @@ const BASES: WorktreeBases = {
     { ref: 'origin/develop', kind: 'remote', subject: null, committed_at: null },
     { ref: 'wip/Local', kind: 'local', subject: null, committed_at: null },
   ],
+  fetch_failed: false,
 };
 
 describe('preselectedWorktreeBase', () => {

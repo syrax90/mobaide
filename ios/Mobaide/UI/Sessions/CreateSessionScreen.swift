@@ -162,7 +162,13 @@ private struct CreateSessionContent: View {
         }
         .sheet(isPresented: $baseBranchPickerShown) {
             if case .loaded(let bases) = model.worktreeBases {
-                WorktreeBasePickerSheet(bases: bases, selected: model.baseBranch) { model.pickBaseBranch($0) }
+                WorktreeBasePickerSheet(
+                    bases: bases,
+                    selected: model.baseBranch,
+                    refreshing: model.worktreeBasesRefreshing,
+                    notice: model.worktreeBasesNotice,
+                    onRefresh: { Task { await model.refreshWorktreeBases() } }
+                ) { model.pickBaseBranch($0) }
             }
         }
         .onChange(of: model.step) { _, step in

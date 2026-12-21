@@ -1150,6 +1150,27 @@ class TestGitBranchEndpoints:
         assert body["last_used"] == "main"
         assert [(r["ref"], r["kind"]) for r in body["refs"]][0] == ("origin/main", "remote")
         assert {r["ref"] for r in body["refs"]} == {"origin/main", "main"}
+        assert body["fetch_failed"] is False
+
+    async def test_get_worktree_bases_refresh_true_fetches_a_branch_pushed_moments_ago(
+        self, client_git, auth_headers_g, app_with_git, tmp_path,
+    ):
+        clone = clone_repo(seed_remote(str(tmp_path)), str(tmp_path / "beta"))
+        app_with_git.state.workspaces_store.create(WorkspaceRecord(name="beta", path=clone))
+        url = "/api/projects/beta/git/worktree-bases"
+        first = await client_git.get(url, headers=auth_headers_g)
+        assert first.status_code == 200, first.text
+        _run_git_sync(str(tmp_path / "seed"), "push", "-q", "origin", "main:refs/heads/fresh")
+
+        cached = await client_git.get(url, headers=auth_headers_g)
+        refreshed = await client_git.get(
+            url, params={"refresh": "true"}, headers=auth_headers_g,
+        )
+
+        assert "origin/fresh" not in {r["ref"] for r in cached.json()["refs"]}
+        assert refreshed.status_code == 200, refreshed.text
+        assert "origin/fresh" in {r["ref"] for r in refreshed.json()["refs"]}
+        assert refreshed.json()["fetch_failed"] is False
 
 
     async def test_post_items_delete_reports_a_remote_branch_row_with_no_such_remote(

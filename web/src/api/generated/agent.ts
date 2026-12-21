@@ -708,7 +708,8 @@ export interface paths {
         };
         /**
          * List Worktree Bases Endpoint
-         * @description Return the base branches a new session's worktree can start from.
+         * @description Return the base branches a new session's worktree can start from;
+         *     ``refresh`` fetches the remotes even when a recent fetch would be reused.
          */
         get: operations["list_worktree_bases_endpoint_api_projects__name__git_worktree_bases_get"];
         put?: never;
@@ -3853,11 +3854,18 @@ export interface components {
          *     screen. ``default`` is the repository's default branch (``origin/HEAD``
          *     first) and ``last_used`` the base of the last worktree created in this
          *     workspace; both are ``null`` or a ``ref`` present in ``refs``. Clients
-         *     preselect ``last_used``, then ``default``.
+         *     preselect ``last_used``, then ``default``. ``fetch_failed`` is true when the
+         *     remotes could not be fetched for this reply, so the remote branches are
+         *     the ones of the last successful fetch.
          */
         WorktreeBasesResponse: {
             /** Default */
             default: string | null;
+            /**
+             * Fetch Failed
+             * @default false
+             */
+            fetch_failed: boolean;
             /** Last Used */
             last_used: string | null;
             /** Refs */
@@ -5125,7 +5133,9 @@ export interface operations {
     };
     list_worktree_bases_endpoint_api_projects__name__git_worktree_bases_get: {
         parameters: {
-            query?: never;
+            query?: {
+                refresh?: boolean;
+            };
             header?: never;
             path: {
                 name: string;

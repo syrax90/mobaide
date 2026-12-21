@@ -2524,6 +2524,9 @@ private fun WorktreeBranchFields(
         BaseBranchSheet(
             response = loaded.response,
             selected = state.baseBranch,
+            refreshing = loaded.refreshing,
+            notice = baseBranchNotice(loaded),
+            onRefresh = viewModel::refreshBaseBranches,
             onSelect = viewModel::selectBaseBranch,
             onDismiss = { basePickerOpen = false },
         )

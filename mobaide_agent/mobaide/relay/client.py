@@ -121,6 +121,7 @@ from mobaide.agent.git.models import (
     GitDeleteRequest,
     GitItemsQuery,
     GitItemsResponse,
+    WorktreeBasesQuery,
 )
 from mobaide.agent.git.service import (
     GitItemBusyError,
@@ -3153,10 +3154,18 @@ class RelayClient:
 
         if route == "worktree-bases" and method == "GET":
             try:
+                bases_query = WorktreeBasesQuery.model_validate(query or {})
+            except ValidationError as exc:
+                return {
+                    "status": 422,
+                    "body": {"detail": _scrub_validation_errors(exc)},
+                }
+            try:
                 bases = await list_worktree_bases(
                     workspace_root,
                     manager,
                     last_used=store.get_last_worktree_base(workspace.name),
+                    refresh=bases_query.refresh,
                 )
             except Exception as exc:
                 mapped = git_changes_http_error_for(exc)
