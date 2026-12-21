@@ -46,6 +46,7 @@ from mobaide.core.cli_launcher import (
 from mobaide.core.workspaces_config import WorkspaceConfig
 
 from . import codex_bridge, pi_bridge
+from .claude_transcript import claude_projects_dir, keep_fork_code_mode
 from . import normalize as nz
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstaller, NpmAdapter
 from .presence import ConversationPresence, default_app_data_dir
@@ -300,6 +301,9 @@ class ChatLaunchPlan:
     hooks_fail_open: bool = False
     # Merged into ``claude_sdk_options["settings"]`` for ``session/load`` only.
     load_settings: Mapping[str, Any] = field(default_factory=dict)
+    # Called with the source and the new session id once ``session/fork``
+    # made its copy, before the new chat opens it.
+    after_fork: Callable[[str, str], object] | None = field(default=None, repr=False)
     # Declare ``clientCapabilities.subagents``: the agent reports its
     # subagents as child sessions (see :mod:`.subagents`). Only for an agent
     # whose child traffic the chat routes; others keep the flat tool calls.
@@ -994,6 +998,11 @@ class ClaudeChatSpec(_AdapterSpec):
             claude_sdk_options=_claude_sdk_options(options),
             hooks_fail_open=options.code_mode or keeps_code_mode,
             load_settings=_code_mode_settings() if keeps_code_mode else {},
+            after_fork=(
+                functools.partial(keep_fork_code_mode, claude_projects_dir(env))
+                if keeps_code_mode
+                else None
+            ),
             subagents=True,
             fork_at_answer=True,
         )

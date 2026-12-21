@@ -2359,6 +2359,26 @@ class TestFork:
         assert fork.state["title"] == "next"
         assert fork.session.to_info().title == "next"
 
+    async def test_a_fork_is_handed_to_the_plan_before_the_new_chat_opens_it(self, open_chat):
+        """A Claude Code Mode chat marks its fork (``after_fork``) before the
+        new chat loads it; a failing hook does not stop the fork."""
+        calls: list[tuple[str, str, int]] = []
+        opener = _ForkOpener(open_chat)
+
+        def after_fork(source: str, fork_id: str) -> None:
+            calls.append((source, fork_id, len(opener.calls)))
+            raise OSError("transcript is gone")
+
+        m = await open_chat(fork_opener=opener, fork_at_answer=True, after_fork=after_fork)
+        await m.command("prompt", text="hi")
+        await m.until(lambda: m.status == "ready" and len(_fork_points(m)) == 1)
+
+        result = await m.command("fork")
+
+        assert result["ok"] is True
+        [(fork_id, _answer, _config)] = opener.calls
+        assert calls == [(m.state["acp_session_id"], fork_id, 0)]
+
     async def test_a_codex_fork_is_made_in_a_process_of_its_own_so_the_new_chat_can_open_it(
         self, open_chat, monkeypatch
     ):
