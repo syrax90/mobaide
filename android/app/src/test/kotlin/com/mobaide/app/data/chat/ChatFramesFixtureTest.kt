@@ -511,6 +511,83 @@ class ChatFramesFixtureTest {
     }
 
     @Test
+    fun cardEvents_drawTheGoldenCard_ignoreUnknownKeys_andKeepTheTextVersionOfARefusedCall() {
+        val reducer = loaded().apply {
+            apply(batch())
+            for (name in listOf(
+                "events_remove",
+                "events_sign_in",
+                "events_background_cleared",
+                "events_limit_wait",
+                "events_limit_wait_cleared",
+                "events_subagent_running",
+                "events_subagent_done",
+                "events_prompt_suggestions",
+                "events_fork",
+                "events_retry",
+                "events_retry_cleared",
+            )) {
+                apply(server(name) as ChatFrame.Events)
+            }
+        }
+
+        val reduction = reducer.apply(server("events_card") as ChatFrame.Events)
+
+        assertNull(reduction.sync)
+        assertEquals(66L, reducer.timeline!!.seq)
+        val call = reducer.timeline!!.items.single { it.id == "toolu_c1" } as ChatItem.Tool
+        val card = call.card
+        assertNotNull("the golden card is drawn", card)
+        assertEquals("Release check", card!!.title)
+        assertEquals(
+            listOf("head", "summary", "stats", "box", "rule", "fails", "next", "notify", "note", "go"),
+            card.root.children.map { it.block.id },
+        )
+        assertEquals("all 14 blocks of the catalog are drawn", 18, card.blocks.size)
+        assertEquals(
+            14,
+            card.blocks.values.map { it::class }.toSet().size,
+        )
+        assertEquals(ChatCardBlock.Stat("passed", null, "128", "Passed", ChatCardTone.Ok), card.blocks["passed"])
+        assertEquals(ChatCardAccessibility(label = "Warning", description = null), card.blocks["docs_icon"]?.accessibility)
+        assertEquals(ChatCardValue.Choices(listOf("fix")), card.startValue("next"))
+        assertEquals(ChatCardValue.Text(""), card.startValue("note"))
+        assertEquals(
+            "Release check: 128 tests passed, 2 failed (test_login on Windows, test_upload).\n" +
+                "The docs are out of date.\nNext step: fix the failures or ship anyway.",
+            call.cardText,
+        )
+
+        reducer.apply(server("events_card_unknown_fields") as ChatFrame.Events)
+
+        assertEquals(67L, reducer.timeline!!.seq)
+        val planet = (reducer.timeline!!.items.single { it.id == "toolu_c4" } as ChatItem.Tool).card
+        assertNotNull("unknown keys are ignored", planet)
+        assertEquals(ChatCardAccessibility(label = "Show the moons", description = null), planet!!.blocks["moons"]?.accessibility)
+        assertEquals("Pick\nPlanet: None\nShow moons: Yes", planet.actionMessage("pick", emptyMap()))
+
+        reducer.apply(server("events_card_failed") as ChatFrame.Events)
+
+        assertEquals(68L, reducer.timeline!!.seq)
+        val refused = reducer.timeline!!.items.single { it.id == "toolu_c2" } as ChatItem.Tool
+        assertNull(refused.card)
+        assertEquals(ToolStatus.FAILED, refused.status)
+        assertEquals("A map of the office.", refused.cardText)
+    }
+
+    @Test
+    fun aReplayedSnapshot_drawsTheCardOfItsHistory() {
+        val reducer = ChatTimelineReducer().apply { apply(server("snapshot_card_replayed") as ChatFrame.Snapshot) }
+
+        val items = reducer.timeline!!.items
+        assertEquals(listOf("u:1", "toolu_c3", "m:2"), items.map { it.id })
+        val card = (items[1] as ChatItem.Tool).card
+        assertNotNull(card)
+        assertEquals("Pick a planet", card!!.title)
+        assertEquals("Pick\nPlanet: None\nShow moons: No", card.actionMessage("pick", emptyMap()))
+    }
+
+    @Test
     fun results_decode() {
         assertEquals(
             ChatFrame.Result(

@@ -4,6 +4,7 @@ import app.cash.turbine.test
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.ApiException
+import com.mobaide.app.data.network.CentralApi
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.WorkspaceInfo
@@ -14,6 +15,7 @@ import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.GitRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
 import com.mobaide.app.data.repository.PathSuggestionRepository
+import com.mobaide.app.data.repository.VersionGateRepository
 import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.testing.MainDispatcherRule
@@ -138,6 +140,7 @@ class CreateSessionViewModelReorderTest {
             mockk<LinearMetadataRepository>(relaxed = true),
             accountListOnly(),
             noAgents(),
+            VersionGateRepository(mockk<CentralApi>()),
         )
         return Fixture(
             workspacesRepo, workspacesFlow, customTypesRepo, customTypesFlow, modeOrderFlow,

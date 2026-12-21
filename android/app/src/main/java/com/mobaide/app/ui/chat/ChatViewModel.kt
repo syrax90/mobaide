@@ -7,6 +7,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mobaide.app.data.chat.ChatCardValue
+import com.mobaide.app.data.chat.ChatCardViewState
 import com.mobaide.app.data.chat.ChatConfigOption
 import com.mobaide.app.data.chat.ChatForkWatcher
 import com.mobaide.app.data.chat.ChatFrame
@@ -21,6 +23,8 @@ import com.mobaide.app.data.chat.ChatStatus
 import com.mobaide.app.data.chat.ChatSyncRequest
 import com.mobaide.app.data.chat.ChatTimeline
 import com.mobaide.app.data.chat.ChatTimelineReducer
+import com.mobaide.app.data.chat.bool
+import com.mobaide.app.data.chat.str
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.TerminalProtocol
 import com.mobaide.app.data.network.WebSocketConnection
@@ -57,6 +61,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -123,6 +128,9 @@ class ChatViewModel @Inject constructor(
     /** Frames are reduced off the main thread; open, close and frames must not interleave. */
     private val reducerLock = Mutex()
 
+    /** The epoch last published: a new one is a restarted agent, which counts its queue ids from the start again. */
+    private var lastEpoch: String? = reducer.timeline?.epoch
+
     private sealed interface PendingCommand {
         data class Prompt(
             val text: String,
@@ -132,7 +140,10 @@ class ChatViewModel @Inject constructor(
         data class Config(val configId: String) : PendingCommand
         data class Respond(val requestId: String) : PendingCommand
         data class Simple(val failure: String?) : PendingCommand
-        data class Queue(val queueId: String, val failure: String?) : PendingCommand
+        /** [dequeue]: a remove from the queue, which undoes a queued card tap. */
+        data class Queue(val queueId: String, val failure: String?, val dequeue: Boolean = false) : PendingCommand
+        /** A tap on a Button of the card of item [itemId]. */
+        data class CardPrompt(val itemId: String) : PendingCommand
         data class StopSubagent(val subagentId: String) : PendingCommand
         data object Restart : PendingCommand
         data object NewConversation : PendingCommand
@@ -233,6 +244,10 @@ class ChatViewModel @Inject constructor(
     val templatesLoading: StateFlow<Boolean> = _templatesLoading.asStateFlow()
 
     init {
+        // A chat opened again shows its cards as they were left: a sent card stays off.
+        viewModelScope.launch {
+            _ui.map { it.cards }.distinctUntilChanged().collect { chatCache.putCards(sessionId, it) }
+        }
         viewModelScope.launch {
             combine(
                 sessionRepository.observeSessionList(),
@@ -274,6 +289,7 @@ class ChatViewModel @Inject constructor(
             truncated = cached.truncated,
             state = cached.state,
             config = cached.state.config,
+            cards = chatCache.cards(sessionId),
         )
     }
 
@@ -304,9 +320,10 @@ class ChatViewModel @Inject constructor(
         reducerLock.withLock { reducer.onClose() }
         // A prompt the dead socket took has no result coming on the next one.
         val lostPrompts = pending.values.filterIsInstance<PendingCommand.Prompt>()
+        val lostCards = pending.values.filterIsInstance<PendingCommand.CardPrompt>().mapTo(HashSet()) { it.itemId }
         pending.clear()
-        if (lostPrompts.isNotEmpty()) {
-            lostPrompts.asReversed().forEach(::restoreDraft)
+        lostPrompts.asReversed().forEach(::restoreDraft)
+        if (lostPrompts.isNotEmpty() || lostCards.isNotEmpty()) {
             _messages.trySend("The connection dropped. Check that the message was sent.")
         }
         configOverrides.clear()
@@ -321,6 +338,7 @@ class ChatViewModel @Inject constructor(
                 forkingItemId = null,
                 queueBusy = emptySet(),
                 stoppingSubagents = emptyMap(),
+                cards = ui.cards.reopened { it.key in lostCards },
             )
         }
     }
@@ -368,6 +386,8 @@ class ChatViewModel @Inject constructor(
 
     private fun publish(timeline: ChatTimeline, stateChanged: Boolean) {
         chatCache.put(sessionId, timeline)
+        val epochChanged = lastEpoch != null && lastEpoch != timeline.epoch
+        lastEpoch = timeline.epoch
         val state = timeline.state
         if (stateChanged) {
             val previous = _ui.value.state.config
@@ -400,9 +420,28 @@ class ChatViewModel @Inject constructor(
                     val cards = timeline.items.filterIsInstance<ChatItem.Subagent>().associateBy { it.subagentId }
                     ui.stoppingSubagents.filter { (subagentId, card) -> cards[subagentId] == card }
                 },
+                cards = liveCards(ui.cards, timeline.items, epochChanged),
             )
         }
     }
+
+    /** The card states of items that still have a card; a new epoch forgets the queue ids of queued taps. */
+    private fun liveCards(
+        cards: Map<String, ChatCardViewState>,
+        items: List<ChatItem>,
+        epochChanged: Boolean,
+    ): Map<String, ChatCardViewState> {
+        if (cards.isEmpty()) return cards
+        val withCard = items.mapNotNullTo(HashSet()) { item -> item.id.takeIf { (item as? ChatItem.Tool)?.card != null } }
+        val kept = cards.filterKeys { it in withCard }
+        return if (epochChanged) kept.mapValues { (_, state) -> state.copy(queueId = null) } else kept
+    }
+
+    /** [cards] with the ones [which] picks taking taps again: their tap was not sent, or it was removed from the queue. */
+    private fun Map<String, ChatCardViewState>.reopened(
+        which: (Map.Entry<String, ChatCardViewState>) -> Boolean,
+    ): Map<String, ChatCardViewState> =
+        if (none(which)) this else mapValues { entry -> if (which(entry)) entry.value.copy(sent = false, queueId = null) else entry.value }
 
     private fun effectiveConfig(config: List<ChatConfigOption>): List<ChatConfigOption> {
         if (configOverrides.isEmpty()) return config
@@ -452,12 +491,29 @@ class ChatViewModel @Inject constructor(
                 _messages.trySend(result.error ?: command.failure)
             }
             is PendingCommand.Queue -> {
-                _ui.update { it.copy(queueBusy = it.queueBusy - command.queueId) }
+                _ui.update { ui ->
+                    ui.copy(
+                        queueBusy = ui.queueBusy - command.queueId,
+                        // The queued tap of a card was removed: nothing was sent.
+                        cards = if (result.ok && command.dequeue) {
+                            ui.cards.reopened { it.value.queueId == command.queueId }
+                        } else {
+                            ui.cards
+                        },
+                    )
+                }
                 // A double tap, or a turn that just ended, makes this harmless.
                 if (!result.ok && command.failure != null && result.error != ALREADY_SENT) {
                     reviewPromptCoordinator.noteError()
                     _messages.trySend(result.error ?: command.failure)
                 }
+            }
+            is PendingCommand.CardPrompt -> if (result.ok) {
+                val queueId = result.data?.takeIf { it.bool("queued") == true }?.str("queue_id")
+                if (queueId != null) updateCard(command.itemId) { it.copy(queueId = queueId) }
+            } else {
+                _ui.update { ui -> ui.copy(cards = ui.cards.reopened { it.key == command.itemId }) }
+                _messages.trySend(result.error ?: "The message was not sent")
             }
             is PendingCommand.StopSubagent -> if (!result.ok) {
                 _ui.update { it.copy(stoppingSubagents = it.stoppingSubagents - command.subagentId) }
@@ -662,7 +718,7 @@ class ChatViewModel @Inject constructor(
         _ui.update { it.copy(forking = true, forkingItemId = itemId) }
     }
 
-    fun dequeue(queueId: String) = sendQueueCommand(queueId, "Could not remove the message") { id ->
+    fun dequeue(queueId: String) = sendQueueCommand(queueId, "Could not remove the message", dequeue = true) { id ->
         ChatProtocol.dequeue(id, queueId)
     }
 
@@ -670,7 +726,12 @@ class ChatViewModel @Inject constructor(
         ChatProtocol.steer(id, queueId)
     }
 
-    private fun sendQueueCommand(queueId: String, failure: String?, build: (String) -> JsonObject) {
+    private fun sendQueueCommand(
+        queueId: String,
+        failure: String?,
+        dequeue: Boolean = false,
+        build: (String) -> JsonObject,
+    ) {
         val ui = _ui.value
         if (!ui.live || queueId in ui.queueBusy) return
         val id = nextCommandId()
@@ -678,8 +739,41 @@ class ChatViewModel @Inject constructor(
             if (failure != null) _messages.trySend("Not connected. Try again.")
             return
         }
-        pending[id] = PendingCommand.Queue(queueId, failure)
+        pending[id] = PendingCommand.Queue(queueId, failure, dequeue)
         _ui.update { it.copy(queueBusy = it.queueBusy + queueId) }
+    }
+
+    fun setCardValue(itemId: String, path: String, value: ChatCardValue) = updateCard(itemId) { state ->
+        if (state.sent) state else state.copy(values = state.values + (path to value))
+    }
+
+    /** "Show as text" on a card, or back to the card. */
+    fun showCardText(itemId: String, show: Boolean) = updateCard(itemId) { it.copy(showsText = show) }
+
+    /**
+     * A tap on a Button of the card of item [itemId] sends its message as a
+     * normal prompt, so it queues while a turn runs, and turns the card off in
+     * this view. False when nothing was sent.
+     */
+    fun sendCardAction(itemId: String, buttonId: String): Boolean {
+        val ui = _ui.value
+        if (!ui.canAct) return false
+        val state = ui.cards[itemId] ?: ChatCardViewState.EMPTY
+        if (state.sent) return false
+        val card = (ui.items.firstOrNull { it.id == itemId } as? ChatItem.Tool)?.card ?: return false
+        val text = card.actionMessage(buttonId, state.values) ?: return false
+        val id = nextCommandId()
+        if (!send(ChatProtocol.prompt(id, text, emptyList()))) {
+            _messages.trySend("Not connected. Try again.")
+            return false
+        }
+        pending[id] = PendingCommand.CardPrompt(itemId)
+        updateCard(itemId) { it.copy(sent = true, queueId = null) }
+        return true
+    }
+
+    private fun updateCard(itemId: String, change: (ChatCardViewState) -> ChatCardViewState) {
+        _ui.update { ui -> ui.copy(cards = ui.cards + (itemId to change(ui.cards[itemId] ?: ChatCardViewState.EMPTY))) }
     }
 
     private fun sendSimple(failure: String?, build: (String) -> JsonObject) {

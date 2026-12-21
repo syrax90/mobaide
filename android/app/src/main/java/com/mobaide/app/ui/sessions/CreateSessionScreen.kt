@@ -1400,6 +1400,9 @@ private fun StandardConfigSection(
         lockedHint = state.claudeChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleTerminalUi,
     )
+    if (state.claudeOffersRichAnswers) {
+        RichAnswersToggle(checked = state.claudeRichAnswers, onChange = viewModel::toggleClaudeRichAnswers)
+    }
     if (state.claudeResumeAvailable) {
         ContinueSessionCard(
             subtitle = "Open a Claude Code session started on your PC, for example in a terminal.",
@@ -1526,6 +1529,17 @@ internal fun CodeModeToggle(checked: Boolean, hint: String, onChange: (Boolean) 
     )
 }
 
+/** "Rich answers (beta)": the agent can add cards to its answers in this chat session. */
+@Composable
+private fun RichAnswersToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
+    ToggleRow("Rich answers (beta)", checked, onChange, modifier = Modifier.testTag("rich_answers_toggle"))
+    Text(
+        text = "The agent can add cards with figures, choices and buttons to its answers.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 /** "Open sessions in" for an agent session: Chat is the same choice as Terminal UI off. */
 @Composable
 private fun AgentSessionViewField(terminalUi: Boolean, lockedHint: String?, onTerminalUiChange: (Boolean) -> Unit) {
@@ -1593,6 +1607,9 @@ private fun CodexConfigSection(
         lockedHint = state.codexChatUnavailableHint,
         onTerminalUiChange = viewModel::toggleCodexTerminalUi,
     )
+    if (state.codexOffersRichAnswers) {
+        RichAnswersToggle(checked = state.codexRichAnswers, onChange = viewModel::toggleCodexRichAnswers)
+    }
     if (state.codexResumeAvailable) {
         ContinueSessionCard(
             subtitle = "Open a Codex session started on your PC, for example in a terminal.",
@@ -2666,11 +2683,12 @@ internal fun ToggleRow(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     // One toggleable row: TalkBack reads the label with the switch, and the
     // label is a tap target too.
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .toggleable(
                 value = checked,

@@ -254,6 +254,18 @@ sealed interface ChatItem {
         val input: String?,
         /** The subagent that owns this call; its card shows it instead of the main flow. */
         val subagentId: String? = null,
+        /**
+         * The checked card of a completed `show_card` call; null on every other item
+         * and for a card this client must not draw (the row then shows the card's
+         * text version from [content]).
+         */
+        val card: ChatCard? = null,
+        /**
+         * The item has a `card` that this client does not draw (a newer catalog,
+         * or over a limit): it shows as a tool row, but it is still part of the
+         * answer and no step.
+         */
+        val unreadCard: Boolean = false,
     ) : ChatItem {
         val diffAdded: Int get() = content.sumOf { (it as? ChatContentPart.Diff)?.added ?: 0 }
         val diffRemoved: Int get() = content.sumOf { (it as? ChatContentPart.Diff)?.removed ?: 0 }
@@ -546,20 +558,26 @@ internal object ChatJson {
                 forkPoint = obj.bool("fork_point") == true,
             )
             "thought" -> ChatItem.Thought(id = id, text = obj.str("text").orEmpty())
-            "tool" -> ChatItem.Tool(
-                id = id,
-                title = obj.str("title").orEmpty(),
-                kind = ToolKind.normalize(obj.str("kind")),
-                status = obj.str("status") ?: ToolStatus.PENDING,
-                subtitle = obj.str("subtitle"),
-                locations = obj.objects("locations").mapNotNull { loc ->
-                    val path = loc.str("path") ?: return@mapNotNull null
-                    ChatLocation(path = path, line = loc.long("line"))
-                },
-                content = obj.objects("content").mapNotNull(::contentPart),
-                input = obj.str("input"),
-                subagentId = obj.str("subagent_id"),
-            )
+            "tool" -> {
+                val rawCard = obj["card"] as? JsonObject
+                val card = rawCard?.let(ChatCard::decode)
+                ChatItem.Tool(
+                    id = id,
+                    title = obj.str("title").orEmpty(),
+                    kind = ToolKind.normalize(obj.str("kind")),
+                    status = obj.str("status") ?: ToolStatus.PENDING,
+                    subtitle = obj.str("subtitle"),
+                    locations = obj.objects("locations").mapNotNull { loc ->
+                        val path = loc.str("path") ?: return@mapNotNull null
+                        ChatLocation(path = path, line = loc.long("line"))
+                    },
+                    content = obj.objects("content").mapNotNull(::contentPart),
+                    input = obj.str("input"),
+                    subagentId = obj.str("subagent_id"),
+                    card = card,
+                    unreadCard = rawCard != null && card == null,
+                )
+            }
             "subagent" -> {
                 val state = SubagentState.normalize(obj.str("state"))
                 ChatItem.Subagent(

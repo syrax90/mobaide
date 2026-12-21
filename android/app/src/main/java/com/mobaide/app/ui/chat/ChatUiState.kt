@@ -2,6 +2,7 @@ package com.mobaide.app.ui.chat
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
+import com.mobaide.app.data.chat.ChatCardViewState
 import com.mobaide.app.data.chat.ChatConfigOption
 import com.mobaide.app.data.chat.ChatFieldType
 import com.mobaide.app.data.chat.ChatFormField
@@ -61,6 +62,8 @@ data class ChatUiState(
     val queueBusy: Set<String> = emptySet(),
     /** Subagent id → its card as it was when this client sent Stop; Stop waits while the card is unchanged. */
     val stoppingSubagents: Map<String, ChatItem.Subagent> = emptyMap(),
+    /** Item id → the view state of its rich-answer card; an item with none has the empty state. */
+    val cards: Map<String, ChatCardViewState> = emptyMap(),
 ) {
     val status: String get() = if (sessionClosed) ChatStatus.STOPPED else state.status
 

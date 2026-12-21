@@ -3,6 +3,7 @@ package com.mobaide.app.ui.chat
 import androidx.compose.runtime.Immutable
 import com.mobaide.app.data.chat.ChatItem
 import com.mobaide.app.data.chat.SubagentState
+import com.mobaide.app.data.chat.hasCard
 
 /**
  * One row of the chat timeline. In focus view the work between answers folds
@@ -177,13 +178,15 @@ private fun nestsInCard(card: ChatItem.Subagent, cards: Map<String, ChatItem.Sub
 
 /**
  * Focus view: folds thinking, tool calls, and agent messages that more work
- * follows in the same turn; everything else shows in place. A turn ends at the
+ * follows in the same turn; everything else shows in place. A tool call with a
+ * card is part of the answer and no work: it never folds, and an agent message
+ * before it folds only when work follows the card. A turn ends at the
  * next user message or notice: a turn sent from another app on the PC starts
  * with a notice, and must not fold the answer before it. Items a subagent card
  * shows are left out first; a card itself never folds, but counts as work
  * after an agent message, like a tool call. Cards with only thinking and tool
- * calls between them form a run; a run of two or more shows at its first
- * card's place through [subagentEntries].
+ * calls between them form a run (a tool call with a card ends it); a run of
+ * two or more shows at its first card's place through [subagentEntries].
  */
 fun chatTimelineRows(
     items: List<ChatItem>,
@@ -223,7 +226,8 @@ private fun subagentRuns(items: List<ChatItem>): Map<String, List<ChatItem.Subag
     for (item in items) {
         when (item) {
             is ChatItem.Subagent -> run += item
-            is ChatItem.Thought, is ChatItem.Tool -> Unit
+            is ChatItem.Tool -> if (item.hasCard) close()
+            is ChatItem.Thought -> Unit
             else -> close()
         }
     }
@@ -249,7 +253,7 @@ private fun foldTimeline(
                 folded[index] = true
                 workAfter = true
             }
-            is ChatItem.Tool -> {
+            is ChatItem.Tool -> if (!item.hasCard) {
                 folded[index] = item.id !in waitingToolIds
                 workAfter = true
             }

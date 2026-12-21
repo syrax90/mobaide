@@ -76,8 +76,12 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.chat.ChatAttachment
+import com.mobaide.app.data.chat.ChatCardViewState
 import com.mobaide.app.data.chat.ChatItem
 import com.mobaide.app.data.chat.ChatStatus
+import com.mobaide.app.data.chat.cardText
+import com.mobaide.app.ui.chat.cards.ChatCardActions
+import com.mobaide.app.ui.chat.cards.ChatRichCard
 import com.mobaide.app.ui.chat.markdown.CodeFontFamily
 import com.mobaide.app.ui.chat.markdown.MarkdownText
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
@@ -108,8 +112,11 @@ fun ChatTimeline(
     onStopSubagent: (String) -> Unit = {},
     /** Offers **Fork from here** on the answers marked `fork_point`; null offers none. */
     onFork: ((itemId: String) -> Unit)? = null,
+    /** Draws rich-answer cards; null shows a card's tool row with its text version instead. */
+    cardActions: ChatCardActions? = null,
 ) {
     val items = ui.items
+    val cardStates = ui.cards
     val forkEnabled = ui.canFork
     val forkingItemId = ui.forkingItemId
     val streamingId = ui.streamingItemId
@@ -146,7 +153,13 @@ fun ChatTimeline(
         items(
             items = reversed,
             key = { it.key },
-            contentType = { row -> if (row is ChatTimelineRow.Item) row.item::class else row::class },
+            contentType = { row ->
+                when {
+                    row !is ChatTimelineRow.Item -> row::class
+                    (row.item as? ChatItem.Tool)?.card != null -> CHAT_CARD_CONTENT_TYPE
+                    else -> row.item::class
+                }
+            },
         ) { row ->
             when (row) {
                 is ChatTimelineRow.Steps -> StepsRow(
@@ -174,7 +187,21 @@ fun ChatTimeline(
                             forking = item.id == forkingItemId,
                         )
                         is ChatItem.Thought -> ThoughtRow(item, streaming = item.id == streamingId)
-                        is ChatItem.Tool -> ChatToolCard(item, waitingForApproval = item.id in waitingTools)
+                        is ChatItem.Tool -> {
+                            val card = item.card
+                            if (card != null && cardActions != null) {
+                                ChatRichCard(
+                                    itemId = item.id,
+                                    card = card,
+                                    text = remember(item.content) { item.cardText },
+                                    state = cardStates[item.id] ?: ChatCardViewState.EMPTY,
+                                    enabled = canAct,
+                                    actions = cardActions,
+                                )
+                            } else {
+                                ChatToolCard(item, waitingForApproval = item.id in waitingTools)
+                            }
+                        }
                         is ChatItem.Subagent -> ChatSubagentCard(item, subagentContext)
                         is ChatItem.Notice -> NoticeBanner(item)
                         is ChatItem.Compaction -> CompactionDivider(item)
@@ -202,6 +229,9 @@ fun ChatTimeline(
         }
     }
 }
+
+/** A card row lays out nothing like a tool row: it gets its own pool of reused rows. */
+private const val CHAT_CARD_CONTENT_TYPE = "rich_card"
 
 private val OpenStepsSaver = Saver<Set<String>, ArrayList<String>>(
     save = { ArrayList(it) },

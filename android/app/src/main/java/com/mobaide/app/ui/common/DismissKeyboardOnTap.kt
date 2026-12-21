@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -14,6 +15,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
  * text field. It watches the initial pass and never consumes, so the rows'
  * own clicks, text selection and list scrolling still get every touch; a
  * drag past touch slop is a scroll, and a long press starts a text selection.
+ * A tap that begins in a [keepsKeyboardOnTap] field keeps the keyboard.
  */
 @Composable
 fun Modifier.dismissKeyboardOnTap(): Modifier {
@@ -32,11 +34,30 @@ fun Modifier.dismissKeyboardOnTap(): Modifier {
                     return@awaitEachGesture
                 }
                 if (!change.pressed) {
-                    focusManager.clearFocus()
-                    keyboard?.hide()
+                    if (down.id != fieldPointer) {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                    }
                     return@awaitEachGesture
                 }
             }
         }
+    }
+}
+
+/**
+ * The pointer whose tap began in a text field inside a [dismissKeyboardOnTap]
+ * area. The field sees each down on the initial pass after its ancestors, and
+ * the area decides only at the up, so the mark is there in time.
+ */
+private var fieldPointer: PointerId? = null
+
+/**
+ * For a text field inside a [dismissKeyboardOnTap] area: a tap on it focuses
+ * it instead of hiding the keyboard and clearing its focus first.
+ */
+fun Modifier.keepsKeyboardOnTap(): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        fieldPointer = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).id
     }
 }
