@@ -15,6 +15,16 @@ def test_from_env_missing_secret(monkeypatch):
         CentralServerConfig.from_env()
 
 
+@pytest.mark.parametrize(("raw", "enabled"), [(None, True), ("false", False)], ids=["unset", "off"])
+def test_the_rich_answers_kill_switch_is_read_from_its_env_var(monkeypatch, raw, enabled):
+    monkeypatch.setenv("JWT_SECRET_KEY", "s")
+    if raw is None:
+        monkeypatch.delenv("RICH_ANSWERS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("RICH_ANSWERS_ENABLED", raw)
+    assert CentralServerConfig.from_env().rich_answers_enabled is enabled
+
+
 def test_the_two_apple_ids_are_read_from_their_own_env_vars(monkeypatch):
     """Distinct values on purpose: the bundle id and the Services ID are
     different Apple identifiers, and one ``os.getenv`` copied without editing

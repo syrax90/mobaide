@@ -103,7 +103,7 @@ def check_show_card(arguments: Any) -> CardCheck:
     if not isinstance(arguments, dict):
         return CardCheck(("input: must be an object with title, card and text",))
     # Before anything reads the card: the size bounds all the work below.
-    if _json_size(arguments) > cat.MAX_INPUT_BYTES:
+    if json_size(arguments) > cat.MAX_INPUT_BYTES:
         limit = cat.MAX_INPUT_BYTES // 1024
         return CardCheck((f"input: is larger than {limit} KB of JSON. Make the card smaller",))
     errors = _Errors()
@@ -118,7 +118,9 @@ def check_show_card(arguments: Any) -> CardCheck:
     return CardCheck((), title=title, text=text, card=card)
 
 
-def _json_size(value: Any) -> int:
+def json_size(value: Any) -> int:
+    """Bytes of ``value`` as compact JSON in UTF-8, the measure of every card
+    limit; past the limit when it is no JSON."""
     try:
         encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         return len(encoded.encode("utf-8", "surrogatepass"))

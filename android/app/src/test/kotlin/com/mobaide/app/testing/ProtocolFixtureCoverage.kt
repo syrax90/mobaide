@@ -46,6 +46,8 @@ internal object ProtocolFixtureCoverage {
 
     /** Fixture path to the reason no Android test reads it. */
     val deferred: Map<String, String> = mapOf(
+        "cards/actions.json" to
+            "Rich-answer cards are not drawn on Android yet: #1155 sends a card's taps and asserts this file.",
         "dto/agent/TokenRequest.json" to
             "Password sign-in to an agent: the app pairs through the relay and has no class for this body.",
         "dto/agent/TokenResponse.json" to

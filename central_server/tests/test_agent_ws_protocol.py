@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 
 import pytest
@@ -105,11 +106,27 @@ class TestAgentTunnelProtocolHandshake:
                 SUPPORTED_PROTOCOL_VERSIONS,
             )
             assert resp["min_client_protocol_version"] == MIN_CLIENT_PROTOCOL_VERSION
-            assert resp["capabilities"] == {"plaintext_streams": True}
+            assert resp["capabilities"] == {"plaintext_streams": True, "rich_answers": True}
             # No manifest_store wired -> manifest fields stay null.
             assert resp["latest_agent_version"] is None
             assert resp["manifest_body"] is None
             assert resp["manifest_signature"] is None
+
+    def test_auth_ok_carries_the_rich_answers_kill_switch(self, app, registered_agent):
+        app.state.config = dataclasses.replace(app.state.config, rich_answers_enabled=False)
+        agent_id, raw_token = registered_agent
+        client = TestClient(app)
+        with client.websocket_connect("/ws/agent-tunnel") as ws:
+            ws.send_text(json.dumps({
+                "type": "auth",
+                "agent_id": agent_id,
+                "token": raw_token,
+                "protocol_version": PROTOCOL_VERSION,
+            }))
+            resp = json.loads(ws.receive_text())
+
+        assert resp["type"] == "auth_ok"
+        assert resp["capabilities"] == {"plaintext_streams": True, "rich_answers": False}
 
     def test_handshake_stamps_negotiated_version_on_routing_entry(
         self, app, registered_agent,

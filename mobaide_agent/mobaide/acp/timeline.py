@@ -34,7 +34,8 @@ FrameSink = Callable[[bytes], None]
 
 
 def _is_step(item: dict[str, Any]) -> bool:
-    return item.get("type") in STEP_ITEM_TYPES
+    # A tool call that shows a card is part of the answer.
+    return item.get("type") in STEP_ITEM_TYPES and "card" not in item
 
 
 def trim_plan(items: list[dict[str, Any]], sizes: list[int], budget: int) -> tuple[list[bool], bool]:
@@ -100,6 +101,8 @@ def default_state() -> dict[str, Any]:
         # The agent takes ``fork``: of the whole chat, and at an answer marked
         # ``fork_point``.
         "fork": {"chat": False, "at_answer": False},
+        # The agent has the ``show_card`` tool: tool items can carry ``card``.
+        "rich_answers": False,
     }
 
 

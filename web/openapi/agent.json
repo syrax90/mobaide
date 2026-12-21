@@ -1795,6 +1795,17 @@
             ],
             "title": "Resolved Name"
           },
+          "rich_answers": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rich Answers"
+          },
           "rows": {
             "default": 24,
             "title": "Rows",

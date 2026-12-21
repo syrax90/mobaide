@@ -2195,6 +2195,8 @@ export interface components {
             resolved_command?: string | null;
             /** Resolved Name */
             resolved_name?: string | null;
+            /** Rich Answers */
+            rich_answers?: boolean | null;
             /**
              * Rows
              * @default 24

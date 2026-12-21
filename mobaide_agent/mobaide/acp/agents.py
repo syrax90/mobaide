@@ -318,8 +318,9 @@ class ChatLaunchPlan:
     # gets the ``@path`` in the text only.
     prompt_links: bool = True
     # Lend the ``show_card`` tool to the session (see :mod:`.cards.lend`):
-    # the agent can then add a card to its answer. Only for an agent whose
-    # spec has ``rich_answers``.
+    # the agent can then add a card to its answer. The user's choice at
+    # create time (``SessionConfig.rich_answers``), for an agent whose spec
+    # has ``rich_answers``.
     rich_answers: bool = False
     # The agent takes the Agent SDK's ``allowedTools`` (claude-agent-acp): a
     # tool that Mobaide lends is named there, so the agent runs it without
@@ -1987,9 +1988,12 @@ def build_chat_agents(
     return specs
 
 
-def build_chat_capabilities(specs: Mapping[str, ChatAgentSpec]) -> dict[str, dict[str, bool]]:
+def build_chat_capabilities(
+    specs: Mapping[str, ChatAgentSpec], *, rich_answers: bool = True
+) -> dict[str, dict[str, bool]]:
     """``capabilities.chat`` for ``GET /api/version``: one entry per agent
-    kind that can start in the chat UI on this host."""
+    kind that can start in the chat UI on this host. ``rich_answers`` False
+    (the relay's kill switch) turns that key off for every kind."""
     caps: dict[str, dict[str, bool]] = {}
     for kind, spec in specs.items():
         try:
@@ -1997,6 +2001,7 @@ def build_chat_capabilities(specs: Mapping[str, ChatAgentSpec]) -> dict[str, dic
                 caps[kind] = {
                     "resume": spec.supports_resume,
                     "live": bool(getattr(spec, "live_sessions", False)),
+                    "rich_answers": rich_answers and bool(getattr(spec, "rich_answers", False)),
                 }
         except Exception:
             continue

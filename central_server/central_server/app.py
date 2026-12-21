@@ -646,7 +646,8 @@ def create_app(config: CentralServerConfig | None = None) -> FastAPI:
             "server_version": __version__,
             "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
             "min_client_version": MIN_CLIENT_PROTOCOL_VERSION,
-            "capabilities": {},
+            # ``rich_answers``: the kill switch of cards in chat answers.
+            "capabilities": {"rich_answers": app.state.config.rich_answers_enabled},
             # The browser SPA needs these to initialise Google Identity Services
             # and Sign in with Apple JS, and it has no build-time config channel.
             # A client id for a public client is not a secret: both providers

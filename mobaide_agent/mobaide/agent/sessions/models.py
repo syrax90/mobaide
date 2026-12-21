@@ -339,6 +339,10 @@ class CreateSessionRequest(BaseModel):
     chat_resume_id: str | None = Field(
         default=None, max_length=CHAT_RESUME_ID_MAX, pattern=CHAT_RESUME_ID_PATTERN
     )
+    # Chat only: lend the agent the ``show_card`` tool, so it can add a card
+    # to its answer (``capabilities.chat.<kind>.rich_answers``). Absent or
+    # null is off; ignored for a terminal session or an agent without support.
+    rich_answers: bool | None = None
 
     @model_validator(mode="after")
     def _claude_code_mode_needs_terminal(self) -> CreateSessionRequest:

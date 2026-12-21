@@ -222,7 +222,12 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         "server_version": __version__,
         # This relay reports the plaintext listeners of each stream, so the
         # agent can stop sending a stream in plaintext when nobody reads it.
-        "capabilities": {"plaintext_streams": True},
+        # ``rich_answers`` false (the kill switch) stops the agent lending
+        # the card tool to chat sessions.
+        "capabilities": {
+            "plaintext_streams": True,
+            "rich_answers": config.rich_answers_enabled,
+        },
         "latest_agent_version": None,
         "manifest_body": None,
         "manifest_signature": None,

@@ -58,6 +58,7 @@ from .authenticate import (
     open_with_key,
     wants_key_in_env,
 )
+from .cards import calls as card_calls
 from .cards import lend as card_lend
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstallError
 from .presence import PresenceHold
@@ -252,9 +253,16 @@ class ChatSession:
         load_session_id: str | None = None,
         attention_dedupe: SharedTurnDedupe | None = None,
         fork_opener: ForkOpener | None = None,
+        cards_allowed: Callable[[], bool] | None = None,
     ) -> None:
         self._config = config
         self._plan = plan
+        # Read at each start: the relay's kill switch can stop the lending of
+        # the card tool (``ChatLaunchPlan.rich_answers``) to a session that
+        # starts, restarts or loads from then on.
+        self._cards_allowed = cards_allowed or (lambda: True)
+        # The card server lent to the agent's current process, or None.
+        self._card_server: str | None = None
         self._attention_dedupe = attention_dedupe
         self._real_cwd: str | None = None
         self._agent_title = agent_title
@@ -394,6 +402,11 @@ class ChatSession:
         # Code Mode scripts of tool calls still running: tool call id → code.
         # Later updates of the call do not repeat its input.
         self._scripts: dict[str, str] = {}
+        # Card calls still running, by tool call id: later updates name
+        # neither the tool nor its server.
+        self._card_calls: dict[str, card_calls.CardCall] = {}
+        # Card calls that ended: their items keep what they show.
+        self._shown_cards: set[str] = set()
         # Running commands whose latest output waits for its next frame.
         self._output_touches: dict[str, asyncio.TimerHandle] = {}
         self._presence_hold: PresenceHold | None = None
@@ -829,6 +842,8 @@ class ChatSession:
         self._todos.clear()
         self._stored_plans.clear()
         self._scripts.clear()
+        self._card_calls.clear()
+        self._shown_cards.clear()
         try:
             init = await self._initialize(conn)
             if isinstance(init, dict):
@@ -876,6 +891,7 @@ class ChatSession:
             if not await self._ensure_trusted():
                 return
             setup_params = self._setup_params()
+            tl.patch_state(rich_answers=self._card_server is not None)
             if load_id:
                 if not self._agent_caps.get("loadSession"):
                     raise AcpProcessError("This agent cannot open earlier sessions")
@@ -967,9 +983,11 @@ class ChatSession:
             # claude-agent-acp hands these settings to the CLI as its
             # ``--settings`` tier, for a new and for a loaded session.
             sdk_options["settings"] = chat_hook_settings(self.session_id, plan.hook_port)
-        if plan.rich_answers:
+        self._card_server = None
+        if plan.rich_answers and self._cards_allowed():
             # The agent starts the tool server itself, for this session only.
             server = card_lend.stdio_server(self.session_id)
+            self._card_server = server["name"]
             params["mcpServers"] = [server]
             if plan.sdk_allowed_tools:
                 sdk_options["allowedTools"] = [
@@ -3122,6 +3140,7 @@ class ChatSession:
                     and item.get("status") in ("pending", "in_progress")
                 ):
                     item["status"] = status
+                    self._show_ended_card(item)
                     tl.touch(item["id"])
         self._resolve_all_requests_cancelled(subagent_id=child.child_id)
 
@@ -3332,16 +3351,33 @@ class ChatSession:
         tool_id = update.get("toolCallId")
         if not isinstance(tool_id, str) or not tool_id:
             return
+        if tool_id in self._shown_cards:
+            # A late update (the tool's result again) would put the agent's
+            # own text over the card's text version.
+            return
         tl = self._timeline
         item = tl.get(tool_id)
         is_new = item is None
         if item is None:
             item = nz.new_tool_item(tool_id)
-        script = nz.code_mode_script(update) or self._scripts.get(tool_id)
+        card = card_calls.card_call(update, self._card_calls.get(tool_id))
+        script = None
+        if card is None:
+            script = nz.code_mode_script(update) or self._scripts.get(tool_id)
         if script is not None:
             nz.drop_script(item, script)
         nz.merge_tool_update(item, update, markdown_titles=self._plan.markdown_titles)
-        if script is not None:
+        if card is not None:
+            if item["status"] in nz.TERMINAL_TOOL_STATUSES:
+                self._card_calls.pop(tool_id, None)
+                self._shown_cards.add(tool_id)
+                # A subagent's card shows as its text version only.
+                as_card = subagent is None and item["status"] == "completed"
+                card_calls.show_result(item, card, as_card=as_card)
+            else:
+                self._card_calls[tool_id] = card
+                card_calls.show_running(item)
+        elif script is not None:
             nz.show_script(item, script)
             if item["status"] in nz.TERMINAL_TOOL_STATUSES:
                 self._scripts.pop(tool_id, None)
@@ -3568,7 +3604,16 @@ class ChatSession:
             if not subagents and isinstance(owner, str) and item["id"].startswith(f"{owner}:"):
                 continue
             item["status"] = status
+            self._show_ended_card(item)
             tl.touch(item["id"])
+
+    def _show_ended_card(self, item: dict[str, Any]) -> None:
+        """A card call that the session ends itself (a stopped turn, a dead
+        agent) shows its text version. The call stays known: a terminal
+        update that the adapter still sends shows the card."""
+        call = self._card_calls.get(item["id"])
+        if call is not None:
+            card_calls.show_result(item, call, as_card=False)
 
     async def _on_request(self, method: str, params: Any) -> Any:
         if not isinstance(params, dict):
@@ -3665,7 +3710,9 @@ class ChatSession:
             self._apply_tool_update(dict(tool_call), create=False, subagent=subagent)
         if not options:
             return {"outcome": {"outcome": "cancelled"}}
-        if self._plan.auto_approve and not decision:
+        if (self._plan.auto_approve and not decision) or self._asks_for_own_card(
+            params, tool_id, subagent=subagent, decision=decision or decision_tool
+        ):
             allow = next((o for o in options if o["kind"] == "allow_once"), None)
             if allow is not None:
                 return {"outcome": {"outcome": "selected", "optionId": allow["id"]}}
@@ -3697,6 +3744,24 @@ class ChatSession:
         return await self._await_request(
             "permission", public, tool_id, subagent=subagent, quick=quick
         )
+
+    def _asks_for_own_card(
+        self,
+        params: dict[str, Any],
+        tool_id: str | None,
+        *,
+        subagent: sa.Subagent | None,
+        decision: bool,
+    ) -> bool:
+        """A permission request for the card tool that this session lent,
+        from the conversation's own session: it is answered "allow once"
+        without asking. A card changes nothing, and the user's own settings
+        can still ask for the tool (an ask rule wins over ``allowedTools``,
+        and Codex follows its own approval rules for MCP tools)."""
+        if self._card_server is None or subagent is not None or decision:
+            return False
+        known = self._card_calls.get(tool_id) if tool_id else None
+        return card_calls.asks_for_card(params, self._card_server, known)
 
     async def _elicitation_request(
         self, params: dict[str, Any], *, subagent: sa.Subagent | None = None

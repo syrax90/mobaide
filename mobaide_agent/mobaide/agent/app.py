@@ -1189,7 +1189,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                 "fs": FS_CAPABILITIES,
                 "autoscan": AUTOSCAN_CAPABILITIES,
                 "chat": await asyncio.to_thread(
-                    build_chat_capabilities, app.state.chat_agents
+                    build_chat_capabilities,
+                    app.state.chat_agents,
+                    rich_answers=app.state.session_manager.rich_answers_allowed,
                 ),
                 "agent_settings": AGENT_SETTINGS_CAPABILITIES,
                 "custom_agent_types": CUSTOM_AGENT_TYPES_CAPABILITIES,
