@@ -2576,6 +2576,7 @@ class TestCodeModePrepare:
             {"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}} if known else {}
         )
         assert plan.hooks_fail_open is (code_mode or known)
+        assert (plan.after_fork is not None) is known
         # A new conversation still follows the toggle alone.
         assert ("settings" in plan.claude_sdk_options) is code_mode
 

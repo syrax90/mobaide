@@ -2398,6 +2398,11 @@ class ChatSession:
                 (forked - started) * 1000,
                 (time.monotonic() - forked) * 1000,
             )
+            if self._plan.after_fork is not None and source is not None:
+                try:
+                    await asyncio.to_thread(self._plan.after_fork, source, fork_id)
+                except Exception:
+                    logger.warning("chat.after_fork_failed session=%s", self.session_id, exc_info=True)
             assert self._fork_opener is not None
             # Shielded: a Stop of this chat must not cancel the new one halfway
             # (a spawned adapter the session manager never registered).
