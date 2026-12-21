@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { components } from '../../../api/generated/agent';
 import type { WorkspaceSummary } from '../../../api/workspaceRepository';
-import type { ChatSupport } from '../../../protocol/dto/agentVersion';
+import { agentVersionSchema, type ChatSupport } from '../../../protocol/dto/agentVersion';
 import type { ChatStoredSession } from '../../../protocol/dto/chatSessions';
 import { createSessionRequestSchema } from '../../../protocol/dto/sessionCreate';
 import {
@@ -10,6 +10,7 @@ import {
   buildCreateRequest,
   buildResumeRequest,
   buildStartScanRequest,
+  richAnswersOffered,
   type CreateSessionRequest,
 } from './buildCreateRequest';
 import {
@@ -54,6 +55,7 @@ const POPULATED: WizardState = {
     initialPrompt: 'claude prompt',
     terminalUi: false,
     codeMode: false,
+    richAnswers: true,
   },
   autoScan: {
     model: 'haiku',
@@ -69,6 +71,7 @@ const POPULATED: WizardState = {
     initialPrompt: 'scan the backlog',
     terminalUi: false,
     codeMode: false,
+    richAnswers: true,
   },
   codex: {
     model: 'gpt-5.4',
@@ -78,6 +81,7 @@ const POPULATED: WizardState = {
     autoReview: false,
     reasoningEffort: null,
     terminalUi: false,
+    richAnswers: true,
   },
   antigravity: {
     model: 'Gemini 3.1 Pro (High)',
@@ -1431,5 +1435,91 @@ describe('Codex — Auto review', () => {
       })?.codex_options,
     ).toMatchObject({ full_auto: true, auto_review: false });
     expect(autoScanTemplateSettings(full).codex_options?.auto_review).toBe(false);
+  });
+});
+
+describe('Rich answers', () => {
+  const AVAILABLE: ChatSupport = { kind: 'available', resume: true, live: true };
+  const FRESH: WizardState = {
+    ...INITIAL_WIZARD_STATE,
+    selection: { kind: 'stored', name: gitWorkspace.name },
+  };
+  const ON: WizardState = {
+    ...FRESH,
+    claude: { ...FRESH.claude, richAnswers: true },
+    autoScan: { ...FRESH.autoScan, richAnswers: true },
+    codex: { ...FRESH.codex, richAnswers: true },
+  };
+  const stored: ChatStoredSession = {
+    session_id: 'external-4444',
+    cwd: gitWorkspace.path,
+    title: 'Release check',
+    updated_at: '2026-12-21T10:00:00Z',
+    open_session_id: undefined,
+    open_elsewhere: undefined,
+  };
+
+  it.each<[string, WizardState, WizardMode, ChatSupport, boolean | undefined, boolean]>([
+    ['a Claude Code chat with the toggle shown and on', ON, 'claude', AVAILABLE, true, true],
+    ['a Codex chat with the toggle shown and on', ON, 'codex', AVAILABLE, true, true],
+    ['the toggle shown but off', FRESH, 'claude', AVAILABLE, true, false],
+    ['the toggle on but not shown', ON, 'claude', AVAILABLE, false, false],
+    ['no offer in the context', ON, 'codex', AVAILABLE, undefined, false],
+    ['Claude Code in the terminal', { ...ON, claude: { ...ON.claude, terminalUi: true } }, 'claude', AVAILABLE, true, false],
+    ['Codex in the terminal', { ...ON, codex: { ...ON.codex, terminalUi: true } }, 'codex', AVAILABLE, true, false],
+    ['no chat on this PC', ON, 'claude', { kind: 'unavailable' }, true, false],
+    ['another agent kind', ON, 'opencode', AVAILABLE, true, false],
+    ['a shell', ON, 'shell', AVAILABLE, true, false],
+  ])('create: %s', (_name, state, mode, chat, richAnswers, sent) => {
+    const request = buildCreateRequest({ state, mode, workspace: gitWorkspace, chat, richAnswers });
+
+    expect(request !== null && Object.hasOwn(request, 'rich_answers')).toBe(sent);
+    expect(request?.rich_answers).toBe(sent ? true : undefined);
+    expect(() => createSessionRequestSchema.parse(request)).not.toThrow();
+  });
+
+  it.each<[string, WizardState, 'claude' | 'codex', boolean, boolean]>([
+    ['a Claude Code Continue with the toggle on', ON, 'claude', true, true],
+    ['a Codex Continue with the toggle on', ON, 'codex', true, true],
+    ['a Continue with the toggle off', FRESH, 'codex', true, false],
+    ['a Continue the toggle is not shown for', ON, 'claude', false, false],
+  ])('resume: %s', (_name, state, kind, richAnswers, sent) => {
+    const request = buildResumeRequest({ state, mode: kind, workspace: gitWorkspace, richAnswers }, kind, stored);
+
+    expect(Object.hasOwn(request, 'rich_answers')).toBe(sent);
+    expect(() => createSessionRequestSchema.parse(request)).not.toThrow();
+  });
+
+  it('never sends it with an Auto Scan start', () => {
+    const scan = buildStartScanRequest({ state: ON, mode: 'auto_scan', workspace: gitWorkspace, richAnswers: true });
+
+    expect(scan).not.toBeNull();
+    expect(JSON.stringify(scan)).not.toContain('rich_answers');
+  });
+
+  const version = (chat: Record<string, unknown>) =>
+    agentVersionSchema.parse({
+      name: 'mobaide_agent',
+      server_version: '0.3.30',
+      protocol_versions: [7, 8],
+      min_client_version: 6,
+      capabilities: { chat },
+    });
+  const RICH = version({
+    claude: { resume: true, rich_answers: true },
+    codex: { resume: true, live: true, rich_answers: true },
+    opencode: { resume: true, rich_answers: true },
+  });
+
+  it.each<[string, 'claude' | 'codex' | 'opencode', ReturnType<typeof version> | undefined, boolean, boolean]>([
+    ['Claude Code, both switches on', 'claude', RICH, true, true],
+    ['Codex, both switches on', 'codex', RICH, true, true],
+    ['the central server switch off', 'claude', RICH, false, false],
+    ['the agent without the key for the kind', 'claude', version({ claude: { resume: true } }), true, false],
+    ['the agent key not a boolean', 'codex', version({ codex: { resume: true, rich_answers: 'true' } }), true, false],
+    ['no capabilities yet', 'claude', undefined, true, false],
+    ['a kind with no such option', 'opencode', RICH, true, false],
+  ])('offers it only when both capabilities are true: %s', (_name, kind, capabilities, serverAllows, offered) => {
+    expect(richAnswersOffered(FRESH, kind, capabilities, serverAllows)).toBe(offered);
   });
 });

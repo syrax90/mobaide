@@ -2,7 +2,8 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { parseMarkdown, type MdBlock, type MdInline } from '../../chat/markdown';
 import { writeClipboardText } from '../../lib/clipboard';
 
-function renderInline(nodes: readonly MdInline[]): ReactNode[] {
+/** `links`: false draws a link as its text alone. */
+function renderInline(nodes: readonly MdInline[], links: boolean): ReactNode[] {
   return nodes.map((node, index) => {
     switch (node.t) {
       case 'text':
@@ -16,16 +17,18 @@ function renderInline(nodes: readonly MdInline[]): ReactNode[] {
           </code>
         );
       case 'strong':
-        return <strong key={index}>{renderInline(node.c)}</strong>;
+        return <strong key={index}>{renderInline(node.c, links)}</strong>;
       case 'em':
-        return <em key={index}>{renderInline(node.c)}</em>;
+        return <em key={index}>{renderInline(node.c, links)}</em>;
       case 'del':
-        return <del key={index}>{renderInline(node.c)}</del>;
+        return <del key={index}>{renderInline(node.c, links)}</del>;
       case 'link':
-        return (
+        return links ? (
           <a key={index} href={node.href} target="_blank" rel="noopener noreferrer">
-            {renderInline(node.c)}
+            {renderInline(node.c, links)}
           </a>
+        ) : (
+          <span key={index}>{renderInline(node.c, links)}</span>
         );
     }
   });
@@ -69,25 +72,25 @@ export function CodeBlock({ lang, text }: { lang: string; text: string }) {
   );
 }
 
-function renderBlocks(blocks: readonly MdBlock[]): ReactNode[] {
+function renderBlocks(blocks: readonly MdBlock[], links: boolean): ReactNode[] {
   return blocks.map((block, index) => {
     switch (block.t) {
       case 'p':
-        return <p key={index}>{renderInline(block.c)}</p>;
+        return <p key={index}>{renderInline(block.c, links)}</p>;
       case 'h':
         return block.level <= 2 ? (
           <h3 key={index} className="md-h md-h-lg">
-            {renderInline(block.c)}
+            {renderInline(block.c, links)}
           </h3>
         ) : (
           <h4 key={index} className="md-h md-h-md">
-            {renderInline(block.c)}
+            {renderInline(block.c, links)}
           </h4>
         );
       case 'code':
         return <CodeBlock key={index} lang={block.lang} text={block.text} />;
       case 'quote':
-        return <blockquote key={index}>{renderBlocks(block.c)}</blockquote>;
+        return <blockquote key={index}>{renderBlocks(block.c, links)}</blockquote>;
       case 'hr':
         return <hr key={index} />;
       case 'list': {
@@ -102,7 +105,7 @@ function renderBlocks(blocks: readonly MdBlock[]): ReactNode[] {
                 aria-label={item.task ? 'Done' : 'Not done'}
               />
             )}
-            <div className="md-li-body">{renderBlocks(item.c)}</div>
+            <div className="md-li-body">{renderBlocks(item.c, links)}</div>
           </li>
         ));
         return block.ordered ? (
@@ -121,7 +124,7 @@ function renderBlocks(blocks: readonly MdBlock[]): ReactNode[] {
                 <tr>
                   {block.head.map((cell, cellIndex) => (
                     <th key={cellIndex} style={{ textAlign: block.align[cellIndex] ?? undefined }}>
-                      {renderInline(cell)}
+                      {renderInline(cell, links)}
                     </th>
                   ))}
                 </tr>
@@ -134,7 +137,7 @@ function renderBlocks(blocks: readonly MdBlock[]): ReactNode[] {
                         key={cellIndex}
                         style={{ textAlign: block.align[cellIndex] ?? undefined }}
                       >
-                        {renderInline(cell)}
+                        {renderInline(cell, links)}
                       </td>
                     ))}
                   </tr>
@@ -150,12 +153,14 @@ function renderBlocks(blocks: readonly MdBlock[]): ReactNode[] {
 interface MarkdownProps {
   text: string;
   className?: string;
+  /** False draws links (and images, which parse as links) as plain text. */
+  links?: boolean;
 }
 
 /** Parsed once per text: the rows that did not change never re-parse. */
-export const Markdown = memo(function Markdown({ text, className }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text, className, links = true }: MarkdownProps) {
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   return (
-    <div className={className === undefined ? 'md' : `md ${className}`}>{renderBlocks(blocks)}</div>
+    <div className={className === undefined ? 'md' : `md ${className}`}>{renderBlocks(blocks, links)}</div>
   );
 });

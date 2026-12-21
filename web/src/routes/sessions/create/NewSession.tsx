@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { fetchAgentCapabilities } from '../../../api/agentCapabilities';
+import { useServerInfo } from '../../../api/useServerInfo';
 import {
   autoScanCapability,
   chatSupport,
@@ -73,6 +74,8 @@ import {
   buildResumeRequest,
   buildStartScanRequest,
   chatAgentKind,
+  richAnswersOffered,
+  type ChatAgentKind,
   type StartScanRequest,
 } from './buildCreateRequest';
 import { useSecureChannelStore } from '../../../securechannel/runtime';
@@ -291,6 +294,9 @@ export function NewSession() {
       cliModelsPending(query.state.data, 'codex') ? 2000 : false,
     ...wsBackedQueryOptions,
   });
+
+  // The central server's kill switch of cards in chat answers.
+  const richAnswersAllowed = useServerInfo().data?.richAnswers === true;
 
   // The custom agent types of this computer: its own list when it keeps one
   // (PROTOCOL.md "Custom agent types on the agent"), else the account's.
@@ -844,6 +850,9 @@ export function NewSession() {
     },
   });
 
+  const offersRichAnswers = (kind: ChatAgentKind | null): boolean =>
+    kind !== null && richAnswersOffered(state, kind, capabilities.data, richAnswersAllowed);
+
   const submit = () => {
     if (location.mode === null) return;
     setError(null);
@@ -869,6 +878,7 @@ export function NewSession() {
       autoScanChat: chatSupport(capabilities.data, state.autoScanSetup.cli ?? 'claude'),
       codexAutoReview: cliFeature(capabilities.data, 'codex', 'auto_review'),
       copilotSandbox: cliFeature(capabilities.data, 'copilot', 'sandbox'),
+      richAnswers: offersRichAnswers(chatAgentKind(location.mode)),
     };
     const request =
       location.mode === 'auto_scan'
@@ -933,6 +943,7 @@ export function NewSession() {
       workspace,
       codexAutoReview: cliFeature(capabilities.data, 'codex', 'auto_review'),
       copilotSandbox: cliFeature(capabilities.data, 'copilot', 'sandbox'),
+      richAnswers: offersRichAnswers(kind),
     };
     pendingPrefs.current = launchPrefsFromState(state, kind);
     create.mutate(buildResumeRequest(context, kind, stored));
@@ -1119,6 +1130,7 @@ export function NewSession() {
           capabilitiesPending={capabilities.isPending}
           autoScanSources={scanCapability !== null ? autoScanSources : undefined}
           autoScanTemplates={scanCapability !== null ? autoScanTemplates : undefined}
+          richAnswersAllowed={richAnswersAllowed}
         />
       ) : null}
 

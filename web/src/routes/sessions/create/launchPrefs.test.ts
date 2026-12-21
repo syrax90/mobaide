@@ -38,6 +38,7 @@ const claudePrefs = (over: Partial<ClaudeLaunchPrefs> = {}): ClaudeLaunchPrefs =
   focusMode: true,
   terminalUi: false,
   codeMode: false,
+  richAnswers: false,
   ...over,
 });
 
@@ -131,6 +132,7 @@ describe('applyLaunchPrefs', () => {
         autoReview: false,
         reasoningEffort: null,
         terminalUi: true,
+        richAnswers: true,
       },
     });
 
@@ -142,6 +144,7 @@ describe('applyLaunchPrefs', () => {
       autoReview: false,
       reasoningEffort: null,
       terminalUi: true,
+      richAnswers: true,
     });
   });
 
@@ -546,5 +549,28 @@ describe('Code Mode prefs', () => {
     expect(launchPrefsFromState(INITIAL_WIZARD_STATE, 'pi')?.prefs).toEqual(PI_PREFS_DEFAULTS);
     expect(OPENCODE_PREFS_DEFAULTS.codeMode).toBe(true);
     expect(PI_PREFS_DEFAULTS.codeMode).toBe(false);
+  });
+});
+
+describe('Rich answers', () => {
+  it('is remembered for Claude Code and Codex, each in its own bucket, and never for Auto Scan', () => {
+    const on: WizardState = {
+      ...INITIAL_WIZARD_STATE,
+      claude: { ...INITIAL_WIZARD_STATE.claude, richAnswers: true },
+      codex: { ...INITIAL_WIZARD_STATE.codex, richAnswers: true },
+    };
+
+    expect(launchPrefsFromState(on, 'claude')?.prefs).toMatchObject({ richAnswers: true });
+    expect(launchPrefsFromState(on, 'codex')?.prefs).toMatchObject({ richAnswers: true });
+
+    const seeded = applyLaunchPrefs(INITIAL_WIZARD_STATE, {
+      ...NEVER_LAUNCHED,
+      claude: claudePrefs({ richAnswers: true }),
+      autoScan: claudePrefs({ richAnswers: true }),
+    });
+
+    expect(seeded.claude.richAnswers).toBe(true);
+    expect(seeded.autoScan.richAnswers).toBe(false);
+    expect(seeded.codex.richAnswers).toBe(false);
   });
 });

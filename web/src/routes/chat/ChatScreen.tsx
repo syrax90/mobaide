@@ -169,6 +169,8 @@ interface ChatViewProps {
   worktreeShared: boolean;
 }
 
+const NOTHING_REMOVED: ReadonlySet<string> = new Set();
+
 function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps) {
   const navigate = useNavigate();
   const state = useStore(model.store, (view) => view.timeline.state);
@@ -185,6 +187,23 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
   const kindLabel = session === undefined ? 'the agent' : sessionKindLabel(session, new Map());
   const title = state.title !== null && state.title !== '' ? state.title : headerLabel;
   const composerRef = useRef<ComposerHandle>(null);
+  // Queued messages this view removed: a card whose tap one of them was takes
+  // taps again. Per epoch: a restarted agent counts its queue ids from the start.
+  const epoch = useStore(model.store, (view) => view.timeline.epoch);
+  const [removed, setRemoved] = useState<{ epoch: string | null; ids: ReadonlySet<string> }>(() => ({
+    epoch: null,
+    ids: new Set(),
+  }));
+  const removedFromQueue = removed.epoch === epoch ? removed.ids : NOTHING_REMOVED;
+  const noteRemovedFromQueue = useCallback(
+    (queueId: string) => {
+      setRemoved((current) => ({
+        epoch,
+        ids: new Set(current.epoch === epoch ? current.ids : []).add(queueId),
+      }));
+    },
+    [epoch],
+  );
 
   const { handOff, toggle: sessionsToggle, rail: sessionsRail } = useSessionsPanelHost({
     agentId: model.agentId,
@@ -491,6 +510,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
           onRestart={restart}
           onFork={state.fork.at_answer && !closed ? requestFork : undefined}
           forkDisabled={!canFork}
+          removedFromQueue={removedFromQueue}
         >
           <ConnectionOverlay
             message={overlay}
@@ -517,6 +537,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
               live={live}
               canSteer={state.steering && state.status === 'running'}
               limitWait={state.limit_wait}
+              onRemoved={noteRemovedFromQueue}
             />
             <ConfigChips
               model={model}

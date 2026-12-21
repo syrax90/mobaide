@@ -66,11 +66,16 @@ function indexItems(items: readonly ChatItem[]): Map<string, number> {
   return positions;
 }
 
-const isStep = (item: ChatItem): boolean => item.type === 'tool' || item.type === 'thought';
+/** A tool call with a card is part of the answer, not a step (PROTOCOL.md "Rich answers"). */
+const isStep = (item: ChatItem): boolean =>
+  (item.type === 'tool' && item.card === undefined) || item.type === 'thought';
 
 const isFinishedStep = (item: ChatItem): boolean =>
   item.type === 'thought' ||
-  (item.type === 'tool' && item.status !== 'pending' && item.status !== 'in_progress');
+  (item.type === 'tool' &&
+    item.card === undefined &&
+    item.status !== 'pending' &&
+    item.status !== 'in_progress');
 
 /**
  * Trims `items` to `max`: finished steps go first, oldest first, then items

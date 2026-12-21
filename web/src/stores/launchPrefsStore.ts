@@ -48,6 +48,8 @@ export interface ClaudeLaunchPrefs {
   terminalUi: boolean;
   /** Claude Code's experimental Code Mode; only the Claude Code bucket uses it. */
   codeMode: boolean;
+  /** "Rich answers (beta)" of Claude Code chats; only the Claude Code bucket uses it. */
+  richAnswers: boolean;
 }
 
 /** Android `CodexLaunchPrefs`, iOS `CodexLaunchPrefs`. */
@@ -68,6 +70,8 @@ export interface CodexLaunchPrefs {
   reasoningEffort: CodexReasoningEffort | null;
   /** Codex's "Terminal UI" toggle; a blob from before it existed reads as off. */
   terminalUi: boolean;
+  /** "Rich answers (beta)" of Codex chats; a blob from before it existed reads as off. */
+  richAnswers: boolean;
 }
 
 /** Android `AntigravityLaunchPrefs`, iOS `AntigravityLaunchPrefs`. */
@@ -178,6 +182,7 @@ export const CLAUDE_PREFS_DEFAULTS: ClaudeLaunchPrefs = {
   focusMode: true,
   terminalUi: false,
   codeMode: false,
+  richAnswers: false,
 };
 
 export const CODEX_PREFS_DEFAULTS: CodexLaunchPrefs = {
@@ -188,6 +193,7 @@ export const CODEX_PREFS_DEFAULTS: CodexLaunchPrefs = {
   autoReview: false,
   reasoningEffort: 'high',
   terminalUi: false,
+  richAnswers: false,
 };
 
 export const ANTIGRAVITY_PREFS_DEFAULTS: AntigravityLaunchPrefs = {
@@ -310,6 +316,7 @@ function sanitizeClaudePrefs(raw: unknown): ClaudeLaunchPrefs | null {
   const focusMode = field(raw, 'focusMode', CLAUDE_PREFS_DEFAULTS.focusMode, isBoolean);
   const terminalUi = field(raw, 'terminalUi', CLAUDE_PREFS_DEFAULTS.terminalUi, isBoolean);
   const codeMode = field(raw, 'codeMode', CLAUDE_PREFS_DEFAULTS.codeMode, isBoolean);
+  const richAnswers = field(raw, 'richAnswers', CLAUDE_PREFS_DEFAULTS.richAnswers, isBoolean);
   if (
     model === undefined ||
     effort === undefined ||
@@ -322,7 +329,8 @@ function sanitizeClaudePrefs(raw: unknown): ClaudeLaunchPrefs | null {
     debug === undefined ||
     focusMode === undefined ||
     terminalUi === undefined ||
-    codeMode === undefined
+    codeMode === undefined ||
+    richAnswers === undefined
   ) {
     return null;
   }
@@ -339,6 +347,7 @@ function sanitizeClaudePrefs(raw: unknown): ClaudeLaunchPrefs | null {
     focusMode,
     terminalUi,
     codeMode,
+    richAnswers,
   };
 }
 
@@ -360,6 +369,7 @@ function sanitizeCodexPrefs(raw: unknown): CodexLaunchPrefs | null {
     isCodexReasoningEffort,
   );
   const terminalUi = field(raw, 'terminalUi', CODEX_PREFS_DEFAULTS.terminalUi, isBoolean);
+  const richAnswers = field(raw, 'richAnswers', CODEX_PREFS_DEFAULTS.richAnswers, isBoolean);
   if (
     model === undefined ||
     sandbox === undefined ||
@@ -367,11 +377,12 @@ function sanitizeCodexPrefs(raw: unknown): CodexLaunchPrefs | null {
     fullAuto === undefined ||
     autoReview === undefined ||
     reasoningEffort === undefined ||
-    terminalUi === undefined
+    terminalUi === undefined ||
+    richAnswers === undefined
   ) {
     return null;
   }
-  return { model, sandbox, approval, fullAuto, autoReview, reasoningEffort, terminalUi };
+  return { model, sandbox, approval, fullAuto, autoReview, reasoningEffort, terminalUi, richAnswers };
 }
 
 function sanitizeAntigravityPrefs(raw: unknown): AntigravityLaunchPrefs | null {

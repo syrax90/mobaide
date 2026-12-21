@@ -23,8 +23,8 @@ const CLAUDE_BLOB = {
   terminalUi: true,
 };
 
-/** What a stored Claude blob reads back as: the blob plus the default of the key it never carried. */
-const CLAUDE_PREFS = { ...CLAUDE_BLOB, codeMode: false };
+/** What a stored Claude blob reads back as: the blob plus the defaults of the keys it never carried. */
+const CLAUDE_PREFS = { ...CLAUDE_BLOB, codeMode: false, richAnswers: false };
 
 const CODEX_BLOB = {
   model: 'gpt-5.4',
@@ -35,6 +35,9 @@ const CODEX_BLOB = {
   reasoningEffort: 'minimal',
   terminalUi: true,
 } as const;
+
+/** What a stored Codex blob reads back as: the blob plus the default of the key it never carried. */
+const CODEX_PREFS = { ...CODEX_BLOB, richAnswers: false } as const;
 
 const ANTIGRAVITY_BLOB = {
   model: 'Gemini 3.1 Pro (High)',
@@ -66,6 +69,7 @@ const CLAUDE_DEFAULTS = {
   focusMode: true,
   terminalUi: false,
   codeMode: false,
+  richAnswers: false,
 } as const;
 
 async function rehydrateWith(state: Record<string, unknown>) {
@@ -106,7 +110,7 @@ describe('hydration', () => {
     });
 
     expect(prefs.claude).toEqual(CLAUDE_PREFS);
-    expect(prefs.codex).toEqual(CODEX_BLOB);
+    expect(prefs.codex).toEqual(CODEX_PREFS);
     expect(prefs.antigravity).toEqual(ANTIGRAVITY_BLOB);
     expect(prefs.lastWorkspaceName).toBe('mobaide');
     // `null`, not defaults: that is what keeps Auto Scan's skip-permissions
@@ -126,6 +130,7 @@ describe('hydration', () => {
       autoReview: false,
       reasoningEffort: 'high',
       terminalUi: false,
+      richAnswers: false,
     });
     expect(prefs.antigravity).toEqual({
       model: null,
@@ -141,13 +146,13 @@ describe('hydration', () => {
 
     const prefs = await rehydrateWith({ codex: legacy });
 
-    expect(prefs.codex).toEqual({ ...CODEX_BLOB, terminalUi: false });
+    expect(prefs.codex).toEqual({ ...CODEX_PREFS, terminalUi: false });
   });
 
   it('restores a Codex blob saved with the retired untrusted approval as on-request', async () => {
     const prefs = await rehydrateWith({ codex: { ...CODEX_BLOB, approval: 'untrusted' } });
 
-    expect(prefs.codex).toEqual({ ...CODEX_BLOB, approval: 'on-request' });
+    expect(prefs.codex).toEqual({ ...CODEX_PREFS, approval: 'on-request' });
   });
 
   it('voids the Codex bucket for a wrong-typed terminalUi', async () => {
@@ -215,13 +220,13 @@ describe('hydration', () => {
     // is agent-enumerated per model, so a persisted catalog effort like
     // `ultra` must restore rather than void the bucket. A non-string still voids.
     expect(await bad({ codex: { ...CODEX_BLOB, reasoningEffort: 'ultra' } })).toEqual({
-      ...CODEX_BLOB,
+      ...CODEX_PREFS,
       reasoningEffort: 'ultra',
     });
     expect(await bad({ codex: { ...CODEX_BLOB, reasoningEffort: 7 } })).toBeNull();
     // `null` is a real third state on web ("Agent default"), not a bad value.
     expect(await bad({ codex: { ...CODEX_BLOB, reasoningEffort: null } })).toEqual({
-      ...CODEX_BLOB,
+      ...CODEX_PREFS,
       reasoningEffort: null,
     });
   });
@@ -370,6 +375,25 @@ describe('Code Mode hydration', () => {
   });
 });
 
+describe('Rich answers', () => {
+  it('reads a blob from before the toggle as off, keeps a stored choice and voids a wrong-typed one', async () => {
+    const legacy = await rehydrateWith({ claude: CLAUDE_BLOB, codex: CODEX_BLOB });
+    expect([legacy.claude?.richAnswers, legacy.codex?.richAnswers]).toEqual([false, false]);
+
+    const on = await rehydrateWith({
+      claude: { ...CLAUDE_BLOB, richAnswers: true },
+      codex: { ...CODEX_BLOB, richAnswers: true },
+    });
+    expect([on.claude?.richAnswers, on.codex?.richAnswers]).toEqual([true, true]);
+
+    const bad = await rehydrateWith({
+      claude: { ...CLAUDE_BLOB, richAnswers: 'on' },
+      codex: { ...CODEX_BLOB, richAnswers: 1 },
+    });
+    expect([bad.claude, bad.codex]).toEqual([null, null]);
+  });
+});
+
 describe('writes', () => {
   it('files a snapshot under its own slot and reads it back through the sanitiser', async () => {
     useLaunchPrefsStore
@@ -377,7 +401,7 @@ describe('writes', () => {
       .setLaunchPrefs({ kind: 'autoScan', prefs: { ...CLAUDE_DEFAULTS, skipPermissions: false } });
     useLaunchPrefsStore
       .getState()
-      .setLaunchPrefs({ kind: 'codex', prefs: { ...CODEX_BLOB, reasoningEffort: null } });
+      .setLaunchPrefs({ kind: 'codex', prefs: { ...CODEX_PREFS, reasoningEffort: null } });
     const written = window.localStorage.getItem(STORAGE_KEY);
 
     // Round-trip what the wizard actually writes: a blank append-system-prompt,
@@ -389,7 +413,7 @@ describe('writes', () => {
 
     const prefs = readLaunchPrefs();
     expect(prefs.autoScan).toEqual({ ...CLAUDE_DEFAULTS, skipPermissions: false });
-    expect(prefs.codex).toEqual({ ...CODEX_BLOB, reasoningEffort: null });
+    expect(prefs.codex).toEqual({ ...CODEX_PREFS, reasoningEffort: null });
     expect(prefs.claude).toBeNull();
   });
 });

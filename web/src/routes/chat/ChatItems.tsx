@@ -21,8 +21,7 @@ import {
   type SubagentTree,
 } from '../../chat/focusView';
 import { safeHref } from '../../chat/markdown';
-import { writeClipboardText } from '../../lib/clipboard';
-import { useToastStore } from '../../stores/toastStore';
+import { RichCardView } from './cards/RichCardView';
 import {
   CheckIcon,
   ChevronIcon,
@@ -34,6 +33,7 @@ import {
   StepsIcon,
   ToolKindIcon,
 } from './ChatIcons';
+import { copyText } from './copyText';
 import { DiffView } from './DiffView';
 import { PlanList, toastFailure } from './DockPanels';
 import { Markdown } from './Markdown';
@@ -157,12 +157,6 @@ function firstErrorLine(item: ToolItem): string | null {
     .map((candidate) => candidate.trim())
     .find((candidate) => candidate !== '' && !/^(`{3,}|~{3,})/.test(candidate));
   return line ?? null;
-}
-
-function copyText(text: string): void {
-  void writeClipboardText(text).then((ok) => {
-    useToastStore.getState().show(ok ? 'Copied' : 'Could not copy', ok ? 'success' : 'error', 2000);
-  });
 }
 
 interface ToolCardProps {
@@ -837,6 +831,10 @@ export interface ChatItemViewProps {
   forkDisabled?: boolean;
   /** A fork up to this answer is being made. */
   forking?: boolean;
+  /** Sends the message of a tap on a card's button; without it the buttons stay off. */
+  onCardSend?: (text: string) => Promise<ChatResult>;
+  /** Queue ids the user removed from the queue: a card whose tap was queued there takes taps again. */
+  removedFromQueue?: ReadonlySet<string>;
 }
 
 export const ChatItemView = memo(function ChatItemView({
@@ -850,6 +848,8 @@ export const ChatItemView = memo(function ChatItemView({
   onFork,
   forkDisabled = false,
   forking = false,
+  onCardSend,
+  removedFromQueue,
 }: ChatItemViewProps) {
   switch (item.type) {
     case 'user':
@@ -876,7 +876,11 @@ export const ChatItemView = memo(function ChatItemView({
     case 'thought':
       return <ThoughtRow text={item.text} streaming={streaming} />;
     case 'tool':
-      return <ToolCard item={item} waiting={waiting} />;
+      return item.card === undefined ? (
+        <ToolCard item={item} waiting={waiting} />
+      ) : (
+        <RichCardView item={item} card={item.card} onSend={onCardSend} removedFromQueue={removedFromQueue} />
+      );
     case 'notice':
       return <NoticeBanner item={item} />;
     case 'compaction':

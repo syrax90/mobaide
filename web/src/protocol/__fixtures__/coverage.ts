@@ -84,13 +84,12 @@ const OWNER = {
    * round trip would be a second, staler copy of what is already on screen.
    */
   unusedByClients: 'no client consumes this endpoint',
-  /** Drawing rich-answer cards and sending their taps on web: #1153. */
-  cards: '#1153 — rich-answer cards on web',
 } as const;
 
 /** Fixture files this milestone's tests read and assert. */
 export const COVERED_FIXTURES: readonly string[] = [
   'ansi/ansi_sgr.json',
+  'cards/actions.json',
   'frames/terminal_frames.json',
   'frames/autoscan_frames.json',
   'frames/chat_frames.json',
@@ -142,7 +141,6 @@ export const COVERED_FIXTURES: readonly string[] = [
 
 /** Fixture files no TypeScript test reads yet, each with the milestone that will. */
 export const DEFERRED_FIXTURES: Readonly<Record<string, string>> = {
-  'cards/actions.json': OWNER.cards,
   // REST-only: the wizard fetches templates when it opens; no socket carries them.
   'dto/agent/AntigravityUseForRequest.json': OWNER.generated,
   'dto/agent/AutoScanTemplatesResponse.json': OWNER.generated,

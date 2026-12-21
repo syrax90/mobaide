@@ -35,6 +35,8 @@ const api = vi.hoisted(
     requests: CreateSessionRequest[];
     create: (request: CreateSessionRequest) => Promise<SessionResponse>;
     worktreeBases: () => Promise<WorktreeBases>;
+    /** The agent's `GET /api/version` body; null keeps the default probe below. */
+    capabilities: unknown;
   } => ({
     workspaces: [],
     workspaceLists: 0,
@@ -42,6 +44,7 @@ const api = vi.hoisted(
     requests: [],
     create: () => Promise.reject(new Error('createSession is not stubbed')),
     worktreeBases: () => Promise.reject(new Error('listWorktreeBases is not stubbed')),
+    capabilities: null,
   }),
 );
 
@@ -91,7 +94,10 @@ vi.mock('../../../api/agentCapabilities', async () => {
       git: { worktree_base: true },
     },
   });
-  return { fetchAgentCapabilities: () => Promise.resolve(info) };
+  return {
+    fetchAgentCapabilities: () =>
+      Promise.resolve(api.capabilities === null ? info : agentVersionSchema.parse(api.capabilities)),
+  };
 });
 
 vi.mock('../../../api/gitRepository', async (importOriginal) => {
@@ -151,6 +157,7 @@ const CLAUDE_AT_DEFAULTS = {
   focusMode: true,
   terminalUi: false,
   codeMode: false,
+  richAnswers: false,
 };
 
 const workspace = (name: string): WorkspaceInfo =>
@@ -248,6 +255,7 @@ beforeEach(() => {
   api.requests.length = 0;
   api.create = () => Promise.resolve(session('s-new'));
   api.worktreeBases = () => Promise.reject(new Error('listWorktreeBases is not stubbed'));
+  api.capabilities = null;
   visited.length = 0;
   // setState writes back through the persist middleware, so reset the
   // in-memory singleton first and clear storage after.
@@ -645,5 +653,63 @@ describe('NewSession capability probe', () => {
     await waitFor(() => {
       expect(client.getQueryData(key)).toBeUndefined();
     });
+  });
+});
+
+describe('NewSession — Rich answers', () => {
+  const RICH_AGENT = {
+    name: 'agent-1',
+    server_version: '1.0.0',
+    protocol_versions: [8],
+    min_client_version: 1,
+    capabilities: {
+      cli: { claude: { available: true } },
+      git: { worktree_base: true },
+      chat: { claude: { resume: true, rich_answers: true } },
+    },
+  };
+
+  function seedServerInfo(richAnswers: boolean): void {
+    client.setQueryData(queryKeys.serverInfo(), {
+      serverVersion: '1.0.0',
+      protocolVersions: [8],
+      minClientVersion: 1,
+      googleClientId: null,
+      appleWebClientId: null,
+      richAnswers,
+    });
+  }
+
+  it('sends rich_answers with a chat launch the user turned it on for, and remembers the choice', async () => {
+    api.capabilities = RICH_AGENT;
+    seedServerInfo(true);
+
+    await renderWizard('?step=config&mode=claude&workspace=alpha');
+    fireEvent.click(await screen.findByLabelText('Rich answers (beta)'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create session' }));
+
+    await waitFor(() => {
+      expect(currentPath()).toBe('/agents/agent-1/sessions/s-new');
+    });
+    expect(api.requests[0]).toMatchObject({ ui: 'chat', rich_answers: true });
+    expect(persistedPrefs().claude).toMatchObject({ richAnswers: true });
+  });
+
+  it('offers nothing and sends no field while the central server turns cards off', async () => {
+    api.capabilities = RICH_AGENT;
+    seedServerInfo(false);
+    await seedPrefs({ claude: { ...CLAUDE_AT_DEFAULTS, richAnswers: true } });
+
+    await renderWizard('?step=config&mode=claude&workspace=alpha');
+    // Shown once the agent's chat capability is in: the probe has answered.
+    await screen.findByRole('button', { name: 'Continue a session…' });
+    expect(screen.queryByLabelText('Rich answers (beta)')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Create session' }));
+
+    await waitFor(() => {
+      expect(currentPath()).toBe('/agents/agent-1/sessions/s-new');
+    });
+    expect(api.requests[0]?.ui).toBe('chat');
+    expect(api.requests[0] !== undefined && Object.hasOwn(api.requests[0], 'rich_answers')).toBe(false);
   });
 });

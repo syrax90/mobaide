@@ -392,6 +392,10 @@ Requests are re-parsed through `createSessionRequestSchema` (a
 `z.strictObject`) and typed as the *generated* request, whose booleans are
 required — so a dropped flag is a compile error rather than a silent escalation.
 
+The Claude Code and Codex buckets also keep `richAnswers`, the "Rich answers
+(beta)" check box. The Auto Scan bucket never uses it. See "Rich answers
+(cards)" below for when the wizard shows it and what it sends.
+
 ### Recent custom paths
 
 **Recent custom paths** (CLA-256) mirror the mobile stores exactly: up to 5
@@ -494,6 +498,48 @@ Custom agent types are listed, launched, created and deleted here; editing
 is CLA-231. Types are read from the agent (`/api/custom-agent-types`, `custom_agent_types.changed`). A launch sends only `cli: "custom_<id>"` — the agent resolves the
 command from its own list. The Auto Scan branch posts to `/api/autoscan/start` and
 returns to the list; its monitor screen is WEB-10. Agents with `capabilities.autoscan` get the source-and-agent wizard step described in [features.md](features.md#auto-scan-mode). Older agents keep the Linear + Claude panel.
+
+### Rich answers (cards)
+
+The contract is in PROTOCOL.md, "Delta 2026-12-21: Rich answers (cards)". The
+user-facing rules are in [features.md](features.md) ("Rich answers").
+
+**The toggle.** The config step shows "Rich answers (beta)" for a Claude Code
+or Codex chat only. Two flags must both be `true`: the agent's
+`capabilities.chat.<kind>.rich_answers` (`chatRichAnswers`) and the central
+server's `capabilities.rich_answers` (`ServerInfo.richAnswers`, the kill
+switch). The check box is off by default and is remembered per kind. Create
+and resume requests carry `rich_answers: true` only when the toggle shows and
+is on; otherwise the key is absent.
+
+**Decoding.** `chat/cards/cardModel.ts` checks the item's `card` again with
+the agent's limits (version, catalog, 32 KB, 60 blocks, 4 buttons, 8000
+characters, one-line labels, no control characters). A card that fails a
+card-level check, or that names an unknown block type, decodes to `undefined`.
+The row then shows the item's text version, as a plain tool row does. A block
+that fails its own check is left out, with the blocks under it, as on Android
+and iOS. A missing child, a second parent and a cycle leave out only that
+child. A tap sends only the inputs that are drawn. Unknown keys are ignored,
+and an unknown `variant`, `tone` or `level` takes its default.
+
+**Drawing.** `routes/chat/cards/RichCardView.tsx` draws the tree from `root`
+as text only: Markdown with links drawn as plain text, no HTML, no images, no
+`Icon.svgPath`. Icons are the 20 bundled pixel glyphs. Card text uses
+`--font-body`. "Show as text" shows the text version with a Copy button. The
+code lives in the lazily loaded chat chunk.
+
+**A tap.** `actionMessage` builds the message (the golden cases are
+`tests/protocol_fixtures/cards/actions.json`). The row sends it with
+`ChatSessionModel.prompt`, so it queues like a typed message while a turn
+runs. The card's controls then turn off in this view only, and nothing is
+stored: they are on again when the chat screen opens again. A failed send turns
+them on again and shows a toast. A tap that was queued (`data: {queued, queue_id}`)
+and that the user then removes from the queue in this view turns them on
+again too (`ChatScreen` keeps the removed queue ids).
+
+**Steps.** A tool item with a card is part of the answer. The focus view never
+folds it into a steps row, and the client cap does not drop it as a finished
+step.
 
 ## Agents and pairing (WEB-08)
 
