@@ -71,7 +71,21 @@ BAD_BLOCK_PROMPT = (
     "to \"Map\" exactly, so that I can see the error message of the tool. "
     "Then tell me what the error was."
 )
-PLAIN_PROMPT = "What is 2 + 2? Answer in one sentence."
+# These do not name the tool: the guide alone must make the model use it, or
+# leave it alone. A user does not know that cards have to be asked for.
+UNASKED_CARD_PROMPTS = {
+    "results": (
+        "My unit test run just ended: 128 passed, 2 failed (test_login and test_logout), "
+        "3 skipped, in 41 seconds. Give me a summary of the run."
+    ),
+    "options": (
+        "Suggest three names for a command line tool that renames photos by date. I will pick one."
+    ),
+}
+NO_CARD_PROMPTS = {
+    "plain question": "What is 2 + 2? Answer in one sentence.",
+    "explanation": "What does git rebase do? Explain it in a short paragraph.",
+}
 
 # Claude Code's tools that write, run commands, fetch or start other agents.
 CLAUDE_DISALLOWED_TOOLS = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"]
@@ -420,17 +434,25 @@ def _only_card_calls(chat: RealChat, turn: Turn) -> dict[str, Any]:
     }
 
 
-async def test_model_shows_a_valid_card(run: Callable[..., Awaitable[None]]) -> None:
-    def check(chat: RealChat, turn: Turn) -> dict[str, Any]:
-        facts = _only_card_calls(chat, turn)
-        done = [call for call in _card_calls(chat, turn) if call.get("status") == "completed"]
-        assert done, f"no show_card call completed: {[c.get('status') for c in turn.tools.values()]}"
-        checked = check_show_card(chat.card_input(done[-1]))
-        assert checked.ok, f"the final input does not pass the checker: {checked.errors}"
-        assert ACCEPTED_TEXT in _result_text(done[-1])
-        return facts
+def _shows_a_valid_card(chat: RealChat, turn: Turn) -> dict[str, Any]:
+    facts = _only_card_calls(chat, turn)
+    done = [call for call in _card_calls(chat, turn) if call.get("status") == "completed"]
+    assert done, f"no show_card call completed: {[c.get('status') for c in turn.tools.values()]}"
+    checked = check_show_card(chat.card_input(done[-1]))
+    assert checked.ok, f"the final input does not pass the checker: {checked.errors}"
+    assert ACCEPTED_TEXT in _result_text(done[-1])
+    return facts
 
-    await run("card", CARD_PROMPT, check)
+
+async def test_model_shows_a_valid_card(run: Callable[..., Awaitable[None]]) -> None:
+    await run("card", CARD_PROMPT, _shows_a_valid_card)
+
+
+@pytest.mark.parametrize("name", UNASKED_CARD_PROMPTS)
+async def test_model_shows_a_card_without_being_asked(
+    run: Callable[..., Awaitable[None]], name: str
+) -> None:
+    await run(f"unasked: {name}", UNASKED_CARD_PROMPTS[name], _shows_a_valid_card)
 
 
 async def test_unknown_block_comes_back_as_an_error(run: Callable[..., Awaitable[None]]) -> None:
@@ -445,14 +467,15 @@ async def test_unknown_block_comes_back_as_an_error(run: Callable[..., Awaitable
     await run("unknown block", BAD_BLOCK_PROMPT, check)
 
 
-async def test_plain_question_runs_no_other_tool(run: Callable[..., Awaitable[None]]) -> None:
-    """Whether the model leaves the tool alone is reported, not required."""
-
+@pytest.mark.parametrize("name", NO_CARD_PROMPTS)
+async def test_simple_question_gets_no_card(run: Callable[..., Awaitable[None]], name: str) -> None:
     def check(chat: RealChat, turn: Turn) -> dict[str, Any]:
         assert turn.answer.strip(), "no answer text"
-        return _only_card_calls(chat, turn)
+        facts = _only_card_calls(chat, turn)
+        assert not facts["card_calls"], "a card for a simple question"
+        return facts
 
-    await run("plain question", PLAIN_PROMPT, check)
+    await run(name, NO_CARD_PROMPTS[name], check)
 
 
 async def test_claude_plan_mode_is_reported(run: Callable[..., Awaitable[None]], launch: Any) -> None:
