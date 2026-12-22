@@ -195,8 +195,9 @@ def _agent_options(cli: str, options: Mapping[str, object] | None, prompt: str):
     values = {key: value for key, value in chosen.items() if key in allowed}
     if "add_dirs" in values:
         values["add_dirs"] = tuple(values["add_dirs"])  # type: ignore[arg-type]
-    if option_type is AntigravityOptions:
-        # The Gemini API key's ``auto_scan`` switch picks the login.
+    if option_type in (AntigravityOptions, CopilotOptions):
+        # Antigravity: the Gemini API key's ``auto_scan`` switch picks the
+        # login. Copilot: read-only shell commands are not auto-approved.
         values["auto_scan"] = True
     return option_type(**values, initial_prompt=prompt)
 

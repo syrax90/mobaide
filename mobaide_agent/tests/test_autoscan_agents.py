@@ -1053,6 +1053,30 @@ async def test_a_chat_scan_opens_each_issue_in_the_chat_view_in_its_worktree(
 
 
 @pytest.mark.parametrize(
+    ("agent_options", "allow_all"),
+    [
+        pytest.param(None, True, id="default-allow-all"),
+        pytest.param({"allow_all": False, "auto_scan": False}, False, id="allow-all-off"),
+    ],
+)
+async def test_a_copilot_chat_scan_is_marked_whatever_options_it_was_started_with(
+    tmp_path, agent_options, allow_all,
+):
+    """Without the mark, Copilot runs read-only shell commands unasked on
+    untrusted issue text."""
+    inst, _, sessions = _instance(
+        tmp_path, cli="copilot", launcher=CopilotLauncher(), source=_FakeSource([_issue()]),
+        agent_options=agent_options, ui="chat",
+    )
+
+    await inst._scan_once()
+
+    [config] = sessions.configs
+    assert config.copilot_options.auto_scan is True
+    assert config.copilot_options.allow_all is allow_all
+
+
+@pytest.mark.parametrize(
     ("source_kind", "gh_installed", "appended"),
     [("github", True, True), ("github", False, False), ("linear", True, False)],
     ids=["github", "github-gh-missing", "linear"],

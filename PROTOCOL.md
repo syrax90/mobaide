@@ -1914,6 +1914,27 @@ No version change: one additive flag in ``capabilities.chat``, and one refusal r
 * Continue sends the toggle as it stands, as for Pi and OpenCode: with Code Mode on it also checks the version, and a New conversation in that chat starts in Code Mode.
 * Clients send ``code_mode: true`` with ``ui: "chat"`` (new session, Continue, Auto Scan) only when ``capabilities.chat.claude.code_mode`` is ``true``, and show the Claude Code Mode toggle in the chat view only then. An old agent answers ``422`` to a session start and ignores the field in an Auto Scan start.
 
+### Delta 2026-12-22: read-only shell commands and Send now in Copilot chats
+
+No version change and no wire change between the clients and the agent. Only what the agent sends to ``copilot --acp`` changes.
+
+| Chat | ``clientCapabilities._meta["github.com/copilot"]`` in ``initialize`` |
+|---|---|
+| Started by a user (new, Continue) | ``events`` (Delta 2026-11-21) and ``approveReadOnlyShellCommands: true`` |
+| Started by Auto Scan | ``events`` only, with allow-all on or off |
+
+* Copilot CLI 1.0.127+ asks before each shell command that only reads (``ls``, ``git status``), unless the client opts in with this key. The request has ``_meta["github.com/copilot"].readOnly: true`` and the options ``allow_once`` and ``reject_once``. With the key, Copilot runs these commands without a request, as its terminal does. Commands that write still ask. Measured on 1.0.129, also with ``--sandbox``.
+* A restart of a chat sends the same ``_meta`` as its first start.
+* Copilot reads the key once, in ``initialize``, and 1.0.129 repeats its value in the result's ``_meta``. Older versions ignore the key (measured on 1.0.106 and 1.0.126) and never ask for these commands.
+* An Auto Scan runs unattended on issue text, and a read-only command can put secrets into the model context. So with allow-all off, its chats still ask. No client field sets this.
+* Copilot CLI 1.0.125+ advertises ``_meta.steering``, so the state key ``steering`` is ``true`` and clients offer **Send now** (measured on 1.0.129):
+
+| State of the chat | What **Send now** does |
+|---|---|
+| A running turn | ``_session/steering`` answers ``injected``. The turn goes on with the message. |
+| ``background: "waiting"`` (an attached shell holds the prompt) | ``injected``. Copilot answers the message at once. The shell keeps running, and the prompt is not cancelled. |
+| A turn Copilot started by itself | ``_session/steering`` would answer ``promptRequired``, so the message goes out as a ``session/prompt``. Copilot then cancels the command that runs, says "Info: Operation cancelled by user", and goes on with the message. |
+
 ## proto-v7 (superseded by proto-v8)
 
 ### Version constants and rollout order
@@ -2480,12 +2501,12 @@ These three agents can finish work after their `session/prompt` answer, or hold 
 | Agent | Signal (opted in with `clientCapabilities._meta` in `initialize`) | Effect |
 |-------|------|--------|
 | OpenCode 2.3+ | `{"opencode/child-session-updates": true}`. `opencode/session/child_update` notifications: `type: "status"` (`created`, `running` → in flight; `completed`, `failed`, `interrupted` → ended) and `type: "update"` (the subagent's own update) | While a subagent is in flight and `status` is `ready`: `background: "working"`, session `activity` `working`, and the finished turn's `turn_finished` waits. When the last one ends, the parent's woken turn alerts at its end, or the alert comes after 20 s when no turn follows. Of the subagent's updates, only `tool_call` and `tool_call_update` show, as tool items with id `<child id>:<tool call id>` and the subagent's title before the tool title. With the opt-in, OpenCode no longer sends them in the parent stream. An older OpenCode ignores the key. |
-| GitHub Copilot | `{"github.com/copilot": {"events": ["assistant.turn_start", "assistant.idle", "session.idle"]}}`. `github.com/copilot/sessionEvent` notifications; events with `agentId` (a subagent's) are ignored | `assistant.idle` (not `aborted`) during a turn: `background: "waiting"` and `activity` `waiting` while `status` stays `running`, until the next `assistant.turn_start` or the turn's end. With no turn running, `assistant.turn_start` starts a self-started turn, and `session.idle` ends it with `turn_finished`. |
+| GitHub Copilot | `{"github.com/copilot": {"events": ["assistant.turn_start", "assistant.idle", "session.idle"]}}` (a chat that a user starts also sends `approveReadOnlyShellCommands`, Delta 2026-12-22). `github.com/copilot/sessionEvent` notifications; events with `agentId` (a subagent's) are ignored | `assistant.idle` (not `aborted`) during a turn: `background: "waiting"` and `activity` `waiting` while `status` stays `running`, until the next `assistant.turn_start` or the turn's end. With no turn running, `assistant.turn_start` starts a self-started turn, and `session.idle` ends it with `turn_finished`. |
 | Antigravity 1.5.10+ | None (agy sends no busy marker) | The fallback below. |
 
 * Fallback for all three: a content update (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`) that comes while `status` is `ready` starts a self-started turn: `status: "running"` with no "Message sent from another app" notice, queued messages wait, and `cancel` sends `session/cancel` and ends it with no alert. It does not start within 1 s of a prompt's answer, during `loading`, or from metadata updates. The turn ends with `turn_finished` after 20 s with no content update, no open request and no tool call of the turn still `pending` or `in_progress`. A turn that Copilot opened with `assistant.turn_start` ends at its `session.idle` instead. Either way, 10 minutes with no content update and no open request end the turn, even with a tool still running.
 * An OpenCode child status other than the five above counts as an end.
-* Copilot: a second `session/prompt` while the first waits on an attached shell makes Copilot answer the first one `cancelled` (measured on 1.0.112). So queued messages still wait for the prompt's answer.
+* Copilot: a second `session/prompt` while the first waits on an attached shell makes Copilot answer the first one `cancelled` (measured on 1.0.112). So queued messages still wait for the prompt's answer. **Send now** (Copilot 1.0.125+) does not have this limit: see Delta 2026-12-22.
 * Clients: the chat header shows "Background task" in place of "Working" while `status` is `running` and `background` is `"waiting"`. Older clients keep showing "Working".
 
 ### Delta 2026-11-16: chat state `background`

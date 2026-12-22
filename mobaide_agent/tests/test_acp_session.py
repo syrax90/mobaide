@@ -65,7 +65,11 @@ from mobaide.acp.install import AdapterInstallError
 from mobaide.acp.presence import ConversationPresence
 from mobaide.acp.rpc import AcpConnection, AcpRpcError
 from mobaide.acp.session import ChatSession
-from mobaide.acp.wake import COPILOT_CLIENT_META, OPENCODE_CLIENT_META
+from mobaide.acp.wake import (
+    COPILOT_CLIENT_META,
+    COPILOT_USER_CLIENT_META,
+    OPENCODE_CLIENT_META,
+)
 from mobaide.core.antigravity_auth import GEMINI_AUTH_METHOD, GEMINI_KEY_ENV, AcpKeyAuth
 from mobaide.core.attention_dedupe import SharedTurnDedupe, real_cwd
 from mobaide.core.attention_gate import AttentionGate, HookKind
@@ -3709,6 +3713,66 @@ class TestCopilotChat:
             for p in ev["item"]["content"]
         ]
         assert not any("shellId" in text for text in sent), sent
+
+    async def test_a_read_only_command_runs_unasked_in_a_chat_the_user_started(self, open_chat):
+        m = await open_chat(
+            argv=fake_agent_argv("copilot"), client_meta=COPILOT_USER_CLIENT_META
+        )
+
+        await m.command("prompt", text="readonly")
+        await m.until(_turn_done(m, "The working tree is clean."))
+
+        assert not _asked(m.frames)
+        assert "awaiting_permission" not in m.attention
+
+        # Copilot reads the opt-in once per process, so a restart sends it again.
+        await m.command("prompt", text="crash")
+        await m.until(lambda: m.status == "error")
+        assert (await m.command("restart"))["ok"] is True
+        await m.until(lambda: m.status == "ready")
+        answered = m.texts("agent").count("The working tree is clean.")
+        await m.command("prompt", text="readonly again")
+        await m.until(
+            lambda: m.status == "ready"
+            and m.texts("agent").count("The working tree is clean.") == answered + 1
+        )
+        assert not _asked(m.frames)
+
+        # A command that writes still asks.
+        await m.command("prompt", text="permission")
+        await m.until(lambda: bool(m.state.get("requests")))
+
+    async def test_a_read_only_command_asks_in_an_auto_scan_chat(self, open_chat):
+        m = await open_chat(argv=fake_agent_argv("copilot"), client_meta=COPILOT_CLIENT_META)
+
+        await m.command("prompt", text="readonly")
+        await m.until(lambda: "awaiting_permission" in m.attention and bool(m.state["requests"]))
+        [request] = m.state["requests"]
+        assert [o["id"] for o in request["options"]] == ["allow_once", "reject_once"]
+
+        await m.command("respond", request_id=request["id"], option_id="allow_once")
+        await m.until(_turn_done(m, "The working tree is clean."))
+
+    async def test_send_now_joins_a_turn_that_waits_on_a_background_shell(self, open_chat):
+        """A second prompt would make Copilot cancel the waiting one."""
+        m = await open_chat(
+            argv=fake_agent_argv("copilot"),
+            wakes_after_turn=True,
+            client_meta=COPILOT_USER_CLIENT_META,
+        )
+        await m.command("prompt", text="background")
+        await m.until(lambda: m.state.get("background") == "waiting")
+        queued = await m.command("prompt", text="also check the README")
+
+        steered = await m.command("steer", queue_id=queued["data"]["queue_id"])
+
+        assert steered["data"] == {"steered": True}
+        await m.until(lambda: m.status == "ready" and _says(m, "The background tests passed."))
+        assert _says(m, "(Noted mid-turn: also check the README)")
+        assert m.texts("user") == ["background", "also check the README"]
+        assert m.state["queue"] == []
+        # A cancelled turn would leave its mark in the timeline.
+        assert m.of_type("turn_end") == []
 
 
 class TestJunieChat:

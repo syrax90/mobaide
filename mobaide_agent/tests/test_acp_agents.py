@@ -1456,6 +1456,23 @@ class TestCopilotPrepare:
         # The stored-session list runs without the flag.
         assert (await spec.catalog_plan()).argv == ["/opt/copilot/bin/copilot", "--acp"]
 
+    async def test_only_a_chat_a_user_starts_auto_approves_read_only_commands(self, tmp_path):
+        """An Auto Scan chat runs unattended on untrusted issue text, so
+        Copilot must keep asking there before ``cat`` or ``env``."""
+        spec = CopilotChatSpec(FakeCopilotLauncher())
+        target = AdHocLaunch(cwd=str(tmp_path))
+
+        user = await spec.prepare(target, CopilotOptions())
+        scan = await spec.prepare(target, CopilotOptions(auto_scan=True))
+        user_again = await spec.prepare(target, CopilotOptions())
+
+        user_meta = dict(user.client_meta["github.com/copilot"])
+        assert user_meta.pop("approveReadOnlyShellCommands") is True
+        # Both keep the events that background work depends on.
+        assert user_meta["events"]
+        assert scan.client_meta == {"github.com/copilot": user_meta}
+        assert user_again.client_meta == user.client_meta
+
     @pytest.mark.parametrize(
         "make_spec",
         [

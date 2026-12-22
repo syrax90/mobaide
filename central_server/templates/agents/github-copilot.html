@@ -20,7 +20,10 @@
   The mode chip offers Agent, Plan and Autopilot. A model chip and an effort
   chip appear when your Copilot plan offers more than the Auto model. While a
   background shell still runs after the answer, the header shows
-  <strong>Background task</strong> with the time it has run.
+  <strong>Background task</strong> with the time it has run. In a chat you
+  start, shell commands that only read, such as <code>ls</code> and
+  <code>git status</code>, run without an approval card, as in Copilot's own
+  terminal.
 {% endblock %}
 
 {% block voice_cleanup %}Copilot's default model{% endblock %}
@@ -65,7 +68,7 @@
   </div>
   <div class="spec-row">
     <dt>In the chat</dt>
-    <dd>Agent, Plan and Autopilot modes, model and effort chips, approval cards with Copilot's own options, slash-command suggestions and prompt templates.</dd>
+    <dd>Agent, Plan and Autopilot modes, model and effort chips, approval cards with Copilot's own options, slash-command suggestions, prompt templates and, with Copilot CLI 1.0.125 or later, <strong>Send now</strong> to steer with a queued message.</dd>
   </div>
   <div class="spec-row">
     <dt>Sign-in</dt>
