@@ -96,6 +96,9 @@ class CopilotOptions:
     base_branch: str | None = None
     # First message, sent with ``--interactive`` (Auto Scan only).
     initial_prompt: str | None = None
+    # Set by Auto Scan, never by a client: its chats keep asking before
+    # read-only shell commands when ``allow_all`` is off.
+    auto_scan: bool = False
 
 
 class CopilotLauncher:

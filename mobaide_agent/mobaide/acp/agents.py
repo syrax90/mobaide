@@ -51,7 +51,7 @@ from . import normalize as nz
 from .install import INSTALL_POOL, PROBE_POOL, AdapterInstaller, NpmAdapter
 from .presence import ConversationPresence, default_app_data_dir
 from .signin import SignInMethod, run_secret_login
-from .wake import COPILOT_CLIENT_META, OPENCODE_CLIENT_META
+from .wake import COPILOT_CLIENT_META, COPILOT_USER_CLIENT_META, OPENCODE_CLIENT_META
 from .trust import (
     AntigravityFolderTrust,
     ClaudeFolderTrust,
@@ -1484,7 +1484,7 @@ class CopilotChatSpec(_ChatSpecBase):
             sign_in=copilot_sign_in_methods(
                 None if fake else self._copilot_bin(), env, fake=fake
             ),
-            client_meta=COPILOT_CLIENT_META,
+            client_meta=COPILOT_CLIENT_META if options.auto_scan else COPILOT_USER_CLIENT_META,
             wakes_after_turn=True,
         )
 
