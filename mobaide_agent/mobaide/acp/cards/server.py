@@ -31,9 +31,9 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 # without it the model does not know of the card tool. Codex cuts the text at
 # about 250 characters.
 INSTRUCTIONS = (
-    f"The {cat.TOOL_NAME} tool shows the user a card in the Mobaide app, next to your answer: "
-    "options to choose from, a result summary, a checklist or a short form. "
-    "Read the description of the tool before the first call."
+    f"Call {cat.TOOL_NAME} without being asked when your answer has results with numbers "
+    "(a test run, a build), 2-5 options to pick from (names, plans, next steps), a checklist "
+    "or a short form. It shows a card in the Mobaide app. Read its description first."
 )
 SERVER_INFO = {
     "name": "mobaide-cards",

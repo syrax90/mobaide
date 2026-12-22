@@ -64,7 +64,12 @@ MAX_DESCRIPTION = 4096
 DESCRIPTION = f"""\
 Show the user one card: a small native UI in the Mobaide app, next to your answer.
 
-Use a card for: 2-5 options to choose from, a result summary with numbers, a checklist, or a short form.
+Call this tool without being asked when your answer does one of these:
+- It reports results with numbers, like a test run, a build or a benchmark. Also when all is well and the answer is short.
+- It offers 2-5 options to pick from, like names, plans or next steps. Do not end with "Which one do you pick?" in text only: put the options in a card.
+- It gives a checklist, or needs a few short values from the user.
+Call it when you have the facts, before you write the final answer.
+Do not use a card for other answers, like a simple question, an explanation or a plain report of a code change.
 Do not use a card for an approval or for a question that blocks your work: ask those the normal way.
 Keep the main answer in normal text. Show at most one card per answer.
 Always give "text": the card as plain text, complete without the card.
