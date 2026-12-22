@@ -93,6 +93,32 @@ def _resolve_claude_binary(override: str | None = None) -> str:
     )
 
 
+def claude_executable(claude_bin: str) -> str | None:
+    """The file that a program without a shell can run for ``claude_bin``.
+
+    On Windows, Node.js refuses to spawn a batch file, so npm's ``claude.cmd``
+    maps to the ``bin\\claude.exe`` of its own install. None for a batch file
+    with no such executable: another wrapper may set up an environment or run
+    a different CLI. Any other path comes back unchanged.
+    """
+    if sys.platform != "win32" or not claude_bin.lower().endswith((".cmd", ".bat")):
+        return claude_bin
+    shim = Path(claude_bin)
+    if shim.name.lower() != "claude.cmd":
+        return None
+    # A global install, then a project's ``node_modules\.bin``.
+    for modules in (shim.parent / "node_modules", shim.parent.parent):
+        exe = modules / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+        try:
+            with exe.open("rb") as file:
+                # A text placeholder stays here when npm skipped the install script.
+                if file.read(2) == b"MZ":
+                    return str(exe)
+        except OSError:
+            continue
+    return None
+
+
 @dataclass(frozen=True)
 class ClaudeOptions:
     """Options that mirror the flags handled by ``Start-StandardMode`` /

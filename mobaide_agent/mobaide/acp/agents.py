@@ -30,7 +30,11 @@ from mobaide.core.antigravity_auth import (
     GeminiKeyError,
 )
 from mobaide.core.codex_auth import codex_login_with_api_key, sanitize_codex_output
-from mobaide.core.claude_launcher import CLAUDE_SESSION_PRESET_ENV, CODE_MODE_ENV
+from mobaide.core.claude_launcher import (
+    CLAUDE_SESSION_PRESET_ENV,
+    CODE_MODE_ENV,
+    claude_executable,
+)
 from mobaide.core.hook_settings import HOOK_TOKEN_ENV
 from mobaide.core.host_path import which_first
 from mobaide.core.pi_launcher import PI_CODE_MODE_ARGS
@@ -106,6 +110,14 @@ PI_ACP_COMMAND_ENV = "MOBAIDE_ACP_PI_COMMAND"
 REAL_IN_TEST_ENV = "MOBAIDE_ACP_REAL"
 AVAILABILITY_TTL = 30.0
 NODE_HINT = "The chat view needs Node.js 22 or later on the PC."
+# npm 12 skips install scripts unless they are allowed by name.
+CLAUDE_BATCH_FILE_HINT = (
+    "The chat view cannot start Claude Code from {path}: it is a batch file, and "
+    "no working claude.exe was found for it. On the PC, run `npm install -g "
+    "@anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code`, then try "
+    "again. Or set MOBAIDE_CLAUDE_BIN in the agent's .env file to the full path of a "
+    "claude.exe and restart the agent."
+)
 AGY_HINT = (
     "The chat view needs an Antigravity CLI with ACP support. "
     "Run `agy update` on the PC, then try again."
@@ -944,9 +956,19 @@ class ClaudeChatSpec(_AdapterSpec):
         env.setdefault(CLAUDE_ARTIFACT_ENV, "1")
         claude_bin = self._claude_bin()
         if claude_bin and "CLAUDE_CODE_EXECUTABLE" not in os.environ:
-            env["CLAUDE_CODE_EXECUTABLE"] = claude_bin
+            env["CLAUDE_CODE_EXECUTABLE"] = self._adapter_claude(claude_bin)
             prepend_path_dir(env, os.path.dirname(claude_bin))
         return self._with_bin_dir(env)
+
+    def _adapter_claude(self, claude_bin: str) -> str:
+        executable = claude_executable(claude_bin)
+        if executable is not None:
+            return executable
+        if self.uses_fake_agent():  # it never runs the CLI
+            return claude_bin
+        raise ChatAgentUnavailableError(
+            self.kind, CLAUDE_BATCH_FILE_HINT.format(path=claude_bin)
+        )
 
     async def catalog_plan(self) -> ChatLaunchPlan:
         env = self._adapter_env(os.environ)
@@ -956,7 +978,8 @@ class ClaudeChatSpec(_AdapterSpec):
         return ChatLaunchPlan(argv=argv, env=env, cwd=home, process_cwd=home)
 
     async def prepare(self, target: LaunchTarget, options: ClaudeOptions) -> ChatLaunchPlan:
-        self._launch(os.environ)  # fail before the launcher creates a worktree
+        # Fail before the launcher creates a worktree.
+        self._launch(self._adapter_env(os.environ))
         fake = self.uses_fake_agent()
         if options.code_mode and not fake:
             await self._launcher.check_code_mode(target, chat=True)

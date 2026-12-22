@@ -19,6 +19,7 @@ from mobaide.core.claude_launcher import (
     ClaudeBinaryNotFoundError,
     ClaudeLauncher,
     ClaudeOptions,
+    claude_executable,
 )
 from mobaide.core.workspaces_config import WorkspaceConfig
 
@@ -354,3 +355,47 @@ def test_windows_resolver_uses_fallback_when_path_misses(
     resolved = _REAL_RESOLVER()
 
     assert os.path.normcase(resolved) == os.path.normcase(str(fake))
+
+
+_NPM_EXE = "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+
+
+@pytest.mark.parametrize(
+    ("shim", "exe_content", "mapped"),
+    [
+        ("npm prefix/claude.cmd", b"MZ\x90\x00", True),
+        ("npm prefix/node_modules/.bin/claude.cmd", b"MZ\x90\x00", True),
+        ("npm prefix/Claude.CMD", b"MZ\x90\x00", True),
+        ("npm prefix/claude.cmd", b"echo native binary not installed", False),
+        ("npm prefix/claude.cmd", None, False),
+        ("npm prefix/my-claude.cmd", b"MZ\x90\x00", False),
+        ("npm prefix/claude.bat", b"MZ\x90\x00", False),
+    ],
+    ids=[
+        "global", "project-local", "mixed-case", "placeholder", "no-exe",
+        "other-wrapper", "bat",
+    ],
+)
+def test_windows_batch_file_maps_only_to_the_real_exe_of_its_npm_install(
+    monkeypatch, tmp_path, shim, exe_content, mapped
+):
+    monkeypatch.setattr(sys, "platform", "win32")
+    exe = tmp_path / "npm prefix" / _NPM_EXE
+    if exe_content is not None:
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(exe_content)
+
+    assert claude_executable(str(tmp_path / shim)) == (str(exe) if mapped else None)
+
+
+@pytest.mark.parametrize(
+    ("platform", "name"),
+    [("win32", "claude.exe"), ("linux", "claude.cmd"), ("darwin", "claude")],
+)
+def test_a_path_that_can_be_spawned_is_not_mapped(monkeypatch, tmp_path, platform, name):
+    monkeypatch.setattr(sys, "platform", platform)
+    exe = tmp_path / _NPM_EXE
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"MZ\x90\x00")
+
+    assert claude_executable(str(tmp_path / name)) == str(tmp_path / name)
