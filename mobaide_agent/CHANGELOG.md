@@ -1,5 +1,24 @@
 # mobaide_agent Changelog
 
+## [0.3.51](https://github.com/syrax90/mobaide/compare/agent-v0.3.50...agent-v0.3.51) (2026-12-22)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Refresh button to the base branch picker ([#1193](https://github.com/syrax90/mobaide/issues/1193)) ([b858a8a](https://github.com/syrax90/mobaide/commit/b858a8a3e8a20f54d0a7484f6e515a3df21b137e))
+* **agent,server,android,ios,web:** run Claude Code Mode in chat sessions ([#1192](https://github.com/syrax90/mobaide/issues/1192)) ([4908b58](https://github.com/syrax90/mobaide/commit/4908b58ba5d4f48334c37a04e78287b44a6cf8be))
+* **agent:** continue Codex and OpenCode chats when the usage limit resets ([#1228](https://github.com/syrax90/mobaide/issues/1228)) ([57e5f87](https://github.com/syrax90/mobaide/commit/57e5f87505132a930d902cdd560eac3f7df72de9))
+* **agent:** move the Windows agent to the managed Python ([#1051](https://github.com/syrax90/mobaide/issues/1051)) ([#1145](https://github.com/syrax90/mobaide/issues/1145)) ([2228657](https://github.com/syrax90/mobaide/commit/2228657cf9d24b542feeebea122dc2fe92879ee8))
+
+
+### Bug Fixes
+
+* **agent:** delete saved settings and the Gemini key on uninstall, and restart a start-limited Linux service on reinstall ([#1182](https://github.com/syrax90/mobaide/issues/1182)) ([9001b18](https://github.com/syrax90/mobaide/commit/9001b1846ef7282656202753cc26dafc8acd2085))
+* **agent:** keep Code Mode in a fork of a Claude Code Mode chat ([#1194](https://github.com/syrax90/mobaide/issues/1194)) ([256560e](https://github.com/syrax90/mobaide/commit/256560ec1c9458ff725de84bac51ef258b88e43a))
+* **agent:** send plaintext replays whole, keep Auto Scan worktrees that a session uses, and list npm Codex models under a service PATH ([#1185](https://github.com/syrax90/mobaide/issues/1185)) ([9f28376](https://github.com/syrax90/mobaide/commit/9f283765c74598e1b51def6d46b4b77a8d5bc1e6))
+* **agent:** start Claude chats on Windows when npm installed Claude Code ([#1222](https://github.com/syrax90/mobaide/issues/1222)) ([bd30054](https://github.com/syrax90/mobaide/commit/bd3005410704f3ea695f5e1c898c26e9ed3a3a92))
+* **agent:** stop asking before read-only shell commands in Copilot chats ([#1221](https://github.com/syrax90/mobaide/issues/1221)) ([43f663d](https://github.com/syrax90/mobaide/commit/43f663dcf48b702422ee99407363278956ab3c76))
+
 ## [0.3.50](https://github.com/syrax90/mobaide/compare/agent-v0.3.49...agent-v0.3.50) (2026-12-19)
 
 

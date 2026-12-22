@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.46](https://github.com/syrax90/mobaide/compare/web-v0.1.45...web-v0.1.46) (2026-12-22)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Refresh button to the base branch picker ([#1193](https://github.com/syrax90/mobaide/issues/1193)) ([b858a8a](https://github.com/syrax90/mobaide/commit/b858a8a3e8a20f54d0a7484f6e515a3df21b137e))
+* **agent,server,android,ios,web:** run Claude Code Mode in chat sessions ([#1192](https://github.com/syrax90/mobaide/issues/1192)) ([4908b58](https://github.com/syrax90/mobaide/commit/4908b58ba5d4f48334c37a04e78287b44a6cf8be))
+
+
+### Bug Fixes
+
+* **web:** keep a pairing link through sign-up, cancel a left pairing code, retry a failed token mint ([#1181](https://github.com/syrax90/mobaide/issues/1181)) ([144df80](https://github.com/syrax90/mobaide/commit/144df8069b707888e630b6ab27beaabeef0abd11))
+* **web:** keep typing focus after terminal buttons, ignore IME Enter in chat, and memoize the open diff ([#1187](https://github.com/syrax90/mobaide/issues/1187)) ([2748072](https://github.com/syrax90/mobaide/commit/274807203c8152c9f90b14882f003f0c3bce5655))
+
 ## [0.1.45](https://github.com/syrax90/mobaide/compare/web-v0.1.44...web-v0.1.45) (2026-12-19)
 
 
