@@ -65,6 +65,7 @@ from .rpc import (
     ERR_AUTH_REQUIRED,
     ERR_INVALID_PARAMS,
     ERR_METHOD_NOT_FOUND,
+    ERR_QUOTA_EXCEEDED,
     AcpConnection,
     AcpProcessError,
     AcpRpcError,
@@ -115,8 +116,8 @@ CONSOLE_TOOLS_MAX = 64
 # Copilot follows a file tool with a message that only names the file again.
 TOOL_PATH_NOTE = "Info: "
 ACP_PROTOCOL_VERSION = 1
-# A Claude usage limit (claude-agent-acp ≥ 0.107 sends its reset time): a
-# continue waits first in the queue and goes out this long after the reset.
+# A usage limit whose reset time the agent sent: a continue waits first in the
+# queue and goes out this long after the reset.
 LIMIT_WAIT_MARGIN = 60.0
 # Only a reset at most this far away is waited for (the five-hour window);
 # a weekly limit only shows its reset time.
@@ -4151,10 +4152,38 @@ def _iso(timestamp: float) -> str:
 
 def _usage_limit_reset(exc: AcpRpcError) -> tuple[float, str | None] | None:
     """The reset time (epoch seconds) and type of the usage limit that
-    refused a prompt, from claude-agent-acp's error data
-    (``{errorKind: "rate_limit", rateLimit: {rateLimitType, resetsAt}}``)."""
+    refused a prompt, by the shape of the error, whichever agent sent it:
+
+    * claude-agent-acp ≥ 0.107: ``{errorKind: "rate_limit", rateLimit:
+      {rateLimitType, resetsAt}}``. Read first: only it names the limit, and
+      newer versions send it with the standard code;
+    * the ACP quota error (codex-acp ≥ 2.14): code -32003, ``{resetsAt}`` as
+      an ISO time;
+    * OpenCode ≥ 2.5.1: ``{errorName: "provider.quota", retryAfterMs}``, with
+      a code that depends on its version.
+    """
     data = exc.data
-    if not isinstance(data, dict) or data.get("errorKind") != "rate_limit":
+    if not isinstance(data, dict):
+        return None
+    limit = _claude_limit_reset(data)
+    if limit is not None:
+        return limit
+    if exc.code == ERR_QUOTA_EXCEEDED:
+        moment = nz.iso_moment(data.get("resetsAt"))
+        if moment is not None and moment.tzinfo is not None and moment.timestamp() > 0:
+            return moment.timestamp(), None
+    if data.get("errorName") == "provider.quota":
+        delay_ms = data.get("retryAfterMs")
+        if isinstance(delay_ms, bool) or not isinstance(delay_ms, int | float):
+            return None
+        # Bounded before it is added to the clock; NaN fails the check too.
+        if 0 < delay_ms <= LIMIT_WAIT_MAX * 1000:
+            return time.time() + delay_ms / 1000, None
+    return None
+
+
+def _claude_limit_reset(data: Mapping[str, Any]) -> tuple[float, str | None] | None:
+    if data.get("errorKind") != "rate_limit":
         return None
     info = data.get("rateLimit")
     if not isinstance(info, dict):

@@ -1220,11 +1220,21 @@ def retry_status(update: Mapping[str, Any], key: str) -> tuple[bool, dict[str, A
     return True, value
 
 
-def _utc_iso(value: Any) -> str | None:
+def iso_moment(value: Any) -> datetime | None:
+    """An ISO 8601 time an agent sent; naive when it names no timezone."""
     if not isinstance(value, str) or len(value) > 64:
         return None
     try:
-        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00").replace("z", "+00:00"))
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _utc_iso(value: Any) -> str | None:
+    moment = iso_moment(value)
+    if moment is None:
+        return None
+    try:
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=UTC)
         return moment.astimezone(UTC).isoformat(timespec="seconds")

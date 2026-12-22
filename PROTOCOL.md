@@ -2295,6 +2295,17 @@ Additive delta within proto-v7 (2026-12-08): **one chat state key. No version bu
 * A self turn (OpenCode woken by a subagent) does not end on the 20 s quiet timer while a retry waits: it ends no earlier than 20 s after `retry_at`. A retry wait that comes first, before any content of a turn OpenCode starts by itself, starts that self turn.
 * Clients show it in the chat header in place of "Working" (also in place of "Background task"): "Retry 2 at <local time> · Rate limit", "Retry 2 at <local time> · Model overloaded", or "Retry 2 at <local time> · Model error" for any other `reason`. The time comes first, because a narrow header cuts the end of the line. Clients do not show `message` in the header: a long one would push out the retry time. Without `retry_at` the " at <local time>" part is left out. No push alert; the session row's `activity` stays `working`. Older clients ignore the key and show "Working".
 
+### Delta 2026-12-22: Codex and OpenCode chats continue after a usage limit
+
+Additive delta within proto-v7 (2026-12-22): **two more triggers for `limit_wait`. No new field, no version bump; clients and `central_server` are untouched.**
+
+* The wait of [Delta 2026-11-21](#delta-2026-11-21-claude-chat-continues-after-a-usage-limit) also starts when the agent answers the prompt with one of these errors. The shape of the error decides, not the agent type:
+  * the ACP quota error: code `-32003` with `data.resetsAt`, an ISO 8601 time with a timezone (`codex-acp` 2.14.0 or later, and any other adapter that follows the ACP "Quotas and limits" RFD);
+  * the OpenCode quota error: `data.errorName` is `provider.quota` and `data.retryAfterMs` is a positive number (OpenCode 2.5.1 or later, with any error code). The reset time is the arrival time of the error plus `retryAfterMs`.
+* `limit_type` is `null` for both. An error that also has the Claude data (`errorKind`, `rateLimit`) keeps the Claude `limit_type`.
+* Without a valid time there is no wait: the chat shows the error and raises `turn_failed`. OpenCode often gives no retry time (for example for an OpenAI subscription). `codex-acp` before 2.14.0 never sends a reset time.
+* The rest is the same for all agents: the continue text, the 60 s margin, the 6 h maximum, 3 continues in a row, and the ways to cancel. Codex and OpenCode keep the refused message in the conversation, so it is not sent again.
+
 ### Delta 2026-11-21: Claude chat continues after a usage limit
 
 Additive delta within proto-v7 (2026-11-21): **one chat state key. No version bump; `central_server` is untouched.**
@@ -2303,7 +2314,7 @@ Additive delta within proto-v7 (2026-11-21): **one chat state key. No version bu
 |-------|--------|
 | State key `limit_wait` | `{queue_id, resets_at, continues_at, limit_type}` or `null`. Set while an automatic continue waits in the queue for a usage limit to reset. `resets_at` and `continues_at` are ISO 8601 UTC; `limit_type` is the adapter's `rateLimitType` (`five_hour`, …) or `null`. |
 
-* Trigger: the agent answers the user's prompt with an RPC error whose `data` has `errorKind: "rate_limit"` and a number `rateLimit.resetsAt` (epoch seconds; `claude-agent-acp` 0.107.0 or later). Without that data (an older adapter, another agent) nothing changes.
+* Trigger: the agent answers the user's prompt with an RPC error whose `data` has `errorKind: "rate_limit"` and a number `rateLimit.resetsAt` (epoch seconds; `claude-agent-acp` 0.107.0 or later). Since 2026-12-22 the errors of Codex and OpenCode start the wait too, see [Delta 2026-12-22](#delta-2026-12-22-codex-and-opencode-chats-continue-after-a-usage-limit). Without a reset time (an older adapter, another agent) nothing changes.
 * The chat puts a continue ("Continue from where you stopped. The usage limit has reset.") first in `queue` and holds the whole queue until `continues_at` (`resets_at` + 60 s). The time is checked on the wall clock every 30 s, so a PC that slept through the reset sends it on wake. Claude Code is expected to keep the refused message in the conversation, so it is not sent again (to be checked against the real adapter with the bump to 0.108.0, #897).
 * No wait when the reset is more than 6 h away (a weekly limit) or after 3 automatic continues in a row without a prompt from the user. The error text from Claude Code says when the limit resets.
 * `dequeue` of `queue_id` cancels the wait; the messages queued behind it then go out. A `prompt` during the wait cancels it and goes out at once. `new_conversation`, `/clear`, `restart`, the restart after a sign-in and an agent exit drop the wait. `steer` of the held continue fails ("This message waits for the usage limit to reset").

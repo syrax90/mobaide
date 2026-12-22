@@ -69,11 +69,13 @@ prompt text picks the scenario:
   ``MOBAIDE_FAKE_ACP_RETRY_DELAY`` seconds apart, default 3), clears it with
   ``null``, then answers;
 * ``fail`` — the turn fails with an error;
-* ``usagelimit [N]`` — the Claude flavor refuses this prompt and the next
-  N-1 ones (default 1) for a usage limit that resets in
-  ``MOBAIDE_FAKE_ACP_LIMIT_RESET`` seconds (default 5), with the
-  ``rateLimit`` error data of claude-agent-acp ≥ 0.107; ``weeklylimit`` does
-  the same for a limit that resets in 7 days;
+* ``usagelimit [N]`` — the Claude, Codex and OpenCode flavors refuse this
+  prompt and the next N-1 ones (default 1) for a usage limit that resets in
+  ``MOBAIDE_FAKE_ACP_LIMIT_RESET`` seconds (default 5), each with the error
+  of its adapter: the ``rateLimit`` data of claude-agent-acp ≥ 0.107, the
+  ``-32003`` error of codex-acp ≥ 2.14, or the ``provider.quota`` data of
+  OpenCode ≥ 2.5.1; ``weeklylimit`` does the same for a limit that resets in
+  7 days;
 * ``suggest`` — the Claude flavor, when the client declares
   ``clientCapabilities.session.promptSuggestions``, sends a predicted next
   prompt (``prompt_suggestions_update``) a moment after the reply. The next
@@ -237,6 +239,7 @@ STORE_ENV = "MOBAIDE_FAKE_ACP_STORE"
 STORED_SESSION_IDS = frozenset({"external-1111", "external-2222", "external-3333"})
 LIMIT_RESET_ENV = "MOBAIDE_FAKE_ACP_LIMIT_RESET"
 AUTH_REQUIRED = -32000
+QUOTA_EXCEEDED = -32003
 
 
 def store_dir() -> str:
@@ -1317,7 +1320,7 @@ class FakeAgent:
         if "fail" in lower:
             await asyncio.sleep(0.2)
             raise _RpcError(-32603, "The model request failed (fake error)")
-        if not (self.codex or self.agy or self.opencode or self.copilot or self.cursor or self.junie or self.pi):
+        if not (self.agy or self.copilot or self.cursor or self.junie or self.pi):
             await self.usage_limit(s, lower)
         if signed_out() and not self.key_auth:
             await asyncio.sleep(0.2)
@@ -1393,7 +1396,7 @@ class FakeAgent:
         return {"stopReason": "end_turn" if ok else "cancelled"}
 
     async def usage_limit(self, s: dict[str, Any], lower: str) -> None:
-        """Refuse the prompt for a usage limit, as claude-agent-acp ≥ 0.107 does."""
+        """Refuse the prompt for a usage limit, with the error of the flavor's adapter."""
         words = lower.split()
         if "weeklylimit" in words:
             s["limit_left"], s["limit_type"] = 1, "seven_day"
@@ -1410,6 +1413,23 @@ class FakeAgent:
         resets_at = int(time.time() + delay)
         when = datetime.fromtimestamp(resets_at, UTC).strftime("%H:%M UTC")
         await asyncio.sleep(0.2)
+        if self.codex:
+            raise _RpcError(
+                QUOTA_EXCEEDED,
+                f"You've hit your usage limit. Try again at {when}.",
+                {
+                    "poolId": "codex",
+                    "meterId": "secondary" if weekly else "primary",
+                    "resetsAt": datetime.fromtimestamp(resets_at, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                },
+            )
+        if self.opencode:
+            raise _RpcError(
+                -32603,
+                f"Usage limit reached. It resets at {when}.",
+                {"service": "session", "errorName": "provider.quota", "status": 429,
+                 "retryAfterMs": max(1, int(delay * 1000))},
+            )
         raise _RpcError(
             -32603,
             f"You've hit your {'weekly' if weekly else 'session'} limit · resets {when}",
