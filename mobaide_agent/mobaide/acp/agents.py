@@ -34,6 +34,7 @@ from mobaide.core.claude_launcher import (
     CLAUDE_SESSION_PRESET_ENV,
     CODE_MODE_ENV,
     claude_executable,
+    is_npm_global_shim,
 )
 from mobaide.core.hook_settings import HOOK_TOKEN_ENV
 from mobaide.core.host_path import which_first
@@ -110,13 +111,18 @@ PI_ACP_COMMAND_ENV = "MOBAIDE_ACP_PI_COMMAND"
 REAL_IN_TEST_ENV = "MOBAIDE_ACP_REAL"
 AVAILABILITY_TTL = 30.0
 NODE_HINT = "The chat view needs Node.js 22 or later on the PC."
-# npm 12 skips install scripts unless they are allowed by name.
 CLAUDE_BATCH_FILE_HINT = (
     "The chat view cannot start Claude Code from {path}: it is a batch file, and "
-    "no working claude.exe was found for it. On the PC, run `npm install -g "
-    "@anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code`, then try "
-    "again. Or set MOBAIDE_CLAUDE_BIN in the agent's .env file to the full path of a "
-    "claude.exe and restart the agent."
+    "no working claude.exe was found for it. On the PC, {repair}set "
+    "MOBAIDE_CLAUDE_BIN in the agent's .env file to the full path of a claude.exe "
+    "and restart the agent."
+)
+# Only for npm's own global shim: next to any other batch file, a new npm
+# install changes nothing, because the agent still finds that file.
+# npm 12 skips install scripts unless they are allowed by name.
+CLAUDE_NPM_REPAIR = (
+    "run `npm install -g @anthropic-ai/claude-code "
+    "--allow-scripts=@anthropic-ai/claude-code`, then try again. Or "
 )
 AGY_HINT = (
     "The chat view needs an Antigravity CLI with ACP support. "
@@ -354,6 +360,11 @@ class ChatAgentSpec(Protocol):
     lists_real_folder: bool
 
     def available(self) -> bool: ...
+
+    def check_ready(self) -> None:
+        """Raise :class:`ChatAgentUnavailableError` for a chat that is known
+        not to start, before anything is created for it. Reads files only."""
+        ...
 
     async def prepare(self, target: LaunchTarget, options: Any) -> ChatLaunchPlan: ...
 
@@ -834,6 +845,9 @@ class _ChatSpecBase:
     def uses_fake_agent(self) -> bool:
         return self.command() == fake_agent_argv(self.fake_flavor)
 
+    def check_ready(self) -> None:
+        return None
+
 
 class _AdapterSpec(_ChatSpecBase):
     """An agent whose ACP adapter is an npm package (see :mod:`.install`).
@@ -966,9 +980,13 @@ class ClaudeChatSpec(_AdapterSpec):
             return executable
         if self.uses_fake_agent():  # it never runs the CLI
             return claude_bin
+        repair = CLAUDE_NPM_REPAIR if is_npm_global_shim(claude_bin) else ""
         raise ChatAgentUnavailableError(
-            self.kind, CLAUDE_BATCH_FILE_HINT.format(path=claude_bin)
+            self.kind, CLAUDE_BATCH_FILE_HINT.format(path=claude_bin, repair=repair)
         )
+
+    def check_ready(self) -> None:
+        self._launch(self._adapter_env(os.environ))
 
     async def catalog_plan(self) -> ChatLaunchPlan:
         env = self._adapter_env(os.environ)
@@ -978,8 +996,7 @@ class ClaudeChatSpec(_AdapterSpec):
         return ChatLaunchPlan(argv=argv, env=env, cwd=home, process_cwd=home)
 
     async def prepare(self, target: LaunchTarget, options: ClaudeOptions) -> ChatLaunchPlan:
-        # Fail before the launcher creates a worktree.
-        self._launch(self._adapter_env(os.environ))
+        self.check_ready()  # fail before the launcher creates a worktree
         fake = self.uses_fake_agent()
         if options.code_mode and not fake:
             await self._launcher.check_code_mode(target, chat=True)

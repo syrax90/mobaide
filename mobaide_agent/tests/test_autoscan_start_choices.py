@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from mobaide.acp.agents import ChatAgentUnavailableError
 from mobaide.agent.autoscan.models import StartScanRequest
 from mobaide.agent.sessions.models import ClaudeScanOptionsModel, CopilotScanOptionsModel
 from mobaide.agent.workspaces.models import WorkspaceReadModel
@@ -414,13 +415,19 @@ async def test_auto_review_on_a_too_old_codex_refuses_the_start(tmp_path, monkey
 
 
 class _ChatAgent:
-    """``SessionManager.chat_agents[kind]``: its chat adapter is on the PC or not."""
+    """``SessionManager.chat_agents[kind]``: its chat adapter is on the PC or not,
+    and ``problem`` is what else keeps a chat from starting."""
 
-    def __init__(self, available: bool) -> None:
+    def __init__(self, available: bool, problem: str | None = None) -> None:
         self._available = available
+        self._problem = problem
 
     def available(self) -> bool:
         return self._available
+
+    def check_ready(self) -> None:
+        if self._problem is not None:
+            raise ChatAgentUnavailableError("claude", self._problem)
 
 
 class _ChatSessions:
@@ -454,6 +461,21 @@ async def test_a_chat_scan_starts_only_where_the_agent_has_a_chat_view(tmp_path,
     reloaded = WorkspacesStore(str(tmp_path / "projects.json"))
     reloaded.load()
     assert (_saved(reloaded)["ui"], _saved(reloaded)["interval_minutes"]) == ("chat", 15)
+
+
+async def test_a_chat_scan_whose_chat_cannot_start_is_refused_with_the_reason(tmp_path):
+    reason = "The chat view cannot start Claude Code from claude.cmd."
+    mgr = _make_manager(
+        _make_store(tmp_path), _RecordingEventBus(),
+        session_manager=_ChatSessions({"claude": _ChatAgent(True, reason)}),
+    )
+    request = AutoScanStart(source="github", cli="claude", github_filter=_GITHUB, ui="chat")
+
+    with pytest.raises(AutoScanSourceError) as excinfo:
+        await mgr.start("alpha", request=request)
+
+    assert str(excinfo.value) == reason
+    assert mgr.get("alpha") is None
 
 
 async def test_a_start_without_a_view_or_interval_keeps_the_terminal_and_the_config_wait(tmp_path):

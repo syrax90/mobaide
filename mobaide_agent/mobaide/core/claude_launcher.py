@@ -59,6 +59,7 @@ class ClaudeBinaryNotFoundError(CliBinaryNotFoundError):
 
 
 _CLAUDE_BIN_ENV_VAR = "MOBAIDE_CLAUDE_BIN"
+_NPM_PACKAGE = Path("@anthropic-ai", "claude-code")
 
 
 def _posix_fallback_candidates() -> list[str]:
@@ -108,7 +109,7 @@ def claude_executable(claude_bin: str) -> str | None:
         return None
     # A global install, then a project's ``node_modules\.bin``.
     for modules in (shim.parent / "node_modules", shim.parent.parent):
-        exe = modules / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+        exe = modules / _NPM_PACKAGE / "bin" / "claude.exe"
         try:
             with exe.open("rb") as file:
                 # A text placeholder stays here when npm skipped the install script.
@@ -117,6 +118,16 @@ def claude_executable(claude_bin: str) -> str | None:
         except OSError:
             continue
     return None
+
+
+def is_npm_global_shim(claude_bin: str) -> bool:
+    """Whether ``claude_bin`` is the ``claude.cmd`` of an ``npm install -g``, so
+    that running the same command again repairs that install."""
+    shim = Path(claude_bin)
+    return (
+        shim.name.lower() == "claude.cmd"
+        and (shim.parent / "node_modules" / _NPM_PACKAGE).is_dir()
+    )
 
 
 @dataclass(frozen=True)
