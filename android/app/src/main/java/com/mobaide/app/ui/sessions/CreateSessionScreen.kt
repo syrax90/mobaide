@@ -83,6 +83,7 @@ import com.mobaide.app.ui.common.pixel.pixelSegmentedButtonColors
 import com.mobaide.app.ui.common.pixel.pixelSwitchColors
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import com.mobaide.app.ui.common.pixel.PixelSnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -180,7 +181,12 @@ fun CreateSessionScreen(
     }
     LaunchedEffect(state.error) {
         state.error?.let {
-            snackbar.showSnackbar(it)
+            // Stays until dismissed: the text can hold a command to run on the PC.
+            snackbar.showSnackbar(
+                it,
+                withDismissAction = true,
+                duration = SnackbarDuration.Indefinite,
+            )
             viewModel.clearError()
         }
     }

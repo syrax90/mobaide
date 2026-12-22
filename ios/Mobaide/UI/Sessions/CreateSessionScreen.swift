@@ -219,7 +219,8 @@ private struct CreateSessionContent: View {
         }
         .onChange(of: model.error) { _, newValue in
             if let newValue {
-                toast = ToastMessage(text: newValue)
+                // The text can hold a command to run on the PC.
+                toast = ToastMessage(text: newValue, staysUntilDismissed: true)
                 model.error = nil
             }
         }

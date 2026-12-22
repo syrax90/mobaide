@@ -500,6 +500,56 @@ class TestPrepare:
 
         assert "CLAUDE_CODE_EXECUTABLE" not in plan.env
 
+    async def test_windows_npm_shim_gives_the_adapter_its_claude_exe(
+        self, bin_dir, tmp_path, monkeypatch
+    ):
+        # Node.js cannot spawn a batch file: every chat failed with EINVAL.
+        monkeypatch.setattr(sys, "platform", "win32")
+        shim = tmp_path / "npm" / "claude.cmd"
+        exe = shim.parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"MZ\x90\x00")
+        spec = ClaudeChatSpec(FakeLauncher(binary=str(shim)), command_override="adapter")
+
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert plan.env["CLAUDE_CODE_EXECUTABLE"] == str(exe)
+        assert plan.env["PATH"].split(os.pathsep)[0] == str(shim.parent)
+        assert all(str(shim) in method.argv for method in plan.sign_in)
+
+    async def test_windows_batch_file_without_claude_exe_fails_before_the_launcher_builds(
+        self, bin_dir, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(sys, "platform", "win32")
+        shim = str(tmp_path / "claude.cmd")
+        launcher = FakeLauncher(binary=shim)
+        spec = ClaudeChatSpec(launcher, command_override="adapter")
+
+        with pytest.raises(ChatAgentUnavailableError) as excinfo:
+            await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert shim in str(excinfo.value)
+        assert "MOBAIDE_CLAUDE_BIN" in str(excinfo.value)
+        assert launcher.built == []
+
+    @pytest.mark.parametrize(
+        ("spec_fields", "operator_value"),
+        [({"command_override": "adapter"}, r"C:\custom\claude.exe"), ({"test_mode": True}, None)],
+        ids=["operator-executable", "fake-agent"],
+    )
+    async def test_windows_batch_file_is_no_error_when_the_adapter_does_not_run_it(
+        self, bin_dir, tmp_path, monkeypatch, spec_fields, operator_value
+    ):
+        monkeypatch.setattr(sys, "platform", "win32")
+        if operator_value is not None:
+            monkeypatch.setenv("CLAUDE_CODE_EXECUTABLE", operator_value)
+        launcher = FakeLauncher(binary=str(tmp_path / "claude.cmd"))
+        spec = ClaudeChatSpec(launcher, **spec_fields)
+
+        await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert len(launcher.built) == 1
+
     async def test_plan_turns_on_claude_artifacts(self, bin_dir):
         spec = ClaudeChatSpec(FakeLauncher(), command_override="adapter")
 

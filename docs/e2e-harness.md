@@ -122,6 +122,12 @@ xprocess logs live under `.pytest_cache/` (gitignored).
 `ubuntu-latest` / `windows-latest` / `macos-latest` matrix (Python 3.12) and runs
 `pytest --xkill` as an `always()` post-step to clear any stragglers.
 
+The suite uses the fake ACP agent for chat. `.github/workflows/claude-adapter-smoke.yml`
+(started by hand) runs `tests/e2e/smoke_claude_adapter.py` on `windows-latest`: it
+installs Claude Code with npm, starts the pinned Claude adapter the way the agent
+does, and expects a session from `session/new`, with no login. Run it before a
+bump of the adapter pin.
+
 ## Notes / gotchas
 
 - **Windows event loop:** the headless client uses the `websockets` asyncio client,

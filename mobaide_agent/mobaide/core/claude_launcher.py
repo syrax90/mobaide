@@ -59,6 +59,7 @@ class ClaudeBinaryNotFoundError(CliBinaryNotFoundError):
 
 
 _CLAUDE_BIN_ENV_VAR = "MOBAIDE_CLAUDE_BIN"
+_NPM_PACKAGE = Path("@anthropic-ai", "claude-code")
 
 
 def _posix_fallback_candidates() -> list[str]:
@@ -90,6 +91,42 @@ def _resolve_claude_binary(override: str | None = None) -> str:
         which_names=which_names,
         fallbacks=fallbacks,
         error_cls=ClaudeBinaryNotFoundError,
+    )
+
+
+def claude_executable(claude_bin: str) -> str | None:
+    """The file that a program without a shell can run for ``claude_bin``.
+
+    On Windows, Node.js refuses to spawn a batch file, so npm's ``claude.cmd``
+    maps to the ``bin\\claude.exe`` of its own install. None for a batch file
+    with no such executable: another wrapper may set up an environment or run
+    a different CLI. Any other path comes back unchanged.
+    """
+    if sys.platform != "win32" or not claude_bin.lower().endswith((".cmd", ".bat")):
+        return claude_bin
+    shim = Path(claude_bin)
+    if shim.name.lower() != "claude.cmd":
+        return None
+    # A global install, then a project's ``node_modules\.bin``.
+    for modules in (shim.parent / "node_modules", shim.parent.parent):
+        exe = modules / _NPM_PACKAGE / "bin" / "claude.exe"
+        try:
+            with exe.open("rb") as file:
+                # A text placeholder stays here when npm skipped the install script.
+                if file.read(2) == b"MZ":
+                    return str(exe)
+        except OSError:
+            continue
+    return None
+
+
+def is_npm_global_shim(claude_bin: str) -> bool:
+    """Whether ``claude_bin`` is the ``claude.cmd`` of an ``npm install -g``, so
+    that running the same command again repairs that install."""
+    shim = Path(claude_bin)
+    return (
+        shim.name.lower() == "claude.cmd"
+        and (shim.parent / "node_modules" / _NPM_PACKAGE).is_dir()
     )
 
 

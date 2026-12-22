@@ -46,6 +46,7 @@ from mobaide.core import (
     SessionKind,
     SessionManager,
 )
+from mobaide.acp.agents import ChatAgentUnavailableError
 from mobaide.acp.install import PROBE_POOL
 from mobaide.core.cli_launcher import CliLauncher, append_path_dir, probe_cli_available
 from mobaide.core.opencode_launcher import INITIAL_PROMPT_MAX
@@ -92,6 +93,14 @@ logger = get_logger(__name__)
 # ``(agent kind, folder, launch env)`` → the trust record that agent's
 # terminal app reads for the folder, or ``None``.
 FolderTrustFactory = Callable[[str, str, Mapping[str, str]], Any]
+
+
+async def _check_chat_ready(session_manager: Any, cli: str) -> None:
+    """Raise ``ChatAgentUnavailableError`` when a chat of ``cli`` is known not
+    to start on this PC."""
+    spec = getattr(session_manager, "chat_agents", {}).get(cli)
+    if spec is not None:
+        await asyncio.get_running_loop().run_in_executor(PROBE_POOL, spec.check_ready)
 
 
 class AutoScanAlreadyRunning(Exception):
@@ -592,6 +601,13 @@ class AutoScanInstance:
                     )
                     self._emit_error(f"Aborting scan cycle: {exc}")
                     break
+                except ChatAgentUnavailableError as exc:
+                    logger.error(
+                        "autoscan.aborting_cycle reason=chat_unavailable cli=%s workspace=%s",
+                        self._cli, self._workspace_name,
+                    )
+                    self._emit_error(f"Aborting scan cycle: {exc}")
+                    break
                 processed_count += 1
                 self._issues_processed += 1
         else:
@@ -641,6 +657,11 @@ class AutoScanInstance:
             ensure_auth = getattr(launcher, "ensure_auth", None)
             if ensure_auth is not None:
                 await ensure_auth(self._launch_workspace())
+            if self._ui == "chat":
+                await _check_chat_ready(self._session_manager, self._cli)
+        except ChatAgentUnavailableError as exc:
+            self._emit_issue(issue, "session_spawn", "failed", error=str(exc))
+            raise
         except CliBinaryNotFoundError:
             error = f"{self._cli_name} is not installed"
             self._emit_issue(issue, "session_spawn", "failed", error=error)
@@ -1522,6 +1543,11 @@ class AutoScanSessionManager:
                 f"The chat view is not available for {name} on this PC. "
                 "Choose the terminal."
             )
+        if ui == "chat":
+            try:
+                await _check_chat_ready(self._session_manager, cli)
+            except ChatAgentUnavailableError as exc:
+                raise AutoScanSourceError(str(exc)) from exc
         # Claude's absence surfaces per issue, as it always has.
         if cli == "claude":
             return
