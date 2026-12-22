@@ -283,7 +283,8 @@ class FakeAgent(AsgiSocket):
 
 
 class Page:
-    """One browser request to a preview host, as one ASGI HTTP call.
+    """One browser request to a preview host, as one ASGI HTTP call. Like
+    uvicorn, it reports a disconnect to the app once the response is complete.
 
     With ``log_like_uvicorn`` it writes the lines uvicorn writes from inside
     its ``send`` and after a failed app call; both run in the request's task.
@@ -309,6 +310,7 @@ class Page:
         self.status: int | None = None
         self.headers: list[tuple[str, str]] = []
         self.body = b""
+        self.complete = False
         scope = {
             "type": "http",
             "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -356,6 +358,9 @@ class Page:
                 )
         elif message["type"] == "http.response.body":
             self.body += message.get("body", b"")
+            if not message.get("more_body", False):
+                self.complete = True
+                self._left.set()
 
     async def response(self) -> "Page":
         await asyncio.wait_for(self.task, timeout=5)
@@ -794,12 +799,16 @@ class TestGrants:
             ("port-high", "e" * 26, 65536),
             ("port-bool", "f" * 26, True),
             ("bad id!", "g" * 26, 3000),
+            ("label-newline", "h" * 26 + "\n", 3000),
+            ("id-newline\n", "i" * 26, 3000),
         )
         ok = service.host_label(other_agent, OTHER_LABEL)
         await _until(lambda: service.grant_for_label(ok) is not None, "the grant")
 
         assert service.grant_for_label(ok).grant_id == "ok"
-        for label in ("C" * 26, "c" * 25, "d" * 26, "e" * 26, "f" * 26, "g" * 26):
+        for label in (
+            "C" * 26, "c" * 25, "d" * 26, "e" * 26, "f" * 26, "g" * 26, "h" * 26 + "\n", "i" * 26,
+        ):
             assert service.grant_for_label(service.host_label(other_agent, label)) is None
         other.leave()
         await other.ended()
@@ -821,7 +830,8 @@ class TestGrants:
         other_cookie = _cookie(_pass(other_user, other_agent, label=other_label))
 
         assert other_label != live.label
-        assert host_module.LABEL_RE.match(other_label) and host_module.LABEL_RE.match(live.label)
+        assert host_module.LABEL_RE.fullmatch(other_label)
+        assert host_module.LABEL_RE.fullmatch(live.label)
         assert service.grant_for_label(live.label).agent_id == live.agent_id
         assert service.grant_for_label(other_label).agent_id == other_agent
         mine_there = await _refused_before_the_agent(
@@ -1264,6 +1274,9 @@ class TestForwarding:
         _, page = await _served(live, page, b"<p>hi</p>", headers=(
             ("content-type", "text/html"),
             ("cache-control", "public, max-age=31536000"),
+            ("CDN-Cache-Control", "max-age=60"),
+            ("Cloudflare-CDN-Cache-Control", "max-age=60"),
+            ("Surrogate-Control", "max-age=60"),
             ("referrer-policy", "unsafe-url"),
             ("x-robots-tag", "all"),
             ("set-cookie", f"{COOKIE}=forged; Path=/"),
@@ -1289,6 +1302,10 @@ class TestForwarding:
         assert page.header("x-dev") == ["kept"]
         names = {name.lower() for name, _ in page.headers}
         assert names & {"connection", "keep-alive", "server", "access-control-allow-origin"} == set()
+        # A CDN reads these in place of Cache-Control.
+        assert names & {
+            "cdn-cache-control", "cloudflare-cdn-cache-control", "surrogate-control",
+        } == set()
         product_only = app_headers - {
             "content-type", "content-length", "cache-control", "referrer-policy", "date", "server",
         }
@@ -1361,10 +1378,203 @@ class TestForwarding:
         page = await _refused_before_the_agent(live, live.page(path, headers=[live.cookie]))
         assert page.status == status
 
-    @pytest.mark.parametrize("host", [DOMAIN, f"www.{DOMAIN}", f"x.{LABEL}.{DOMAIN}"])
+    @pytest.mark.parametrize(
+        "host", [DOMAIN, f"www.{DOMAIN}", f"x.{LABEL}.{DOMAIN}", f"{LABEL}\n.{DOMAIN}"]
+    )
     async def test_another_host_under_the_preview_domain_is_404(self, app, live, host):
         page = await _refused_before_the_agent(live, live.page("/", host=host, headers=[live.cookie]))
         assert page.status == 404
+
+
+# Response heads -----------------------------------------------------------------
+
+
+# What a browser of another preview would read as its own answer.
+FORGED = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nother"
+
+# method, status, body that HTTP gives a response with Content-Length: 5, and
+# the Content-Length the browser gets.
+HTTP_LENGTHS = pytest.mark.parametrize(
+    ("method", "status", "data", "content_length"),
+    [
+        ("GET", 204, b"", []),
+        ("GET", 304, b"", []),
+        ("HEAD", 200, b"", ["5"]),
+        ("GET", 200, b"hello", ["5"]),
+    ],
+    ids=["204", "304", "head-request", "content-length"],
+)
+
+BAD_HEAD_HEADERS = {
+    "two equal lengths": [("content-length", "5"), ("content-length", "5")],
+    "two lengths": [("content-length", "5"), ("Content-Length", "6")],
+    "signed length": [("content-length", "+5")],
+    "length with underscore": [("content-length", "5_0")],
+    "length list": [("content-length", "5, 5")],
+    "empty length": [("content-length", "")],
+    "length in other digits": [("content-length", "\u0665")],
+    "length over 18 digits": [("content-length", "1" * 19)],
+    "name with newline": [("x-dev\n", "1")],
+    "value with newline": [("x-dev", "1\n")],
+    "value with backspace": [("x-dev", "a\x08b")],
+    "value with vertical tab": [("x-dev", "a\x0bb")],
+    "value with unit separator": [("x-dev", "a\x1fb")],
+    "value with delete": [("x-dev", "a\x7fb")],
+}
+
+
+class TestResponseHeads:
+    """The agent is untrusted, and the proxy in front of the relay uses one
+    connection for the previews of many users: nothing of a response may
+    follow the point where HTTP ends it."""
+
+    @HTTP_LENGTHS
+    async def test_a_response_is_complete_at_its_http_length(
+        self, app, live, service, method, status, data, content_length
+    ):
+        page = live.page("/", method=method, headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        live.agent.head(stream_id, status, (("etag", '"1"'), ("content-length", "5")))
+        await live.agent.body(stream_id, data)
+
+        # Before the agent's END: an agent that never sends it must not hold
+        # the connection.
+        await _until(lambda: page.complete, "the complete response")
+        assert (page.status, page.body) == (status, data)
+        assert page.header("content-length") == content_length
+        assert page.header("etag") == ['"1"']
+
+        live.agent.send_frame(END, stream_id)
+        await page.response()
+        assert live.agent.resets(stream_id) == []
+        assert service.sample()["preview_stream_resets"] == 0
+        assert service.sample()["preview_streams"] == 0
+
+    @HTTP_LENGTHS
+    async def test_data_past_the_http_length_never_reaches_the_browser(
+        self, app, live, method, status, data, content_length
+    ):
+        page = live.page("/", method=method, headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        live.agent.head(stream_id, status, (("content-length", "5"),))
+        await live.agent.body(stream_id, data)
+        await live.agent.body(stream_id, FORGED)
+        await page.response()
+
+        assert page.complete
+        assert (page.status, page.body) == (status, data)
+        assert page.header("content-length") == content_length
+        assert live.agent.resets(stream_id) == [{"code": "cancelled"}]
+        _, after = await _served(live, live.page("/after", headers=[live.cookie]))
+        assert after.body == b"ok"
+
+    async def test_a_frame_across_the_content_length_drops_the_connection(self, app, live):
+        page = live.page("/", headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        live.agent.head(stream_id, 200, (("content-length", "5"),))
+        await live.agent.body(stream_id, b"hel")
+        await live.agent.body(stream_id, b"lo" + FORGED)
+
+        with pytest.raises(PreviewResponseAborted):
+            await page.response()
+        assert (page.body, page.complete) == (b"hel", False)
+        await _until(lambda: live.agent.resets(stream_id), "the reset")
+        assert live.agent.resets(stream_id) == [{"code": "bad_request"}]
+
+    async def test_an_agent_that_never_sends_end_frees_the_stream(
+        self, app, live, service, monkeypatch
+    ):
+        monkeypatch.setattr(host_module, "END_WAIT_SECONDS", 0)
+        monkeypatch.setattr(service_module, "MAX_STREAMS_PER_GRANT", 1)
+        page = live.page("/", headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        live.agent.head(stream_id, 204)
+        await page.response()
+
+        assert (page.status, page.complete) == (204, True)
+        assert live.agent.resets(stream_id) == [{"code": "cancelled"}]
+        assert service.sample()["preview_streams"] == 0
+        # The grant's only stream is free again.
+        _, after = await _served(live, live.page("/after", headers=[live.cookie]))
+        assert after.body == b"ok"
+
+    async def test_a_budget_used_up_by_the_last_byte_leaves_the_response_complete(
+        self, app, live, install
+    ):
+        """An abort here would close a connection that the proxy may already
+        use for another user's request."""
+        service = install(preview_user_daily_bytes=5)
+        await _reannounce(app, live, service)
+        page = live.page("/", headers=[live.cookie])
+        _, page = await _served(live, page, b"hello", headers=(("content-length", "5"),))
+
+        assert (page.status, page.body, page.complete) == (200, b"hello", True)
+        assert service.sample()["preview_stream_resets"] == 0
+        refused = await live.page("/", headers=[live.cookie]).response()
+        assert refused.status == 429
+
+    @pytest.mark.parametrize("headers", BAD_HEAD_HEADERS.values(), ids=BAD_HEAD_HEADERS.keys())
+    async def test_a_bad_head_gets_the_502_page(self, app, live, headers):
+        page = live.page("/", headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        live.agent.head(stream_id, 200, headers)
+        await page.response()
+
+        assert page.status == 502
+        assert pages.UPSTREAM_ERROR[0].encode() in page.body
+        assert page.header("x-dev") == []
+        assert live.agent.resets(stream_id) == [{"code": "bad_request"}]
+
+    @pytest.mark.parametrize(
+        ("headers", "subprotocol"),
+        [
+            *((headers, "vite-hmr") for headers in BAD_HEAD_HEADERS.values()),
+            ([], "vite-hmr\n"),
+        ],
+        ids=[*BAD_HEAD_HEADERS.keys(), "subprotocol with newline"],
+    )
+    async def test_a_bad_head_refuses_the_upgrade(self, app, live, headers, subprotocol):
+        browser = AsgiSocket(
+            app, "/hmr", headers=[("host", live.host), ("origin", live.origin), live.cookie]
+        )
+        stream_id, _ = await live.agent.opened()
+        live.agent.head(stream_id, 101, headers, subprotocol=subprotocol)
+        start = await browser.next()
+        await browser.ended()
+
+        assert (start["type"], start["status"]) == ("websocket.http.response.start", 502)
+        assert b"x-dev" not in dict(start["headers"])
+        assert live.agent.resets(stream_id) == [{"code": "bad_request"}]
+
+    async def test_a_tab_and_an_18_digit_length_are_good(self, app, live):
+        page = live.page("/", method="HEAD", headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        await live.agent.respond(
+            stream_id, 200, (("x-dev", "a\tb"), ("content-length", "9" * 18))
+        )
+        await page.response()
+
+        assert page.status == 200
+        assert page.header("x-dev") == ["a\tb"]
+        assert page.header("content-length") == ["9" * 18]
+
+    async def test_an_accepted_upgrade_carries_no_length_and_no_cdn_header(self, app, live):
+        browser = AsgiSocket(
+            app, "/hmr", headers=[("host", live.host), ("origin", live.origin), live.cookie]
+        )
+        stream_id, _ = await live.agent.opened()
+        live.agent.head(stream_id, 101, (
+            ("content-length", "5"),
+            ("cdn-cache-control", "max-age=60"),
+            ("cloudflare-cdn-cache-control", "max-age=60"),
+            ("surrogate-control", "max-age=60"),
+            ("x-dev", "a\tb"),
+        ))
+        accept = await browser.next()
+
+        assert (accept["type"], accept["headers"]) == ("websocket.accept", [(b"x-dev", b"a\tb")])
+        browser.leave()
+        await browser.ended()
 
 
 # Limits -------------------------------------------------------------------------
@@ -1463,12 +1673,13 @@ class TestLimits:
         assert page.status == 429
         assert service.sample()["preview_budget_refusals"] == 1
 
-    async def test_the_budget_cuts_a_running_response(self, app, live, install):
+    @pytest.mark.parametrize("headers", [(), (("content-length", str(3 * MAX_DATA)),)])
+    async def test_the_budget_cuts_a_running_response(self, app, live, install, headers):
         service = install(preview_user_daily_bytes=100_000)
         await _reannounce(app, live, service)
         page = live.page("/big.bin", headers=[live.cookie])
         stream_id, _ = await live.agent.opened()
-        live.agent.head(stream_id, 200)
+        live.agent.head(stream_id, 200, headers)
         await live.agent.body(stream_id, b"x" * (2 * MAX_DATA))
 
         with pytest.raises(PreviewResponseAborted):

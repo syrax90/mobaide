@@ -21,6 +21,7 @@ Nothing about a preview request (path, query, headers, body) is logged.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from typing import TYPE_CHECKING, Any
@@ -62,7 +63,7 @@ from .streams import (
 if TYPE_CHECKING:
     from .service import PreviewService
     from .socket import AgentPreviewSocket
-    from .streams import Grant
+    from .streams import Grant, Head
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,9 @@ MAX_WS_MESSAGE = 16 * 1024 * 1024
 MAX_TARGET = 16384
 ACCESS_RECHECK_SECONDS = ACCESS_CACHE_SECONDS
 _MAX_LAUNCH_FORM = 4096
+# How long a stream stays open for the agent's ``END`` after its response is
+# complete. A correct agent sends it at once.
+END_WAIT_SECONDS = 10.0
 # Bytes of unfinished WebSocket messages from the dev server that one agent's
 # upgraded streams may hold in the relay together. Credit goes back as
 # fragments arrive, so without this cap many open sockets could each hold a
@@ -105,14 +109,20 @@ _REQUEST_DROP = frozenset({
     "sec-websocket-extensions",
 })
 _REQUEST_DROP_PREFIXES = ("x-forwarded-", "cf-")
-# Upstream headers the relay replaces with its own, or that uvicorn sets.
+# Upstream headers the relay replaces with its own, that a CDN reads in place
+# of the relay's Cache-Control, or that uvicorn sets.
 _RESPONSE_DROP = frozenset({
     "cache-control",
+    "cdn-cache-control",
+    "cloudflare-cdn-cache-control",
+    "surrogate-control",
     "referrer-policy",
     "x-robots-tag",
     "date",
     "server",
 })
+# HTTP/1.1 gives these no body, whatever Content-Length says.
+_BODILESS_STATUSES = frozenset({101, 204, 304})
 _WS_HANDSHAKE = frozenset({
     "sec-websocket-accept",
     "sec-websocket-protocol",
@@ -150,7 +160,7 @@ def preview_label(host: str, domain_host: str) -> str | None:
     if not hostname.endswith(suffix):
         return None
     label = hostname[: -len(suffix)]
-    return label if LABEL_RE.match(label) else ""
+    return label if LABEL_RE.fullmatch(label) else ""
 
 
 class PreviewHostMiddleware:
@@ -440,18 +450,20 @@ def _forward_headers(headers: dict[str, list[str]]) -> list[list[str]]:
     return out
 
 
-def _response_headers(head_headers: list[tuple[str, str]], *, upgrade: bool = False) -> list[tuple[bytes, bytes]]:
+def _response_headers(head: Head, *, upgrade: bool = False) -> list[tuple[bytes, bytes]]:
     listed = {
         token.strip().lower()
-        for name, value in head_headers
+        for name, value in head.headers
         if name.lower() == "connection"
         for token in value.split(",")
         if token.strip()
     }
     out: list[tuple[bytes, bytes]] = []
-    for name, value in head_headers:
+    for name, value in head.headers:
         lower = name.lower()
         if lower in _HOP_BY_HOP or lower in listed or lower in _RESPONSE_DROP:
+            continue
+        if lower == "content-length" and head.status in _BODILESS_STATUSES:
             continue
         if upgrade and lower in _WS_HANDSHAKE:
             continue
@@ -468,6 +480,16 @@ def _response_headers(head_headers: list[tuple[str, str]], *, upgrade: bool = Fa
     if not upgrade:
         out.extend((n.encode(), v.encode()) for n, v in _PREVIEW_RESPONSE_HEADERS)
     return out
+
+
+def _response_length(
+    method: str, status: int, headers: list[tuple[bytes, bytes]]
+) -> int | None:
+    """Body bytes after which HTTP ends this response; None when only the
+    agent's ``END`` ends it."""
+    if method == "HEAD" or status in _BODILESS_STATUSES:
+        return 0
+    return next((int(value) for name, value in headers if name == b"content-length"), None)
 
 
 def _has_body(headers: dict[str, list[str]]) -> bool:
@@ -569,7 +591,9 @@ async def _serve_http(
             return
         watch = asyncio.create_task(_watch_access(service, preview_pass, label, stream))
         try:
-            await _relay_http(send, receive, stream, service, user_id, _has_body(headers))
+            await _relay_http(
+                send, receive, stream, service, user_id, scope["method"], _has_body(headers)
+            )
         finally:
             watch.cancel()
             await asyncio.gather(watch, return_exceptions=True)
@@ -583,8 +607,17 @@ async def _relay_http(
     stream: RelayStream,
     service: "PreviewService",
     user_id: str,
+    method: str,
     has_body: bool,
 ) -> None:
+    """Relay the request and its response.
+
+    The response is complete at the length HTTP gives it, not at the agent's
+    ``END``. Caddy puts the connection back into the pool that all previews
+    share at that point: a byte sent after it would be read as another user's
+    response, and until the response is complete here, uvicorn holds back the
+    next request on that connection.
+    """
     pump = asyncio.create_task(_pump_request(stream, receive, service, user_id, has_body))
     started = False
     try:
@@ -595,14 +628,17 @@ async def _relay_http(
                 status, page = _failure_page(exc.code, stream.grant)
                 await _send_body(send, status, pages.render(page))
             return
+        response_headers = _response_headers(head)
+        length = _response_length(method, head.status, response_headers)
         await send({
             "type": "http.response.start",
             "status": head.status,
-            "headers": _response_headers(head.headers),
+            "headers": response_headers,
         })
         started = True
         sent = 0
-        while True:
+        ended = False
+        while sent != length:
             try:
                 kind, value = await stream.next_event()
             except StreamFailed as exc:
@@ -610,19 +646,31 @@ async def _relay_http(
                     return
                 raise PreviewResponseAborted() from None
             if kind == "end":
-                await send({"type": "http.response.body", "body": b"", "more_body": False})
-                return
+                ended = True
+                break
             sent += len(value)
+            if length is not None and sent > length:
+                stream.fail(RESET_BAD_REQUEST)
+                raise PreviewResponseAborted()
             if sent > MAX_RESPONSE_BODY:
                 stream.fail(FAIL_TOO_LARGE)
                 raise PreviewResponseAborted()
             await send({"type": "http.response.body", "body": value, "more_body": True})
             service.note_bytes(user_id, outbound=len(value))
             stream.returned(len(value))
-            if await service.usage.check(user_id):
+            # A complete response is never aborted: that would close a connection
+            # another user's request may already use.
+            if sent != length and await service.usage.check(user_id):
                 service.note_budget_refusal()
                 stream.fail(FAIL_BUDGET)
                 raise PreviewResponseAborted()
+        # The browser may go once it has the response: that is no reset.
+        pump.cancel()
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+        if not ended:
+            # The agent's END; anything else is dropped and the stream closes.
+            with contextlib.suppress(StreamFailed, TimeoutError):
+                await asyncio.wait_for(stream.next_event(), END_WAIT_SECONDS)
     finally:
         pump.cancel()
         await asyncio.gather(pump, return_exceptions=True)
@@ -777,7 +825,7 @@ async def _relay_websocket(
     await send({
         "type": "websocket.accept",
         "subprotocol": head.subprotocol,
-        "headers": _response_headers(head.headers, upgrade=True),
+        "headers": _response_headers(head, upgrade=True),
     })
     tasks = {
         asyncio.create_task(_browser_to_agent(receive, stream, service, user_id)),
@@ -791,12 +839,12 @@ async def _relay_websocket(
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _refused_upgrade(scope: Scope, send: Send, head: Any) -> None:
+async def _refused_upgrade(scope: Scope, send: Send, head: Head) -> None:
     """The dev server refused the upgrade: pass its status and headers on.
     Its body is dropped; the stream ends when the caller closes it."""
     filtered = [
         (name, value)
-        for name, value in _response_headers(head.headers)
+        for name, value in _response_headers(head)
         if name not in {n.encode() for n, _ in _PREVIEW_RESPONSE_HEADERS}
     ]
     await _deny_handshake(scope, send, head.status, filtered)

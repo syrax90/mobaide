@@ -55,8 +55,12 @@ _WIRE_CODES = frozenset({
     RESET_CANCELLED,
 })
 
-_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
-_BAD_VALUE_CHARS = re.compile(r"[\r\n\x00]")
+_TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+# Control characters other than tab. uvicorn refuses them in an HTTP response
+# but not in a WebSocket handshake.
+_BAD_VALUE_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+# 18 digits always fit the 64-bit integer that the proxies read them into.
+_CONTENT_LENGTH = re.compile(r"[0-9]{1,18}")
 _MAX_HEAD_HEADERS = 256
 
 
@@ -108,14 +112,17 @@ def parse_head(payload: bytes, *, upgrade: bool) -> Head:
         if (
             not isinstance(name, str)
             or not isinstance(value, str)
-            or not _TOKEN.match(name)
+            or not _TOKEN.fullmatch(name)
             or _BAD_VALUE_CHARS.search(value)
         ):
             raise StreamFailed(RESET_BAD_REQUEST)
         headers.append((name, value))
+    lengths = [value for name, value in headers if name.lower() == "content-length"]
+    if len(lengths) > 1 or not all(_CONTENT_LENGTH.fullmatch(value) for value in lengths):
+        raise StreamFailed(RESET_BAD_REQUEST)
     subprotocol = message.get("subprotocol")
     if subprotocol is not None and not (
-        isinstance(subprotocol, str) and _TOKEN.match(subprotocol)
+        isinstance(subprotocol, str) and _TOKEN.fullmatch(subprotocol)
     ):
         raise StreamFailed(RESET_BAD_REQUEST)
     return Head(status, headers, subprotocol)

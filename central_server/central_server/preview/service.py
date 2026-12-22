@@ -37,8 +37,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-LABEL_RE = re.compile(r"^[a-z2-7]{26}$")
-_GRANT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+LABEL_RE = re.compile(r"[a-z2-7]{26}")
+_GRANT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # The agent keeps at most 8; a longer list is cut here.
 MAX_GRANTS_PER_AGENT = 16
 LAUNCH_CODE_SECONDS = 60
@@ -237,9 +237,9 @@ class PreviewService:
             port = item.get("port")
             if (
                 not isinstance(grant_id, str)
-                or not _GRANT_ID_RE.match(grant_id)
+                or not _GRANT_ID_RE.fullmatch(grant_id)
                 or not isinstance(label, str)
-                or not LABEL_RE.match(label)
+                or not LABEL_RE.fullmatch(label)
                 or not isinstance(port, int)
                 or isinstance(port, bool)
                 or not 1 <= port <= 65535
