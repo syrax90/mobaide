@@ -738,7 +738,7 @@ The relay removes `Domain` from each `Set-Cookie` of a dev server, but a page sc
 3. In that zone, set **SSL/TLS → Overview** to **Full (strict)**.
 4. Create a Cloudflare Origin Certificate for `*.<PREVIEW_DOMAIN>` (and `<PREVIEW_DOMAIN>` if you like). Never add a `mobaide.com` name: Caddy's certificate cache is global (see [The origin certificate must not be a wildcard](#the-origin-certificate-must-not-be-a-wildcard)).
 5. Save it on the server as `/opt/mobaide/tls/preview-cert.pem` and `preview-key.pem` (chmod 600), and check the pair as for the origin certificate.
-6. Add a Cache Rule for the zone: **Bypass cache** for all requests. The relay sends `Cache-Control: private, no-store` too, but a rule is the safe default for user pages.
+6. Add a Cache Rule for the zone: **Bypass cache** for all requests. The relay sends `Cache-Control: private, no-store` too, and drops the headers that can override it at the edge (`CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control`, `Surrogate-Control`), but a rule is the safe default for user pages.
 7. Turn off features that change pages: Rocket Loader, Email Address Obfuscation, Automatic HTTPS Rewrites and Bot Fight Mode.
 8. Add `PREVIEW_ENABLED=true` and `PREVIEW_DOMAIN=<domain>` to `/opt/mobaide/.env`, then deploy.
 
@@ -755,6 +755,7 @@ The WebSocket idle limit of Cloudflare (about 100 s) does not close HMR sockets:
 #### Limits, data and logs
 
 - Each grant has at most 32 streams; a request body is at most 10 MiB and a response body at most 50 MiB.
+- Caddy uses one pool of connections to the relay for all previews. So the relay checks each response head from an agent, sends no body bytes where HTTP allows none (`204`, `304`, the answer to a `HEAD` request), and ends each response at its `Content-Length`. A head that fails the checks gives the 502 page. The rules are in PROTOCOL.md, "Dev-server preview".
 - The table `preview_usage` holds bytes per account and UTC day. The relay writes it every 60 s and at shutdown, and deletes rows after 35 days.
 - No preview path, query, header or body reaches a log: only agent IDs, grant IDs, counters and error codes. uvicorn's own lines about preview requests are dropped too.
 - Metrics are in `monitoring.sample` (see [Observability](#observability)).
