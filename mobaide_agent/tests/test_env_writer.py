@@ -327,6 +327,33 @@ class TestParseEnvFileStringOverload:
         assert from_path == from_string
 
 
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_atomic_write_waits_for_a_file_windows_has_in_use(tmp_path, monkeypatch, platform):
+    """Windows refuses to replace a file while another process reads it."""
+    target = tmp_path / "config.json"
+    target.write_text("old", encoding="utf-8")
+    real_replace = os.replace
+    refusals = [PermissionError(13, "Access is denied")] * 2
+
+    def replace(src, dst):
+        if refusals:
+            raise refusals.pop()
+        real_replace(src, dst)
+
+    monkeypatch.setattr(_env_writer.os, "replace", replace)
+    monkeypatch.setattr(_env_writer.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(_env_writer.sys, "platform", platform)
+
+    if platform == "win32":
+        atomic_write(target, "new")
+        assert target.read_text(encoding="utf-8") == "new"
+    else:
+        with pytest.raises(PermissionError):
+            atomic_write(target, "new")
+        assert target.read_text(encoding="utf-8") == "old"
+    assert os.listdir(tmp_path) == ["config.json"]
+
+
 class TestRestrictPermsWindowsAclArgv:
     """Verify the Windows ACL hardening invokes icacls with the correct
     Administrators:F + USERNAME:F grants.

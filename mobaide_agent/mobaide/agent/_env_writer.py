@@ -13,6 +13,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -25,6 +27,8 @@ _FORBIDDEN_VALUE_CHARS = frozenset({"\n", "\r", "\x00"})
 # user's session on every env-file write. ``CREATE_NO_WINDOW`` leaves
 # stdio inheritance intact so ``capture_output=True`` still works.
 _WINDOWS_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+_IN_USE_WAIT_SECONDS = 0.5
 
 
 def render_template(
@@ -124,14 +128,31 @@ def parse_env_file(source: Path | str) -> dict[str, str]:
     return out
 
 
-def atomic_write(path: Path, content: str, *, mode: int | None = None) -> None:
+def retry_while_in_use[T](action: Callable[[], T]) -> T:
+    """Run a file ``action`` again while Windows refuses it because the file
+    is in use: it cannot replace a file another process has open, nor open one
+    that is being replaced. Both pass in moments."""
+    deadline = time.monotonic() + _IN_USE_WAIT_SECONDS
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if sys.platform != "win32" or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
+def atomic_write(
+    path: Path, content: str, *, mode: int | None = None, sync: bool = True
+) -> None:
     """Write ``content`` to ``path`` atomically.
 
     Writes to ``<path>.tmp`` first (in the same directory so the rename is
     a single inode operation on POSIX), fsyncs the file, then ``os.replace``s
     onto the target. The parent directory is created if missing. ``mode``,
     when given, is applied to the new file before the rename (the temp file
-    is created ``0o600``).
+    is created ``0o600``). ``sync=False`` skips the fsync, for a caller that
+    holds a lock others wait on only briefly.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_fd, tmp_name = tempfile.mkstemp(
@@ -143,10 +164,11 @@ def atomic_write(path: Path, content: str, *, mode: int | None = None) -> None:
         with os.fdopen(tmp_fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(content)
             fh.flush()
-            os.fsync(fh.fileno())
+            if sync:
+                os.fsync(fh.fileno())
         if mode is not None:
             os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
+        retry_while_in_use(lambda: os.replace(tmp_name, path))
     except Exception:
         try:
             os.unlink(tmp_name)

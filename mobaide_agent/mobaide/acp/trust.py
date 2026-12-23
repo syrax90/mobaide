@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from mobaide.agent._env_writer import atomic_write
+from mobaide.agent._env_writer import atomic_write, retry_while_in_use
 from mobaide.core.codex_auth import codex_home
 
 from .presence import default_app_data_dir
@@ -38,6 +38,12 @@ def _config_lock(path: Path) -> threading.Lock:
     key = os.path.realpath(path)
     with _config_locks_guard:
         return _config_locks.setdefault(key, threading.Lock())
+
+
+def _read_record(path: Path, encoding: str = "utf-8") -> str:
+    """The text of a trust record. A record the agent's CLI replaces right now
+    must not count as missing: the chat would ask about a trusted folder."""
+    return retry_while_in_use(lambda: path.read_text(encoding=encoding))
 
 
 class WorkspaceTrust(Protocol):
@@ -123,7 +129,7 @@ class ClaudeFolderTrust:
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self._config_path.read_text(encoding="utf-8"))
+            data = json.loads(_read_record(self._config_path))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
@@ -153,7 +159,7 @@ class ClaudeFolderTrust:
         data: dict[str, Any] = {}
         if path.exists():
             # Never rewrite a file this code cannot read back whole.
-            loaded = json.loads(path.read_text(encoding="utf-8"))
+            loaded = json.loads(_read_record(path))
             if not isinstance(loaded, dict):
                 raise ValueError(f"{path} is not a JSON object")
             data = loaded
@@ -270,7 +276,7 @@ class CodexFolderTrust:
 
     def _load(self) -> dict[str, Any]:
         try:
-            return tomllib.loads(self._config_path.read_text(encoding="utf-8"))
+            return tomllib.loads(_read_record(self._config_path))
         except (OSError, ValueError):
             return {}
 
@@ -299,7 +305,7 @@ class CodexFolderTrust:
 
     def _grant_locked(self, folder: str) -> bool:
         path = self._config_path
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        text = _read_record(path) if path.exists() else ""
         # Never rewrite a file this code cannot read back whole.
         before = tomllib.loads(text)
         projects = before.get("projects", {})
@@ -354,7 +360,7 @@ class AntigravityFolderTrust:
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self._settings_path.read_text(encoding="utf-8"))
+            data = json.loads(_read_record(self._settings_path))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
@@ -385,7 +391,7 @@ class AntigravityFolderTrust:
         data: dict[str, Any] = {}
         if path.exists():
             # Never rewrite a file this code cannot read back whole.
-            loaded = json.loads(path.read_text(encoding="utf-8"))
+            loaded = json.loads(_read_record(path))
             if not isinstance(loaded, dict):
                 raise ValueError(f"{path} is not a JSON object")
             data = loaded
@@ -463,7 +469,7 @@ class CopilotFolderTrust:
 
     def _load(self) -> dict[str, Any]:
         try:
-            body = _split_copilot_config(self._config_path.read_text(encoding="utf-8"))[1]
+            body = _split_copilot_config(_read_record(self._config_path))[1]
             data = json.loads(body)
         except (OSError, ValueError):
             return {}
@@ -495,7 +501,7 @@ class CopilotFolderTrust:
         header = _COPILOT_CONFIG_HEADER
         data: dict[str, Any] = {}
         if path.exists():
-            header, body = _split_copilot_config(path.read_text(encoding="utf-8"))
+            header, body = _split_copilot_config(_read_record(path))
             # Never rewrite a file this code cannot read back whole.
             loaded = json.loads(body) if body.strip() else {}
             if not isinstance(loaded, dict):
@@ -574,7 +580,7 @@ class CursorFolderTrust:
         state directory, so a record that names another folder does not
         count; one that names none does, as for the CLI."""
         try:
-            data = json.loads(self._marker(folder).read_text(encoding="utf-8"))
+            data = json.loads(_read_record(self._marker(folder)))
         except OSError:
             return False
         except ValueError:
@@ -678,7 +684,7 @@ class JunieFolderTrust:
         if self._record_path is None:
             return []
         try:
-            data = json.loads(self._record_path.read_text(encoding="utf-8"))
+            data = json.loads(_read_record(self._record_path))
         except FileNotFoundError:
             return []
         except (OSError, ValueError):
@@ -782,7 +788,7 @@ class PiFolderTrust:
 
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self._trust_path.read_text(encoding="utf-8-sig"))
+            data = json.loads(_read_record(self._trust_path, "utf-8-sig"))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
@@ -854,7 +860,7 @@ class PiFolderTrust:
         data: dict[str, Any] = {}
         if path.exists():
             # Never rewrite a file this code cannot read back whole.
-            loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+            loaded = json.loads(_read_record(path, "utf-8-sig"))
             if not isinstance(loaded, dict):
                 raise ValueError(f"{path} is not a JSON object")
             data = loaded
@@ -866,6 +872,9 @@ class PiFolderTrust:
             path,
             json.dumps(dict(sorted(data.items())), indent=2, ensure_ascii=False) + "\n",
             mode=mode,
+            # Pi reads its trust under the same lock, waits about 200 ms for
+            # it and then exits; an fsync can take longer than that.
+            sync=False,
         )
 
 

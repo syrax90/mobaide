@@ -704,6 +704,28 @@ class TestCodexGitFileLayouts:
         ]
 
 
+class TestRecordInUse:
+    def test_a_record_windows_cannot_open_yet_is_not_a_missing_one(self, tmp_path, monkeypatch):
+        """Windows refuses to open a file that the CLI replaces right now."""
+        project = _project(tmp_path, "app")
+        config = tmp_path / ".claude.json"
+        _write_config(config, _trusted(project))
+        real_read = Path.read_text
+        refusals = [PermissionError(13, "Permission denied")] * 2
+
+        def read_text(self, *args, **kwargs):
+            if self == config and refusals:
+                raise refusals.pop()
+            return real_read(self, *args, **kwargs)
+
+        trust = ClaudeFolderTrust(str(project), config_path=config)
+        monkeypatch.setattr(Path, "read_text", read_text)
+        monkeypatch.setattr("mobaide.agent._env_writer.time.sleep", lambda _seconds: None)
+        monkeypatch.setattr("mobaide.agent._env_writer.sys.platform", "win32")
+
+        assert trust.is_trusted() is True
+
+
 class TestConcurrentGrants:
     """Two chat sessions approving trust for different folders at once each
     read, extend and replace the whole config file; neither record may be
@@ -719,12 +741,12 @@ class TestConcurrentGrants:
         real_write = trust_module.atomic_write
         first = threading.Event()
 
-        def slow_write(path, text, mode=None):
+        def slow_write(path, text, **kwargs):
             # The first writer holds its stale copy while the other one runs.
             if not first.is_set():
                 first.set()
                 time.sleep(0.2)
-            real_write(path, text, mode=mode)
+            real_write(path, text, **kwargs)
 
         monkeypatch.setattr(trust_module, "atomic_write", slow_write)
 
@@ -1760,6 +1782,21 @@ class TestPiIsTrusted:
 
 
 class TestPiGrant:
+    def test_the_lock_of_pi_is_not_held_for_a_disk_flush(self, tmp_path, monkeypatch):
+        """A Pi that starts meanwhile waits about 200 ms for this lock, then
+        exits: a slow fsync inside it stopped other chats from starting."""
+        pi_dir = _pi_dir(tmp_path)
+        lock = pi_dir / "trust.json.lock"
+        flushed_under_lock = []
+        monkeypatch.setattr(
+            "mobaide.agent._env_writer.os.fsync",
+            lambda _fd: flushed_under_lock.append(lock.exists()),
+        )
+
+        _pi_trust(_pi_project(tmp_path), pi_dir).grant()
+
+        assert True not in flushed_under_lock
+
     def test_creates_the_trust_file_and_frees_the_lock_of_pi(self, tmp_path):
         project = _pi_project(tmp_path)
         pi_dir = tmp_path / "pi-agent"
