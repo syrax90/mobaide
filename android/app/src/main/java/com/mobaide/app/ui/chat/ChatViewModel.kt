@@ -747,6 +747,10 @@ class ChatViewModel @Inject constructor(
         if (state.sent) state else state.copy(values = state.values + (path to value))
     }
 
+    /** The tab child [childId] of the Tabs [tabsId]; tabs still change after the card was sent. */
+    fun showCardTab(itemId: String, tabsId: String, childId: String) =
+        updateCard(itemId) { it.copy(shownTabs = it.shownTabs + (tabsId to childId)) }
+
     /** "Show as text" on a card, or back to the card. */
     fun showCardText(itemId: String, show: Boolean) = updateCard(itemId) { it.copy(showsText = show) }
 

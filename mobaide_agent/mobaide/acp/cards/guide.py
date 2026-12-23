@@ -1,11 +1,17 @@
 """What the coding agent reads about ``show_card``: the tool description
 (the guide) and the input schema.
 
-The description carries the whole catalog. The schema repeats it only as far
-as every agent can read it, so it is flat on purpose:
+The description names every block and its fields. The fixed values, the limits
+and what else a field needs are in the schema, next to the field: they do not
+all fit in the description. The schema is flat, so that every agent can read
+it:
 
 * no ``anyOf``, ``$ref`` or type lists. Codex keeps one plain type for each
   schema node and drops the rest, enum values included;
+* one type for each field name, whatever the block: the figure of a Progress
+  is ``percent``, because ``value`` is the binding of an input;
+* under :data:`MAX_SCHEMA_BYTES`. Codex removes every description from a
+  larger one;
 * no property whose name starts with ``@``. The Anthropic API refuses a tool
   whose schema names one, so ``@path`` and ``@accessibility`` are described
   in words and the component objects stay open.
@@ -15,7 +21,7 @@ The checker, not the schema, decides what a card may hold.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, get_args
 
 from . import catalog as cat
 
@@ -60,6 +66,8 @@ FORMAT_REMINDER = (
 # Claude Code cuts the description of a tool that loads at the start to this
 # many characters (2,048 before Claude Code 2.1.296: the rules come first).
 MAX_DESCRIPTION = 4096
+# Of the input schema as compact JSON.
+MAX_SCHEMA_BYTES = 5000
 
 DESCRIPTION = f"""\
 Show the user one card: a small native UI in the Mobaide app, next to your answer.
@@ -79,24 +87,29 @@ If the result is an error, fix the card and call the tool again.
 Input: "title" (a short name), "text", and "card": {{"components": [...], "dataModel": {{...}}}}.
 "components" is a flat list. Each item has "id" (unique; letters, digits and _), "component" (the block) and the fields of the block. One item has the id "{cat.ROOT_ID}". A container names its children by id. Every item is under "{cat.ROOT_ID}", with one parent.
 
-Blocks and their fields:
+Blocks and their fields (the schema has the fixed values):
 - Column, Row, List: "children" (a list of ids).
 - Card: "child" (one id). A framed group.
+- Tabs: "tabs" ({cat.MIN_TABS}-{cat.MAX_TABS} items of {{"title", "child"}}). Shows one child at a time. No inputs and no Tabs inside.
 - Divider: no fields.
 - Heading: "text", "level" (1-3).
-- Text: "text" (Markdown: bold, italic, inline code, lists), "variant" ("body" or "caption").
+- Text: "text" (Markdown: bold, italic, inline code, lists), "variant".
 - Stat: "text" (the figure, like "128" or "98%"), "label", "tone".
+- Progress: "label", "percent" (0-100), "tone". A bar.
+- Table: "columns" ({cat.MIN_COLUMNS}-{cat.MAX_COLUMNS} header texts), "rows" (1-{cat.MAX_ROWS} lists of cell texts, one per column).
 - Tag: "text", "tone".
-- Icon: "name", one of: {", ".join(cat.ICONS)}.
-- Button: "label". A tap sends the label and the values of the inputs to you as the next user message.
-- ChoicePicker: "label", "options" ({cat.MIN_OPTIONS}-{cat.MAX_OPTIONS} items of {{"label", "value"}}), "variant" ("mutuallyExclusive" for one choice, "multipleSelection" for many), "value".
+- Icon: "name".
+- Button: "label", "variant" ("primary" for the main one). A tap sends the label and the values of the inputs to you as the next user message.
+- ChoicePicker: "label", "options" ({cat.MIN_OPTIONS}-{cat.MAX_OPTIONS} items of {{"label", "value"}}, up to {cat.MAX_FILTERABLE_OPTIONS} with "filterable": true), "variant" ("multipleSelection" for many choices), "displayStyle", "filterable", "value".
 - CheckBox: "label", "value".
-- TextField: "label", "value". One line of text.
+- TextField: "label", "variant" ("longText", "number"), "placeholder", "value".
+- Slider: "label", "min", "max", "steps", "value". Whole numbers.
+- DateTimeInput: "label", "enableDate", "enableTime", "value".
 "tone" is "neutral", "ok", "warn" or "bad".
-The "value" of an input is a binding, {{"@path": "/name"}}, with a different name for each input. "dataModel" is optional and gives start values by name: a list of option values for a ChoicePicker, true or false for a CheckBox, a string for a TextField. A card with inputs needs a Button.
+The "value" of an input is a binding, {{"@path": "/name"}}, with a different name for each input. "dataModel" is optional and gives start values by name: a list of option values for a ChoicePicker, true or false for a CheckBox, a string for a TextField, a whole number for a Slider, "2026-01-31", "14:30" or "2026-01-31T14:30" for a DateTimeInput. A card with inputs needs a Button.
 Any block can have "@accessibility": {{"label": "..."}} for screen readers.
 
-Limits: {cat.MAX_COMPONENTS} components, {cat.MAX_DEPTH} levels, {cat.MAX_CHILDREN} children per container, {cat.MAX_BUTTONS} buttons. Characters: {cat.MAX_TITLE} in "title", {cat.MAX_TEXT_VERSION:,} in the top "text", {cat.MAX_LABEL} per label, {cat.MAX_SHORT_TEXT} per Stat or Tag text, {cat.MAX_TEXT_BLOCK:,} per Text, {cat.MAX_TOTAL_TEXT:,} in the whole card, {cat.MAX_NAME} per id.
+Limits: {cat.MAX_COMPONENTS} components, {cat.MAX_DEPTH} levels, {cat.MAX_CHILDREN} children per container, {cat.MAX_BUTTONS} buttons. Characters: {cat.MAX_TITLE} in "title", {cat.MAX_TEXT_VERSION:,} in the top "text", {cat.MAX_LABEL} per label, {cat.MAX_SHORT_TEXT} per Stat text, Tag or tab title, {cat.MAX_CELL} per table cell, {cat.MAX_TEXT_BLOCK:,} per Text, {cat.MAX_TOTAL_TEXT:,} in the whole card, {cat.MAX_NAME} per id.
 
 Example card:
 {EXAMPLE_TEXT}"""
@@ -104,6 +117,11 @@ Example card:
 
 def _string(description: str, **extra: Any) -> dict[str, Any]:
     return {"type": "string", "description": description, **extra}
+
+
+def _values(*names: Any) -> list[str]:
+    """The fixed values of several ``Literal`` types, in order."""
+    return [value for name in names for value in get_args(name)]
 
 
 def input_schema() -> dict[str, Any]:
@@ -120,22 +138,59 @@ def input_schema() -> dict[str, Any]:
                 "description": "Column, Row, List: the ids of the children.",
             },
             "child": _string("Card: the id of its one child."),
+            "tabs": {
+                "type": "array",
+                "minItems": cat.MIN_TABS,
+                "maxItems": cat.MAX_TABS,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": _string("The visible title of the tab.", maxLength=cat.MAX_SHORT_TEXT),
+                        "child": _string("The id of the block it shows."),
+                    },
+                    "required": ["title", "child"],
+                },
+                "description": "Tabs.",
+            },
             "text": _string("Heading, Text, Stat, Tag: the text to show."),
             "level": {"type": "integer", "enum": [1, 2, 3], "description": "Heading."},
             "variant": _string(
-                'Text: "body" or "caption". ChoicePicker: "mutuallyExclusive" or "multipleSelection".',
-                enum=["body", "caption", "mutuallyExclusive", "multipleSelection"],
+                'Text: "body" (default) or "caption". '
+                'Button: "default" or "primary", at most one primary in a card. '
+                'ChoicePicker: "mutuallyExclusive" (default, one choice) or "multipleSelection". '
+                'TextField: "shortText" (default, one line), "longText" (many lines) or "number".',
+                enum=_values(cat.TextVariant, cat.ButtonVariant, cat.ChoiceVariant, cat.FieldVariant),
             ),
             "name": _string("Icon.", enum=list(cat.ICONS)),
             "label": _string(
-                "Button, ChoicePicker, CheckBox, TextField, Stat: the visible label.",
+                "Button, Stat, Progress and every input: the visible label.",
                 maxLength=cat.MAX_LABEL,
             ),
-            "tone": _string("Stat, Tag.", enum=list(cat.TONES)),
+            "tone": _string("Stat, Tag, Progress.", enum=list(cat.TONES)),
+            "percent": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100,
+                "description": "Progress: the figure, a whole number.",
+            },
+            "columns": {
+                "type": "array",
+                "minItems": cat.MIN_COLUMNS,
+                "maxItems": cat.MAX_COLUMNS,
+                "items": {"type": "string", "maxLength": cat.MAX_CELL},
+                "description": "Table: the header texts.",
+            },
+            "rows": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": cat.MAX_ROWS,
+                "items": {"type": "array", "items": {"type": "string", "maxLength": cat.MAX_CELL}},
+                "description": "Table: each row has one cell per column. Plain text on one line; a cell can be empty.",
+            },
             "options": {
                 "type": "array",
                 "minItems": cat.MIN_OPTIONS,
-                "maxItems": cat.MAX_OPTIONS,
+                "maxItems": cat.MAX_FILTERABLE_OPTIONS,
                 "items": {
                     "type": "object",
                     "properties": {
@@ -144,14 +199,37 @@ def input_schema() -> dict[str, Any]:
                     },
                     "required": ["label", "value"],
                 },
-                "description": "ChoicePicker.",
+                "description": f'ChoicePicker. More than {cat.MAX_OPTIONS} need "filterable": true.',
+            },
+            "displayStyle": _string(
+                'ChoicePicker: "checkbox" (default) is a list, "chips" is compact.',
+                enum=_values(cat.ChoiceStyle),
+            ),
+            "filterable": {
+                "type": "boolean",
+                "description": "ChoicePicker: adds a search field above the options.",
+            },
+            "placeholder": _string("TextField: a hint in the empty field.", maxLength=cat.MAX_LABEL),
+            "min": {"type": "integer", "description": "Slider: the lowest value. Default 0."},
+            "max": {"type": "integer", "description": "Slider: the highest value."},
+            "steps": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": cat.MAX_STEPS,
+                "description": (
+                    'Slider: the number of equal parts between "min" and "max". It must divide the '
+                    f"range evenly. Needed for a range wider than {cat.MAX_STEPS}; without it, each "
+                    "whole number is a stop."
+                ),
+            },
+            "enableDate": {"type": "boolean", "description": "DateTimeInput: asks for a date."},
+            "enableTime": {
+                "type": "boolean",
+                "description": "DateTimeInput: asks for a time. One of the two or both must be true.",
             },
             "value": {
                 "type": "object",
-                "description": (
-                    "ChoicePicker, CheckBox, TextField: the binding of the input, "
-                    '{"@path": "/name"}.'
-                ),
+                "description": 'Every input: its binding, {"@path": "/name"}.',
             },
         },
         "required": ["id", "component"],

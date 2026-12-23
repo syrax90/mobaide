@@ -27,6 +27,7 @@ final class CardActionFixtureTests: XCTestCase {
         case .bool(let flag): return .flag(flag)
         case .string(let text): return .text(text)
         case .array(let values): return .choices(values.compactMap(\.stringValue))
+        case .int(let number): return .number(number)
         default: return nil
         }
     }

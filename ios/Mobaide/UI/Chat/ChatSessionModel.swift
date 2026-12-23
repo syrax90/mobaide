@@ -17,6 +17,10 @@ struct ChatComposerImage: Identifiable {
 final class ChatCardState {
     /// What the user changed, by path name; an input it does not name keeps its start value.
     var values: [String: ChatCardValue] = [:]
+    /// The id of the block each Tabs shows, by the id of the Tabs, once the user has picked one.
+    var shownTabs: [String: String] = [:]
+    /// The filter text of each filterable picker, by path name. Never sent.
+    var filters: [String: String] = [:]
     var showsText = false
     /// A tap is on its way or was sent: the card takes no more taps here.
     fileprivate(set) var sent = false

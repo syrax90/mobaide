@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -99,6 +100,7 @@ fun Modifier.edgeSwipeToOpen(
                 dy += delta.y
                 if (abs(dy) > slop && abs(dy) >= abs(dx)) return@awaitEachGesture
                 if (dx > slop && dx > abs(dy)) {
+                    if (down.id == ownDragPointer) return@awaitEachGesture
                     change.consume()
                     onOpen()
                     break
@@ -110,6 +112,26 @@ fun Modifier.edgeSwipeToOpen(
                 event.changes.forEach { it.consume() }
                 if (event.changes.none { it.pressed }) return@awaitEachGesture
             }
+        }
+    }
+}
+
+/**
+ * The pointer that went down on a [keepsEdgeSwipe] control. The control sees
+ * each down on the initial pass after its ancestors, and [edgeSwipeToOpen]
+ * decides only once the pointer has moved, so the mark is there in time.
+ */
+private var ownDragPointer: PointerId? = null
+
+/** For a control with a sideways drag of its own that can start at the left edge: the drawer leaves that drag to it. */
+fun Modifier.keepsEdgeSwipe(): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        ownDragPointer = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).id
+        try {
+            while (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) Unit
+        } finally {
+            // A mouse keeps its id between clicks, and touch ids start again after a rotation.
+            ownDragPointer = null
         }
     }
 }

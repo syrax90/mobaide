@@ -6,7 +6,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.int
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -37,7 +39,11 @@ class CardActionFixtureTest {
     /** What the card view keeps for an input the user changed. */
     private fun inputValue(json: JsonElement): ChatCardValue = when (json) {
         is JsonArray -> ChatCardValue.Choices(json.map { (it as JsonPrimitive).content })
-        is JsonPrimitive -> json.takeIf { !it.isString }?.booleanOrNull?.let(ChatCardValue::Flag) ?: ChatCardValue.Text(json.content)
+        is JsonPrimitive -> when {
+            json.isString -> ChatCardValue.Text(json.content)
+            json.booleanOrNull != null -> ChatCardValue.Flag(json.boolean)
+            else -> ChatCardValue.Number(json.int)
+        }
         else -> error("no input value for $json")
     }
 

@@ -2,6 +2,7 @@ package com.mobaide.app.data.chat
 
 import com.mobaide.app.testing.ProtocolFixtures
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -71,19 +72,43 @@ class ChatCardTest {
 
     private fun without(vararg ids: String) = goldenIds.filterNot { it in ids }
 
-    private val goldenJson: JsonObject by lazy {
-        val frame = ProtocolFixtures.load<Frames>("frames/chat_frames.json").server.single { it.name == "events_card" }.frame
-        frame.getValue("events").jsonArray
-            .mapNotNull { (it.jsonObject["item"] as? JsonObject)?.get("card") as? JsonObject }
-            .single()
-    }
+    @Serializable
+    private data class ActionCard(val name: String, val card: JsonObject)
 
-    /** A fresh copy of the `events_card` golden card: every block of the catalog. */
-    private fun goldenCard(): RawCard {
-        val fields = goldenJson.toMutableMap()
+    @Serializable
+    private data class ActionCards(val cases: List<ActionCard>)
+
+    private val frames: Frames by lazy { ProtocolFixtures.load("frames/chat_frames.json") }
+
+    /** A fresh copy of the `events_card` golden card: the first 14 blocks of the catalog. */
+    private fun goldenCard(name: String = "events_card"): RawCard = rawCard(
+        frames.server.single { it.name == name }.frame.getValue("events").jsonArray
+            .mapNotNull { (it.jsonObject["item"] as? JsonObject)?.get("card") as? JsonObject }
+            .single(),
+    )
+
+    private fun rawCard(card: JsonObject): RawCard {
+        val fields = card.toMutableMap()
         val components = fields.remove("components")!!.jsonArray.map { it.jsonObject.toMutableMap() }
         return RawCard(fields, components.toMutableList())
     }
+
+    /** The golden card with the other five blocks and every option of a block, with one change. */
+    private fun newerCard(update: RawCard.() -> Unit = {}): JsonObject = goldenCard("events_card_more_blocks").apply(update).json
+
+    /** One component of the card with one field changed, or taken out when [value] is null. */
+    private fun RawCard.set(id: String, field: String, value: JsonElement?) =
+        change(id) { block -> if (value == null) block.remove(field) else block[field] = value }
+
+    private val newerIds = listOf(
+        "root", "ready", "compare", "plans", "canary", "canary_text", "canary_ready", "blue_green",
+        "blue_green_text", "blue_green_go", "share", "start", "regions", "budget", "notes", "go",
+    )
+    private val tabsIds = newerIds.subList(3, 10)
+    private val newerLines = listOf(
+        "Start the rollout", "Share of users in %: 25", "Start: 2027-01-15T09:30", "Regions: US East, Frankfurt",
+        "Notes: Watch the error rate. Stop at 1%.",
+    )
 
     /** [depth] levels: the root, then Cards one inside the other, then a Divider. */
     private fun nested(depth: Int): RawCard = goldenCard().apply {
@@ -178,6 +203,11 @@ class ChatCardTest {
             "more than 8,000 characters of text" to changed {
                 addToRoot(listOf("t1", "t2", "t3", "t4").map { component("id" to it, "component" to "Text", "text" to "a".repeat(2000)) })
             },
+            // Its text is exactly at the limit, in each field of the newer blocks: one character more is over.
+            "one character over the limit of a card with text in every newer field" to rawCard(
+                ProtocolFixtures.load<ActionCards>("cards/actions.json").cases.single { it.name == "text_at_the_limit_of_8000" }.card,
+            ).apply { set("send", "label", JsonPrimitive("Send!")) }.json,
+            "a second primary button" to newerCard { set("blue_green_go", "variant", JsonPrimitive("primary")) },
         )
 
         for ((name, card) in cases) {
@@ -341,6 +371,149 @@ class ChatCardTest {
             assertEquals(case.name, case.drawn.toSet(), card?.blocks?.keys)
             assertEquals(case.name, case.message, card?.actionMessage("go", emptyMap()))
         }
+    }
+
+    @Test
+    fun aBadNewerBlock_isLeftOut_andTheRestOfTheCardIsDrawn() {
+        data class Case(val name: String, val update: RawCard.() -> Unit, val out: List<String>, val lineOut: String? = null)
+        fun json(text: String) = Json.parseToJsonElement(text)
+        val cases = listOf(
+            Case("the golden card", {}, emptyList()),
+            Case("a slider whose steps do not divide its range", { set("share", "steps", json("7")) }, listOf("share"), "Share of users in %"),
+            Case(
+                "a slider over 100 wide without steps",
+                {
+                    set("share", "max", json("101"))
+                    set("share", "steps", null)
+                },
+                listOf("share"),
+                "Share of users in %",
+            ),
+            Case("a slider with an end that is no whole number", { set("share", "min", json("0.5")) }, listOf("share"), "Share of users in %"),
+            Case(
+                "an input for neither a date nor a time",
+                {
+                    set("start", "enableDate", json("false"))
+                    set("start", "enableTime", json("false"))
+                },
+                listOf("start"),
+                "Start",
+            ),
+            Case("more than 12 options without a search field", { set("regions", "filterable", json("false")) }, listOf("regions"), "Regions"),
+            Case("a progress over 100", { set("ready", "percent", json("101")) }, listOf("ready")),
+            Case(
+                "a table row with a cell too few",
+                { set("compare", "rows", json("""[["Canary","2 days","Low",""],["Blue-green"]]""")) },
+                listOf("compare"),
+            ),
+            Case("a table with a blank header", { set("compare", "columns", json("""["Plan"," ","Risk","Rollback"]""")) }, listOf("compare")),
+            Case("a Tabs with one tab, with the blocks under it", { set("plans", "tabs", json("""[{"title":"Canary","child":"canary"}]""")) }, tabsIds),
+            Case("a tab whose block is left out", { set("canary", "children", json("[]")) }, listOf("canary", "canary_text", "canary_ready")),
+        )
+
+        for (case in cases) {
+            val card = ChatCard.decode(newerCard(case.update))
+
+            assertEquals(case.name, newerIds - case.out.toSet(), drawnIds(card))
+            val lines = newerLines.filterNot { line -> case.lineOut?.let { line.startsWith("$it:") } == true }
+            assertEquals(case.name, lines.joinToString("\n"), card?.actionMessage("go", emptyMap()))
+        }
+    }
+
+    /** A tap would send a value from a tab the user does not see. */
+    @Test
+    fun anInputAndATabs_underATab_areLeftOutAtAnyDepth() {
+        val card = ChatCard.decode(
+            newerCard {
+                set("canary", "children", JsonArray(listOf("canary_text", "canary_ready", "box", "inner").map(::JsonPrimitive)))
+                components += listOf(
+                    component("id" to "box", "component" to "Card", "child" to "ask"),
+                    component("id" to "ask", "component" to "CheckBox", "label" to "Hidden", "value" to binding("ask")),
+                    component(
+                        "id" to "inner",
+                        "component" to "Tabs",
+                        "tabs" to Json.parseToJsonElement("""[{"title":"A","child":"line"},{"title":"B","child":"line2"}]"""),
+                    ),
+                    component("id" to "line", "component" to "Divider"),
+                    component("id" to "line2", "component" to "Divider"),
+                ).map { it.toMutableMap() }
+            },
+        )
+
+        assertEquals(newerIds.take(7) + "box" + newerIds.drop(7), drawnIds(card))
+        assertEquals(newerLines.joinToString("\n"), card?.actionMessage("go", emptyMap()))
+    }
+
+    @Test
+    fun everyNewerTextField_takesOnlyOneLineOfPlainText() {
+        for (text in listOf("See https://example.com", "Cancel \u202EteleD", "Two\nlines").map(::JsonPrimitive)) {
+            val fields = listOf<Triple<String, RawCard.() -> Unit, List<String>>>(
+                Triple("Slider label", { set("share", "label", text) }, listOf("share")),
+                Triple("DateTimeInput label", { set("start", "label", text) }, listOf("start")),
+                Triple("Progress label", { set("ready", "label", text) }, listOf("ready")),
+                Triple("header", { set("compare", "columns", Json.parseToJsonElement("""["Plan",$text,"Risk","Rollback"]""")) }, listOf("compare")),
+                Triple("cell", { set("compare", "rows", Json.parseToJsonElement("""[["Canary","2 days","Low",$text]]""")) }, listOf("compare")),
+                Triple(
+                    "tab title",
+                    { set("plans", "tabs", Json.parseToJsonElement("""[{"title":"Canary","child":"canary"},{"title":$text,"child":"blue_green"}]""")) },
+                    tabsIds,
+                ),
+            )
+            for ((name, update, out) in fields) {
+                assertEquals("$name: $text", newerIds - out.toSet(), drawnIds(ChatCard.decode(newerCard(update))))
+            }
+            // A hint is not worth the field: only the hint goes.
+            val card = ChatCard.decode(newerCard { set("budget", "placeholder", text) })
+            assertEquals(newerIds, drawnIds(card))
+            val budget = card!!.blocks["budget"] as ChatCardBlock.TextField
+            assertNull(budget.placeholder)
+            assertEquals(ChatCardFieldVariant.Number, budget.variant)
+        }
+    }
+
+    @Test
+    fun theNewerInputs_startOnlyFromValuesTheyCanHold() {
+        val none = ChatCardValue.Choices(emptyList())
+        val cases = listOf(
+            Triple(
+                "values that fit",
+                """{"share":100,"start":"2028-02-29T00:00","budget":"-2.50","notes":"One\ntwo"}""",
+                listOf(
+                    ChatCardValue.Number(100),
+                    ChatCardValue.Text("2028-02-29T00:00"),
+                    none,
+                    ChatCardValue.Text("-2.50"),
+                    ChatCardValue.Text("One\ntwo"),
+                ),
+            ),
+            Triple(
+                "a number between two stops, a day that does not exist, no decimal number and a URL",
+                """{"share":27,"start":"2027-02-29T09:30","budget":"2,5","notes":"One\nhttps://example.com"}""",
+                listOf(ChatCardValue.Number(0), ChatCardValue.Text(""), none, ChatCardValue.Text(""), ChatCardValue.Text("")),
+            ),
+            Triple(
+                "a number past the end, a date with no time, a number that is no text",
+                """{"share":105,"start":"2027-01-15","budget":5,"notes":"${"x".repeat(2001)}"}""",
+                listOf(ChatCardValue.Number(0), ChatCardValue.Text(""), none, ChatCardValue.Text(""), ChatCardValue.Text("")),
+            ),
+        )
+
+        for ((name, dataModel, starts) in cases) {
+            val card = ChatCard.decode(newerCard { fields["dataModel"] = Json.parseToJsonElement(dataModel) })
+            assertEquals(name, starts, card?.inputs?.map { it.start })
+        }
+    }
+
+    /** Typing and pasting stop at the limit of a field, counted in code points as the PC agent counts them. */
+    @Test
+    fun anEditOverTheLimit_losesItsEnd_andTheTextAroundItStays() {
+        fun cut(old: String, next: String, caret: Int, limit: Int): String =
+            ChatCardText.excess(old, next, caret, limit)?.let { next.removeRange(it) } ?: next
+
+        assertEquals("ab\uD83D\uDE0012z", cut("ab\uD83D\uDE00z", "ab\uD83D\uDE001234z", caret = 8, limit = 6))
+        assertEquals("a full field takes nothing more", "abcdef", cut("abcdef", "abcxdef", caret = 4, limit = 6))
+        assertEquals("xyzdef", cut("abcdef", "xyzdef", caret = 3, limit = 6))
+        assertEquals("a paste that begins like the text after it", "aaazz", cut("aazz", "abaazz", caret = 2, limit = 5))
     }
 
     @Test

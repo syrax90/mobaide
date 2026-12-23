@@ -79,8 +79,8 @@ prompt text picks the scenario:
   server lent in ``mcpServers``, each in its adapter's form (Claude: ``name``
   and ``_meta.claudeCode.toolName`` ``mcp__<server>__show_card``; Codex:
   ``rawInput`` ``{server, tool, arguments}`` and the result in
-  ``rawOutput.result``), with the tool server's own answer: a valid card
-  that uses all 14 blocks, a card the tool refuses (an unknown block), and a
+  ``rawOutput.result``), with the tool server's own answer: two valid cards
+  that use all 19 blocks, a card the tool refuses (an unknown block), and a
   form whose input comes partial first, then whole. With ``permission`` in
   the prompt, the agent asks to run the form's call first, as an ask rule
   of the user would make it. Without a lent card server it says so;
@@ -320,8 +320,9 @@ AGY_AVAILABLE_MODELS = [
     {"modelId": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6 (Thinking)"},
 ]
 
-# The ``card`` scenario's calls: every block of the catalog, a block the
-# catalog does not have, and a short form.
+# The ``card`` scenario's calls: a card with the first 14 blocks, a card with
+# the other five and every option of a block, a block the catalog does not
+# have, and a short form.
 CARD_ALL_BLOCKS: dict[str, Any] = {
     "title": "Release check",
     "text": (
@@ -354,6 +355,56 @@ CARD_ALL_BLOCKS: dict[str, Any] = {
             {"id": "go", "component": "Button", "label": "Continue"},
         ],
         "dataModel": {"next": ["fix"], "notify": True},
+    },
+}
+CARD_MORE_BLOCKS: dict[str, Any] = {
+    "title": "Rollout plan",
+    "text": (
+        "Rollout plan: 75% of the checks are done.\n"
+        "Canary: 2 days, low risk. Blue-green: 4 hours, medium risk. All at once: 10 minutes, high risk.\n"
+        "Pick the share of users, the start, the regions and the budget."
+    ),
+    "card": {
+        "components": [
+            {"id": "root", "component": "Column",
+             "children": ["ready", "compare", "plans", "share", "start", "regions", "budget", "notes", "go"]},
+            {"id": "ready", "component": "Progress", "label": "Checks done", "percent": 75, "tone": "ok"},
+            {"id": "compare", "@accessibility": {"label": "Rollout plans compared"}, "component": "Table",
+             "columns": ["Plan", "Time", "Risk", "Rollback"],
+             "rows": [["Canary", "2 days", "Low", "One command"],
+                      ["Blue-green", "4 hours", "Medium", "Switch the traffic back"],
+                      ["All at once", "10 minutes", "High", ""]]},
+            {"id": "plans", "component": "Tabs",
+             "tabs": [{"title": "Canary", "child": "canary"}, {"title": "Blue-green", "child": "blue_green"}]},
+            {"id": "canary", "component": "Column", "children": ["canary_text", "canary_ready"]},
+            {"id": "canary_text", "component": "Text", "text": "A **small share** of users gets the new version first."},
+            {"id": "canary_ready", "component": "Progress", "label": "Canary hosts ready", "percent": 100},
+            {"id": "blue_green", "component": "Column", "children": ["blue_green_text", "blue_green_go"]},
+            {"id": "blue_green_text", "component": "Text",
+             "text": "Two full copies run, and the traffic moves in one step."},
+            {"id": "blue_green_go", "component": "Button", "label": "Use blue-green"},
+            {"id": "share", "component": "Slider", "label": "Share of users in %", "max": 100, "steps": 20,
+             "value": {"@path": "/share"}},
+            {"id": "start", "component": "DateTimeInput", "label": "Start", "enableDate": True, "enableTime": True,
+             "value": {"@path": "/start"}},
+            {"id": "regions", "component": "ChoicePicker", "label": "Regions", "variant": "multipleSelection",
+             "displayStyle": "chips", "filterable": True,
+             "options": [{"label": "US East", "value": "us_east"}, {"label": "US West", "value": "us_west"},
+                         {"label": "Canada", "value": "canada"}, {"label": "Brazil", "value": "brazil"},
+                         {"label": "Ireland", "value": "ireland"}, {"label": "Frankfurt", "value": "frankfurt"},
+                         {"label": "Stockholm", "value": "stockholm"}, {"label": "Bahrain", "value": "bahrain"},
+                         {"label": "Mumbai", "value": "mumbai"}, {"label": "Singapore", "value": "singapore"},
+                         {"label": "Sydney", "value": "sydney"}, {"label": "Tokyo", "value": "tokyo"},
+                         {"label": "Seoul", "value": "seoul"}, {"label": "Cape Town", "value": "cape_town"}],
+             "value": {"@path": "/regions"}},
+            {"id": "budget", "component": "TextField", "label": "Budget in $", "variant": "number",
+             "placeholder": "For example 250", "value": {"@path": "/budget"}},
+            {"id": "notes", "component": "TextField", "label": "Notes", "variant": "longText",
+             "placeholder": "What must the team know?", "value": {"@path": "/notes"}},
+            {"id": "go", "component": "Button", "label": "Start the rollout", "variant": "primary"},
+        ],
+        "dataModel": {"share": 25, "start": "2027-01-15T09:30", "regions": ["frankfurt", "us_east"],
+                      "notes": "Watch the error rate.\nStop at 1%."},
     },
 }
 CARD_UNKNOWN_BLOCK: dict[str, Any] = {
@@ -1513,7 +1564,8 @@ class FakeAgent:
             return await self.stream(sid, "This chat has no card tool.")
         if not await self.stream(sid, "Here is the release check."):
             return False
-        for arguments, partial in ((CARD_ALL_BLOCKS, False), (CARD_UNKNOWN_BLOCK, False), (CARD_FORM, True)):
+        for arguments in (CARD_ALL_BLOCKS, CARD_MORE_BLOCKS, CARD_UNKNOWN_BLOCK, CARD_FORM):
+            partial = arguments is CARD_FORM
             if not await self.card_call(sid, server, arguments, partial=partial, ask=ask and partial):
                 return False
         return await self.stream(sid, "Pick a planet in the card.")

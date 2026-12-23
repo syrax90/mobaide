@@ -12,6 +12,7 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from pydantic import ValidationError
@@ -24,9 +25,14 @@ from .models import (
     Button,
     CheckBox,
     ChoicePicker,
+    DateTimeInput,
     Heading,
     Input,
+    Progress,
+    Slider,
     Stat,
+    Table,
+    Tabs,
     Tag,
     Text,
     TextField,
@@ -43,11 +49,13 @@ _CARD_FIELDS = ("components", "dataModel")
 _FUNCTION_KEYS = frozenset({"@call", "call", "functionCall"})
 # A scheme with "//", a "www." host, or a scheme that needs no "//". No word
 # boundary before the scheme: "_https://x_" (Markdown italic) is a link too.
+# The letters before a host are ASCII, or a dotless i would hide "www." here
+# and nowhere else.
 _URL = re.compile(
     r"[a-z][a-z0-9+.\-]{1,31}://"
-    r"|(?<![a-z])www\.[a-z0-9\-]"
-    r"|(?<![a-z])(?:mailto|javascript|vbscript):\S"
-    r"|(?<![a-z])data:[a-z]+/[a-z0-9.+\-]+[;,]",
+    r"|(?<!(?a:[a-z]))www\.[a-z0-9\-]"
+    r"|(?<!(?a:[a-z]))(?:mailto|javascript|vbscript):\S"
+    r"|(?<!(?a:[a-z]))data:[a-z]+/[a-z0-9.+\-]+[;,]",
     re.IGNORECASE,
 )
 # Control characters but tab, line feed and carriage return; the Unicode line
@@ -58,6 +66,15 @@ _UNSAFE = re.compile(
     "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069\ud800-\udfff"
     "\U000e0000-\U000e007f]"
 )
+_DECIMAL = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+_DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+_TIME = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+# The one form of a DateTimeInput value, by (enableDate, enableTime).
+_DATE_TIME_FORMS = {
+    (True, False): (re.compile(_DATE), "YYYY-MM-DD"),
+    (False, True): (re.compile(_TIME), "HH:mm"),
+    (True, True): (re.compile(f"{_DATE}T{_TIME}"), "YYYY-MM-DDTHH:mm"),
+}
 _URL_REASON = "has a URL. A card cannot hold links: put them in your answer"
 _UNSAFE_REASON = "has a control or hidden character"
 _SHOWN_MAX = 40
@@ -284,7 +301,7 @@ def _check_component(item: Any, index: int, errors: _Errors) -> Block | None:
 
 _TYPE_REASONS = {
     "string_type": "must be a string",
-    "int_type": "must be a whole number",
+    "int_type": "must be a whole number, like 5 (not 5.0 and not a string)",
     "bool_type": "must be true or false",
     "list_type": "must be a list",
     "missing": "is missing",
@@ -321,8 +338,15 @@ def _field_reason(error: ErrorDetails, block: str) -> str:
         return f'"{field}" has more than {context.get("max_length")} items'
     if kind == "too_short":
         return f'"{field}" needs {context.get("min_length")} or more items'
+    if kind == "greater_than_equal":
+        return f'"{field}" must be {context.get("ge")} or more'
+    if kind == "less_than_equal":
+        return f'"{field}" must be {context.get("le")} or less'
     if kind == "literal_error":
         return f'"{field}" must be {context.get("expected")}'
+    if not loc:
+        # A rule on more than one field: the message names them.
+        return error["msg"]
     # The custom errors of the models, and any type this table does not name.
     message = error["msg"]
     return f'"{field}" {message[:1].lower()}{message[1:]}'
@@ -353,19 +377,24 @@ def _check_tree(blocks: dict[str, Block], errors: _Errors) -> None:
     # With one parent each, the way up from a component ends at a top
     # component or runs into a cycle.
     for start in blocks:
-        seen = {start}
+        seen = [start]
         current = start
         while current in parents:
             current = parents[current]
             if current in seen:
                 errors.add(start, "its children lead back to it: a cycle")
                 break
-            seen.add(current)
+            seen.append(current)
         else:
             if current != cat.ROOT_ID:
                 errors.add(start, f'is not under "{cat.ROOT_ID}". Add it to a container or remove it')
             elif len(seen) > cat.MAX_DEPTH:
                 errors.add(start, f"is deeper than {cat.MAX_DEPTH} levels")
+        # A tap sends what the user sees, and only one tab is seen at a time.
+        above = next((item for item in seen[1:] if isinstance(blocks[item], Tabs)), None)
+        if above is not None and isinstance(blocks[start], (Tabs, Input)):
+            kind = blocks[start].component
+            errors.add(start, f'a {kind} cannot be under the Tabs "{above}". Move it out of the tabs')
 
 
 def _check_inputs(blocks: dict[str, Block], raw: Any, errors: _Errors) -> dict[str, Any]:
@@ -377,7 +406,7 @@ def _check_inputs(blocks: dict[str, Block], raw: Any, errors: _Errors) -> dict[s
                 values = [getattr(option, key) for option in block.options]
                 if len(set(values)) != len(values):
                     errors.add(block.id, f"two options have the same {key}")
-        if isinstance(block, (ChoicePicker, CheckBox, TextField)):
+        if isinstance(block, Input):
             other = inputs.get(block.value.name)
             if other is not None:
                 errors.add(block.id, f'the path "{block.value.path}" is already used by "{other.id}"')
@@ -408,13 +437,20 @@ def _start_value_reason(target: Input, value: Any) -> str | None:
     if isinstance(target, CheckBox):
         return None if isinstance(value, bool) else "must be true or false"
     if isinstance(target, TextField):
-        if not isinstance(value, str):
-            return "must be a string"
-        if len(value) > cat.MAX_FIELD_VALUE:
-            return f"is longer than {cat.MAX_FIELD_VALUE} characters"
-        if "\n" in value or "\r" in value:
-            return "must be one line"
-        return _unsafe_reason(value)
+        return _field_value_reason(target, value)
+    if isinstance(target, Slider):
+        if not isinstance(value, int) or isinstance(value, bool):
+            return "must be a whole number, like 5 (not 5.0 and not a string)"
+        if not target.min <= value <= target.max or (value - target.min) % target.step:
+            return f"is not a stop: the stops go from {target.min} to {target.max} by {target.step}"
+        return None
+    if isinstance(target, DateTimeInput):
+        pattern, form = _DATE_TIME_FORMS[target.enableDate, target.enableTime]
+        if not isinstance(value, str) or not pattern.fullmatch(value):
+            return f'must be a string in the form "{form}"'
+        if target.enableDate and not _is_date(value[:10]):
+            return "is not a real date"
+        return None
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         return "must be a list of option values"
     known = {option.value for option in target.options}
@@ -428,23 +464,57 @@ def _start_value_reason(target: Input, value: Any) -> str | None:
     return None
 
 
+def _field_value_reason(target: TextField, value: Any) -> str | None:
+    if not isinstance(value, str):
+        return "must be a string"
+    long_text = target.variant == "longText"
+    limit = cat.MAX_LONG_FIELD_VALUE if long_text else cat.MAX_FIELD_VALUE
+    if len(value) > limit:
+        return f"is longer than {limit:,} characters"
+    if target.variant == "number" and not _DECIMAL.fullmatch(value):
+        return 'must be a string that is a decimal number, like "5" or "2.5"'
+    if not long_text and ("\n" in value or "\r" in value):
+        return 'must be one line: only the variant "longText" takes line breaks'
+    return _unsafe_reason(value)
+
+
+def _is_date(text: str) -> bool:
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _shown_texts(block: Block) -> Iterator[str]:
+    """Every text of a block that counts against the total."""
+    if isinstance(block, (Text, Heading, Tag, Stat)):
+        yield block.text
+    if isinstance(block, Button | Stat | Progress | Input):
+        yield block.label
+    if isinstance(block, ChoicePicker):
+        yield from (option.label for option in block.options)
+    if isinstance(block, TextField):
+        yield block.placeholder or ""
+    if isinstance(block, Tabs):
+        yield from (tab.title for tab in block.tabs)
+    if isinstance(block, Table):
+        yield from block.columns
+        for row in block.rows:
+            yield from row
+    if block.accessibility is not None:
+        yield block.accessibility.label or ""
+        yield block.accessibility.description or ""
+
+
 def _check_totals(blocks: dict[str, Block], data_model: dict[str, Any], errors: _Errors) -> None:
-    buttons = 0
-    characters = 0
-    for block in blocks.values():
-        if isinstance(block, Button):
-            buttons += 1
-        if isinstance(block, (Text, Heading, Tag, Stat)):
-            characters += len(block.text)
-        if isinstance(block, (Button, ChoicePicker, CheckBox, TextField, Stat)):
-            characters += len(block.label)
-        if isinstance(block, ChoicePicker):
-            characters += sum(len(option.label) for option in block.options)
-        if block.accessibility is not None:
-            characters += len(block.accessibility.label or "")
-            characters += len(block.accessibility.description or "")
+    buttons = [block for block in blocks.values() if isinstance(block, Button)]
+    characters = sum(len(text) for block in blocks.values() for text in _shown_texts(block))
     characters += sum(len(value) for value in data_model.values() if isinstance(value, str))
-    if buttons > cat.MAX_BUTTONS:
+    if len(buttons) > cat.MAX_BUTTONS:
         errors.add("card", f"has more than {cat.MAX_BUTTONS} buttons")
+    primary = [button for button in buttons if button.variant == "primary"]
+    for button in primary[cat.MAX_PRIMARY_BUTTONS :]:
+        errors.add(button.id, f'only one Button can be "primary", and "{primary[0].id}" already is')
     if characters > cat.MAX_TOTAL_TEXT:
         errors.add("card", f"has more than {cat.MAX_TOTAL_TEXT:,} characters of text")

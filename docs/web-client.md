@@ -513,20 +513,28 @@ and resume requests carry `rich_answers: true` only when the toggle shows and
 is on; otherwise the key is absent.
 
 **Decoding.** `chat/cards/cardModel.ts` checks the item's `card` again with
-the agent's limits (version, catalog, 32 KB, 60 blocks, 4 buttons, 8000
-characters, one-line labels, no control characters). A card that fails a
+the agent's limits (version, catalog, 32 KB, 60 blocks, 4 buttons of which 1 is
+primary, 8000 characters, one-line labels, no control characters). A card that fails a
 card-level check, or that names an unknown block type, decodes to `undefined`.
 The row then shows the item's text version, as a plain tool row does. A block
 that fails its own check is left out, with the blocks under it, as on Android
 and iOS. A missing child, a second parent and a cycle leave out only that
-child. A tap sends only the inputs that are drawn. Unknown keys are ignored,
+child. An input or a Tabs under a Tabs is left out too. The blocks and options
+added after the first catalog also refuse a URL in their texts. A tap sends
+only the inputs that are drawn. Unknown keys are ignored,
 and an unknown `variant`, `tone` or `level` takes its default.
 
 **Drawing.** `routes/chat/cards/RichCardView.tsx` draws the tree from `root`
 as text only: Markdown with links drawn as plain text, no HTML, no images, no
 `Icon.svgPath`. Icons are the 20 bundled pixel glyphs. Card text uses
 `--font-body`. "Show as text" shows the text version with a Copy button. The
-code lives in the lazily loaded chat chunk.
+code lives in the lazily loaded chat chunk. Slider and date fields are native
+inputs; `.card-slider` has `touch-action: pan-y`, so a sideways drag moves the
+slider and an up or down drag scrolls the chat. A touch sets the value at once,
+so `pointercancel` (the touch became a scroll) puts the old value back. A number field is a text input
+with `inputmode="decimal"`, because `type="number"` drops what it cannot read.
+Tabs follow the WAI-ARIA tabs pattern. A wide table scrolls inside a focusable
+region.
 
 **A tap.** `actionMessage` builds the message (the golden cases are
 `tests/protocol_fixtures/cards/actions.json`). The row sends it with

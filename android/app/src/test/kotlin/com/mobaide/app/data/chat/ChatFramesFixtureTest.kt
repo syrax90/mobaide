@@ -543,7 +543,7 @@ class ChatFramesFixtureTest {
             listOf("head", "summary", "stats", "box", "rule", "fails", "next", "notify", "note", "go"),
             card.root.children.map { it.block.id },
         )
-        assertEquals("all 14 blocks of the catalog are drawn", 18, card.blocks.size)
+        assertEquals("the first 14 blocks of the catalog are drawn", 18, card.blocks.size)
         assertEquals(
             14,
             card.blocks.values.map { it::class }.toSet().size,

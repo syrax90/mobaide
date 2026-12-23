@@ -2,7 +2,9 @@
 
 Every card in ``frames/chat_frames.json`` and ``cards/actions.json`` is in the
 form the agent sends: the checker's output for that card, defaults filled
-in. ``events_card_unknown_fields`` is left out on purpose: it holds keys that
+in. The older cards lack the defaults of the options that came later: they
+stay as they are, because a client must still draw them.
+``events_card_unknown_fields`` is left out on purpose: it holds keys that
 only a newer agent would send, which clients must ignore. Each action text of
 ``actions.json`` follows the action message rule of PROTOCOL.md ("Rich
 answers (cards)"), worked out here from the rule itself.
@@ -22,7 +24,22 @@ _FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "protocol_fixtures"
 _FRAMES = json.loads((_FIXTURES / "frames" / "chat_frames.json").read_text(encoding="utf-8"))
 _ACTIONS = json.loads((_FIXTURES / "cards" / "actions.json").read_text(encoding="utf-8"))["cases"]
 _CLIENT_ONLY = {"events_card_unknown_fields"}
-_INPUTS = ("CheckBox", "ChoicePicker", "TextField")
+_INPUTS = ("CheckBox", "ChoicePicker", "TextField", "Slider", "DateTimeInput")
+# The cards from before these options, and the defaults the agent now adds to them.
+_OLDER_CARDS = {
+    "events_card",
+    "snapshot_card_replayed",
+    "actions:edited_values",
+    "actions:start_values",
+    "actions:nothing_chosen",
+    "actions:tree_order_and_option_order",
+    "actions:cut_to_4000_code_points",
+}
+_LATER_DEFAULTS: dict[str, dict[str, Any]] = {
+    "Button": {"variant": "default"},
+    "ChoicePicker": {"displayStyle": "checkbox", "filterable": False},
+    "TextField": {"variant": "shortText"},
+}
 _MAX_ACTION_TEXT = 4000
 
 
@@ -49,17 +66,38 @@ def _action_cards() -> list[Any]:
 
 
 @pytest.mark.parametrize(("card", "text"), [*_frame_cards(), *_action_cards()])
-def test_a_fixture_card_is_what_the_check_sends(card: dict[str, Any], text: str) -> None:
-    arguments = {
+def test_a_fixture_card_is_what_the_check_sends(
+    card: dict[str, Any], text: str, request: pytest.FixtureRequest
+) -> None:
+    check = check_show_card(_call(card, text))
+
+    assert check.ok, check.errors
+    expected = card
+    if request.node.callspec.id in _OLDER_CARDS:
+        blocks = [{**_LATER_DEFAULTS.get(block["component"], {}), **block} for block in card["components"]]
+        assert blocks != card["components"]
+        expected = {**card, "components": blocks}
+    assert {"version": "1.0", "catalogId": "mobaide.com:cards.v1", "title": check.title, **check.card} == expected
+
+
+def test_the_text_of_the_fullest_card_is_exactly_at_the_limit() -> None:
+    """It has text in each field of the newer blocks. The clients add the same
+    character, so a client that counts a field in another way fails there."""
+    [card] = [case["card"] for case in _ACTIONS if case["name"] == "text_at_the_limit_of_8000"]
+    blocks = [{**block, "label": "Send!"} if block["id"] == "send" else block for block in card["components"]]
+
+    check = check_show_card(_call({**card, "components": blocks}, "The card as text."))
+
+    assert len(check.errors) == 1
+    assert check.errors[0].startswith("card: has more than 8,000 characters")
+
+
+def _call(card: dict[str, Any], text: str) -> dict[str, Any]:
+    return {
         "title": card["title"],
         "text": text,
         "card": {"components": card["components"], "dataModel": card["dataModel"]},
     }
-
-    check = check_show_card(arguments)
-
-    assert check.ok, check.errors
-    assert {"version": "1.0", "catalogId": "mobaide.com:cards.v1", "title": check.title, **check.card} == card
 
 
 def _action_text(card: dict[str, Any], values: dict[str, Any], button: str) -> str:
@@ -77,11 +115,14 @@ def _action_text(card: dict[str, Any], values: dict[str, Any], button: str) -> s
             elif block["component"] == "ChoicePicker":
                 chosen = [option["label"] for option in block["options"] if option["value"] in (value or [])]
                 lines.append(f"{label}: {', '.join(chosen) or 'None'}")
+            elif block["component"] == "Slider":
+                lines.append(f"{label}: {block['min'] if value is None else value}")
             else:
                 text = re.sub(r"\r\n|\r|\n", " ", value or "").strip()
                 if text:
                     lines.append(f"{label}: {text}")
-        for child in [*block.get("children", []), *([block["child"]] if "child" in block else [])]:
+        tabs = [tab["child"] for tab in block.get("tabs", [])]
+        for child in [*block.get("children", []), *([block["child"]] if "child" in block else []), *tabs]:
             visit(child)
 
     visit("root")

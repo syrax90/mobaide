@@ -1,5 +1,5 @@
 {
-  "description": "Golden action messages of rich-answer cards (PROTOCOL.md, 'Rich answers (cards)', action message rule). A tap on a Button of 'card' sends one chat 'prompt' whose 'text' is 'text' below. 'values' holds what the user changed: an input whose path it does not name keeps its start value from 'card.dataModel', else the empty value (CheckBox false, ChoicePicker none, TextField empty). 'button' is the id of the Button tapped. Line 1 is the Button's label; then one line per input in tree order (depth first from 'root', children in order, not the order of 'components'): '<label>: <value>'. CheckBox: 'Yes' or 'No'. ChoicePicker: the labels of the chosen options in the order of 'options', joined by ', ', or 'None'. TextField: line breaks become spaces, then the text is trimmed; an empty one has no line. The text is cut to its first 4,000 Unicode code points (not UTF-16 units).",
+  "description": "Golden action messages of rich-answer cards (PROTOCOL.md, 'Rich answers (cards)', action message rule). A tap on a Button of 'card' sends one chat 'prompt' whose 'text' is 'text' below. 'values' holds what the user changed: an input whose path it does not name keeps its start value from 'card.dataModel', else the empty value (CheckBox false, ChoicePicker none, TextField empty, Slider its 'min', DateTimeInput unset). 'button' is the id of the Button tapped. Line 1 is the Button's label; then one line per input in tree order (depth first from 'root', children in order, not the order of 'components'): '<label>: <value>'. CheckBox: 'Yes' or 'No'. ChoicePicker: the labels of the chosen options in the order of 'options', joined by ', ', or 'None'. TextField: line breaks become spaces, then the text is trimmed; an empty one has no line. Slider: the whole number. DateTimeInput: 'YYYY-MM-DD', 'HH:mm' or 'YYYY-MM-DDTHH:mm'; an unset one has no line. A card that names no option of a newer agent (a Button without 'variant') has the default of that option. The text is cut to its first 4,000 Unicode code points (not UTF-16 units).",
   "cases": [
     {
       "name": "edited_values",
@@ -198,6 +198,502 @@
       },
       "button": "send",
       "text": "Send\nField 1: 😀😀😀😀😀😀😀😀😀😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nField 2: 😀😀😀😀😀😀😀😀😀😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nField 3: 😀😀😀😀😀😀😀😀😀😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nField 4: 😀😀😀😀😀😀😀😀😀😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nField 5: 😀😀😀😀😀😀😀😀😀😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nField 6: 😀😀😀😀😀😀😀😀😀😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nField 7: 😀😀😀😀😀😀😀😀😀😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nField 8: 😀😀😀😀😀😀😀😀😀😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "name": "every_newer_input_edited",
+      "card": {
+        "version": "1.0",
+        "catalogId": "mobaide.com:cards.v1",
+        "title": "Rollout plan",
+        "components": [
+          {
+            "id": "root",
+            "component": "Column",
+            "children": ["ready", "compare", "plans", "share", "start", "regions", "budget", "notes", "go"]
+          },
+          { "id": "ready", "component": "Progress", "label": "Checks done", "percent": 75, "tone": "ok" },
+          {
+            "id": "compare",
+            "@accessibility": { "label": "Rollout plans compared" },
+            "component": "Table",
+            "columns": ["Plan", "Time", "Risk", "Rollback"],
+            "rows": [
+              ["Canary", "2 days", "Low", "One command"],
+              ["Blue-green", "4 hours", "Medium", "Switch the traffic back"],
+              ["All at once", "10 minutes", "High", ""]
+            ]
+          },
+          {
+            "id": "plans",
+            "component": "Tabs",
+            "tabs": [{ "title": "Canary", "child": "canary" }, { "title": "Blue-green", "child": "blue_green" }]
+          },
+          { "id": "canary", "component": "Column", "children": ["canary_text", "canary_ready"] },
+          {
+            "id": "canary_text",
+            "component": "Text",
+            "text": "A **small share** of users gets the new version first.",
+            "variant": "body"
+          },
+          {
+            "id": "canary_ready",
+            "component": "Progress",
+            "label": "Canary hosts ready",
+            "percent": 100,
+            "tone": "neutral"
+          },
+          { "id": "blue_green", "component": "Column", "children": ["blue_green_text", "blue_green_go"] },
+          {
+            "id": "blue_green_text",
+            "component": "Text",
+            "text": "Two full copies run, and the traffic moves in one step.",
+            "variant": "body"
+          },
+          { "id": "blue_green_go", "component": "Button", "label": "Use blue-green", "variant": "default" },
+          {
+            "id": "share",
+            "component": "Slider",
+            "label": "Share of users in %",
+            "min": 0,
+            "max": 100,
+            "steps": 20,
+            "value": { "@path": "/share" }
+          },
+          {
+            "id": "start",
+            "component": "DateTimeInput",
+            "label": "Start",
+            "enableDate": true,
+            "enableTime": true,
+            "value": { "@path": "/start" }
+          },
+          {
+            "id": "regions",
+            "component": "ChoicePicker",
+            "label": "Regions",
+            "variant": "multipleSelection",
+            "displayStyle": "chips",
+            "filterable": true,
+            "options": [
+              { "label": "US East", "value": "us_east" },
+              { "label": "US West", "value": "us_west" },
+              { "label": "Canada", "value": "canada" },
+              { "label": "Brazil", "value": "brazil" },
+              { "label": "Ireland", "value": "ireland" },
+              { "label": "Frankfurt", "value": "frankfurt" },
+              { "label": "Stockholm", "value": "stockholm" },
+              { "label": "Bahrain", "value": "bahrain" },
+              { "label": "Mumbai", "value": "mumbai" },
+              { "label": "Singapore", "value": "singapore" },
+              { "label": "Sydney", "value": "sydney" },
+              { "label": "Tokyo", "value": "tokyo" },
+              { "label": "Seoul", "value": "seoul" },
+              { "label": "Cape Town", "value": "cape_town" }
+            ],
+            "value": { "@path": "/regions" }
+          },
+          {
+            "id": "budget",
+            "component": "TextField",
+            "label": "Budget in $",
+            "variant": "number",
+            "placeholder": "For example 250",
+            "value": { "@path": "/budget" }
+          },
+          {
+            "id": "notes",
+            "component": "TextField",
+            "label": "Notes",
+            "variant": "longText",
+            "placeholder": "What must the team know?",
+            "value": { "@path": "/notes" }
+          },
+          { "id": "go", "component": "Button", "label": "Start the rollout", "variant": "primary" }
+        ],
+        "dataModel": {
+          "share": 25,
+          "start": "2027-01-15T09:30",
+          "regions": ["frankfurt", "us_east"],
+          "notes": "Watch the error rate.\nStop at 1%."
+        }
+      },
+      "values": {
+        "share": 50,
+        "start": "2027-02-01T18:05",
+        "regions": ["tokyo", "frankfurt", "canada"],
+        "budget": " 250.75 ",
+        "notes": "Tell support first.\r\nThen start.\n"
+      },
+      "button": "go",
+      "text": "Start the rollout\nShare of users in %: 50\nStart: 2027-02-01T18:05\nRegions: Canada, Frankfurt, Tokyo\nBudget in $: 250.75\nNotes: Tell support first. Then start."
+    },
+    {
+      "name": "button_under_a_tab_with_start_values",
+      "card": {
+        "version": "1.0",
+        "catalogId": "mobaide.com:cards.v1",
+        "title": "Rollout plan",
+        "components": [
+          {
+            "id": "root",
+            "component": "Column",
+            "children": ["ready", "compare", "plans", "share", "start", "regions", "budget", "notes", "go"]
+          },
+          { "id": "ready", "component": "Progress", "label": "Checks done", "percent": 75, "tone": "ok" },
+          {
+            "id": "compare",
+            "@accessibility": { "label": "Rollout plans compared" },
+            "component": "Table",
+            "columns": ["Plan", "Time", "Risk", "Rollback"],
+            "rows": [
+              ["Canary", "2 days", "Low", "One command"],
+              ["Blue-green", "4 hours", "Medium", "Switch the traffic back"],
+              ["All at once", "10 minutes", "High", ""]
+            ]
+          },
+          {
+            "id": "plans",
+            "component": "Tabs",
+            "tabs": [{ "title": "Canary", "child": "canary" }, { "title": "Blue-green", "child": "blue_green" }]
+          },
+          { "id": "canary", "component": "Column", "children": ["canary_text", "canary_ready"] },
+          {
+            "id": "canary_text",
+            "component": "Text",
+            "text": "A **small share** of users gets the new version first.",
+            "variant": "body"
+          },
+          {
+            "id": "canary_ready",
+            "component": "Progress",
+            "label": "Canary hosts ready",
+            "percent": 100,
+            "tone": "neutral"
+          },
+          { "id": "blue_green", "component": "Column", "children": ["blue_green_text", "blue_green_go"] },
+          {
+            "id": "blue_green_text",
+            "component": "Text",
+            "text": "Two full copies run, and the traffic moves in one step.",
+            "variant": "body"
+          },
+          { "id": "blue_green_go", "component": "Button", "label": "Use blue-green", "variant": "default" },
+          {
+            "id": "share",
+            "component": "Slider",
+            "label": "Share of users in %",
+            "min": 0,
+            "max": 100,
+            "steps": 20,
+            "value": { "@path": "/share" }
+          },
+          {
+            "id": "start",
+            "component": "DateTimeInput",
+            "label": "Start",
+            "enableDate": true,
+            "enableTime": true,
+            "value": { "@path": "/start" }
+          },
+          {
+            "id": "regions",
+            "component": "ChoicePicker",
+            "label": "Regions",
+            "variant": "multipleSelection",
+            "displayStyle": "chips",
+            "filterable": true,
+            "options": [
+              { "label": "US East", "value": "us_east" },
+              { "label": "US West", "value": "us_west" },
+              { "label": "Canada", "value": "canada" },
+              { "label": "Brazil", "value": "brazil" },
+              { "label": "Ireland", "value": "ireland" },
+              { "label": "Frankfurt", "value": "frankfurt" },
+              { "label": "Stockholm", "value": "stockholm" },
+              { "label": "Bahrain", "value": "bahrain" },
+              { "label": "Mumbai", "value": "mumbai" },
+              { "label": "Singapore", "value": "singapore" },
+              { "label": "Sydney", "value": "sydney" },
+              { "label": "Tokyo", "value": "tokyo" },
+              { "label": "Seoul", "value": "seoul" },
+              { "label": "Cape Town", "value": "cape_town" }
+            ],
+            "value": { "@path": "/regions" }
+          },
+          {
+            "id": "budget",
+            "component": "TextField",
+            "label": "Budget in $",
+            "variant": "number",
+            "placeholder": "For example 250",
+            "value": { "@path": "/budget" }
+          },
+          {
+            "id": "notes",
+            "component": "TextField",
+            "label": "Notes",
+            "variant": "longText",
+            "placeholder": "What must the team know?",
+            "value": { "@path": "/notes" }
+          },
+          { "id": "go", "component": "Button", "label": "Start the rollout", "variant": "primary" }
+        ],
+        "dataModel": {
+          "share": 25,
+          "start": "2027-01-15T09:30",
+          "regions": ["frankfurt", "us_east"],
+          "notes": "Watch the error rate.\nStop at 1%."
+        }
+      },
+      "values": {},
+      "button": "blue_green_go",
+      "text": "Use blue-green\nShare of users in %: 25\nStart: 2027-01-15T09:30\nRegions: US East, Frankfurt\nNotes: Watch the error rate. Stop at 1%."
+    },
+    {
+      "name": "date_time_forms_and_slider_defaults",
+      "card": {
+        "version": "1.0",
+        "catalogId": "mobaide.com:cards.v1",
+        "title": "Plan the update",
+        "components": [
+          {
+            "id": "root",
+            "component": "Column",
+            "children": ["day", "hour", "moment", "spare", "level", "delay", "send"]
+          },
+          {
+            "id": "day",
+            "component": "DateTimeInput",
+            "label": "Day",
+            "enableDate": true,
+            "enableTime": false,
+            "value": { "@path": "/day" }
+          },
+          {
+            "id": "hour",
+            "component": "DateTimeInput",
+            "label": "Hour",
+            "enableDate": false,
+            "enableTime": true,
+            "value": { "@path": "/hour" }
+          },
+          {
+            "id": "moment",
+            "component": "DateTimeInput",
+            "label": "Moment",
+            "enableDate": true,
+            "enableTime": true,
+            "value": { "@path": "/moment" }
+          },
+          {
+            "id": "spare",
+            "component": "DateTimeInput",
+            "label": "Spare day",
+            "enableDate": true,
+            "enableTime": false,
+            "value": { "@path": "/spare" }
+          },
+          {
+            "id": "level",
+            "component": "Slider",
+            "label": "Log level",
+            "min": -2,
+            "max": 3,
+            "value": { "@path": "/level" }
+          },
+          {
+            "id": "delay",
+            "component": "Slider",
+            "label": "Delay in ms",
+            "min": 0,
+            "max": 1000,
+            "steps": 4,
+            "value": { "@path": "/delay" }
+          },
+          { "id": "send", "component": "Button", "label": "Plan it", "variant": "primary" }
+        ],
+        "dataModel": { "day": "2028-02-29", "delay": 250 }
+      },
+      "values": { "hour": "07:05", "moment": "2027-12-31T23:59" },
+      "button": "send",
+      "text": "Plan it\nDay: 2028-02-29\nHour: 07:05\nMoment: 2027-12-31T23:59\nLog level: -2\nDelay in ms: 250"
+    },
+    {
+      "name": "text_at_the_limit_of_8000",
+      "card": {
+        "version": "1.0",
+        "catalogId": "mobaide.com:cards.v1",
+        "title": "Full card",
+        "components": [
+          { "id": "root", "component": "Column", "children": ["grid", "views", "size", "day", "notes", "send"] },
+          {
+            "id": "grid",
+            "component": "Table",
+            "columns": [
+              "Column 1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "Column 2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "Column 3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "Column 4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "Column 5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            ],
+            "rows": [
+              [
+                "1.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "1.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "1.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "1.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "1.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "2.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "2.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "2.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "2.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "2.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "3.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "3.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "3.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "3.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "3.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "4.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "4.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "4.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "4.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "4.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "5.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "5.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "5.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "5.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "5.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "6.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "6.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "6.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "6.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "6.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "7.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "7.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "7.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "7.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "7.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "8.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "8.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "8.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "8.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "8.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "9.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "9.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "9.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "9.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "9.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "10.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "10.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "10.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "10.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "10.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "11.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "11.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "11.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "11.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "11.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "12.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "12.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "12.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "12.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "12.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "13.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "13.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "13.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "13.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "13.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "14.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "14.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "14.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "14.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "14.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ],
+              [
+                "15.1 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "15.2 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "15.3 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "15.4 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "15.5 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              ]
+            ]
+          },
+          {
+            "id": "views",
+            "component": "Tabs",
+            "tabs": [
+              { "title": "First 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "child": "line" },
+              { "title": "Second 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "child": "done" }
+            ]
+          },
+          { "id": "line", "component": "Divider" },
+          {
+            "id": "done",
+            "component": "Progress",
+            "label": "Done 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "percent": 0,
+            "tone": "bad"
+          },
+          {
+            "id": "size",
+            "component": "Slider",
+            "label": "Size 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "min": 1,
+            "max": 5,
+            "value": { "@path": "/size" }
+          },
+          {
+            "id": "day",
+            "component": "DateTimeInput",
+            "label": "Day 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "enableDate": true,
+            "enableTime": false,
+            "value": { "@path": "/day" }
+          },
+          {
+            "id": "notes",
+            "component": "TextField",
+            "label": "Notes 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "variant": "longText",
+            "placeholder": "Hint 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "value": { "@path": "/notes" }
+          },
+          { "id": "send", "component": "Button", "label": "Send", "variant": "default" }
+        ],
+        "dataModel": {
+          "day": "2027-01-15",
+          "notes": "Long 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "values": {},
+      "button": "send",
+      "text": "Send\nSize 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 1\nDay 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 2027-01-15\nNotes 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: Long 😀xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     }
   ]
 }

@@ -131,6 +131,61 @@ describe('RichCardView — blocks', () => {
     expect(card.getByRole('button', { name: 'Continue' })).toBeEnabled();
   });
 
+  it('names the newer blocks for screen readers: table, slider, progress, tabs and fields', () => {
+    renderItem(fixtureTool('events_card_more_blocks'), new FakeSend().send);
+
+    const card = within(screen.getByRole('group', { name: 'Rollout plan' }));
+    expect(card.getByRole('progressbar', { name: 'Checks done' })).toHaveAttribute('aria-valuenow', '75');
+    const table = within(card.getByRole('region', { name: 'Rollout plans compared' }));
+    expect(table.getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
+      'Plan',
+      'Time',
+      'Risk',
+      'Rollback',
+    ]);
+    expect(table.getAllByRole('row')).toHaveLength(4);
+    const slider = card.getByRole('slider', { name: 'Share of users in %' });
+    expect(slider).toHaveValue('25');
+    expect(slider).toHaveAttribute('step', '5');
+    expect(card.getByLabelText('Start')).toHaveValue('2027-01-15T09:30');
+    expect(card.getByRole('searchbox', { name: 'Search in Regions' })).toHaveValue('');
+    expect(within(card.getByRole('group', { name: 'Regions' })).getAllByRole('checkbox', { checked: true })).toHaveLength(2);
+    expect(card.getByRole('textbox', { name: 'Budget in $' })).toHaveAttribute('placeholder', 'For example 250');
+    expect(card.getByRole('textbox', { name: 'Notes' })).toHaveValue('Watch the error rate.\nStop at 1%.');
+    expect(card.getAllByRole('tab', { selected: true }).map((tab) => tab.textContent)).toEqual(['Canary']);
+    expect(card.getByRole('tabpanel', { name: 'Canary' })).toHaveTextContent('Canary hosts ready');
+  });
+
+  it('shows one tab at a time, and moves between tabs with the arrow keys, Home and End', () => {
+    renderItem(fixtureTool('events_card_more_blocks'), new FakeSend().send);
+    const press = (key: string) => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key });
+    };
+    const tab = (name: string) => screen.getByRole('tab', { name });
+
+    expect(screen.queryByRole('button', { name: 'Use blue-green' })).not.toBeInTheDocument();
+    // One tab is in the Tab order: the selected one.
+    expect([tab('Canary').tabIndex, tab('Blue-green').tabIndex]).toEqual([0, -1]);
+    tab('Canary').focus();
+
+    press('ArrowRight');
+
+    expect(tab('Blue-green')).toHaveFocus();
+    expect(tab('Blue-green')).toHaveAttribute('aria-selected', 'true');
+    expect([tab('Canary').tabIndex, tab('Blue-green').tabIndex]).toEqual([-1, 0]);
+    expect(within(screen.getByRole('tabpanel', { name: 'Blue-green' })).getByRole('button', { name: 'Use blue-green' })).toBeEnabled();
+    expect(screen.queryByText('Canary hosts ready')).not.toBeInTheDocument();
+
+    press('ArrowRight');
+    expect(tab('Canary')).toHaveFocus();
+    press('ArrowLeft');
+    expect(tab('Blue-green')).toHaveFocus();
+    press('Home');
+    expect(tab('Canary')).toHaveFocus();
+    press('End');
+    expect(tab('Blue-green')).toHaveFocus();
+  });
+
   it('draws headings below the chat’s own and a multiple choice as a group of checkboxes', () => {
     renderItem(
       cardTool(
@@ -323,10 +378,141 @@ describe('RichCardView — taps', () => {
     expect(go).toBeDisabled();
   });
 
+  it('sends what the newer inputs hold, never the filter text, and leaves the tabs on after it', () => {
+    const fake = new FakeSend();
+    renderItem(fixtureTool('events_card_more_blocks'), fake.send);
+    const type = (field: HTMLElement, value: string) => {
+      fireEvent.change(field, { target: { value } });
+    };
+    const search = screen.getByRole('searchbox', { name: 'Search in Regions' });
+    const regions = within(screen.getByRole('group', { name: 'Regions' }));
+    const shown = () => regions.queryAllByRole('checkbox').map((box) => box.closest('label')?.textContent);
+
+    const slider = screen.getByRole('slider', { name: 'Share of users in %' });
+    type(slider, '50');
+    // A touch that turns out to be a scroll has moved the slider before the browser cancels it.
+    fireEvent.pointerDown(slider);
+    type(slider, '80');
+    fireEvent.pointerCancel(slider);
+    expect(slider).toHaveValue('50');
+    type(screen.getByLabelText('Start'), '2027-02-01T18:05');
+    fireEvent.click(regions.getByRole('checkbox', { name: 'US East' }));
+    type(search, ' TO ');
+    expect(shown()).toEqual(['Stockholm', 'Tokyo', 'Cape Town']);
+    fireEvent.click(regions.getByRole('checkbox', { name: 'Tokyo' }));
+    type(search, 'canada');
+    fireEvent.click(regions.getByRole('checkbox', { name: 'Canada' }));
+    type(search, 'mars');
+    expect(shown()).toEqual([]);
+    expect(regions.getByRole('status')).toHaveTextContent('No option matches.');
+    type(screen.getByRole('textbox', { name: 'Budget in $' }), '250.75');
+    type(screen.getByRole('textbox', { name: 'Notes' }), 'Tell support first.\nThen start.');
+    fireEvent.click(screen.getByRole('button', { name: 'Start the rollout' }));
+
+    // Frankfurt was chosen from the start and stays so, also while the filter hides it.
+    expect(fake.sent).toEqual([
+      'Start the rollout\nShare of users in %: 50\nStart: 2027-02-01T18:05\n' +
+        'Regions: Canada, Frankfurt, Tokyo\nBudget in $: 250.75\nNotes: Tell support first. Then start.',
+    ]);
+    expect(slider).toBeDisabled();
+    expect(screen.getByLabelText('Start')).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: 'Notes' })).toBeDisabled();
+    // The filter is no input of the card: a sent card's options can still be read.
+    type(search, 'canada');
+    expect(shown()).toEqual(['Canada']);
+    expect(regions.getByRole('checkbox', { name: 'Canada' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('tab', { name: 'Blue-green' }));
+    expect(screen.getByRole('button', { name: 'Use blue-green' })).toBeDisabled();
+  });
+
   it('keeps the buttons off without a way to send', () => {
     renderItem(fixtureTool('events_card'));
 
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+  });
+});
+
+describe('RichCardView — the limit of a field', () => {
+  /** A card with one field, limited to 500 characters as code points. */
+  const renderField = (start: string): { field: HTMLInputElement; press: () => string[] } => {
+    const fake = new FakeSend();
+    renderItem(
+      cardTool(
+        [
+          { id: 'root', component: 'Column', children: ['note', 'go'] },
+          { id: 'note', component: 'TextField', label: 'Note', value: { '@path': '/note' } },
+          { id: 'go', component: 'Button', label: 'Send' },
+        ],
+        '',
+        { note: start },
+      ),
+      fake.send,
+    );
+    return {
+      field: screen.getByRole('textbox', { name: 'Note' }),
+      press: () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+        return fake.sent;
+      },
+    };
+  };
+
+  it('counts an emoji as one character, from a long start value up to the limit', () => {
+    const { field, press } = renderField('😀'.repeat(260));
+
+    fireEvent.change(field, { target: { value: `${'😀'.repeat(260)}!` } });
+    expect(field).toHaveValue(`${'😀'.repeat(260)}!`);
+    fireEvent.change(field, { target: { value: '😀'.repeat(501) } });
+
+    expect(field).toHaveValue('😀'.repeat(500));
+    expect(press()).toEqual([`Send\nNote: ${'😀'.repeat(500)}`]);
+  });
+
+  it('cuts the end of a paste, not the text after it, and leaves the caret between the two', () => {
+    const { field } = renderField('a'.repeat(299) + 'z'.repeat(199));
+
+    // The caret as the browser puts it: after the pasted text.
+    fireEvent.change(field, {
+      target: { value: `${'a'.repeat(299)}😀🎉🚀${'z'.repeat(199)}`, selectionEnd: 299 + 6 },
+    });
+
+    expect(field).toHaveValue(`${'a'.repeat(299)}😀🎉${'z'.repeat(199)}`);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([299 + 4, 299 + 4]);
+  });
+
+  it('keeps the caret in place when a full field of equal characters takes no more', () => {
+    const { field } = renderField('a'.repeat(500));
+
+    fireEvent.change(field, { target: { value: 'a'.repeat(501), selectionEnd: 251 } });
+
+    expect(field).toHaveValue('a'.repeat(500));
+    expect([field.selectionStart, field.selectionEnd]).toEqual([250, 250]);
+  });
+
+  it('leaves the word of an input method alone until its composition ends', () => {
+    const { field, press } = renderField('a'.repeat(499));
+
+    fireEvent.compositionStart(field);
+    fireEvent.input(field, { target: { value: `${'a'.repeat(499)}にほ` }, isComposing: true });
+    expect(field).toHaveValue(`${'a'.repeat(499)}にほ`);
+    fireEvent.compositionEnd(field);
+
+    expect(field).toHaveValue(`${'a'.repeat(499)}に`);
+    expect(press()).toEqual([`Send\nNote: ${'a'.repeat(499)}に`]);
+  });
+
+  it.each([0, 100])('cuts only the composed word after a tap elsewhere in the field, at %i, ends it', (tapped) => {
+    const old = 'a'.repeat(249) + 'z'.repeat(249);
+    const { field } = renderField(old);
+
+    fireEvent.compositionStart(field);
+    fireEvent.input(field, { target: { value: `${old}hello` }, isComposing: true });
+    // The tap moves the caret first; the composition ends after it.
+    field.setSelectionRange(tapped, tapped);
+    fireEvent.compositionEnd(field);
+
+    expect(field).toHaveValue(`${old}he`);
+    expect(field.selectionEnd).toBe(tapped);
   });
 });
 

@@ -502,7 +502,7 @@ final class ChatFrameFixtureTests: XCTestCase {
         let card = try XCTUnwrap(call.card, "the golden card is drawn")
         XCTAssertEqual(card.title, "Release check")
         XCTAssertEqual(card.root.children.map(\.id), ["head", "summary", "stats", "box", "rule", "fails", "next", "notify", "note", "go"])
-        XCTAssertEqual(card.blocks.count, 18, "all 14 blocks of the catalog are drawn")
+        XCTAssertEqual(card.blocks.count, 18, "the first 14 blocks of the catalog are drawn")
         XCTAssertEqual(card.blocks["passed"]?.kind, .stat(text: "128", label: "Passed", tone: .ok))
         XCTAssertEqual(card.blocks["docs_icon"]?.accessibility, ChatCardAccessibility(label: "Warning", description: nil))
         XCTAssertEqual(card.startValue("next"), .choices(["fix"]))
@@ -527,6 +527,21 @@ final class ChatFrameFixtureTests: XCTestCase {
         XCTAssertNil(refusedCall.card)
         XCTAssertEqual(refusedCall.status, "failed")
         XCTAssertEqual(refusedCall.cardText, "A map of the office.")
+
+        _ = timeline.apply(try server("events_card_more_blocks"))
+
+        XCTAssertEqual(timeline.seq, 69)
+        let plan = try XCTUnwrap(timeline.items.first { $0.id == "toolu_c5" }?.card, "the card with the newer blocks is drawn")
+        XCTAssertEqual(plan.blocks.count, 16)
+        XCTAssertEqual(plan.blocks["ready"]?.kind, .progress(label: "Checks done", percent: 75, tone: .ok))
+        XCTAssertEqual(plan.blocks["go"]?.kind, .button(label: "Start the rollout", primary: true))
+        XCTAssertEqual(plan.blocks["budget"]?.kind, .textField(ChatCardTextInput(
+            label: "Budget in $", variant: .number, placeholder: "For example 250", path: "budget"
+        )))
+        XCTAssertEqual(plan.inputs.map(\.start), [
+            .number(25), .text("2027-01-15T09:30"), .choices(["frankfurt", "us_east"]), .text(""),
+            .text("Watch the error rate.\nStop at 1%."),
+        ])
     }
 
     func testAReplayedSnapshotDrawsTheCardOfItsHistory() throws {
