@@ -591,6 +591,8 @@ class ChatSession:
 
     async def _stop(self, *, quick: bool, kill: bool) -> None:
         if self._state in (SessionState.STOPPED, SessionState.STOPPING):
+            if kill and self._conn is not None:
+                await self._conn.close(grace=0.5, force=True)
             return
         self._stopping = True
         self._state = SessionState.STOPPING

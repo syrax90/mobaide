@@ -2925,13 +2925,32 @@ class TestMinCloseGrace:
     async def test_the_end_of_the_pc_agent_waits_for_every_chat(self, open_chat, late_exit):
         log, plan = late_exit
         manager = SessionManager()
-        for _ in range(2):
-            m = await open_chat(**plan)
+        # A log each: on Windows two appends at the same moment lose one.
+        logs = [log.with_name(f"exits-{i}.log") for i in range(2)]
+        for own_log in logs:
+            m = await open_chat(**{**plan, "argv": [*plan["argv"][:-1], str(own_log)]})
             manager._sessions[m.session.session_id] = m.session
 
         await manager.stop_all()
 
-        assert _methods(log) == ["exited", "exited"]
+        assert [_methods(own_log) for own_log in logs] == [["exited"], ["exited"]]
+
+    async def test_the_end_of_the_pc_agent_waits_for_a_stop_that_already_runs(
+        self, open_chat, late_exit
+    ):
+        """The stopped chat has left the session list by then."""
+        log, plan = late_exit
+        manager = SessionManager()
+        m = await open_chat(**plan)
+        manager._sessions[m.session.session_id] = m.session
+        stop = asyncio.create_task(manager.stop_session(m.session.session_id))
+        while manager.list_sessions():
+            await asyncio.sleep(0)
+
+        await manager.stop_all()
+
+        assert _methods(log) == ["exited"]
+        await stop
 
     @skip_if_not_linux
     @pytest.mark.parametrize("closing", [False, True], ids=["idle", "already-closing"])
@@ -2950,6 +2969,22 @@ class TestMinCloseGrace:
 
         assert _methods(log) == []
         assert not psutil.pid_exists(pid)
+
+    async def test_force_stop_cuts_a_stop_that_already_runs(self, open_chat, late_exit):
+        log, plan = late_exit
+        manager = SessionManager()
+        m = await open_chat(**plan)
+        manager._sessions[m.session.session_id] = m.session
+        pid = m.session.pid
+        stop = asyncio.create_task(manager.stop_session(m.session.session_id))
+        while m.session._conn._close_task is None:
+            await asyncio.sleep(0)
+
+        await manager.stop_session(m.session.session_id, force=True)
+
+        assert _methods(log) == []
+        assert not psutil.pid_exists(pid)
+        await stop
 
 
 class TestAdapterInstall:
