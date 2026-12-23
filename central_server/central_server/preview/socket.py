@@ -5,6 +5,9 @@ that loads megabytes never holds back terminal or chat traffic on the tunnel.
 The relay accepts it only from an agent whose live tunnel offered ``preview``
 and is not strict, keeps one per agent, and closes it with that tunnel. See
 PROTOCOL.md, "Dev-server preview".
+
+Each message in either direction counts in the daily budget of the agent's owner,
+here and nowhere else. The owner loses the socket when the budget is used up.
 """
 from __future__ import annotations
 
@@ -32,7 +35,14 @@ from .frames import (
     decode_window,
     encode_frame,
 )
-from .streams import FAIL_SOCKET_CLOSED, Grant, RelayStream, StreamFailed, queue_size
+from .streams import (
+    FAIL_BUDGET,
+    FAIL_SOCKET_CLOSED,
+    Grant,
+    RelayStream,
+    StreamFailed,
+    queue_size,
+)
 
 if TYPE_CHECKING:
     from .memory import Account
@@ -51,15 +61,25 @@ _WATCH_STEP = 5.0
 MAX_QUEUED_BYTES = 8 * 1024 * 1024
 # The largest frame an agent sends is a HEAD with its headers.
 MAX_AGENT_MESSAGE = 1024 * 1024
+# The largest text message it sends is the list of its 8 grants.
+MAX_AGENT_TEXT = 64 * 1024
+_AGENT_FRAMES = frozenset({HEAD, DATA, WINDOW, END, RESET})
 # uvicorn sends a close only when its write buffer has room, which an agent
 # that does not read never gives.
 CLOSE_TIMEOUT = 5.0
+# A frame that no correct agent sends, a used-up budget, or a blocked account.
+WS_CLOSE_POLICY = 1008
 WS_CLOSE_AUTH_FAILED = 4001
 WS_CLOSE_REPLACED = 4011
 # No live tunnel that offers previews, or that tunnel closed or was replaced.
 WS_CLOSE_TUNNEL_GONE = 4012
 WS_CLOSE_STRICT = 4013
+_AUTH_OK = json.dumps({"type": "auth_ok"})
 _PING = json.dumps({"type": "ping"})
+
+
+def _size(message: str | bytes) -> int:
+    return len(message if isinstance(message, bytes) else message.encode("utf-8"))
 
 
 class AgentPreviewSocket:
@@ -67,12 +87,14 @@ class AgentPreviewSocket:
         self,
         *,
         agent_id: str,
+        owner_user_id: str,
         tunnel_conn_id: str,
         websocket: WebSocket,
         service: "PreviewService",
         ping_interval: float,
     ) -> None:
         self.agent_id = agent_id
+        self.owner_user_id = owner_user_id
         self.tunnel_conn_id = tunnel_conn_id
         self._websocket = websocket
         self._service = service
@@ -92,9 +114,13 @@ class AgentPreviewSocket:
         self.ws_buffered = 0
         self._streams: dict[int, RelayStream] = {}
         self._next_id = 1
+        # The highest ID that the agent can know: ``OPEN`` frames leave in ID order.
+        self._last_opened = 0
         self._last_seen = time.monotonic()
         self._close_code = 1000
         self._close_reason = ""
+        # What the streams and the waiting frames fail with once the socket ends.
+        self._failure = FAIL_SOCKET_CLOSED
         self._stop = asyncio.Event()
 
     @property
@@ -154,20 +180,29 @@ class AgentPreviewSocket:
             self._room.clear()
             await self._room.wait()
         if self._stop.is_set():
-            raise StreamFailed(FAIL_SOCKET_CLOSED)
+            raise StreamFailed(self._failure)
         self._queued += size
 
     def release(self, size: int) -> None:
         self._queued -= size
         self._room.set()
 
-    def close(self, code: int = 1000, reason: str = "") -> None:
+    def close(
+        self, code: int = 1000, reason: str = "", *, failure: str = FAIL_SOCKET_CLOSED
+    ) -> None:
+        """End the socket, and its streams at once with ``failure``."""
         if self._stop.is_set():
             return
         self._close_code = code
         self._close_reason = reason
+        self._failure = failure
         self._stop.set()
         self._room.set()
+        self._fail_streams()
+
+    def _fail_streams(self) -> None:
+        for stream in list(self._streams.values()):
+            stream.fail(self._failure, notify_agent=False)
 
     async def run(self) -> None:
         tasks = {
@@ -184,32 +219,47 @@ class AgentPreviewSocket:
             self._room.set()
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            for stream in list(self._streams.values()):
-                stream.fail(FAIL_SOCKET_CLOSED, notify_agent=False)
+            for result in await asyncio.gather(*tasks, return_exceptions=True):
+                if isinstance(result, Exception):
+                    logger.error(
+                        "preview.socket_failed agent_id=%s error=%s",
+                        self.agent_id,
+                        type(result).__name__,
+                    )
+            self._fail_streams()
             self._streams.clear()
             await _safe_close(self._websocket, self._close_code, self._close_reason)
 
     async def _reader(self) -> None:
         try:
-            while True:
+            while not self.closing:
                 message = await self._websocket.receive()
                 if message.get("type") == "websocket.disconnect":
                     return
                 self._last_seen = time.monotonic()
                 data = message.get("bytes")
-                if data is not None:
+                if data is None:
+                    data = message["text"]
+                size = _size(data)
+                self._service.note_received(self.owner_user_id, size)
+                if isinstance(data, bytes):
                     self._on_frame(data)
-                    continue
-                text = message.get("text")
-                if text is not None and len(text) <= MAX_AGENT_MESSAGE:
-                    self._on_text(text)
+                else:
+                    self._on_text(data, size)
+                # After the frame: the last bytes of a response still complete it.
+                await self._check_budget()
         except WebSocketDisconnect:
             return
 
+    async def _check_budget(self) -> None:
+        if await self._service.usage.check(self.owner_user_id) and not self.closing:
+            logger.info("preview.socket_over_budget agent_id=%s", self.agent_id)
+            self.close(WS_CLOSE_POLICY, "budget_exceeded", failure=FAIL_BUDGET)
+
     async def _writer(self) -> None:
         try:
-            while True:
+            await self._send(_AUTH_OK)
+            while not self.closing:
                 if self._ping_due:
                     self._ping_due = False
                     await self._send(_PING)
@@ -217,6 +267,8 @@ class AgentPreviewSocket:
                     stream = next(iter(self._ready))
                     del self._ready[stream]
                     frames, size = stream.take_frames()
+                    if stream.opened:
+                        self._last_opened = max(self._last_opened, stream.id)
                     self.schedule(stream)
                     try:
                         for frame in frames:
@@ -230,12 +282,14 @@ class AgentPreviewSocket:
             return
 
     async def _send(self, frame: bytes | str) -> None:
+        self._service.note_sent(self.owner_user_id, _size(frame))
         self._sending_since = time.monotonic()
         if isinstance(frame, str):
             await self._websocket.send_text(frame)
         else:
             await self._websocket.send_bytes(frame)
         self._sending_since = None
+        await self._check_budget()
 
     async def _pinger(self) -> None:
         while True:
@@ -259,12 +313,23 @@ class AgentPreviewSocket:
                 self.close(1011, "write_timeout")
                 return
 
-    def _on_text(self, text: str) -> None:
+    def _violation(self, kind: str) -> None:
+        """End the socket: no correct agent sends this."""
+        logger.warning("preview.socket_violation agent_id=%s kind=%s", self.agent_id, kind)
+        self._service.note_violation()
+        self.close(WS_CLOSE_POLICY, "protocol_violation")
+
+    def _on_text(self, text: str, size: int) -> None:
+        if size > MAX_AGENT_TEXT:
+            self._violation("text_size")
+            return
         try:
             message = json.loads(text)
-        except ValueError:
-            return
-        if isinstance(message, dict) and message.get("type") == "grants":
+        except (ValueError, RecursionError):
+            message = None
+        if not isinstance(message, dict):
+            self._violation("text")
+        elif message.get("type") == "grants":
             self._service.set_grants(self, message.get("grants"))
 
     def _on_frame(self, data: bytes) -> None:
@@ -274,10 +339,17 @@ class AgentPreviewSocket:
                 data[:FRAME_HEADER_SIZE] if too_large else data
             )
         except ValueError:
+            self._violation("short_frame")
+            return
+        if frame_type not in _AGENT_FRAMES:
+            self._violation("frame_type")
+            return
+        if not 0 < stream_id <= self._last_opened:
+            self._violation("stream_id")
             return
         stream = self._streams.get(stream_id)
-        if stream is None or not stream.opened:
-            # Late frames of a stream that ended here, or an ID the agent guessed.
+        if stream is None:
+            # A correct agent can send up to one window after the stream ended here.
             return
         if too_large:
             stream.fail(RESET_BAD_REQUEST)
@@ -314,7 +386,7 @@ async def agent_preview(websocket: WebSocket) -> None:
 
     try:
         raw = await asyncio.wait_for(websocket.receive_text(), timeout=AUTH_TIMEOUT)
-        auth = json.loads(raw)
+        auth = json.loads(raw) if _size(raw) <= MAX_AGENT_TEXT else None
     except (asyncio.TimeoutError, WebSocketDisconnect, ValueError, KeyError, RuntimeError):
         await _safe_close(websocket, WS_CLOSE_AUTH_FAILED, "Invalid auth message")
         return
@@ -332,25 +404,39 @@ async def agent_preview(websocket: WebSocket) -> None:
         await _safe_close(websocket, WS_CLOSE_AUTH_FAILED, "Invalid agent credentials")
         return
 
-    conn = websocket.app.state.routing.get_agent(agent_id)
-    if conn is None or not conn.preview or conn.strict_mode:
+    routing = websocket.app.state.routing
+    conn = routing.get_agent(agent_id)
+    owner_user_id = conn.owner_user_id if conn is not None else None
+    if owner_user_id is not None:
+        refusal = await service.owner_refusal(owner_user_id)
+        if refusal is not None:
+            await _safe_close(websocket, WS_CLOSE_POLICY, refusal)
+            return
+    # From here to ``attach_socket`` nothing waits, so this tunnel is the live one.
+    if (
+        owner_user_id is None
+        or conn is not routing.get_agent(agent_id)
+        or not conn.preview
+        or conn.strict_mode
+    ):
         await _safe_close(websocket, WS_CLOSE_TUNNEL_GONE, "No tunnel that offers previews")
         return
 
+    # Only now: the bytes of refused dials would count in the budget of the relay,
+    # and one blocked account could use that up for all.
+    service.note_received(owner_user_id, _size(raw))
     socket = AgentPreviewSocket(
         agent_id=agent_id,
+        owner_user_id=owner_user_id,
         tunnel_conn_id=conn.conn_id,
         websocket=websocket,
         service=service,
         ping_interval=websocket.app.state.config.ws_ping_interval,
     )
     service.attach_socket(socket)
+    logger.info("preview.socket_open agent_id=%s", agent_id)
     try:
-        await websocket.send_text(json.dumps({"type": "auth_ok"}))
-        logger.info("preview.socket_open agent_id=%s", agent_id)
         await socket.run()
-    except (WebSocketDisconnect, RuntimeError):
-        socket.close()
     finally:
         service.detach_socket(socket)
         logger.info("preview.socket_closed agent_id=%s", agent_id)
