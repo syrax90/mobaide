@@ -70,7 +70,7 @@ def _central_url(managed) -> str | None:
 def _seed_local_properties(extra: str = "sdk.dir=/opt/android-sdk\n") -> None:
     ms.LOCAL_PROPERTIES_PATH.parent.mkdir(parents=True, exist_ok=True)
     ms.LOCAL_PROPERTIES_PATH.write_text(
-        f"{extra}CENTRAL_SERVER_URL={PROD_URL}\n", encoding="utf-8"
+        f"{extra}CENTRAL_SERVER_URL={PROD_URL}\n", encoding="utf-8", newline="\n"
     )
 
 
