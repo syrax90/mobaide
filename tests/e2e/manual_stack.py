@@ -4035,8 +4035,12 @@ def projects_seed(value: str) -> str:
         isinstance(entry, dict) and isinstance(entry.get("path"), str)
         for entry in seed.values()
     ):
+        hint = (
+            '. In cmd and Windows PowerShell 5.1, write \\" for each double quote inside'
+            if os.name == "nt" else ""
+        )
         raise argparse.ArgumentTypeError(
-            f"expected JSON such as {PROJECTS_EXAMPLE}, got {value!r}"
+            f"expected JSON such as {PROJECTS_EXAMPLE}, got {value!r}{hint}"
         )
     return value
 

@@ -86,6 +86,7 @@ def _no_login_shell(monkeypatch):
 
     monkeypatch.setattr(host_path, "_login_path", [])
     monkeypatch.setattr(host_path, "_login_path_due", 0.0)
+    monkeypatch.setattr(host_path, "_login_read", None)
     monkeypatch.setattr(host_path, "_read_login_shell_path", lambda: None)
 
 

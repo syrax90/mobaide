@@ -8,6 +8,7 @@ script that stands in for the user's shell and profile.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
 from pathlib import Path
@@ -211,6 +212,24 @@ class TestLoginShellPath:
             "/sdk/platform-tools", "/bin", "/usr/bin/", "/service/bin",
         ]
         assert os.environ["PATH"] == before
+
+    async def test_a_slow_profile_does_not_hold_a_session_and_serves_the_next_one(
+        self, login_shell, monkeypatch, tmp_path
+    ):
+        _set_path(monkeypatch, "/usr/bin", "/bin")
+        monkeypatch.setattr(host_path, "_LOGIN_SHELL_WAIT", 0.2)
+        answer = tmp_path / "answer"
+        runs = login_shell(
+            f'while [ ! -e "{answer}" ]; do sleep 0.05; done\nPATH="/sdk/bin:$PATH"'
+        )
+
+        assert await self._session_path("s1") == ["/usr/bin", "/bin"]
+        assert await self._session_path("s2") == ["/usr/bin", "/bin"]
+        answer.touch()
+        assert host_path._login_read is not None
+        await asyncio.to_thread(host_path._login_read.result, 10)
+        assert await self._session_path("s3") == ["/sdk/bin", "/usr/bin", "/bin"]
+        assert runs.read_text(encoding="utf-8").count("run") == 1
 
     async def test_a_profile_that_hangs_is_stopped_and_not_asked_again_for_the_next_session(
         self, login_shell, monkeypatch

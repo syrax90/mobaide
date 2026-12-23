@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterable
+from concurrent.futures import Future
 from contextlib import suppress
 
 from .shell import login_shell_path
@@ -38,7 +39,11 @@ _USER_ENV_KEY = "Environment"
 
 _path_lock = threading.Lock()
 
-_LOGIN_SHELL_TIMEOUT = 5.0
+# The longest a new session waits for the login shell.
+_LOGIN_SHELL_WAIT = 5.0
+# The shell itself may take longer: nvm and conda need 10 s and more on a cold
+# disk, and the sessions after that use the answer.
+_LOGIN_SHELL_TIMEOUT = 60.0
 # Sessions started together share one read; a later one sees new folders.
 _LOGIN_PATH_TTL = 30.0
 # A profile that hangs must not delay every new session.
@@ -49,6 +54,9 @@ _PATH_MARK = b"__MOBAIDE_PATH__"
 _login_lock = threading.Lock()
 _login_path: list[str] = []
 _login_path_due = 0.0
+_login_read: Future[None] | None = None
+# When the sessions stop waiting for that read; set by the first one that waits.
+_login_wait_until: float | None = None
 
 
 def _saved_windows_path() -> list[str]:
@@ -166,35 +174,62 @@ def _read_login_shell_path() -> list[str] | None:
     return [entry for entry in entries if os.path.isabs(entry)] or None
 
 
-def _refresh_login_path() -> None:
+def _refresh_login_path(done: Future[None]) -> None:
     global _login_path, _login_path_due
-    with _login_lock:
-        if time.monotonic() < _login_path_due:
-            return
-        try:
-            entries = _read_login_shell_path()
-        except (OSError, subprocess.SubprocessError):
-            logger.debug("could not start the login shell", exc_info=True)
-            entries = None
-        if entries is None:
-            _login_path_due = time.monotonic() + _LOGIN_PATH_RETRY
-            logger.warning(
-                "The login shell gave no PATH; new sessions keep the last known one"
-            )
-            return
+    entries = None
+    try:
+        entries = _read_login_shell_path()
+    except Exception:
+        logger.debug("could not ask the login shell", exc_info=True)
+    if entries is None:
+        logger.warning("The login shell gave no PATH; new sessions keep the last known one")
+        _login_path_due = time.monotonic() + _LOGIN_PATH_RETRY
+    else:
         _login_path = entries
         _login_path_due = time.monotonic() + _LOGIN_PATH_TTL
+    done.set_result(None)
+
+
+def start_login_path_read() -> Future[None] | None:
+    """Ask the login shell for its PATH in the background, unless the last
+    answer is still fresh. Returns the running read. Does nothing on Windows,
+    where the agent already has the user's PATH, or in test mode."""
+    from mobaide.agent.install_paths import is_test_mode
+
+    global _login_read, _login_wait_until
+    if sys.platform == "win32" or is_test_mode():
+        return None
+    with _login_lock:
+        if _login_read is None or _login_read.done():
+            if time.monotonic() < _login_path_due:
+                return None
+            done: Future[None] = Future()
+            _login_wait_until = None
+            # Not a pool thread: the agent's stop waits for those.
+            threading.Thread(
+                target=_refresh_login_path, args=(done,), name="login-path", daemon=True
+            ).start()
+            _login_read = done
+        return _login_read
 
 
 async def refresh_login_path() -> None:
     """Read the login shell's PATH for the next :func:`session_env`. Await it
-    before a session's environment is built. Never raises; does nothing on
-    Windows, where the agent already has the user's PATH, or in test mode."""
-    from mobaide.agent.install_paths import is_test_mode
-
-    if sys.platform == "win32" or is_test_mode():
+    before a session's environment is built. The first session that waits for
+    a read gives it ``_LOGIN_SHELL_WAIT`` seconds, and the sessions after it
+    get what is left of them; a slower answer serves later sessions."""
+    global _login_wait_until
+    read = start_login_path_read()
+    if read is None:
         return
-    await asyncio.to_thread(_refresh_login_path)
+    if _login_wait_until is None:
+        _login_wait_until = time.monotonic() + _LOGIN_SHELL_WAIT
+    wait = max(0.0, _login_wait_until - time.monotonic())
+    _, pending = await asyncio.wait([asyncio.wrap_future(read)], timeout=wait)
+    if pending:
+        logger.warning(
+            "The login shell is slow; new sessions keep the last known PATH until it answers"
+        )
 
 
 def session_env() -> dict[str, str]:
