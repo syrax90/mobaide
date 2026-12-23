@@ -3,7 +3,7 @@
 A fake agent drives ``/ws/agent-preview`` straight through the ASGI app, and
 each browser request is one ASGI call whose ``Host`` is a preview host, as
 Caddy passes it on. The service clock and the UTC day are pinned; no test
-opens a socket or sleeps.
+opens a socket, and only a wait for the test database takes real time.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import json
 import logging
 import time
 import tracemalloc
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +23,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlsplit
 
+import aiosqlite
 import orjson
 import pytest
 
@@ -94,19 +95,58 @@ class Clock:
         self.now += seconds
 
 
+class DatabaseCalls:
+    """The queries that the thread of aiosqlite still has to answer. A task that
+    waits for one is not idle, however often the loop turns meanwhile."""
+
+    def __init__(self) -> None:
+        self.waiting = 0
+
+    def watch(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        execute = aiosqlite.Connection._execute
+
+        async def counted(connection, function, *args, **kwargs):
+            self.waiting += 1
+            try:
+                return await execute(connection, function, *args, **kwargs)
+            finally:
+                self.waiting -= 1
+
+        monkeypatch.setattr(aiosqlite.Connection, "_execute", counted)
+
+
+DATABASE_CALLS = DatabaseCalls()
+
+
+@pytest.fixture(autouse=True)
+def _watch_database_calls(monkeypatch):
+    DATABASE_CALLS.watch(monkeypatch)
+
+
+async def _turns(count: int) -> AsyncIterator[None]:
+    """``count`` turns of the loop, not counting those that a query takes."""
+    while count:
+        yield
+        if DATABASE_CALLS.waiting:
+            # Not sleep(0): a loop that never blocks starves the thread.
+            await asyncio.sleep(0.001)
+        else:
+            count -= 1
+            await asyncio.sleep(0)
+
+
 async def _until(condition, what: str = "the condition") -> None:
     """Yield to the loop until ``condition()`` holds."""
-    for _ in range(2000):
+    async for _ in _turns(2000):
         if condition():
             return
-        await asyncio.sleep(0)
     raise AssertionError(f"{what} never held")
 
 
 async def _idle() -> None:
     """Let every task that can run, run."""
-    for _ in range(200):
-        await asyncio.sleep(0)
+    async for _ in _turns(200):
+        pass
 
 
 class LoopTime:
