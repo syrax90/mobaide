@@ -5,11 +5,17 @@ relay sends a ``DATA`` frame only when its credit covers the whole frame, and
 returns the agent's credit with ``WINDOW`` once it has passed the bytes on to
 the browser. So a slow browser holds at most one window of a stream in the
 relay, and a slow dev server holds the browser back instead of filling memory.
+
+What waits for the agent is state of the stream, not a list of frames: one sum
+of credit, one end, one reset. The writer of the socket asks for the frames
+when it is free (``take_frames``), so an agent that does not read cannot make
+the relay collect control frames.
 """
 from __future__ import annotations
 
 import asyncio
 import re
+from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +26,8 @@ from .frames import (
     END,
     INITIAL_WINDOW,
     MAX_DATA,
+    MAX_HEADER_BYTES,
+    MAX_HEADERS,
     RESET,
     RESET_BAD_REQUEST,
     RESET_CANCELLED,
@@ -31,6 +39,7 @@ from .frames import (
     WINDOW,
     encode_frame,
     encode_window,
+    header_bytes,
 )
 
 if TYPE_CHECKING:
@@ -39,12 +48,16 @@ if TYPE_CHECKING:
 # Codes of the relay's own that end a stream; the agent gets ``cancelled``.
 FAIL_SOCKET_CLOSED = "socket_closed"
 FAIL_BUFFER_FULL = "buffer_full"
+FAIL_BUSY = "busy"
 FAIL_TOO_LARGE = "too_large"
 FAIL_BUDGET = "budget_exceeded"
 FAIL_CLIENT_GONE = "client_gone"
 FAIL_ACCESS_REVOKED = "access_revoked"
 # DATA frames of one stream that wait for the browser.
 MAX_WAITING_FRAMES = 8192
+# Memory of a queued frame besides its bytes. Without it, frames of a few bytes
+# would hold several times the bound they are counted against.
+_FRAME_OVERHEAD = 64
 _WIRE_CODES = frozenset({
     RESET_GRANT_CLOSED,
     RESET_CONNECT_FAILED,
@@ -61,7 +74,6 @@ _TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _BAD_VALUE_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 # 18 digits always fit the 64-bit integer that the proxies read them into.
 _CONTENT_LENGTH = re.compile(r"[0-9]{1,18}")
-_MAX_HEAD_HEADERS = 256
 
 
 class StreamFailed(Exception):
@@ -101,7 +113,7 @@ def parse_head(payload: bytes, *, upgrade: bool) -> Head:
         or isinstance(status, bool)
         or not 200 <= status <= 599 and not (upgrade and status == 101)
         or not isinstance(raw_headers, list)
-        or len(raw_headers) > _MAX_HEAD_HEADERS
+        or len(raw_headers) > MAX_HEADERS
     ):
         raise StreamFailed(RESET_BAD_REQUEST)
     headers: list[tuple[str, str]] = []
@@ -117,6 +129,8 @@ def parse_head(payload: bytes, *, upgrade: bool) -> Head:
         ):
             raise StreamFailed(RESET_BAD_REQUEST)
         headers.append((name, value))
+    if header_bytes(headers) > MAX_HEADER_BYTES:
+        raise StreamFailed(RESET_BAD_REQUEST)
     lengths = [value for name, value in headers if name.lower() == "content-length"]
     if len(lengths) > 1 or not all(_CONTENT_LENGTH.fullmatch(value) for value in lengths):
         raise StreamFailed(RESET_BAD_REQUEST)
@@ -128,6 +142,11 @@ def parse_head(payload: bytes, *, upgrade: bool) -> Head:
     return Head(status, headers, subprotocol)
 
 
+def queue_size(frame: bytes) -> int:
+    """What an ``OPEN`` or ``DATA`` frame counts while it waits for the agent."""
+    return len(frame) + _FRAME_OVERHEAD
+
+
 class RelayStream:
     def __init__(
         self,
@@ -136,6 +155,7 @@ class RelayStream:
         user_id: str,
         socket: "AgentPreviewSocket",
         *,
+        open_frame: bytes,
         upgrade: bool,
     ) -> None:
         self.id = stream_id
@@ -150,8 +170,63 @@ class RelayStream:
         self._head_seen = False
         self._end_received = False
         self._end_sent = False
+        # What waits for the agent.
+        self._open_frame: bytes | None = open_frame
+        self._data: deque[bytes] = deque()
+        self._credit_due = 0
+        self._end_due = False
+        self._reset_due: str | None = None
+        # The writer took the ``OPEN``. Before that the agent cannot know the ID.
+        self.opened = False
         self.failed: str | None = None
         self.closed = False
+
+    @property
+    def has_frames(self) -> bool:
+        return bool(
+            self._open_frame
+            or self._data
+            or self._credit_due
+            or self._end_due
+            or self._reset_due
+        )
+
+    def take_frames(self) -> tuple[list[bytes], int]:
+        """The frames of one turn at the socket, and what they counted in its
+        queue. Credit goes with a frame of the other kinds, so neither can hold
+        the other back."""
+        if self._open_frame is not None:
+            frame, self._open_frame = self._open_frame, None
+            self.opened = True
+            return [frame], queue_size(frame)
+        frames: list[bytes] = []
+        size = 0
+        if self._credit_due:
+            frames.append(encode_frame(WINDOW, self.id, encode_window(self._credit_due)))
+            # Not before: an agent has no credit that it was not sent.
+            self._unreturned -= self._credit_due
+            self._credit_due = 0
+        if self._data:
+            frame = self._data.popleft()
+            frames.append(frame)
+            size = queue_size(frame)
+        elif self._end_due:
+            self._end_due = False
+            frames.append(encode_frame(END, self.id))
+        elif self._reset_due is not None:
+            frames.append(encode_frame(RESET, self.id, orjson.dumps({"code": self._reset_due})))
+            self._reset_due = None
+        return frames, size
+
+    def _drop_frames(self) -> None:
+        dropped = [*self._data]
+        if self._open_frame is not None:
+            dropped.append(self._open_frame)
+        self._open_frame = None
+        self._data.clear()
+        self._credit_due = 0
+        self._end_due = False
+        self._socket.release(sum(queue_size(frame) for frame in dropped))
 
     def on_head(self, payload: bytes) -> None:
         if self._head_seen:
@@ -199,16 +274,18 @@ class RelayStream:
         self.fail(code, notify_agent=False)
 
     def fail(self, code: str, *, notify_agent: bool = True) -> None:
-        """End the stream with ``code``; the agent gets a ``RESET`` unless it
-        ended the stream itself."""
+        """End the stream with ``code``. The agent gets a ``RESET`` in place of
+        all that waits for it, unless it ended the stream itself or never got
+        the ``OPEN``."""
         if self.failed is not None or self.closed:
             return
         self.failed = code
-        if notify_agent and not (self._end_received and self._end_sent):
-            wire = code if code in _WIRE_CODES else RESET_CANCELLED
-            self._socket.enqueue_control(
-                encode_frame(RESET, self.id, orjson.dumps({"code": wire}))
-            )
+        both_ended = self._end_received and self._end_sent and not self._data
+        if not (notify_agent and both_ended):
+            self._drop_frames()
+            if notify_agent and self.opened:
+                self._reset_due = code if code in _WIRE_CODES else RESET_CANCELLED
+        self._socket.schedule(self)
         self._inbox.put_nowait(("reset", code))
         self._credit_added.set()
 
@@ -232,25 +309,31 @@ class RelayStream:
         if self.failed is not None:
             raise StreamFailed(self.failed)
         self._send_credit -= len(payload)
-        if not self._socket.enqueue_data(encode_frame(DATA, self.id, payload)):
+        frame = encode_frame(DATA, self.id, payload)
+        if not self._socket.reserve(queue_size(frame)):
             self.fail(FAIL_BUFFER_FULL)
             raise StreamFailed(FAIL_BUFFER_FULL)
+        self._data.append(frame)
+        self._socket.schedule(self)
 
     def send_end(self) -> None:
         if self._end_sent or self.failed is not None:
             return
         self._end_sent = True
-        self._socket.enqueue_control(encode_frame(END, self.id))
+        self._end_due = True
+        self._socket.schedule(self)
 
     def returned(self, count: int) -> None:
         """Give back credit for ``count`` bytes that went on to the browser."""
         if count <= 0 or self.failed is not None:
             return
-        self._unreturned -= count
-        self._socket.enqueue_control(encode_frame(WINDOW, self.id, encode_window(count)))
+        self._credit_due += count
+        self._socket.schedule(self)
 
     def close(self) -> None:
         """Forget the stream: later frames of the agent for it are dropped."""
         if not self.closed:
             self.closed = True
+            # Its last frame may still wait for a turn: keep no unread bytes with it.
+            self._inbox = asyncio.Queue()
             self._socket.forget(self)
