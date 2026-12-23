@@ -13,7 +13,10 @@ import orjson
 import pytest
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
+from websockets.frames import Frame, Opcode
+from websockets.server import ServerProtocol
 
+from mobaide.preview import proxy as proxy_module
 from mobaide.preview.frames import (
     DATA,
     END,
@@ -31,6 +34,7 @@ from mobaide.preview.frames import (
     encode_frame,
     encode_window,
 )
+from mobaide.preview.proxy import MAX_WS_MESSAGE
 from mobaide.preview.service import PreviewService
 from mobaide.preview.socket import PreviewSocket
 
@@ -93,6 +97,12 @@ class _RelaySide:
 
     async def send(self, frame_type: int, stream_id: int, payload: bytes = b"") -> None:
         await self.ws.send(encode_frame(frame_type, stream_id, payload))
+
+    async def turns(self) -> None:
+        """Give the agent time to act on all that it got."""
+        for _ in range(20):
+            await self.ws.send(json.dumps({"type": "ping"}))
+            assert await self.text() == {"type": "pong"}
 
     async def open(
         self, stream_id: int, grant_id: str, target: str = "/", *, method: str = "GET",
@@ -682,6 +692,63 @@ async def ws_dev_server(request):
         yield stub
 
 
+class _BusyWsDevServer:
+    """A WebSocket dev server that does nothing after its handshakes until
+    ``free`` is set. Then it sends ``answers``, reads the messages and answers
+    the close."""
+
+    def __init__(self) -> None:
+        self.free = asyncio.Event()
+        self.answers: list[bytes] = []
+        self.messages: list[bytes] = []
+        self.close_codes: list[int] = []
+        self.open = 0
+        self.port = 0
+
+    async def handle(self, reader, writer) -> None:
+        protocol = ServerProtocol()
+        self.open += 1
+
+        async def flush() -> None:
+            for data in protocol.data_to_send():
+                writer.write(data)
+            await writer.drain()
+
+        try:
+            protocol.receive_data(await reader.readuntil(b"\r\n\r\n"))
+            [request] = protocol.events_received()
+            protocol.send_response(protocol.accept(request))
+            await flush()
+            await self.free.wait()
+            for answer in self.answers:
+                protocol.send_binary(answer)
+                await flush()
+            while protocol.close_rcvd is None and (data := await reader.read(65536)):
+                protocol.receive_data(data)
+                for event in protocol.events_received():
+                    if isinstance(event, Frame) and event.opcode is Opcode.BINARY:
+                        self.messages.append(bytes(event.data))
+                await flush()
+            if protocol.close_rcvd is not None:
+                self.close_codes.append(protocol.close_rcvd.code)
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            self.open -= 1
+            writer.close()
+
+
+@pytest.fixture
+async def busy_dev_server():
+    stub = _BusyWsDevServer()
+    server = await asyncio.start_server(stub.handle, "127.0.0.1", 0)
+    stub.port = server.sockets[0].getsockname()[1]
+    yield stub
+    stub.free.set()
+    server.close()
+    await server.wait_closed()
+
+
 _UPGRADE = [
     ["Host", "k7x2.preview.example"],
     ["Origin", "https://k7x2.preview.example"],
@@ -787,6 +854,56 @@ class TestWebSocket:
                 await side.send(DATA, 1, frame)
 
         assert await side.reset_code(1) == "bad_request"
+
+    async def test_a_busy_dev_server_gets_the_last_messages_and_the_end_comes_after_them(
+        self, previews, relay, preview_socket, busy_dev_server
+    ):
+        """The browser left. Before the dev server reads on, it sends more than the
+        buffers and the window of the stream hold. The relay gives the slot of the
+        stream away at the END."""
+        busy_dev_server.answers = [b"y" * 100_000] * 100
+        sock, side, grant = await _connected(previews, relay, preview_socket, busy_dev_server.port)
+        await side.open(1, grant.id, "/", headers=_UPGRADE, upgrade=True)
+        assert (await side.head(1))["status"] == 101
+
+        for message in (b"save", b"last"):
+            await side.send(DATA, 1, bytes([WS_LAST]) + message)
+        await side.send(END, 1)
+        ending = asyncio.create_task(side.body(1))
+        await _until(lambda: side.returned[1] == len(b"save" + b"last") + 2)
+        await side.turns()
+        assert not ending.done()
+        busy_dev_server.free.set()
+
+        await asyncio.wait_for(ending, _WAIT)
+        assert busy_dev_server.messages == [b"save", b"last"]
+        assert busy_dev_server.close_codes == [1000]
+
+    async def test_a_dev_server_that_reads_nothing_is_left_after_the_close_timeout(
+        self, previews, relay, preview_socket, busy_dev_server, monkeypatch
+    ):
+        """Also with data on its way, which keeps the close waiting too."""
+        monkeypatch.setattr(proxy_module, "CLOSE_TIMEOUT", 0.05)
+        sock, side, grant = await _connected(previews, relay, preview_socket, busy_dev_server.port)
+        for stream_id in (1, 2):
+            await side.open(stream_id, grant.id, "/", headers=_UPGRADE, upgrade=True)
+            assert (await side.head(stream_id))["status"] == 101
+
+        await side.send(END, 1)
+        assert await side.frame(1) == (END, b"")
+
+        task = sock._streams[2].task
+        # More than the buffers hold: the agent returns no more credit at some point.
+        sending = asyncio.create_task(side.send_message(2, 0, b"x" * MAX_WS_MESSAGE))
+        returned = -1
+        while side.returned[2] > returned:
+            returned = side.returned[2]
+            await side.turns()
+        sending.cancel()
+        await side.send(RESET, 2, b'{"code": "cancelled"}')
+        await asyncio.wait_for(asyncio.wait({task}), _WAIT)
+        busy_dev_server.free.set()
+        await _until(lambda: not busy_dev_server.open)
 
 
 async def _until(condition) -> None:

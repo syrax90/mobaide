@@ -189,6 +189,13 @@ PREVIEW_DOMAIN=previews.example.net
 # Optional (defaults shown; 0 = no limit):
 # PREVIEW_USER_DAILY_BYTES=2147483648
 # PREVIEW_GLOBAL_DAILY_BYTES=53687091200
+# Optional (defaults shown; 0 = off): a lower limit for new or unverified accounts.
+# PREVIEW_NEW_ACCOUNT_DAILY_BYTES=536870912
+# PREVIEW_NEW_ACCOUNT_DAYS=7
+# Optional (defaults shown): memory of slow previews and open WebSockets.
+# PREVIEW_HELD_BYTES_PER_ACCOUNT=33554432
+# PREVIEW_HELD_BYTES_TOTAL=1073741824
+# PREVIEW_UPGRADES_PER_ACCOUNT=16
 # PREVIEW_BLOCKED_EMAILS=
 ```
 

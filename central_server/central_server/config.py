@@ -535,8 +535,19 @@ class CentralServerConfig:
     # together. 0 means no limit.
     preview_user_daily_bytes: int = 2 * 1024**3
     preview_global_daily_bytes: int = 50 * 1024**3
+    # A lower limit for an account that is younger than this many days or whose
+    # e-mail is not verified. 0 for either one turns it off.
+    preview_new_account_daily_bytes: int = 512 * 1024**2
+    preview_new_account_days: int = 7
     # Accounts that get no previews.
     preview_blocked_emails: tuple[str, ...] = ()
+    # Bytes of previews that wait in this process for a slow browser or agent
+    # (preview/memory.py): at the first mark one account waits, and above the
+    # second the account that holds the most loses its streams.
+    preview_held_bytes_per_account: int = 32 * 1024**2
+    preview_held_bytes_total: int = 1024**3
+    # Preview WebSockets of one account that are open at once; the rest wait.
+    preview_upgrades_per_account: int = 16
 
     def __post_init__(self) -> None:
         if self.preview_domain is not None:
@@ -857,7 +868,22 @@ class CentralServerConfig:
             preview_global_daily_bytes=_env_int_clamped(
                 "PREVIEW_GLOBAL_DAILY_BYTES", 50 * 1024**3, 0, 2**50
             ),
+            preview_new_account_daily_bytes=_env_int_clamped(
+                "PREVIEW_NEW_ACCOUNT_DAILY_BYTES", 512 * 1024**2, 0, 2**50
+            ),
+            preview_new_account_days=_env_int_clamped(
+                "PREVIEW_NEW_ACCOUNT_DAYS", 7, 0, 3650
+            ),
             preview_blocked_emails=_env_email_list("PREVIEW_BLOCKED_EMAILS"),
+            preview_held_bytes_per_account=_env_int_clamped(
+                "PREVIEW_HELD_BYTES_PER_ACCOUNT", 32 * 1024**2, 16 * 1024**2, 2**40
+            ),
+            preview_held_bytes_total=_env_int_clamped(
+                "PREVIEW_HELD_BYTES_TOTAL", 1024**3, 16 * 1024**2, 2**40
+            ),
+            preview_upgrades_per_account=_env_int_clamped(
+                "PREVIEW_UPGRADES_PER_ACCOUNT", 16, 1, 1000
+            ),
         )
         if (
             config.relay_pairing_private_key_b64

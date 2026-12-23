@@ -7,8 +7,8 @@ same-origin POST) and sends the preview cookie with each request. No DNS name
 resolves a preview host: the test connects to 127.0.0.1 and sends the preview
 ``Host`` itself.
 
-The first test runs by default, with small Python servers as the dev server.
-The others are opt-in:
+The first two tests run by default, with small Python servers as the dev
+server. The others are opt-in:
 
 - ``MOBAIDE_E2E_PREVIEW=1``: Vite and Next.js dev servers, installed from npm
   into a temp dir (skipped without node, npm or the npm registry), and a 50 MB
@@ -160,8 +160,9 @@ def _read_body(handler: http.server.BaseHTTPRequestHandler) -> bytes:
 @pytest.fixture
 def dev_server() -> Iterator[SimpleNamespace]:
     """An HTTP server that records each request it gets. ``/big`` answers
-    BIG_SIZE bytes; a POST answers the SHA-256 of its body."""
+    BIG_SIZE bytes, ``/cached`` a 304; a POST answers the SHA-256 of its body."""
     seen: list[dict] = []
+    greeting = b"hello from the dev server"
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -186,14 +187,24 @@ def dev_server() -> Iterator[SimpleNamespace]:
                 for chunk in _big_chunks():
                     self.wfile.write(chunk)
                 return
-            body = b"hello from the dev server"
+            if self.path == "/cached":
+                self.send_response(304)
+                self.send_header("Content-Length", str(len(greeting)))
+                self.end_headers()
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(greeting)))
             self.send_header("Set-Cookie", "app=2; Domain=localhost; Path=/")
             self.send_header("Set-Cookie", "mobaide_preview=forged; Path=/")
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(greeting)
+
+        def do_HEAD(self) -> None:
+            self._record()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(greeting)))
+            self.end_headers()
 
         def do_POST(self) -> None:
             body = _read_body(self)
@@ -315,6 +326,22 @@ def test_a_page_and_its_websocket_go_through_the_real_relay_and_agent(
         (handshake,) = echo_server.handshakes
         assert handshake["origin"] == f"http://localhost:{echo_server.port}"
         assert "cookie" not in handshake
+
+
+def test_answers_without_a_body_arrive_complete(preview_stack, dev_server):
+    """A 304 and the answer to a HEAD may name the length of a body that they
+    do not carry; the relay's HTTP server must neither wait for that body nor
+    drop the connection."""
+    with _tab(preview_stack, dev_server.port) as tab:
+        cached = tab.get("/cached")
+        assert (cached.status_code, cached.content) == (304, b"")
+        assert "content-length" not in cached.headers
+
+        head = tab.http.head("/hello", headers={"Cookie": tab.cookie})
+        assert (head.status_code, head.content) == (200, b"")
+        assert head.headers["content-length"] == "25"
+
+        assert tab.get("/hello").text == "hello from the dev server"
 
 
 # Opt-in: real dev servers from npm --------------------------------------------

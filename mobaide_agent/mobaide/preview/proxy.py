@@ -30,6 +30,9 @@ from .streams import PreviewStream, StreamReset
 
 CONNECT_TIMEOUT = 5.0
 MAX_WS_MESSAGE = 16 * 1024 * 1024
+# How long a dev server gets to read its last messages and answer the close. Less
+# than the 10 s without progress after which the relay resets the stream.
+CLOSE_TIMEOUT = 8.0
 _WS_HANDSHAKE_HEADERS = frozenset({
     "sec-websocket-key",
     "sec-websocket-version",
@@ -179,7 +182,7 @@ class LoopbackProxy:
                 compression=None,
                 open_timeout=CONNECT_TIMEOUT,
                 ping_interval=None,
-                close_timeout=2,
+                close_timeout=CLOSE_TIMEOUT,
                 max_size=MAX_WS_MESSAGE,
             )
         except InvalidStatus as exc:
@@ -199,9 +202,10 @@ class LoopbackProxy:
                 subprotocol=upstream.subprotocol,
             )
             await self._pump(stream, upstream)
-            await stream.send_end()
         finally:
-            await upstream.close()
+            await _close(upstream)
+        # Last: the relay gives the slot of this stream to another one then.
+        await stream.send_end()
 
     async def _refused_upgrade(self, stream: PreviewStream, exc: InvalidStatus, port: int) -> None:
         response = exc.response
@@ -255,6 +259,9 @@ async def _relay_to_upstream(stream: PreviewStream, upstream: ClientConnection) 
         while True:
             payload = await stream.receive()
             if payload is None:
+                # Here, while the other direction still reads: a dev server that
+                # sends a lot would not get its answer to the close through.
+                await _close(upstream)
                 return
             if not payload:
                 raise StreamReset(RESET_BAD_REQUEST)
@@ -266,6 +273,16 @@ async def _relay_to_upstream(stream: PreviewStream, upstream: ClientConnection) 
                 await upstream.send(_fragments(stream, payload, text))
     except ConnectionClosed:
         pass
+
+
+async def _close(upstream: ClientConnection) -> None:
+    """Close the dev server's socket. The timeout of websockets does not run while
+    the close waits behind data that the dev server does not read."""
+    try:
+        async with asyncio.timeout(CLOSE_TIMEOUT):
+            await upstream.close()
+    except TimeoutError:
+        upstream.transport.abort()
 
 
 def _utf8(data: bytes) -> str:

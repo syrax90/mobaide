@@ -15,10 +15,12 @@ dependencies = [
     # Remove the cap when a FastAPI release calls get_logger() by keyword.
     "opentelemetry-api<1.46",
     # >=0.52.1: first release whose "websockets-sansio" implementation (the
-    # key __main__.py pins) applies write flow control. Below it send_bytes
-    # never parks, MobileClient.send_queue never fills, and a stalled peer's
-    # session_io stream piles up in the transport instead of closing with 4013.
-    "uvicorn[standard]>=0.52.1",
+    # class that ws_protocol.py extends) applies write flow control. Below it
+    # send_bytes never parks, MobileClient.send_queue never fills, and a stalled
+    # peer's session_io stream piles up in the transport instead of closing with
+    # 4013. <0.59: ws_protocol.py uses internals of that class, and a deploy
+    # installs the newest release. Raise it once test_ws_protocol.py passes there.
+    "uvicorn[standard]>=0.52.1,<0.59",
     "PyJWT",
     # <1: Database._consume_code_token relies on the private
     # Connection._execute / _conn pair.

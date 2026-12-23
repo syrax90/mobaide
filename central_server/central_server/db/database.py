@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS users (
     -- while a click id or consent is stored. first_paired_at is set once,
     -- on the first successful pairing, and unlike trust_key_fp is never
     -- cleared, which is what makes it safe as the conversion trigger.
+    -- preview_blocked_at is set while an admin blocks dev-server previews
+    -- for the account.
     -- No comment may sit between the last comma and the last column, and
     -- no quote may appear in these comments: SQLite rewrites this text on
     -- ALTER TABLE DROP COLUMN and both break the rewrite.
@@ -49,7 +51,8 @@ CREATE TABLE IF NOT EXISTS users (
     ad_click_at             TEXT,
     ads_consent             INTEGER NOT NULL DEFAULT 0,
     ad_attribution_sig      TEXT,
-    first_paired_at         TEXT
+    first_paired_at         TEXT,
+    preview_blocked_at      TEXT
 );
 
 -- The signature of the consent cookie an account was created with, so a
@@ -970,6 +973,17 @@ class Database:
             await self._conn.executescript(_SCHEMA)
             await self._conn.execute("PRAGMA user_version = 31")
 
+        if version < 32:
+            # Additive: users.preview_blocked_at (an admin blocked dev-server
+            # previews for the account).
+            col_cursor = await self._conn.execute("PRAGMA table_info(users)")
+            user_cols = {r[1] for r in await col_cursor.fetchall()}
+            if user_cols and "preview_blocked_at" not in user_cols:
+                await self._conn.execute(
+                    "ALTER TABLE users ADD COLUMN preview_blocked_at TEXT"
+                )
+            await self._conn.execute("PRAGMA user_version = 32")
+
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -987,7 +1001,7 @@ class Database:
         "email_verified, verified_at, created_at, updated_at, "
         "scheduled_deletion_at, deletion_requested_at, trust_key_fp, "
         "ad_click_id, ad_click_kind, ad_click_at, ads_consent, "
-        "ad_attribution_sig, first_paired_at"
+        "ad_attribution_sig, first_paired_at, preview_blocked_at"
     )
 
     async def create_user(
@@ -1404,7 +1418,7 @@ class Database:
             [{
                 "id": str, "email": str, "role": str,
                 "email_verified": int (0|1), "verified_at": str | None,
-                "created_at": str,
+                "created_at": str, "preview_blocked_at": str | None,
                 "agents": [{
                     "agent_id": str, "name": str, "created_at": str,
                     "last_seen_at": str | None,
@@ -1429,7 +1443,7 @@ class Database:
             f"FROM users u{where} ORDER BY {order} LIMIT ? OFFSET ?) "
             "SELECT u.id AS user_id, u.email, u.role, "
             "u.email_verified, u.verified_at, "
-            "u.created_at AS user_created_at, "
+            "u.created_at AS user_created_at, u.preview_blocked_at, "
             "a.agent_id, a.name AS agent_name, "
             "a.created_at AS agent_created_at, a.last_seen_at, "
             "a.agent_version, a.agent_protocol_version "
@@ -1451,6 +1465,7 @@ class Database:
                     "email_verified": row["email_verified"],
                     "verified_at": row["verified_at"],
                     "created_at": row["user_created_at"],
+                    "preview_blocked_at": row["preview_blocked_at"],
                     "agents": [],
                 }
                 by_id[uid] = user
@@ -2021,6 +2036,15 @@ class Database:
             "ON CONFLICT(user_id, day) DO UPDATE SET "
             "    bytes = preview_usage.bytes + excluded.bytes",
             [(user_id, day, count, user_id) for user_id, day, count in rows],
+        )
+        await self.conn.commit()
+
+    async def set_preview_blocked(self, user_id: str, blocked: bool) -> None:
+        """Block the account from dev-server previews, or lift the block."""
+        now = _now_iso()
+        await self.conn.execute(
+            "UPDATE users SET preview_blocked_at = ?, updated_at = ? WHERE id = ?",
+            (now if blocked else None, now, user_id),
         )
         await self.conn.commit()
 

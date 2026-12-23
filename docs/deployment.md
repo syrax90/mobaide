@@ -335,7 +335,8 @@ The relay emits a `monitoring.sample` structured log line every 60 s (`MONITORIN
 - routing gauges (`agents_online`, `mobile_sockets`, `user_sockets`, `users_connected`, `attached_sessions`, `agent_queue_depth_max`/`_total`)
 - cumulative per-site send-queue drop counters (`queue_drops`, `queue_drops_total`). `agent_to_mobile` counts every frame the relay could not queue for a mobile socket. `stream_desync_close` counts the `session_io` sockets the relay closed with 4013 because of such a drop; each one also logs one `relay.stream_desync` WARN line. A steady rise in `stream_desync_close` means reconnect replays are looping (see PROTOCOL.md, close code 4013).
 - `secure_closes`: secure connections that ended with a code from 4020 to 4027, keyed `{code}|{platform}`
-- dev-server previews: `preview_bytes_in`, `preview_bytes_out`, `preview_streams_opened`, `preview_stream_resets`, `preview_budget_refusals` (totals since start) and `preview_sockets`, `preview_streams` (now). All are 0 while previews are off.
+- dev-server previews: `preview_bytes_in`, `preview_bytes_out`, `preview_frames_in`, `preview_streams_opened`, `preview_stream_resets`, `preview_budget_refusals`, `preview_header_refusals`, `preview_sockets_stalled`, `preview_violations` (totals since start) and `preview_sockets`, `preview_streams` (now). `preview_bytes_in` and `preview_bytes_out` are all bytes that the relay wrote to and read from the agents' preview sockets, with headers and control frames. `preview_frames_in` counts the messages that agents sent there: compare it with `loop_lag_ms_*` to see whether a rate limit is needed. `preview_header_refusals` counts requests that got 431, `preview_sockets_stalled` preview sockets that ended while the agent took nothing for more than 10 s, and `preview_violations` those that closed because the agent sent what a correct agent cannot send. All are 0 while previews are off.
+- memory of dev-server previews (see [Dev-server previews](#dev-server-previews)): `preview_held_bytes` and `preview_upgrades` (now), `preview_held_bytes_peak` and `preview_held_bytes_account_peak` (the highest total and the highest count of one account since start), `preview_account_waits` (how often an account reached its mark), `preview_upgrade_waits` (WebSocket handshakes that waited for a place) and `preview_relay_full_resets` (streams that ended because the relay was above its mark). Set the marks from the peaks.
 
 The table `secure_channel_daily` holds the secure connections that opened and the ends by close code, for each device and UTC day. The relay writes it once a minute and deletes rows after 35 days. To print the numbers of gate G2, run the read-only report from your machine:
 
@@ -718,9 +719,14 @@ A preview shows a dev server that runs on the user's computer (`http://localhost
 |---|---|---|
 | `PREVIEW_ENABLED` | `false` | Turns previews on. Without `PREVIEW_DOMAIN` the relay logs `preview.misconfigured` and keeps them off. |
 | `PREVIEW_DOMAIN` | unset | The preview domain, for example `previews.example.net`. The relay refuses to start when it is `mobaide.com`, a host under it, or the site of `SITE_BASE_URL`, `WEB_APP_BASE_URL` or `PUBLIC_BASE_URL`. |
-| `PREVIEW_USER_DAILY_BYTES` | 2 GiB | Bytes each account can move through previews in one UTC day. 0 = no limit. |
+| `PREVIEW_USER_DAILY_BYTES` | 2 GiB | Bytes each account can move through previews in one UTC day, with headers and control frames. 0 = no limit. |
 | `PREVIEW_GLOBAL_DAILY_BYTES` | 50 GiB | Bytes all accounts together can move in one UTC day. 0 = no limit. |
-| `PREVIEW_BLOCKED_EMAILS` | empty | Comma-separated accounts that cannot open previews. Their new preview requests are refused within 30 s; a restart applies a change. |
+| `PREVIEW_NEW_ACCOUNT_DAILY_BYTES` | 512 MiB | The daily bytes of a new account, in place of `PREVIEW_USER_DAILY_BYTES` when it is lower. An account is new while it is younger than `PREVIEW_NEW_ACCOUNT_DAYS` or its e-mail is not verified. 0 = no rule for new accounts. |
+| `PREVIEW_NEW_ACCOUNT_DAYS` | 7 | How many days an account is new, 0 to 3650. 0 = no rule for new accounts, also not for an unverified e-mail. |
+| `PREVIEW_HELD_BYTES_PER_ACCOUNT` | 32 MiB | Bytes that the previews of one account can hold in the relay's memory while a browser or an agent is slow. At this mark the account waits. When its agents and its browsers are all slow, it can reach about twice the mark and two messages of 16 MiB. At least 16 MiB, and at least 512 KiB for each WebSocket of `PREVIEW_UPGRADES_PER_ACCOUNT`: below that, an account at its mark can hang. |
+| `PREVIEW_HELD_BYTES_TOTAL` | 1 GiB | The same for all accounts together. When the total stays above it for 10 s, the account that holds the most loses its preview streams. At least 16 MiB. Keep it well below the memory limit of the container: terminals and chats use the same process. |
+| `PREVIEW_UPGRADES_PER_ACCOUNT` | 16 | Preview WebSockets that one account can have open at once. A further one waits up to 30 s and then gets 503. 1 to 1000. |
+| `PREVIEW_BLOCKED_EMAILS` | empty | Comma-separated accounts that cannot open previews. A restart applies a change. To block an account without a restart, use the dashboard (see [Blocking an account](#blocking-an-account)). |
 | `PREVIEW_INSECURE_HTTP` | `false` | Local tests only: plain-HTTP preview links and a cookie without `Secure`. The relay logs a warning at start. |
 
 #### Why a domain of its own
@@ -738,7 +744,7 @@ The relay removes `Domain` from each `Set-Cookie` of a dev server, but a page sc
 3. In that zone, set **SSL/TLS → Overview** to **Full (strict)**.
 4. Create a Cloudflare Origin Certificate for `*.<PREVIEW_DOMAIN>` (and `<PREVIEW_DOMAIN>` if you like). Never add a `mobaide.com` name: Caddy's certificate cache is global (see [The origin certificate must not be a wildcard](#the-origin-certificate-must-not-be-a-wildcard)).
 5. Save it on the server as `/opt/mobaide/tls/preview-cert.pem` and `preview-key.pem` (chmod 600), and check the pair as for the origin certificate.
-6. Add a Cache Rule for the zone: **Bypass cache** for all requests. The relay sends `Cache-Control: private, no-store` too, but a rule is the safe default for user pages.
+6. Add a Cache Rule for the zone: **Bypass cache** for all requests. The relay sends `Cache-Control: private, no-store` too, and drops the headers that can override it at the edge (`CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control`, `Surrogate-Control`), but a rule is the safe default for user pages.
 7. Turn off features that change pages: Rocket Loader, Email Address Obfuscation, Automatic HTTPS Rewrites and Bot Fight Mode.
 8. Add `PREVIEW_ENABLED=true` and `PREVIEW_DOMAIN=<domain>` to `/opt/mobaide/.env`, then deploy.
 
@@ -754,10 +760,22 @@ The WebSocket idle limit of Cloudflare (about 100 s) does not close HMR sockets:
 
 #### Limits, data and logs
 
-- Each grant has at most 32 streams; a request body is at most 10 MiB and a response body at most 50 MiB.
+- Each agent has at most 8 grants, and each grant at most 32 streams; a request body is at most 10 MiB and a response body at most 50 MiB.
+- Request headers are at most 256 headers and 256 KiB; a larger request gets 431. A proxy in front of the relay can have a lower limit and refuse the request first. The same limit holds for the response headers of the dev server, with the 502 page.
+- At most 8 MiB of frames wait in the relay for one agent. An upload then waits for room. A new request waits up to 30 s and gets 503. An agent that does not read loses its preview socket after about 40 to 60 s, because uvicorn's ping gets no answer, and dials again.
+- The relay counts the bytes that previews hold in its memory, for each account and in total (`PREVIEW_HELD_BYTES_*`). An account at its mark becomes slower, and nothing is reset. Only a relay above the total mark ends streams. The messages that uvicorn reads ahead from the browser sockets, up to 16 MiB for each socket, count only in the total, so `PREVIEW_UPGRADES_PER_ACCOUNT` bounds the memory of one account too. The rules are in PROTOCOL.md, "Relay limits".
+- Caddy uses one pool of connections to the relay for all previews. So the relay checks each response head from an agent, sends no body bytes where HTTP allows none (`204`, `304`, the answer to a `HEAD` request), and ends each response at its `Content-Length`. A head that fails the checks gives the 502 page. The rules are in PROTOCOL.md, "Dev-server preview".
+- The daily bytes are all bytes on the preview sockets of an account's agents, not only page bodies. When they are used up, preview pages get 429, and the relay closes these sockets with 1008 and refuses new ones until 00:00 UTC. The agents dial again with their usual backoff.
+- An agent that sends what a correct agent cannot send loses its preview socket (close code 1008, log line `preview.socket_violation`). A rise of `preview_violations` is a modified or broken agent.
 - The table `preview_usage` holds bytes per account and UTC day. The relay writes it every 60 s and at shutdown, and deletes rows after 35 days.
 - No preview path, query, header or body reaches a log: only agent IDs, grant IDs, counters and error codes. uvicorn's own lines about preview requests are dropped too.
 - Metrics are in `monitoring.sample` (see [Observability](#observability)).
+
+#### Blocking an account
+
+On `/dashboard`, select **Block previews** in the row of the user. No restart is needed. New preview requests and launches are refused at once, open previews end, and the agents of the account get no preview socket. Terminals and chats do not change. **Unblock previews** lifts the block, and the agents connect again within their reconnect delay. An account in `PREVIEW_BLOCKED_EMAILS` stays blocked also after that.
+
+The block is the column `users.preview_blocked_at`. It ends when the account is deleted: to keep an e-mail address blocked after that, add it to `PREVIEW_BLOCKED_EMAILS`.
 
 #### Turning previews off
 
