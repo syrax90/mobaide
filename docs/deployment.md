@@ -22,6 +22,7 @@ The **"Production (central server on a VPS)"** section below is the recommended 
   - [Security response headers](#security-response-headers)
   - [Client IP behind Caddy](#client-ip-behind-caddy)
   - [Google Ads conversion upload ("Agent paired")](#google-ads-conversion-upload-agent-paired)
+  - [Dev-server previews](#dev-server-previews)
   - [Rollback](#rollback)
   - [Verify](#verify)
 - [Per-machine agent deployment](#per-machine-agent-deployment)
@@ -110,7 +111,9 @@ python deploy/prod/deploy_central.py --force                      # allow dirty 
 ├── docker-compose.prod.yml      # synced from deploy/prod/ each run
 ├── Caddyfile                    # copied from deploy/prod/Caddyfile.<TlsMode>
 ├── .env                         # secrets, chmod 600, NEVER synced
-├── tls/                         # origin-cert.pem/key only for CloudflareOrigin mode
+├── tls/                         # origin-cert.pem/key only for CloudflareOrigin mode;
+│                                #   preview-cert.pem/key when dev-server previews are on
+├── preview.d/                   # preview.caddy when previews are on, else empty (see Dev-server previews)
 ├── central_server/              # current source (synced from repo)
 ├── central_server.prev/         # previous source (kept for rollback)
 ├── www/                         # browser SPA, served by Caddy at app.mobaide.com
@@ -152,10 +155,11 @@ It then runs `caddy reload` inside the caddy container after `compose up`. Compo
 
 `stream_close_delay` on both proxied site blocks (apex/api and app.mobaide.com) does **not** spare established WebSockets from a reload. It buys a 5-minute grace and then closes every stream registered against the unloaded config, all on one timer. So a reload that actually swaps config is a *deferred* mass disconnect, not a free one. A reload that changes nothing (`config is unchanged`) costs nothing.
 
-That is why `--force` is used **only in `CloudflareOrigin` mode**.
+That is why `--force` is used **only in `CloudflareOrigin` mode, or when the preview site is installed**.
 
 - **`CloudflareOrigin`:** forcing is unavoidable, because swapping `tls/origin-*.pem` in place leaves the config byte-identical and a plain reload keeps serving the old certificate — see [TLS certificates](#tls-certificates).
 - **`LetsEncrypt`:** this mode loads no certificate from a path at all (that Caddyfile has zero `tls` directives). Forcing there would buy nothing and would turn every no-op deploy into a disconnect of every agent tunnel and client socket.
+- **Previews on (either mode):** the preview site loads `tls/preview-*.pem` by path, so the same reasoning as `CloudflareOrigin` applies.
 
 ### TLS certificates
 
@@ -166,6 +170,7 @@ Which host gets its certificate from where:
 | `mobaide.com`, `api.mobaide.com` | Caddy, ACME HTTP-01 | Cloudflare Origin CA, loaded from `/opt/mobaide/tls/` |
 | `www.mobaide.com` | Caddy, ACME HTTP-01 | Cloudflare Origin CA (must be an explicit SAN) |
 | `app.mobaide.com` | Caddy, ACME HTTP-01 | Caddy, ACME HTTP-01 — **conditionally**, see below |
+| `<label>.<PREVIEW_DOMAIN>` (only when previews are on) | Cloudflare Origin CA for `*.<PREVIEW_DOMAIN>`, loaded from `/opt/mobaide/tls/preview-*.pem` | Same |
 
 #### The origin certificate must not be a wildcard
 
@@ -330,6 +335,8 @@ The relay emits a `monitoring.sample` structured log line every 60 s (`MONITORIN
 - routing gauges (`agents_online`, `mobile_sockets`, `user_sockets`, `users_connected`, `attached_sessions`, `agent_queue_depth_max`/`_total`)
 - cumulative per-site send-queue drop counters (`queue_drops`, `queue_drops_total`). `agent_to_mobile` counts every frame the relay could not queue for a mobile socket. `stream_desync_close` counts the `session_io` sockets the relay closed with 4013 because of such a drop; each one also logs one `relay.stream_desync` WARN line. A steady rise in `stream_desync_close` means reconnect replays are looping (see PROTOCOL.md, close code 4013).
 - `secure_closes`: secure connections that ended with a code from 4020 to 4027, keyed `{code}|{platform}`
+- dev-server previews: `preview_bytes_in`, `preview_bytes_out`, `preview_frames_in`, `preview_streams_opened`, `preview_stream_resets`, `preview_budget_refusals`, `preview_header_refusals`, `preview_sockets_stalled`, `preview_violations` (totals since start) and `preview_sockets`, `preview_streams` (now). `preview_bytes_in` and `preview_bytes_out` are all bytes that the relay wrote to and read from the agents' preview sockets, with headers and control frames. `preview_frames_in` counts the messages that agents sent there: compare it with `loop_lag_ms_*` to see whether a rate limit is needed. `preview_header_refusals` counts requests that got 431, `preview_sockets_stalled` preview sockets that ended while the agent took nothing for more than 10 s, and `preview_violations` those that closed because the agent sent what a correct agent cannot send. All are 0 while previews are off.
+- memory of dev-server previews (see [Dev-server previews](#dev-server-previews)): `preview_held_bytes` and `preview_upgrades` (now), `preview_held_bytes_peak` and `preview_held_bytes_account_peak` (the highest total and the highest count of one account since start), `preview_account_waits` (how often an account reached its mark), `preview_upgrade_waits` (WebSocket handshakes that waited for a place) and `preview_relay_full_resets` (streams that ended because the relay was above its mark). Set the marks from the peaks.
 
 The table `secure_channel_daily` holds the secure connections that opened and the ends by close code, for each device and UTC day. The relay writes it once a minute and deletes rows after 35 days. To print the numbers of gate G2, run the read-only report from your machine:
 
@@ -358,7 +365,7 @@ The agent has the same knob with the same name and the same default. The agent l
 
 #### Headers on every response
 
-Four headers go on **every** response, from `central_server/central_server/security_headers.py` (a pure-ASGI middleware, the outermost of the three):
+Four headers go on **every** response of the product, from `central_server/central_server/security_headers.py` (a pure-ASGI middleware, the outermost of the three product middlewares). Only `PreviewHostMiddleware` sits outside it, for the preview hosts:
 
 | Header | Value |
 | --- | --- |
@@ -375,6 +382,11 @@ Four headers go on **every** response, from `central_server/central_server/secur
 #### Known gap in header coverage
 
 One deliberate gap: an **unhandled** exception is turned into a 500 by Starlette's `ServerErrorMiddleware`, which wraps the entire user middleware stack, so that one response carries none of these. Everything else does, including every `HTTPException` (404 / 403 / 405) and every static file.
+
+The preview hosts (`<label>.<PREVIEW_DOMAIN>`) are outside this coverage by design, see [Dev-server previews](#dev-server-previews):
+
+- The relay's own pages there set `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a CSP of their own (`preview/pages.py`).
+- Forwarded dev-server responses get only `Cache-Control: private, no-store`, `Referrer-Policy: same-origin` and `X-Robots-Tag: noindex`. The page belongs to the dev server, so the relay adds no CSP.
 
 #### Cross-Origin-Opener-Policy
 
@@ -695,6 +707,79 @@ Refused **credentials** are the one non-terminal failure: a rejected refresh tok
 Any of these logs one `ads.credentials_rejected reason=… status=… message=…` warning. After that, this process sends nothing more, and every affected upload is deferred. Fix the setting, recreate the container, and `ads.resume_pending` picks the backlog up (the 90-day purge still bounds it).
 
 Rejections that only happen during processing (such as an expired click, `EVENT_TOO_OLD`) never fail the upload; they surface in the status line's `errors=` and in Diagnostics. A missing account-side flag (enhanced conversions for leads, the data terms) fails the upload up front as `http_4xx` and clears the attribution. Click ids, emails and hashes never appear in the logs; the `request_id` is what Google support asks for. The first real pairing after deploy is the end-to-end test.
+
+
+### Dev-server previews
+
+A preview shows a dev server that runs on the user's computer (`http://localhost:<port>`) in a browser tab, at `https://<label>.<PREVIEW_DOMAIN>/`. The relay passes each request to the user's agent over the agent's preview socket. The wire is in PROTOCOL.md, "Dev-server preview". Previews are **off** until both settings below are set.
+
+#### Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PREVIEW_ENABLED` | `false` | Turns previews on. Without `PREVIEW_DOMAIN` the relay logs `preview.misconfigured` and keeps them off. |
+| `PREVIEW_DOMAIN` | unset | The preview domain, for example `previews.example.net`. The relay refuses to start when it is `mobaide.com`, a host under it, or the site of `SITE_BASE_URL`, `WEB_APP_BASE_URL` or `PUBLIC_BASE_URL`. |
+| `PREVIEW_USER_DAILY_BYTES` | 2 GiB | Bytes each account can move through previews in one UTC day, with headers and control frames. 0 = no limit. |
+| `PREVIEW_GLOBAL_DAILY_BYTES` | 50 GiB | Bytes all accounts together can move in one UTC day. 0 = no limit. |
+| `PREVIEW_NEW_ACCOUNT_DAILY_BYTES` | 512 MiB | The daily bytes of a new account, in place of `PREVIEW_USER_DAILY_BYTES` when it is lower. An account is new while it is younger than `PREVIEW_NEW_ACCOUNT_DAYS` or its e-mail is not verified. 0 = no rule for new accounts. |
+| `PREVIEW_NEW_ACCOUNT_DAYS` | 7 | How many days an account is new, 0 to 3650. 0 = no rule for new accounts, also not for an unverified e-mail. |
+| `PREVIEW_HELD_BYTES_PER_ACCOUNT` | 32 MiB | Bytes that the previews of one account can hold in the relay's memory while a browser or an agent is slow. At this mark the account waits. When its agents and its browsers are all slow, it can reach about twice the mark and two messages of 16 MiB. At least 16 MiB, and at least 512 KiB for each WebSocket of `PREVIEW_UPGRADES_PER_ACCOUNT`: below that, an account at its mark can hang. |
+| `PREVIEW_HELD_BYTES_TOTAL` | 1 GiB | The same for all accounts together. When the total stays above it for 10 s, the account that holds the most loses its preview streams. At least 16 MiB. Keep it well below the memory limit of the container: terminals and chats use the same process. |
+| `PREVIEW_UPGRADES_PER_ACCOUNT` | 16 | Preview WebSockets that one account can have open at once. A further one waits up to 30 s and then gets 503. 1 to 1000. |
+| `PREVIEW_BLOCKED_EMAILS` | empty | Comma-separated accounts that cannot open previews. A restart applies a change. To block an account without a restart, use the dashboard (see [Blocking an account](#blocking-an-account)). |
+| `PREVIEW_INSECURE_HTTP` | `false` | Local tests only: plain-HTTP preview links and a cookie without `Secure`. The relay logs a warning at start. |
+
+#### Why a domain of its own
+
+A preview page runs any script the user's dev server sends. On a host under `mobaide.com` that script could set cookies for the product's hosts. So the preview domain must be a different registrable domain.
+
+All labels of the preview domain are one site for the browser. The relay therefore refuses cross-site requests on its own (Fetch Metadata and `Origin` checks), not with `SameSite` alone.
+
+The relay removes `Domain` from each `Set-Cookie` of a dev server, but a page script can still set a cookie for the whole preview domain. To close this, submit the preview domain to the [Public Suffix List](https://publicsuffix.org/submit/). Then each label is a site of its own. A change to the list takes weeks to reach browsers.
+
+#### One-time setup
+
+1. Register the preview domain and add it to Cloudflare as its own zone.
+2. Add a wildcard DNS record `*` (A record to the VPS) with **Proxied** (orange cloud).
+3. In that zone, set **SSL/TLS → Overview** to **Full (strict)**.
+4. Create a Cloudflare Origin Certificate for `*.<PREVIEW_DOMAIN>` (and `<PREVIEW_DOMAIN>` if you like). Never add a `mobaide.com` name: Caddy's certificate cache is global (see [The origin certificate must not be a wildcard](#the-origin-certificate-must-not-be-a-wildcard)).
+5. Save it on the server as `/opt/mobaide/tls/preview-cert.pem` and `preview-key.pem` (chmod 600), and check the pair as for the origin certificate.
+6. Add a Cache Rule for the zone: **Bypass cache** for all requests. The relay sends `Cache-Control: private, no-store` too, and drops the headers that can override it at the edge (`CDN-Cache-Control`, `Cloudflare-CDN-Cache-Control`, `Surrogate-Control`), but a rule is the safe default for user pages.
+7. Turn off features that change pages: Rocket Loader, Email Address Obfuscation, Automatic HTTPS Rewrites and Bot Fight Mode.
+8. Add `PREVIEW_ENABLED=true` and `PREVIEW_DOMAIN=<domain>` to `/opt/mobaide/.env`, then deploy.
+
+The WebSocket idle limit of Cloudflare (about 100 s) does not close HMR sockets: uvicorn pings each browser socket every 20 s.
+
+#### What the deploy does
+
+- The preflight reads `PREVIEW_DOMAIN` from `.env`. It stops the deploy when the value is on `mobaide.com` (the relay would refuse to start) or is not a plain host name.
+- With `PREVIEW_DOMAIN` set, it checks `tls/preview-*.pem`: present, a pair, not expired, covering `*.<PREVIEW_DOMAIN>`, and not covering `app.mobaide.com`. Findings are warnings and are printed again at the end.
+- When `PREVIEW_DOMAIN` is set and both PEMs exist, the deploy validates `deploy/prod/Caddyfile.preview` with the main Caddyfile, then copies it to `/opt/mobaide/preview.d/preview.caddy`. Otherwise it removes that file.
+- Both Caddyfiles end with `import /etc/caddy/preview.d/*.caddy`. Compose mounts `preview.d/` and passes `PREVIEW_DOMAIN` to the caddy container.
+- With the preview site installed, `caddy reload` runs with `--force` (see [Reloads and open WebSockets](#reloads-and-open-websockets)).
+
+#### Limits, data and logs
+
+- Each agent has at most 8 grants, and each grant at most 32 streams; a request body is at most 10 MiB and a response body at most 50 MiB.
+- Request headers are at most 256 headers and 256 KiB; a larger request gets 431. A proxy in front of the relay can have a lower limit and refuse the request first. The same limit holds for the response headers of the dev server, with the 502 page.
+- At most 8 MiB of frames wait in the relay for one agent. An upload then waits for room. A new request waits up to 30 s and gets 503. An agent that does not read loses its preview socket after about 40 to 60 s, because uvicorn's ping gets no answer, and dials again.
+- The relay counts the bytes that previews hold in its memory, for each account and in total (`PREVIEW_HELD_BYTES_*`). An account at its mark becomes slower, and nothing is reset. Only a relay above the total mark ends streams. The messages that uvicorn reads ahead from the browser sockets, up to 16 MiB for each socket, count only in the total, so `PREVIEW_UPGRADES_PER_ACCOUNT` bounds the memory of one account too. The rules are in PROTOCOL.md, "Relay limits".
+- Caddy uses one pool of connections to the relay for all previews. So the relay checks each response head from an agent, sends no body bytes where HTTP allows none (`204`, `304`, the answer to a `HEAD` request), and ends each response at its `Content-Length`. A head that fails the checks gives the 502 page. The rules are in PROTOCOL.md, "Dev-server preview".
+- The daily bytes are all bytes on the preview sockets of an account's agents, not only page bodies. When they are used up, preview pages get 429, and the relay closes these sockets with 1008 and refuses new ones until 00:00 UTC. The agents dial again with their usual backoff.
+- An agent that sends what a correct agent cannot send loses its preview socket (close code 1008, log line `preview.socket_violation`). A rise of `preview_violations` is a modified or broken agent.
+- The table `preview_usage` holds bytes per account and UTC day. The relay writes it every 60 s and at shutdown, and deletes rows after 35 days.
+- No preview path, query, header or body reaches a log: only agent IDs, grant IDs, counters and error codes. uvicorn's own lines about preview requests are dropped too.
+- Metrics are in `monitoring.sample` (see [Observability](#observability)).
+
+#### Blocking an account
+
+On `/dashboard`, select **Block previews** in the row of the user. No restart is needed. New preview requests and launches are refused at once, open previews end, and the agents of the account get no preview socket. Terminals and chats do not change. **Unblock previews** lifts the block, and the agents connect again within their reconnect delay. An account in `PREVIEW_BLOCKED_EMAILS` stays blocked also after that.
+
+The block is the column `users.preview_blocked_at`. It ends when the account is deleted: to keep an e-mail address blocked after that, add it to `PREVIEW_BLOCKED_EMAILS`.
+
+#### Turning previews off
+
+Set `PREVIEW_ENABLED=false` (or remove it) and deploy. Preview hosts then answer 404, and agents stop dialing the preview socket after their next tunnel connect. To remove the Caddy site too, remove `PREVIEW_DOMAIN` from `.env` before the deploy.
 
 ### Rollback
 

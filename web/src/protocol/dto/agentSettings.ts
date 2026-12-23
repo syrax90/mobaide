@@ -32,10 +32,17 @@ export const antigravityKeyStatusSchema = z.looseObject({
     .transform((values) => values.filter((value): value is string => typeof value === 'string')),
 });
 
+/** `previews`: the "Allow previews" switch of dev-server previews. */
+export const previewsSettingsSchema = z.looseObject({
+  allowed: z.boolean(),
+});
+
 export const agentSettingsSchema = z.looseObject({
   keep_awake: keepAwakeStatusSchema,
   /** Absent (an agent from before the delta) or null (no key store) both read as `undefined`. */
   antigravity: antigravityKeyStatusSchema.nullish().transform((value) => value ?? undefined),
+  /** Absent (an older agent) or null (an agent without previews) both read as `undefined`. */
+  previews: previewsSettingsSchema.nullish().transform((value) => value ?? undefined),
 });
 
 /** `PUT /api/agent/settings/antigravity_key`: the settings, plus a note when Google could not check the key. */
@@ -45,6 +52,7 @@ export const antigravityKeySaveResponseSchema = agentSettingsSchema.extend({
 
 export type KeepAwakeStatus = z.infer<typeof keepAwakeStatusSchema>;
 export type AntigravityKeyStatus = z.infer<typeof antigravityKeyStatusSchema>;
+export type PreviewsSettings = z.infer<typeof previewsSettingsSchema>;
 export type AgentSettings = z.infer<typeof agentSettingsSchema>;
 export type AntigravityKeySaveResponse = z.infer<typeof antigravityKeySaveResponseSchema>;
 

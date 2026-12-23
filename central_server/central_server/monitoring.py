@@ -25,6 +25,7 @@ from .logging_setup import get_logger
 
 if TYPE_CHECKING:
     from .config import CentralServerConfig
+    from .preview.service import PreviewService
     from .relay.routing import RoutingTable
 
 logger = get_logger(__name__)
@@ -97,7 +98,10 @@ def sample_process_stats(
 
 
 def _emit_sample(
-    routing: RoutingTable, lag_max_ms: float, lag_avg_ms: float
+    routing: RoutingTable,
+    lag_max_ms: float,
+    lag_avg_ms: float,
+    preview: PreviewService | None = None,
 ) -> None:
     # Imported here: relay.routing imports this module at its top.
     from .relay.channel_stats import channel_connection_counts, secure_close_counts
@@ -116,11 +120,14 @@ def _emit_sample(
         channel_connections=channel_connection_counts(),
         secure_closes=secure_close_counts(),
         **routing.gauges(),
+        **(preview.sample() if preview is not None else {}),
     )
 
 
 async def monitoring_loop(
-    routing: RoutingTable, config: CentralServerConfig
+    routing: RoutingTable,
+    config: CentralServerConfig,
+    preview: PreviewService | None = None,
 ) -> None:
     """Emit one monitoring.sample line every ``monitoring_interval_seconds``.
 
@@ -145,7 +152,7 @@ async def monitoring_loop(
                 lag_max = max(lag_max, lag)
                 lag_sum += lag
             _emit_sample(
-                routing, lag_max * 1000.0, lag_sum / ticks * 1000.0
+                routing, lag_max * 1000.0, lag_sum / ticks * 1000.0, preview
             )
         except asyncio.CancelledError:
             raise

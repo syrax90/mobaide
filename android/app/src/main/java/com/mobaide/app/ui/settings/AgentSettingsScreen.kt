@@ -42,7 +42,7 @@ import com.mobaide.app.ui.voice.VoiceViewModel
 /**
  * The settings of the connected agent (web `AgentSettingsDialog` and
  * `VoiceSettingsDialog`), opened from the agent's Settings action in My
- * Agents: encryption, voice input, keep awake and the Antigravity key.
+ * Agents: encryption, voice input, keep awake, previews and the Antigravity key.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,11 +53,13 @@ fun AgentSettingsScreen(
     securityViewModel: AgentSecurityViewModel,
     onBack: () -> Unit,
     devicesViewModel: ComputerDevicesViewModel = hiltViewModel(),
+    previewsSettingViewModel: PreviewsSettingViewModel = hiltViewModel(),
     approvalViewModel: DeviceApprovalViewModel = hiltViewModel(),
     onGetApproval: () -> Unit = {},
 ) {
     val voiceState by voiceViewModel.uiState.collectAsStateWithLifecycle()
     val keepAwakeState by keepAwakeViewModel.uiState.collectAsStateWithLifecycle()
+    val previewsState by previewsSettingViewModel.uiState.collectAsStateWithLifecycle()
     val securityState by securityViewModel.uiState.collectAsStateWithLifecycle()
     val antigravityState by antigravityKeyViewModel.uiState.collectAsStateWithLifecycle()
     val devicesState by devicesViewModel.uiState.collectAsStateWithLifecycle()
@@ -70,6 +72,7 @@ fun AgentSettingsScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         voiceViewModel.refreshCloudIfStale()
         keepAwakeViewModel.refresh()
+        previewsSettingViewModel.refresh()
         antigravityKeyViewModel.refresh()
         devicesViewModel.refresh()
     }
@@ -161,6 +164,14 @@ fun AgentSettingsScreen(
                 state = keepAwakeState,
                 onKeepAwakeChange = keepAwakeViewModel::setKeepAwake,
             )
+
+            if (previewsState.visible) {
+                HorizontalDivider(thickness = 2.dp)
+                PreviewsSettingSection(
+                    state = previewsState,
+                    onAllowedChange = previewsSettingViewModel::setAllowed,
+                )
+            }
 
             antigravityState.settings?.let { settings ->
                 HorizontalDivider(thickness = 2.dp)

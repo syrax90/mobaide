@@ -201,3 +201,88 @@ class TestRemotePreflightRefusal:
         out = capsys.readouterr().out
         assert "[OK] Server prereqs OK" in out
         assert "[XX]" not in out
+
+
+class TestPreviewDomainRead:
+    """The preflight reads PREVIEW_DOMAIN out of .env as compose does: the
+    last live line, quotes and a trailing comment removed. Junk PEMs make the
+    preview site eligible without a real certificate: their checks report
+    "not run", never a finding that blocks."""
+
+    @pytest.fixture(autouse=True)
+    def _probe_the_stand_in(self, remote: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The probe's PEM paths are fixed at import; point them at ``remote``."""
+        cert, key = f"{remote}/tls/preview-cert.pem", f"{remote}/tls/preview-key.pem"
+        monkeypatch.setattr(deploy_central, "PREVIEW_CERT", cert)
+        monkeypatch.setattr(deploy_central, "PREVIEW_KEY", key)
+        monkeypatch.setattr(
+            deploy_central, "_PREVIEW_CERT_PROBE", deploy_central._cert_probe("PREVIEW", cert, key)
+        )
+
+    @pytest.mark.parametrize(
+        ("line", "expected"),
+        [
+            ("PREVIEW_DOMAIN=previews.example.dev\n", "previews.example.dev"),
+            ('export PREVIEW_DOMAIN="Previews.Example.Dev"\n', "previews.example.dev"),
+            ("PREVIEW_DOMAIN=previews.example.dev # the zone\n", "previews.example.dev"),
+            ("PREVIEW_DOMAIN='previews.example.dev' # the zone\n", "previews.example.dev"),
+            ('PREVIEW_DOMAIN="previews.example.dev"   # the zone\n', "previews.example.dev"),
+            (
+                "PREVIEW_DOMAIN=old.example.dev\nPREVIEW_DOMAIN=previews.example.dev\n",
+                "previews.example.dev",
+            ),
+            ("PREVIEW_DOMAIN=\n", None),
+            ("# PREVIEW_DOMAIN=previews.example.dev\n", None),
+        ],
+        ids=[
+            "plain",
+            "exported-quoted",
+            "trailing-comment",
+            "single-quoted-with-comment",
+            "double-quoted-with-comment",
+            "last-wins",
+            "blank",
+            "commented-out",
+        ],
+    )
+    def test_the_domain_is_read_as_compose_reads_it(
+        self,
+        remote: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        line: str,
+        expected: str | None,
+    ) -> None:
+        (remote / ".env").write_text(BASE_ENV + PAIRING_LINE + line, encoding="utf-8")
+        (remote / "tls").mkdir()
+        (remote / "tls" / "preview-cert.pem").write_text("junk\n", encoding="utf-8")
+        (remote / "tls" / "preview-key.pem").write_text("junk\n", encoding="utf-8")
+        monkeypatch.setattr(deploy_central, "invoke_ssh", _run_remote)
+
+        _, warnings, domain = deploy_central.remote_preflight("LetsEncrypt")
+
+        assert domain == expected
+        assert all(w.severity == "advisory" for w in warnings)
+
+    def test_a_preview_domain_without_its_pems_installs_no_site(
+        self, remote: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (remote / ".env").write_text(
+            BASE_ENV + PAIRING_LINE + "PREVIEW_DOMAIN=previews.example.dev\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(deploy_central, "invoke_ssh", _run_remote)
+
+        _, warnings, domain = deploy_central.remote_preflight("LetsEncrypt")
+
+        assert domain is None
+        assert [w.kind for w in warnings] == ["absent"]
+
+    def test_a_preview_domain_under_the_product_domain_stops_the_deploy(
+        self, remote: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (remote / ".env").write_text(
+            BASE_ENV + PAIRING_LINE + "PREVIEW_DOMAIN=previews.mobaide.com\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(deploy_central, "invoke_ssh", _run_remote)
+
+        with pytest.raises(deploy_central.DeployError, match="previews.mobaide.com"):
+            deploy_central.remote_preflight("LetsEncrypt")

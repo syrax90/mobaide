@@ -363,11 +363,8 @@ export interface AgentBlock {
   retry?: () => void;
 }
 
-/**
- * The blocking state of a computer, for a screen that shows a connection
- * error of it. `null` when the secure channel does not block the connection.
- */
-export function useAgentBlock(agentId: string): AgentBlock | null {
+/** The encryption subject of a computer that a screen knows only by its ID. */
+export function useEncryptionSubject(agentId: string): EncryptionSubject {
   // Reads the list that the sessions screen keeps; it asks for nothing itself.
   const agents = useQuery({
     queryKey: queryKeys.agents(),
@@ -376,13 +373,21 @@ export function useAgentBlock(agentId: string): AgentBlock | null {
     enabled: false,
   });
   const row = agents.data?.find((agent) => agent.agentId === agentId);
-  const state = useAgentEncryption({
+  return {
     agentId,
     // A handshake fails only when the agent's tunnel is up, so an unknown
     // state counts as online.
     online: row?.online ?? true,
     agentProtocolVersion: row?.agentProtocolVersion ?? null,
-  });
+  };
+}
+
+/**
+ * The blocking state of a computer, for a screen that shows a connection
+ * error of it. `null` when the secure channel does not block the connection.
+ */
+export function useAgentBlock(agentId: string): AgentBlock | null {
+  const state = useAgentEncryption(useEncryptionSubject(agentId));
   if (!isBlockingEncryption(state)) return null;
   const message = encryptionLine(state) ?? '';
   if (state.kind === 'keysUnreadable') {

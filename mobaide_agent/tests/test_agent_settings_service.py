@@ -18,7 +18,11 @@ from .keep_awake_support import FakeBackend
 
 
 def _wire(enabled: bool, state: str, message: str | None = None) -> dict:
-    return {"keep_awake": {"enabled": enabled, "state": state, "message": message}, "antigravity": None}
+    return {
+        "keep_awake": {"enabled": enabled, "state": state, "message": message},
+        "antigravity": None,
+        "previews": None,
+    }
 
 
 class TestKeepAwake:

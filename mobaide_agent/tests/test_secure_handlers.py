@@ -310,7 +310,7 @@ class TestTunnelAuth:
         sent = json.loads(ws.send.call_args[0][0])
         assert sent["capabilities"] == {
             "secure_channel": True, "device_orders": True, "approval_tickets": True,
-            "custom_agent_types": True,
+            "custom_agent_types": True, "preview": True,
         }
 
     async def test_an_agent_without_a_key_store_does_not_and_refuses_a_connection(
@@ -331,7 +331,9 @@ class TestTunnelAuth:
         await client._handle_control(json.dumps(notice).encode(), tunnel)
         await client._handle_binary(encode(CH_SECURE, "c1", b"message 1"), tunnel)
 
-        assert json.loads(ws.send.call_args[0][0])["capabilities"] == {"custom_agent_types": True}
+        assert json.loads(ws.send.call_args[0][0])["capabilities"] == {
+            "custom_agent_types": True, "preview": True,
+        }
         assert await tunnel.control() == {
             "type": "secure_close",
             "connection_id": "c1",

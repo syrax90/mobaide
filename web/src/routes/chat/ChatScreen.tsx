@@ -29,7 +29,16 @@ import { useSessionGone } from '../terminal/useSessionGone';
 import { useSessionHeaderLabel } from '../terminal/useSessionHeaderLabel';
 import { useSessionRows } from '../terminal/useSessionRow';
 import { useSessionsPanelHost } from '../terminal/useSessionsPanelHost';
-import { CollapseIcon, ExpandIcon } from './ChatIcons';
+import {
+  CloseSessionIcon,
+  CollapseIcon,
+  ExpandIcon,
+  FocusIcon,
+  ForkIcon,
+  InfoIcon,
+  NewChatIcon,
+  RestartIcon,
+} from './ChatIcons';
 import { ChatTimelineView } from './ChatTimelineView';
 import { Composer, type ComposerHandle } from './Composer';
 import { ConfigChips, UsageIndicator } from './ConfigChips';
@@ -38,6 +47,8 @@ import { RequestDock } from './RequestCard';
 import { ForkDialog } from './ForkDialog';
 import { NewConversationDialog } from './NewConversationDialog';
 import { SessionInfoDialog } from './SessionInfoDialog';
+import { PreviewLinkContext } from '../../previews/previewLinkContext';
+import { usePreviewEntry } from '../preview/usePreviewEntry';
 
 export function ChatScreen() {
   const { agentId, sessionId } = useParams();
@@ -203,6 +214,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     session,
     moreRef,
   });
+  const preview = usePreviewEntry(model.agentId, model.sessionId);
 
   const [infoOpen, setInfoOpen] = useState(false);
   const [stopOpen, setStopOpen] = useState(false);
@@ -334,6 +346,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
       {
         id: 'focus',
         label: 'Focus view',
+        icon: <FocusIcon />,
         description: 'Answers and questions only; the steps fold into one line',
         checked: focusView,
         toggle: true,
@@ -349,13 +362,22 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     label: 'Session',
     items: [
       ...(state.status === 'error' && !closed
-        ? [{ id: 'restart', label: 'Restart agent', disabled: !live || restarting, onSelect: restart }]
+        ? [
+            {
+              id: 'restart',
+              label: 'Restart agent',
+              icon: <RestartIcon />,
+              disabled: !live || restarting,
+              onSelect: restart,
+            },
+          ]
         : []),
       ...(state.new_conversation && !closed
         ? [
             {
               id: 'new-conversation',
               label: 'New conversation',
+              icon: <NewChatIcon />,
               description: 'Clear the chat; keep the folder and settings',
               disabled: !canStartNew,
               onSelect: () => {
@@ -371,6 +393,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             {
               id: 'fork',
               label: 'Fork chat',
+              icon: <ForkIcon />,
               description: 'Copy the conversation into a new chat; this one stays',
               disabled: !canFork || !hasConversation,
               onSelect: () => {
@@ -379,9 +402,11 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             },
           ]
         : []),
+      ...(preview.menuItem === null ? [] : [preview.menuItem]),
       {
         id: 'info',
         label: 'Session info',
+        icon: <InfoIcon />,
         onSelect: () => {
           setInfoOpen(true);
         },
@@ -392,6 +417,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             {
               id: 'close',
               label: 'Close session',
+              icon: <CloseSessionIcon />,
               onSelect: () => {
                 setStopOpen(true);
               },
@@ -494,30 +520,32 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
         )}
         {approval.dialog}
 
-        <ChatTimelineView
-          model={model}
-          kindLabel={kindLabel}
-          onRestart={restart}
-          onFork={state.fork.at_answer && !closed ? requestFork : undefined}
-          forkDisabled={!canFork}
-        >
-          <ConnectionOverlay
-            message={overlay}
-            onRetry={
-              // A blocking state that needs a step at the computer: a new
-              // connection cannot help, so the button is not offered.
-              channelStopped && (block === null || block.retry !== undefined)
-                ? () => {
-                    block?.retry?.();
-                    model.retryConnection();
-                    // The button leaves with the stopped state; without this,
-                    // focus falls to <body> and typing reaches nothing.
-                    if (hasFinePointer()) composerRef.current?.focus();
-                  }
-                : undefined
-            }
-          />
-        </ChatTimelineView>
+        <PreviewLinkContext.Provider value={preview.onPreviewLink}>
+          <ChatTimelineView
+            model={model}
+            kindLabel={kindLabel}
+            onRestart={restart}
+            onFork={state.fork.at_answer && !closed ? requestFork : undefined}
+            forkDisabled={!canFork}
+          >
+            <ConnectionOverlay
+              message={overlay}
+              onRetry={
+                // A blocking state that needs a step at the computer: a new
+                // connection cannot help, so the button is not offered.
+                channelStopped && (block === null || block.retry !== undefined)
+                  ? () => {
+                      block?.retry?.();
+                      model.retryConnection();
+                      // The button leaves with the stopped state; without this,
+                      // focus falls to <body> and typing reaches nothing.
+                      if (hasFinePointer()) composerRef.current?.focus();
+                    }
+                  : undefined
+              }
+            />
+          </ChatTimelineView>
+        </PreviewLinkContext.Provider>
 
         <div className="chat-dock">
           <div className="chat-column chat-dock-column">
@@ -561,6 +589,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
           </div>
         )}
 
+        {preview.dialog}
         {infoOpen && (
           <SessionInfoDialog
             rows={infoRows}

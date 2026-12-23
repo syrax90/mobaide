@@ -1665,6 +1665,41 @@
         "title": "PairingInitiateResponse",
         "type": "object"
       },
+      "PreviewLaunchRequest": {
+        "properties": {
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          }
+        },
+        "title": "PreviewLaunchRequest",
+        "type": "object"
+      },
+      "PreviewLaunchResponse": {
+        "properties": {
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_in"
+        ],
+        "title": "PreviewLaunchResponse",
+        "type": "object"
+      },
       "RegisterPushTokenRequest": {
         "description": "Body of ``POST /api/devices/{device_id}/push-token``.",
         "properties": {
@@ -4004,6 +4039,68 @@
         "summary": "Get Trust Pin",
         "tags": [
           "pairing"
+        ]
+      }
+    },
+    "/api/preview/agents/{agent_id}/grants/{grant_id}/launch": {
+      "post": {
+        "description": "A one-time launch link for the owner's device. The code in it works\nonce and for 60 s; the grant must be open on the agent.",
+        "operationId": "preview_launch_api_preview_agents__agent_id__grants__grant_id__launch_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "title": "Agent Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewLaunchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewLaunchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Launch",
+        "tags": [
+          "preview"
         ]
       }
     },

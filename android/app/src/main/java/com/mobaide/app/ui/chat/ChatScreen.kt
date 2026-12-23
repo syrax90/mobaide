@@ -43,6 +43,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -92,6 +93,10 @@ import com.mobaide.app.ui.common.pixel.PixelSnackbarHost
 import com.mobaide.app.ui.common.pixel.PixelStatusDot
 import com.mobaide.app.ui.common.pixel.PixelTopBar
 import com.mobaide.app.ui.common.pixel.pixelFrame
+import com.mobaide.app.ui.preview.LocalPreviewLinkHandler
+import com.mobaide.app.ui.preview.PreviewHost
+import com.mobaide.app.ui.preview.PreviewMenuItem
+import com.mobaide.app.ui.preview.PreviewViewModel
 import com.mobaide.app.ui.sessions.panel.SessionsDrawer
 import com.mobaide.app.ui.sessions.panel.PanelStopTarget
 import com.mobaide.app.ui.sessions.panel.SessionsPanel
@@ -145,8 +150,12 @@ fun ChatScreen(
     onOpenGitRebase: () -> Unit = {},
     /** Shown under the reconnect pill while the chat is not live: the steps of a computer that refuses this device. */
     connectionNotice: @Composable () -> Unit = {},
+    onOpenAgentSettings: () -> Unit = {},
+    onGetApproval: () -> Unit = {},
+    previewViewModel: PreviewViewModel = hiltViewModel(),
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
+    val previewState by previewViewModel.uiState.collectAsStateWithLifecycle()
     val composer by viewModel.composer.collectAsStateWithLifecycle()
     val mentionFiles by viewModel.mentionFiles.collectAsStateWithLifecycle()
     val header by viewModel.header.collectAsStateWithLifecycle()
@@ -203,7 +212,11 @@ fun ChatScreen(
         }
     }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onScreenVisible() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        viewModel.onScreenVisible()
+        previewViewModel.refresh()
+    }
+    val previewLinkHandler: (String) -> Boolean = remember(previewViewModel) { previewViewModel::onLink }
     DisposableEffect(Unit) {
         viewModel.markScreenVisible()
         onDispose {
@@ -404,6 +417,12 @@ fun ChatScreen(
                                         viewModel.setFocusView(!focusView)
                                     },
                                 )
+                                if (previewState.menuVisible) {
+                                    PreviewMenuItem(onClick = {
+                                        closeMenu()
+                                        previewViewModel.openSheet()
+                                    })
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Session info") },
                                     leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
@@ -456,18 +475,22 @@ fun ChatScreen(
                                 cwd = ui.state.cwd ?: header.cwd,
                                 hasCommands = ui.state.commands.isNotEmpty(),
                             )
-                            else -> ChatTimeline(
-                                ui = ui,
-                                listState = listState,
-                                onRestart = viewModel::restart,
-                                focusView = focusView,
-                                onStopSubagent = viewModel::stopSubagent,
-                                onFork = if (ui.offersForkAtAnswer) {
-                                    { itemId -> forkRequest = ForkRequest(itemId) }
-                                } else {
-                                    null
-                                },
-                            )
+                            else -> CompositionLocalProvider(
+                                LocalPreviewLinkHandler provides previewLinkHandler.takeIf { previewState.linksOffered },
+                            ) {
+                                ChatTimeline(
+                                    ui = ui,
+                                    listState = listState,
+                                    onRestart = viewModel::restart,
+                                    focusView = focusView,
+                                    onStopSubagent = viewModel::stopSubagent,
+                                    onFork = if (ui.offersForkAtAnswer) {
+                                        { itemId -> forkRequest = ForkRequest(itemId) }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
                         }
                     }
                     JumpToLatestFab(
@@ -608,6 +631,13 @@ fun ChatScreen(
         )
     }
 
+    PreviewHost(
+        state = previewState,
+        viewModel = previewViewModel,
+        onOpenAgentSettings = onOpenAgentSettings,
+        onGetApproval = onGetApproval,
+        onOpenExternalLink = { url -> openExternalLink(context, url) },
+    )
     if (showInfo) {
         ChatSessionInfoDialog(
             agent = ui.state.agent,

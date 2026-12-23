@@ -5,6 +5,7 @@ import com.mobaide.app.data.network.dto.AutoScanInstanceDto
 import com.mobaide.app.data.network.dto.AutoScanListResponse
 import com.mobaide.app.data.network.dto.CustomAgentTypesResponse
 import com.mobaide.app.data.network.dto.GitJobResponse
+import com.mobaide.app.data.network.dto.PreviewsChangedPayload
 import com.mobaide.app.data.network.dto.VoiceStatusResponse
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -73,6 +74,9 @@ object AgentEnvelopes {
                 )
                 "agent_settings.changed" -> AgentEvent.AgentSettingsChanged(
                     json.decodeFromJsonElement(AgentSettingsResponse.serializer(), payload)
+                )
+                "previews.changed" -> AgentEvent.PreviewsChanged(
+                    json.decodeFromJsonElement(PreviewsChangedPayload.serializer(), payload)
                 )
                 "autoscan.status" -> AgentEvent.AutoScanStatus(
                     json.decodeFromJsonElement(AutoScanInstanceDto.serializer(), payload)

@@ -12,6 +12,8 @@ import {
   gitCapability,
   hasGitSync,
   keepAwakeCapability,
+  previewCapability,
+  previewsSettingCapability,
   voiceCapability,
   voiceCleanupCapability,
   voiceCleanupKinds,
@@ -378,5 +380,26 @@ describe('keepAwakeCapability', () => {
     expect(keepAwakeCapability(info({ agent_settings: {} }))).toBe(false);
     expect(keepAwakeCapability(info({ voice: { dictation: true } }))).toBe(false);
     expect(keepAwakeCapability(undefined)).toBe(false);
+  });
+});
+
+describe('previewCapability', () => {
+  it('offers previews only on an explicit preview: true', () => {
+    // An agent predating `/api/previews` gets the update text instead of 404s.
+    expect(previewCapability(info({ preview: true }))).toBe(true);
+    expect(previewCapability(info({ preview: 'true' }))).toBe(false);
+    expect(previewCapability(info({ agent_settings: { previews: true } }))).toBe(false);
+    expect(previewCapability(info(null))).toBe(false);
+    expect(previewCapability(undefined)).toBe(false);
+  });
+});
+
+describe('previewsSettingCapability', () => {
+  it('offers the Allow previews switch only on an explicit agent_settings.previews: true', () => {
+    expect(previewsSettingCapability(info({ agent_settings: { previews: true } }))).toBe(true);
+    expect(previewsSettingCapability(info({ agent_settings: { previews: 'true' } }))).toBe(false);
+    expect(previewsSettingCapability(info({ agent_settings: { keep_awake: true } }))).toBe(false);
+    expect(previewsSettingCapability(info({ preview: true }))).toBe(false);
+    expect(previewsSettingCapability(undefined)).toBe(false);
   });
 });

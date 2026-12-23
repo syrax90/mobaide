@@ -73,6 +73,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/settings/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Previews */
+        put: operations["put_previews_api_agent_settings_previews_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/update/force_now": {
         parameters: {
             query?: never;
@@ -480,6 +497,41 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Previews */
+        get: operations["get_previews_api_previews_get"];
+        put?: never;
+        /** Create Preview */
+        post: operations["create_preview_api_previews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/previews/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Preview */
+        delete: operations["delete_preview_api_previews__grant_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1437,11 +1489,13 @@ export interface components {
          * AgentSettingsResponse
          * @description ``GET /api/agent/settings``, every settings write, and the
          *     ``agent_settings.changed`` event payload. ``antigravity`` is null on
-         *     an agent without the key store.
+         *     an agent without the key store, ``previews`` on an agent without
+         *     dev-server previews.
          */
         AgentSettingsResponse: {
             antigravity?: components["schemas"]["AntigravityKeyStatus"] | null;
             keep_awake: components["schemas"]["KeepAwakeStatus"];
+            previews?: components["schemas"]["PreviewsSettingsStatus"] | null;
         };
         /**
          * AntigravityKeyRequest
@@ -1465,6 +1519,7 @@ export interface components {
             keep_awake: components["schemas"]["KeepAwakeStatus"];
             /** Note */
             note?: string | null;
+            previews?: components["schemas"]["PreviewsSettingsStatus"] | null;
         };
         /**
          * AntigravityKeyStatus
@@ -2157,6 +2212,17 @@ export interface components {
             command: string;
             /** Name */
             name: string;
+        };
+        /**
+         * CreatePreviewRequest
+         * @description ``POST /api/previews``: preview this port. ``session_id`` only labels the
+         *     grant (the session whose dev server it is).
+         */
+        CreatePreviewRequest: {
+            /** Port */
+            port: number;
+            /** Session Id */
+            session_id?: string | null;
         };
         /** CreateSessionRequest */
         CreateSessionRequest: {
@@ -3375,6 +3441,73 @@ export interface components {
              */
             code_mode: boolean;
         };
+        /**
+         * PreviewCandidate
+         * @description A port that a process of the session listens on: a hint only.
+         */
+        PreviewCandidate: {
+            /** Port */
+            port: number;
+            /** Process Name */
+            process_name: string;
+            /** Session Id */
+            session_id: string;
+        };
+        /**
+         * PreviewGrant
+         * @description The user's permission to preview one loopback port. Times are ISO 8601,
+         *     UTC. ``last_used_at`` is null until the first request. ``expires_at`` is
+         *     2 h after the last request (or the grant's start) and at most 24 h after
+         *     the start; both move with traffic, which sends no event.
+         */
+        PreviewGrant: {
+            /** Created At */
+            created_at: string;
+            /** Expires At */
+            expires_at: string;
+            /** Id */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Port */
+            port: number;
+            /** Session Id */
+            session_id: string | null;
+        };
+        /**
+         * PreviewsResponse
+         * @description ``GET /api/previews``. ``reason`` is null while ``enabled``; ``grants``
+         *     lists every open grant of the agent, ``candidates`` only those of the
+         *     session that the query names.
+         */
+        PreviewsResponse: {
+            /** Candidates */
+            candidates: components["schemas"]["PreviewCandidate"][];
+            /** Enabled */
+            enabled: boolean;
+            /** Grants */
+            grants: components["schemas"]["PreviewGrant"][];
+            /** Reason */
+            reason: ("strict_mode" | "previews_off" | "relay_unsupported") | null;
+        };
+        /**
+         * PreviewsSettingsRequest
+         * @description ``PUT /api/agent/settings/previews``: allow dev-server previews on this
+         *     computer, or turn them off and close every open preview.
+         */
+        PreviewsSettingsRequest: {
+            /** Allowed */
+            allowed: boolean;
+        };
+        /**
+         * PreviewsSettingsStatus
+         * @description The "Allow previews" switch. On by default: each grant still needs
+         *     an explicit user action for its port.
+         */
+        PreviewsSettingsStatus: {
+            /** Allowed */
+            allowed: boolean;
+        };
         /** RefreshRequest */
         RefreshRequest: {
             /** Refresh Token */
@@ -3995,6 +4128,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["KeepAwakeSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettingsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_previews_api_agent_settings_previews_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewsSettingsRequest"];
             };
         };
         responses: {
@@ -4771,6 +4937,108 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    get_previews_api_previews_get: {
+        parameters: {
+            query?: {
+                session_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_preview_api_previews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description A grant for this port was open already. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewGrant"];
+                };
+            };
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewGrant"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_preview_api_previews__grant_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

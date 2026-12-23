@@ -4,6 +4,7 @@ from __future__ import annotations
 import uvicorn
 
 from central_server.app import create_app
+from central_server.ws_protocol import RelayWebSocketProtocol
 
 
 def main() -> None:
@@ -25,14 +26,11 @@ def main() -> None:
         # records skip configure_logging's redaction. The WebSocket handshake
         # line ("WebSocket /path?token=…" [accepted]) is one of them.
         log_config=None,
-        # Pinned rather than "auto" so ws_per_message_deflate below is
-        # guaranteed to reach an implementation that honours it, and so a
-        # future uvicorn auto-resolution change cannot silently regress the
-        # per-connection memory profile. "websockets-sansio" is what "auto"
-        # resolves to on current uvicorn (the "websockets" legacy impl is
-        # deprecated and rides websockets.legacy, which is removal-tracked);
-        # uvicorn[standard] guarantees the websockets package is installed.
-        ws="websockets-sansio",
+        # Pinned rather than "auto", so ws_per_message_deflate below always
+        # reaches an implementation that honours it. The class extends uvicorn's
+        # "websockets-sansio" one with limits of its own and with what the
+        # preview hosts need to know about a connection.
+        ws=RelayWebSocketProtocol,
         # permessage-deflate keeps a zlib context per connection (~64 KiB at
         # default window bits vs ~14 KiB without). Relay payloads are small
         # PTY chunks and JSON envelopes, so compression buys little; the

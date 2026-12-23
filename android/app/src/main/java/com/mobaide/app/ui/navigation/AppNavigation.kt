@@ -433,6 +433,9 @@ fun AppNavigation(
             val onCreateSession: (workspace: String?) -> Unit = { workspace ->
                 navController.navigate(Routes.createSession(workspace))
             }
+            val openAgentSettings: () -> Unit = {
+                navController.navigate(Routes.AGENT_SETTINGS) { launchSingleTop = true }
+            }
             // A session screen shows the full notice only for strict mode; other blocks keep the pill alone.
             val strictNotice: @Composable () -> Unit = {
                 SecureChannelNoticeSection(
@@ -456,6 +459,8 @@ fun AppNavigation(
                     onSwitchAfterStop = onSwitchAfterStop,
                     onCreateSession = onCreateSession,
                     connectionNotice = strictNotice,
+                    onOpenAgentSettings = openAgentSettings,
+                    onGetApproval = openGetApproval,
                 )
                 SessionScreenKind.Terminal -> TerminalScreen(
                     viewModel = hiltViewModel(),
@@ -472,6 +477,8 @@ fun AppNavigation(
                     onSwitchAfterStop = onSwitchAfterStop,
                     onCreateSession = onCreateSession,
                     connectionNotice = strictNotice,
+                    onOpenAgentSettings = openAgentSettings,
+                    onGetApproval = openGetApproval,
                 )
                 null -> SessionRouteLoading(onBack = onBack, notice = strictNotice)
             }

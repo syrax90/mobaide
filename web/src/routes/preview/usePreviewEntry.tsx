@@ -1,0 +1,102 @@
+import { useQuery } from '@tanstack/react-query';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { listAgents } from '../../api/agentRepository';
+import type { MenuItem } from '../../components/MenuButton';
+import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
+import { matchPreviewLink, type PreviewLink } from '../../previews/previewLink';
+import { PREVIEW_TEXT } from '../../previews/previewText';
+import { AgentSettingsDialog } from '../agents/AgentSettingsDialog';
+import { CompassIcon } from '../chat/ChatIcons';
+import { PreviewDialog } from './PreviewDialog';
+import { PreviewLinkDialog } from './PreviewLinkDialog';
+import { usePreviewSupport } from './usePreviewSupport';
+
+type Open =
+  | { kind: 'dialog' }
+  | { kind: 'link'; href: string; link: PreviewLink }
+  | { kind: 'settings' }
+  | null;
+
+/**
+ * Preview for one session screen: the ⋯ menu entry (only when the relay
+ * offers previews), the dialogs it opens, and the handler for `localhost`
+ * links in chat output (only when the agent offers previews too).
+ */
+export function usePreviewEntry(agentId: string, sessionId: string): {
+  menuItem: MenuItem | null;
+  onPreviewLink: ((href: string) => boolean) | null;
+  dialog: ReactNode;
+} {
+  const support = usePreviewSupport(agentId);
+  const [open, setOpen] = useState<Open>(null);
+  const agents = useQuery({
+    queryKey: queryKeys.agents(),
+    queryFn: listAgents,
+    ...wsBackedQueryOptions,
+    enabled: support.relay,
+  });
+  const agent = agents.data?.find((row) => row.agentId === agentId);
+  const strictMode = agent?.strictMode === true;
+  const linksOffered = support.relay && support.agent.data === true && !strictMode;
+
+  const close = useCallback(() => {
+    setOpen(null);
+  }, []);
+
+  const onPreviewLink = useCallback((href: string) => {
+    const link = matchPreviewLink(href);
+    if (link === null) return false;
+    setOpen({ kind: 'link', href, link });
+    return true;
+  }, []);
+
+  const menuItem = useMemo<MenuItem | null>(
+    () =>
+      support.relay
+        ? {
+            id: 'preview',
+            label: PREVIEW_TEXT.menu,
+            icon: <CompassIcon />,
+            description: 'Open a dev server of this computer in a browser tab',
+            onSelect: () => {
+              setOpen({ kind: 'dialog' });
+            },
+          }
+        : null,
+    [support.relay],
+  );
+
+  let dialog: ReactNode = null;
+  if (open?.kind === 'dialog') {
+    dialog = (
+      <PreviewDialog
+        agentId={agentId}
+        sessionId={sessionId}
+        agentSupport={support.agent}
+        strictMode={strictMode}
+        onOpenAgentSettings={
+          agent === undefined
+            ? null
+            : () => {
+                setOpen({ kind: 'settings' });
+              }
+        }
+        onClose={close}
+      />
+    );
+  } else if (open?.kind === 'link') {
+    dialog = (
+      <PreviewLinkDialog
+        agentId={agentId}
+        sessionId={sessionId}
+        href={open.href}
+        link={open.link}
+        onClose={close}
+      />
+    );
+  } else if (open?.kind === 'settings' && agent !== undefined) {
+    dialog = <AgentSettingsDialog agent={agent} onClose={close} />;
+  }
+
+  return { menuItem, onPreviewLink: linksOffered ? onPreviewLink : null, dialog };
+}

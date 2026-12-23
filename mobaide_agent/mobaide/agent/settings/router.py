@@ -15,6 +15,7 @@ from .models import (
     AntigravityKeySaveResponse,
     AntigravityUseForRequest,
     KeepAwakeSettingsRequest,
+    PreviewsSettingsRequest,
 )
 from .service import AgentSettingsError, AgentSettingsService
 
@@ -46,6 +47,16 @@ async def put_keep_awake(
 ) -> AgentSettingsResponse:
     try:
         return await _service(request).set_keep_awake(body.enabled)
+    except AgentSettingsError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
+
+
+@router.put("/previews", response_model=AgentSettingsResponse)
+async def put_previews(
+    body: PreviewsSettingsRequest, request: Request
+) -> AgentSettingsResponse:
+    try:
+        return await _service(request).set_previews_allowed(body.allowed)
     except AgentSettingsError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
 

@@ -2,7 +2,12 @@ import { useId } from 'react';
 import type { Agent } from '../../api/agentRepository';
 import { Modal } from '../../components/Modal';
 import { CheckboxField } from '../../components/form/CheckboxField';
-import { KEEP_AWAKE_STATE, type KeepAwakeStatus } from '../../protocol/dto/agentSettings';
+import {
+  KEEP_AWAKE_STATE,
+  type KeepAwakeStatus,
+  type PreviewsSettings,
+} from '../../protocol/dto/agentSettings';
+import { PREVIEW_TEXT, isSecureFirst } from '../../previews/previewText';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import { useVoiceReprobeOnline, voiceQueryFailed } from '../../voice/useVoiceStatus';
 import { AgentEncryptionDetails } from './AgentEncryption';
@@ -12,6 +17,8 @@ import {
   useAntigravityKeyCapability,
   useKeepAwakeCapability,
   useKeepAwakeSetting,
+  usePreviewsAllowedSetting,
+  usePreviewsSettingCapability,
 } from './useKeepAwake';
 
 interface AgentSettingsDialogProps {
@@ -40,6 +47,7 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   const probeFailed = voiceQueryFailed(capability);
   const supported = capability.data === true;
   const antigravityKey = useAntigravityKeyCapability(agent.agentId).data === true;
+  const previewsSetting = usePreviewsSettingCapability(agent.agentId).data === true;
   const settings = useAgentSettings(agent.agentId, supported);
   const settingsFailed = supported && voiceQueryFailed(settings);
   // The capability probe is shared with voice input: the same re-probe when
@@ -72,6 +80,7 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
     );
   } else {
     const antigravity = settings.data.antigravity;
+    const previews = settings.data.previews;
     body = (
       <>
         <KeepAwakeSetting
@@ -79,6 +88,9 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
           agentName={agent.name}
           status={settings.data.keep_awake}
         />
+        {previewsSetting && previews !== undefined && (
+          <PreviewsSetting agentId={agent.agentId} agentName={agent.name} status={previews} />
+        )}
         {antigravityKey && antigravity !== undefined && (
           <AntigravityKeySetting
             agentId={agent.agentId}
@@ -148,6 +160,40 @@ function KeepAwakeSetting({
           role={note.alert ? 'alert' : 'status'}
         >
           {note.text}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** "Allow previews": the dev-server previews of this computer. Turning it off closes every preview. */
+function PreviewsSetting({
+  agentId,
+  agentName,
+  status,
+}: {
+  agentId: string;
+  agentName: string;
+  status: PreviewsSettings;
+}) {
+  const save = usePreviewsAllowedSetting(agentId);
+  const checked = save.isPending ? (save.variables ?? status.allowed) : status.allowed;
+  return (
+    <>
+      <CheckboxField
+        label={PREVIEW_TEXT.allowLabel}
+        hint={PREVIEW_TEXT.allowHint(agentName)}
+        checked={checked}
+        disabled={save.isPending}
+        onChange={(on) => {
+          save.mutate(on);
+        }}
+      />
+      {save.isError && (
+        <p className="agent-settings-error" role="alert">
+          {isSecureFirst(save.error)
+            ? PREVIEW_TEXT.secureFirstSetting
+            : PREVIEW_TEXT.allowSaveFailed(agentName)}
         </p>
       )}
     </>

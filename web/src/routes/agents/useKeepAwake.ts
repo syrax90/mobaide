@@ -9,7 +9,12 @@ import {
 } from '../../api/agentSettingsRepository';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import type { AgentSettings } from '../../protocol/dto/agentSettings';
-import { antigravityKeyCapability, keepAwakeCapability } from '../../protocol/dto/agentVersion';
+import { setPreviewsAllowed } from '../../api/previewRepository';
+import {
+  antigravityKeyCapability,
+  keepAwakeCapability,
+  previewsSettingCapability,
+} from '../../protocol/dto/agentVersion';
 import { unreachablePoll } from '../../voice/useVoiceStatus';
 
 /** Re-probed no more often than this: a capability only moves on an agent update. */
@@ -35,6 +40,18 @@ export function useAntigravityKeyCapability(agentId: string) {
     queryFn: () => fetchAgentCapabilities(agentId),
     staleTime: CAPABILITIES_STALE_MS,
     select: antigravityKeyCapability,
+    refetchInterval: (query) => unreachablePoll(query.state),
+    meta: { silent: true },
+  });
+}
+
+/** `capabilities.agent_settings.previews`: the agent has the "Allow previews" switch. */
+export function usePreviewsSettingCapability(agentId: string) {
+  return useQuery({
+    queryKey: queryKeys.agentCapabilities(agentId),
+    queryFn: () => fetchAgentCapabilities(agentId),
+    staleTime: CAPABILITIES_STALE_MS,
+    select: previewsSettingCapability,
     refetchInterval: (query) => unreachablePoll(query.state),
     meta: { silent: true },
   });
@@ -82,6 +99,11 @@ function useAgentSettingsWrite<V, R extends AgentSettings>(
     },
     meta: { silent: true },
   });
+}
+
+/** Allows dev-server previews on the agent, or turns them off and closes every preview. */
+export function usePreviewsAllowedSetting(agentId: string) {
+  return useAgentSettingsWrite(agentId, (allowed: boolean) => setPreviewsAllowed(agentId, allowed));
 }
 
 /** Turns keep-awake on or off on the agent. */
