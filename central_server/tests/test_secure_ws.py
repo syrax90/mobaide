@@ -327,22 +327,16 @@ class TestSecureRouteWithATunnel:
                 assert other.receive_bytes() == b"still open"
 
     @pytest.mark.parametrize(
-        ("capabilities", "protocol_version"),
-        [
-            (None, PROTOCOL_VERSION),
-            ({"secure_channel": "true"}, PROTOCOL_VERSION),
-            ({"secure_channel": True}, 7),
-        ],
-        ids=["no capability", "capability is not true", "proto-v7 agent"],
+        "capabilities",
+        [None, {"secure_channel": "true"}],
+        ids=["no capability", "capability is not true"],
     )
     async def test_an_agent_that_cannot_answer_gets_no_secure_connection(
-        self, app, registered_agent, capabilities, protocol_version
+        self, app, registered_agent, capabilities
     ):
         agent_id, raw_token = registered_agent
         access = await _mobile_access_token(app, agent_id)
-        extra: dict = {"protocol_version": protocol_version}
-        if capabilities is not None:
-            extra["capabilities"] = capabilities
+        extra = {} if capabilities is None else {"capabilities": capabilities}
 
         tc = TestClient(app)
         with tc.websocket_connect("/ws/agent-tunnel") as tunnel:

@@ -1,7 +1,9 @@
-"""Remove an installed agent from its host when the relay orders it.
+"""Remove an installed agent from its host.
 
-The relay sends ``agent_uninstall`` after the owner removed this agent from
-their account with the uninstall option. Removal runs in three steps:
+Two orders start it: one from an enrolled phone on the secure channel, and
+``mobaide-agent uninstall`` at the computer. The relay has none: its
+``agent_uninstall`` only unlinks (``mobaide.agent.unlink``). Removal runs in
+three steps:
 
 1. Disarm: blank the relay credentials in ``.env``. Whatever happens next,
    the agent can no longer reconnect.
@@ -10,8 +12,10 @@ their account with the uninstall option. Removal runs in three steps:
 
    * Linux: the agent runs unprivileged under a root-owned systemd unit, so
      it cannot remove the unit itself. It drops a marker that
-     ``deploy/install.sh``'s root helper unit watches. Installs older than
-     that helper get a partial fallback: an ``exit 0`` launcher stub that
+     ``deploy/install.sh``'s root helper unit watches. The helper keeps the
+     entry list of the installer that wrote it, so the agent first deletes
+     what an older one does not list. Installs older than that helper get a
+     partial fallback: an ``exit 0`` launcher stub that
      ``Restart=on-failure`` leaves alone, plus deletion of everything else.
    * macOS: the user owns the LaunchAgent plist and the prefix. The agent
      removes both, then calls ``launchctl bootout``, which kills it.
@@ -24,7 +28,9 @@ their account with the uninstall option. Removal runs in three steps:
      it. When the agent runs on its own Python under the prefix, the task
      runs on that Python too, and cmd.exe deletes its folder once the task
      has exited.
-3. Exit 0, which no supervisor restarts.
+3. Exit 0, which no supervisor restarts. The command at the computer has no
+   agent process to end: the supervisor step above ends it. The agent can
+   write files until then, so the command deletes the entries once more.
 
 Voice input is stopped first and its model and runtime (~700 MB) deleted by
 the agent itself, before any of the above OS steps: root helpers written by
@@ -118,6 +124,14 @@ PREFIX_ENTRIES: tuple[str, ...] = (
     "python",
 )
 
+# What the root helper of every install.sh deletes, and the agent's own Python,
+# which only an installer that lists it creates.
+_EVERY_HELPER_DELETES = frozenset({
+    "releases", "trust", "mobaide_agent", "run", "state", "logs", "svc", "bin",
+    "current_version", "current_version.tmp", ".boot_journal", "agent.env",
+    "agent.out.log", "agent.err.log", "users.json", "projects.json", "python",
+})
+
 # The `mobaide-agent` command a root install.sh puts on PATH, and the marker
 # line that tells it apart from a file someone else put there. Keep both in
 # sync with CLI_SHIM_PATH / CLI_SHIM_MARKER in deploy/install.sh.
@@ -127,7 +141,10 @@ CLI_SHIM_MARKER = "mobaide-agent CLI shim"
 WINDOWS_CLI_DIR = "bin"
 
 UNINSTALL_MARKER = Path("run") / "uninstall-requested"
+SYSTEMD_AGENT_UNIT = Path("/etc/systemd/system/mobaide-agent.service")
 SYSTEMD_HELPER_PATH_UNIT = Path("/etc/systemd/system/mobaide-agent-uninstall.path")
+SYSTEMD_HELPER_SERVICE_UNIT = Path("/etc/systemd/system/mobaide-agent-uninstall.service")
+SYSTEMD_HELPER_SCRIPT = Path("/usr/local/libexec/mobaide-agent-uninstall")
 LINUX_LAUNCHER = Path("bin") / "mobaide-agent-launcher.sh"
 LAUNCHD_LABEL = "com.mobaide.agent"
 WINDOWS_TASK_NAME = "MobaideAgent"
@@ -140,7 +157,7 @@ _EXIT_DELAY_S = 0.5
 _WINDOWS_NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 _LINUX_LAUNCHER_STUB = """#!/bin/sh
-# The Mobaide agent was removed from its account and uninstalled itself.
+# The Mobaide agent uninstalled itself.
 # This stub only keeps the leftover systemd unit from crash-looping; remove
 # both with:
 #   sudo systemctl disable mobaide-agent
@@ -220,12 +237,12 @@ async def handle_uninstall_request(
 
     ``installed`` is false for a developer / source run, which shares the
     default prefix with a real install: such a run deletes and rewrites
-    nothing, so a test relay can never take out the installed agent.
+    nothing, so a test can never take out the installed agent.
     """
     if not installed:
         logger.warning(
-            "agent.uninstall.skipped_not_installed prefix=%s — the relay "
-            "removed this agent; it stays offline until it is paired again",
+            "agent.uninstall.skipped_not_installed prefix=%s — this agent runs "
+            "from source, so there is no install to remove",
             prefix,
         )
         return
@@ -246,8 +263,10 @@ def uninstall(
     *,
     platform: str = sys.platform,
     voice_root: Path | None = None,
-) -> None:
+) -> bool:
     """Disarm, unregister and delete the install at ``prefix``. Blocking.
+
+    False when files stay that no later step deletes.
 
     ``voice_root`` is the running agent's voice dir, which
     ``MOBAIDE_VOICE_DIR`` can move away from ``<prefix>/voice``.
@@ -269,13 +288,14 @@ def uninstall(
     except Exception:
         logger.exception("agent.uninstall.cursor_cleanup_remove_failed prefix=%s", prefix)
     if platform.startswith("linux"):
-        _uninstall_linux(prefix)
-    elif platform == "darwin":
+        return _uninstall_linux(prefix)
+    if platform == "win32":
+        return _uninstall_windows(prefix)
+    if platform == "darwin":
         _uninstall_macos(prefix)
-    elif platform == "win32":
-        _uninstall_windows(prefix)
     else:
         remove_prefix_entries(prefix)
+    return not remaining_entries(prefix)
 
 
 def disarm(prefix: Path) -> None:
@@ -339,14 +359,19 @@ def remove_prefix_entries(prefix: Path, *, keep: frozenset[str] = frozenset()) -
             pass
 
 
-def _uninstall_linux(prefix: Path) -> None:
+def remaining_entries(prefix: Path) -> list[str]:
+    return [name for name in PREFIX_ENTRIES if os.path.lexists(prefix / name)]
+
+
+def _uninstall_linux(prefix: Path) -> bool:
     if SYSTEMD_HELPER_PATH_UNIT.exists():
+        remove_prefix_entries(prefix, keep=_EVERY_HELPER_DELETES)
         marker = prefix / UNINSTALL_MARKER
         try:
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.touch()
             logger.info("agent.uninstall.helper_triggered marker=%s", marker)
-            return
+            return True
         except OSError as exc:
             logger.warning("agent.uninstall.marker_failed path=%s: %s", marker, exc)
     launcher = prefix / LINUX_LAUNCHER
@@ -366,6 +391,7 @@ def _uninstall_linux(prefix: Path) -> None:
         "/etc/systemd/system/mobaide-agent.service && sudo rm -rf %s",
         prefix,
     )
+    return False
 
 
 def _uninstall_macos(prefix: Path) -> None:
@@ -386,10 +412,19 @@ def _uninstall_macos(prefix: Path) -> None:
         logger.exception("agent.uninstall.remove_failed prefix=%s", prefix)
     _remove_cli_shim(prefix)
     logger.info("agent.uninstall.bootout label=%s", LAUNCHD_LABEL)
-    # Last step: bootout stops this very process. ``remove`` covers a job the
-    # installer's legacy fallback loaded outside the gui/<uid> domain.
+    # Last step: from the agent, bootout stops this very process. ``remove``
+    # covers a job the installer's legacy fallback loaded outside the
+    # gui/<uid> domain.
     if _run(["launchctl", "bootout", f"gui/{uid}/{LAUNCHD_LABEL}"]) != 0:
         _run(["launchctl", "remove", LAUNCHD_LABEL])
+
+
+def cli_shim_is_ours(prefix: Path) -> bool:
+    try:
+        text = CLI_SHIM_PATH.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return CLI_SHIM_MARKER in text and str(prefix) in text
 
 
 def _remove_cli_shim(prefix: Path) -> None:
@@ -398,11 +433,7 @@ def _remove_cli_shim(prefix: Path) -> None:
     ``/usr/local/bin`` is usually root-owned, so on macOS this often fails;
     the leftover shim then says the agent is gone and how to delete it.
     """
-    try:
-        text = CLI_SHIM_PATH.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return
-    if CLI_SHIM_MARKER not in text or str(prefix) not in text:
+    if not cli_shim_is_ours(prefix):
         return
     try:
         CLI_SHIM_PATH.unlink()
@@ -457,7 +488,8 @@ def _broadcast_environment_change() -> None:
     )
 
 
-def _uninstall_windows(prefix: Path) -> None:
+def _uninstall_windows(prefix: Path) -> bool:
+    cleanup_started = False
     cli_dir = prefix / WINDOWS_CLI_DIR
     try:
         _remove_user_path_entry(cli_dir)
@@ -491,12 +523,14 @@ def _uninstall_windows(prefix: Path) -> None:
         ])
         if rc == 0:
             rc = _run(["schtasks.exe", "/Run", "/TN", WINDOWS_CLEANUP_TASK_NAME])
-        if rc != 0:
+        cleanup_started = rc == 0
+        if not cleanup_started:
             logger.warning(
                 "agent.uninstall.cleanup_task_failed rc=%s — files under %s stay",
                 rc, prefix,
             )
     _run(["schtasks.exe", "/Delete", "/TN", WINDOWS_TASK_NAME, "/F"])
+    return cleanup_started
 
 
 def _base_pythonw() -> Path | None:

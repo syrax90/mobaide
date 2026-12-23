@@ -115,8 +115,9 @@ class AgentSummary(BaseModel):
     last_seen_at: str | None
     agent_version: str | None = None
     agent_protocol_version: int | None = None
-    # Whether the build that last connected can uninstall itself, i.e.
-    # whether ``DELETE /api/agents/{id}?uninstall=true`` will take effect.
+    # Whether the build that last connected uninstalls itself on
+    # ``DELETE /api/agents/{id}?uninstall=true``. Only agents of protocol
+    # version 8 report it.
     supports_uninstall: bool = False
     # Whether the build that last connected takes secure channel device
     # orders; clients send and queue no order to an agent without it.
@@ -124,6 +125,9 @@ class AgentSummary(BaseModel):
     # Whether the build that last connected reads approval tickets; an
     # approving phone then gives the new device a ticket and sends no order.
     supports_approval_tickets: bool = False
+    # Whether the build that last connected takes the uninstall order of an
+    # enrolled phone on the secure channel.
+    supports_uninstall_order: bool = False
     # The secure channel mode that the agent last reported, also while it is
     # offline. Only a hint: it selects text and holds back a plaintext try of
     # a device without a pin; it never opens a route.

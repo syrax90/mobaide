@@ -22,7 +22,6 @@ import random
 import socket
 import sys
 import time
-import urllib.error as urllib_error
 from datetime import datetime
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -43,10 +42,8 @@ from .pairing_qr import (
     PendingPairing,
     clear_pending_pairing,
     compute_trust_key_fp,
-    encode_qr_payload,
     load_pending_pairing,
     pairing_display_payload,
-    pairing_qr_version,
     parse_qr_payload,
     render_qr_to_terminal,
     save_pending_pairing,
@@ -60,8 +57,6 @@ from .updater import InstallLayout
 logger = logging.getLogger(__name__)
 
 _INITIATE_PATH = "/api/pairing/initiate"
-_DEVICE_CODE_REDEEM_PATH = "/api/pairing/device-code/redeem"
-_DEVICE_CODE_ACCEPT_PATH = "/api/pairing/device-code/accept"
 _BACKOFF_FLOOR_S = 2.0
 _BACKOFF_CEIL_S = 60.0
 # A claim wait that lasted this long proves the relay, the WS path and the
@@ -102,24 +97,6 @@ def _initiate_url(relay_server_url: str) -> str:
     from .install_paths import endpoint_url_from_relay_server_url
 
     return endpoint_url_from_relay_server_url(relay_server_url, _INITIATE_PATH)
-
-
-def _device_code_redeem_url(relay_server_url: str) -> str:
-    """Translate ``RELAY_SERVER_URL`` into the HTTP device-code redeem URL."""
-    from .install_paths import endpoint_url_from_relay_server_url
-
-    return endpoint_url_from_relay_server_url(
-        relay_server_url, _DEVICE_CODE_REDEEM_PATH
-    )
-
-
-def _device_code_accept_url(relay_server_url: str) -> str:
-    """Translate ``RELAY_SERVER_URL`` into the HTTP device-code accept URL."""
-    from .install_paths import endpoint_url_from_relay_server_url
-
-    return endpoint_url_from_relay_server_url(
-        relay_server_url, _DEVICE_CODE_ACCEPT_PATH
-    )
 
 
 def _pairing_ws_url(relay_server_url: str, nonce: str) -> str:
@@ -258,173 +235,14 @@ class PairingMonitorError(Exception):
     """Raised when initiate or WS-wait fails irrecoverably for one cycle."""
 
 
-class DeviceCodeRejected(Exception):
-    """The relay refused a device code (unknown, expired, spent, throttled)."""
-
-    def __init__(
-        self, message: str, *, status: int | None = None, retry_after: float | None = None
-    ) -> None:
-        super().__init__(message)
-        self.status = status
-        self.retry_after = retry_after
-
-
-def _retry_after_seconds(exc) -> float | None:
-    """The wait a 429 names in its ``Retry-After`` header, if any."""
-    value = exc.headers.get("Retry-After") if exc.headers else None
-    try:
-        return max(0.0, float(value)) if value is not None else None
-    except ValueError:
-        return None
-
-
-def redeem_device_code(
-    relay_server_url: str,
-    pinned_trust_key_fp: str,
-    *,
-    code: str,
-    redeemer_id: str,
-    hostname: str | None = None,
-    os_name: str | None = None,
-    current_agent_id: str | None = None,
-) -> tuple[PendingPairing | None, str, bool]:
-    """Exchange a retyped device code for a pairing nonce.
-
-    The reversed-direction twin of ``initiate_pairing``: same fail-closed
-    fingerprint comparison, same locally-derived WS URL, same
-    ``PendingPairing`` result. Returns
-    ``(pending, account_hint, is_repair)``.
-
-    ``pending`` is ``None`` when the relay reports the code was already
-    redeemed by this same ``redeemer_id`` — the nonce is not stored
-    server-side, so a caller that also lost its local copy has to mint a
-    fresh code rather than resume.
-    """
-    url = _device_code_redeem_url(relay_server_url)
-    body: dict[str, str] = {"code": code, "redeemer_id": redeemer_id}
-    if hostname:
-        body["hostname"] = hostname
-    if os_name:
-        body["os"] = os_name
-    if current_agent_id:
-        body["current_agent_id"] = current_agent_id
-    data = json.dumps(body).encode("utf-8")
-    try:
-        with _http.urlopen(
-            url,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-            timeout=30,
-        ) as resp:
-            if resp.status != 200:
-                raise DeviceCodeRejected(
-                    f"redeem returned HTTP {resp.status}", status=resp.status
-                )
-            record = json.loads(resp.read().decode("utf-8"))
-    except urllib_error.HTTPError as exc:
-        raise DeviceCodeRejected(
-            _redeem_error_message(exc), status=exc.code
-        ) from exc
-
-    server_fp = record["trust_key_fp"]
-    if server_fp != pinned_trust_key_fp:
-        raise PairingMonitorError(
-            f"trust key fingerprint mismatch: server announced "
-            f"{server_fp!r}, agent has pinned {pinned_trust_key_fp!r}; "
-            f"refuse to pair against a relay this agent does not trust"
-        )
-
-    account_hint = record.get("account_hint") or "unknown account"
-    is_repair = bool(record.get("is_repair"))
-    nonce = record.get("nonce")
-    if not nonce:
-        return None, account_hint, is_repair
-
-    relay_url = record["relay_url"]
-    expires_at = record["expires_at"]
-    exp_unix = int(datetime.fromisoformat(expires_at).timestamp())
-    qr_payload = encode_qr_payload(relay_url, nonce, server_fp, exp_unix)
-    return (
-        PendingPairing(
-            nonce=nonce,
-            expires_at=expires_at,
-            trust_key_fp=server_fp,
-            ws_url=_pairing_ws_url(relay_server_url, nonce),
-            relay_url=relay_url,
-            qr_payload=qr_payload,
-        ),
-        account_hint,
-        is_repair,
-    )
-
-
-def accept_device_code(
-    relay_server_url: str, *, code: str, redeemer_id: str
-) -> None:
-    """Tell the relay the operator approved this pairing on the terminal.
-
-    Until this lands the relay reports the request as still pending, so the
-    browser cannot confirm and nothing is created or rotated. That is what
-    keeps the terminal prompt — the reversed direction's primary control —
-    from being a message the account holder can simply outrun.
-
-    Sent on every run that gets past the prompt, including a resume: the
-    relay's update is idempotent, so re-sending is cheaper than persisting
-    whether the first attempt was acknowledged.
-    """
-    url = _device_code_accept_url(relay_server_url)
-    data = json.dumps({"code": code, "redeemer_id": redeemer_id}).encode("utf-8")
-    try:
-        with _http.urlopen(
-            url,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-            timeout=30,
-        ) as resp:
-            if resp.status not in (200, 204):
-                raise DeviceCodeRejected(
-                    f"accept returned HTTP {resp.status}", status=resp.status
-                )
-    except urllib_error.HTTPError as exc:
-        raise DeviceCodeRejected(
-            _redeem_error_message(exc),
-            status=exc.code,
-            retry_after=_retry_after_seconds(exc),
-        ) from exc
-
-
-def _redeem_error_message(exc) -> str:
-    """Pull the relay's ``detail`` out of an error response, else summarise.
-
-    The redeem rejections are all operator-facing (wrong code, expired
-    code, throttled), so the server's own wording is worth surfacing
-    verbatim rather than replacing with a status number.
-    """
-    try:
-        payload = json.loads(exc.read().decode("utf-8"))
-    except Exception:
-        return f"redeem returned HTTP {exc.code}"
-    detail = payload.get("detail") if isinstance(payload, dict) else None
-    if isinstance(detail, str):
-        return detail
-    if isinstance(detail, dict) and detail.get("retry_after_seconds"):
-        return (
-            "too many pairing attempts against this relay; retry in "
-            f"{detail['retry_after_seconds']}s"
-        )
-    return f"redeem returned HTTP {exc.code}"
-
-
 async def write_credentials_to_env(
     env_path: Path, claim: PairingClaim
 ) -> None:
     """Atomically write ``RELAY_AGENT_ID`` / ``RELAY_AGENT_TOKEN`` into .env.
 
     Reuses the same ``render_template`` / ``atomic_write`` /
-    ``restrict_perms`` triple as ``init-env`` and the legacy ``pair``
-    verb. Backfills ``RELAY_SERVER_URL`` if it was somehow blanked.
+    ``restrict_perms`` triple as ``init-env``. Backfills ``RELAY_SERVER_URL``
+    if it was somehow blanked.
     """
     template_text = (
         env_path.read_text(encoding="utf-8") if env_path.exists() else ""
@@ -442,9 +260,7 @@ async def write_credentials_to_env(
 
 
 async def _render_pending_to_stdout(
-    pending: PendingPairing,
-    prefix: Path | None = None,
-    secure_dir: Path | None = None,
+    pending: PendingPairing, secure_dir: Path | None = None
 ) -> None:
     """Print the QR, the pasteable payload and the browser link for operators.
 
@@ -463,32 +279,30 @@ async def _render_pending_to_stdout(
     motivated this safety net — see ``agent.out.log`` from the original
     incident).
     """
+    from mobaide.secure_channel.store import SecureSettings
+
     try:
-        if (
-            prefix is not None
-            and pairing_qr_version(prefix) == 2
-            and not sys.stdout.isatty()
-        ):
-            # A version 2 code holds a pairing secret, and this output is the
-            # service log. The interactive command shows the code instead.
+        if not sys.stdout.isatty():
+            # The code holds a pairing secret, and this output is the service
+            # log. The interactive command shows the code instead.
             sys.stdout.write(
                 "[mobaide-agent] A pairing code is ready. Run 'mobaide-agent "
                 "show-qr' on this computer to see it.\n"
             )
             sys.stdout.flush()
             return
+        shown_payload = pairing_display_payload(
+            pending.qr_payload, secure_dir=secure_dir
+        )
         sys.stdout.write(
             "[mobaide-agent] Pairing QR — scan from the Mobaide mobile app:\n"
         )
-        shown_payload = (
-            pending.qr_payload
-            if prefix is None
-            else pairing_display_payload(
-                pending.qr_payload, prefix=prefix, secure_dir=secure_dir
-            )
-        )
         render_qr_to_terminal(shown_payload)
-        write_pairing_hints(shown_payload)
+        write_pairing_hints(
+            shown_payload,
+            browsers_refused=secure_dir is not None
+            and SecureSettings(secure_dir).refuse_browsers,
+        )
         sys.stdout.write(
             f"[mobaide-agent] Pairing nonce expires at {pending.expires_at}\n"
         )
@@ -698,9 +512,7 @@ async def run_pairing_monitor(
                         save_pending_pairing(layout, pending)
                         unsaved = None
                     dropped_after_403 = False
-                    await _render_pending_to_stdout(
-                        pending, layout.prefix, secure_channel_dir
-                    )
+                    await _render_pending_to_stdout(pending, secure_channel_dir)
                     wait_started = time.monotonic()
                     claim = await conn.wait_for_claim(
                         timeout_s=timeout_s,

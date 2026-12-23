@@ -30,7 +30,7 @@ from mobaide.agent.updater import (
 pytestmark = pytest.mark.timeout(240)
 
 NEW_VERSION = "999.0.0"
-REFUSED_PROTOCOL_VERSION = 5
+REFUSED_PROTOCOL_VERSION = 7
 
 # The agent of this checkout with the version that an old release sends.
 _OLD_AGENT = f"""

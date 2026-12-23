@@ -67,7 +67,7 @@ The stack works as a user's computer does:
 - Each app that the script opens gets an enrolment code of its own, once for each device and agent. The apps take it at launch as a camera scan: iOS as the `-MobaideDevPairingCode` launch argument, Android as an `am start` extra. Only **debug** builds read it. The browser gets a `/pair#` link; press **Secure this computer** there.
 - Enrol every other device with `devices add`: a real phone, a second browser, or an app that lost its keys (after a sign-out or a cleared app).
 
-The agent is in compatible mode, so a device that is not enrolled reaches it in plaintext. To test strict mode, run `python -m mobaide mode strict --keep-browsers --prefix <state dir>/agent`. Without `--keep-browsers` the agent also refuses the web client; `devices browsers allow` lets it in again.
+A new stack agent is in strict mode, the default: it accepts only enrolled devices. To let a device that is not enrolled reach it in plaintext, run `python -m mobaide mode compatible --prefix <state dir>/agent`. The mode stays in the state dir. `mode strict --keep-browsers` goes back; without `--keep-browsers` the agent also refuses the web client, and `devices browsers allow` lets it in again.
 
 `Ctrl+C` stops the stack and **restores `android/local.properties` and `ios/Config/Local.xcconfig`** to their previous `CENTRAL_SERVER_URL` (e.g. `https://mobaide.com`), so the checkout is left as it was found.
 
@@ -259,8 +259,7 @@ On Windows, `up --wsl` also runs a second agent, `manual-e2e-wsl-agent`, inside 
 | `up --projects '{"MyApp": {"path": "/path/to/my-app"}}'` | seed the agent's workspace list with real directories. The value is JSON: each workspace name with its `path`. `up` refuses other text before it boots anything. On Windows, write paths with `/`, and in Windows PowerShell 5.1 write `\"` for each inner double quote: `'{\"MyApp\": {\"path\": \"C:/path/to/my-app\"}}'` |
 | `devices add` / `devices` / `devices remove <n> --yes` | run `mobaide-agent devices …` for the stack agent, from another shell while `up` runs: `add` shows a secure channel enrolment code (`MOBA2`) for an app signed in to the stack account, `devices` lists the enrolled devices, `remove` removes one. `devices --wsl …` acts on the agent in WSL |
 | `up --unpaired` | boot a new unpaired agent, as after an install, instead of the stack agent, so an app pairs it by QR. Run `show-qr` from another shell to see its code. After the scan, `devices` commands act on that agent. Each run starts a new one; a plain `up` uses the stack agent again. Not with `--wsl` or `--smoke` |
-| `show-qr` | while `up --unpaired` runs: run `mobaide-agent show-qr` for its agent. It prints the QR, the code line (`MOBA2` by default) and the `/pair#` link, only to this terminal. With `--web` the link opens the stack's web client |
-| `up --unpaired --pairing-qr-v1` | the unpaired agent (only with `--unpaired`) shows `MOBA1` codes (`MOBAIDE_AGENT_PAIRING_QR_VERSION=1`), as for an app from before the secure channel |
+| `show-qr` | while `up --unpaired` runs: run `mobaide-agent show-qr` for its agent. It prints the QR, the code line (`MOBA2`) and the `/pair#` link, only to this terminal. With `--web` the link opens the stack's web client |
 | `up --keep-android` / `--keep-ios` | on stop, leave the test URL in place (default: restore it) |
 | `up --no-android` / `--no-ios` | skip that client's file sync entirely |
 | `up --ios` | sync the iOS override off macOS too (default: macOS only) |

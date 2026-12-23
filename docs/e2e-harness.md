@@ -55,7 +55,8 @@ terminates it at test end, so the shared stack agent stays online (see
 `test_e2e_agent_uninstall.py`). The result has its own `app`.
 
 `compatible_agent` is the fixture for plaintext: an agent in compatible mode, for a device
-that is not enrolled. `test_e2e_compatible_mode.py` and `test_e2e_device_management.py` use
+that is not enrolled. It runs `mobaide-agent mode compatible`, because an agent starts in
+strict mode. `test_e2e_compatible_mode.py` and `test_e2e_device_management.py` use
 it. `tapped_agent` also starts in compatible mode, for the tests that compare the two modes.
 Both stay until the plaintext path goes away.
 

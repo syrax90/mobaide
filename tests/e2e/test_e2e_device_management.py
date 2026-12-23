@@ -43,6 +43,7 @@ OPEN_REFUSED = 4024
 DEVICES = "/api/secure/devices"
 REMOVE = "/api/secure/devices/remove"
 SETTINGS = "/api/secure/settings"
+UNINSTALL = "/api/secure/uninstall"
 
 
 def _listed(client, device, agent_id: str, token: str) -> dict:
@@ -141,7 +142,7 @@ def test_an_approved_browser_is_closed_and_refused_once_browsers_are_refused(e2e
 
     setting, close_code, refused = asyncio.run(refuse_browsers_while_open())
 
-    assert (setting.status, setting.body) == (200, {"refuse_browsers": True, "strict_mode": False})
+    assert (setting.status, setting.body) == (200, {"refuse_browsers": True, "strict_mode": True})
     assert close_code == OPEN_REFUSED
     assert (refused.error, refused.close_code) == ("browsers_refused", OPEN_REFUSED)
 
@@ -181,7 +182,7 @@ def test_a_sealed_value_that_the_relay_supplied_or_changed_is_refused_and_pins_n
     assert phone.pinned == {}
 
 
-def test_the_relay_cannot_add_a_device_or_change_the_setting(e2e_stack, compatible_agent):
+def test_the_relay_cannot_give_the_orders_of_a_device(e2e_stack, compatible_agent):
     """In compatible mode, where the agent serves the relay's other requests."""
     client, agent_id = e2e_stack.client, compatible_agent.agent_id
     approver, approver_token = compatible_agent.app.device, compatible_agent.app.token
@@ -199,8 +200,9 @@ def test_the_relay_cannot_add_a_device_or_change_the_setting(e2e_stack, compatib
     add = client.proxy_request(agent_id, token, "POST", DEVICES, order)
     setting = client.proxy_request(agent_id, token, "PUT", SETTINGS, {"refuse_browsers": True})
     listing = client.proxy_request(agent_id, token, "GET", DEVICES)
+    uninstall = client.proxy_request(agent_id, token, "POST", UNINSTALL)
 
-    assert [add.status_code, setting.status_code, listing.status_code] == [404, 404, 404]
+    assert [r.status_code for r in (add, setting, listing, uninstall)] == [404] * 4
     assert stranger.key.public_key.hex() not in _listed(client, approver, agent_id, approver_token)
     with pytest.raises(SecureOpenRefused) as refused:
         asyncio.run(client.secure_connect(stranger, agent_id, "requests", token))

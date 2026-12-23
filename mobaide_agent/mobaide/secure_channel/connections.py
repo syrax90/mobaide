@@ -81,6 +81,7 @@ _UNKNOWN_CONNECTION_MEMORY = 256
 # A smaller difference between the clocks is their resolution, not a sleep:
 # Windows moves both in steps of 16 ms, and not at the same moment.
 _MIN_SLEEP = 1.0
+_DELIVERY_POLL_SECONDS = 0.1
 _MAX_CONNECTION_ID_CHARS = 64
 
 
@@ -249,6 +250,20 @@ class SecureConnection:
         await self.send(
             json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         )
+
+    async def wait_delivered(self, limit: float) -> None:
+        """Wait until the device confirmed every queued message, its connection
+        closed, or ``limit`` seconds passed.
+
+        A confirmation comes with the device's next ping, so the limit is the
+        usual end. The messages are on the tunnel long before it.
+        """
+        deadline = time.monotonic() + limit
+        while not self.closed and time.monotonic() < deadline:
+            self._drop_confirmed()
+            if not self._outbox_count and not self._unacked:
+                return
+            await asyncio.sleep(_DELIVERY_POLL_SECONDS)
 
     async def close(self, code: int) -> None:
         await self._owner.close_connection(self, code)

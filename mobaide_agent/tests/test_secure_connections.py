@@ -1483,12 +1483,12 @@ class TestDeviceListNotice:
         while len(looks) == seen:
             await asyncio.sleep(0.01)
 
-        SecureSettings(agent.directory).set_strict_mode(True)
-        strict = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
         SecureSettings(agent.directory).set_strict_mode(False)
         compatible = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
+        SecureSettings(agent.directory).set_strict_mode(True)
+        strict = json.loads(await asyncio.wait_for(events.receive(), _WAIT))
 
-        assert strict["type"] == "secure_devices.changed"
-        assert (strict["payload"]["strict_mode"], compatible["payload"]["strict_mode"]) == (
-            True, False,
+        assert compatible["type"] == "secure_devices.changed"
+        assert (compatible["payload"]["strict_mode"], strict["payload"]["strict_mode"]) == (
+            False, True,
         )

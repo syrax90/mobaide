@@ -1061,6 +1061,30 @@ class EnrolledApp:
             io_timeout=io_timeout,
         )
 
+    async def events(self) -> SecureConnection:
+        """Open the event stream of the agent. Only it carries an alert in
+        full: the account socket of the relay gets the session ID and the
+        reason (PROTOCOL.md, "Secure channel alerts")."""
+        return await self.client.secure_connect(
+            self.device, self.agent_id, "events", self.token
+        )
+
+    async def full_alert(
+        self, events: SecureConnection, session_id: str, reason: str, *, timeout: float = 15.0
+    ) -> dict:
+        """The session row of the next ``reason`` alert of ``session_id``."""
+
+        async def _loop() -> dict:
+            while True:
+                event = json.loads(await events.recv(timeout))
+                if event.get("type") != "session.attention":
+                    continue
+                session = event["payload"]["session"]
+                if (session["session_id"], session["attention"]) == (session_id, reason):
+                    return session
+
+        return await asyncio.wait_for(_loop(), timeout)
+
     async def sessions_list(self) -> list[dict]:
         """The first snapshot of the live session list."""
         (sessions,) = await self.client.secure_read_json(

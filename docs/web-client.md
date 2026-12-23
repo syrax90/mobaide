@@ -610,7 +610,8 @@ a "Keep waiting" action that restarts the 60 s wait.
 **`/agents`** is full mobile parity: cards (status dot, name, Online/Offline,
 agent id, version, added, last seen), manual add, re-register, remove (with an
 "Also uninstall Mobaide from this computer" checkbox, on by default, offered
-when the agent advertises `supports_uninstall`), and the install-commands
+when the agent advertises `supports_uninstall`, which only agents of protocol
+version 8 do), and the install-commands
 panel. The agent id and version are web-only card fields, because a browser is
 the first client that can hold several agents at once. The per-OS `.env` table
 and the install one-liners are byte-identical to `AgentCredentialsSheet` on both
@@ -623,7 +624,7 @@ machine from the browser.
 and iOS `EmptyAgentsState`: install first, pair second, escape hatches last.
 Mobile's step 2 is "scan the QR"; a browser has no camera, so the web
 equivalent is the two lines `pairing_qr.write_pairing_hints` prints *under* that
-QR — the `MOBA2|…` payload (`MOBA1|…` from an older agent or with the version 1 setting) and the `/pair#…` link — which is why web's steps 2
+QR — the `MOBA2|…` payload (`MOBA1|…` from an older agent) and the `/pair#…` link — which is why web's steps 2
 and 3 are alternatives rather than a sequence.
 
 Three divergences from mobile, all platform-convention: the install one-liners
@@ -687,7 +688,8 @@ agent's redeem, and confirms through `POST .../confirm` — the same completion
 path `/pair`'s claim uses. Leaving the page with an open request cancels it,
 as the Cancel button does, so the code can no longer be redeemed or confirmed.
 An agent that already waits on its WebSocket still waits until the nonce's
-deadline (see [qr-pairing.md](qr-pairing.md#cancelling)).
+deadline (see [qr-pairing.md](qr-pairing.md#cancelling)). An agent of protocol
+version 9 takes no typed code, so this route works only with older agents.
 See [qr-pairing.md](qr-pairing.md) for the protocol
 and the account-level `trust_key_fp` pin.
 

@@ -664,7 +664,8 @@ Antigravity and Terminal.
 A "Pair with a code" action in the Agents screen's overflow menu opens a guarded
 mint → wait → confirm flow (`DeviceCodePairingState`), beside the CLA-102 QR
 scanner. The account-level `trust_key_fp` pin behind it is documented in
-[docs/qr-pairing.md](qr-pairing.md).
+[docs/qr-pairing.md](qr-pairing.md). An agent of protocol version 9 takes no
+typed code, so this flow works only with older agents.
 
 ### Secure channel (proto-v8)
 

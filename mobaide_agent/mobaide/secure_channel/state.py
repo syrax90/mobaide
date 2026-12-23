@@ -28,11 +28,19 @@ class SecureChannelState:
 def load_secure_channel_state(state_prefix: Path) -> SecureChannelState | None:
     """Load the agent key, making it at the first start, and the device list.
 
-    Returns ``None`` when the files cannot be used. The agent then runs
-    without the secure channel and says so in its log; it never makes a new
-    key over one that it cannot read.
+    Also stores the default mode at the first start. Returns ``None`` when
+    the files cannot be used. The agent then runs without the secure channel
+    and says so in its log; it never makes a new key over one that it cannot
+    read.
     """
     directory = secure_channel_dir(state_prefix)
+    settings = SecureSettings(directory)
+    try:
+        settings.store_default_mode()
+    except (SecureStoreError, OSError) as exc:
+        # The agent is strict all the same; only an older version that a
+        # rollback starts would not know it.
+        logger.warning("secure_channel.default_mode_not_stored dir=%s: %s", directory, exc)
     try:
         agent_key = load_or_create_agent_key(directory)
         devices = DeviceList(directory)
@@ -40,7 +48,8 @@ def load_secure_channel_state(state_prefix: Path) -> SecureChannelState | None:
     except (SecureStoreError, OSError, ValueError) as exc:
         logger.error(
             "secure_channel.unavailable dir=%s: %s — this agent accepts no "
-            "secure connection until the files can be read",
+            "secure connection until the files can be read. To make a new key, "
+            "run 'mobaide-agent key replace' on this computer",
             directory, exc,
         )
         return None
@@ -48,5 +57,5 @@ def load_secure_channel_state(state_prefix: Path) -> SecureChannelState | None:
         agent_key=agent_key,
         devices=devices,
         directory=directory,
-        settings=SecureSettings(directory),
+        settings=settings,
     )

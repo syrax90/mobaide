@@ -70,7 +70,7 @@ def _central_url(managed) -> str | None:
 def _seed_local_properties(extra: str = "sdk.dir=/opt/android-sdk\n") -> None:
     ms.LOCAL_PROPERTIES_PATH.parent.mkdir(parents=True, exist_ok=True)
     ms.LOCAL_PROPERTIES_PATH.write_text(
-        f"{extra}CENTRAL_SERVER_URL={PROD_URL}\n", encoding="utf-8"
+        f"{extra}CENTRAL_SERVER_URL={PROD_URL}\n", encoding="utf-8", newline="\n"
     )
 
 
@@ -392,21 +392,6 @@ def test_projects_takes_only_json_the_agent_can_use(monkeypatch, tmp_path):
     assert env["PROJECTS"] == ms.PROJECTS_EXAMPLE
 
 
-def test_version_1_pairing_codes_are_opt_in_and_never_inherited(monkeypatch, tmp_path):
-    """The stack agent shows the default version 2 code. A value left in the
-    shell must not take the secure channel away from a plain `up`."""
-    monkeypatch.setenv("MOBAIDE_AGENT_PAIRING_QR_VERSION", "1")
-    state = {"jwt_secret_key": "secret"}
-
-    plain = ms.build_parser().parse_args(["up"])
-    env = ms.build_agent_env(state, plain, tmp_path / "agent", 9101)
-    assert "MOBAIDE_AGENT_PAIRING_QR_VERSION" not in env
-
-    v1 = ms.build_parser().parse_args(["up", "--pairing-qr-v1"])
-    env = ms.build_agent_env(state, v1, tmp_path / "agent", 9101)
-    assert env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] == "1"
-
-
 def test_agent_takes_its_identity_only_from_its_prefix(monkeypatch):
     """A pairing writes the identity into the prefix, as after an install. One
     from the shell would pair the agent without a scan, or as another agent."""
@@ -620,7 +605,6 @@ def test_show_qr_renders_only_the_unpaired_agents_published_code(
     """`show-qr` renders the code the running agent published: a nonce of its
     own would race the agent's claim. Settings come from the run, never from
     the shell."""
-    monkeypatch.setenv("MOBAIDE_AGENT_PAIRING_QR_VERSION", "1")
     monkeypatch.setenv("MOBAIDE_AGENT_PAIR_WEB_ORIGIN", "https://elsewhere.test")
     calls = _record_calls(monkeypatch)
     args = ms.build_parser().parse_args(["show-qr", "--state-dir", str(tmp_path)])
@@ -640,12 +624,9 @@ def test_show_qr_renders_only_the_unpaired_agents_published_code(
     assert call["command"][1:] == [
         "-m", "mobaide", "show-qr", "--require-pending", "--prefix", prefix]
     assert call["env"]["MOBAIDE_AGENT_PREFIX"] == prefix
-    assert "MOBAIDE_AGENT_PAIRING_QR_VERSION" not in call["env"]
     assert "MOBAIDE_AGENT_PAIR_WEB_ORIGIN" not in call["env"]
 
-    call = run_with({"unpaired_prefix": prefix, "pairing_qr_version": 1,
-                     "web_port": 5180})
-    assert call["env"]["MOBAIDE_AGENT_PAIRING_QR_VERSION"] == "1"
+    call = run_with({"unpaired_prefix": prefix, "web_port": 5180})
     assert call["env"]["MOBAIDE_AGENT_PAIR_WEB_ORIGIN"] == "http://localhost:5180"
 
 

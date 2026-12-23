@@ -484,7 +484,7 @@ class TestErrors:
 
 @pytest.fixture
 def relay(relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
-          mock_app_state):
+          mock_app_state, compatible_settings):
     mock_app_state.cli_launchers = {}
     return RelayClient(
         config=relay_config,
@@ -492,6 +492,7 @@ def relay(relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
         event_bus=mock_event_bus,
         broadcaster=mock_broadcaster,
         app_state=mock_app_state,
+        secure_settings=compatible_settings,
     )
 
 

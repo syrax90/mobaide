@@ -76,7 +76,11 @@ from mobaide.voice.models import VOICE_CAPABILITIES
 from mobaide.voice.router import router as voice_router
 from mobaide.voice.service import VoiceService
 from mobaide.secure_channel.state import load_secure_channel_state
-from mobaide.secure_channel.store import SecureSettings, secure_channel_dir
+from mobaide.secure_channel.store import (
+    SecureSettings,
+    SecureStoreError,
+    secure_channel_dir,
+)
 
 from .auth.jwt_service import JwtService
 from .auth.router import router as auth_router
@@ -100,6 +104,7 @@ from .settings.router import router as agent_settings_router
 from .settings.service import SETTINGS_FILE_NAME, AgentSettingsService
 from .install_paths import (
     default_prefix,
+    is_running_managed_release as _is_running_managed_release,
     manifest_url_from_relay_server_url,
     read_trust_public_key,
     state_prefix,
@@ -121,6 +126,12 @@ from .update_check import (
     run_https_update_check,
     run_periodic_check_loop,
 )
+from .unlink import (
+    UNLINKED_TEXT,
+    erase_link,
+    is_unlinked,
+    wait_until_pairing_allowed,
+)
 from .updater import newer_version
 from .updater_router import router as updater_router
 from .ws.event_fanout import SessionListBroadcaster
@@ -133,12 +144,14 @@ from .ws.session_io import (
 from .ws.session_list import router as ws_session_list_router
 
 if TYPE_CHECKING:
-    from mobaide.agent.updater import InstallLayout
+    from mobaide.agent.pairing_ws import PairingClaim
 
 logger = get_logger(__name__)
 
 # Endpoints excluded from per-request HTTP middleware logging (high-frequency, low-value).
 _HTTP_LOG_SKIP_PATHS = frozenset({"/api/health"})
+
+_NO_DEVICE_CHECK_SECONDS = 60.0
 
 
 def _is_tool_heartbeat(request: Request) -> bool:
@@ -152,23 +165,6 @@ def _is_tool_heartbeat(request: Request) -> bool:
 def _generate_correlation_id() -> str:
     """16-byte hex (W3C trace-id shape) — forward-compatible with OpenTelemetry."""
     return secrets.token_hex(16)
-
-
-def _is_running_managed_release(layout: InstallLayout) -> bool:
-    """True when the running interpreter lives under ``<prefix>/releases``.
-
-    The installed agent runs as ``<prefix>/releases/<v>/venv/bin/python`` (the
-    launcher execs that interpreter), so its ``sys.prefix`` resolves under
-    ``layout.releases_dir``. A developer / source-checkout run uses an
-    interpreter outside that tree. Both sides are ``resolve()``-d so a
-    symlinked prefix (Homebrew ``/usr/local``) still compares correctly.
-    """
-    try:
-        running = Path(sys.prefix).resolve()
-        releases = layout.releases_dir.resolve()
-    except OSError:
-        return False
-    return running.is_relative_to(releases)
 
 
 def _build_updater(app: FastAPI):
@@ -367,40 +363,41 @@ async def _start_relay_in_process(
 
         relay_client.set_protocol_incompatible_callback(_on_protocol_incompatible)
 
-    # Only an installed release can remove itself. A test-mode run still
-    # advertises the capability so a local stack can exercise the flow, but
-    # handle_uninstall_request deletes nothing for it.
+    # Only an installed release may erase its credentials or remove itself: a
+    # source run shares the default prefix with a real install. A test-mode run
+    # has a prefix of its own, so a local stack can exercise both; it erases
+    # its credentials but has no install to remove.
     from mobaide.agent.self_uninstall import handle_uninstall_request
     from mobaide.agent.updater import InstallLayout
 
-    uninstall_layout = InstallLayout(prefix=default_prefix())
-    installed = _is_running_managed_release(uninstall_layout)
-    if installed or app.state.config.is_test_mode:
+    test_mode = app.state.config.is_test_mode
+    prefix = state_prefix(test_mode=test_mode)
+    installed = _is_running_managed_release(InstallLayout(prefix=prefix))
+    owns_prefix = installed or test_mode
 
-        async def _on_uninstall_requested() -> None:
+    async def _on_unlinked() -> None:
+        await _leave_account(app, relay_cfg, prefix if owns_prefix else None)
+
+    relay_client.set_unlinked_callback(_on_unlinked)
+    if owns_prefix:
+
+        async def _on_uninstall_ordered() -> None:
             await handle_uninstall_request(
-                uninstall_layout.prefix,
+                prefix,
                 installed=installed,
                 voice=getattr(app.state, "voice", None),
             )
+            if not installed:
+                await relay_client.stop()
 
-        relay_client.set_uninstall_callback(_on_uninstall_requested)
+        relay_client.set_uninstall_callback(_on_uninstall_ordered)
 
     await relay_client.start()
     app.state.relay_client = relay_client
     app.state.updater = updater
     app.state.pairing_pending = False
 
-    poll_task = getattr(app.state, "https_poll_task", None)
-    if poll_task is not None and not poll_task.done():
-        poll_task.cancel()
-        try:
-            await poll_task
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            logger.warning("agent.https_poll_task_cancel_failed: %s", exc)
-    app.state.https_poll_task = None
+    await _stop_https_poll(app)
     if updater is not None and manifest_url is not None:
         app.state.https_poll_task = asyncio.create_task(
             run_periodic_check_loop(
@@ -409,6 +406,168 @@ async def _start_relay_in_process(
             ),
             name="https-update-poll",
         )
+
+
+async def _stop_https_poll(app: FastAPI) -> None:
+    poll_task = getattr(app.state, "https_poll_task", None)
+    app.state.https_poll_task = None
+    if poll_task is None or poll_task.done():
+        return
+    poll_task.cancel()
+    try:
+        await poll_task
+    except asyncio.CancelledError:
+        pass
+    except Exception as exc:
+        logger.warning("agent.https_poll_task_cancel_failed: %s", exc)
+
+
+async def _leave_account(
+    app: FastAPI, relay_cfg: RelayConfig, prefix: Path | None
+) -> None:
+    """The relay unlinked this agent: end the sessions, erase the relay
+    credentials, close the tunnel, and stay idle.
+
+    ``prefix`` is ``None`` for a source run, which erases nothing. It stays
+    idle until it stops, and the relay unlinks it again at its next start.
+    """
+    erased = False
+    if prefix is not None:
+        try:
+            erased = await asyncio.to_thread(erase_link, prefix, relay_cfg.agent_id)
+        except Exception:
+            logger.exception("agent.unlink.erase_failed prefix=%s", prefix)
+    app.state.pairing_pending = True
+    relay_client, app.state.relay_client = app.state.relay_client, None
+    if relay_client is not None:
+        await relay_client.stop()
+    await _stop_https_poll(app)
+    updater, app.state.updater = app.state.updater, None
+    if updater is not None:
+        await updater.aclose()
+    # The scans first: a scan starts sessions.
+    await app.state.autoscan_manager.shutdown()
+    manager = app.state.session_manager
+    await asyncio.gather(
+        *(
+            manager.stop_session(info.session_id, force=True)
+            for info in manager.list_sessions()
+        ),
+        return_exceptions=True,
+    )
+    logger.warning("[mobaide-agent] %s", UNLINKED_TEXT)
+    if erased:
+        _start_pairing(
+            app, relay_cfg.model_copy(update={"agent_id": "", "agent_token": ""})
+        )
+
+
+def _start_pairing(app: FastAPI, relay_cfg: RelayConfig) -> None:
+    """Run the pairing monitor in the background. An agent that the relay
+    unlinked first waits until a person at the computer asks for a code."""
+    from mobaide.agent.pairing_monitor import default_layout, run_pairing_monitor
+
+    layout = default_layout()
+
+    async def _on_paired(claim: PairingClaim) -> None:
+        # Start the relay client here as well: the agent comes online without a
+        # restart, and an exit code on its way through uvicorn and the launcher
+        # proved fragile.
+        try:
+            # The relay URL stays the one from .env, mirroring
+            # write_credentials_to_env's "only backfill if blank" rule: the
+            # running process and the next cold boot must dial the same relay.
+            # claim.relay_url is informational here.
+            await _start_relay_in_process(
+                app,
+                relay_cfg.model_copy(
+                    update={
+                        "agent_id": claim.agent_id,
+                        "agent_token": claim.agent_token,
+                    }
+                ),
+            )
+            logger.info(
+                "agent.relay_started_in_process agent_id=%s relay=%s",
+                claim.agent_id, relay_cfg.server_url,
+            )
+        except Exception as exc:
+            # Rare. The next start reads the new credentials from .env, so ask
+            # the supervisor for it.
+            from mobaide.agent.updater import EXIT_RESTART_REQUESTED
+
+            logger.error(
+                "agent.in_process_relay_start_failed: %s; "
+                "requesting supervisor restart via exit code %d",
+                exc, EXIT_RESTART_REQUESTED,
+            )
+            asyncio.get_running_loop().call_later(
+                0.5, sys.exit, EXIT_RESTART_REQUESTED,
+            )
+
+    async def _pair() -> None:
+        await wait_until_pairing_allowed(layout.prefix)
+        await run_pairing_monitor(
+            layout=layout,
+            relay_server_url=relay_cfg.server_url,
+            current_agent_id=relay_cfg.agent_id or None,
+            on_paired=_on_paired,
+            secure_channel_dir=secure_channel_dir(
+                state_prefix(test_mode=app.state.config.is_test_mode)
+            ),
+        )
+
+    pairing_task = asyncio.create_task(_pair(), name="pairing-monitor")
+
+    def _pairing_task_done(task: "asyncio.Task[None]") -> None:
+        # The monitor catches every ``Exception`` itself, so an exception here
+        # is a ``BaseException`` that would otherwise surface only at
+        # shutdown. ``exc_info=exc``, not ``logger.exception``: a
+        # done-callback has no active exception.
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            logger.info("pairing_monitor.task_completed_normally")
+            return
+        logger.error(
+            "pairing_monitor.task_died_unexpectedly exc_type=%s exc=%s",
+            type(exc).__name__, exc, exc_info=exc,
+        )
+
+    pairing_task.add_done_callback(_pairing_task_done)
+    app.state.pairing_task = pairing_task
+
+
+def _no_device_can_connect(app: FastAPI) -> bool:
+    """A paired agent in strict mode with an empty device list."""
+    state = getattr(app.state, "secure_channel", None)
+    if state is None or getattr(app.state, "relay_client", None) is None:
+        return False
+    try:
+        return state.settings.strict_mode and not state.devices.all()
+    except (SecureStoreError, OSError):
+        return False
+
+
+async def _warn_when_no_device_can_connect(app: FastAPI) -> None:
+    """Log it at the start, and later each time the last device goes."""
+    warned = False
+    # A device enrolls a few seconds after it paired the computer, so a state
+    # that is new counts only when the next check finds it again.
+    was_empty = True
+    while True:
+        empty = await asyncio.to_thread(_no_device_can_connect, app)
+        if empty and was_empty and not warned:
+            logger.warning(
+                "[mobaide-agent] No device can connect to this computer: no "
+                "device is enrolled, and strict mode accepts only enrolled "
+                "devices. Run `mobaide-agent devices add` on this computer "
+                "and scan the code with the Mobaide app.",
+            )
+        warned = empty and (warned or was_empty)
+        was_empty = empty
+        await asyncio.sleep(_NO_DEVICE_CHECK_SECONDS)
 
 
 def _resolve_env_file() -> Path | None:
@@ -478,7 +637,9 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
 
     relay_cfg = config.relay_config
     pairing_pending = relay_cfg is not None and relay_cfg.pairing_pending
-    if pairing_pending:
+    if pairing_pending and is_unlinked(default_prefix()):
+        logger.warning("[mobaide-agent] %s", UNLINKED_TEXT)
+    elif pairing_pending:
         logger.warning(
             "[mobaide-agent] Pairing required — the mobile app will pair "
             "this agent automatically once the QR is scanned. "
@@ -542,133 +703,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             app.state.relay_client = None
             app.state.updater = None
             app.state.https_poll_task = None
-            from mobaide.agent.pairing_monitor import (
-                default_layout,
-                run_pairing_monitor,
-            )
-            from mobaide.agent.pairing_ws import PairingClaim
-
-            # Bind a non-Optional alias so the closure below doesn't need
-            # ``assert relay_cfg is not None`` on every attribute access —
-            # the ``elif`` already proved it. Without this, Pyright loses
-            # the narrowing across the nested function boundary.
-            boot_relay_cfg: RelayConfig = relay_cfg
-
-            async def _on_paired(claim: PairingClaim) -> None:
-                # In-process state transition after a successful QR pair.
-                # The .env write has already happened in
-                # ``run_pairing_monitor`` before this callback runs
-                # (persisted across restarts as a fallback). This
-                # callback ALSO constructs and starts the relay client
-                # in the running process so the agent reaches
-                # operational state in ~1-2 seconds without any process
-                # exit. ``app.state.pairing_pending`` flips to False
-                # atomically with the relay-client assignment inside
-                # ``_start_relay_in_process``, so ``/api/health`` and the
-                # mobile app see the agent as paired immediately.
-                #
-                # Previously this scheduled ``sys.exit(75)`` and relied
-                # on the supervisor (systemd / launchd / Windows service
-                # host) to restart the agent so the next boot would read
-                # the just-written .env and bring up the relay client.
-                # That dependency chain — propagate exit 75 from a
-                # call_later callback up through asyncio → uvicorn →
-                # mobaide.run → mobaide.launcher subprocess wait →
-                # supervisor — was fragile in practice: any link breaking
-                # left the running process with stale empty credentials
-                # in memory, no observable error, and no recovery short
-                # of a manual restart. The auto-updater still exits with
-                # 75 (via ``request_restart``) because a binary swap
-                # genuinely needs a fresh process; pairing does not.
-                try:
-                    new_relay_cfg = RelayConfig(
-                        # server_url is preserved from .env, mirroring
-                        # write_credentials_to_env's "only backfill if
-                        # blank" rule. If the operator customised
-                        # RELAY_SERVER_URL, in-process startup must hit
-                        # the same URL the next cold boot will use —
-                        # otherwise the running process and a fresh
-                        # process disagree on which relay to dial.
-                        # claim.relay_url is informational here.
-                        server_url=boot_relay_cfg.server_url,
-                        agent_id=claim.agent_id,
-                        agent_token=claim.agent_token,
-                        heartbeat_interval=boot_relay_cfg.heartbeat_interval,
-                        reconnect_base_delay=boot_relay_cfg.reconnect_base_delay,
-                        reconnect_max_delay=boot_relay_cfg.reconnect_max_delay,
-                        reconnect_stability_threshold=boot_relay_cfg.reconnect_stability_threshold,
-                        read_timeout=boot_relay_cfg.read_timeout,
-                    )
-                    await _start_relay_in_process(app, new_relay_cfg)
-                    logger.info(
-                        "agent.relay_started_in_process agent_id=%s relay=%s",
-                        claim.agent_id, boot_relay_cfg.server_url,
-                    )
-                except Exception as exc:
-                    # In-process startup failed (rare). The .env is
-                    # already correct, so the supervisor's next restart
-                    # will see the new credentials and start the relay
-                    # client normally. Fall back to ``sys.exit(75)`` so
-                    # the operator does not have to wait for a manual
-                    # restart. This is the legacy code path, now used
-                    # only as a backup.
-                    from mobaide.agent.updater import EXIT_RESTART_REQUESTED
-
-                    logger.error(
-                        "agent.in_process_relay_start_failed: %s; "
-                        "requesting supervisor restart via exit code %d",
-                        exc, EXIT_RESTART_REQUESTED,
-                    )
-                    asyncio.get_running_loop().call_later(
-                        0.5, sys.exit, EXIT_RESTART_REQUESTED,
-                    )
-
-            layout = default_layout()
-            pairing_task = asyncio.create_task(
-                run_pairing_monitor(
-                    layout=layout,
-                    relay_server_url=relay_cfg.server_url,
-                    current_agent_id=relay_cfg.agent_id or None,
-                    on_paired=_on_paired,
-                    secure_channel_dir=secure_channel_dir(
-                        state_prefix(test_mode=app.state.config.is_test_mode)
-                    ),
-                ),
-                name="pairing-monitor",
-            )
-
-            def _pairing_task_done(task: "asyncio.Task[None]") -> None:
-                # Surface unanticipated pairing-task failures within
-                # seconds instead of waiting for shutdown's re-await
-                # (and the asyncio GC "Task exception was never retrieved"
-                # message, which on a long-running service may never fire).
-                # ``run_pairing_monitor`` already has a catch-all
-                # ``except Exception`` around its outer loop body, so this
-                # callback only fires for: (1) intentional return (paired
-                # successfully); (2) cancellation at shutdown; or (3) a
-                # ``BaseException`` (system exit, ``KeyboardInterrupt``) we
-                # deliberately do not swallow inside the loop. Case 3 uses
-                # ``logger.error(..., exc_info=exc)`` to render the full
-                # traceback into ``agent.err.log`` — ``logger.exception()``
-                # cannot be used here because a done-callback runs outside
-                # any active ``except`` block, so its implicit
-                # ``exc_info=True`` would resolve to ``None`` instead of
-                # the task's exception. Passing ``exc_info=exc`` explicitly
-                # threads the task exception through the same formatter
-                # used elsewhere in the file.
-                if task.cancelled():
-                    return
-                exc = task.exception()
-                if exc is None:
-                    logger.info("pairing_monitor.task_completed_normally")
-                    return
-                logger.error(
-                    "pairing_monitor.task_died_unexpectedly exc_type=%s exc=%s",
-                    type(exc).__name__, exc, exc_info=exc,
-                )
-
-            pairing_task.add_done_callback(_pairing_task_done)
-            app.state.pairing_task = pairing_task
+            _start_pairing(app, relay_cfg)
         else:
             app.state.relay_client = None
             app.state.updater = None
@@ -677,8 +712,12 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         # for the restart; start no voice work in a process that is stopping.
         if not restart_requested():
             await app.state.voice.start()
+        no_device_watch = asyncio.create_task(
+            _warn_when_no_device_can_connect(app), name="no-device-watch"
+        )
         yield
         logger.info("agent.shutting_down")
+        no_device_watch.cancel()
         if restart_requested():
             await app.state.agent_settings.bridge()
         pairing_task = getattr(app.state, "pairing_task", None)
@@ -1151,6 +1190,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             "sessions": len(sm.list_sessions()),
             "max_sessions": sm.max_sessions,
             "pairing_pending": getattr(app.state, "pairing_pending", False),
+            "no_device_can_connect": await asyncio.to_thread(_no_device_can_connect, app),
             # macOS: True/False = has/lacks Full Disk Access; None off macOS.
             # Offloaded — full_disk_access() does a blocking open(); keep it off
             # the event loop on this polled endpoint.

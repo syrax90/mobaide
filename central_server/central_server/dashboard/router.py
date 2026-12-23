@@ -348,9 +348,7 @@ async def delete_user_htmx(
 
     agent_ids = await db.delete_user(user_id)
     for agent_id in agent_ids:
-        await routing.disconnect_agent(
-            agent_id, WS_CLOSE_ADMIN_REVOKED, "admin_revoked"
-        )
+        await routing.disconnect_removed_agent(agent_id)
     await routing.disconnect_user(
         user_id, WS_CLOSE_ADMIN_REVOKED, "admin_revoked"
     )

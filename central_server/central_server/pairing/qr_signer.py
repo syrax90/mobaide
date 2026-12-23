@@ -33,10 +33,10 @@ def compute_trust_key_fp(public_key_b64: str) -> str:
 def encode_pairing_payload(
     relay_url: str, nonce: str, trust_key_fp: str, exp_unix: int
 ) -> str:
-    """Build the canonical ``MOBA1|...`` text the clients parse.
+    """Build the canonical ``MOBA1|...`` text of a pairing request.
 
-    Byte-identical to the agent's ``pairing_qr.encode_qr_payload`` and to
-    the ``parse_moba1`` implementations on web, Android and iOS.
+    An agent makes the ``MOBA2|...`` text that it shows from this one. Clients
+    read it only from an agent of protocol version 8 or older.
     """
     return f"MOBA1|{relay_url}|{nonce}|{trust_key_fp}|{exp_unix}"
 

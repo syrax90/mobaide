@@ -6,7 +6,8 @@ The Mobaide system uses a single **integer** ``protocol_version`` as the authori
 
 On this page:
 
-* [proto-v8 (current)](#proto-v8-current)
+* [proto-v9 (current)](#proto-v9-current)
+* [proto-v8 (superseded by proto-v9)](#proto-v8-superseded-by-proto-v9)
 * [proto-v7 (superseded by proto-v8)](#proto-v7-superseded-by-proto-v8)
 * [proto-v6 (superseded by proto-v7)](#proto-v6-superseded-by-proto-v7)
 * [proto-v5 (superseded by proto-v6)](#proto-v5-superseded-by-proto-v6)
@@ -17,12 +18,88 @@ On this page:
 * [proto-v1 (superseded by proto-v2)](#proto-v1-superseded-by-proto-v2)
 * [How to bump](#how-to-bump)
 
-## proto-v8 (current)
+## proto-v9 (current)
+
+Introduced: 2026-12-23. proto-v9 adds no frame and changes no frame format. The number states two rules:
+
+* An **app** of version 9 opens no plaintext connection to an agent. It reaches an agent only over the [secure channel](#proto-v8-superseded-by-proto-v9).
+* An **agent** of version 9 starts in [strict mode](#secure-channel-strict-mode): it accepts only enrolled devices. Compatible mode stays as a setting that only a person at the computer can choose.
+
+Everything in proto-v8 stays valid, except where this chapter says otherwise. The secure channel chapter below holds the current rules.
+
+### proto-v9 version constants
+
+| Component | Setting |
+|-----------|---------|
+| Python support: both ``mobaide_agent`` and ``central_server`` | ``PROTOCOL_VERSION = 9``, ``SUPPORTED_PROTOCOL_VERSIONS = (8, 9)``, ``MIN_CLIENT_PROTOCOL_VERSION = 8``, ``SECURE_CHANNEL_MIN_PROTOCOL_VERSION = 8`` |
+| Android, iOS, web | ``APP_PROTOCOL_VERSION = 8``. Their own releases raise it to 9. |
+
+* An agent of version 6 or 7 is closed with ``4002`` and updates itself over HTTPS (see [Close code 4002 details](#close-code-4002-details)).
+* An app of version 6 or 7 finds its version below ``min_client_version`` of ``GET /api/version`` and shows its update screen.
+* The minimum stays 8, because the apps of version 8 stay in use until the apps of version 9 are in the stores.
+* Deploy the relay first, then the agent, then the clients. An agent of version 9 that meets a relay without proto-v9 is closed with ``4002`` and waits.
+
+### Strict mode by default
+
+| ``mode`` in ``settings.json`` | The agent |
+|------------------------------|-----------|
+| No file, or no value | Is strict, and writes ``"mode": "strict"`` at its first start. So an older agent that a rollback brings back stays strict too. |
+| ``strict`` | Is strict. |
+| ``compatible`` | Stays compatible. An update never changes a stored value. |
+| A file that cannot be read | Is strict, and does not change the file. |
+
+* Only ``mobaide-agent mode compatible`` at the computer turns strict mode off. No order does, from a phone either (see [Secure channel device management](#secure-channel-device-management)). An order can still turn it on.
+* The browser setting does not change: browsers are allowed until the user refuses them.
+* An agent with no enrolled device accepts no device after the update. The agent log, ``mobaide-agent mode``, ``mobaide-agent devices`` and the installer say so and name ``mobaide-agent devices add``. One scan of its code enrols a device. The agent answers ``"no_device_can_connect": true`` in ``GET /api/health`` on its local port while it is in this state.
+
+### Unlink and uninstall
+
+The relay can take an agent out of an account. It cannot delete anything on the computer.
+
+| Who | How | Effect on the computer |
+|-----|-----|------------------------|
+| The relay | ``agent_uninstall`` | **Unlink.** The agent ends its sessions, erases its relay credentials, closes the tunnel and stays idle. It keeps every file. |
+| An enrolled phone | ``POST /api/secure/uninstall`` on the [request channel](#secure-channel-request-channel) | **Uninstall.** The agent removes itself. |
+| A person at the computer | ``mobaide-agent uninstall`` | **Uninstall**, after a confirmation. It works without the relay. |
+
+**Unlink.**
+
+* The relay sends ``agent_uninstall`` to each agent of version 9 that its owner or an administrator deletes (``DELETE /api/agents/{agent_id}``, with or without ``?uninstall=true``). The two ways of delivery are those of [Agent self-uninstall](#agent-self-uninstall): on the live tunnel, and in place of ``auth_ok`` for 30 days when the agent was offline. When a whole account is deleted, only its online agents get the message, because the relay keeps no record of that account.
+* An agent of version 8 uninstalls itself on the same message. So the relay sends it to such an agent only with ``?uninstall=true``, as before. The relay records an unlink for every agent that is deleted, but never delivers it below version 9. The version that counts is the one of the live tunnel or of the new ``auth`` message, so an agent that went back to an older release stays safe. ``agent_uninstall_requests.min_protocol_version`` holds the limit.
+* The agent writes the marker ``<prefix>/run/unlinked``. While it exists, the agent asks the relay for no pairing code, also after a restart. So the relay cannot unlink an agent and then answer the pairing code itself.
+* ``mobaide-agent show-qr``, ``pair-qr`` and ``re-pair`` at the computer, and the installer, remove the marker. The running agent then shows a new pairing code within a few seconds. The device list and the agent key are still there, but the agent gets a new agent ID from the pairing, so each device scans a code again.
+* An agent that runs from source erases nothing. It stops its tunnel and its sessions, and stays idle until its process ends.
+
+**Uninstall order:** ``POST /api/secure/uninstall``, with no body. It is one of the [orders](#secure-channel-device-management), so the relay cannot send it.
+
+| Status | Body | Meaning |
+|--------|------|---------|
+| ``200`` | ``{"uninstalling": true}`` | The agent accepts the order. It starts the removal after this answer: when the device confirmed the record, when the connection closes, or after 5 seconds. |
+| ``403`` | ``{"detail": "browsers_cannot_uninstall"}`` | The record of the caller has the platform ``web``. The relay operator serves the code of the web client, so a browser cannot uninstall. |
+| ``404`` | | The agent is from before this order. |
+| ``409`` | ``{"detail": "not_installed"}`` | The agent runs from source, so there is no install to remove. |
+
+* The device removes the agent from the account only after the ``200``. When the connection closes before the agent has the answer ready, the agent removes nothing. After that point the removal goes on, also when the answer gets lost. The device then still shows the computer, as offline, and the user removes it there.
+* There is no order for an offline agent. The user removes it from the account and runs ``mobaide-agent uninstall`` at the computer.
+* The agent writes the order to its audit log.
+
+**Capability.** An agent that takes the order sends ``"uninstall_order": true`` in the ``capabilities`` of its tunnel ``auth`` message. The relay stores it as ``agents.supports_uninstall_order`` and writes it again on every handshake. ``GET /api/agents`` returns it as ``supports_uninstall_order`` (default ``false``). The relay controls this value, and that gives it no access: it only selects what the client offers. An agent of version 9 no longer sends the older capability ``"uninstall": true``, so ``supports_uninstall`` is ``false`` for it.
+
+### Removed in proto-v9
+
+An agent of version 9 does not have these any more, in either mode:
+
+* The control messages ``create_session`` and ``stop_session``. ``POST /api/sessions`` and ``DELETE /api/sessions/{session_id}`` replace them. The other plaintext handlers stay for compatible mode.
+* The ``MOBA1`` pairing code and its setting ``MOBAIDE_AGENT_PAIRING_QR_VERSION``. Every code is a [``MOBA2`` code](#secure-channel-pairing-code-version-2).
+* The typed device code. ``mobaide-agent pair <CODE>`` pairs nothing, sends nothing to the relay, says that this way is removed, names ``mobaide-agent show-qr``, and ends with an error code. A typed code carries no agent key, so the relay could put itself in its place. The relay routes ``/api/pairing/device-code…`` still exist for agents of version 8.
+
+## proto-v8 (superseded by proto-v9)
 
 * Specified: 2026-11-30. In use from 2026-12-01, in compatible mode: a device that is enrolled with an agent uses the secure channel for all traffic to that agent, and every other pair of device and agent works as in proto-v7.
 * The constants are in [Secure channel version constants](#secure-channel-version-constants).
 * Everything in proto-v7 stays valid. proto-v8 adds the secure channel and changes no plaintext message.
 * 2026-12-08, no version change: device management with orders from an enrolled device, the browser setting, and device approval (see [Secure channel device management](#secure-channel-device-management)). An older agent answers the new paths with ``404``.
+* 2026-12-23: [proto-v9](#proto-v9-current) makes strict mode the default and removes some plaintext messages. The rules of the secure channel did not change.
 * 2026-12-09, no version change: [strict mode](#secure-channel-strict-mode) as a setting, [alerts](#secure-channel-alerts) whose content stays inside the secure channel in strict mode, and [custom agent types that the agent keeps](#custom-agent-types-on-the-agent).
 * This chapter is the contract for the end-to-end **secure channel** between one device and one agent. The relay moves the bytes of a secure channel. It cannot read them and cannot change them.
 
@@ -353,14 +430,14 @@ Only the agent opens a ticket, so a client skips the list ``agent_cases`` of ``a
 
 ### Secure channel version constants
 
-Introduced: 2026-12-01.
+Introduced: 2026-12-01. These are the values of proto-v8. For the current values, see [proto-v9 version constants](#proto-v9-version-constants).
 
 | Component | Setting |
 |-----------|---------|
 | Python support: both ``mobaide_agent`` and ``central_server`` | ``PROTOCOL_VERSION = 8``, ``SUPPORTED_PROTOCOL_VERSIONS = (6, 7, 8)``, ``MIN_CLIENT_PROTOCOL_VERSION = 6``, ``SECURE_CHANNEL_MIN_PROTOCOL_VERSION = 8`` |
 | Android, iOS, web | ``APP_PROTOCOL_VERSION = 8`` |
 
-* The relay still accepts proto-v6 and proto-v7 agents, and apps from before the secure channel. They use the plaintext paths of proto-v7, which do not change.
+* A proto-v8 relay still accepts proto-v6 and proto-v7 agents, and apps from before the secure channel. They use the plaintext paths of proto-v7, which do not change.
 * Deploy the relay first, then the agent, then the clients. A proto-v8 agent that meets a relay without proto-v8 is closed with ``4002`` and waits.
 * An agent tells the relay that it serves secure connections with ``"secure_channel": true`` in the ``capabilities`` of its tunnel ``auth`` message. The relay opens a secure connection only to a tunnel that negotiated version 8 or higher and sent this capability.
 * A client reads ``agent_protocol_version`` from ``GET /api/agents`` as a hint: 8 or higher means "this computer can use the secure channel". The hint only selects the text that the client shows. It never selects plaintext for a paired device (see [Secure channel client rules](#secure-channel-client-rules)).
@@ -402,7 +479,7 @@ Rules:
 
 ### Secure channel in compatible mode
 
-In compatible mode, an agent serves the secure channel and the proto-v7 plaintext paths together. [Strict mode](#secure-channel-strict-mode) turns the plaintext paths off.
+In compatible mode, an agent serves the secure channel and the proto-v7 plaintext paths together. [Strict mode](#secure-channel-strict-mode), the default since proto-v9, turns the plaintext paths off.
 
 * **Session I/O.** After the open result, the agent sends the same frames as a proto-v7 attach: the state frame, ``FRAME_REPLAY``, the output chunks, ``FRAME_REPLAY_END``, and then the live frames. They go only to the device that opened the connection. When a device is more than 4 MiB of output behind, the agent does not send output with holes: it sends the same attach frames again on the same connection, with the current state of the session. For a chat session it closes the connection with ``4025`` instead, because the replay does not hold a chat timeline. The client connects again and sends ``sync``. For a session that the agent does not have, the open result is still ``ok``, and the agent sends the state frame ``stopped``, as on the plaintext path.
 * **Session list.** The agent sends the current list, then each update.
@@ -427,7 +504,7 @@ MOBA2|{relay_url}|{nonce}|{trust_key_fp}|{exp_unix}|{agent_key}|{pairing_secret}
 
 | Field | Rule |
 |-------|------|
-| ``relay_url``, ``trust_key_fp``, ``exp_unix`` | As in ``MOBA1`` (docs/qr-pairing.md). |
+| ``relay_url``, ``trust_key_fp``, ``exp_unix`` | The values of the relay's pairing request, as in ``MOBA1`` (docs/qr-pairing.md). |
 | ``nonce`` | The relay's pairing nonce, or empty. |
 | ``agent_key`` | The agent public key, 64 lowercase hex characters. |
 | ``pairing_secret`` | 32 random bytes, 64 lowercase hex characters. One use. |
@@ -447,7 +524,7 @@ Rules:
 * The link form is ``{web origin}/pair#{base64url(code), no padding}``, as for ``MOBA1``. The fragment never reaches a server. The web page removes the fragment from the address bar and from its own storage before it uses the code, and never logs it.
 * Each code that the agent shows has its own pairing secret. The agent stores only the SHA-256 hash of the secret and the expiry. The secret expires 120 seconds after ``exp_unix``, because the device connects to the agent after its relay claim.
 * An enrolment code lives 10 minutes.
-* The agent shows ``MOBA2`` for a new pairing. The setting ``MOBAIDE_AGENT_PAIRING_QR_VERSION=1`` in its environment or its env file brings back ``MOBA1``, which an app from before the secure channel needs: such an app cannot read ``MOBA2``. An enrolment code is always ``MOBA2``. Older agents showed ``MOBA1`` unless the setting was ``2``.
+* Every code that an agent shows is ``MOBA2``. When the agent cannot read its own keys, it shows no code and says so. Agents of version 8 and older can also show ``MOBA1``, so a client still reads it. An app from before the secure channel cannot read ``MOBA2``.
 * A code holds a secret. No component writes a ``MOBA2`` text or a pairing link to a log. The agent service prints a ``MOBA2`` pairing code only to a terminal; to its log it writes that a code is ready, and ``mobaide-agent show-qr`` shows the code.
 * The relay supplies ``exp_unix`` of a pairing code. The agent lets a pairing secret live at most 15 minutes, plus the 120 seconds.
 * An agent ID has 1 to 64 characters from ``[A-Za-z0-9_-]``. The agent refuses a credential push with a different agent ID, and a client refuses such an ID wherever it meets one.
@@ -495,13 +572,14 @@ A person at the computer is the root of trust. These commands change the files t
 | ``mobaide-agent key`` | Prints the fingerprint of the agent key. |
 | ``mobaide-agent mode [strict\|compatible]`` | Shows or changes the [mode](#secure-channel-strict-mode). It asks before it turns strict mode on while no device is enrolled. While browsers are allowed, it also offers to refuse them; ``--keep-browsers`` keeps them allowed. |
 | ``mobaide-agent key replace`` | Makes a new agent key, removes every device, and restarts the agent. The running agent uses the new key within a few seconds, also with ``--no-restart``. Each device shows "This computer's key changed" and must pair again. |
-| ``mobaide-agent pair-qr``, ``show-qr``, ``re-pair`` | Show a pairing code, as before. The code is ``MOBA2``, or ``MOBA1`` with the version 1 setting. |
+| ``mobaide-agent pair-qr``, ``show-qr``, ``re-pair`` | Show a ``MOBA2`` pairing code as a QR, a text line and a link. The link is for a device that cannot scan the QR. They also let an [unlinked](#unlink-and-uninstall) agent pair again. |
+| ``mobaide-agent uninstall`` | Removes the agent from the computer, after a confirmation (or with ``--yes``). |
 
 The agent keeps its key, the device list and the pairing-secret hashes in ``<prefix>/secure_channel/``, in files that only the owner can read. An update and a reinstall keep this folder. An uninstall deletes it. The agent makes its key at the first start.
 
 ### Secure channel device management
 
-Introduced: 2026-12-08, in compatible mode. An enrolled device can list, add and remove the devices of an agent, and change the browser setting. It does so with **orders**: agent API calls that exist only on the [request channel](#secure-channel-request-channel). The relay cannot send them, because it cannot make a record. The HTTP proxy route and the agent's local HTTP port do not have these paths.
+Introduced: 2026-12-08. An enrolled device can list, add and remove the devices of an agent, change the browser setting, turn strict mode on, and [uninstall the agent](#unlink-and-uninstall). It does so with **orders**: agent API calls that exist only on the [request channel](#secure-channel-request-channel). The relay cannot send them, because it cannot make a record. The HTTP proxy route and the agent's local HTTP port do not have these paths.
 
 An agent that is older than this step answers each of these paths with ``404``. A client then tells the user to update Mobaide on that computer.
 
@@ -564,7 +642,7 @@ The body has exactly one of ``device_key`` (64 lowercase hex characters) and ``d
 * An add order for a key or a device ID that has a record with a time at or after ``ordered_at`` gets ``409`` ``device_removed_later``. An [approval ticket](#secure-channel-approval-ticket) for such a key or device ID gets ``approval_refused`` with the reason ``device_removed_later``.
 * A remove order always runs. A late remove can only remove too much, and the user can approve the device again. When the clock of the approving device was ahead, the time of the removal record can be ahead of the clock of the agent. A new approval with an ``ordered_at`` at or before that time then gets ``device_removed_later``, and the user approves again after that time. A pairing at the computer reads no removal record.
 
-**Change the settings:** ``PUT /api/secure/settings`` with one or both of ``refuse_browsers`` and ``strict_mode``, each ``true`` or ``false``. The answer is ``200`` with ``{"refuse_browsers": …, "strict_mode": …}``. A body with neither key, or with a value that is not a boolean, gets ``400`` ``{"detail": "invalid_settings"}``. A browser that turns strict mode off gets ``403`` ``{"detail": "browsers_cannot_weaken"}``, and nothing changes. See [Secure channel browser setting](#secure-channel-browser-setting) and [Secure channel strict mode](#secure-channel-strict-mode). An agent from before strict mode answers a body without ``refuse_browsers`` with ``400`` ``invalid_settings``. So a client sends ``strict_mode`` only to an agent whose device list has the key ``strict_mode``.
+**Change the settings:** ``PUT /api/secure/settings`` with one or both of ``refuse_browsers`` and ``strict_mode``, each ``true`` or ``false``. The answer is ``200`` with ``{"refuse_browsers": …, "strict_mode": …}``. A body with neither key, or with a value that is not a boolean, gets ``400`` ``{"detail": "invalid_settings"}``. An order that turns strict mode off changes nothing: a phone gets ``403`` ``{"detail": "strict_mode_off_only_at_computer"}``, and a browser gets ``403`` ``{"detail": "browsers_cannot_weaken"}``. ``"strict_mode": false`` for an agent that is already in compatible mode is no change and gets ``200``. An agent of version 8 lets a phone turn strict mode off. See [Secure channel browser setting](#secure-channel-browser-setting) and [Secure channel strict mode](#secure-channel-strict-mode). An agent from before strict mode answers a body without ``refuse_browsers`` with ``400`` ``invalid_settings``. So a client sends ``strict_mode`` only to an agent whose device list has the key ``strict_mode``.
 
 Rules:
 
@@ -598,7 +676,7 @@ The platform is what a device says about itself, in its hello or in its approval
 
 The setting lives in ``<prefix>/secure_channel/settings.json``, next to the device list. ``mobaide-agent key replace`` does not change it. The command at the computer and an order from an enrolled device change it.
 
-The same file holds the agent [mode](#secure-channel-strict-mode). The agent's device-code pairing (``mobaide-agent pair --code``) refuses to run while the mode is ``strict``, because a typed code carries no agent key (decision D10).
+The same file holds the agent [mode](#secure-channel-strict-mode).
 
 ### Secure channel device approval
 
@@ -772,12 +850,12 @@ A client keeps each order that did not reach its agent, and sends it later.
 
 ### Secure channel strict mode
 
-Introduced: 2026-12-09, no version change. Strict mode is off by default. The user turns it on for one agent, at the computer or from an enrolled device. An agent in strict mode serves only the secure connections of enrolled devices. So a relay that sends its own requests reaches nothing on that computer.
+Introduced: 2026-12-09, as a setting. Since [proto-v9](#strict-mode-by-default) it is the default of the agent. An agent in strict mode serves only the secure connections of enrolled devices. So a relay that sends its own requests reaches nothing on that computer.
 
-**The setting.** The key ``mode`` in ``<prefix>/secure_channel/settings.json`` is ``compatible`` (the default) or ``strict``. A file that cannot be read counts as ``strict``. Only these two things change the value:
+**The setting.** The key ``mode`` in ``<prefix>/secure_channel/settings.json`` is ``strict`` (the default) or ``compatible``. A file that cannot be read counts as ``strict``. Only these two things change the value:
 
 * The command at the computer: ``mobaide-agent mode strict`` or ``mobaide-agent mode compatible``. ``mobaide-agent mode`` shows the value. Before it turns strict mode on while no device is enrolled, the command asks for a confirmation (or takes ``--yes``), because no device can then reach the computer. While browsers are allowed, it also offers to refuse them (see **Browsers** below). The answer is yes unless the user says no: ``--yes`` and a run outside a terminal take it, and ``--keep-browsers`` keeps browsers allowed.
-* An order from an enrolled device: ``PUT /api/secure/settings`` with ``"strict_mode": true`` or ``false``, and ``"refuse_browsers": true`` in the same body when the user also refuses browsers (see [Secure channel device management](#secure-channel-device-management)).
+* An order from an enrolled device: ``PUT /api/secure/settings`` with ``"strict_mode": true``, and ``"refuse_browsers": true`` in the same body when the user also refuses browsers. No order turns strict mode off (see [Secure channel device management](#secure-channel-device-management)).
 
 The running agent applies a change within a few seconds, also when the command at the computer made it in another process.
 
@@ -786,7 +864,7 @@ The running agent applies a change within a few seconds, also when the command a
 | From the relay | The agent in strict mode |
 |----------------|--------------------------|
 | ``proxy_request`` (the HTTP proxy route ``/proxy/{agent_id}/…``) | Runs nothing. Answers ``403`` with ``{"detail": "secure_channel_required"}``. |
-| ``create_session`` and ``stop_session`` (legacy control messages) | Runs nothing. Answers ``session_create_failed`` or ``session_stop_failed`` with the error ``secure_channel_required``. |
+| ``create_session`` and ``stop_session`` (legacy control messages) | Drops them, as in compatible mode: proto-v9 has no such messages. An agent of version 8 answers ``session_create_failed`` or ``session_stop_failed`` with the error ``secure_channel_required``. |
 | ``mobile_session_attach``, ``request_events_snapshot`` | Sends nothing. |
 | ``open_autoscan`` | Answers ``close_autoscan`` with the reason ``secure_channel_required``. |
 | Session input on ``CH_SESSION_IO``, Auto Scan input on ``CH_AUTOSCAN`` | Drops it. |
@@ -795,8 +873,7 @@ The running agent applies a change within a few seconds, also when the command a
 
 * The agent drops every other control message of the relay before a handler runs, unless it is one of ``ping``, ``plaintext_streams``, ``secure_open``, ``secure_close``, ``close_autoscan``, ``mobile_session_detach``, ``agent_manifest_update`` and ``agent_uninstall``. So a message type that a later version adds is refused in strict mode until this section allows it.
 * The secure connections do not change. The agent accepts the open request of an enrolled device, of a device that brings a valid pairing secret from a code that this computer showed, and of a device that brings a valid [approval ticket](#secure-channel-approval-ticket) of an enrolled phone.
-* The device-code pairing at the computer (``mobaide-agent pair --code``) stays refused (decision D10).
-* The update notice, the credential push at pairing, ``ping`` and ``agent_uninstall`` do not change in this step.
+* The update notice, the credential push at pairing and ``ping`` work as in compatible mode. ``agent_uninstall`` only [unlinks](#unlink-and-uninstall) the agent, in both modes.
 * The agent sends only the wake notice of each alert (see [Secure channel alerts](#secure-channel-alerts)).
 * The agent's local HTTP port on ``127.0.0.1`` does not change. Programs on the computer use it, and the relay cannot reach it.
 
@@ -815,10 +892,10 @@ These answers of the relay are only hints. The agent refuses by itself in each c
 * **The list hint.** A device without a pinned key for an agent whose entry in the agent list has ``strict_mode: true`` shows the same text at once, online or offline, and opens no plaintext connection to that agent while the value stays ``true``. The value is a hint of the relay: it selects text and can hold back a plaintext try. It never opens a route, and a device with a pin ignores it. With ``false`` or no value (a relay from before this field), ``4026`` and ``403`` still decide. When the value goes from ``true`` to ``false``, the agent left strict mode: the device forgets its refusals of that agent, so the next plaintext try does not wait out the 30 seconds.
 * **The switch.** An enrolled device shows the setting on the device list of the computer when the answer of ``GET /api/secure/devices`` has the key ``strict_mode``. An older agent does not send the key, and the client then shows no switch.
 * **The warning.** Before the client turns strict mode on, it lists the devices of the account (``GET /api/devices``) whose ``device_id`` is not on the device list of the computer. It says that these devices lose access to this computer until they are enrolled, and that apps from before the secure channel cannot reach it. The user confirms. With no such device, the client still asks for a confirmation. While the agent allows browsers, the same question offers to refuse them too, and this choice starts on. A browser says that it then loses its own access. When the user keeps the choice, the client sends ``"refuse_browsers": true`` and ``"strict_mode": true`` in one order.
-* **Turning it off.** Before a phone turns strict mode off, it asks first. It says that the computer then accepts connections that are not encrypted again, and that the Mobaide server can read them and send its own requests.
+* **Turning it off.** Only an agent of version 8 lets a phone turn strict mode off. The phone asks first. It says that the computer then accepts connections that are not encrypted again, and that the Mobaide server can read them and send its own requests. An agent of version 9 refuses the order with ``strict_mode_off_only_at_computer``.
 * **No phone on the list.** When a browser asks the question and the device list of the computer has no phone, the choice to refuse browsers starts off, and the browser warns that with browsers refused no device can reach the computer until a code from ``mobaide-agent devices add``.
 * **A failed order.** When the order fails, the switch goes back, and the client says why.
-* **Browsers.** A browser can turn strict mode on but not off. The agent answers an order that turns it off from a device whose record has the platform ``web`` with ``403`` and ``{"detail": "browsers_cannot_weaken"}``. The operator serves the code of the web client, and a weaker mode would outlive the browser setting. This rule and the rule for add orders are defence in depth only: an enrolled browser can start sessions on the computer, so it can reach everything that the computer can. The web client shows the switch as on and says how to turn it off: from an enrolled phone, or with ``mobaide-agent mode compatible`` at the computer.
+* **Browsers.** A browser can turn strict mode on but not off. The agent answers an order that turns it off from a device whose record has the platform ``web`` with ``403`` and ``{"detail": "browsers_cannot_weaken"}``. The operator serves the code of the web client, and a weaker mode would outlive the browser setting. This rule and the rule for add orders are defence in depth only: an enrolled browser can start sessions on the computer, so it can reach everything that the computer can. The web client shows the switch as on and says how to turn it off: from an enrolled phone (an agent of version 8 only), or with ``mobaide-agent mode compatible`` at the computer.
 
 ### Secure channel alerts
 
@@ -876,11 +953,11 @@ Introduced: 2026-12-09, no version change. Each agent keeps its own custom agent
 
 **Event.** After each change the agent sends ``custom_agent_types.changed`` on its events stream, with the payload of ``GET /api/custom-agent-types``. The snapshot of a new events connection holds this event too.
 
-**Session create.** For ``cli: "custom_<id>"`` (``POST /api/sessions`` on every path, and the legacy ``create_session`` message), the agent takes the command and the name (``kind_label``) from its own list.
+**Session create.** For ``cli: "custom_<id>"`` (``POST /api/sessions`` on every path), the agent takes the command and the name (``kind_label``) from its own list.
 
 * The agent uses its own list first. So a command that the relay adds to a session create cannot replace the command of a type that the computer has. In compatible mode the relay can still send its own requests, including changes to the list (see the limits of [compatible mode](#secure-channel-in-compatible-mode)). Strict mode does not undo such changes.
 * When its list has no such ID, a ``resolved_command`` that the relay added still starts the session, but only on a plaintext path in compatible mode. This serves apps from before this step.
-* Else the answer is ``404`` ``{"detail": "Custom agent type not found"}``, or ``session_create_failed`` on the control path.
+* Else the answer is ``404`` ``{"detail": "Custom agent type not found"}``.
 * The request channel removes ``resolved_command`` and ``resolved_name`` from every body, as before.
 
 **Relay.** On the proxy route, the relay adds the command of its account list to a session create with a custom ``cli``, as before. When its list has no such ID and the live tunnel sent the capability ``custom_agent_types``, it forwards the request without ``resolved_*`` fields, and the agent answers.
@@ -1106,6 +1183,9 @@ Older clients ignore the kind (``else -> Unit`` / ``default: .none`` / ``{kind: 
 ### Agent self-uninstall
 
 **Agent self-uninstall** (additive, **no version bump**; 2026-10-14). Removing an agent can now also make it uninstall itself from its host.
+
+> [!NOTE]
+> An agent of version 9 does not uninstall itself on this message: it only leaves the account. See [Unlink and uninstall](#unlink-and-uninstall).
 
 * Agent → relay ``auth`` carries ``capabilities: {"uninstall": true}`` when the build can do it (an installed release, or ``MOBAIDE_ENV=test``, which deletes nothing). The relay stores it as ``agents.supports_uninstall`` (rewritten on every handshake) and ``GET /api/agents`` returns it as ``supports_uninstall`` (default ``false``); clients offer the option only when it is ``true``.
 

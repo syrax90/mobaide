@@ -41,10 +41,11 @@ from mobaide.agent.pairing_monitor import (
     run_pairing_monitor,
     write_credentials_to_env,
 )
-from mobaide.agent.pairing_qr import PAIRING_QR_VERSION_ENV, PendingPairing
+from mobaide.agent.pairing_qr import PendingPairing
 from mobaide.agent.pairing_ws import PairingClaim, PairingWsError
 from mobaide.agent.trust_store import record_manifest_trust
 from mobaide.agent.updater import InstallLayout
+from mobaide.secure_channel.store import SecureSettings
 
 # The relay pairing key that a verified manifest of an earlier run named.
 _RELAY_PAIRING_KEY = base64.b64encode(
@@ -2471,9 +2472,16 @@ class TestRenderPendingToStdout:
             ),
         )
 
+    def _in_a_terminal(self, monkeypatch) -> None:
+        """Without a terminal the agent prints no code. Call it in the test
+        body: pytest replaces ``sys.stdout`` after the fixtures ran."""
+        monkeypatch.setattr(_pm.sys.stdout, "isatty", lambda: True, raising=False)
+
     async def test_swallows_unicode_encode_error(
-        self, monkeypatch, caplog
+        self, monkeypatch, caplog, tmp_path
     ) -> None:
+        self._in_a_terminal(monkeypatch)
+
         def _raise_unicode(*_args, **_kwargs):
             raise UnicodeEncodeError(
                 "cp1252", "▀", 0, 1, "character maps to <undefined>"
@@ -2482,7 +2490,7 @@ class TestRenderPendingToStdout:
         monkeypatch.setattr(_pm, "render_qr_to_terminal", _raise_unicode)
         caplog.set_level(logging.WARNING, logger="mobaide.agent.pairing_monitor")
 
-        await _pm._render_pending_to_stdout(self._make_pending())
+        await _pm._render_pending_to_stdout(self._make_pending(), tmp_path)
 
         assert any(
             "qr_render_skipped" in rec.getMessage()
@@ -2498,7 +2506,7 @@ class TestRenderPendingToStdout:
         )
 
     async def test_swallows_pairing_hint_write_error(
-        self, monkeypatch, caplog
+        self, monkeypatch, caplog, tmp_path
     ) -> None:
         # ``write_pairing_hints`` runs after the QR on the same stdout, so it
         # inherits the identical hazard: a cp1252-redirected service log
@@ -2506,6 +2514,8 @@ class TestRenderPendingToStdout:
         # try, not after it — a raise here reaches the surrounding ``async
         # with PairingWsClient.connect(...)``, tears the socket down before
         # ``wait_for_claim``, and the relay then rejects that nonce forever.
+        self._in_a_terminal(monkeypatch)
+
         def _raise_unicode(*_args, **_kwargs):
             raise UnicodeEncodeError(
                 "cp1252", "—", 0, 1, "character maps to <undefined>"
@@ -2514,7 +2524,7 @@ class TestRenderPendingToStdout:
         monkeypatch.setattr(_pm, "write_pairing_hints", _raise_unicode)
         caplog.set_level(logging.WARNING, logger="mobaide.agent.pairing_monitor")
 
-        await _pm._render_pending_to_stdout(self._make_pending())
+        await _pm._render_pending_to_stdout(self._make_pending(), tmp_path)
 
         assert any(
             "qr_render_skipped" in rec.getMessage()
@@ -2526,37 +2536,31 @@ class TestRenderPendingToStdout:
             "hint write kills pairing permanently"
         )
 
-    async def test_writes_the_pairing_hints_after_the_qr(
-        self, monkeypatch, capsys
+    async def test_an_unusable_key_store_shows_no_code_and_keeps_the_wait_alive(
+        self, monkeypatch, caplog, tmp_path, capsys
     ) -> None:
-        # The safety net above is only worth having if the call actually
-        # happens on this path — an operator tailing the service log is the
-        # main audience for the pasteable line.
-        calls: list[str] = []
-        monkeypatch.setattr(_pm, "render_qr_to_terminal", lambda *_a, **_k: None)
-        monkeypatch.setattr(
-            _pm, "write_pairing_hints", lambda payload, **_k: calls.append(payload)
-        )
-        pending = self._make_pending()
+        # A code without the agent key would pair the computer with the
+        # account but enrol no device.
+        self._in_a_terminal(monkeypatch)
+        (tmp_path / "agent_key.json").write_text("{not json", encoding="utf-8")
+        caplog.set_level(logging.WARNING, logger="mobaide.agent.pairing_monitor")
 
-        await _pm._render_pending_to_stdout(pending)
+        await _pm._render_pending_to_stdout(self._make_pending(), tmp_path)
 
-        assert calls == [pending.qr_payload]
+        assert "MOBA" not in capsys.readouterr().out
+        assert any("PairingKeysUnusable" in rec.getMessage() for rec in caplog.records)
 
-    async def test_a_version_2_code_is_kept_out_of_an_output_that_is_not_a_terminal(
-        self, monkeypatch, tmp_path, capsys
+    async def test_the_code_is_kept_out_of_an_output_that_is_not_a_terminal(
+        self, tmp_path, capsys
     ) -> None:
-        # A version 2 code holds the one-time pairing secret. The monitor of
-        # a service writes to the service log, which other accounts of the
-        # computer and support bundles can read. The captured stdout of this
-        # test is not a terminal either. Version 2 is the default.
-        monkeypatch.delenv(PAIRING_QR_VERSION_ENV, raising=False)
+        # The code holds the one-time pairing secret. The monitor of a service
+        # writes to the service log, which other accounts of the computer and
+        # support bundles can read. The captured stdout of this test is not a
+        # terminal either.
         secure_dir = tmp_path / "secure_channel"
         pending = self._make_pending()
 
-        await _pm._render_pending_to_stdout(
-            pending, prefix=tmp_path, secure_dir=secure_dir
-        )
+        await _pm._render_pending_to_stdout(pending, secure_dir)
 
         out = capsys.readouterr().out
         assert "show-qr" in out
@@ -2566,17 +2570,30 @@ class TestRenderPendingToStdout:
             "no pairing secret must be made for a code that nobody can see"
         )
 
-    async def test_a_version_2_code_is_shown_on_a_terminal(
+    async def test_the_code_and_its_link_are_shown_on_a_terminal(
         self, monkeypatch, tmp_path, capsys
     ) -> None:
-        monkeypatch.setenv(PAIRING_QR_VERSION_ENV, "2")
+        self._in_a_terminal(monkeypatch)
         monkeypatch.setattr(_pm, "render_qr_to_terminal", lambda *_a, **_k: None)
-        monkeypatch.setattr(_pm.sys.stdout, "isatty", lambda: True, raising=False)
 
         await _pm._render_pending_to_stdout(
-            self._make_pending(),
-            prefix=tmp_path,
-            secure_dir=tmp_path / "secure_channel",
+            self._make_pending(), tmp_path / "secure_channel"
         )
 
-        assert "\nMOBA2|https://relay.test|n-render-1|" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "\nMOBA2|https://relay.test|n-render-1|" in out
+        assert "/pair#" in out
+        assert "Browsers are refused" not in out
+        assert "Pairing nonce expires at" in out
+
+    async def test_refused_browsers_are_named_under_the_link(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        self._in_a_terminal(monkeypatch)
+        monkeypatch.setattr(_pm, "render_qr_to_terminal", lambda *_a, **_k: None)
+        secure_dir = tmp_path / "secure_channel"
+        SecureSettings(secure_dir).set_refuse_browsers(True)
+
+        await _pm._render_pending_to_stdout(self._make_pending(), secure_dir)
+
+        assert "Browsers are refused" in capsys.readouterr().out

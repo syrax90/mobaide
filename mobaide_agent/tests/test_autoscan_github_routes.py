@@ -67,7 +67,7 @@ def workspace(app, tmp_path) -> str:
 
 @pytest.fixture
 def relay(app, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
-          mock_app_state):
+          mock_app_state, compatible_settings):
     mock_app_state.workspaces_store = app.state.workspaces_store
     mock_app_state.autoscan_manager = app.state.autoscan_manager
     mock_app_state.cli_launchers = {}
@@ -78,6 +78,7 @@ def relay(app, relay_config, mock_session_manager, mock_event_bus, mock_broadcas
         event_bus=mock_event_bus,
         broadcaster=mock_broadcaster,
         app_state=mock_app_state,
+        secure_settings=compatible_settings,
     )
 
 

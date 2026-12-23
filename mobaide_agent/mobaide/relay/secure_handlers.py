@@ -30,7 +30,7 @@ from mobaide.secure_channel.connections import (
     SecureConnection,
     parse_json_object,
 )
-from mobaide.secure_channel.orders import is_secure_api_path, run_order
+from mobaide.secure_channel.orders import UNINSTALL_PATH, is_secure_api_path, run_order
 from mobaide.secure_channel.store import DeviceRecord
 
 if TYPE_CHECKING:
@@ -582,7 +582,9 @@ class _RequestsHandler:
                 await reply(503, {"detail": "Agent is reconnecting"})
                 return
             try:
-                status, response_body = run_order(secure, conn, method, path, body)
+                status, response_body = run_order(
+                    secure, conn, method, path, body, can_uninstall=client.can_uninstall
+                )
             except Exception:
                 client._request_ids.release(conn.device_key, request_id)
                 raise
@@ -592,6 +594,13 @@ class _RequestsHandler:
                 # A mode change applies at once, not at the next mode check.
                 client.check_strict_mode()
             await reply(status, response_body)
+            if status == 200 and path == UNINSTALL_PATH:
+                if conn.closed:
+                    # The device got no answer, so it takes the order for
+                    # failed and keeps this computer in its account.
+                    client._request_ids.release(conn.device_key, request_id)
+                else:
+                    self._start_uninstall()
             return
 
         ctrl: dict[str, Any] = {
@@ -606,6 +615,14 @@ class _RequestsHandler:
         if body is not None:
             ctrl["body"] = body
         await client._route_proxy_request(ctrl, ws)
+
+    def _start_uninstall(self) -> None:
+        from .client import UNINSTALL_ANSWER_WAIT_SECONDS
+
+        conn = self._conn
+        self._client.start_uninstall(
+            lambda: conn.wait_delivered(UNINSTALL_ANSWER_WAIT_SECONDS)
+        )
 
 
 __all__ = [

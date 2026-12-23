@@ -49,10 +49,12 @@ async def _drive_shell(app: EnrolledApp) -> None:
         await _report(app, session_id, BLOCKED)
         alert = (await client.attention_until(events, session_id))[-1]
         first_alert = time.monotonic()
-        assert alert["reason"] == "awaiting_permission"
-        assert alert["kind"] == "shell"
-        assert alert["agent_id"] == app.agent_id
-        assert "kind_label" not in alert
+        # Nothing else: the content of an alert stays in the secure channel.
+        assert alert == {
+            "session_id": session_id,
+            "reason": "awaiting_permission",
+            "agent_id": app.agent_id,
+        }
 
         sent = time.monotonic()
         await _report(app, session_id, DONE)
@@ -67,7 +69,6 @@ async def _drive_shell(app: EnrolledApp) -> None:
         await _report(app, session_id, ERROR)
         alert = (await client.attention_until(events, session_id))[-1]
         assert alert["reason"] == "turn_failed"
-        assert alert["kind"] == "shell"
 
 
 def test_shell_status_reports_reach_the_owner(e2e_stack):

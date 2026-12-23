@@ -354,15 +354,20 @@ class TestSecureSettings:
     @pytest.mark.parametrize(
         ("content", "refuse_browsers", "strict"),
         [
-            (None, False, False),
+            (None, False, True),
+            ("{}", False, True),
             ('{"refuse_browsers": false, "mode": "compatible"}', False, False),
+            ('{"mode": null}', False, True),
             ("{not json", True, True),
             ("[]", True, True),
             ('{"refuse_browsers": "no", "mode": "lenient"}', True, True),
         ],
-        ids=["no file", "compatible", "not json", "not an object", "unknown values"],
+        ids=[
+            "no file", "no mode", "compatible", "null mode", "not json", "not an object",
+            "unknown values",
+        ],
     )
-    def test_a_settings_file_that_cannot_be_read_refuses_browsers_and_is_strict(
+    def test_only_a_stored_compatible_turns_strict_mode_off(
         self, tmp_path, content, refuse_browsers, strict
     ):
         if content is not None:
@@ -385,3 +390,51 @@ class TestSecureSettings:
             "mode": "strict",
             "refuse_browsers": True,
         }
+
+    @pytest.mark.parametrize(
+        ("before", "after"),
+        [
+            (None, {"mode": "strict"}),
+            ({"refuse_browsers": True}, {"refuse_browsers": True, "mode": "strict"}),
+            ({"mode": "compatible"}, {"mode": "compatible"}),
+            ({"mode": "strict"}, {"mode": "strict"}),
+        ],
+        ids=["fresh install", "update without a mode", "chosen compatible", "chosen strict"],
+    )
+    def test_the_first_start_stores_strict_mode_and_keeps_a_choice(self, tmp_path, before, after):
+        """An agent from before protocol version 9 takes a missing mode for
+        compatible, so a rollback stays strict only when the mode is on disk."""
+        directory = secure_channel_dir(tmp_path)
+        if before is not None:
+            directory.mkdir()
+            (directory / SETTINGS_FILE).write_text(json.dumps(before), encoding="utf-8")
+
+        state = load_secure_channel_state(tmp_path)
+        load_secure_channel_state(tmp_path)
+
+        stored = json.loads((directory / SETTINGS_FILE).read_text(encoding="utf-8"))
+        assert stored == after
+        assert state.settings.strict_mode is (after["mode"] == "strict")
+
+    @pytest.mark.parametrize("damaged", ["{not json", "[]"], ids=["not json", "not an object"])
+    def test_the_first_start_leaves_a_damaged_settings_file_as_it_is(self, tmp_path, damaged):
+        settings_file = secure_channel_dir(tmp_path) / SETTINGS_FILE
+        settings_file.parent.mkdir()
+        settings_file.write_text(damaged, encoding="utf-8")
+
+        state = load_secure_channel_state(tmp_path)
+
+        assert state is not None
+        assert state.settings.strict_mode is True
+        assert settings_file.read_text(encoding="utf-8") == damaged
+
+    def test_a_mode_that_cannot_be_stored_still_starts_a_strict_agent(self, tmp_path, monkeypatch):
+        def refuse(self):
+            raise OSError("no space left on device")
+
+        monkeypatch.setattr(SecureSettings, "store_default_mode", refuse)
+
+        state = load_secure_channel_state(tmp_path)
+
+        assert state is not None
+        assert state.settings.strict_mode is True

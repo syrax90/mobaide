@@ -800,9 +800,8 @@ class TestUserDelete:
     async def test_delete_user_closes_live_agent_sockets(
         self, client, app, dashboard_headers, viewer_user, registered_agent
     ):
-        """The DELETE handler must call routing.disconnect_agent for
-        every agent the deleted user owned so that the agent WS and any
-        paired mobile sockets are torn down.
+        """The DELETE handler must disconnect every agent the deleted user
+        owned so that the agent WS and any paired mobile sockets are torn down.
         """
         from unittest.mock import AsyncMock, MagicMock
 
@@ -821,6 +820,29 @@ class TestUserDelete:
             code=4010, reason="admin_revoked"
         )
         assert app.state.routing.is_agent_online(agent_id) is False
+
+    async def test_delete_user_unlinks_a_live_v9_agent(
+        self, client, app, dashboard_headers, viewer_user, registered_agent
+    ):
+        from unittest.mock import AsyncMock, MagicMock
+
+        agent_id, _ = registered_agent
+        agent_ws = MagicMock()
+        agent_ws.send_bytes = AsyncMock()
+        agent_ws.send_text = AsyncMock()
+        agent_ws.close = AsyncMock()
+        app.state.routing.register_agent(agent_id, agent_ws).protocol_version = 9
+
+        resp = await client.delete(
+            f"/dashboard/users/{viewer_user['id']}",
+            headers=dashboard_headers,
+        )
+
+        assert resp.status_code == 200
+        assert b"agent_uninstall" in agent_ws.send_bytes.await_args.args[0]
+        agent_ws.close.assert_awaited_once_with(
+            code=4010, reason="agent_uninstalled"
+        )
 
     async def test_post_delete_api_call_returns_401_to_mobile_user(
         self, client, app, dashboard_headers

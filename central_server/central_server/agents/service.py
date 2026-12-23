@@ -109,28 +109,25 @@ class AgentService:
         ``{"reason": "admin_revoked"}`` text frame before each
         ``close(4010)`` (mirrors ``delete_user``).
 
-        ``uninstall=True`` sends a live agent an ``agent_uninstall`` frame
-        before the close. The request is recorded first, so an offline agent
-        (or one that loses the frame) gets it at its next connect.
+        An agent that only unlinks on ``agent_uninstall``
+        (``UNLINK_MIN_PROTOCOL_VERSION``) always gets that frame before the
+        close. An older agent deletes itself from its host on the frame and
+        gets it only with ``uninstall=True``. The request is recorded first,
+        so an offline agent (or one that loses the frame) gets it at its next
+        connect.
         """
         if not as_admin and not await self._db.is_agent_owner(agent_id, user_id):
             raise ValueError("Not the owner of this agent")
 
-        from ..relay.routing import AGENT_UNINSTALL_TYPE, WS_CLOSE_ADMIN_REVOKED
+        from ..relay.routing import UNLINK_MIN_PROTOCOL_VERSION
 
-        if uninstall:
-            await self._db.record_uninstall_request(agent_id)
-            await self._routing.disconnect_agent(
-                agent_id,
-                WS_CLOSE_ADMIN_REVOKED,
-                "admin_revoked",
-                agent_control={"type": AGENT_UNINSTALL_TYPE},
-                agent_reason_code="agent_uninstalled",
-            )
-        else:
-            await self._routing.disconnect_agent(
-                agent_id, WS_CLOSE_ADMIN_REVOKED, "admin_revoked"
-            )
+        min_protocol_version = 0 if uninstall else UNLINK_MIN_PROTOCOL_VERSION
+        await self._db.record_uninstall_request(
+            agent_id, min_protocol_version=min_protocol_version
+        )
+        await self._routing.disconnect_removed_agent(
+            agent_id, min_protocol_version=min_protocol_version
+        )
         await self._db.delete_agent(agent_id)
         logger.info(
             "agent.deleted agent_id=%s by_user=%s as_admin=%s uninstall=%s",
