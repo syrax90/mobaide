@@ -8,13 +8,14 @@ the same question in the chat UI instead, before the agent opens the folder.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
 import threading
 import time
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -24,6 +25,7 @@ from mobaide.core.codex_auth import codex_home
 
 from .presence import default_app_data_dir
 
+logger = logging.getLogger(__name__)
 
 _config_locks: dict[str, threading.Lock] = {}
 _config_locks_guard = threading.Lock()
@@ -182,23 +184,30 @@ def _append_codex_trust(text: str, folder: str) -> str:
     return text + ("\n" if text.endswith("\n") else "\n\n") + block
 
 
+def _linked_gitdir(root: Path) -> Path | None:
+    """The git folder that the ``.git`` file of ``root`` names, or None."""
+    dotgit = root / ".git"
+    try:
+        text = dotgit.read_text(encoding="utf-8").strip() if dotgit.is_file() else ""
+        if not text.startswith("gitdir:"):
+            return None
+        return Path(os.path.realpath(root / text[len("gitdir:"):].strip()))
+    except (OSError, ValueError):
+        return None
+
+
 def _main_worktree_root(root: Path) -> Path | None:
     """The main checkout of the linked git worktree at ``root``, or None.
 
     A linked worktree's ``.git`` is a file naming ``<main>/.git/worktrees/<n>``;
     Codex trusts such a worktree through its main checkout.
     """
-    dotgit = root / ".git"
-    try:
-        text = dotgit.read_text(encoding="utf-8").strip() if dotgit.is_file() else ""
-    except OSError:
+    gitdir = _linked_gitdir(root)
+    if gitdir is None:
         return None
-    if not text.startswith("gitdir:"):
-        return None
-    gitdir = Path(os.path.realpath(root / text[len("gitdir:"):].strip()))
     try:
         common = Path(os.path.realpath(gitdir / (gitdir / "commondir").read_text(encoding="utf-8").strip()))
-    except OSError:
+    except (OSError, ValueError):
         if gitdir.parent.name != "worktrees":
             return None
         common = gitdir.parent.parent
@@ -858,6 +867,94 @@ class PiFolderTrust:
             json.dumps(dict(sorted(data.items())), indent=2, ensure_ascii=False) + "\n",
             mode=mode,
         )
+
+
+def _confirmed_main_checkout(cwd: str) -> str | None:
+    """The main checkout of the linked worktree around ``cwd``, or None unless
+    the main repository lists that worktree itself.
+
+    Any folder can hold a ``.git`` file that names a trusted repository, so the
+    link counts only when the entry inside that repository's own ``.git`` names
+    this folder back.
+    """
+    root = _repo_root(Path(os.path.realpath(cwd)))
+    gitdir = _linked_gitdir(root) if root is not None else None
+    if root is None or gitdir is None:
+        return None
+    main = _main_worktree_root(root)
+    # A repository inside this folder comes from the folder's own author.
+    if main is None or main.is_relative_to(root) or gitdir.parent != main / ".git" / "worktrees":
+        return None
+    try:
+        back = (gitdir / "gitdir").read_text(encoding="utf-8").strip()
+        # ``root / ".git"`` stays unresolved: a symlink to a real worktree's
+        # ``.git`` file must not match.
+        if not back or not _same_folder(os.path.realpath(gitdir / back), str(root / ".git")):
+            return None
+    except (OSError, ValueError):
+        return None
+    return str(main)
+
+
+class WorktreeTrust:
+    """Trust of a linked git worktree: the answer for its main checkout counts
+    for it too, so a new worktree of a trusted repository needs no question."""
+
+    def __init__(self, worktree: WorkspaceTrust, main: WorkspaceTrust, main_folder: str) -> None:
+        self._worktree = worktree
+        self._main = main
+        self._main_folder = main_folder
+
+    @property
+    def prompt_title(self) -> str:
+        return self._worktree.prompt_title
+
+    @property
+    def prompt_text(self) -> str:
+        text = self._worktree.prompt_text
+        if not too_broad_to_record(self._main_folder):
+            text += (
+                " This folder is a git worktree. The trust also covers its main "
+                f"folder {self._main_folder} and the other worktrees of it."
+            )
+        return text
+
+    def _main_decision(self) -> bool | None:
+        # Pi's ``is_trusted`` is also True for a folder with nothing to trust
+        # and for a saved "do not trust": neither is trust to pass on.
+        if isinstance(self._main, PiFolderTrust):
+            return self._main._saved_decision()
+        return True if self._main.is_trusted() else None
+
+    def is_trusted(self) -> bool:
+        """Whether no question is needed. Trust taken over from the main
+        checkout is recorded for the worktree: Pi reads only its own record,
+        and skips the folder's files without one."""
+        if self._worktree.is_trusted():
+            return True
+        decision = self._main_decision()
+        if decision:
+            try:
+                self._worktree.grant()
+            except (OSError, ValueError) as exc:
+                logger.warning("chat.worktree_trust_record_failed: %s", exc)
+        return decision is not None
+
+    def grant(self) -> bool:
+        # Pi would record a home folder too, and trust everything in it.
+        if not too_broad_to_record(self._main_folder):
+            self._main.grant()
+        return self._worktree.grant()
+
+
+def chat_folder_trust(cwd: str, record: Callable[[str], WorkspaceTrust]) -> WorkspaceTrust:
+    """The trust gate of a chat in ``cwd``; ``record`` gives the agent's trust
+    record of a folder. Codex needs no such step: it looks up the main
+    checkout itself."""
+    main = _confirmed_main_checkout(cwd)
+    if main is None:
+        return record(cwd)
+    return WorktreeTrust(record(cwd), record(main), main)
 
 
 def terminal_folder_trust(kind: str, cwd: str, env: Mapping[str, str]) -> WorkspaceTrust | None:

@@ -22,6 +22,7 @@ from mobaide.acp.trust import (
     _cursor_slug,
     JunieFolderTrust,
     PiFolderTrust,
+    chat_folder_trust,
     claude_config_path,
     codex_config_path,
     copilot_config_path,
@@ -1854,6 +1855,160 @@ class TestPiGrant:
 
         assert _pi_records(pi_dir) == {"/srv/old": True, os.path.realpath(project): True}
         assert lock.is_symlink()
+
+
+def _worktree(main: Path, folder: Path) -> Path:
+    run_git_sync(str(main), "worktree", "add", "-q", "-b", folder.name, str(folder))
+    return folder
+
+
+@requires_git
+class TestChatInALinkedWorktree:
+    """A linked worktree is the repository the user already decided on, so its
+    main checkout's trust counts, but only for a worktree git itself lists."""
+
+    @staticmethod
+    def _claude(cwd: Path, config: Path):
+        return chat_folder_trust(
+            str(cwd), lambda folder: ClaudeFolderTrust(folder, config_path=config)
+        )
+
+    @staticmethod
+    def _claude_trusts(config: Path) -> set[str]:
+        projects = json.loads(config.read_text(encoding="utf-8"))["projects"]
+        return {folder for folder, entry in projects.items() if entry["hasTrustDialogAccepted"]}
+
+    def test_a_trusted_main_checkout_covers_and_records_the_worktree(self, tmp_path):
+        main, linked = _linked_worktree(tmp_path)
+        inside = linked / "src"
+        inside.mkdir()
+        config = tmp_path / ".claude.json"
+        _write_config(config, _trusted(main))
+
+        assert self._claude(inside, config).is_trusted() is True
+        assert self._claude(linked, config).is_trusted() is True
+
+        assert self._claude_trusts(config) == {
+            os.path.realpath(f) for f in (main, linked, inside)
+        }
+
+    def test_one_answer_covers_the_main_checkout_and_later_worktrees(self, tmp_path):
+        main, linked = _linked_worktree(tmp_path)
+        config = tmp_path / ".claude.json"
+        trust = self._claude(linked, config)
+
+        assert trust.is_trusted() is False
+        assert not config.exists()
+        assert os.path.realpath(main) in trust.prompt_text
+        assert trust.grant() is True
+
+        assert self._claude_trusts(config) == {os.path.realpath(main), os.path.realpath(linked)}
+        later = _worktree(main, tmp_path / "work" / "later")
+        assert self._claude(later, config).is_trusted() is True
+
+    def test_a_trusted_worktree_covers_neither_the_main_checkout_nor_another_worktree(
+        self, tmp_path
+    ):
+        main, linked = _linked_worktree(tmp_path)
+        other = _worktree(main, tmp_path / "work" / "other")
+        config = tmp_path / ".claude.json"
+        _write_config(config, _trusted(linked))
+
+        assert self._claude(linked, config).is_trusted() is True
+        assert self._claude(main, config).is_trusted() is False
+        assert self._claude(other, config).is_trusted() is False
+
+    @pytest.mark.parametrize(
+        "forgery",
+        ["copied-git-file", pytest.param("linked-git-file", marks=skip_if_not_linux), "own-admin-folder"],
+    )
+    def test_a_folder_the_trusted_repository_does_not_list_is_asked_about(self, tmp_path, forgery):
+        """Anyone can ship a folder whose ``.git`` file names a repository."""
+        main, linked = _linked_worktree(tmp_path)
+        fake = _project(tmp_path, "fake")
+        if forgery == "copied-git-file":
+            (fake / ".git").write_bytes((linked / ".git").read_bytes())
+        elif forgery == "linked-git-file":
+            (fake / ".git").symlink_to(linked / ".git")
+        else:
+            admin = fake / "repo" / ".git" / "worktrees" / "fake"
+            admin.mkdir(parents=True)
+            (admin / "commondir").write_text(str(main / ".git"), encoding="utf-8")
+            (admin / "gitdir").write_text(str(fake / ".git"), encoding="utf-8")
+            (fake / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+        config = tmp_path / ".claude.json"
+        _write_config(config, _trusted(main))
+
+        trust = self._claude(fake, config)
+
+        assert trust.is_trusted() is False
+        # An answer for this folder says nothing about the one it names.
+        _write_config(config, {})
+        assert trust.grant() is True
+        assert self._claude_trusts(config) == {os.path.realpath(fake)}
+
+    def test_a_repository_inside_the_folder_does_not_vouch_for_it(self, tmp_path):
+        """One archive can hold a folder and, inside it, the repository that
+        lists the folder as its worktree."""
+        outer = _project(tmp_path, "outer")
+        nested = outer / "repo"
+        admin = nested / ".git" / "worktrees" / "outer"
+        admin.mkdir(parents=True)
+        (admin / "commondir").write_text("../..\n", encoding="utf-8")
+        (admin / "gitdir").write_text("../../../../.git\n", encoding="utf-8")
+        (outer / ".git").write_text("gitdir: repo/.git/worktrees/outer\n", encoding="utf-8")
+        config = tmp_path / ".claude.json"
+        _write_config(config, _trusted(nested))
+
+        assert self._claude(outer, config).is_trusted() is False
+
+    def test_a_main_checkout_at_home_is_not_recorded(self, home, tmp_path):
+        """Pi records a home folder when asked to, and its record covers every
+        folder inside: one answer for a worktree must not trust all of home."""
+        init_repo(str(home))
+        linked = _worktree(home, tmp_path / "linked")
+        pi_dir = _pi_dir(tmp_path)
+
+        trust = chat_folder_trust(str(linked), lambda folder: _pi_trust(folder, pi_dir))
+
+        assert trust.grant() is True
+        assert _pi_records(pi_dir) == {os.path.realpath(linked): True}
+
+    def test_a_record_that_cannot_be_saved_still_needs_no_question(self, tmp_path):
+        main, linked = _linked_worktree(tmp_path)
+        junie_dir = tmp_path / "junie"
+        _junie_marker(junie_dir, main, JUNIE_EXACT)
+        record = tmp_path / "junie-trusted-folders.json"
+        record.write_text("{not json", encoding="utf-8")
+
+        trust = chat_folder_trust(
+            str(linked), lambda folder: _junie_trust(folder, junie_dir, record)
+        )
+
+        assert trust.is_trusted() is True
+        assert record.read_text(encoding="utf-8") == "{not json"
+
+    @pytest.mark.parametrize(
+        ("main_decision", "asks", "worktree_record"),
+        [(True, False, True), (False, False, None), (None, True, None)],
+        ids=["trusted", "do-not-trust", "nothing-to-decide"],
+    )
+    def test_pi_takes_over_only_a_saved_decision(
+        self, tmp_path, main_decision, asks, worktree_record
+    ):
+        """Pi reads only the worktree's own record, so taken-over trust must
+        be written there; a "do not trust" must never become trust."""
+        main, linked = _linked_worktree(tmp_path)
+        # Only the worktree's branch has files Pi would load.
+        (linked / ".pi").mkdir()
+        (linked / ".pi" / "settings.json").write_text("{}", encoding="utf-8")
+        saved = {} if main_decision is None else {os.path.realpath(main): main_decision}
+        pi_dir = _pi_dir(tmp_path, trust=saved)
+
+        trust = chat_folder_trust(str(linked), lambda folder: _pi_trust(folder, pi_dir))
+
+        assert trust.is_trusted() is not asks
+        assert _pi_records(pi_dir).get(os.path.realpath(linked)) is worktree_record
 
 
 class TestTerminalFolderTrust:
