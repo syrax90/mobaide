@@ -13,7 +13,10 @@ from typing import TYPE_CHECKING, Any
 from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIOProtocol
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from starlette.types import Message
+    from uvicorn._types import ASGIReceiveEvent
     from websockets.frames import Frame
 
 # Key of the Connection in scope["extensions"].
@@ -28,6 +31,8 @@ STALL_SECONDS = 10.0
 MAX_FRAGMENTS = 65536
 # Answers to pings that wait for a peer that does not read. uvicorn has no limit.
 MAX_UNREAD_PONGS = 1024 * 1024
+# Memory of a waiting message or fragment besides its bytes.
+_UNREAD_OVERHEAD = 256
 
 
 def _with_utf8(message: Message) -> Message:
@@ -37,18 +42,33 @@ def _with_utf8(message: Message) -> Message:
     return {"type": message["type"], "bytes": text.encode("utf-8"), UTF8: True}
 
 
+def _unread_size(message: Message) -> int:
+    if message["type"] != "websocket.receive":
+        return 0
+    return len(message.get("bytes") or message.get("text") or b"") + _UNREAD_OVERHEAD
+
+
 class _MessageQueue(asyncio.Queue["Message"]):
     def __init__(self) -> None:
         super().__init__()
         self._filled = asyncio.Event()
         self.disconnected = asyncio.Event()
+        self.unread = 0
         self._utf8 = False
 
     def _put(self, item: Message) -> None:
         if item["type"] == "websocket.disconnect":
             self.disconnected.set()
-        super()._put(_with_utf8(item) if self._utf8 else item)
+        if self._utf8:
+            item = _with_utf8(item)
+        self.unread += _unread_size(item)
+        super()._put(item)
         self._filled.set()
+
+    def _get(self) -> Message:
+        item = super()._get()
+        self.unread -= _unread_size(item)
+        return item
 
     def keep_utf8(self) -> None:
         self._utf8 = True
@@ -77,6 +97,12 @@ class Connection:
         """The message that the next ``receive`` returns. uvicorn reads nothing
         more from the peer until that call."""
         return await self._protocol.queue.peek()
+
+    def count_unread(self, count: Callable[[int], None] | None) -> None:
+        """Call ``count`` with each change of the bytes that uvicorn holds of the
+        peer's messages: those that wait here, and one that is still coming.
+        None ends that, and takes back what was counted."""
+        self._protocol.count_unread(count)
 
     async def left(self) -> None:
         """Wait until the peer left, also with messages that still wait here."""
@@ -116,6 +142,42 @@ class RelayWebSocketProtocol(WebSocketsSansIOProtocol):
         super().__init__(*args, **kwargs)
         self.queue: _MessageQueue = _MessageQueue()
         self._unread_pongs = 0
+        # Bytes of the message that is coming, without its first fragment.
+        self._later_fragments = 0
+        self._unread = 0
+        self._count: Callable[[int], None] | None = None
+
+    def count_unread(self, count: Callable[[int], None] | None) -> None:
+        if self._count is not None:
+            self._count(-self._unread)
+        self._unread = 0
+        self._count = count
+        self._note_unread()
+
+    def _note_unread(self) -> None:
+        if self._count is None:
+            return
+        unread = self.queue.unread + len(self.conn.reader.buffer)
+        if self.frames:
+            unread += len(self.frames[0]) + self._later_fragments
+            unread += len(self.frames) * _UNREAD_OVERHEAD
+        if unread != self._unread:
+            change = unread - self._unread
+            self._unread = unread
+            self._count(change)
+
+    def data_received(self, data: bytes) -> None:
+        super().data_received(data)
+        self._note_unread()
+
+    async def receive(self) -> ASGIReceiveEvent:
+        message = await super().receive()
+        self._note_unread()
+        return message
+
+    def send_receive_event_to_app(self) -> None:
+        super().send_receive_event_to_app()
+        self._later_fragments = 0
 
     async def run_asgi(self) -> None:
         extensions = self.scope["extensions"]
@@ -135,6 +197,7 @@ class RelayWebSocketProtocol(WebSocketsSansIOProtocol):
         if self.transport.is_closing():
             return
         if len(self.frames) < MAX_FRAGMENTS:
+            self._later_fragments += len(event.data)
             super().handle_cont(event)
             return
         self.frames = []

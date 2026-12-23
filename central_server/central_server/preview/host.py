@@ -86,9 +86,6 @@ _MAX_LAUNCH_FORM = 4096
 # How long a stream stays open for the agent's ``END`` after its response is
 # complete. A correct agent sends it at once.
 END_WAIT_SECONDS = 10.0
-# How long the agent can still count a WebSocket against the grant's streams
-# after its ``END``: it gives the dev server 2 s to answer the close.
-AGENT_CLOSE_SECONDS = 2.5
 # What unfinished WebSocket messages from the dev server may hold in the relay
 # for one agent, over all its upgraded streams (``held_size``). Credit goes back
 # as fragments arrive, so without this cap many open sockets could each hold a
@@ -212,13 +209,17 @@ class _BrowserSocket(_Browser):
         # that does can leave unseen: uvicorn reads no more after its message.
         await self.connection.peek()
 
-    async def next_message(self, account: "Account") -> Message:
-        """The next message, once the account has room for it."""
+    async def next_message(self, account: "Account", held: "Hold") -> Message:
+        """The next message, once the account has room for it. ``held`` counts it."""
         while (
             (message := await self.connection.peek())["type"] == "websocket.receive"
             and not account.takes(len(message["bytes"]))
         ):
             await account.room()
+        if message["type"] == "websocket.receive":
+            # Before uvicorn gives it up: a dip of the total would restart the
+            # wait at the mark of the relay.
+            held.add(held_size(message["bytes"]))
         return await self.receive()
 
 
@@ -858,6 +859,7 @@ async def _serve_websocket(
             return
         unsent = account.hold()
         account.connections.add(connection)
+        connection.count_unread(account.count_read_ahead)
         try:
             watch = asyncio.create_task(_watch_access(service, preview_pass, label, stream))
             try:
@@ -867,21 +869,16 @@ async def _serve_websocket(
             finally:
                 watch.cancel()
                 await asyncio.gather(watch, return_exceptions=True)
-                agent_closes = stream.failed is None and stream.ended.is_set()
                 if stream.failed is not None:
                     service.note_reset(stream.failed)
                 else:
                     stream.fail(FAIL_CLIENT_GONE)
                 stream.close()
-                if agent_closes:
-                    asyncio.get_running_loop().call_later(
-                        AGENT_CLOSE_SECONDS, service.release_slot, access.grant
-                    )
-                else:
-                    service.release_slot(access.grant)
+                service.release_slot(access.grant)
             await _close_browser(send, connection, close_code)
         finally:
             unsent.clear()
+            connection.count_unread(None)
             account.connections.discard(connection)
             account.give_upgrade()
 
@@ -989,7 +986,7 @@ async def _browser_to_agent(browser: _BrowserSocket, stream: RelayStream) -> Non
     held = stream.account.hold(for_agent=True)
     try:
         while True:
-            message = await browser.next_message(stream.account)
+            message = await browser.next_message(stream.account, held)
             if message["type"] == "websocket.disconnect":
                 # The agent answers with its own END once the dev server has all
                 # messages. The RESET of the caller would drop them before that.
@@ -1000,7 +997,6 @@ async def _browser_to_agent(browser: _BrowserSocket, stream: RelayStream) -> Non
                 continue
             data = message["bytes"]
             flags = WS_TEXT if message.get(UTF8) else 0
-            held.add(held_size(data))
             offset = 0
             while True:
                 piece = data[offset:offset + step]

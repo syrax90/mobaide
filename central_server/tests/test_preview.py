@@ -136,6 +136,8 @@ class FakeConnection:
         self.reading.set()
         self.unsent = 0
         self.lost = False
+        self._unread = 0
+        self._count: Callable[[int], None] | None = None
 
     def wrote(self, message: dict) -> None:
         if not self.reading.is_set():
@@ -152,6 +154,22 @@ class FakeConnection:
 
     def keep_utf8(self) -> None:
         self._socket._to_app.keep_utf8()
+
+    def count_unread(self, count: Callable[[int], None] | None) -> None:
+        if self._count is not None:
+            self._count(-self._unread)
+        self._unread = 0
+        self._count = count
+
+    def reads_ahead(self, size: int) -> None:
+        """uvicorn holds this many bytes more of what the peer sends. A message
+        that the app takes goes out of them."""
+        self._unread += size
+        self._count(size)
+
+    def took(self, size: int) -> None:
+        if self._unread:
+            self.reads_ahead(-min(size, self._unread))
 
     async def left(self) -> None:
         await self._socket._to_app.disconnected.wait()
@@ -198,8 +216,13 @@ class AsgiSocket:
         # While the gate is closed, the app's send of a message waits, as it
         # does once the write buffer is full.
         self._send_gate = send_gate
-        self.task = asyncio.create_task(app(scope, self._to_app.get, self._send))
+        self.task = asyncio.create_task(app(scope, self._receive, self._send))
         self.close_code: int | None = None
+
+    async def _receive(self) -> dict:
+        message = await self._to_app.get()
+        self.connection.took(len(message.get("bytes") or b""))
+        return message
 
     async def _send(self, message: dict) -> None:
         if self._send_gate is not None and message["type"] == "websocket.send":
@@ -3549,24 +3572,31 @@ class TestUpgradeLimit:
         later.leave()
         await later.ended()
 
-    async def test_the_slot_of_a_closed_websocket_waits_until_the_agent_gave_its_own_up(
+    async def test_the_slot_of_a_closed_websocket_waits_for_the_end_of_the_agent(
         self, app, live, service, loop_time, monkeypatch
     ):
-        """The agent counts the stream for up to 2 s after its END, while the dev
-        server answers the close, and it resets a stream above its limit."""
+        """The agent counts the stream until the dev server answered the close,
+        and it resets a stream above its limit."""
         monkeypatch.setattr(service_module, "MAX_STREAMS_PER_GRANT", 1)
-        browser, _ = await _upgraded(app, live, "/hmr")
+        live.agent.answers_end = False
+        browser, stream_id = await _upgraded(app, live, "/hmr")
         waiting = live.page("/next", headers=[live.cookie])
         await _idle()
 
         browser.leave()
-        await browser.ended()
-        await loop_time.advance(2)
+        # Longer than the agent waits for the dev server.
+        await loop_time.advance(8.5)
         live.agent.drain()
         assert len(live.agent.opens()) == 1
-        await loop_time.advance(1)
+        live.agent.send_frame(END, stream_id)
+        await _idle()
 
-        assert (await _served(live, waiting))[1].status == 200
+        live.agent.drain()
+        assert len(live.agent.opens()) == 2
+        await live.agent.respond(live.agent.opens()[1][1], 200, (), b"next")
+        assert (await waiting.response()).body == b"next"
+        await browser.ended()
+        assert live.agent.resets(stream_id) == []
 
     async def test_the_last_frame_of_an_ended_socket_keeps_the_limit(
         self, app, live, install, loop_time
@@ -3841,6 +3871,66 @@ class TestRelayMark:
         kept.leave()
         for browser in (kept, slow, idle):
             await browser.ended()
+
+    async def test_what_uvicorn_reads_ahead_counts_for_the_relay_but_holds_no_account_back(
+        self, app, live, install, more_live, other_user, loop_time
+    ):
+        """It waits while the account is at its mark, so it must not keep it there."""
+        service = install(
+            preview_held_bytes_per_account=100_000, preview_held_bytes_total=500_000
+        )
+        await _reannounce(app, live, service)
+        largest = await more_live(other_user)
+        kept, _ = await self._slow(app, live, 200_000)
+        early, early_id = await _upgraded(app, largest, "/upload")
+        early.connection.reads_ahead(400_000)
+        assert _held(service) > 600_000
+
+        early.send_bytes(b"x" * 5000)
+        assert await largest.agent.messages(1) == [(early_id, b"x" * 5000)]
+        await largest.agent.message(early_id, b"answer")
+        assert (await early.next())["bytes"] == b"answer"
+        await _idle()
+        assert _credit(largest.agent) == {early_id: 7}
+        await loop_time.advance(9)
+        assert early.pending() == []
+        await loop_time.advance(2)
+
+        assert await early.closed() == 1013
+        await early.ended()
+        assert 200_000 <= _held(service) < 300_000
+        await loop_time.advance(30)
+        assert not kept.connection.lost
+        kept.leave()
+        await kept.ended()
+
+    async def test_a_message_that_the_relay_takes_from_uvicorn_does_not_restart_the_wait(
+        self, app, live, limited, loop_time
+    ):
+        """It holds memory all the time: before, in uvicorn, and after, on its way
+        to the agent. So the total stays above the mark."""
+        slow, _ = await self._slow(app, live, 300_000)
+        browser, _ = await _upgraded(app, live, "/upload")
+
+        async def send() -> None:
+            browser.send_bytes(b"x" * 400_000)
+            browser.connection.reads_ahead(400_000)
+            await _idle()
+
+        await send()
+        await send()
+        for _ in range(2):
+            await loop_time.advance(4.5)
+            await live.agent.messages(1)
+            await _idle()
+            assert _held(limited) > 700_000
+            await send()
+        assert not slow.connection.lost
+        await loop_time.advance(2)
+
+        assert slow.connection.lost
+        for socket in (slow, browser):
+            await socket.ended()
 
     async def test_the_next_account_follows_while_the_total_stays_above_the_mark(
         self, app, live, limited, more_live, other_user, loop_time

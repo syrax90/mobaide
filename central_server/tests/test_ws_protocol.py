@@ -209,6 +209,69 @@ def _message(fragments: int, piece: bytes) -> bytes:
     )
 
 
+def test_what_uvicorn_holds_of_the_peers_messages_is_counted(server, run):
+    """A message that waits, and one that is still coming: in one frame, or in
+    fragments."""
+    counted: list[int] = []
+    received: asyncio.Queue[int] = asyncio.Queue()
+    take = asyncio.Semaphore(0)
+
+    async def handler(connection: Connection, receive, send) -> None:
+        connection.count_unread(counted.append)
+        for _ in range(3):
+            await take.acquire()
+            received.put_nowait(len((await receive())["bytes"]))
+        await take.acquire()
+        connection.count_unread(None)
+
+    async def holds(size: int) -> None:
+        """About this many bytes: frame headers and overhead are not exact."""
+        async with asyncio.timeout(TIMEOUT):
+            while abs(sum(counted) - size) > 1000:
+                await asyncio.sleep(0.01)
+
+    async def taken() -> int:
+        take.release()
+        size = await _within(received.get())
+        assert sum(counted) == 0
+        return size
+
+    async def scenario() -> None:
+        async with server.running(handler):
+            peer = await server.connect()
+            frame = _frame(Opcode.BINARY, b"x" * 1_000_000)
+            await peer.send_raw(frame[:600_000])
+            await holds(600_000)
+            await peer.send_raw(frame[600_000:])
+            await holds(1_000_000)
+            assert await taken() == 1_000_000
+
+            last = _frame(Opcode.CONT, b"x" * 300_000)
+            await peer.send_raw(
+                _frame(Opcode.BINARY, b"x" * 200_000, fin=False)
+                + _frame(Opcode.CONT, b"x" * 300_000, fin=False)
+                + last[:100_000]
+            )
+            await holds(600_000)
+            await peer.send_raw(last[100_000:])
+            await holds(800_000)
+            assert await taken() == 800_000
+
+            # The fragments of the message before are not in it.
+            await peer.send_raw(_frame(Opcode.BINARY, b"x" * 100_000, fin=False))
+            await holds(100_000)
+            await peer.send_raw(_frame(Opcode.CONT, b""))
+            assert await taken() == 100_000
+
+            await peer.send_raw(frame[:600_000])
+            await holds(600_000)
+            take.release()
+            await _within(server.app_done.wait())
+            assert sum(counted) == 0
+
+    run(scenario())
+
+
 def test_a_message_that_waits_can_be_seen_without_taking_it(server, run):
     seen: asyncio.Queue = asyncio.Queue()
     take = asyncio.Event()

@@ -3,8 +3,8 @@
 Both ends of a preview can be slow, so each byte that waits here for one of them
 counts for the agent's owner and in the total. At its own mark an account waits
 and nothing is reset; while the total stays above the mark of the relay, the
-account that holds the most loses its streams. The message that uvicorn reads
-ahead for each browser socket is not in the count.
+account that holds the most loses its streams. What uvicorn reads ahead from the
+browser sockets counts only in the total.
 """
 from __future__ import annotations
 
@@ -70,6 +70,9 @@ class Account:
         self.held = 0
         # The part of it on its way to an agent.
         self._for_agents = 0
+        # Browser messages that uvicorn holds. Not in ``held``: they wait while the
+        # account is at its mark, so they must not keep it there.
+        self.read_ahead = 0
         self.requests = 0
         # Header bytes of the requests that have no stream yet.
         self.waiting = 0
@@ -109,6 +112,10 @@ class Account:
         elif was_full and not self.full:
             self._room.set()
         self._return_credit()
+        self._memory.count(self, size)
+
+    def count_read_ahead(self, size: int) -> None:
+        self.read_ahead += size
         self._memory.count(self, size)
 
     def withhold(self, stream: RelayStream) -> None:
@@ -213,11 +220,11 @@ class PreviewMemory:
         self._full_timer = asyncio.get_running_loop().call_later(delay, self._drop_largest)
 
     def _drop_largest(self) -> None:
-        account = max(self._accounts.values(), key=lambda one: one.held)
+        account = max(self._accounts.values(), key=lambda one: one.held + one.read_ahead)
         logger.warning(
             "preview.relay_full held_bytes=%d account_bytes=%d streams=%d",
             self.held,
-            account.held,
+            account.held + account.read_ahead,
             len(account.streams),
         )
         self.relay_full_resets += len(account.streams)

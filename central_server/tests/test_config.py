@@ -500,11 +500,11 @@ def test_the_new_account_budget_of_previews_parses(monkeypatch, raw, expected):
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        (("", "", ""), (64 * 1024**2, 1024**3, 16)),
-        (("33554432", "2147483648", "4"), (32 * 1024**2, 2 * 1024**3, 4)),
+        (("", "", ""), (32 * 1024**2, 1024**3, 16)),
+        (("67108864", "2147483648", "4"), (64 * 1024**2, 2 * 1024**3, 4)),
         # One message of 16 MiB always fits, and 0 does not turn a limit off.
         (("0", "1", "0"), (16 * 1024**2, 16 * 1024**2, 1)),
-        (("64M", "-1", "1e3"), (64 * 1024**2, 1024**3, 16)),
+        (("64M", "-1", "1e3"), (32 * 1024**2, 1024**3, 16)),
     ],
     ids=["defaults", "set", "below the floor", "not a number"],
 )
