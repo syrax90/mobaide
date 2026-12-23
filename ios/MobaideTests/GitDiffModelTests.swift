@@ -41,7 +41,7 @@ final class GitDiffModelTests: XCTestCase {
 
         await model.load()
 
-        XCTAssertEqual(requestURLs, ["\(diffURL)?path=src%2Fnew%20name.py&scope=staged&context=3&orig_path=src%2Fold.py"])
+        XCTAssertEqual(requestURLs, ["\(diffURL)?context=3&orig_path=src%2Fold.py&path=src%2Fnew%20name.py&scope=staged"])
         guard case .ready(let diff, let rows, let metrics) = model.state else {
             return XCTFail("expected ready, got \(model.state)")
         }
@@ -63,7 +63,7 @@ final class GitDiffModelTests: XCTestCase {
         StubURLProtocol.enqueue(status: 200, body: try fixtureBody("text_modified"))
         await model.load()
 
-        XCTAssertEqual(requestURLs, ["\(diffURL)?path=src%2Fa.py&scope=unstaged&context=5000"])
+        XCTAssertEqual(requestURLs, ["\(diffURL)?context=5000&path=src%2Fa.py&scope=unstaged"])
     }
 
     func testRetryBumpsTheLoadKeyWithoutTouchingTheContext() {

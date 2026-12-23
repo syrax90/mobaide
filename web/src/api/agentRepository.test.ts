@@ -32,7 +32,7 @@ afterEach(() => {
 const noContent = (): Response => new Response(null, { status: 204 });
 
 describe('deleteAgent', () => {
-  it('sends no query for a plain remove', async () => {
+  it('removes the agent from the account only: no query asks the relay to uninstall', async () => {
     relay.results.push({ response: noContent() });
 
     await deleteAgent('agent-1');
@@ -45,19 +45,9 @@ describe('deleteAgent', () => {
       },
     ]);
   });
-
-  it('asks the relay to uninstall when requested', async () => {
-    relay.results.push({ response: noContent() });
-
-    await deleteAgent('agent-1', true);
-
-    expect(relay.calls[0]?.options).toEqual({
-      params: { path: { agent_id: 'agent-1' }, query: { uninstall: true } },
-    });
-  });
 });
 
-describe('listAgents supportsUninstall', () => {
+describe('listAgents supportsDeviceOrders', () => {
   const summary = (agentId: string, extra: Record<string, unknown>) => ({
     agent_id: agentId,
     name: agentId,
@@ -70,7 +60,7 @@ describe('listAgents supportsUninstall', () => {
   it('maps the flag and defaults it to false when the relay omits it', async () => {
     relay.results.push({
       data: [
-        summary('capable', { supports_uninstall: true }),
+        summary('capable', { supports_device_orders: true }),
         summary('older', {}),
       ],
       response: new Response(null, { status: 200 }),
@@ -79,7 +69,7 @@ describe('listAgents supportsUninstall', () => {
     const agents = await listAgents();
 
     expect(
-      Object.fromEntries(agents.map((agent) => [agent.agentId, agent.supportsUninstall])),
+      Object.fromEntries(agents.map((agent) => [agent.agentId, agent.supportsDeviceOrders])),
     ).toEqual({ capable: true, older: false });
   });
 });

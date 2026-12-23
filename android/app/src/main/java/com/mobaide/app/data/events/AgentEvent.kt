@@ -171,8 +171,6 @@ data class AgentStatusChangedPayload(
     val agent_id: String,
     val online: Boolean,
     val agent_protocol_version: Int? = null,
-    /** Absent from an older relay: the cached value then stays. */
-    val strict_mode: Boolean? = null,
 )
 
 @Serializable

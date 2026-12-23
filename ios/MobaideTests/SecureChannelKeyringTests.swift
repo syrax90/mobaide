@@ -39,8 +39,8 @@ private final class FaultyKeychainStore: KeychainStoring, @unchecked Sendable {
     func update(_ data: Data, forKey key: String) -> Bool { !locked && items.update(data, forKey: key) }
 }
 
-/// `SecureChannelKeyring` answers "secure, plaintext or none" for each agent.
-/// Plaintext is the answer only when the keys were read and no account on this
+/// `SecureChannelKeyring` answers "secure" or "blocked" for each agent. "Not
+/// enrolled" is the reason only when the keys were read and no account on this
 /// device has a pinned key for the agent. Every key is made at run time.
 final class SecureChannelKeyringTests: XCTestCase {
     private let user = "user-1"
@@ -69,7 +69,6 @@ final class SecureChannelKeyringTests: XCTestCase {
     /// A text for each answer, so that a test can compare it.
     private func answer(_ access: SecureChannelAccess) -> String {
         switch access {
-        case .plaintext: "plaintext"
         case .secure: "secure"
         case .blocked(let block): "blocked: \(block)"
         }
@@ -82,10 +81,10 @@ final class SecureChannelKeyringTests: XCTestCase {
         return key
     }
 
-    func testAnAgentWithNoPinUsesPlaintextAndALookupMakesNoKey() throws {
+    func testAnAgentWithNoPinIsBlockedAndALookupMakesNoKey() throws {
         let keyring = keyring()
 
-        XCTAssertEqual(answer(keyring.access(agentId: agent)), "plaintext")
+        XCTAssertEqual(answer(keyring.access(agentId: agent)), "blocked: notEnrolled")
         XCTAssertNil(try keyring.existingDeviceKey(userId: user))
     }
 
@@ -99,16 +98,16 @@ final class SecureChannelKeyringTests: XCTestCase {
         XCTAssertEqual(pinned, key)
         XCTAssertEqual(deviceKey.publicKey, try keyring.existingDeviceKey(userId: user)?.publicKey)
         XCTAssertEqual(try keyring.pinnedAgentKeys(), [agent: key])
-        XCTAssertEqual(answer(keyring.access(agentId: "agent-2")), "plaintext")
+        XCTAssertEqual(answer(keyring.access(agentId: "agent-2")), "blocked: notEnrolled")
     }
 
-    func testAPinOfAnotherAccountOnThisDeviceForbidsPlaintext() throws {
+    func testAPinOfAnotherAccountOnThisDeviceIsItsOwnReason() throws {
         let keyring = keyring()
         _ = try pin(keyring, userId: otherUser, agentId: agent)
 
         XCTAssertEqual(answer(keyring.access(agentId: agent)), "blocked: otherAccount")
         XCTAssertEqual(try keyring.agentsPinnedByOtherAccounts(), [agent])
-        XCTAssertEqual(answer(keyring.access(agentId: "agent-2")), "plaintext")
+        XCTAssertEqual(answer(keyring.access(agentId: "agent-2")), "blocked: notEnrolled")
     }
 
     func testAKeychainThatCannotBeReadBlocksEveryAgentAndMakesNoKey() throws {
@@ -153,10 +152,10 @@ final class SecureChannelKeyringTests: XCTestCase {
 
         keyring.beginEnrolment(agentId: agent)
         XCTAssertEqual(answer(keyring.access(agentId: agent)), "blocked: enrolling")
-        XCTAssertEqual(answer(keyring.access(agentId: "agent-2")), "plaintext")
+        XCTAssertEqual(answer(keyring.access(agentId: "agent-2")), "blocked: notEnrolled")
 
         keyring.endEnrolment(agentId: agent)
-        XCTAssertEqual(answer(keyring.access(agentId: agent)), "plaintext")
+        XCTAssertEqual(answer(keyring.access(agentId: agent)), "blocked: notEnrolled")
     }
 
     func testADifferentKeyReplacesAPinOnlyWhenTheUserConfirmed() throws {
@@ -171,7 +170,7 @@ final class SecureChannelKeyringTests: XCTestCase {
         XCTAssertEqual(try keyring.pinnedAgentKey(userId: user, agentId: agent), second)
     }
 
-    func testASignOutDeletesTheKeysOfThatAccountAndItsHoldOnPlaintext() throws {
+    func testASignOutDeletesTheKeysOfThatAccountAndItsHoldOnTheAgent() throws {
         let keyring = keyring()
         _ = try pin(keyring, userId: user, agentId: agent)
         XCTAssertTrue(keyring.ensureDeviceKey(userId: otherUser))
@@ -182,7 +181,7 @@ final class SecureChannelKeyringTests: XCTestCase {
         XCTAssertNil(try keyring.pinnedAgentKey(userId: user, agentId: agent))
         XCTAssertNotNil(try keyring.existingDeviceKey(userId: otherUser))
         signIn(otherUser)
-        XCTAssertEqual(answer(keyring.access(agentId: agent)), "plaintext")
+        XCTAssertEqual(answer(keyring.access(agentId: agent)), "blocked: notEnrolled")
     }
 
     func testADeleteThatDidNotHoldFinishesBeforeAnyKeyIsUsedAgain() throws {
@@ -198,7 +197,7 @@ final class SecureChannelKeyringTests: XCTestCase {
         // The next start of the app, with a keychain that deletes again.
         keychain.keepsItems = false
         let next = keyring()
-        XCTAssertEqual(answer(next.access(agentId: agent)), "plaintext")
+        XCTAssertEqual(answer(next.access(agentId: agent)), "blocked: notEnrolled")
         XCTAssertTrue(next.ensureDeviceKey(userId: user))
         XCTAssertNotEqual(try next.existingDeviceKey(userId: user)?.publicKey, oldDeviceKey)
     }
@@ -214,14 +213,14 @@ final class SecureChannelKeyringTests: XCTestCase {
 
         for _ in 0..<5 {
             XCTAssertEqual(answer(keyring.access(agentId: agent)), "secure")
-            XCTAssertEqual(answer(keyring.access(agentId: "agent-2")), "plaintext")
+            XCTAssertEqual(answer(keyring.access(agentId: "agent-2")), "blocked: notEnrolled")
         }
         XCTAssertEqual(keychain.readCount, reads)
 
         try keyring.pinAgentKey(agentKey(), userId: user, agentId: "agent-2", replacing: false)
         XCTAssertEqual(answer(keyring.access(agentId: "agent-2")), "secure")
         keyring.deleteAccount(userId: user)
-        XCTAssertEqual(answer(keyring.access(agentId: agent)), "plaintext")
+        XCTAssertEqual(answer(keyring.access(agentId: agent)), "blocked: notEnrolled")
 
         signIn(otherUser)
         _ = try pin(keyring, userId: user, agentId: agent)

@@ -13,6 +13,7 @@ import { useLayoutEffect } from 'react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubLocalStorage } from '../../../test/localStorageStub';
+import type { CustomAgentType } from '../../../api/customAgentTypeRepository';
 import type { WorkspaceInfo } from '../../../api/workspaceRepository';
 import type { CreateSessionRequest } from '../../../api/sessionRepository';
 import type { WorktreeBases } from '../../../api/gitRepository';
@@ -77,12 +78,27 @@ vi.mock('../../../api/sessionRepository', async (importOriginal) => {
   };
 });
 
+/** The custom agent types that the computer keeps, and whether its Mobaide keeps any. */
+const custom = vi.hoisted((): { local: boolean; types: CustomAgentType[]; reads: string[] } => ({
+  local: false,
+  types: [],
+  reads: [],
+}));
+
+vi.mock('../../../api/customAgentTypeRepository', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../api/customAgentTypeRepository')>()),
+  listAgentCustomAgentTypes: (agentId: string) => {
+    custom.reads.push(agentId);
+    return Promise.resolve({ types: custom.types });
+  },
+}));
+
 // Parsed through the real schema so the mode cards read it exactly as they read
 // a live probe; Claude and OpenCode reported present keep their config steps
 // reachable.
 vi.mock('../../../api/agentCapabilities', async () => {
   const { agentVersionSchema } = await import('../../../protocol/dto/agentVersion');
-  const info = agentVersionSchema.parse({
+  const info = () => agentVersionSchema.parse({
     name: 'agent-1',
     server_version: '1.0.0',
     protocol_versions: [8],
@@ -90,9 +106,10 @@ vi.mock('../../../api/agentCapabilities', async () => {
     capabilities: {
       cli: { claude: { available: true }, opencode: { available: true } },
       git: { worktree_base: true },
+      ...(custom.local ? { custom_agent_types: { local: true } } : {}),
     },
   });
-  return { fetchAgentCapabilities: () => Promise.resolve(info) };
+  return { fetchAgentCapabilities: () => Promise.resolve(info()) };
 });
 
 vi.mock('../../../api/gitRepository', async (importOriginal) => {
@@ -102,11 +119,6 @@ vi.mock('../../../api/gitRepository', async (importOriginal) => {
     listWorktreeBases: (_agentId: string, workspaceName: string, refresh = false) =>
       api.worktreeBases(refresh, workspaceName),
   };
-});
-
-vi.mock('../../../api/customAgentTypeRepository', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../api/customAgentTypeRepository')>();
-  return { ...actual, listCustomAgentTypes: () => Promise.resolve([]) };
 });
 
 vi.mock('../../../api/sessionModeOrderRepository', () => ({
@@ -254,6 +266,9 @@ beforeEach(() => {
   api.create = () => Promise.resolve(session('s-new'));
   api.worktreeBases = () => Promise.reject(new Error('listWorktreeBases is not stubbed'));
   visited.length = 0;
+  custom.local = false;
+  custom.types = [];
+  custom.reads.length = 0;
   // setState writes back through the persist middleware, so reset the
   // in-memory singleton first and clear storage after.
   useLaunchPrefsStore.setState(NO_PREFS);
@@ -726,6 +741,40 @@ describe('NewSession OpenCode provider sign-in', () => {
     expect(api.requests[1]).toEqual(SIGN_IN);
     expect(useLaunchPrefsStore.getState().opencode).toBeNull();
     expect(persistedPrefs().opencode ?? null).toBeNull();
+  });
+});
+
+describe('NewSession custom agent types', () => {
+  const addCard = (): HTMLElement => screen.getByRole('button', { name: /^Add custom agent/ });
+
+  it("shows the types of the computer's own list and lets the user add one", async () => {
+    custom.local = true;
+    custom.types = [
+      { id: 'ab12cd34ef56', name: 'Aider', command: 'aider', createdAt: 'c', updatedAt: 'u' },
+    ];
+    await renderWizard('?step=mode&workspace=alpha');
+
+    expect(await screen.findByRole('button', { name: /^Aider/ })).toBeInTheDocument();
+    expect(custom.reads).toEqual(['agent-1']);
+    expect(addCard()).toHaveAttribute('aria-disabled', 'false');
+    expect(addCard()).toHaveAccessibleDescription('Name + launch command, saved on this computer');
+
+    fireEvent.click(addCard());
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('asks for an update of a computer that keeps no list, and reads no list for it', async () => {
+    await renderWizard('?step=mode&workspace=alpha');
+
+    await waitFor(() => {
+      expect(addCard()).toHaveAttribute('aria-disabled', 'true');
+    });
+    expect(addCard()).toHaveAccessibleDescription(
+      'Update Mobaide on this computer to use custom agent types.',
+    );
+    fireEvent.click(addCard());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(custom.reads).toEqual([]);
   });
 });
 

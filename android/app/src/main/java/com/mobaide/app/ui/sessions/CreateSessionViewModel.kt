@@ -17,6 +17,7 @@ import com.mobaide.app.data.local.PiLaunchPrefs
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.securechannel.SecureRequestInterceptor
+import com.mobaide.app.data.securechannel.isEncryptionRefusal
 import com.mobaide.app.data.network.dto.AUTO_SCAN_SOURCE_GITHUB
 import com.mobaide.app.data.network.dto.AUTO_SCAN_SOURCE_LINEAR
 import com.mobaide.app.data.network.dto.AUTO_SCAN_UI_CHAT
@@ -113,7 +114,7 @@ enum class CreateSessionStep { WorkspaceSelect, ModePick, StandardConfig, CodexC
 
 /**
  * Mode-picker selection. The built-in modes are singletons; [Custom] carries
- * the server id of an account-scoped custom agent type (stable across rename,
+ * the id of a custom agent type of the computer (stable across rename,
  * so a selection survives a concurrent edit).
  */
 sealed interface CreateSessionMode {
@@ -399,9 +400,8 @@ data class CreateSessionUiState(
     val codexApiKeyVisible: Boolean = false,
     val codexLoginSubmitting: Boolean = false,
     val codexLoginError: String? = null,
-    // Account-scoped custom agent types rendered as extra mode-picker cards.
-    // The repository cache is the source of truth; UserEventBus keeps it in
-    // sync across devices via custom_type.* events.
+    // The custom agent types that the connected computer keeps, rendered as
+    // extra mode-picker cards. The repository cache is the source of truth.
     val customTypes: List<CustomAgentTypeDto> = emptyList(),
     // The account's mode-picker order (mode ids), synced through
     // CustomAgentTypesRepository; empty = default order.
@@ -411,12 +411,9 @@ data class CreateSessionUiState(
     val typeEditorSaving: Boolean = false,
     val deleteTypeTarget: CustomAgentTypeDto? = null,
     val deleteTypeInFlight: Boolean = false,
-    // The connected computer keeps its own custom agent types: [customTypes]
-    // is its list, and the editor and the delete act on it, not on the account.
-    val computerTypes: Boolean = false,
+    // The Mobaide on the connected computer is too old to keep custom agent types.
+    val customTypesNeedUpdate: Boolean = false,
     val computerName: String = "",
-    // The computer keeps its own list, has no type yet, and the account list has some: say to add them again.
-    val addTypesAgainHint: Boolean = false,
 )
 
 /** The mode-picker cards, built-in and custom, in the account's order. */
@@ -1124,21 +1121,10 @@ class CreateSessionViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            // The agent list can load after the type lists, so the name follows it too.
-            val agentName = agentRepository.observeAgents().map { agents ->
+            agentRepository.observeAgents().map { agents ->
                 agents.firstOrNull { it.agent_id == tokenStore.getAgentId() }?.name?.takeIf { it.isNotBlank() }
                     ?: DEFAULT_AGENT_NAME
-            }
-            combine(
-                computerCustomTypes.state,
-                agentName,
-                customAgentTypesRepository.observeAccountTypes(),
-            ) { computer, name, accountTypes ->
-                val onComputer = computer != null && computer.agentId == tokenStore.getAgentId()
-                Triple(onComputer, name, onComputer && computer?.types.isNullOrEmpty() && accountTypes.isNotEmpty())
-            }.collect { (onComputer, name, hint) ->
-                _uiState.update { it.copy(computerTypes = onComputer, computerName = name, addTypesAgainHint = hint) }
-            }
+            }.collect { name -> _uiState.update { it.copy(computerName = name) } }
         }
 
         viewModelScope.launch {
@@ -1151,11 +1137,6 @@ class CreateSessionViewModel @Inject constructor(
             // Best-effort cold-start seed: the connect-time reconcile in
             // UserEventBus owns steady-state freshness, but this screen can
             // mount before the user-events socket connects.
-            try {
-                customAgentTypesRepository.refreshTypes()
-            } catch (_: Exception) {
-                // The picker just shows no custom cards until a refresh lands.
-            }
             try {
                 customAgentTypesRepository.refreshModeOrder()
             } catch (_: Exception) {
@@ -1189,7 +1170,11 @@ class CreateSessionViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         isLoadingWorkspaces = false,
-                        error = "Failed to load workspaces: ${errorText(e, e.message ?: "unknown error")}",
+                        error = if (isEncryptionRefusal(e)) {
+                            it.error
+                        } else {
+                            "Failed to load workspaces: ${errorText(e, e.message ?: "unknown error")}"
+                        },
                     )
                 }
             }
@@ -1543,6 +1528,7 @@ class CreateSessionViewModel @Inject constructor(
                 ensureBaseBranches()
                 val typesLocal = version.customAgentTypesLocal()
                 computerCustomTypes.applyCapability(typesLocal)
+                _uiState.update { it.copy(customTypesNeedUpdate = !typesLocal) }
                 if (typesLocal) refreshComputerTypes()
                 // The step can open before the probe answers; its templates
                 // need the capability, so they load once it arrives.
@@ -3164,15 +3150,13 @@ class CreateSessionViewModel @Inject constructor(
             _uiState.update { it.copy(typeEditorSaving = true, typeEditorError = null) }
             try {
                 val target = editor.target
-                val onComputer = _uiState.value.computerTypes
-                when {
-                    target == null && onComputer -> computerCustomTypes.create(trimmedName, trimmedCommand)
-                    target == null -> customAgentTypesRepository.createType(trimmedName, trimmedCommand)
+                if (target == null) {
+                    computerCustomTypes.create(trimmedName, trimmedCommand)
+                } else {
                     // Both fields are always sent: the server treats an
                     // unchanged value as fine, while `{}` is a 422 — this
                     // avoids dirty-tracking without hitting that edge.
-                    onComputer -> computerCustomTypes.update(target.id, trimmedName, trimmedCommand)
-                    else -> customAgentTypesRepository.updateType(target.id, trimmedName, trimmedCommand)
+                    computerCustomTypes.update(target.id, trimmedName, trimmedCommand)
                 }
                 // Completion is scoped to the editor this save started from:
                 // if the sheet was dismissed and reopened for another target
@@ -3212,38 +3196,22 @@ class CreateSessionViewModel @Inject constructor(
     fun dismissDeleteType() = _uiState.update { it.copy(deleteTypeTarget = null) }
 
     /**
-     * Pessimistic delete. On the account list it is destructive (the server
-     * cascades the type's saved shortcuts), and a 403 means the type is
-     * already gone elsewhere. On a computer that keeps its own list only that
-     * computer loses the type, the shortcuts stay, and a 404 means it is gone.
-     * Both "gone" answers count as success and reconcile via refresh.
+     * Pessimistic delete, on the connected computer only: another computer can
+     * have a type with the same ID, so the saved shortcuts stay. A 404 means
+     * that the type is already gone.
      */
     fun confirmDeleteType() {
         val target = _uiState.value.deleteTypeTarget ?: return
         if (_uiState.value.deleteTypeInFlight) return
-        val onComputer = _uiState.value.computerTypes
         viewModelScope.launch {
             _uiState.update { it.copy(deleteTypeInFlight = true) }
             try {
-                if (onComputer) {
-                    computerCustomTypes.delete(target.id)
-                } else {
-                    customAgentTypesRepository.deleteType(target.id)
-                }
+                computerCustomTypes.delete(target.id)
                 _uiState.update { it.copy(deleteTypeTarget = null, deleteTypeInFlight = false) }
             } catch (e: Exception) {
-                if (onComputer && e is ApiException && e.code == 404) {
+                if (e is ApiException && e.code == 404) {
                     _uiState.update { it.copy(deleteTypeTarget = null, deleteTypeInFlight = false) }
                     refreshComputerTypes()
-                } else if (e is ApiException && e.code == 403) {
-                    _uiState.update { it.copy(deleteTypeTarget = null, deleteTypeInFlight = false) }
-                    try {
-                        customAgentTypesRepository.refreshTypes()
-                    } catch (_: Exception) {
-                        // The custom_type.deleted event already removed it for
-                        // the common case; a failed reconcile self-heals on the
-                        // next connect.
-                    }
                 } else {
                     _uiState.update {
                         it.copy(
@@ -3256,7 +3224,7 @@ class CreateSessionViewModel @Inject constructor(
         }
     }
 
-    /** Reads the list of a computer that keeps its own types. */
+    /** Reads the custom agent types of the connected computer. */
     private fun refreshComputerTypes() {
         viewModelScope.launch {
             try {
@@ -3347,23 +3315,12 @@ class CreateSessionViewModel @Inject constructor(
                             error = "$detail. Choose Terminal under Open sessions in to use the classic terminal.",
                         )
                     }
-                } else if (e is ApiException && isAgentUpdateRequired(e.errorBody)) {
-                    // Relay-side gate: the agent's live tunnel negotiated a
-                    // protocol too old to launch custom agent types.
-                    _uiState.update {
-                        it.copy(
-                            submitting = false,
-                            error = "Update your agent to launch custom agent types",
-                        )
-                    }
                 } else if (
                     e is ApiException && e.code == 400 &&
                     request.cli?.startsWith("custom_") == true &&
                     extractDetail(e.errorBody) == SecureRequestInterceptor.CUSTOM_TYPE_DETAIL
                 ) {
-                    // The computer is encrypted: on the secure channel the relay
-                    // cannot hand over the type's launch command yet. The type
-                    // stays in the list; only this launch is refused.
+                    // An agent from before custom agent types on the computer.
                     _uiState.update {
                         it.copy(submitting = false, error = SecureRequestInterceptor.CUSTOM_TYPE_DETAIL)
                     }
@@ -3374,23 +3331,15 @@ class CreateSessionViewModel @Inject constructor(
                 ) {
                     // The type was deleted between rendering the card and the
                     // launch — refresh so the stale card disappears. Keyed on
-                    // the relay's exact detail string, not the status alone: a
+                    // the agent's exact detail string, not the status alone: a
                     // custom launch can also 404 for a concurrently-deleted
                     // workspace (agent-side "Workspace 'X' not found"), which must
-                    // fall through to the generic message below. If the relay
+                    // fall through to the generic message below. If the agent's
                     // string ever changes this degrades to the generic path.
                     _uiState.update {
                         it.copy(submitting = false, error = "This agent type was deleted")
                     }
-                    if (_uiState.value.computerTypes) {
-                        refreshComputerTypes()
-                    } else {
-                        try {
-                            customAgentTypesRepository.refreshTypes()
-                        } catch (_: Exception) {
-                            // Reconciled on the next user-events connect instead.
-                        }
-                    }
+                    refreshComputerTypes()
                 } else {
                     // The agent's own reason, not the raw HTTP body.
                     val reason = (e as? ApiException)?.let { extractDetail(it.errorBody) } ?: e.message
@@ -3429,16 +3378,6 @@ class CreateSessionViewModel @Inject constructor(
 
     private fun chatUnavailableDetail(body: String): String? =
         chatUnavailableBody(body)?.get("detail")?.jsonPrimitive?.contentOrNull
-
-    /**
-     * True when an error body carries the `agent_update_required` marker the
-     * relay sends (409, top-level) for custom-type launches against an agent
-     * whose tunnel negotiated protocol < 7.
-     */
-    private fun isAgentUpdateRequired(body: String): Boolean = runCatching {
-        Json.parseToJsonElement(body)
-            .jsonObject["agent_update_required"]?.jsonPrimitive?.booleanOrNull == true
-    }.getOrDefault(false)
 
     /** Login-failure text that never echoes the submitted key (the agent already
      *  sanitizes its `detail`). */

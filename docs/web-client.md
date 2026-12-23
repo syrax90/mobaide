@@ -105,19 +105,18 @@ web/
 
 ## Typed API layer — two schemas by design
 
-The relay's `/proxy/{agent_id}/{path:path}` catch-all
-(`central_server/central_server/relay/mobile_proxy.py`) forwards arbitrary
-REST requests to the paired agent and is untyped in the central-server
-schema (no `response_model`). The proxied session/workspace/git surface is
-typed only by the **agent's** own OpenAPI schema. The web client therefore
-carries two generated type sets and two clients:
+The session/workspace/git surface is the agent's own REST API. The relay's
+schema does not type it: only the **agent's** own OpenAPI schema does. The web
+client therefore carries two generated type sets and two clients:
 
 - **Relay axis** — `openapi/central-server.json` →
   `src/api/generated/central-server.ts` → `relayClient` (base URL `/`,
   same-origin).
 - **Agent axis** — `openapi/agent.json` → `src/api/generated/agent.ts` →
-  `createAgentClient(agentId)` (base URL `/proxy/<agentId>`; the relay
-  strips the prefix, so agent-schema paths resolve beneath it).
+  `createAgentClient(agentId)` (base URL `/proxy/<agentId>`). This address is
+  internal: the transport takes the agent and the path from it and sends the call
+  on the [secure channel](#secure-channel). No request goes to the relay's
+  `/proxy` route.
 
 The two axes authenticate differently, mirroring the Android split
 (`CentralAuthInterceptor` vs `AuthInterceptor`): the relay's `get_mobile_user`
@@ -246,10 +245,10 @@ promotes integer literals beyond 2^53 to `bigint` via the ES2026 `JSON.parse`
 source-access reviver. Runtimes without source access degrade only above 2^53.
 
 **Event → Query bridge.** Refresh-on-connect invalidates agents / templates /
-custom types on the user channel and workspaces on an agent channel. Web dropped
-saved shortcuts entirely, so it neither subscribes to `shortcut.*` nor needs the
-`custom_type.deleted` cascade. Per event the default policy is
-`invalidateQueries`, never a hand-applied delta. Payloads are schema-validated
+the mode order on the user channel, and workspaces and custom types on an agent
+channel. Web dropped saved shortcuts entirely, so it does not subscribe to
+`shortcut.*`. Per event the default policy is `invalidateQueries`, never a
+hand-applied delta. Payloads are schema-validated
 before anything is written, and dropped rather than thrown on failure — this
 runs inside the socket's listener loop.
 
@@ -508,9 +507,9 @@ returns to the list; its monitor screen is WEB-10. Agents with `capabilities.aut
 
 ## Agents and pairing (WEB-08)
 
-Three routes: `/agents` (guarded, in the app shell) lists and manages
-agents; `/pair` completes a pairing from a code printed elsewhere; the
-guarded `/agents/pair` (WEB-12) mints one instead.
+Routes: `/agents` (guarded, in the app shell) lists and manages
+agents; `/pair` ("Add an agent") completes a pairing from a code printed on
+the computer; `/agents/pair` is an old address that redirects to `/pair`.
 
 ### Pairing phase 1: the `/pair` route
 
@@ -607,25 +606,25 @@ a "Keep waiting" action that restarts the 60 s wait.
 
 ### The `/agents` screen
 
-**`/agents`** is full mobile parity: cards (status dot, name, Online/Offline,
-agent id, version, added, last seen), manual add, re-register, remove (with an
-"Also uninstall Mobaide from this computer" checkbox, on by default, offered
-when the agent advertises `supports_uninstall`, which only agents of protocol
-version 8 do), and the install-commands
-panel. The agent id and version are web-only card fields, because a browser is
-the first client that can hold several agents at once. The per-OS `.env` table
-and the install one-liners are byte-identical to `AgentCredentialsSheet` on both
-mobile clients, and are deliberately not OS-detected — the host is a different
-machine from the browser.
+**`/agents`** shows a card for each computer (status dot, name, Online/Offline,
+agent id, version, added, last seen, encryption state), with "Pair again" and
+remove. The agent id and version are web-only card fields, because a browser is
+the first client that can hold several agents at once. The install one-liners
+are the same on both mobile clients, and are deliberately not OS-detected — the
+host is a different machine from the browser. No screen creates an agent by hand
+or shows an agent token.
+
+A browser cannot uninstall Mobaide from a computer. The remove question says
+that the agent only leaves the account, and names `mobaide-agent uninstall`.
 
 #### First-run empty state
 
-**The first-run empty state** (`AgentsEmptyState`) is the web arm of Android
-and iOS `EmptyAgentsState`: install first, pair second, escape hatches last.
-Mobile's step 2 is "scan the QR"; a browser has no camera, so the web
-equivalent is the two lines `pairing_qr.write_pairing_hints` prints *under* that
-QR — the `MOBA2|…` payload (`MOBA1|…` from an older agent) and the `/pair#…` link — which is why web's steps 2
-and 3 are alternatives rather than a sequence.
+**The first-run empty state** (`AgentsEmptyState`) and the `/pair` page
+("Add an agent") show the same guide, `AddAgentGuide`: install, show the code
+with `mobaide-agent show-qr`, paste the link or the code. Mobile's last step is
+"scan the QR"; a browser has no camera, so the web equivalent is the two lines
+`pairing_qr.write_pairing_hints` prints *under* that QR — the `MOBA2|…` payload
+(`MOBA1|…` from an older agent) and the `/pair#…` link.
 
 Three divergences from mobile, all platform-convention: the install one-liners
 render inline rather than behind a bottom sheet; the guide quotes an example of
@@ -645,9 +644,8 @@ the browser.
   derivable here, because the SPA reaches the relay same-origin through a proxy
   (`baseUrl: '/'`).
 
-While the guide is up the flat four-button row is suppressed. The sessions and
-workspaces "No agents yet" lines point at `/agents` rather than `/pair`, because
-an account with nothing paired has no code to paste yet.
+The sessions and workspaces "No agents yet" lines point at `/agents` rather than
+`/pair`, because an account with nothing paired has no code to paste yet.
 
 #### Guide paste-box hand-off
 
@@ -665,51 +663,33 @@ effect would scrub the fragment without the `sessionStorage` write landing, so
 `Pair` also holds the payload in a `handoffRef` and prefers that on read;
 `sessionStorage` stays the arm that survives the sign-out bounce.
 
-#### Removing an agent and the credentials panel
+#### Removing an agent
 
 Removing an agent calls `clearAgentToken(agentId)`, never
 `sessionStore.agentDisconnect()`, which clears *every* agent's tokens; it also
 drops the agent's events channel, its `mobaide-agent` / `mobaide-sessions`
 entries and its `recent_custom_paths::<agentId>` bucket.
 
-The credentials panel is an inline panel rather than a `<dialog>` so no Escape
-handler or backdrop can dismiss the one and only showing of a token. Android's
-`EXTRA_IS_SENSITIVE` clipboard flag has no browser equivalent, so a copied token
-lands in ordinary clipboard history; that is why the panel points at pairing
-instead.
+"Pair again" names `mobaide-agent re-pair`, which gives the agent a new token and
+keeps its agent ID, then opens `/pair`.
 
-### Pairing phase 2 route
+### Secure channel
 
-**Pairing phase 2 (WEB-12).** `/agents/pair` (`PairHost`) is guarded, unlike
-`/pair`: minting a code needs a session, and there is no URL payload for a
-bounce through sign-in to drop. It mints a code from
-`POST /api/pairing/device-code`, polls `GET .../device-code/{id}` for the
-agent's redeem, and confirms through `POST .../confirm` — the same completion
-path `/pair`'s claim uses. Leaving the page with an open request cancels it,
-as the Cancel button does, so the code can no longer be redeemed or confirmed.
-An agent that already waits on its WebSocket still waits until the nonce's
-deadline (see [qr-pairing.md](qr-pairing.md#cancelling)). An agent of protocol
-version 9 takes no typed code, so this route works only with older agents.
-See [qr-pairing.md](qr-pairing.md) for the protocol
-and the account-level `trust_key_fp` pin.
-
-### Secure channel (proto-v8)
-
-Every agent connection and agent API call for a computer with a pinned key goes through the secure channel. PROTOCOL.md "proto-v8" is the contract.
+Every agent connection and agent API call goes through the secure channel. A browser without a pinned key for a computer is not enrolled there: it opens nothing, and each screen that needs the computer shows the two ways in (an approval from a phone, or `mobaide-agent devices add`). `/proxy/{agentId}` is only the internal base address of the typed client. PROTOCOL.md "proto-v9" and "proto-v8" are the contract.
 
 | Module | Role |
 |---|---|
 | `src/securechannel/install.ts` | Called from `main.tsx` before the session loads; binds the key store and the agent API transport. |
 | `keyStore.ts`, `runtime.ts` | One device key per account (non-extractable, in IndexedDB), the pinned agent keys, and the route rules for each agent. A new device key counts as stored only when the browser reads it back and it still works. Safari 26 and 27 cannot read back a stored X25519 key ([WebKit bug 312279](https://bugs.webkit.org/show_bug.cgi?id=312279)): there the key is stored encrypted with a non-extractable AES-GCM key. |
 | `noiseIk.ts`, `secureChannel.ts`, `secureSocket.ts` | The Noise handshake, the records, and a secure socket shaped like a WebSocket. |
-| `secureConnect.ts` | The one place that picks the plaintext route, the secure route, or no connection. |
-| `requestChannel.ts`, `requestTransport.ts` | Agent API calls on the request channel, with the same status codes as the proxy route. |
+| `secureConnect.ts` | The one place that opens a connection to an agent: the secure route, or a wait until this browser has a key for the agent. |
+| `requestChannel.ts`, `requestTransport.ts` | Agent API calls on the request channel. A call to an agent without a key ends in the app with `503` and the reason. |
+| `refusals.ts` | Finds the queries that such a `503` ended, so that they run again when the computer takes this browser. |
 | `enrol.ts`, `routes/pair/enrolmentCheck.ts` | Enrolment from a `MOBA2` code; an enrolment code must name an agent of the signed-in account. |
-| `encryptionState.ts`, `encryptionCopy.ts`, `routes/agents/AgentEncryption.tsx` | The state of each computer ("Encrypted" with its fingerprint, "Not encrypted", removed, key changed). |
+| `encryptionState.ts`, `encryptionCopy.ts`, `routes/agents/AgentEncryption.tsx` | The state of each computer ("Encrypted" with its fingerprint, not enrolled, too old, removed, key changed). |
 | `routes/pair/pairPaths.ts` | "Secure this computer" opens `/pair?secure`. That mode shows only the `mobaide-agent devices add` steps. Plain `/pair` shows only the `show-qr` pairing steps. Both modes accept any code. |
 | `securechannel/orders.ts`, `orderQueue.ts`, `orderQueueWatcher.ts`, `deviceManagement.ts` | Device list, remove and "Allow browsers" orders on the request channel, and the persistent queue for orders that got no answer from the agent. |
 | `routes/account/useSignOut.tsx` | The "Sign out" action of the Account and Settings screens. A sign-out deletes the keys of this browser, so it asks first while the account has a pinned computer here. The question names the count of waiting orders. |
-| `securechannel/strictMode.ts` | The strict-mode hint of `GET /api/agents` and `agent.status_changed`: a browser with no pin for such a computer shows "accepts only encrypted devices" and opens no plaintext connection. While a hint holds, it refetches the agent list every 60 s. |
 | `securechannel/enrolmentPrompt.ts`, `routes/agents/EnrolmentPrompt.tsx`, `routes/account/WaitingOrders.tsx` | The one-time "Encrypt this device" prompt (a browser offers the code from `mobaide-agent devices add`), and the "Waiting orders" list of the account Devices screen. |
 | `securechannel/deviceLink.ts`, `linkDevice.ts`, `routes/pair/RequestApproval.tsx` | The new-device side of approval: a `MOBAE` code as QR and text (`src/lib/qrCode.ts`), a poll of the relay link, then open, verify and pin. For a computer that reads approval tickets, the browser stores the ticket next to the pin and brings it in the open request of its requests connection ("Approved by <name>. Connecting…", "Approval received."). `/pair?secure` offers "Approve this browser from your phone" first. The web client cannot approve another device. |
 | `src/protocol/ids.ts` | Checks agent, session and user IDs where they enter. |
@@ -721,7 +701,7 @@ The wire names still say "project" for compatibility: `/api/projects…`, `proje
 Three routes: `/workspaces` (agent-scoped, with the same agent picker and
 `mobaide-agent` selection the sessions list uses),
 `/agents/:agentId/workspaces/:workspaceName/git`, and `/templates`. Workspaces and
-git are agent-axis calls through `/proxy`; templates are central-server ones,
+git are agent-axis calls on the secure channel; templates are central-server ones,
 so the templates screen works while every agent is offline.
 
 ### Workspaces cache and snapshot events

@@ -118,8 +118,6 @@ export interface WebSocketChannelOptions {
   onStateChange?: (name: string, state: ChannelState) => void;
   /** Invoked when the close policy says the cached agent token is stale. */
   onClearAgentToken?: () => void;
-  /** Every close of the current socket, with its code, before the close policy runs. */
-  onClose?: (code: number, reason: string) => void;
   socketFactory?: (url: string) => WebSocketLike;
   scheduler?: Scheduler;
   pageHide?: PageSignal;
@@ -506,7 +504,6 @@ export class WebSocketChannel {
   private handleClose(myGeneration: number, code: number, reason: string): void {
     if (myGeneration !== this.generation) return;
     this.socket = null;
-    this.options.onClose?.(code, reason);
     this.emit({ kind: 'disconnected' });
 
     const openedThisCycle = this.openedThisCycle || this.transportOpenedThisCycle;

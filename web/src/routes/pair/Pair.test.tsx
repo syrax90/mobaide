@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubLocalStorage } from '../../test/localStorageStub';
@@ -42,6 +42,12 @@ vi.mock('../../api/agentRepository', () => ({
   },
 }));
 
+// The approval itself has its own tests; here only its place in the page counts.
+vi.mock('./RequestApproval', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./RequestApproval')>()),
+  RequestApprovalDialog: () => <div role="dialog" aria-label="Get approval" />,
+}));
+
 // Same stand-in as `SessionsScreen.test.tsx`: Node >= 22 defines an
 // experimental global `localStorage` that is undefined without
 // --localstorage-file and shadows jsdom's, so the persisted stores would throw
@@ -52,6 +58,7 @@ stubLocalStorage();
 const { useSessionStore } = await import('../../auth/sessionStore');
 const { useSelectedAgentStore } = await import('../../stores/selectedAgentStore');
 const { useTrustPinStore } = await import('../../stores/trustPinStore');
+const { useSecureChannelStore } = await import('../../securechannel/runtime');
 const { Pair } = await import('./Pair');
 
 const FP = 'f'.repeat(64);
@@ -83,9 +90,7 @@ const agent = (agentId: string, online: boolean): Agent => ({
   lastSeenAt: null,
   agentVersion: null,
   agentProtocolVersion: null,
-  supportsUninstall: false,
   supportsDeviceOrders: false,
-  strictMode: false,
 });
 
 function Probe() {
@@ -131,6 +136,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   focusManager.setFocused(undefined);
+  useSecureChannelStore.setState(useSecureChannelStore.getInitialState(), true);
   client.clear();
   localStorage.clear();
 });
@@ -241,16 +247,42 @@ describe('Pair deep link', () => {
   it('falls through to the paste box when the fragment is not a payload', async () => {
     renderPair('/pair#not-a-payload');
 
-    expect(await screen.findByLabelText('Pairing code')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Pairing code or link')).toBeInTheDocument();
     await waitFor(() => {
       expect(currentLocation()).toBe('/pair');
     });
   });
 });
 
+describe('Pair as "Add an agent"', () => {
+  it('leads with the install command and show-qr, and then the paste box', () => {
+    renderPair();
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Add an agent' })).toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { level: 2 }).map((step) => step.textContent)).toEqual([
+      'Step 1: Install the agent on your computer',
+      'Step 2: Show the pairing code',
+      'Step 3: Paste the link or the code',
+    ]);
+    expect(screen.getByText('mobaide-agent show-qr')).toBeInTheDocument();
+    expect(screen.getByLabelText('Pairing code or link')).toBeInTheDocument();
+  });
+
+  it('takes the printed link as readily as the code', async () => {
+    renderPair();
+
+    fireEvent.change(screen.getByLabelText('Pairing code or link'), {
+      target: { value: `https://app.mobaide.com/pair#${fragmentFor(payload())}` },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+
+    expect(await screen.findByText('Pair this agent?')).toBeInTheDocument();
+  });
+});
+
 describe('Pair paste box', () => {
   const paste = (text: string) => {
-    fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: text } });
+    fireEvent.change(screen.getByLabelText('Pairing code or link'), { target: { value: text } });
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
   };
 
@@ -337,6 +369,39 @@ describe('Pair claim', () => {
 
     expect(await screen.findByText(/paired and online/)).toBeInTheDocument();
     expect(api.claims).toEqual([{ nonce: NONCE, trustKeyFp: FP }]);
+  });
+
+  it('says that this browser has no access after a code that enrols no device', async () => {
+    // A `MOBA1` code names no key, so the computer is in the account and this
+    // browser still opens nothing to it.
+    useSecureChannelStore.setState({ keys: 'ready' });
+
+    await confirmDeepLink();
+
+    expect(
+      await screen.findByRole('heading', {
+        name: /Workstation.* is paired, but this browser has no access to it yet/,
+      }),
+    ).toBeInTheDocument();
+    const notice = screen.getByRole('alert');
+    expect(notice).toHaveTextContent('Approve this browser from a phone');
+    expect(notice).toHaveTextContent('mobaide-agent devices add');
+    expect(screen.queryByRole('link', { name: 'Open sessions' })).toBeNull();
+  });
+
+  it('keeps the approval open on that result when it pins the computer', async () => {
+    useSecureChannelStore.setState({ keys: 'ready' });
+    await confirmDeepLink();
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve from another device' }));
+    expect(screen.getByRole('dialog', { name: 'Get approval' })).toBeInTheDocument();
+
+    act(() => {
+      useSecureChannelStore.setState({ pinned: new Map([['agent-1', 'fingerprint']]) });
+    });
+
+    expect(await screen.findByText(/paired and online/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve from another device' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Get approval' })).toBeInTheDocument();
   });
 
   it('points the sessions list at the agent it just paired', async () => {
@@ -462,7 +527,7 @@ describe('Pair claim', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    expect(await screen.findByLabelText('Pairing code')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Pairing code or link')).toBeInTheDocument();
     expect(api.claims).toEqual([]);
   });
 });

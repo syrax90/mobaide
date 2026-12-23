@@ -73,7 +73,6 @@ enum DeviceApprovalCopy {
 
 enum DeviceLinkCopy {
     static let title = SecureChannelCopy.approveFromDevice
-    static let introAlternative = "Or let a phone of your account that already uses this computer approve this device."
     static let instructions = "On a phone that already uses your computers, open My devices or a computer's "
         + "settings, choose \"Approve a new device\", and scan this code or paste its text."
     static let codeLabel = "Approval code"
@@ -163,7 +162,7 @@ enum SecureDevicesCopy {
     static let removalRemoved = "Removed"
     static let removalWaiting = "Waits until the computer is online. This device sends the order then, "
         + "so keep Mobaide on it."
-    static let removalNotPinned = "Not removed. This device does not use this computer with encryption. "
+    static let removalNotPinned = "Not removed. This device has no access to this computer. "
         + "Remove it in the devices of that computer from a phone that does, "
         + "or run mobaide-agent devices remove on the computer."
     static let removalNotSaved = "Not saved: too many orders wait for your computers."
@@ -187,11 +186,8 @@ enum SecureDevicesCopy {
     static let strictOnTitle = "Turn on encrypted devices only?"
     /// The name of an account device without one, as on the Devices screen.
     static let unnamedDevice = "Unnamed device"
-    static let strictOffTitle = "Turn off encrypted devices only?"
-    static func strictOffMessage(computer: String) -> String {
-        "\(computer) will again accept connections that are not encrypted. "
-            + "The Mobaide server can read them and can send this computer its own requests."
-    }
+    /// A device can turn strict mode on, but not off.
+    static let strictOffAtComputer = "Only the computer can turn it off: run mobaide-agent mode compatible there."
     static let turnOn = "Turn on"
     static let turnOnKeepBrowsers = "Turn on, keep browsers"
     static let checkingDevices = "Checking the devices of your account…"
@@ -247,26 +243,17 @@ enum SecureDevicesCopy {
 /// account, and the line of a pairing result for the other devices.
 enum EnrolmentPromptCopy {
     static let title = "Encrypt this device"
-    static let notEncryptedIntro = "This device reaches these computers without encryption:"
-    static let strictIntro = "These computers accept only encrypted devices and refuse this device:"
+    static let intro = "These computers accept only encrypted devices, and this device has no access to them yet:"
     static let hint = "One approval from your phone covers every computer that the phone uses, "
         + "also a computer that is offline."
-    static let approve = "Approve from your phone"
+    static let approve = SecureChannelCopy.approveFromDevice
     static let code = "Use a code from the computer"
     static let notNow = "Not now"
     static let pairingOtherDevices = "Your other devices need an approval for this computer. "
-        + "On each one, open Mobaide and choose Approve from your phone."
+        + "On each one, open Mobaide and choose Approve from another device."
 
-    static func message(notEncrypted: [String], strict: [String]) -> String {
-        var parts: [String] = []
-        if !notEncrypted.isEmpty {
-            parts.append(notEncryptedIntro + "\n" + notEncrypted.joined(separator: ", "))
-        }
-        if !strict.isEmpty {
-            parts.append(strictIntro + "\n" + strict.joined(separator: ", "))
-        }
-        parts.append(hint)
-        return parts.joined(separator: "\n\n")
+    static func message(computers: [String]) -> String {
+        intro + "\n" + computers.joined(separator: ", ") + "\n\n" + hint
     }
 }
 

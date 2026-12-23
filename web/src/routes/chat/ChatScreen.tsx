@@ -415,11 +415,11 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     ...(state.acp_session_id !== null ? [{ label: 'Session ID', value: state.acp_session_id }] : []),
   ];
 
-  // A computer in strict mode lets in only enrolled devices: the full notice
-  // with its two ways in, as above the session list, instead of the chip.
-  const strictBlock = !closed && !live && block?.strictRequired === true ? block : null;
+  // A computer that this browser has no access to gets the full notice, as
+  // above the session list, instead of the chip.
+  const accessBlock = !closed && !live && block?.noAccess === true ? block : null;
   const overlay =
-    closed || live || strictBlock !== null
+    closed || live || accessBlock !== null
       ? null
       : (block?.message ?? (channelStopped ? 'Disconnected' : 'Reconnecting…'));
 
@@ -489,8 +489,8 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
           </MenuButton>
         </header>
 
-        {strictBlock !== null && (
-          <AgentBlockNotice block={strictBlock} onApproveFromOtherDevice={approval.open} />
+        {accessBlock !== null && (
+          <AgentBlockNotice block={accessBlock} onApproveFromOtherDevice={approval.open} />
         )}
         {approval.dialog}
 

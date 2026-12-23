@@ -1,5 +1,6 @@
-import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test';
-import { json, signIn, stubRelay } from './fixtures';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { FakeAgent, agentVersion, ok } from './fakeAgent';
+import { signIn, stubRelay } from './fixtures';
 
 const AGENT_ID = 'agent-00000001';
 
@@ -54,16 +55,9 @@ const STATUS = {
 };
 
 /** The agent's `GET /api/version` advertising every git mutation and job. */
-const AGENT_VERSION = {
-  name: 'mobaide-agent',
-  server_version: '1.4.0',
-  protocol_versions: [7],
-  min_client_version: 1,
-  capabilities: {
-    git: { changes: true, stage: true, discard: true, commit: true, fetch: true, pull: true, push: true },
-  },
-  latest_agent_version: null,
-};
+const AGENT_VERSION = agentVersion({
+  git: { changes: true, stage: true, discard: true, commit: true, fetch: true, pull: true, push: true },
+});
 
 const JOB_ID = '3f9c2b7e1d4a4c0f9b8e7d6c5a4b3c2d';
 
@@ -85,8 +79,7 @@ function job(over: Record<string, unknown> = {}) {
 }
 
 interface Stub {
-  /** The events socket, once the app opened it; frames go out through it. */
-  events: () => WebSocketRoute;
+  agent: FakeAgent;
   /** Every `POST …/git/push` body the app sent, in order. */
   pushes: unknown[];
 }
@@ -102,37 +95,17 @@ async function stubTerminal(
   snapshot: () => unknown,
 ): Promise<Stub> {
   await stubRelay(page);
-  let socket: WebSocketRoute | null = null;
+  // A PTY that never answers: the header renders regardless.
+  const agent = await FakeAgent.start(page, { agentId: AGENT_ID, sessions: [SESSION_ROW] });
   const pushes: unknown[] = [];
-  await page.route('**/proxy/*/api/sessions', (route) => route.fulfill(json([SESSION_ROW])));
-  // `stubRelay`'s `**/api/version` glob also matches the agent's probe, which
-  // is where `capabilities.git` lives; registered later, this one wins for it.
-  await page.route('**/proxy/*/api/version', (route) => route.fulfill(json(AGENT_VERSION)));
-  await page.route(/\/proxy\/[^/]+\/api\/sessions\/[^/]+\/git\/status(\?.*)?$/, (route) =>
-    route.fulfill(json(STATUS)),
-  );
-  await page.route(/\/proxy\/[^/]+\/api\/sessions\/[^/]+\/git\/push$/, (route) => {
-    pushes.push(route.request().postDataJSON());
-    return route.fulfill(json(started()));
+  agent.on('GET', '/api/version', () => ok(AGENT_VERSION));
+  agent.on('GET', '/api/sessions/s1/git/status', () => ok(STATUS));
+  agent.on('POST', '/api/sessions/s1/git/push', (call) => {
+    pushes.push(call.body);
+    return ok(started());
   });
-  await page.route(/\/proxy\/[^/]+\/api\/sessions\/[^/]+\/git\/jobs\/[^/]+$/, (route) =>
-    route.fulfill(json(snapshot())),
-  );
-  await page.route('**/api/mobile/refresh', (route) =>
-    route.fulfill({ ...json({ detail: 'no' }), status: 401 }),
-  );
-  await page.routeWebSocket(/\/relay\/ws\/events\//, (ws) => {
-    socket = ws;
-    ws.send(JSON.stringify({ type: 'sessions.changed', payload: { sessions: [SESSION_ROW] } }));
-  });
-  await page.routeWebSocket(/\/relay\/ws\/session\//, () => undefined);
-  return {
-    events: () => {
-      if (socket === null) throw new Error('the events socket has not opened yet');
-      return socket;
-    },
-    pushes,
-  };
+  agent.on('GET', /^\/api\/sessions\/s1\/git\/jobs\/[^/]+$/, () => ok(snapshot()));
+  return { agent, pushes };
 }
 
 /** Sign in, land on the session and walk the ⋯ menu into the sync sheet. */
@@ -153,10 +126,6 @@ async function openSync(page: Page): Promise<{ panel: Locator; sheet: Locator }>
   const sheet = page.getByRole('dialog', { name: 'Fetch / Pull / Push', exact: true });
   await expect(sheet).toBeVisible();
   return { panel, sheet };
-}
-
-function frame(type: string, payload: unknown): string {
-  return JSON.stringify({ type, payload });
 }
 
 test('the ⋯ menu opens the sync sheet; a push streams its progress into the banner and clears itself when done', async ({
@@ -190,7 +159,7 @@ test('the ⋯ menu opens the sync sheet; a push streams its progress into the ba
   await expect(panel.getByRole('button', { name: 'Stage src/app.py' })).toBeDisabled();
 
   latest = job({ phase: 'Writing objects', percent: 45, line: 'Writing objects:  45% (14/32)' });
-  stub.events().send(frame('git.job.progress', latest));
+  stub.agent.sendEvent('git.job.progress', latest);
 
   await expect(banner.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '45');
   await expect(banner).toContainText('Writing objects:  45% (14/32)');
@@ -208,10 +177,12 @@ test('the ⋯ menu opens the sync sheet; a push streams its progress into the ba
     ok: true,
     message: '443f30d..9419146 main -> main',
   });
-  stub.events().send(frame('git.job.done', latest));
-  stub.events().send(
-    frame('git.changed', { project_name: 'p1', toplevel: '/srv/p1', common_dir: '/srv/p1/.git' }),
-  );
+  stub.agent.sendEvent('git.job.done', latest);
+  stub.agent.sendEvent('git.changed', {
+    project_name: 'p1',
+    toplevel: '/srv/p1',
+    common_dir: '/srv/p1/.git',
+  });
 
   await expect(banner).toContainText('Pushed · 443f30d..9419146 main -> main');
   await expect(panel.getByRole('button', { name: 'Stage src/app.py' })).toBeEnabled();

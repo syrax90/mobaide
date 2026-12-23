@@ -5,7 +5,7 @@ import { CheckboxField } from '../../components/form/CheckboxField';
 import { KEEP_AWAKE_STATE, type KeepAwakeStatus } from '../../protocol/dto/agentSettings';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import { useVoiceReprobeOnline, voiceQueryFailed } from '../../voice/useVoiceStatus';
-import { AgentEncryptionDetails } from './AgentEncryption';
+import { AgentEncryptionDetails, useAgentBlock } from './AgentEncryption';
 import { AntigravityKeySetting } from './AntigravityKeySetting';
 import {
   useAgentSettings,
@@ -46,8 +46,13 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   // the agent list says the agent came back online.
   useVoiceReprobeOnline(agent.agentId, agent.online);
 
+  const blocked = useAgentBlock(agent.agentId) !== null;
+
   let body;
-  if (capability.isPending && !probeFailed) {
+  if (blocked) {
+    // The encryption section below says why, and what to do.
+    body = null;
+  } else if (capability.isPending && !probeFailed) {
     body = (
       <p className="page-note" role="status">
         Checking {agent.name}…

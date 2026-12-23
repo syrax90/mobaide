@@ -44,7 +44,7 @@ vi.mock('./runtime', async (importOriginal) => ({
     }),
 }));
 
-const { SECURE_SETTINGS_PATH, orderAccountDeviceRemoval, removedEverywhere, setStrictMode } =
+const { SECURE_SETTINGS_PATH, orderAccountDeviceRemoval, removedEverywhere, turnOnStrictMode } =
   await import('./deviceManagement');
 
 afterEach(() => {
@@ -54,7 +54,7 @@ afterEach(() => {
   agent.pins = [];
 });
 
-describe('setStrictMode', () => {
+describe('turnOnStrictMode', () => {
   it.each([
     [
       'with the browser choice',
@@ -66,7 +66,7 @@ describe('setStrictMode', () => {
   ])('sends one order %s and answers what the agent keeps', async (_case, options, body, keeps) => {
     agent.keeps = keeps;
 
-    const settings = await setStrictMode('agent-1', true, options);
+    const settings = await turnOnStrictMode('agent-1', options);
 
     expect(agent.sent.map(({ method, path, body: sent }) => ({ method, path, body: sent }))).toEqual([
       { method: 'PUT', path: SECURE_SETTINGS_PATH, body },

@@ -131,6 +131,22 @@ class VoiceViewModelUnreachableRetryTest {
     }
 
     @Test
+    fun theProbeThatTheComputerRefused_runsAtOnce_whenItAcceptsThisDevice() = runTest {
+        val agent = Agent(probeFailures = 1)
+        val vm = viewModel(agent)
+        backgroundScope.launch { vm.uiState.collect {} }
+        runCurrent()
+        assertTrue(vm.uiState.value.capabilityLoadFailed)
+
+        vm.onAccessRestored()
+        runCurrent()
+
+        assertEquals(2, agent.probes)
+        assertEquals(voice, vm.uiState.value.capability)
+        assertFalse(vm.uiState.value.capabilityLoadFailed)
+    }
+
+    @Test
     fun aStatusReadTheAgentDidNotAnswer_isRepeatedUntilItAnswers() = runTest {
         val agent = Agent(statusFailures = 1)
         val vm = viewModel(agent)

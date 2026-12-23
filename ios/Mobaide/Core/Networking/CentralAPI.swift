@@ -102,17 +102,8 @@ struct CentralAPI: Sendable {
         )
     }
 
-    func createAgent(userToken: String, name: String) async throws -> CreateAgentResponse {
-        try await execute(method: "POST", path: "/api/agents", body: CreateAgentRequest(name: name), bearer: userToken)
-    }
-
-    func reregisterAgent(userToken: String, agentId: String) async throws -> ReRegisterAgentResponse {
-        try await execute(method: "POST", path: "/api/agents/\(agentId)/reregister", rawBody: Data(), bearer: userToken)
-    }
-
-    func deleteAgent(userToken: String, agentId: String, uninstall: Bool = false) async throws {
-        let query = uninstall ? "?uninstall=true" : ""
-        try await executeNoContent(method: "DELETE", path: "/api/agents/\(agentId)\(query)", bearer: userToken)
+    func deleteAgent(userToken: String, agentId: String) async throws {
+        try await executeNoContent(method: "DELETE", path: "/api/agents/\(agentId)", bearer: userToken)
     }
 
     func requestAccountDeletion(userToken: String, request: DeleteAccountRequest) async throws {
@@ -179,40 +170,6 @@ struct CentralAPI: Sendable {
         try await execute(method: "POST", path: "/api/pairing/claim", body: request, bearer: userToken)
     }
 
-    /// Mint a short pairing code for the operator to retype on the agent host.
-    ///
-    /// Supersedes this account's previous unredeemed code, so the set of live
-    /// codes stays at one — part of what keeps the ~34.6-bit space safe.
-    func mintDeviceCode(userToken: String) async throws -> DeviceCodeMintResponse {
-        try await execute(method: "POST", path: "/api/pairing/device-code", rawBody: Data(), bearer: userToken)
-    }
-
-    func getDeviceCodeStatus(userToken: String, requestId: String) async throws -> DeviceCodeStatusResponse {
-        try await execute(method: "GET", path: "/api/pairing/device-code/\(requestId)", bearer: userToken)
-    }
-
-    /// Approve a redeemed code, releasing credentials to the waiting agent.
-    ///
-    /// Throws `APIError` 409 when the target agent belongs to another account
-    /// or the relay's trust key no longer matches this account's pin, and 410
-    /// once the request has expired or settled.
-    func confirmDeviceCode(
-        userToken: String,
-        requestId: String,
-        request: DeviceCodeConfirmRequest
-    ) async throws -> PairingClaimResponse {
-        try await execute(
-            method: "POST",
-            path: "/api/pairing/device-code/\(requestId)/confirm",
-            body: request,
-            bearer: userToken
-        )
-    }
-
-    func cancelDeviceCode(userToken: String, requestId: String) async throws {
-        try await executeNoContent(method: "DELETE", path: "/api/pairing/device-code/\(requestId)", bearer: userToken)
-    }
-
     func getTrustPin(userToken: String) async throws -> TrustPinResponse {
         try await execute(method: "GET", path: "/api/pairing/trust-pin", bearer: userToken)
     }
@@ -258,27 +215,6 @@ struct CentralAPI: Sendable {
 
     func deleteShortcut(userToken: String, shortcutId: String) async throws {
         try await executeNoContent(method: "DELETE", path: "/api/shortcuts/\(shortcutId)", bearer: userToken)
-    }
-
-    func listCustomAgentTypes(userToken: String) async throws -> [CustomAgentTypeDto] {
-        try await execute(method: "GET", path: "/api/custom-agent-types", bearer: userToken)
-    }
-
-    func createCustomAgentType(userToken: String, name: String, command: String) async throws -> CustomAgentTypeDto {
-        try await execute(
-            method: "POST",
-            path: "/api/custom-agent-types",
-            body: CreateCustomAgentTypeRequest(name: name, command: command),
-            bearer: userToken
-        )
-    }
-
-    func updateCustomAgentType(userToken: String, typeId: String, update: UpdateCustomAgentTypeRequest) async throws -> CustomAgentTypeDto {
-        try await execute(method: "PATCH", path: "/api/custom-agent-types/\(typeId)", body: update, bearer: userToken)
-    }
-
-    func deleteCustomAgentType(userToken: String, typeId: String) async throws {
-        try await executeNoContent(method: "DELETE", path: "/api/custom-agent-types/\(typeId)", bearer: userToken)
     }
 
     func getSessionModeOrder(userToken: String) async throws -> SessionModeOrderDto {

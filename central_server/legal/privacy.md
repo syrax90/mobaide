@@ -1,7 +1,7 @@
 # Privacy Policy for Mobaide
 
 **Effective date:** 22 May 2026
-**Last updated:** 15 December 2026
+**Last updated:** 23 December 2026
 
 This Privacy Policy describes how the Mobaide mobile application ("**Mobaide**", "**the app**", "**we**", "**our**") collects, uses, stores, and discloses information about you ("**you**", "**user**") when you install and use the app on an Android or iOS device, when you use the browser client at `app.mobaide.com`, and when you use the supporting Mobaide central server hosted at `api.mobaide.com`.
 
@@ -141,7 +141,7 @@ For transparency, the app does **not** collect or use:
 - Microphone audio outside voice dictation. The microphone is used only while you dictate with voice input, which you turn on yourself; the audio goes to your own agent, or to our speech service if you chose Mobaide Cloud for that agent, and is not stored (Sections 3.4 and 3.9). Voice input is off until you enable it, and declining the microphone permission leaves every other feature working.
 - Camera imagery. Both apps can scan a pairing QR code, and the two platforms do it differently:
   - **Android:** QR pairing uses the Google Play Services "Code Scanner" module, which runs in a separate Google Play process and only returns the decoded text of the scanned QR code — the Android app does not request the `CAMERA` permission and never receives raw camera frames.
-  - **iOS:** there is no equivalent out-of-process scanner, so the iOS app asks for camera permission and reads the camera itself while the scanner sheet is open. Frames are decoded on your device, in the app, purely to read the QR code. They are never recorded, never written to storage, and never sent to the central server or anyone else, and the camera is released as soon as you leave the scanner. You can decline the permission and still pair, using the device-code flow or by adding the agent manually.
+  - **iOS:** there is no equivalent out-of-process scanner, so the iOS app asks for camera permission and reads the camera itself while the scanner sheet is open. Frames are decoded on your device, in the app, purely to read the QR code. They are never recorded, never written to storage, and never sent to the central server or anyone else, and the camera is released as soon as you leave the scanner. You can decline the permission and still pair: paste the pairing link or code instead.
 - Advertising identifiers, with one Android exception. The iOS app does not use Apple's IDFA, the AdSupport framework, or App Tracking Transparency — its App Store privacy manifest declares that the app performs no tracking — and it has vendor-identifier (IDFV) collection switched off. On Android, the Google Analytics for Firebase SDK described in Section 3.8 reads the resettable Android Advertising ID for install attribution unless you have deleted it in Android's settings; nothing else in the app reads it, and it is never combined with your account.
 - Crash reports or product telemetry. The apps do **not** integrate Firebase Crashlytics, Sentry, Amplitude, Mixpanel, the Facebook SDK, or any comparable crash-reporting or behavioural-analytics SDK. The one analytics SDK they carry — Google Analytics for Firebase — is limited to the ad-conversion measurement in Section 3.8 and is never handed your account, session, or agent data.
 
@@ -225,7 +225,7 @@ iOS asks you for permission at the moment a feature needs it, and each request c
 | Notifications | Once, the first time you finish connecting to an agent | Tell you when a session on your agent is waiting for your input. |
 | Microphone | Only the first time you dictate with voice input | Record your voice while you dictate, so your own agent, or our speech service if you chose Mobaide Cloud, can turn it into text (Sections 3.4 and 3.9). The audio is not stored. |
 
-All four are optional: declining the camera leaves the device-code and manual pairing paths, declining local network only matters for a relay server on your own network, declining notifications only means you check the app yourself, and declining the microphone only turns voice input off. The iOS app declares no photo-library, location, or tracking usage, so iOS will never prompt you for them.
+All four are optional: declining the camera leaves pairing with a pasted link or code, declining local network only matters for a relay server on your own network, declining notifications only means you check the app yourself, and declining the microphone only turns voice input off. The iOS app declares no photo-library, location, or tracking usage, so iOS will never prompt you for them.
 
 In the browser client, your browser asks for microphone access the first time you dictate there, and you can withdraw it in the browser's site settings.
 

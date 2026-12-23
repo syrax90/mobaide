@@ -55,33 +55,15 @@ final class AgentRepositoryTests: XCTestCase {
         let repo = makeRepo()
         StubURLProtocol.enqueue(
             status: 200,
-            body: #"[{"agent_id":"a1","name":"Agent","online":false,"created_at":"t","supports_uninstall":true,"supports_device_orders":true}]"#
+            body: #"[{"agent_id":"a1","name":"Agent","online":false,"created_at":"t","supports_uninstall_order":true,"supports_device_orders":true}]"#
         )
         try await repo.refreshAgents()
 
         await repo.updateAgentOnline(agentId: "a1", online: true, protocolVersion: 8)
 
         XCTAssertEqual(repo.currentAgents.first?.online, true)
-        XCTAssertEqual(repo.currentAgents.first?.supports_uninstall, true)
+        XCTAssertEqual(repo.currentAgents.first?.supports_uninstall_order, true)
         XCTAssertEqual(repo.currentAgents.first?.supports_device_orders, true)
-    }
-
-    func testCreateRefreshesAfter() async throws {
-        let repo = makeRepo()
-        StubURLProtocol.enqueue(status: 200, body: #"{"agent_id":"a1","name":"A","token":"tok"}"#)
-        StubURLProtocol.enqueue(status: 200, body: agentsJSON(id: "a1", online: false))
-        let created = try await repo.createAgent(name: "A")
-        XCTAssertEqual(created.token, "tok")
-        XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["a1"])
-        XCTAssertEqual(StubURLProtocol.requests.count, 2)
-    }
-
-    func testReregisterDoesNotRefresh() async throws {
-        let repo = makeRepo()
-        StubURLProtocol.enqueue(status: 200, body: #"{"agent_id":"a1","token":"tok2"}"#)
-        let response = try await repo.reregisterAgent(agentId: "a1")
-        XCTAssertEqual(response.token, "tok2")
-        XCTAssertEqual(StubURLProtocol.requests.count, 1)
     }
 
     func testClaimRefreshesAfter() async throws {
@@ -93,14 +75,6 @@ final class AgentRepositoryTests: XCTestCase {
         )
         XCTAssertEqual(response.agent_id, "a1")
         XCTAssertEqual(repo.currentAgents.first?.online, true)
-    }
-
-    func testCreateReturnsTokenEvenWhenRefreshFails() async throws {
-        let repo = makeRepo()
-        StubURLProtocol.enqueue(status: 200, body: #"{"agent_id":"a1","name":"A","token":"tok"}"#)  // create ok
-        StubURLProtocol.enqueue(status: 500, body: "boom")                                            // refresh fails
-        let created = try await repo.createAgent(name: "A")
-        XCTAssertEqual(created.token, "tok")  // one-time token preserved despite refresh failure
     }
 
     func testDeleteRemovesRowLocallyEvenWhenRefreshFails() async throws {
@@ -154,49 +128,6 @@ final class AgentRepositoryTests: XCTestCase {
         try await repo.refreshAgents()
 
         XCTAssertEqual(repo.currentAgents.map(\.agent_id), ["a1"], "the guard keys on user id, not on the token")
-    }
-
-    private func listRead(_ repo: AgentRepository) async -> Bool? {
-        for await read in repo.listReads() {
-            return read
-        }
-        return nil
-    }
-
-    /// The strict-mode hints are known after the first answer of the agent
-    /// list: an empty list and an error are answers too. Sign-out starts over.
-    func testAnEmptyListAndAnErrorAreListReadsAndClearStartsOver() async throws {
-        let repo = makeRepo()
-        let beforeAnyRead = await listRead(repo)
-
-        StubURLProtocol.enqueue(status: 200, body: "[]")
-        try await repo.refreshAgents()
-        let afterAnEmptyList = await listRead(repo)
-        await repo.clear()
-        let afterClear = await listRead(repo)
-        StubURLProtocol.enqueue(status: 500, body: "boom")
-        _ = try? await repo.refreshAgents()
-        let afterAnError = await listRead(repo)
-
-        XCTAssertEqual(beforeAnyRead, false)
-        XCTAssertEqual(afterAnEmptyList, true)
-        XCTAssertEqual(afterClear, false)
-        XCTAssertEqual(afterAnError, true)
-    }
-
-    /// A read that was cancelled answered nothing: the hints stay unknown.
-    func testACancelledReadIsNoListRead() async throws {
-        let repo = makeRepo()
-        StubURLProtocol.hold = { _ in true }
-        let read = Task { try await repo.refreshAgents() }
-        await waitUntil { !StubURLProtocol.requests.isEmpty }
-        XCTAssertEqual(StubURLProtocol.requests.count, 1)
-
-        read.cancel()
-        _ = try? await read.value
-
-        let state = await listRead(repo)
-        XCTAssertEqual(state, false)
     }
 
     // MARK: - Agent order

@@ -140,8 +140,8 @@ test('signing out ends the session for good', async ({ context }) => {
 test('an incompatible server takes the whole app over', async ({ page }) => {
   await stubRelay(page, {
     ...SERVER_INFO,
-    protocol_versions: [9, 10],
-    min_client_version: 9,
+    protocol_versions: [10, 11],
+    min_client_version: 10,
   });
 
   await page.goto('/login');

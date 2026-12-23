@@ -2,19 +2,6 @@ import XCTest
 @testable import Mobaide
 
 final class RelayRoutingTests: XCTestCase {
-    func testKnownChannelRewrites() {
-        XCTAssertEqual(RelayRouting.mapToRelayPath("ws/events", agentId: "A1"), "relay/ws/events/A1")
-        XCTAssertEqual(RelayRouting.mapToRelayPath("ws/sessions", agentId: "A1"), "relay/ws/sessions/A1")
-        XCTAssertEqual(RelayRouting.mapToRelayPath("ws/autoscan", agentId: "A1"), "relay/ws/autoscan/A1")
-    }
-
-    func testFallbackRewriteWrapsUnknownPaths() {
-        XCTAssertEqual(
-            RelayRouting.mapToRelayPath("ws/other/x", agentId: "A1"),
-            "relay/ws/other/x/A1"
-        )
-    }
-
     func testRelayHostedChannelUsesWsForHTTPBase() {
         let url = RelayRouting.webSocketURLString(
             relayServerURL: "http://192.168.1.5:8000",
@@ -31,16 +18,6 @@ final class RelayRoutingTests: XCTestCase {
             token: "tok"
         )
         XCTAssertEqual(url, "wss://relay.example.com/ws/user-events?token=tok")
-    }
-
-    func testAgentChannelRewritesPathAndKeepsRawToken() {
-        let url = RelayRouting.agentWebSocketURLString(
-            relayServerURL: "https://relay.example.com",
-            path: "ws/session/s1",
-            agentId: "A1",
-            token: "ab+c/d="
-        )
-        XCTAssertEqual(url, "wss://relay.example.com/relay/ws/session/A1/s1?token=ab+c/d=")
     }
 
     func testTokenAppendsWithAmpersandWhenQueryPresent() {
@@ -60,16 +37,6 @@ final class RelayRoutingTests: XCTestCase {
         )
     }
 
-    func testTrailingSlashBaseDoesNotDoubleSlashWebSocketURL() {
-        let url = RelayRouting.agentWebSocketURLString(
-            relayServerURL: "https://relay.example.com/",
-            path: "ws/events",
-            agentId: "A1",
-            token: "t"
-        )
-        XCTAssertEqual(url, "wss://relay.example.com/relay/ws/events/A1?token=t")
-    }
-
     func testTrailingSlashRelayURLDoesNotDoubleSlashRESTBase() {
         XCTAssertEqual(
             RelayRouting.agentRESTBaseURL(
@@ -80,46 +47,71 @@ final class RelayRoutingTests: XCTestCase {
         )
     }
 
-    func testAgentRESTBaseURLRequiresTheRelayAndTheAgentId() {
-        XCTAssertNil(
-            RelayRouting.agentRESTBaseURL(relayServerURL: "https://relay.example.com", agentId: nil)
-        )
-        XCTAssertNil(RelayRouting.agentRESTBaseURL(relayServerURL: nil, agentId: "A1"))
-    }
-
     // MARK: - Secure channel routes
 
     private func route(_ string: String) throws -> RelayRouting.WebSocketRoute {
         RelayRouting.webSocketRoute(of: try XCTUnwrap(URL(string: string)))
     }
 
-    func testEachAgentChannelIsReadWithItsPurpose() throws {
-        XCTAssertEqual(
-            try route("wss://relay.test/relay/ws/session/A1/s-1?token=t"),
-            .agent(.init(agentId: "A1", purpose: .sessionIO, sessionId: "s-1"))
+    private func agentURL(
+        _ purpose: SecureChannelWire.Purpose, agentId: String = "A1", sessionId: String = "",
+        relay: String = "https://relay.test", token: String = "tok"
+    ) -> String? {
+        RelayRouting.agentWebSocketURLString(
+            relayServerURL: relay,
+            channel: .init(agentId: agentId, purpose: purpose, sessionId: sessionId),
+            token: token
         )
-        XCTAssertEqual(try route("wss://relay.test/relay/ws/events/A1"), .agent(.init(agentId: "A1", purpose: .events)))
-        XCTAssertEqual(
-            try route("wss://relay.test/relay/ws/sessions/A1"),
-            .agent(.init(agentId: "A1", purpose: .sessionsList))
-        )
-        XCTAssertEqual(
-            try route("wss://relay.test/prefix/relay/ws/autoscan/A1"),
-            .agent(.init(agentId: "A1", purpose: .autoscan))
-        )
+    }
+
+    /// Every URL that this app builds for an agent is a secure route, with the
+    /// token as it is, and the reader finds the same channel in it.
+    func testEachAgentChannelGetsItsSecureRouteAndIsReadBack() throws {
+        let expected: [(purpose: SecureChannelWire.Purpose, sessionId: String, url: String)] = [
+            (.sessionIO, "s-1", "wss://relay.test/prefix/relay/ws/secure/A1/session_io?token=ab+c/d=&session_id=s-1"),
+            (.sessionsList, "", "wss://relay.test/prefix/relay/ws/secure/A1/sessions_list?token=ab+c/d="),
+            (.events, "", "wss://relay.test/prefix/relay/ws/secure/A1/events?token=ab+c/d="),
+            (.autoscan, "", "wss://relay.test/prefix/relay/ws/secure/A1/autoscan?token=ab+c/d="),
+            (.requests, "", "wss://relay.test/prefix/relay/ws/secure/A1/requests?token=ab+c/d="),
+        ]
+        for (purpose, sessionId, url) in expected {
+            let built = try XCTUnwrap(
+                agentURL(purpose, sessionId: sessionId, relay: "https://relay.test/prefix/", token: "ab+c/d=")
+            )
+            XCTAssertEqual(built, url)
+            XCTAssertEqual(
+                try route(built), .agent(.init(agentId: "A1", purpose: purpose, sessionId: sessionId)), url
+            )
+        }
         XCTAssertEqual(try route("wss://relay.test/ws/user-events?token=t"), .relayOwn)
     }
 
-    /// A URL that is not exactly a known shape opens nothing. It must never
-    /// be read as "not an agent", which would be a plaintext connection.
+    func testNoRouteIsBuiltForIDsThatAreNotValid() {
+        XCTAssertNil(agentURL(.events, agentId: "a/b"))
+        XCTAssertNil(agentURL(.requests, agentId: "a/b"))
+        XCTAssertNil(agentURL(.events, sessionId: "s-1"))
+        XCTAssertNil(agentURL(.sessionIO))
+        XCTAssertNil(agentURL(.sessionIO, sessionId: "s/1"))
+    }
+
+    /// A URL that is not exactly a known shape opens nothing. The plaintext
+    /// routes of an agent are no known shape either.
     func testAURLThatIsNotAKnownShapeIsMalformed() throws {
         let malformed = [
-            "wss://relay.test/relay/ws/events/bad%2Fid",
-            "wss://relay.test/relay/ws/events/bad%20id",
-            "wss://relay.test/relay/ws/terminal/A1",
-            "wss://relay.test/relay/ws/session/A1/s%2F1",
-            "wss://relay.test/relay/ws/session/A1",
-            "wss://relay.test/relay/ws//A1",
+            "wss://relay.test/relay/ws/session/A1/s-1?token=t",
+            "wss://relay.test/relay/ws/events/A1?token=t",
+            "wss://relay.test/relay/ws/sessions/A1?token=t",
+            "wss://relay.test/relay/ws/autoscan/A1?token=t",
+            "wss://relay.test/ws/events?token=t",
+            "wss://relay.test/relay/ws/secure/bad%2Fid/events",
+            "wss://relay.test/relay/ws/secure/bad%20id/events",
+            "wss://relay.test/relay/ws/secure/A1/terminal",
+            "wss://relay.test/relay/ws/secure/A1/session_io?session_id=s%2F1",
+            "wss://relay.test/relay/ws/secure/A1/session_io?session_id=s-1&session_id=s-2",
+            "wss://relay.test/relay/ws/secure/A1/session_io",
+            "wss://relay.test/relay/ws/secure/A1/events?session_id=s-1",
+            "wss://relay.test/relay/ws/secure//events",
+            "wss://relay.test/relay/ws/secure/A1",
             "wss://relay.test/relay/ws/user-events",
             "wss://relay.test/ws/other",
             "wss://relay.test/",
@@ -129,44 +121,7 @@ final class RelayRoutingTests: XCTestCase {
         }
     }
 
-    func testTheSecureRouteKeepsTheHostAndTheTokenOfThePlaintextURL() throws {
-        let events = try XCTUnwrap(URL(string: "wss://relay.test/prefix/relay/ws/events/A1?token=tok"))
-        let session = try XCTUnwrap(URL(string: "wss://relay.test/relay/ws/session/A1/s-1?token=tok"))
-
-        XCTAssertEqual(
-            RelayRouting.secureWebSocketURL(for: .init(agentId: "A1", purpose: .events), replacing: events)?
-                .absoluteString,
-            "wss://relay.test/prefix/relay/ws/secure/A1/events?token=tok"
-        )
-        XCTAssertEqual(
-            RelayRouting.secureWebSocketURL(
-                for: .init(agentId: "A1", purpose: .sessionIO, sessionId: "s-1"), replacing: session
-            )?.absoluteString,
-            "wss://relay.test/relay/ws/secure/A1/session_io?token=tok&session_id=s-1"
-        )
-        XCTAssertEqual(
-            RelayRouting.secureRequestsURLString(relayServerURL: "https://relay.test/", agentId: "A1", token: "tok"),
-            "wss://relay.test/relay/ws/secure/A1/requests?token=tok"
-        )
-    }
-
-    func testNoSecureRouteIsBuiltForIDsThatAreNotValid() throws {
-        let url = try XCTUnwrap(URL(string: "wss://relay.test/relay/ws/events/A1?token=tok"))
-
-        XCTAssertNil(RelayRouting.secureWebSocketURL(for: .init(agentId: "a/b", purpose: .events), replacing: url))
-        XCTAssertNil(
-            RelayRouting.secureWebSocketURL(for: .init(agentId: "A1", purpose: .events, sessionId: "s-1"), replacing: url)
-        )
-        XCTAssertNil(RelayRouting.secureWebSocketURL(for: .init(agentId: "A1", purpose: .sessionIO), replacing: url))
-        XCTAssertNil(
-            RelayRouting.secureWebSocketURL(
-                for: .init(agentId: "A1", purpose: .sessionIO, sessionId: "s/1"), replacing: url
-            )
-        )
-        XCTAssertNil(RelayRouting.secureRequestsURLString(relayServerURL: "https://relay.test", agentId: "a/b", token: "t"))
-    }
-
-    func testAnAgentAPICallIsReadAsTheProxyRoutePassesItOn() throws {
+    func testAnAgentAPICallIsReadFromItsInternalAddress() {
         let address = RelayRouting.AgentAddress(relayServerURL: "https://relay.test/", agentId: "A1")
         let expected = RelayRouting.ProxyTarget(
             relayServerURL: "https://relay.test",
@@ -177,18 +132,16 @@ final class RelayRoutingTests: XCTestCase {
         let call = "https://relay.test/proxy/A1/api/sessions/a%20b?dry=1"
 
         XCTAssertEqual(RelayRouting.proxyTarget(of: call, for: address), expected)
-        XCTAssertEqual(RelayRouting.proxyTarget(of: try XCTUnwrap(URL(string: call))), expected)
     }
 
     /// The agent gets the decoded path. A part that decodes to a "/" or holds a
     /// control character would be another path there, so the call has no
     /// target and nothing is sent.
-    func testAPathPartThatHidesASlashOrAControlCharacterHasNoTarget() throws {
+    func testAPathPartThatHidesASlashOrAControlCharacterHasNoTarget() {
         let address = RelayRouting.AgentAddress(relayServerURL: "https://relay.test", agentId: "A1")
         for path in ["/api/projects/a%2Fb", "/api/sessions/s1%2F..%2Fx/git/status", "/api/projects/a%0Ab", "/api/x%00"] {
             let call = "https://relay.test/proxy/A1" + path
             XCTAssertNil(RelayRouting.proxyTarget(of: call, for: address), path)
-            XCTAssertNil(RelayRouting.proxyTarget(of: try XCTUnwrap(URL(string: call))), path)
         }
         XCTAssertEqual(
             RelayRouting.proxyTarget(of: "https://relay.test/proxy/A1/api/projects/a%20b%3Fc", for: address)?.path,
@@ -196,7 +149,7 @@ final class RelayRoutingTests: XCTestCase {
         )
     }
 
-    func testACallThatIsNotExactlyTheAgentsProxyRouteHasNoTarget() throws {
+    func testACallThatIsNotExactlyToTheAgentsAddressHasNoTarget() {
         let address = RelayRouting.AgentAddress(relayServerURL: "https://relay.test", agentId: "A1")
 
         XCTAssertNil(RelayRouting.proxyTarget(of: "https://relay.test/proxy/A2/api/sessions", for: address))
@@ -209,12 +162,11 @@ final class RelayRoutingTests: XCTestCase {
             )
         )
         for string in [
-            "https://relay.test/proxy/A1/other/sessions",
             "https://relay.test/proxy/a%2Fb/api/sessions",
             "https://relay.test/proxy/A1",
             "https://relay.test/api/agents",
         ] {
-            XCTAssertNil(RelayRouting.proxyTarget(of: try XCTUnwrap(URL(string: string))), string)
+            XCTAssertNil(RelayRouting.proxyTarget(of: string, for: address), string)
         }
     }
 }

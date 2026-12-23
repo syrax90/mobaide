@@ -306,8 +306,7 @@ export function antigravityKeyCapability(info: AgentVersionInfo | undefined): bo
 /**
  * `capabilities.custom_agent_types.local` (PROTOCOL.md "Custom agent types on
  * the agent"): the computer keeps its own custom agent types, and the client
- * reads and changes them there instead of in the account list. Explicit
- * `true` only.
+ * reads and changes them there. Explicit `true` only.
  */
 export function customAgentTypesLocal(info: AgentVersionInfo | undefined): boolean {
   if (info === undefined) return false;

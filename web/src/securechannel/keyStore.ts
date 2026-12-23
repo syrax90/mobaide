@@ -286,9 +286,8 @@ export class SecureChannelKeyStore {
   }
 
   /**
-   * Every pin for one agent ID, under any account of this device. The relay
-   * names the account at sign-in, so "may this device use plaintext for this
-   * agent" must not depend on the account alone.
+   * Every pin for one agent ID, under any account of this device: a computer
+   * that only another account of this device pinned has its own message.
    */
   async pinsForAgent(agentId: string): Promise<DevicePin[]> {
     return (await this.devicePins()).filter((pin) => pin.agentId === agentId);

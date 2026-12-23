@@ -161,7 +161,7 @@ final class AgentEventBusTests: XCTestCase {
 
         let connection = try await transportFactory.connection(1)
         XCTAssertTrue(
-            connection.url.absoluteString.hasPrefix("wss://relay.example.com/relay/ws/events/agent-1?token=")
+            connection.url.absoluteString.hasPrefix("wss://relay.example.com/relay/ws/secure/agent-1/events?token=")
         )
 
         // Initial burst immediately after open must not be lost
@@ -247,7 +247,7 @@ final class AgentEventBusTests: XCTestCase {
         XCTAssertTrue(none)
     }
 
-    func testRelayModeRewritesEventsPath() async throws {
+    func testTheEventsSocketUsesTheSecureRouteOfTheConnectedAgent() async throws {
         let harness = SessionHarness(userLoggedIn: true)
         harness.tokenStore.saveRelayCredentials(
             serverUrl: "https://relay.example.com",
@@ -265,7 +265,7 @@ final class AgentEventBusTests: XCTestCase {
 
         let connection = try await transportFactory.connection(1)
         XCTAssertTrue(
-            connection.url.absoluteString.hasPrefix("wss://relay.example.com/relay/ws/events/A1?token="),
+            connection.url.absoluteString.hasPrefix("wss://relay.example.com/relay/ws/secure/A1/events?token="),
             "got \(connection.url.absoluteString)"
         )
     }

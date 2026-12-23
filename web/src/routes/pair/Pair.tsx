@@ -18,7 +18,14 @@ import {
 import { enrolDevice, type EnrolResult } from '../../securechannel/enrol';
 import { holdAgentConnections, reloadAccountKeys } from '../../securechannel/runtime';
 import { useSelectedAgentStore } from '../../stores/selectedAgentStore';
-import { BrowsersRefusedSteps, SecureSteps } from '../agents/AgentEncryption';
+import { AddAgentGuide } from '../agents/AddAgentGuide';
+import {
+  AgentBlockNotice,
+  BrowsersRefusedSteps,
+  SecureSteps,
+  useAgentBlock,
+  useApprovalDialog,
+} from '../agents/AgentEncryption';
 import { checkTrustPin, pinTrustKey } from '../../stores/trustPinStore';
 import {
   ENROLMENT_KEY_KEPT_MESSAGE,
@@ -250,6 +257,12 @@ export function Pair() {
   });
   const startEnrol = enrol.mutate;
 
+  // "Secure this computer" on a result opens this same page in the other mode.
+  const secureMode = isSecureSearch(location.search);
+  useEffect(() => {
+    setState((current) => (current.kind === 'success' ? { kind: 'idle' } : current));
+  }, [secureMode]);
+
   // Pairing order: from the claim until the enrolment connection is complete,
   // no other connection to that computer opens.
   const heldAgentId =
@@ -384,7 +397,6 @@ export function Pair() {
 
   if (!authenticated) return null;
 
-  const secureMode = isSecureSearch(location.search);
   // A pasted pairing code still pairs in the secure mode: then the page says so.
   const securing =
     isEnrolmentOnly(state) ||
@@ -395,81 +407,80 @@ export function Pair() {
     setState({ kind: 'idle' });
   };
 
+  const adding = !secureMode && state.kind === 'idle';
+  const pasteForm = (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (readApprovalInput(pasted) !== null) {
+          setPasted('');
+          setPasteError(BROWSER_CANNOT_APPROVE);
+          return;
+        }
+        setState(evaluatePairingInput(pasted, nowSeconds(), checkTrustPin));
+      }}
+    >
+      <TextAreaField
+        label={secureMode ? 'Code' : 'Pairing code or link'}
+        value={pasted}
+        onChange={(value) => {
+          setPasted(value);
+          setPasteError(null);
+        }}
+        error={pasteError ?? undefined}
+        placeholder="MOBA2|https://…"
+        hint="Line breaks from a wrapped terminal are fine — they are stripped before the code is read."
+        className="pair-input"
+        autoCapitalize="off"
+        autoCorrect="off"
+      />
+      <div className="button-row">
+        <button
+          type="submit"
+          className="button button-primary"
+          disabled={pasted.trim() === ''}
+        >
+          Continue
+        </button>
+        <Link className="button" to="/agents">
+          All agents
+        </Link>
+      </div>
+    </form>
+  );
+
   return (
     <section className="auth-card pair-card">
-      <h1 className="auth-title">{securing ? ENCRYPTION_COPY.secureAction : 'Pair an agent'}</h1>
+      <h1 className="auth-title">
+        {securing ? ENCRYPTION_COPY.secureAction : adding ? 'Add an agent' : 'Pair an agent'}
+      </h1>
 
-      {state.kind === 'idle' && (
+      {adding && <AddAgentGuide stepHeading="h2" pasteForm={pasteForm} />}
+
+      {state.kind === 'idle' && secureMode && (
         <>
-          {secureMode ? (
-            <>
-              {/*
-                First: a browser that lost its keys (Safari deletes the storage
-                of a site after 7 days without a visit) gets them back from a
-                phone, with no step at each computer.
-              */}
-              <section className="secure-option" aria-labelledby="secure-approve-title">
-                <h2 id="secure-approve-title">{ENCRYPTION_COPY.approveThisBrowser}</h2>
-                <p className="page-note">{ENCRYPTION_COPY.approveThisBrowserHint}</p>
-                <RequestApprovalFlow
-                  key={requestKey}
-                  untitled
-                  onDone={() => {
-                    setRequestKey((current) => current + 1);
-                  }}
-                  onFinished={() => {
-                    void navigate('/agents');
-                  }}
-                />
-              </section>
-              <h2 className="secure-option-title">{ENCRYPTION_COPY.secureWithCodeTitle}</h2>
-              <SecureSteps />
-            </>
-          ) : (
-            <p className="auth-subtitle">
-              Run <code>mobaide-agent show-qr</code> on the machine you want to work on,
-              then paste the <code>MOBA2|…</code> line it prints (<code>MOBA1|…</code> from an
-              older agent) — or open the link next to it.
-            </p>
-          )}
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (readApprovalInput(pasted) !== null) {
-                setPasted('');
-                setPasteError(BROWSER_CANNOT_APPROVE);
-                return;
-              }
-              setState(evaluatePairingInput(pasted, nowSeconds(), checkTrustPin));
-            }}
-          >
-            <TextAreaField
-              label={secureMode ? 'Code' : 'Pairing code'}
-              value={pasted}
-              onChange={(value) => {
-                setPasted(value);
-                setPasteError(null);
+          {/*
+            First: a browser that lost its keys (Safari deletes the storage
+            of a site after 7 days without a visit) gets them back from a
+            phone, with no step at each computer.
+          */}
+          <section className="secure-option" aria-labelledby="secure-approve-title">
+            <h2 id="secure-approve-title">{ENCRYPTION_COPY.approveThisBrowser}</h2>
+            <p className="page-note">{ENCRYPTION_COPY.approveThisBrowserHint}</p>
+            <RequestApprovalFlow
+              key={requestKey}
+              untitled
+              onDone={() => {
+                setRequestKey((current) => current + 1);
               }}
-              error={pasteError ?? undefined}
-              placeholder="MOBA2|https://…"
-              hint="Line breaks from a wrapped terminal are fine — they are stripped before the code is read."
-              className="pair-input"
-              autoCapitalize="off"
-              autoCorrect="off"
+              onFinished={() => {
+                void navigate('/agents');
+              }}
             />
-            <div className="button-row">
-              <button
-                type="submit"
-                className="button button-primary"
-                disabled={pasted.trim() === ''}
-              >
-                Continue
-              </button>
-              <Link className="button" to="/agents">
-                All agents
-              </Link>
-            </div>
-          </form>
+          </section>
+          <h2 className="secure-option-title">{ENCRYPTION_COPY.secureWithCodeTitle}</h2>
+          <SecureSteps />
+          {pasteForm}
         </>
       )}
 
@@ -648,21 +659,15 @@ export function Pair() {
         // so this is no success message. It says what is true and what to do.
         <div role="alert">
           <h2>
-            &lsquo;{state.friendlyName}&rsquo; {ENCRYPTION_COPY.pairedNotEncrypted}
+            &lsquo;{state.friendlyName}&rsquo; {ENCRYPTION_COPY.pairedNotEnrolled}
           </h2>
           <p className="auth-error">{state.enrolNotice}</p>
           {state.browsersRefused === true && <BrowsersRefusedSteps />}
-          <p className="page-note">
-            The computer is in your account and you can use it. To encrypt its traffic,
-            secure this computer:
-          </p>
+          <p className="page-note">{ENCRYPTION_COPY.pairedNotEnrolledNext}</p>
           <SecureSteps />
           <div className="button-row">
             <Link className="button button-primary" to={SECURE_PATH} onClick={reset}>
               {ENCRYPTION_COPY.secureAction}
-            </Link>
-            <Link className="button" to="/">
-              Open sessions
             </Link>
             <Link className="button" to="/agents">
               All agents
@@ -671,16 +676,14 @@ export function Pair() {
         </div>
       )}
 
-      {state.kind === 'success' && state.enrolNotice === undefined && (
+      {state.kind === 'success' && state.enrolNotice === undefined && state.encrypted !== true && (
+        <PairedWithoutCode agentId={state.agentId} friendlyName={state.friendlyName} />
+      )}
+
+      {state.kind === 'success' && state.encrypted === true && (
         <div role="status" aria-live="polite">
-          <h2>
-            {state.encrypted === true
-              ? <>&lsquo;{state.friendlyName}&rsquo; is secured</>
-              : <>&lsquo;{state.friendlyName}&rsquo; paired and online</>}
-          </h2>
-          {state.encrypted === true && (
-            <p className="page-note">{ENCRYPTION_COPY.encryptedDetail}</p>
-          )}
+          <h2>&lsquo;{state.friendlyName}&rsquo; is secured</h2>
+          <p className="page-note">{ENCRYPTION_COPY.encryptedDetail}</p>
           {otherDevices && <p className="page-note">{PAIRED_OTHER_DEVICES_LINE}</p>}
           <div className="button-row">
             <Link className="button button-primary" to="/">
@@ -695,7 +698,7 @@ export function Pair() {
 
       {state.kind === 'error' && (
         <div role="alert">
-          <h2>{securing ? ENCRYPTION_COPY.notEncrypted : 'Pairing failed'}</h2>
+          <h2>{securing ? ENCRYPTION_COPY.secureFailed : 'Pairing failed'}</h2>
           <p className="auth-error">{state.message}</p>
           {state.browsersRefused === true && <BrowsersRefusedSteps />}
           <div className="button-row">
@@ -709,5 +712,37 @@ export function Pair() {
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * The result of a `MOBA1` code, which pairs a computer but enrols no device:
+ * what still blocks this browser, or nothing when it held a key already.
+ */
+function PairedWithoutCode({ agentId, friendlyName }: { agentId: string; friendlyName: string }) {
+  const block = useAgentBlock(agentId);
+  // Outside the block notice: an approval pins the computer and the notice goes.
+  const approval = useApprovalDialog();
+  return (
+    <div role="status" aria-live="polite">
+      <h2>
+        &lsquo;{friendlyName}&rsquo;{' '}
+        {block === null ? 'paired and online' : ENCRYPTION_COPY.pairedNotEnrolled}
+      </h2>
+      {block !== null && (
+        <AgentBlockNotice block={block} onApproveFromOtherDevice={approval.open} />
+      )}
+      {approval.dialog}
+      <div className="button-row">
+        {block === null && (
+          <Link className="button button-primary" to="/">
+            Open sessions
+          </Link>
+        )}
+        <Link className="button" to="/agents">
+          All agents
+        </Link>
+      </div>
+    </div>
   );
 }

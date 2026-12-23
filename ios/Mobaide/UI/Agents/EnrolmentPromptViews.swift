@@ -10,7 +10,7 @@ struct EnrolmentPromptHost: ViewModifier {
     var onFlow: () -> Void = {}
 
     /// SwiftUI ignores changes to an open alert, and shows no alert while
-    /// another one closes. So a change of the computers or their modes closes
+    /// another one closes. So a change of the computers closes
     /// the alert and opens it again with the new text after a short wait.
     @State private var regrouping = false
 
@@ -60,10 +60,7 @@ struct EnrolmentPromptHost: ViewModifier {
                 }
                 Button(EnrolmentPromptCopy.notNow, role: .cancel) { prompt.close() }
             } message: { _ in
-                Text(EnrolmentPromptCopy.message(
-                    notEncrypted: named.filter { !$0.strict }.map(\.name),
-                    strict: named.filter(\.strict).map(\.name)
-                ))
+                Text(EnrolmentPromptCopy.message(computers: named.map(\.name)))
             }
     }
 

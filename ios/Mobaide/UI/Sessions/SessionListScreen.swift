@@ -78,11 +78,12 @@ private struct SessionListContent: View {
             } onStop: { session, force, removeWorktree in
                 Task { await model.deleteSession(session.session_id, force: force, removeWorktree: removeWorktree) }
             }
-            // The flows of the prompt run on the agents list, as "Secure this computer" does.
+            // The flows of the prompt run on the agents list.
             .enrolmentPrompt(
                 container.enrolmentPrompt,
                 on: .sessions,
-                ready: router.path.last == .sessionList && pendingKill == nil,
+                ready: router.path.last == .sessionList && pendingKill == nil
+                    && container.secureChannelStatus.accessRequest == nil,
                 onFlow: { router.popToRoot() }
             )
             .toast($toast)

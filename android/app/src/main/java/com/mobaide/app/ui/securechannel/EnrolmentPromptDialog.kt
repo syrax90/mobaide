@@ -20,6 +20,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.securechannel.PromptComputer
 import com.mobaide.app.ui.agents.PasteCodeDialog
 import com.mobaide.app.ui.agents.rememberQrPairingScanner
@@ -87,7 +88,7 @@ fun EnrolmentPromptHost(
     val scanner = if (entry != null) rememberQrPairingScanner() else null
     when (entry) {
         is PromptCodeEntry.Steps -> SecureStepsDialog(
-            state = entry.state,
+            state = AgentSecurityState.NotEnrolled,
             onScan = {
                 viewModel.startScan()
                 scanner?.launch(viewModel::onScanResult)
@@ -113,10 +114,7 @@ fun EnrolmentPromptHost(
     )
 }
 
-/**
- * Names every computer that this device reaches without encryption, and every
- * computer that refuses it, and offers the two ways in. Each way out closes it.
- */
+/** Names every computer that this device has no access to, and offers the two ways in. Each way out closes it. */
 @Composable
 fun EnrolmentPromptDialog(
     computers: List<PromptComputer>,
@@ -125,8 +123,6 @@ fun EnrolmentPromptDialog(
     onNotNow: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val reachable = computers.filterNot { it.strict }
-    val refusing = computers.filter { it.strict }
     PixelAlertDialog(
         onDismissRequest = onNotNow,
         modifier = modifier.testTag("enrolment_prompt"),
@@ -136,12 +132,7 @@ fun EnrolmentPromptDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (reachable.isNotEmpty()) {
-                    ComputerNames(SecureChannelCopy.PROMPT_NOT_ENCRYPTED, reachable, "enrolment_prompt_not_encrypted")
-                }
-                if (refusing.isNotEmpty()) {
-                    ComputerNames(SecureChannelCopy.PROMPT_STRICT, refusing, "enrolment_prompt_strict")
-                }
+                ComputerNames(computers)
                 Text(SecureChannelCopy.PROMPT_HINT)
             }
         },
@@ -172,12 +163,12 @@ fun EnrolmentPromptDialog(
 }
 
 @Composable
-private fun ComputerNames(intro: String, computers: List<PromptComputer>, tag: String) {
+private fun ComputerNames(computers: List<PromptComputer>) {
     Column(
-        modifier = Modifier.testTag(tag),
+        modifier = Modifier.testTag("enrolment_prompt_computers"),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(intro)
+        Text(SecureChannelCopy.PROMPT_INTRO)
         computers.forEach { computer ->
             Text(
                 text = computer.name,
@@ -189,9 +180,8 @@ private fun ComputerNames(intro: String, computers: List<PromptComputer>, tag: S
 }
 
 private val PREVIEW_COMPUTERS = listOf(
-    PromptComputer("a1", "workstation", strict = false),
-    PromptComputer("b2", "build-server", strict = false),
-    PromptComputer("c3", "home-mac", strict = true),
+    PromptComputer("a1", "workstation"),
+    PromptComputer("b2", "build-server"),
 )
 
 @Preview(name = "Enrolment prompt light", showBackground = true, backgroundColor = 0xFFF4F4F4)

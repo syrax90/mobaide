@@ -63,13 +63,12 @@ import { applySessionModeOrderEvent } from './sessionModeOrderCache';
 import { applyVoiceSnapshot } from './voiceCache';
 import { applyAgentSettingsSnapshot } from './agentSettingsCache';
 import { applyAgentCustomTypesSnapshot } from './customAgentTypesCache';
+import { isEncryptionRefusal } from '../securechannel/refusals';
 import { useSecureChannelStore } from '../securechannel/runtime';
 import { markSessionsSnapshotApplied } from './sessionsSyncStore';
 import {
   agentOrderUpdatedSchema,
   agentStatusChangedSchema,
-  customAgentTypeSchema,
-  customTypeDeletedSchema,
   firstAgentPairedSchema,
   sessionAttentionClearedSchema,
   sessionAttentionSchema,
@@ -133,18 +132,6 @@ const USER_EVENT_RULES: Readonly<Record<string, UserEventRule>> = {
   'template.deleted': {
     schema: templateDeletedSchema,
     keys: constantKeys(queryKeys.templates()),
-  },
-  'custom_type.created': {
-    schema: customAgentTypeSchema,
-    keys: constantKeys(queryKeys.customAgentTypes()),
-  },
-  'custom_type.updated': {
-    schema: customAgentTypeSchema,
-    keys: constantKeys(queryKeys.customAgentTypes()),
-  },
-  'custom_type.deleted': {
-    schema: customTypeDeletedSchema,
-    keys: constantKeys(queryKeys.customAgentTypes()),
   },
   // Another device changed an agent's voice engine. The payload names the
   // choices; the status around them is refetched with it.
@@ -372,9 +359,7 @@ export function applyAgentEventEnvelope(
         keys: [queryKeys.agentSettings(agentId)],
       };
     }
-    // The computer's own custom agent types: the whole list, written. The
-    // account list's `custom_type.*` events on the user channel stay for
-    // agents without the capability.
+    // The computer's own custom agent types: the whole list, written.
     case 'custom_agent_types.changed': {
       const outcome = applyAgentCustomTypesSnapshot(client, agentId, envelope.payload);
       if (outcome === 'dropped') return { kind: 'dropped' };
@@ -415,7 +400,6 @@ export function refreshOnUserEventsConnect(client: QueryClient): void {
     queryKeys.serverInfo(),
     queryKeys.agents(),
     queryKeys.templates(),
-    queryKeys.customAgentTypes(),
     queryKeys.sessionModeOrder(),
     queryKeys.cloudVoice(),
   ]);
@@ -455,4 +439,10 @@ export function refreshOnAgentEventsConnect(client: QueryClient, agentId: string
     queryKeys.autoscan(agentId),
     queryKeys.secureDevices(agentId),
   ]);
+  // The computer accepts this device now: the calls that the secure channel
+  // refused before run again, so an open screen fills without a reload.
+  void client.invalidateQueries({
+    queryKey: queryKeys.agent(agentId),
+    predicate: (query) => isEncryptionRefusal(query.state.error),
+  });
 }

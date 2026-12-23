@@ -10,6 +10,7 @@ import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.SessionManager.AuthState
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.OtherAgentChannels
+import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.ChatRespondRequest
@@ -69,6 +70,9 @@ class PermissionActionReceiverTest {
     /** Answers sent through the connected computer's connection. */
     private val connectedAnswers = CopyOnWriteArrayList<ChatRespondRequest>()
 
+    /** What the connection to the connected computer answers in place of taking the answer. */
+    private var refusal: ApiException? = null
+
     /** Requests that reached another computer, and the agents a token was minted for. */
     private val otherRequests = CopyOnWriteArrayList<Request>()
     private val mints = CopyOnWriteArrayList<String>()
@@ -85,7 +89,10 @@ class PermissionActionReceiverTest {
         val tokenStore = mockk<TokenStore>()
         every { tokenStore.getAgentId() } returns AGENT
         val restApi = mockk<RestApi>()
-        coEvery { restApi.respondToChatRequest(any(), any()) } coAnswers { connectedAnswers += secondArg<ChatRespondRequest>() }
+        coEvery { restApi.respondToChatRequest(any(), any()) } coAnswers {
+            refusal?.let { throw it }
+            connectedAnswers += secondArg<ChatRespondRequest>()
+        }
         agentRepository = mockk<AgentRepository>()
         every { agentRepository.observeAgents() } returns listed
         coEvery { agentRepository.refreshAgents() } just Runs
@@ -220,12 +227,31 @@ class PermissionActionReceiverTest {
         assertTrue(mints.isEmpty())
         assertTrue(otherRequests.isEmpty())
         assertTrue(connectedAnswers.isEmpty())
-        val failure = application.getSystemService(NotificationManager::class.java)
-            .activeNotifications.single { it.tag == OTHER_AGENT }.notification
-        assertEquals(
-            PermissionActionReceiver.NOT_PAIRED,
-            failure.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
-        )
+        assertEquals(PermissionActionReceiver.NOT_PAIRED, shownText(OTHER_AGENT))
+    }
+
+    private fun shownText(agentId: String): String? =
+        application.getSystemService(NotificationManager::class.java)
+            .activeNotifications.single { it.tag == agentId }.notification
+            .extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+
+    @Test
+    fun answerOnADeviceThatTheComputerDoesNotAccept_namesBothWaysIn_andAnOfflineComputerIsToldApart() {
+        for ((detail, text) in listOf(
+            "This computer accepts only encrypted devices." to
+                "This computer accepts only encrypted devices. " +
+                "Approve this device from a phone that this computer already accepts. " +
+                "Or run mobaide-agent devices add on the computer and scan the code.",
+            "Agent is offline" to "Your computer is offline. Tap to open.",
+        )) {
+            showAlertFor(OLDER)
+            refusal = ApiException(503, """{"detail":"$detail"}""")
+
+            tap(OLDER, ChatRespondRequest.ALLOW)
+
+            assertEquals(text, shownText(AGENT))
+        }
+        assertTrue(connectedAnswers.isEmpty())
     }
 
     private companion object {

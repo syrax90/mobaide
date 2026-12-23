@@ -22,11 +22,9 @@ struct AgentChannelResponse: Sendable, Equatable {
 }
 
 enum AgentRequestRoute: Sendable, Equatable {
-    /// No pinned key: the relay's HTTP proxy route.
-    case proxy
-    /// A pinned key: the request channel, and nothing else.
     case channel
-    case blocked
+    /// Nothing is sent: the call fails with the reason.
+    case blocked(SecureChannelBlock)
 }
 
 enum SecureRequestError: Error, Equatable {
@@ -44,20 +42,6 @@ protocol AgentRequestSecuring: Sendable {
         relayServerURL: String,
         token: String
     ) async throws -> AgentChannelResponse
-    /// For the proxy route: waits until the strict mode hints of the agent
-    /// list are known. True when it waited.
-    func waitForStrictHints() async -> Bool
-    /// For the proxy route: false while an agent in strict mode waits for its
-    /// next plaintext attempt (`StrictModeGate`).
-    func claimPlaintextAttempt(agentId: String) -> Bool
-    /// The proxy route answered: `refused` is `403` `secure_channel_required`.
-    func notePlaintextAnswer(agentId: String, refused: Bool)
-}
-
-extension AgentRequestSecuring {
-    func waitForStrictHints() async -> Bool { false }
-    func claimPlaintextAttempt(agentId: String) -> Bool { true }
-    func notePlaintextAnswer(agentId: String, refused: Bool) {}
 }
 
 enum SecureRequestCodec {
@@ -140,6 +124,12 @@ actor SecureRequestChannel {
     static let timeoutBody = #"{"detail":"Agent did not respond in time"}"#
     static let closedBody = #"{"detail":"Agent is offline"}"#
     static let unavailableBody = #"{"detail":"Secure channel is not available"}"#
+
+    /// The error body of a call to a computer that this device has no access to.
+    static func blockedBody(_ block: SecureChannelBlock) -> String {
+        guard let data = try? JSONEncoder().encode(["detail": block.message]) else { return unavailableBody }
+        return String(decoding: data, as: UTF8.self)
+    }
     private static let maxHoldDoublings = 16
 
     private enum OpenOutcome: Sendable {
@@ -422,9 +412,8 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
 
     func route(agentId: String) -> AgentRequestRoute {
         switch keyring.access(agentId: agentId) {
-        case .plaintext: .proxy
         case .secure: .channel
-        case .blocked: .blocked
+        case .blocked(let block): .blocked(block)
         }
     }
 
@@ -440,22 +429,6 @@ final class SecureRequestRouter: AgentRequestSecuring, Sendable {
         token: String
     ) async throws -> AgentChannelResponse {
         try await channel(agentId: agentId, relayServerURL: relayServerURL).send(request, token: token)
-    }
-
-    func waitForStrictHints() async -> Bool {
-        await transports.strictMode.waitForHints()
-    }
-
-    func claimPlaintextAttempt(agentId: String) -> Bool {
-        transports.strictMode.claimAttempt(agentId: agentId)
-    }
-
-    func notePlaintextAnswer(agentId: String, refused: Bool) {
-        if refused {
-            transports.strictMode.refused(agentId: agentId)
-        } else {
-            transports.strictMode.served(agentId: agentId)
-        }
     }
 
     /// Opens the `requests` connection of one agent with no call, for the

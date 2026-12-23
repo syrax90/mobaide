@@ -10,14 +10,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 
-/** A computer that the prompt "Encrypt this device" names. [strict]: it refuses this device. */
-data class PromptComputer(val agentId: String, val name: String, val strict: Boolean)
+/** A computer that the prompt "Encrypt this device" names. */
+data class PromptComputer(val agentId: String, val name: String)
 
 /**
  * The computers that the prompt "Encrypt this device" names ("Secure channel
- * client rules" in PROTOCOL.md): no pin under any account, no ticket and no
- * approval on the way, and able to use the secure channel or in strict mode.
- * Each is named once per sign-in; the asked set is deleted with the keys.
+ * client rules" in PROTOCOL.md): not enrolled, no ticket and no approval on
+ * the way, and a known version that has the secure channel. Each
+ * is named once per sign-in; the asked set is deleted with the keys.
  */
 class EnrolmentPrompt(
     private val manager: SecureChannelManager,
@@ -49,15 +49,10 @@ class EnrolmentPrompt(
             if (agentId in asked || agentId in snapshot.approvalTickets || agentId in snapshot.approvalPending) {
                 return@mapNotNull null
             }
+            // A computer that never told its version cannot take a device yet: it is named when it does.
+            if (agent.agent_protocol_version == null) return@mapNotNull null
             val state = snapshot.stateOf(agentId, agent.agent_protocol_version, agent.online)
-            // The hint of the snapshot comes from this list: the entry says strict mode also before it arrives.
-            val noPin = state == AgentSecurityState.NotEncrypted || state == AgentSecurityState.UpdateComputer
-            when {
-                state == AgentSecurityState.StrictMode || (noPin && agent.strict_mode) ->
-                    PromptComputer(agentId, agent.name, strict = true)
-                state == AgentSecurityState.NotEncrypted -> PromptComputer(agentId, agent.name, strict = false)
-                else -> null
-            }
+            if (state == AgentSecurityState.NotEnrolled) PromptComputer(agentId, agent.name) else null
         }
     }.flowOn(io).distinctUntilChanged()
 

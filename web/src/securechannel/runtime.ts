@@ -4,12 +4,11 @@
  * PROTOCOL.md "Secure channel downgrade and pin rules" and "Secure channel
  * client rules" decide everything here:
  *
- * - An agent with a pinned key gets only secure connections.
- * - "May this device use plaintext for this agent" is a question about the
- *   device, not about the account. The relay names the account at sign-in, so
- *   a pin under any account of this device forbids plaintext for that agent.
+ * - An agent gets only secure connections, and only from an account that has a
+ *   pinned key for it. With no pin, this device is not enrolled: it opens
+ *   nothing, and the screens show the ways in.
  * - Keys that cannot be read, keys that are not loaded yet, no account, and an
- *   ID that is not valid all mean "open nothing". None of them means "no pin".
+ *   ID that is not valid also mean "open nothing", each with its own reason.
  * - Nothing from the relay deletes a key. Only `deleteAccountKeys` does, and
  *   only the user's own sign-out or account deletion calls it.
  *
@@ -170,13 +169,14 @@ export type BlockedReason =
   | 'signedOut'
   /** Another account of this device pinned a key for this agent. */
   | 'otherAccount'
+  /** No account of this device has a pinned key for this agent. */
+  | 'notEnrolled'
   /** The agent ID is not one that an agent can have. */
   | 'invalidAgent'
   /** The secure channel is not installed yet: the key state is unknown. */
   | 'notReady';
 
 export type AgentSecurity =
-  | { mode: 'plaintext' }
   /** `approvalTicket`: the ticket that this device holds for the agent, for its `requests` connection. */
   | { mode: 'secure'; deviceKey: X25519KeyPair; agentKey: Bytes; approvalTicket?: string }
   | { mode: 'blocked'; reason: BlockedReason };
@@ -193,6 +193,11 @@ interface Account {
 
 let runtime: SecureChannelRuntime | null = null;
 let account: Account | null = null;
+
+/** False only before `installSecureChannel`, and in a unit test of another layer. */
+export function isSecureChannelInstalled(): boolean {
+  return runtime !== null;
+}
 // Only the newest load of the keys may write the store.
 let loadGeneration = 0;
 // Deletions, the making of a device key and the writing of a pin run one
@@ -729,16 +734,12 @@ function blocked(reason: BlockedReason): AgentSecurity {
 /**
  * What a new connection to this agent must use. Read from the key store on
  * every call: the store is shared with the other tabs, and a stale "no pin"
- * would be a plaintext connection to a pinned agent. It waits for the keys of
- * the account, so nothing goes out before the key state is known.
+ * would show an enrolled browser as one with no access. It waits for the keys
+ * of the account, so nothing goes out before the key state is known.
  */
 export async function resolveAgentSecurity(agentId: string): Promise<AgentSecurity> {
   const active = runtime;
-  if (active === null) {
-    // A unit test of another layer runs with no secure channel. In the app
-    // "not installed" is an unknown key state, and that opens nothing.
-    return import.meta.env.MODE === 'test' ? { mode: 'plaintext' } : blocked('notReady');
-  }
+  if (active === null) return blocked('notReady');
   if (!isValidAgentId(agentId)) return blocked('invalidAgent');
   const current = currentAccount(active);
   if (current === null) return blocked('signedOut');
@@ -767,14 +768,16 @@ export async function resolveAgentSecurity(agentId: string): Promise<AgentSecuri
   const own = pins.find((pin) => pin.userId === userId);
   if (own === undefined) {
     setAgentPins(agentId, null, pins.length > 0);
-    return pins.length > 0 ? blocked('otherAccount') : { mode: 'plaintext' };
+  } else {
+    setAgentPins(
+      agentId,
+      useSecureChannelStore.getState().pinned.get(agentId) ?? (await keyFingerprint(own.key)),
+      false,
+    );
   }
-  setAgentPins(
-    agentId,
-    useSecureChannelStore.getState().pinned.get(agentId) ?? (await keyFingerprint(own.key)),
-    false,
-  );
+  // Before "not enrolled": this browser could not use an approval either.
   if (keys.kind === 'unsupported') return blocked('browserUnsupported');
+  if (own === undefined) return blocked(pins.length > 0 ? 'otherAccount' : 'notEnrolled');
   const approvalTicket = await heldApprovalTicket(store, userId, agentId);
   return {
     mode: 'secure',

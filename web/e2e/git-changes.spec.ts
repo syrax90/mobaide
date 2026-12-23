@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { json, signIn, stubRelay } from './fixtures';
+import { FakeAgent, agentVersion, ok } from './fakeAgent';
+import { signIn, stubRelay } from './fixtures';
 
 const AGENT_ID = 'agent-00000001';
 
@@ -62,14 +63,9 @@ const STAGED_STATUS = {
 };
 
 /** The agent's `GET /api/version` advertising every git mutation. */
-const AGENT_VERSION = {
-  name: 'mobaide-agent',
-  server_version: '1.4.0',
-  protocol_versions: [7],
-  min_client_version: 1,
-  capabilities: { git: { changes: true, stage: true, discard: true, commit: true } },
-  latest_agent_version: null,
-};
+const AGENT_VERSION = agentVersion({
+  git: { changes: true, stage: true, discard: true, commit: true },
+});
 
 /** `GitDiffResponse`, shaped like the `text_modified` golden case. */
 const DIFF = {
@@ -109,32 +105,13 @@ const DIFF = {
  * The relay, one running session with a cwd, and the agent's read routes. The
  * status body is read per request, so a test can move the tree between polls.
  */
-async function stubTerminal(page: Page, status: () => unknown): Promise<void> {
+async function stubTerminal(page: Page, status: () => unknown): Promise<FakeAgent> {
   await stubRelay(page);
-  // Registered after `stubRelay`, so these win over its empty session list.
-  // Regexes rather than globs: a glob `*` stops at `/`, and the status URL
-  // carries `?etag=` from the second poll on.
-  await page.route('**/proxy/*/api/sessions', (route) => route.fulfill(json([SESSION_ROW])));
-  await page.route(/\/proxy\/[^/]+\/api\/sessions\/[^/]+\/git\/status(\?.*)?$/, (route) =>
-    route.fulfill(json(status())),
-  );
-  await page.route(/\/proxy\/[^/]+\/api\/sessions\/[^/]+\/git\/diff\?/, (route) =>
-    route.fulfill(json(DIFF)),
-  );
-  // The stubbed agent token is not a JWT, so every reuse tries a rotation
-  // first; refusing it keeps that off the log and falls back to the mint.
-  await page.route('**/api/mobile/refresh', (route) =>
-    route.fulfill({ ...json({ detail: 'no' }), status: 401 }),
-  );
-  // The session row is gated on a synced snapshot from the events socket —
-  // without one the header never learns the cwd, and a snapshot missing `s1`
-  // would eject the terminal as a dead session.
-  await page.routeWebSocket(/\/relay\/ws\/events\//, (ws) => {
-    ws.send(JSON.stringify({ type: 'sessions.changed', payload: { sessions: [SESSION_ROW] } }));
-  });
-  // A mocked PTY socket that never answers: the header renders regardless,
-  // and it keeps the reconnect loop off the log.
-  await page.routeWebSocket(/\/relay\/ws\/session\//, () => undefined);
+  // A PTY that never answers: the header renders regardless.
+  const agent = await FakeAgent.start(page, { agentId: AGENT_ID, sessions: [SESSION_ROW] });
+  agent.on('GET', '/api/sessions/s1/git/status', () => ok(status()));
+  agent.on('GET', '/api/sessions/s1/git/diff', () => ok(DIFF));
+  return agent;
 }
 
 /** Sign in, land on the session and walk the ⋯ menu into the viewer. */
@@ -200,25 +177,21 @@ test('stages a row and commits the staged set, reporting the new head inline', a
   // The tree moves with the stage: the status poll that follows is what puts
   // the row under Staged and enables Commit…, exactly as the agent answers.
   let staged = false;
-  await stubTerminal(page, () => (staged ? STAGED_STATUS : STATUS));
-  // `stubRelay`'s `**/api/version` glob also matches the agent's probe, which
-  // is where `capabilities.git` lives; registered later, this one wins for it.
-  await page.route('**/proxy/*/api/version', (route) => route.fulfill(json(AGENT_VERSION)));
-  await page.route(/\/proxy\/[^/]+\/api\/sessions\/[^/]+\/git\/stage$/, (route) => {
+  const agent = await stubTerminal(page, () => (staged ? STAGED_STATUS : STATUS));
+  agent.on('GET', '/api/version', () => ok(AGENT_VERSION));
+  agent.on('POST', '/api/sessions/s1/git/stage', () => {
     staged = true;
-    return route.fulfill(json({ ok: true }));
+    return ok({ ok: true });
   });
-  await page.route(/\/proxy\/[^/]+\/api\/sessions\/[^/]+\/git\/commit\/context$/, (route) =>
-    route.fulfill(json({ author: { name: 'Ada', email: 'ada@example.com' }, head: null })),
+  agent.on('GET', '/api/sessions/s1/git/commit/context', () =>
+    ok({ author: { name: 'Ada', email: 'ada@example.com' }, head: null }),
   );
-  await page.route(/\/proxy\/[^/]+\/api\/sessions\/[^/]+\/git\/commit$/, (route) =>
-    route.fulfill(
-      json({
-        oid: 'abc1234abc1234abc1234abc1234abc1234abc12',
-        short_oid: 'abc1234',
-        subject: 'Smoke',
-      }),
-    ),
+  agent.on('POST', '/api/sessions/s1/git/commit', () =>
+    ok({
+      oid: 'abc1234abc1234abc1234abc1234abc1234abc12',
+      short_oid: 'abc1234',
+      subject: 'Smoke',
+    }),
   );
 
   const panel = await openChanges(page);

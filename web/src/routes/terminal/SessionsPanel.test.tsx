@@ -48,17 +48,26 @@ vi.mock('../../api/workspaceRepository', async (importOriginal) => ({
   listWorkspaces: () => Promise.resolve([]),
 }));
 
+// The computer keeps its own custom agent types.
+vi.mock('../../api/agentCapabilities', async () => {
+  const { agentVersionSchema } = await import('../../protocol/dto/agentVersion');
+  const info = agentVersionSchema.parse({
+    name: 'desktop',
+    server_version: '1.0.0',
+    protocol_versions: [9],
+    min_client_version: 1,
+    capabilities: { custom_agent_types: { local: true } },
+  });
+  return { fetchAgentCapabilities: () => Promise.resolve(info) };
+});
+
 vi.mock('../../api/customAgentTypeRepository', () => ({
-  listCustomAgentTypes: () =>
-    Promise.resolve([
-      {
-        id: 'ab12cd34ef56',
-        name: 'Aider',
-        command: 'aider',
-        created_at: 'c',
-        updated_at: 'u',
-      },
-    ]),
+  listAgentCustomAgentTypes: () =>
+    Promise.resolve({
+      types: [
+        { id: 'ab12cd34ef56', name: 'Aider', command: 'aider', createdAt: 'c', updatedAt: 'u' },
+      ],
+    }),
 }));
 
 // Before any persisted store is imported.
@@ -87,9 +96,7 @@ const agent = (agentId: string, name: string, online: boolean): Agent => ({
   lastSeenAt: null,
   agentVersion: null,
   agentProtocolVersion: null,
-  supportsUninstall: false,
   supportsDeviceOrders: false,
-  strictMode: false,
 });
 
 const session = (sessionId: string, over: Record<string, unknown> = {}): SessionResponse =>

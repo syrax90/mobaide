@@ -9,7 +9,7 @@ final class UserEventBusTests: XCTestCase {
         let agentStatus = RecordingAgentStatusApplier()
         let templateSync = RecordingTemplateSync()
         let shortcutSync = RecordingShortcutSync()
-        let customTypeSync = RecordingCustomTypeSync()
+        let modeOrderSync = RecordingModeOrderSync()
         let cloudVoiceSync = RecordingCloudVoiceSync()
         let conversion = RecordingFirstAgentPairedApplier()
         let bus: UserEventBus
@@ -28,32 +28,11 @@ final class UserEventBusTests: XCTestCase {
                 agentStatusApplier: agentStatus,
                 templateSync: templateSync,
                 shortcutSync: shortcutSync,
-                customTypeSync: customTypeSync,
+                modeOrderSync: modeOrderSync,
                 cloudVoiceSync: cloudVoiceSync,
                 conversion: conversion
             )
         }
-    }
-
-    /// One object wearing both sync hats, recording every call into a single
-    /// ordered log — the only way to assert cross-hook ordering (type delete
-    /// strictly before the shortcut-kind purge).
-    private final class OrderedCascadeRecorder: ShortcutSyncApplying, CustomTypeSyncApplying, @unchecked Sendable {
-        private let lock = NSLock()
-        private var eventsStorage: [String] = []
-        var events: [String] { lock.withLock { eventsStorage } }
-        private func record(_ event: String) { lock.withLock { eventsStorage.append(event) } }
-
-        func applyUpserted(_ shortcut: ShortcutDto) async { record("shortcutUpsert:\(shortcut.shortcut_id)") }
-        func applyDeleted(shortcutId: String) async { record("shortcutDelete:\(shortcutId)") }
-        func purgeKind(_ kind: String) async { record("purgeKind:\(kind)") }
-        func refreshShortcuts() async throws { record("refreshShortcuts") }
-        func applyUpserted(_ type: CustomAgentTypeDto) async { record("typeUpsert:\(type.id)") }
-        func applyDeleted(typeId: String) async { record("typeDelete:\(typeId)") }
-        func refreshCustomTypes() async throws { record("refreshCustomTypes") }
-        func applyModeOrder(_ order: SessionModeOrderDto) async { record("modeOrder:\(order.version)") }
-        func refreshModeOrder() async throws { record("refreshModeOrder") }
-        func clear() async { record("clear") }
     }
 
     // MARK: - Demux (pure, fixture-driven)
@@ -104,6 +83,19 @@ final class UserEventBusTests: XCTestCase {
         XCTAssertEqual(shortcut.kind, "future_kind")
     }
 
+    /// The custom agent types come only from the connected computer. The relay
+    /// still sends the events of its old account list, and they change nothing.
+    func testTheEventsOfTheAccountListOfCustomTypesAreIgnored() throws {
+        let row = try XCTUnwrap(EnvelopeFixtures.cases(fixture: "dto/central/CustomAgentTypeDto.json").first).wire
+        for (type, payload) in [
+            ("custom_type.created", row), ("custom_type.updated", row), ("custom_type.deleted", ["id": "ab12cd34ef56"]),
+        ] as [(String, JSONValue)] {
+            XCTAssertEqual(
+                UserEnvelopeDemux.demux(try EnvelopeFixtures.envelope(type: type, payload: payload)), .none, type
+            )
+        }
+    }
+
     func testShortcutDeletedFixtureDemux() throws {
         for fixtureCase in try EnvelopeFixtures.cases(fixture: "dto/central/ShortcutDeletedPayload.json") {
             let envelope = try EnvelopeFixtures.envelope(type: "shortcut.deleted", payload: fixtureCase.wire)
@@ -112,44 +104,6 @@ final class UserEventBusTests: XCTestCase {
             }
             XCTAssertFalse(shortcutId.isEmpty)
         }
-    }
-
-    func testCustomTypeUpsertFixtureDemux() throws {
-        for fixtureCase in try EnvelopeFixtures.cases(fixture: "dto/central/CustomAgentTypeDto.json") {
-            for type in ["custom_type.created", "custom_type.updated"] {
-                let envelope = try EnvelopeFixtures.envelope(type: type, payload: fixtureCase.wire)
-                guard case .customTypeUpserted(let customType) = UserEnvelopeDemux.demux(envelope) else {
-                    return XCTFail("case \(fixtureCase.name) (\(type)): expected customTypeUpserted")
-                }
-                XCTAssertFalse(customType.id.isEmpty)
-            }
-        }
-    }
-
-    func testCustomTypeDeletedFixtureDemux() throws {
-        for fixtureCase in try EnvelopeFixtures.cases(fixture: "dto/central/CustomTypeDeletedPayload.json") {
-            let envelope = try EnvelopeFixtures.envelope(type: "custom_type.deleted", payload: fixtureCase.wire)
-            guard case .customTypeDeleted(let typeId) = UserEnvelopeDemux.demux(envelope) else {
-                return XCTFail("case \(fixtureCase.name): expected customTypeDeleted")
-            }
-            XCTAssertFalse(typeId.isEmpty)
-        }
-    }
-
-    func testMalformedCustomTypePayloadsAreSilentlyIgnored() {
-        XCTAssertEqual(
-            UserEnvelopeDemux.demux(#"{"type":"custom_type.created","payload":{"id":42}}"#),
-            .none
-        )
-        XCTAssertEqual(
-            UserEnvelopeDemux.demux(#"{"type":"custom_type.deleted","payload":{}}"#),
-            .none
-        )
-        XCTAssertEqual(
-            UserEnvelopeDemux.demux(#"{"type":"custom_type.deleted","payload":{"type_id":"ab12cd34ef56"}}"#),
-            .none,
-            "the tombstone key is `id` — a `type_id` payload must not demux"
-        )
     }
 
     func testAgentStatusChangedDemux() {
@@ -435,73 +389,7 @@ final class UserEventBusTests: XCTestCase {
         XCTAssertEqual(harness.shortcutSync.deletes, ["sc0"])
     }
 
-    func testCustomTypeEventsRouteToHooksAndReconcileRefreshes() async throws {
-        let harness = BusHarness(session: SessionHarness(userLoggedIn: true))
-        let states = StreamCollector(harness.bus.connectionStates())
-
-        await harness.bus.start()
-        let connection = try await harness.transportFactory.connection(1)
-        connection.emit(.opened)
-        _ = try await states.next(where: { $0 == .connected })
-
-        connection.emit(.text(
-            #"{"type":"custom_type.created","payload":{"id":"ab12cd34ef56","name":"Aider","command":"aider --model sonnet","created_at":"c","updated_at":"u"}}"#
-        ))
-        connection.emit(.text(
-            #"{"type":"custom_type.deleted","payload":{"id":"ffffffffffff"}}"#
-        ))
-
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while ContinuousClock.now < deadline,
-              harness.customTypeSync.upserts.isEmpty || harness.shortcutSync.purges.isEmpty {
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        XCTAssertEqual(harness.customTypeSync.refreshCount, 1, "on-connect reconcile re-pulls custom types too")
-        XCTAssertEqual(harness.customTypeSync.upserts.map(\.id), ["ab12cd34ef56"])
-        XCTAssertEqual(harness.customTypeSync.deletes, ["ffffffffffff"])
-        XCTAssertEqual(
-            harness.shortcutSync.purges, ["custom_ffffffffffff"],
-            "the deleted type's shortcut bucket is purged by full wire kind — the server cascade emits no per-shortcut events"
-        )
-    }
-
-    func testCustomTypeDeletedAppliesDeleteBeforeShortcutPurge() async throws {
-        // The purge keys on the type that just died; running it first would
-        // let a concurrent upsert-for-that-kind sneak back in between.
-        let session = SessionHarness(userLoggedIn: true)
-        let transportFactory = FakeWebSocketTransportFactory()
-        let recorder = OrderedCascadeRecorder()
-        let bus = UserEventBus(
-            webSocketFactory: WebSocketCoreFactory.live(
-                transportFactory: transportFactory,
-                sleeper: RecordingSleeper()
-            ),
-            sessionManager: session.sessionManager,
-            userIdentityStore: session.userIdentityStore,
-            tokenStore: session.tokenStore,
-            deviceIdentityStore: DeviceIdentityStore(keychain: InMemoryKeychainStore()),
-            shortcutSync: recorder,
-            customTypeSync: recorder
-        )
-
-        await bus.start()
-        let connection = try await transportFactory.connection(1)
-        connection.emit(.opened)
-        connection.emit(.text(#"{"type":"custom_type.deleted","payload":{"id":"ab12cd34ef56"}}"#))
-
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while ContinuousClock.now < deadline,
-              !recorder.events.contains("purgeKind:custom_ab12cd34ef56") {
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        let cascade = recorder.events.filter { $0.hasPrefix("typeDelete:") || $0.hasPrefix("purgeKind:") }
-        XCTAssertEqual(
-            cascade, ["typeDelete:ab12cd34ef56", "purgeKind:custom_ab12cd34ef56"],
-            "the type row is removed strictly before its shortcut kind is purged"
-        )
-    }
-
-    func testLogoutClearsCustomTypeCache() async throws {
+    func testLogoutClearsTheModeOrderAndCustomTypes() async throws {
         let harness = BusHarness(session: SessionHarness(userLoggedIn: true))
 
         await harness.bus.start()
@@ -513,10 +401,10 @@ final class UserEventBusTests: XCTestCase {
         // Cross-account isolation: a different account signing in on this
         // process must never see the previous user's custom agent cards.
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while ContinuousClock.now < deadline, harness.customTypeSync.clearCount < 1 {
+        while ContinuousClock.now < deadline, harness.modeOrderSync.clearCount < 1 {
             try await Task.sleep(for: .milliseconds(1))
         }
-        XCTAssertEqual(harness.customTypeSync.clearCount, 1)
+        XCTAssertEqual(harness.modeOrderSync.clearCount, 1)
     }
 
     // MARK: - Account switch
@@ -559,7 +447,7 @@ final class UserEventBusTests: XCTestCase {
         XCTAssertEqual(harness.agentStatus.clearCount, 1)
         XCTAssertEqual(harness.templateSync.clearCount, 1)
         XCTAssertEqual(harness.shortcutSync.clearCount, 1)
-        XCTAssertEqual(harness.customTypeSync.clearCount, 1)
+        XCTAssertEqual(harness.modeOrderSync.clearCount, 1)
         XCTAssertNil(harness.session.tokenStore.getAccessToken(), "the previous account's agent creds are wiped")
     }
 
@@ -586,7 +474,7 @@ final class UserEventBusTests: XCTestCase {
         XCTAssertEqual(harness.agentStatus.clearCount, 0)
         XCTAssertEqual(harness.templateSync.clearCount, 0)
         XCTAssertEqual(harness.shortcutSync.clearCount, 0)
-        XCTAssertEqual(harness.customTypeSync.clearCount, 0)
+        XCTAssertEqual(harness.modeOrderSync.clearCount, 0)
     }
 
     func testTokenRejectedCloseInvalidatesSession() async throws {
@@ -664,15 +552,15 @@ final class UserEventBusTests: XCTestCase {
 
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while ContinuousClock.now < deadline,
-              harness.customTypeSync.modeOrders.isEmpty || harness.customTypeSync.modeOrderRefreshCount == 0 {
+              harness.modeOrderSync.modeOrders.isEmpty || harness.modeOrderSync.modeOrderRefreshCount == 0 {
             try await Task.sleep(for: .milliseconds(1))
         }
         XCTAssertEqual(
-            harness.customTypeSync.modeOrderRefreshCount, 1,
+            harness.modeOrderSync.modeOrderRefreshCount, 1,
             "on-connect reconcile re-pulls the mode order, which a push missed while offline would otherwise lose"
         )
         XCTAssertEqual(
-            harness.customTypeSync.modeOrders,
+            harness.modeOrderSync.modeOrders,
             [SessionModeOrderDto(order: ["shell", "custom_ab12cd34ef56"], version: 3, updated_at: "2026-11-04T10:00:00Z")]
         )
     }

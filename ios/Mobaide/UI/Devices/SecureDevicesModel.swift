@@ -33,7 +33,6 @@ final class SecureDevicesModel {
     /// The account's device list is being read for the question before strict mode.
     private(set) var checkingAccountDevices = false
     var strictConfirmation: StrictConfirmation?
-    var confirmStrictOff = false
     private(set) var removing: Set<String> = []
     var removeTarget: SecureDeviceRecord?
     var confirmBrowsersOff = false
@@ -257,13 +256,9 @@ final class SecureDevicesModel {
 
     /// Turning strict mode on always asks first, with the devices of the
     /// account that lose access, and while browsers are allowed, whether to
-    /// refuse them too. Turning it off asks too, and keeps browsers.
-    func setStrictMode(_ on: Bool) {
-        guard savingStrictMode == nil, !checkingAccountDevices, on != strictMode else { return }
-        guard on else {
-            confirmStrictOff = true
-            return
-        }
+    /// refuse them too. No device can turn it off: the computer refuses that.
+    func askStrictMode() {
+        guard savingStrictMode == nil, !checkingAccountDevices, strictMode == false else { return }
         checkingAccountDevices = true
         Task {
             let outsiders: [String]?
@@ -283,13 +278,7 @@ final class SecureDevicesModel {
 
     func turnStrictModeOnConfirmed(refuseBrowsers refuse: Bool = false) {
         strictConfirmation = nil
-        save(strictMode: true, refuseBrowsers: refuse)
-    }
-
-    func turnStrictModeOffConfirmed() {
-        confirmStrictOff = false
-        guard savingStrictMode == nil, strictMode == true else { return }
-        save(strictMode: false)
+        saveStrictMode(refuseBrowsers: refuse)
     }
 
     /// The names of the account's devices whose `device_id` is not on the
@@ -308,13 +297,13 @@ final class SecureDevicesModel {
 
     /// Like the browser setting, the order is not queued: on a failure the
     /// switches go back and the reason shows.
-    private func save(strictMode on: Bool, refuseBrowsers refuse: Bool = false) {
+    private func saveStrictMode(refuseBrowsers refuse: Bool) {
         guard let agentId else { return }
-        savingStrictMode = on
+        savingStrictMode = true
         if refuse { savingRefuseBrowsers = true }
         Task {
             do {
-                let answer = try await orders.setStrictMode(agentId: agentId, on, refuseBrowsers: refuse)
+                let answer = try await orders.turnStrictModeOn(agentId: agentId, refuseBrowsers: refuse)
                 strictMode = answer.strictMode
                 if let refused = answer.refuseBrowsers { refuseBrowsers = refused }
             } catch {

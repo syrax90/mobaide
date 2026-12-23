@@ -20,10 +20,9 @@ struct SecureChannelStateLine: View {
     private var icon: String {
         switch state {
         case .encrypted: "lock.fill"
-        case .notEncrypted, .updateComputer: "lock.open"
         case .approvalPending, .approvalCarried: "hourglass"
-        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused, .encryptedOnly,
-             .approvalUnread, .approvalRefused:
+        case .notEnrolled, .updateComputer, .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable,
+             .browsersRefused, .approvalUnread, .approvalRefused:
             "lock.slash"
         }
     }
@@ -31,9 +30,9 @@ struct SecureChannelStateLine: View {
     private var color: Color {
         switch state {
         case .encrypted: colors.ok
-        case .notEncrypted, .updateComputer, .approvalPending, .approvalCarried, .approvalUnread: colors.warning
-        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused, .encryptedOnly,
-             .approvalRefused:
+        case .approvalPending, .approvalCarried, .approvalUnread: colors.warning
+        case .notEnrolled, .updateComputer, .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable,
+             .browsersRefused, .approvalRefused:
             colors.danger
         }
     }
@@ -62,10 +61,10 @@ struct SecureChannelDetail: View {
 
     var body: some View {
         switch state {
-        case .notEncrypted, .deviceRemoved, .securedByOtherAccount:
+        case .deviceRemoved, .securedByOtherAccount:
             SecureChannelSteps()
         case .encrypted, .keyChanged, .browsersRefused, .approvalPending, .approvalUnread, .approvalRefused,
-             .encryptedOnly:
+             .notEnrolled:
             if let detail = SecureChannelCopy.detail(state) {
                 Text(detail)
                     .font(.footnote)
@@ -78,21 +77,33 @@ struct SecureChannelDetail: View {
     }
 }
 
-/// The action of a state: the scanner for a new code, or a new read of the keys.
+/// The action of a state: the scanner for a new code, or a new read of the
+/// keys. A device that is not enrolled gets the approval of another device
+/// first, when `onApprove` is set.
 struct SecureChannelActionButton: View {
     let state: SecureChannelState
     let onSecure: () -> Void
     let onRetry: () -> Void
+    var onApprove: (() -> Void)?
 
     var body: some View {
-        if state == .keysUnreadable {
+        if state == .notEnrolled, let onApprove {
+            ChipFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                Button(SecureChannelCopy.approveFromDevice, action: onApprove)
+                    .buttonStyle(.pixelSmallPrimary)
+                    .accessibilityIdentifier("secure_channel_approve")
+                Button(SecureChannelCopy.secureAction, action: onSecure)
+                    .buttonStyle(.pixelSmall)
+                    .accessibilityIdentifier("secure_channel_action")
+            }
+        } else if state == .keysUnreadable {
             Button(SecureChannelCopy.tryAgain, action: onRetry)
                 .buttonStyle(.pixelSmall)
         } else if state.offersEnrolment {
             // "Secure this computer" opens both ways in: a code, or an
             // approval from another device.
             Button(
-                state == .notEncrypted || state == .encryptedOnly ? SecureChannelCopy.secureAction : SecureChannelCopy.scanCode,
+                state == .notEnrolled ? SecureChannelCopy.secureAction : SecureChannelCopy.scanCode,
                 action: onSecure
             )
                 .buttonStyle(.pixelSmall)
@@ -102,7 +113,7 @@ struct SecureChannelActionButton: View {
 }
 
 /// The first content of the pairing sheet when the user chose "Secure this
-/// computer": the steps, then the scanner; or an approval from another device.
+/// computer": an approval from another device, or the steps and the scanner.
 struct SecureChannelIntroView: View {
     let agentName: String?
     let onScan: () -> Void
@@ -124,27 +135,38 @@ struct SecureChannelIntroView: View {
                     .font(.callout)
                     .foregroundStyle(colors.textMuted)
             }
+            if let onApproveFromDevice {
+                Text(SecureChannelCopy.approvalHint)
+                    .font(.footnote)
+                    .foregroundStyle(colors.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(SecureChannelCopy.approveFromDevice, action: onApproveFromDevice)
+                    .buttonStyle(.pixelPrimary)
+                    .accessibilityIdentifier("secure_channel_approve_from_device")
+                Text(SecureChannelCopy.codeTitle)
+                    .sectionHeading()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 8)
+            }
             SecureChannelSteps()
             HStack(spacing: 12) {
                 Button(SecureChannelCopy.cancel, role: .cancel, action: onCancel)
                     .buttonStyle(.pixel)
-                Button(SecureChannelCopy.scanCode, action: onScan)
-                    .buttonStyle(.pixelPrimary)
+                if onApproveFromDevice == nil {
+                    scanButton.buttonStyle(.pixelPrimary)
+                } else {
+                    scanButton.buttonStyle(.pixel)
+                }
             }
             .padding(.top, 4)
-            if let onApproveFromDevice {
-                VStack(spacing: 8) {
-                    Text(DeviceLinkCopy.introAlternative)
-                        .font(.footnote)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(colors.textMuted)
-                    Button(SecureChannelCopy.approveFromDevice, action: onApproveFromDevice)
-                        .buttonStyle(.pixel)
-                        .accessibilityIdentifier("secure_channel_approve_from_device")
-                }
-                .padding(.top, 8)
-            }
         }
+    }
+}
+
+extension SecureChannelIntroView {
+    private var scanButton: some View {
+        Button(SecureChannelCopy.scanCode, action: onScan)
+            .accessibilityIdentifier("secure_channel_scan")
     }
 }
 
@@ -255,9 +277,6 @@ struct SecureChannelFingerprint: View {
 struct SecureChannelSection: View {
     let container: AppContainer
 
-    @Environment(Router.self) private var router
-    @Environment(\.mobaideColors) private var colors
-
     var body: some View {
         if let agentId = container.tokenStore.getAgentId() {
             let state = container.secureChannelStatus.state(
@@ -273,8 +292,9 @@ struct SecureChannelSection: View {
                     }
                     SecureChannelActionButton(
                         state: state,
-                        onSecure: { requestScan(agentId) },
-                        onRetry: { container.secureChannelStatus.retry() }
+                        onSecure: { container.secureChannelStatus.requestAccess(.secure(agentId: agentId)) },
+                        onRetry: { container.secureChannelStatus.retry() },
+                        onApprove: { container.secureChannelStatus.requestAccess(.approval) }
                     )
                 }
                 .padding(.vertical, 4)
@@ -284,11 +304,6 @@ struct SecureChannelSection: View {
             .pixelFormSection()
         }
     }
-
-    private func requestScan(_ agentId: String) {
-        container.secureChannelStatus.requestScan(agentId: agentId)
-        router.popToRoot()
-    }
 }
 
 /// Shown where the connection of the connected computer is in use, while a
@@ -297,8 +312,6 @@ struct SecureChannelBlockBanner: View {
     let container: AppContainer
     /// The blocking states that this place shows.
     var only: (SecureChannelState) -> Bool = { _ in true }
-
-    @Environment(Router.self) private var router
 
     var body: some View {
         if let state = container.connectedAgentSecureBlock, only(state) {
@@ -323,14 +336,41 @@ struct SecureChannelBlockBanner: View {
                 state: state,
                 onSecure: {
                     if let agentId = container.tokenStore.getAgentId() {
-                        container.secureChannelStatus.requestScan(agentId: agentId)
+                        container.secureChannelStatus.requestAccess(.secure(agentId: agentId))
                     }
-                    router.popToRoot()
                 },
-                onRetry: { container.secureChannelStatus.retry() }
+                onRetry: { container.secureChannelStatus.retry() },
+                onApprove: { container.secureChannelStatus.requestAccess(.approval) }
             )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Shows the notice in place of a screen that needs the connected computer,
+/// while a secure channel state blocks it. The screen is built again when the
+/// computer takes this device, so its `.task`s load it then.
+private struct SecureChannelGate: ViewModifier {
+    let container: AppContainer
+    let title: String
+
+    func body(content: Content) -> some View {
+        if container.connectedAgentSecureBlock != nil {
+            ScrollView {
+                SecureChannelBlockBanner(container: container)
+            }
+            .pixelScreenBackground()
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func secureChannelGate(_ container: AppContainer, title: String) -> some View {
+        modifier(SecureChannelGate(container: container, title: title))
     }
 }
 
@@ -338,7 +378,8 @@ extension AppContainer {
     /// The secure channel state of the connected computer when it blocks the
     /// connection, else nil.
     var connectedAgentSecureBlock: SecureChannelState? {
-        guard let agentId = tokenStore.getAgentId() else { return nil }
+        // Before the first read of the key store, no pin says nothing.
+        guard secureChannelStatus.isReady, let agentId = tokenStore.getAgentId() else { return nil }
         let state = secureChannelStatus.state(
             agentId: agentId,
             protocolVersion: agentRepository.agent(id: agentId)?.agent_protocol_version

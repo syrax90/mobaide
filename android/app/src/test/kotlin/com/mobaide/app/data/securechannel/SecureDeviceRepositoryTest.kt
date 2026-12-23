@@ -17,9 +17,10 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * The strict mode order of PROTOCOL.md "Secure channel strict mode": with the
- * browser choice it carries both keys in one `PUT /api/secure/settings`, and
- * the kept list shows both values after the agent's 200.
+ * The order that turns strict mode on, of PROTOCOL.md "Secure channel strict
+ * mode": with the browser choice it carries both keys in one
+ * `PUT /api/secure/settings`, and the kept list shows both values after the
+ * agent's 200.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SecureDeviceRepositoryTest {
@@ -55,7 +56,7 @@ class SecureDeviceRepositoryTest {
         val repository = repository(refuseBrowsers = false)
         repository.refresh(AGENT)
 
-        assertNull(repository.setStrictMode(AGENT, true, refuseBrowsers = true))
+        assertNull(repository.turnOnStrictMode(AGENT, refuseBrowsers = true))
 
         assertEquals(
             listOf(buildJsonObject { put("strict_mode", true); put("refuse_browsers", true) }),
@@ -69,7 +70,7 @@ class SecureDeviceRepositoryTest {
         val repository = repository(refuseBrowsers = false)
         repository.refresh(AGENT)
 
-        assertNull(repository.setStrictMode(AGENT, true))
+        assertNull(repository.turnOnStrictMode(AGENT))
 
         assertEquals(listOf(buildJsonObject { put("strict_mode", true) }), sent)
         assertEquals(true to false, repository.kept())

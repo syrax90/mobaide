@@ -9,8 +9,6 @@ import com.mobaide.app.data.network.WebSocketManager
 import com.mobaide.app.data.network.WsEvent
 import com.mobaide.app.data.network.dto.AgentOrderUpdatedPayload
 import com.mobaide.app.data.network.dto.CloudVoiceChangedPayload
-import com.mobaide.app.data.network.dto.CustomAgentTypeDto
-import com.mobaide.app.data.network.dto.CustomTypeDeletedPayload
 import com.mobaide.app.data.network.dto.SessionModeOrderDto
 import com.mobaide.app.data.network.dto.ShortcutDeletedPayload
 import com.mobaide.app.data.network.dto.ShortcutDto
@@ -174,11 +172,6 @@ class UserEventBus @Inject constructor(
                     Log.w(TAG, "refreshShortcuts on WS connect failed", t)
                 }
                 try {
-                    customAgentTypesRepository.refreshTypes()
-                } catch (t: Throwable) {
-                    Log.w(TAG, "refreshTypes on WS connect failed", t)
-                }
-                try {
                     customAgentTypesRepository.refreshModeOrder()
                 } catch (t: Throwable) {
                     Log.w(TAG, "refreshModeOrder on WS connect failed", t)
@@ -219,7 +212,7 @@ class UserEventBus @Inject constructor(
                     Log.w(TAG, "Malformed agent.status_changed payload", t)
                     return
                 }
-                agentRepository.updateAgentOnline(p.agent_id, p.online, p.agent_protocol_version, p.strict_mode)
+                agentRepository.updateAgentOnline(p.agent_id, p.online, p.agent_protocol_version)
             }
             "agent_order.updated" -> {
                 val p = try {
@@ -269,29 +262,6 @@ class UserEventBus @Inject constructor(
                     return
                 }
                 shortcutsRepository.applyDeleted(p.shortcut_id)
-            }
-            "custom_type.created", "custom_type.updated" -> {
-                val t = try {
-                    json.decodeFromJsonElement(CustomAgentTypeDto.serializer(), payload)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Malformed ${envelope.type} payload", t)
-                    return
-                }
-                customAgentTypesRepository.applyUpserted(t)
-            }
-            "custom_type.deleted" -> {
-                val p = try {
-                    json.decodeFromJsonElement(
-                        CustomTypeDeletedPayload.serializer(), payload,
-                    )
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Malformed custom_type.deleted payload", t)
-                    return
-                }
-                customAgentTypesRepository.applyDeleted(p.id)
-                // The server cascades the type's saved shortcuts in the same
-                // transaction without per-shortcut events — mirror it locally.
-                shortcutsRepository.purgeKind("custom_${p.id}")
             }
             "session_mode_order.updated" -> {
                 val order = try {

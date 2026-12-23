@@ -5,7 +5,6 @@ import com.mobaide.app.data.auth.UserIdentityStore
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.CentralApi
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
-import com.mobaide.app.data.network.dto.CreateAgentResponse
 import com.mobaide.app.data.network.dto.MobileTokenResponse
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -28,7 +27,7 @@ import java.io.IOException
  * Unit tests for [AgentRepository] -- exercises the [CentralApi] delegation,
  * user-token requirement via [UserIdentityStore], in-memory caching of the
  * agent list exposed through [observeAgents], and the auto-refresh side
- * effects on create and delete.
+ * effect on delete.
  *
  * Collaborators are mocked with MockK. The repository does not use coroutine
  * dispatchers internally beyond what the caller provides, so plain
@@ -103,23 +102,6 @@ class AgentRepositoryTest {
         coVerify(exactly = 1) { api.listAgents("tok-user-123") }
     }
 
-    // ---- createAgent -----------------------------------------------------------
-
-    @Test
-    fun createAgent_triggersRefreshAfterCreation() = runTest {
-        val (repo, api) = newFixture()
-        coEvery { api.createAgent(any(), any()) } returns CreateAgentResponse(
-            agent_id = "a-1", name = "test", token = "tok",
-        )
-        coEvery { api.listAgents(any()) } returns listOf(agent("a-1"))
-
-        repo.createAgent("test")
-
-        // refreshAgents is called after createAgent, so listAgents must have been called
-        coVerify(atLeast = 1) { api.listAgents("tok-user-123") }
-        assertEquals(1, repo.observeAgents().value.size)
-    }
-
     // ---- deleteAgent -----------------------------------------------------------
 
     @Test
@@ -138,16 +120,6 @@ class AgentRepositoryTest {
 
         coVerify(exactly = 1) { api.deleteAgent("tok-user-123", "a-1") }
         assertEquals(listOf("a-2"), repo.observeAgents().value.map { it.agent_id })
-    }
-
-    @Test
-    fun deleteAgent_withUninstall_forwardsFlagToCentralApi() = runTest {
-        val (repo, api) = newFixture()
-        coEvery { api.listAgents(any()) } returns emptyList()
-
-        repo.deleteAgent("a-1", uninstall = true)
-
-        coVerify(exactly = 1) { api.deleteAgent("tok-user-123", "a-1", true) }
     }
 
     // ---- updateAgentOnline (user-scoped push from UserEventBus) ----------------
@@ -469,7 +441,7 @@ class AgentRepositoryTest {
     // ---- account boundary ------------------------------------------------------
 
     @Test
-    fun refreshAgents_answerLandingAfterSignOut_isDropped_andReportsNoListRead() = runTest {
+    fun refreshAgents_answerLandingAfterSignOut_isDropped() = runTest {
         val (repo, api, store) = newFixture()
         val gate = CompletableDeferred<Unit>()
         coEvery { api.listAgents(any()) } coAnswers {
@@ -486,7 +458,6 @@ class AgentRepositoryTest {
         refresh.await()
 
         assertTrue(repo.observeAgents().value.isEmpty())
-        assertTrue(repo.observeListReads().replayCache.isEmpty())
     }
 
     @Test
@@ -505,50 +476,6 @@ class AgentRepositoryTest {
         refresh.await()
 
         assertTrue(repo.observeAgents().value.isEmpty())
-        assertTrue(repo.observeListReads().replayCache.isEmpty())
-    }
-
-    @Test
-    fun refreshAgents_success_reportsTheListReadOfTheAccount() = runTest {
-        val (repo, api) = newFixture()
-        coEvery { api.listAgents(any()) } returns listOf(agent("a-1"))
-
-        repo.refreshAgents()
-
-        assertEquals(listOf("user-1"), repo.observeListReads().replayCache)
-    }
-
-    @Test
-    fun refreshAgents_failureForTheSameAccount_reportsTheListRead_andThrows() = runTest {
-        val (repo, api) = newFixture()
-        coEvery { api.listAgents(any()) } throws IOException("offline")
-
-        try {
-            repo.refreshAgents()
-            fail("expected IOException")
-        } catch (e: IOException) {
-            assertEquals("offline", e.message)
-        }
-
-        assertEquals(listOf("user-1"), repo.observeListReads().replayCache)
-    }
-
-    @Test
-    fun refreshAgents_failureAfterAnAccountSwitch_throws_butReportsNoListRead() = runTest {
-        val (repo, api, store) = newFixture()
-        val gate = CompletableDeferred<Unit>()
-        coEvery { api.listAgents(any()) } coAnswers {
-            gate.await()
-            throw IOException("offline")
-        }
-
-        val refresh = async { runCatching { repo.refreshAgents() } }
-        runCurrent()
-        every { store.getUserId() } returns "user-2"
-        gate.complete(Unit)
-
-        assertTrue(refresh.await().exceptionOrNull() is IOException)
-        assertTrue(repo.observeListReads().replayCache.isEmpty())
     }
 
     @Test

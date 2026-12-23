@@ -1,6 +1,6 @@
 import Foundation
 
-/// Account-scoped custom AI agent type (proto-v7). `id` is 12 lowercase hex
+/// A custom AI agent type that one computer keeps. `id` is 12 lowercase hex
 /// chars; the session-kind wire string for this type is `"custom_" + id`.
 struct CustomAgentTypeDto: Codable, Equatable, Sendable, Identifiable {
     let id: String
@@ -34,11 +34,6 @@ struct UpdateCustomAgentTypeRequest: Codable, Equatable, Sendable {
 /// `custom_agent_types.changed` event: the types of that computer only.
 struct CustomAgentTypesResponse: Codable, Equatable, Sendable {
     let types: [CustomAgentTypeDto]
-}
-
-/// Payload of `custom_type.deleted` — the key is `id`, not `type_id`.
-struct CustomTypeDeletedPayload: Codable, Equatable, Sendable {
-    let id: String
 }
 
 /// The account's order of the create-session mode picker's cards — the body

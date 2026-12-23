@@ -179,11 +179,11 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
   // Outside the notice: an approval pins the computer and the notice goes.
   const approval = useApprovalDialog();
   const socketDown = view.channelStopped || (!view.suspended && view.connection === 'connecting');
-  // A computer in strict mode lets in only enrolled devices: the full notice
-  // with its two ways in, as above the session list, instead of the chip.
-  const strictBlock = socketDown && block?.strictRequired === true ? block : null;
+  // A computer that this browser has no access to gets the full notice, as
+  // above the session list, instead of the chip.
+  const accessBlock = socketDown && block?.noAccess === true ? block : null;
   const overlay =
-    strictBlock !== null
+    accessBlock !== null
       ? null
       : socketDown && block !== null
         ? block.message
@@ -347,8 +347,8 @@ function TerminalView({ model, headerLabel, session }: TerminalViewProps) {
           )}
         </header>
 
-        {strictBlock !== null && (
-          <AgentBlockNotice block={strictBlock} onApproveFromOtherDevice={approval.open} />
+        {accessBlock !== null && (
+          <AgentBlockNotice block={accessBlock} onApproveFromOtherDevice={approval.open} />
         )}
         {approval.dialog}
 

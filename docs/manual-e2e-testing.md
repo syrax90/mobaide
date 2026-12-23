@@ -67,7 +67,7 @@ The stack works as a user's computer does:
 - Each app that the script opens gets an enrolment code of its own, once for each device and agent. The apps take it at launch as a camera scan: iOS as the `-MobaideDevPairingCode` launch argument, Android as an `am start` extra. Only **debug** builds read it. The browser gets a `/pair#` link; press **Secure this computer** there.
 - Enrol every other device with `devices add`: a real phone, a second browser, or an app that lost its keys (after a sign-out or a cleared app).
 
-A new stack agent is in strict mode, the default: it accepts only enrolled devices. To let a device that is not enrolled reach it in plaintext, run `python -m mobaide mode compatible --prefix <state dir>/agent`. The mode stays in the state dir. `mode strict --keep-browsers` goes back; without `--keep-browsers` the agent also refuses the web client, and `devices browsers allow` lets it in again.
+A new stack agent is in strict mode, the default: it accepts only enrolled devices. The apps of this checkout connect only when they are enrolled, in both modes. To let an older app reach it in plaintext, run `python -m mobaide mode compatible --prefix <state dir>/agent`. The mode stays in the state dir. `mode strict --keep-browsers` goes back; without `--keep-browsers` the agent also refuses the web client, and `devices browsers allow` lets it in again.
 
 `Ctrl+C` stops the stack and **restores `android/local.properties` and `ios/Config/Local.xcconfig`** to their previous `CENTRAL_SERVER_URL` (e.g. `https://mobaide.com`), so the checkout is left as it was found.
 

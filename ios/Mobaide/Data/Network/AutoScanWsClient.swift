@@ -174,8 +174,8 @@ struct AutoScanWsClient: Sendable {
 }
 
 extension AutoScanWsClient {
-    /// Agent-scoped `ws/autoscan` URL provider — a clone of
-    /// `AgentEventBus.urlProvider` with the path swapped. Re-evaluated on every
+    /// The URL provider of the connected agent's Auto Scan channel — a clone of
+    /// `AgentEventBus.urlProvider` with another purpose. Re-evaluated on every
     /// (re)connect attempt so an expiring token is refreshed first.
     static func liveURLProvider(
         tokenStore: TokenStore, sessionManager: SessionManager
@@ -186,11 +186,10 @@ extension AutoScanWsClient {
                 if await sessionManager.refresh() == .terminal { return nil }
             }
             guard let token = tokenStore.getAccessToken() else { return nil }
-            guard let base = tokenStore.getRelayServerUrl() else { return nil }
+            guard let base = tokenStore.getRelayServerUrl(), let agentId = tokenStore.getAgentId() else { return nil }
             return RelayRouting.agentWebSocketURLString(
                 relayServerURL: base,
-                path: "ws/autoscan",
-                agentId: tokenStore.getAgentId(),
+                channel: .init(agentId: agentId, purpose: .autoscan),
                 token: token
             )
         }

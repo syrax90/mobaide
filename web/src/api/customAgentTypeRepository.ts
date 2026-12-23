@@ -1,19 +1,9 @@
 /**
- * Custom agent types, on two axes.
- *
- * **The account list** on the central server. A type is launched by sending
- * `cli: "custom_<id>"` and nothing else: the relay looks the row up against the
- * authenticated owner and injects the stored command itself
- * (`central_server/relay/mobile_proxy.py::_resolve_custom_kind`).
- *
- * **The computer's own list** (PROTOCOL.md "Custom agent types on the agent"),
- * for an agent with `capabilities.custom_agent_types.local`. The agent finds the
- * command itself, so the type starts on the request channel too. These calls
- * take the agent API path: the request channel for a computer with a pinned
- * key, the proxy route otherwise. The launch request is the same
- * `cli: "custom_<id>"` on both axes.
+ * The custom agent types of one computer (PROTOCOL.md "Custom agent types on
+ * the agent"). A type is launched by sending `cli: "custom_<id>"` and nothing
+ * else: the agent finds the command itself.
  */
-import { createAgentClient, relayClient } from './clients';
+import { createAgentClient } from './clients';
 import { toApiError } from './errors';
 import {
   agentCustomAgentTypesSchema,
@@ -54,58 +44,6 @@ export function validateCustomAgentType(name: string, command: string): string |
     return `Command must be at most ${String(MAX_TYPE_COMMAND_LENGTH)} characters`;
   }
   return null;
-}
-
-export async function listCustomAgentTypes(): Promise<CustomAgentType[]> {
-  const { data, error, response } = await relayClient.GET('/api/custom-agent-types');
-  if (error !== undefined || data === undefined) {
-    throw toApiError(response, error);
-  }
-  return data.map((type) => ({
-    id: type.id,
-    name: type.name,
-    command: type.command,
-    createdAt: type.created_at,
-    updatedAt: type.updated_at,
-  }));
-}
-
-export async function createCustomAgentType(input: {
-  name: string;
-  command: string;
-}): Promise<CustomAgentType> {
-  const body = createCustomAgentTypeRequestSchema.parse(input);
-  const { data, error, response } = await relayClient.POST('/api/custom-agent-types', {
-    body,
-  });
-  if (error !== undefined || data === undefined) {
-    throw toApiError(response, error);
-  }
-  return {
-    id: data.id,
-    name: data.name,
-    command: data.command,
-    createdAt: data.created_at,
-    updatedAt: data.updated_at,
-  };
-}
-
-/**
- * Delete a type. Deleting also soft-deletes its saved shortcuts server-side, in
- * the same transaction and with no companion `shortcut.deleted` events.
- *
- * A **403** here means the row is already gone or was never ours — the server
- * maps not-found to 403 rather than 404 so a probe cannot enumerate other
- * accounts' ids. Both mobile clients treat it as success, since the user's
- * intent ("make this go away") is satisfied either way.
- */
-export async function deleteCustomAgentType(typeId: string): Promise<void> {
-  const { error, response } = await relayClient.DELETE('/api/custom-agent-types/{type_id}', {
-    params: { path: { type_id: typeId } },
-  });
-  if (error !== undefined && response.status !== 403) {
-    throw toApiError(response, error);
-  }
 }
 
 /** The computer's own list, as `GET /api/custom-agent-types` and its event carry it. */

@@ -2,7 +2,6 @@ package com.mobaide.app.data.securechannel
 
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
-import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.repository.AgentRepository
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -18,8 +17,7 @@ import kotlinx.coroutines.launch
 /**
  * Ties the secure channel to the session: the device key of an account is
  * made at its first sign-in after the update and read at each later start,
- * the request channels close when the agent connection ends, and the strict
- * mode hints of the agent list reach the gate of the plaintext paths.
+ * and the request channels close when the agent connection ends.
  */
 @Singleton
 class SecureChannelLifecycle(
@@ -51,10 +49,11 @@ class SecureChannelLifecycle(
             agentRepository.observeAgents(),
         ) { snapshot, _, agents ->
             tokenStore.getAgentId()?.let { agentId ->
-                // Online as the notice reads it, so the two agree on an offline
-                // computer whose key changed.
-                val online = agents.firstOrNull { it.agent_id == agentId }?.online ?: true
-                snapshot.stateOf(agentId, agentProtocolVersion = null, online = online)
+                if (!snapshot.ready) return@let null
+                // The hints as the notice reads them, so the two agree on an
+                // offline computer whose key changed and on one that is too old.
+                val agent = agents.firstOrNull { it.agent_id == agentId }
+                snapshot.stateOf(agentId, agent?.agent_protocol_version, online = agent?.online ?: true)
             }?.takeIf { it.isBlocking }
         }
 
@@ -63,23 +62,11 @@ class SecureChannelLifecycle(
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
-        manager.attachAgentListReads()
         scope.launch {
             sessionManager.authState.collect { state ->
                 if (state != SessionManager.AuthState.FullyConnected) requestChannels.close()
                 if (sessionManager.isUserAuthenticated()) manager.load()
             }
         }
-        scope.launch {
-            agentRepository.observeAgents().collect { agents -> manager.setStrictModeHints(agents.strictAgentIds()) }
-        }
-        scope.launch {
-            agentRepository.observeListReads().collect { userId ->
-                manager.agentListRead(userId, agentRepository.observeAgents().value.strictAgentIds())
-            }
-        }
     }
-
-    private fun List<AgentSummaryResponse>.strictAgentIds(): Set<String> =
-        filter { it.strict_mode }.mapTo(HashSet()) { it.agent_id }
 }
