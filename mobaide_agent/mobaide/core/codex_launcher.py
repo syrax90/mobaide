@@ -36,6 +36,7 @@ from .cli_launcher import (
     windows_npm_fallbacks,
 )
 from .codex_auth import codex_auth_present
+from .host_path import session_env
 from .workspaces_config import WorkspaceConfig
 
 if TYPE_CHECKING:
@@ -468,7 +469,7 @@ class CodexLauncher:
         )
 
     def _build_env(self, target: LaunchTarget) -> dict[str, str]:
-        env = os.environ.copy()
+        env = session_env()
         env.setdefault("TERM", "xterm-256color")
         env["PYTHONIOENCODING"] = "utf-8"
 

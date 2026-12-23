@@ -48,6 +48,7 @@ from mobaide.core.cli_launcher import (
     warm_cli_model_caches,
 )
 from mobaide.core.hook_settings import sweep_hooks_dir
+from mobaide.core.host_path import start_login_path_read
 from mobaide.core.macos_access import full_disk_access
 from mobaide.core.pty_io import resolve_pty_io_mode
 from mobaide.core.terminal_size import TERMINAL_SIZE_FILE_NAME, TerminalSizeMemory
@@ -517,6 +518,8 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             warm_cli_model_caches(app.state.cli_launchers),
             name="cli-models-warmup",
         )
+        # The first read of a slow shell profile takes longer than a session waits.
+        start_login_path_read()
         # The same for the chat agents' availability probes (`agy help acp`
         # spawns the CLI): the first /api/version then finds the answer cached.
         asyncio.get_running_loop().run_in_executor(

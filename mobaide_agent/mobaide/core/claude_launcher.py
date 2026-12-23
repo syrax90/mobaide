@@ -36,6 +36,7 @@ from .cli_launcher import (
 )
 
 from .hook_settings import HOOK_TOKEN_ENV, remove_session_hooks, write_session_hooks
+from .host_path import session_env
 from .workspaces_config import WorkspaceConfig
 from .workspaces_store import safe_path_exists
 
@@ -421,7 +422,7 @@ class ClaudeLauncher:
         options: ClaudeOptions,
         session_id: str | None = None,
     ) -> dict[str, str]:
-        env = os.environ.copy()
+        env = session_env()
         env.update(CLAUDE_SESSION_PRESET_ENV)
         # Belt-and-suspenders: the hook URLs already bake in session_id+token,
         # so correlation never depends on these. They aid debugging and keep a
