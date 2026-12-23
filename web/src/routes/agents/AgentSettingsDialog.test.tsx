@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../api/agentRepository';
+import { toApiError } from '../../api/errors';
 import { agentSettingsSchema, type AgentSettings } from '../../protocol/dto/agentSettings';
 import { agentVersionSchema, type AgentVersionInfo } from '../../protocol/dto/agentVersion';
 import { VOICE_UNREACHABLE_POLL_MS } from '../../voice/useVoiceStatus';
@@ -16,11 +17,13 @@ const agentApi = vi.hoisted(
   (): {
     version: () => Promise<AgentVersionInfo>;
     settings: () => Promise<AgentSettings>;
+    allowPreviews: (allowed: boolean) => Promise<AgentSettings>;
     probes: number;
     reads: number;
   } => ({
     version: () => Promise.reject(new Error('set by each test')),
     settings: () => Promise.reject(new Error('set by each test')),
+    allowPreviews: () => Promise.reject(new Error('set by each test')),
     probes: 0,
     reads: 0,
   }),
@@ -41,6 +44,12 @@ vi.mock('../../api/agentSettingsRepository', async (importOriginal) => ({
   },
 }));
 
+vi.mock('../../api/previewRepository', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/previewRepository')>()),
+  setPreviewsAllowed: (_agentId: string, allowed: boolean): Promise<AgentSettings> =>
+    agentApi.allowPreviews(allowed),
+}));
+
 const AGENT: Agent = {
   agentId: 'a1',
   name: 'laptop',
@@ -50,6 +59,7 @@ const AGENT: Agent = {
   agentVersion: null,
   agentProtocolVersion: null,
   supportsDeviceOrders: false,
+  strictMode: false,
 };
 
 const WITH_KEEP_AWAKE = agentVersionSchema.parse({
@@ -148,5 +158,55 @@ describe('AgentSettingsDialog for an agent that did not answer', () => {
 
     expect(screen.queryByText(CHECKING)).toBeNull();
     expect(screen.getByRole('checkbox', { name: SETTING })).toBeInTheDocument();
+  });
+});
+
+describe('AgentSettingsDialog "Allow previews"', () => {
+  const WITH_PREVIEWS_SWITCH = agentVersionSchema.parse({
+    ...WITH_KEEP_AWAKE,
+    capabilities: { agent_settings: { keep_awake: true, previews: true } },
+  });
+  const ALLOWED = agentSettingsSchema.parse({
+    keep_awake: { enabled: false, state: 'off', message: null },
+    previews: { allowed: true },
+  });
+  const ALLOW = 'Allow previews';
+
+  it.each([
+    ['the capability and a previews setting', WITH_PREVIEWS_SWITCH, ALLOWED, true],
+    ['no capabilities.agent_settings.previews', WITH_KEEP_AWAKE, ALLOWED, false],
+    ['settings without previews', WITH_PREVIEWS_SWITCH, OFF, false],
+    [
+      'previews: null in the settings',
+      WITH_PREVIEWS_SWITCH,
+      agentSettingsSchema.parse({ keep_awake: { enabled: false, state: 'off', message: null }, previews: null }),
+      false,
+    ],
+  ])('shows the switch for an agent with %s: %s', async (_label, version, settings, shown) => {
+    agentApi.version = () => Promise.resolve(version);
+    agentApi.settings = () => Promise.resolve(settings);
+
+    render(dialog(AGENT));
+    await advance(1);
+
+    expect(screen.getByRole('checkbox', { name: SETTING })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: ALLOW }) !== null).toBe(shown);
+  });
+
+  it('says that a save was refused, and keeps the setting', async () => {
+    agentApi.version = () => Promise.resolve(WITH_PREVIEWS_SWITCH);
+    agentApi.settings = () => Promise.resolve(ALLOWED);
+    agentApi.allowPreviews = () =>
+      Promise.reject(
+        toApiError(new Response(null, { status: 403 }), { detail: { code: 'internal', message: 'boom' } }),
+      );
+    render(dialog(AGENT));
+    await advance(1);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: ALLOW }));
+    await advance(1);
+
+    expect(screen.getByRole('alert')).toHaveTextContent(`Couldn’t save this setting on ${AGENT.name}`);
+    expect(screen.getByRole('checkbox', { name: ALLOW })).toBeChecked();
   });
 });

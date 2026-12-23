@@ -30,6 +30,9 @@ struct ChatScreen: View {
     @State private var showSettings = false
     @State private var pickingConfig: ChatConfigOption?
     @State private var screenHeight: CGFloat = 0
+    @State private var preview: PreviewModel
+    /// Built once, so the timeline sees the same action on every render.
+    @State private var previewLinkAction: OpenURLAction
     @FocusState private var signInFieldFocused: Bool
     @FocusState private var composerFocused: Bool
 
@@ -63,6 +66,11 @@ struct ChatScreen: View {
         _panel = State(initialValue: SessionsPanelModel(container: container))
         _drawerOpen = State(initialValue: stoppedSessionId != nil)
         _focusView = State(initialValue: container.preferencesStore.isChatFocusView())
+        let preview = PreviewModel(container: container, sessionId: sessionId)
+        _preview = State(initialValue: preview)
+        _previewLinkAction = State(initialValue: OpenURLAction { url in
+            preview.handle(url) ? .handled : .systemAction
+        })
     }
 
     // MARK: - Labels
@@ -106,6 +114,7 @@ struct ChatScreen: View {
                     onFork: { forkRequest = ChatForkRequest(itemId: $0) }
                 )
                     .equatable()
+                    .environment(\.openURL, previewLinkAction)
                     .overlay(alignment: .leading) { edgePanStrip }
                 // The timeline gives up its height first; inside the dock,
                 // the request card gives way next (see `dock`).
@@ -189,6 +198,10 @@ struct ChatScreen: View {
             Button("Save") { saveTemplate() }
             Button("Cancel", role: .cancel) {}
         }
+        .modifier(PreviewPresenter(
+            model: preview,
+            onOpenAgentSettings: { router.navigate(to: .agentSettings) }
+        ))
         .modifier(NewConversationConfirm(isPresented: $confirmNewConversation, message: newConversationMessage, confirm: { model.newConversation() }))
         .modifier(ChatForkConfirm(request: $forkRequest) { request in
             awaitingFork = true
@@ -356,6 +369,7 @@ struct ChatScreen: View {
                         .disabled(!model.canForkChat)
                         .accessibilityHint("Copies the conversation into a new chat; this one stays")
                     }
+                    PreviewMenuItem(model: preview)
                     Button {
                         showSessionInfo = true
                     } label: {

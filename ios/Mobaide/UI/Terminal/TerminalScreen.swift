@@ -174,6 +174,7 @@ private struct TerminalScreenContent: View {
     /// menu's Commit… exists only on an agent that advertises `commit`,
     /// Fetch / Pull / Push… on any of the three job keys.
     @State private var gitCapabilities = GitCapabilities.none
+    @State private var preview: PreviewModel
     /// Last known row for this session, the header label's source. Held rather
     /// than read from the repository on demand because `SessionRepository` is
     /// not `@Observable` — only its stream drives a re-render.
@@ -231,6 +232,7 @@ private struct TerminalScreenContent: View {
         _voice = State(initialValue: VoiceInputModel(container: container, sessionId: sessionId))
         _customTypeNames = State(initialValue: Self.typeNames(container.customAgentTypesRepository.currentTypes))
         _panel = State(initialValue: SessionsPanelModel(container: container))
+        _preview = State(initialValue: PreviewModel(container: container, sessionId: sessionId))
         displayStore = container.terminalDisplayStore
         sessionRepository = container.sessionRepository
         customAgentTypesRepository = container.customAgentTypesRepository
@@ -433,15 +435,20 @@ private struct TerminalScreenContent: View {
                 // appears once the cwd is known. Fixed order: a top-bar `Menu`
                 // otherwise renders its sections bottom-up. Branches… links to
                 // the workspace's Git screen, so it also needs a workspace-backed
-                // session.
-                if sessionRow?.cwd != nil {
+                // session. A session without a folder can still offer Preview.
+                if sessionRow?.cwd != nil || preview.menuVisible {
                     Menu {
-                        SessionGitMenuItems(
-                            sessionId: sessionId,
-                            workspaceName: sessionRow?.workspace_name,
-                            capabilities: gitCapabilities,
-                            navigate: { router.navigate(to: $0) }
-                        )
+                        if sessionRow?.cwd != nil {
+                            SessionGitMenuItems(
+                                sessionId: sessionId,
+                                workspaceName: sessionRow?.workspace_name,
+                                capabilities: gitCapabilities,
+                                navigate: { router.navigate(to: $0) }
+                            )
+                        }
+                        Section {
+                            PreviewMenuItem(model: preview)
+                        }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
@@ -450,6 +457,10 @@ private struct TerminalScreenContent: View {
                 }
             }
         }
+        .modifier(PreviewPresenter(
+            model: preview,
+            onOpenAgentSettings: { router.navigate(to: .agentSettings) }
+        ))
         .sheet(isPresented: $showTemplates) {
             TemplatesPickerSheet(model: model)
         }

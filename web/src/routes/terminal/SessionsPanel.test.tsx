@@ -97,6 +97,7 @@ const agent = (agentId: string, name: string, online: boolean): Agent => ({
   agentVersion: null,
   agentProtocolVersion: null,
   supportsDeviceOrders: false,
+  strictMode: false,
 });
 
 const session = (sessionId: string, over: Record<string, unknown> = {}): SessionResponse =>

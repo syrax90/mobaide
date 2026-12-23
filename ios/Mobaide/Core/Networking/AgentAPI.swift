@@ -8,7 +8,7 @@ struct AgentURLNotConfiguredError: Error {}
 /// local 401 `{"detail":"Session expired"}`; a token that the relay refuses gets
 /// exactly one refresh and retry, unless it was just refreshed.
 struct AgentAPI: Sendable {
-    private static let sessionExpiredBody = #"{"detail":"Session expired"}"#
+    static let sessionExpiredBody = #"{"detail":"Session expired"}"#
 
     /// The agent of this client, read again for each call.
     let agent: @Sendable () async -> RelayRouting.AgentAddress?
@@ -438,6 +438,40 @@ struct AgentAPI: Sendable {
             method: "PUT",
             url: "\(try await base())/api/agent/settings/antigravity_use_for",
             body: AntigravityUseForRequest(use_for: useFor)
+        )
+    }
+
+    /// "Allow previews"; turning it off closes every preview of the agent.
+    func setPreviewsAllowed(_ allowed: Bool) async throws -> AgentSettingsResponse {
+        try await execute(
+            method: "PUT",
+            url: "\(try await base())/api/agent/settings/previews",
+            body: PreviewsSettingsRequest(allowed: allowed)
+        )
+    }
+
+    // MARK: - Dev-server previews
+
+    /// Every open grant of the agent, and the port hints of `sessionId` (none when nil).
+    func getPreviews(sessionId: String?) async throws -> PreviewsResponse {
+        let query = sessionId.map { "?session_id=\(Self.encodeQueryValue($0))" } ?? ""
+        return try await execute(method: "GET", url: "\(try await base())/api/previews\(query)")
+    }
+
+    /// `201` with a new grant, or `200` with the one that is open for `port` already.
+    func createPreview(port: Int, sessionId: String?) async throws -> PreviewGrant {
+        try await execute(
+            method: "POST",
+            url: "\(try await base())/api/previews",
+            body: CreatePreviewRequest(port: port, session_id: sessionId)
+        )
+    }
+
+    /// `404 grant_not_found` when the grant is not open.
+    func deletePreview(grantId: String) async throws {
+        try await executeRaw(
+            method: "DELETE",
+            url: "\(try await base())/api/previews/\(Self.encodePathSegment(grantId))"
         )
     }
 

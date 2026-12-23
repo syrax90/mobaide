@@ -304,6 +304,23 @@ export function antigravityKeyCapability(info: AgentVersionInfo | undefined): bo
 }
 
 /**
+ * `capabilities.agent_settings.previews` (PROTOCOL.md "Dev-server preview"):
+ * the agent has the "Allow previews" switch. Explicit `true` only.
+ */
+export function previewsSettingCapability(info: AgentVersionInfo | undefined): boolean {
+  return agentSettingsCapability(info, 'previews');
+}
+
+/**
+ * `capabilities.preview`: the agent can open dev-server previews
+ * (`/api/previews`). Explicit `true` only; an older agent gets the
+ * update text in the preview dialog.
+ */
+export function previewCapability(info: AgentVersionInfo | undefined): boolean {
+  return info?.capabilities.preview === true;
+}
+
+/**
  * `capabilities.custom_agent_types.local` (PROTOCOL.md "Custom agent types on
  * the agent"): the computer keeps its own custom agent types, and the client
  * reads and changes them there. Explicit `true` only.

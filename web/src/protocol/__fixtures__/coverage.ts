@@ -136,6 +136,10 @@ export const COVERED_FIXTURES: readonly string[] = [
   'dto/central/SessionModeOrderDto.json',
   'dto/central/TemplateDeletedPayload.json',
   'dto/central/TemplateDto.json',
+  'dto/agent/PreviewsResponse.json',
+  'dto/agent/PreviewGrant.json',
+  'dto/agent/PreviewsChangedPayload.json',
+  'dto/central/PreviewLaunchResponse.json',
 ];
 
 /** Fixture files no TypeScript test reads yet, each with the milestone that will. */
@@ -174,6 +178,10 @@ export const DEFERRED_FIXTURES: Readonly<Record<string, string>> = {
   'dto/agent/GitRebaseResponse.json': OWNER.generated,
   'dto/agent/GitStatusResponse.json': OWNER.generated,
   'dto/agent/KeepAwakeSettingsRequest.json': OWNER.generated,
+  // REST-only bodies of dev-server previews; the answers keep Zod mirrors.
+  'dto/agent/CreatePreviewRequest.json': OWNER.generated,
+  'dto/agent/PreviewsSettingsRequest.json': OWNER.generated,
+  'dto/central/PreviewLaunchRequest.json': OWNER.generated,
   'dto/agent/LinearLabelDto.json': OWNER.generated,
   'dto/agent/LinearStateDto.json': OWNER.generated,
   'dto/agent/ProjectOrderRequest.json': OWNER.generated,

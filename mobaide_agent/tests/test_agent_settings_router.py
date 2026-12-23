@@ -105,6 +105,7 @@ class TestRouting:
         assert resp.json() == {
             "keep_awake": {"enabled": False, "state": "off", "message": None},
             "antigravity": None,
+            "previews": None,
         }
 
     async def test_keep_awake_on_then_off_on_both_transports(self, http, headers, relay, backend, settings_file):
@@ -301,7 +302,11 @@ class TestConnectSnapshots:
         assert calls == [
             (
                 "agent_settings.changed",
-                {"keep_awake": {"enabled": True, "state": "active", "message": None}, "antigravity": None},
+                {
+                    "keep_awake": {"enabled": True, "state": "active", "message": None},
+                    "antigravity": None,
+                    "previews": None,
+                },
             ),
         ]
 
@@ -365,7 +370,11 @@ class TestRelaySettingsDispatchIsOffTheReader:
             "type": "proxy_response",
             "request_id": "r-put",
             "status": 200,
-            "body": {"keep_awake": {"enabled": True, "state": "active", "message": None}, "antigravity": None},
+            "body": {
+                "keep_awake": {"enabled": True, "state": "active", "message": None},
+                "antigravity": None,
+                "previews": None,
+            },
         }
 
     async def test_stop_cancels_an_in_flight_settings_request(self, tunnel, backend):

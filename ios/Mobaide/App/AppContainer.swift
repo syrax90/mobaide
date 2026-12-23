@@ -49,6 +49,7 @@ final class AppContainer {
     let workspacesRepository: WorkspacesRepository
     let voiceRepository: VoiceRepository
     let agentSettingsRepository: AgentSettingsRepository
+    let previewRepository: PreviewRepository
     let pathSuggestionRepository: PathSuggestionRepository
     let autoScanRepository: AutoScanRepository
     let agentRepository: AgentRepository
@@ -405,6 +406,12 @@ final class AppContainer {
             agentEventBus: agentEventBus,
             sessionManager: sessionManager
         )
+        self.previewRepository = PreviewRepository(
+            agentAPI: agentAPI,
+            relayAPI: PreviewRelayAPI(agent: agentAPI.agent, tokens: agentAPI.tokens),
+            agentEventBus: agentEventBus,
+            sessionManager: sessionManager
+        )
         self.pathSuggestionRepository = PathSuggestionRepository(agentAPI: agentAPI, tokenStore: tokenStore)
         let autoScanWsClient = AutoScanWsClient(
             webSocketFactory: webSocketFactory,
@@ -633,6 +640,7 @@ final class AppContainer {
         workspacesRepository.start()
         voiceRepository.start()
         agentSettingsRepository.start()
+        previewRepository.start()
         autoScanRepository.start()
         customAgentTypesRepository.start(
             agentEvents: agentEventBus.events(),

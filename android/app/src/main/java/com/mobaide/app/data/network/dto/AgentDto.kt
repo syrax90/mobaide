@@ -31,6 +31,11 @@ data class AgentSummaryResponse(
      * Mobaide on this computer" text.
      */
     val agent_protocol_version: Int? = null,
+    /**
+     * The build that last connected is in strict mode. A hint of the relay
+     * that previews are off: it never selects a route.
+     */
+    val strict_mode: Boolean = false,
 )
 
 /** Body of `PUT /api/agents/order`: every agent of the account, first to last. */

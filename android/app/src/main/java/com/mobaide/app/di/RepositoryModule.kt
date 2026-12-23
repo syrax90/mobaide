@@ -13,6 +13,7 @@ import com.mobaide.app.data.events.UserEventBus
 import com.mobaide.app.data.local.PreferencesStore
 import com.mobaide.app.data.network.AutoScanWsClient
 import com.mobaide.app.data.network.CentralApi
+import com.mobaide.app.data.network.PreviewRelayApi
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.WebSocketManager
 import com.mobaide.app.data.auth.DeviceIdentityStore
@@ -29,6 +30,7 @@ import com.mobaide.app.data.repository.DeviceRepository
 import com.mobaide.app.data.repository.GitRepository
 import com.mobaide.app.data.repository.LinearMetadataRepository
 import com.mobaide.app.data.repository.PathSuggestionRepository
+import com.mobaide.app.data.repository.PreviewRepository
 import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.repository.VoiceRepository
 import com.mobaide.app.data.repository.SessionRepository
@@ -233,6 +235,22 @@ object RepositoryModule {
     ): AgentSettingsRepository {
         return AgentSettingsRepository(restApi, eventBus, sessionManager)
     }
+
+    /** The agent-scoped client: the launch route takes the connected agent's mobile token. */
+    @Provides
+    @Singleton
+    fun providePreviewRelayApi(client: OkHttpClient, tokenStore: TokenStore): PreviewRelayApi =
+        PreviewRelayApi(client, tokenStore::getRelayServerUrl)
+
+    @Provides
+    @Singleton
+    fun providePreviewRepository(
+        restApi: RestApi,
+        relayApi: PreviewRelayApi,
+        tokenStore: TokenStore,
+        eventBus: AgentEventBus,
+        sessionManager: SessionManager,
+    ): PreviewRepository = PreviewRepository(restApi, relayApi, tokenStore, eventBus, sessionManager)
 
     @Provides
     @Singleton

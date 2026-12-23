@@ -87,6 +87,10 @@ class SessionManager:
         pty_io_mode: PtyIoMode | None = None,
     ) -> None:
         self._sessions: dict[str, TerminalSession | ChatSession] = {}
+        # Stops in progress: their sessions left ``_sessions`` already, but the
+        # agent must not end before their processes do, and a Force stop can
+        # still cut one short.
+        self._stops: dict[str, tuple[TerminalSession | ChatSession, asyncio.Task[None]]] = {}
         self._lock = asyncio.Lock()
         self._max_sessions = max_sessions
         self._liveness_task: asyncio.Task[None] | None = None
@@ -631,12 +635,21 @@ class SessionManager:
 
     @log_call(name="session_manager.stop_session", log_args=("session_id", "force"))
     async def stop_session(self, session_id: str, force: bool = False) -> None:
-        """Stop and remove a session."""
+        """Stop and remove a session. With ``force``, also hurry a stop of it
+        that is already running."""
         async with self._lock:
             session = self._sessions.pop(session_id, None)
         if session is None:
-            raise KeyError(f"Session '{session_id}' not found")
-        await session.stop(force=force)
+            running = self._stops.get(session_id)
+            if running is None or not force:
+                raise KeyError(f"Session '{session_id}' not found")
+            await running[0].stop(force=True)
+            await asyncio.wait({running[1]})
+            return
+        stop = asyncio.create_task(session.stop(force=force), name=f"session-stop-{session_id}")
+        self._stops[session_id] = (session, stop)
+        stop.add_done_callback(lambda _stop: self._stops.pop(session_id, None))
+        await stop
         self._discard_launch_files(session)
         logger.info("session.removed", session_id=session_id)
         audit_event(
@@ -663,16 +676,19 @@ class SessionManager:
             logger.exception("session_manager.hook_failed", session_id=session_id)
 
     async def stop_all(self) -> None:
-        """Stop all sessions concurrently."""
+        """Stop all sessions concurrently, for the end of the agent. Also
+        waits for the stops that are already running."""
         async with self._lock:
             sessions = list(self._sessions.values())
             self._sessions.clear()
-        if sessions:
+        stops = [stop for _session, stop in self._stops.values()]
+        if sessions or stops:
             await asyncio.gather(
-                *(s.stop(force=True) for s in sessions),
+                *(s.shutdown() for s in sessions),
+                *stops,
                 return_exceptions=True,
             )
-            logger.info("All %d sessions stopped", len(sessions))
+            logger.info("All %d sessions stopped", len(sessions) + len(stops))
 
     async def start_liveness_monitor(self, interval: float = 5.0) -> None:
         """Start a background task that checks session liveness periodically."""

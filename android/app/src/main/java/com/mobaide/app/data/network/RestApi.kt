@@ -49,6 +49,10 @@ import com.mobaide.app.data.network.dto.GitRebaseRequest
 import com.mobaide.app.data.network.dto.GitRebaseResponse
 import com.mobaide.app.data.network.dto.GitStatusResponse
 import com.mobaide.app.data.network.dto.KeepAwakeSettingsRequest
+import com.mobaide.app.data.network.dto.CreatePreviewRequest
+import com.mobaide.app.data.network.dto.PreviewGrant
+import com.mobaide.app.data.network.dto.PreviewsResponse
+import com.mobaide.app.data.network.dto.PreviewsSettingsRequest
 import com.mobaide.app.data.network.dto.LinearLabelDto
 import com.mobaide.app.data.network.dto.LinearStateDto
 import com.mobaide.app.data.network.dto.SaveAutoScanTemplateRequest
@@ -649,6 +653,42 @@ class RestApi(
                 .put(json.encodeToString(AntigravityUseForRequest(useFor)).toRequestBody(jsonMediaType))
                 .build(),
         )
+
+    /** "Allow previews"; turning it off closes every preview of the agent. */
+    suspend fun setPreviewsAllowed(allowed: Boolean): AgentSettingsResponse =
+        execute(
+            Request.Builder()
+                .url(agentSettingsUrl("previews").build())
+                .put(json.encodeToString(PreviewsSettingsRequest(allowed)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    /** Every open grant of the agent, and the port hints of [sessionId] (none when null). */
+    suspend fun getPreviews(sessionId: String?): PreviewsResponse =
+        executeCancellable(
+            Request.Builder()
+                .url(previewsUrl().apply { if (sessionId != null) addQueryParameter("session_id", sessionId) }.build())
+                .get()
+                .build(),
+        )
+
+    /** `201` with a new grant, or `200` with the one that is open for [port] already. */
+    suspend fun createPreview(port: Int, sessionId: String?): PreviewGrant =
+        execute(
+            Request.Builder()
+                .url(previewsUrl().build())
+                .post(json.encodeToString(CreatePreviewRequest(port, sessionId)).toRequestBody(jsonMediaType))
+                .build(),
+        )
+
+    /** `404 grant_not_found` when the grant is not open. */
+    suspend fun deletePreview(grantId: String) =
+        executeRaw(Request.Builder().url(previewsUrl().addPathSegment(grantId).build()).delete().build())
+
+    private fun previewsUrl(): HttpUrl.Builder =
+        baseUrl().toHttpUrl().newBuilder()
+            .addPathSegment("api")
+            .addPathSegment("previews")
 
     private fun agentSettingsUrl(vararg segments: String): HttpUrl.Builder =
         baseUrl().toHttpUrl().newBuilder()

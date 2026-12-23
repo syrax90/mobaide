@@ -91,6 +91,7 @@ const agent = (agentId: string, online: boolean): Agent => ({
   agentVersion: null,
   agentProtocolVersion: null,
   supportsDeviceOrders: false,
+  strictMode: false,
 });
 
 function Probe() {

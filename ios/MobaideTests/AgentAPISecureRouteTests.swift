@@ -115,6 +115,36 @@ final class AgentAPISecureRouteTests: XCTestCase {
         XCTAssertEqual(secure.sent.map(\.request.path), ["/api/sessions"])
     }
 
+    /// The launch link is the relay's own call: it carries the mobile token
+    /// on HTTPS even for a pinned agent, whose grant call takes the channel.
+    func testAPreviewLaunchGoesToTheRelayWhileTheGrantTakesTheChannel() async throws {
+        StubURLProtocol.reset()
+        let grant = #"{"id":"g1","port":5173,"session_id":null,"created_at":"2026-12-15T10:00:00Z","last_used_at":null,"expires_at":"2026-12-15T12:00:00Z"}"#
+        let secure = FakeRequestSecuring(
+            route: .channel,
+            outcomes: [.success(AgentChannelResponse(status: 201, body: Data(grant.utf8)))]
+        )
+        StubURLProtocol.enqueue(status: 200, body: #"{"url":"https://abc.preview.test/__mobaide/launch?code=c1","expires_in":60}"#)
+        let api = makeAPI(secure)
+        let relay = PreviewRelayAPI(
+            agent: api.agent,
+            tokens: api.tokens,
+            client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+        )
+
+        let created = try await api.createPreview(port: 5173, sessionId: nil)
+        let launch = try await relay.launch(grantId: created.id, path: nil)
+
+        XCTAssertEqual(secure.sent.map(\.request.method), ["POST"])
+        XCTAssertEqual(secure.sent.map(\.request.path), ["/api/previews"])
+        XCTAssertEqual(launch.url, "https://abc.preview.test/__mobaide/launch?code=c1")
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+        let request = try XCTUnwrap(StubURLProtocol.requests.first)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.absoluteString, "https://relay.test/api/preview/agents/A1/grants/g1/launch")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+    }
+
     func testABlockedAgentGets503WithTheReasonAndTheCallGoesNowhere() async throws {
         for block in [
             SecureChannelBlock.notEnrolled, .otherAccount, .enrolling, .keysUnreadable, .signedOut, .invalidAgent,

@@ -216,6 +216,7 @@ describe('order queue watcher', () => {
       agentVersion: null,
       agentProtocolVersion: null,
       supportsDeviceOrders: false,
+      strictMode: false,
     },
   ];
 

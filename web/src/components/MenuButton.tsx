@@ -16,6 +16,8 @@ export interface MenuItem {
   label: string;
   onSelect: () => void;
   disabled?: boolean;
+  /** Decorative, before the label. */
+  icon?: ReactNode;
   /** A second, muted line under the label. */
   description?: string;
   /** Set to make the item a `menuitemradio` (or `menuitemcheckbox` with `toggle`). */
@@ -269,7 +271,9 @@ function MenuGroupView({ group, separated, onPick }: MenuGroupViewProps) {
                   : 'menuitemradio'
             }
             aria-checked={item.checked}
-            className={item.checked === undefined ? 'menu-item' : 'menu-item menu-item-checkable'}
+            className={`menu-item${item.checked === undefined ? '' : ' menu-item-checkable'}${
+              item.icon === undefined ? '' : ' menu-item-with-icon'
+            }`}
             tabIndex={-1}
             disabled={item.disabled === true}
             onClick={() => {
@@ -281,6 +285,7 @@ function MenuGroupView({ group, separated, onPick }: MenuGroupViewProps) {
                 {item.checked ? '✓' : ''}
               </span>
             )}
+            {item.icon}
             {item.description === undefined ? (
               item.label
             ) : (

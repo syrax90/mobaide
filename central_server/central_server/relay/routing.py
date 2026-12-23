@@ -203,6 +203,8 @@ class AgentConnection:
     strict_mode: bool = False
     # The agent keeps its own custom agent types and resolves their commands.
     custom_agent_types: bool = False
+    # The agent serves dev-server previews (PROTOCOL.md, "Dev-server preview").
+    preview: bool = False
     send_queue: asyncio.Queue[bytes] = field(
         default_factory=lambda: asyncio.Queue(maxsize=_AGENT_QUEUE_SIZE)
     )

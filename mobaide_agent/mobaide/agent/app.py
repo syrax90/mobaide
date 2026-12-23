@@ -56,6 +56,8 @@ from mobaide.linear.config import AutoScanConfig
 from mobaide.linear.rate_limiter import LinearRateLimiter
 from mobaide.linear.scanner import AutoScanSessionManager
 from mobaide.linear.worktree import WorktreeManager
+from mobaide.preview.router import router as previews_router
+from mobaide.preview.service import PreviewService
 from mobaide.relay.config import RelayConfig
 from mobaide.relay.envelope import (
     MIN_CLIENT_PROTOCOL_VERSION,
@@ -77,6 +79,7 @@ from mobaide.voice.router import router as voice_router
 from mobaide.voice.service import VoiceService
 from mobaide.secure_channel.state import load_secure_channel_state
 from mobaide.secure_channel.store import (
+    DeviceList,
     SecureSettings,
     SecureStoreError,
     secure_channel_dir,
@@ -101,7 +104,7 @@ from .git.session_router import router as session_git_router
 from .hooks.router import router as hooks_router
 from .settings.models import AGENT_SETTINGS_CAPABILITIES
 from .settings.router import router as agent_settings_router
-from .settings.service import SETTINGS_FILE_NAME, AgentSettingsService
+from .settings.service import SETTINGS_FILE_NAME, AgentSettingsService, previews_allowed
 from .install_paths import (
     default_prefix,
     is_running_managed_release as _is_running_managed_release,
@@ -742,6 +745,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
         relay_client = getattr(app.state, "relay_client", None)
         if relay_client is not None:
             await relay_client.stop()
+        await app.state.previews.shutdown()
         # After the relay stops: a relayed /api/version may restart the model
         # warm task (refresh_stale_model_caches) until then.
         models_warmup = getattr(app.state, "cli_models_warmup", None)
@@ -1076,11 +1080,40 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
             work_dir=voice_cleanup_dir,
         ),
     )
+    settings_file = state_prefix(test_mode=config.is_test_mode) / SETTINGS_FILE_NAME
+
+    def _strict_mode() -> bool:
+        settings = getattr(app.state, "secure_settings", None)
+        return isinstance(settings, SecureSettings) and settings.strict_mode
+
+    def _has_enrolled_devices() -> bool:
+        state = getattr(app.state, "secure_channel", None)
+        if state is not None:
+            return bool(state.devices.all())
+        # The secure channel failed to load: read the device file itself. A
+        # damaged file raises, and the preview service counts that as enrolled.
+        return bool(
+            DeviceList(secure_channel_dir(state_prefix(test_mode=config.is_test_mode))).all()
+        )
+
+    async def _session_pid(session_id: str) -> int | None:
+        session = await app.state.session_manager.get_session(session_id)
+        return session.pid if session is not None else None
+
+    app.state.previews = PreviewService(
+        agent_port=config.port,
+        allowed=previews_allowed(settings_file),
+        strict_mode=_strict_mode,
+        enrolled_devices=_has_enrolled_devices,
+        session_pid=_session_pid,
+        publish=app.state.event_bus.publish,
+    )
     # Construction does no I/O; start() applies the stored choice.
     app.state.agent_settings = AgentSettingsService(
-        state_prefix(test_mode=config.is_test_mode) / SETTINGS_FILE_NAME,
+        settings_file,
         publish=app.state.event_bus.publish,
         antigravity_key=app.state.antigravity_key,
+        previews=app.state.previews,
     )
     # A chat lists its stored sessions with the login its new chats use.
     catalog_drops: set[asyncio.Task[None]] = set()
@@ -1179,6 +1212,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
     app.include_router(updater_router)
     app.include_router(voice_router)
     app.include_router(agent_settings_router)
+    app.include_router(previews_router)
 
     # Health endpoint (no auth)
     @app.get("/api/health", tags=["health"])
@@ -1236,6 +1270,7 @@ def create_app(config: AgentConfig | None = None) -> FastAPI:
                 ),
                 "agent_settings": AGENT_SETTINGS_CAPABILITIES,
                 "custom_agent_types": CUSTOM_AGENT_TYPES_CAPABILITIES,
+                "preview": True,
             },
             "latest_agent_version": newer_version(
                 (manifest or {}).get("version"), __version__

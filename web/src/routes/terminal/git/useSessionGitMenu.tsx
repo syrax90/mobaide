@@ -5,6 +5,7 @@ import { NO_GIT_CAPABILITIES, hasGitSync } from '../../../protocol/dto/agentVers
 import type { SessionResponse } from '../../../protocol/dto/session';
 import { GitChangesPanel } from './GitChangesPanel';
 import { useSessionGitCapabilities } from './useSessionGit';
+import { BranchesIcon, CommitIcon, ForkIcon, RebaseIcon, SyncIcon } from '../../chat/ChatIcons';
 
 interface SessionGitMenuOptions {
   agentId: string;
@@ -67,6 +68,7 @@ export function useSessionGitMenu({
             {
               id: 'changes',
               label: 'Changes…',
+              icon: <ForkIcon />,
               onSelect: () => {
                 setChangesOpen(true);
               },
@@ -76,6 +78,7 @@ export function useSessionGitMenu({
                   {
                     id: 'commit',
                     label: 'Commit…',
+                    icon: <CommitIcon />,
                     onSelect: () => {
                       setChangesOpen(true);
                       setCommitRequest((n) => n + 1);
@@ -88,6 +91,7 @@ export function useSessionGitMenu({
                   {
                     id: 'sync',
                     label: 'Fetch / Pull / Push…',
+                    icon: <SyncIcon />,
                     onSelect: () => {
                       setChangesOpen(true);
                       setSyncRequest((n) => n + 1);
@@ -100,6 +104,7 @@ export function useSessionGitMenu({
                   {
                     id: 'branches',
                     label: 'Branches…',
+                    icon: <BranchesIcon />,
                     onSelect: () => {
                       void navigate(
                         `/agents/${encodeURIComponent(agentId)}/workspaces/${encodeURIComponent(branchesWorkspace)}/git`,
@@ -113,6 +118,7 @@ export function useSessionGitMenu({
                   {
                     id: 'rebase',
                     label: 'Rebase…',
+                    icon: <RebaseIcon />,
                     onSelect: () => {
                       setChangesOpen(true);
                       setRebaseRequest((n) => n + 1);

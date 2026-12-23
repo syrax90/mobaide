@@ -23,6 +23,9 @@ enum AgentEvent: Equatable, Sendable {
     /// The agent's whole settings: after every write, when keep-awake gains
     /// or loses its lock by itself, and on every connect.
     case agentSettingsChanged(AgentSettingsResponse)
+    /// The agent's dev-server previews: every grant, `enabled` and `reason`;
+    /// after a grant opens or closes, when the state changes, and on every connect.
+    case previewsChanged(PreviewsChangedPayload)
     case autoScanStatus(AutoScanInstanceDto)
     case autoScanListChanged(AutoScanListResponse)
     case autoScanEvent(workspaceName: String, seq: Int64, ts: String, payload: ScanProgressPayload)
@@ -78,6 +81,8 @@ struct AgentStatusChangedPayload: Codable, Equatable, Sendable {
     let online: Bool
     /// Absent: the cached value stays.
     var agent_protocol_version: Int? = nil
+    /// Absent: the cached value stays.
+    var strict_mode: Bool? = nil
 }
 
 struct FirstAgentPairedPayload: Codable, Equatable, Sendable {
@@ -172,6 +177,8 @@ enum AgentEnvelopeDemux {
             return decode(VoiceStatusResponse.self, from: envelope).map { .voiceChanged($0) }
         case "agent_settings.changed":
             return decode(AgentSettingsResponse.self, from: envelope).map { .agentSettingsChanged($0) }
+        case "previews.changed":
+            return decode(PreviewsChangedPayload.self, from: envelope).map { .previewsChanged($0) }
         case "autoscan.status":
             return decode(AutoScanInstanceDto.self, from: envelope).map { .autoScanStatus($0) }
         case "autoscan.list.changed":

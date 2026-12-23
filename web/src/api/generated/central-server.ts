@@ -891,6 +891,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/preview/agents/{agent_id}/grants/{grant_id}/launch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Launch
+         * @description A one-time launch link for the owner's device. The code in it works
+         *     once and for 60 s; the grant must be open on the agent.
+         */
+        post: operations["preview_launch_api_preview_agents__agent_id__grants__grant_id__launch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/session-mode-order": {
         parameters: {
             query?: never;
@@ -2027,6 +2048,18 @@ export interface components {
             relay_url: string;
             /** Trust Key Fp */
             trust_key_fp: string;
+        };
+        /** PreviewLaunchRequest */
+        PreviewLaunchRequest: {
+            /** Path */
+            path?: string | null;
+        };
+        /** PreviewLaunchResponse */
+        PreviewLaunchResponse: {
+            /** Expires In */
+            expires_in: number;
+            /** Url */
+            url: string;
         };
         /**
          * RegisterPushTokenRequest
@@ -3624,6 +3657,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TrustPinResponse"];
+                };
+            };
+        };
+    };
+    preview_launch_api_preview_agents__agent_id__grants__grant_id__launch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewLaunchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewLaunchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

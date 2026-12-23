@@ -105,16 +105,18 @@ final class AgentRepository: AgentStatusApplying {
         return agent(id: id)
     }
 
-    /// Patch one agent's `online` flag in place, and its protocol version when
-    /// the event carries it. No-op when the agent is not cached or nothing
-    /// changed, which avoids spurious emits.
-    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async {
+    /// Patch one agent's `online` flag in place, and its protocol version and
+    /// strict mode hint when the event carries them. No-op when the agent is
+    /// not cached or nothing changed, which avoids spurious emits.
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?, strictMode: Bool? = nil) async {
         guard let index = currentAgents.firstIndex(where: { $0.agent_id == agentId }) else { return }
         let existing = currentAgents[index]
         let version = protocolVersion ?? existing.agent_protocol_version
-        guard existing.online != online || existing.agent_protocol_version != version else { return }
+        let strict = strictMode ?? existing.strict_mode
+        guard existing.online != online || existing.agent_protocol_version != version || existing.strict_mode != strict
+        else { return }
         var list = currentAgents
-        list[index] = existing.with(online: online, agentProtocolVersion: version)
+        list[index] = existing.with(online: online, agentProtocolVersion: version, strictMode: strict)
         setAgents(list)
     }
 

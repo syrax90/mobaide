@@ -316,7 +316,7 @@ final class SecureChannelStatus {
     /// The key store was read: before that, no pin says nothing.
     var isReady: Bool { keysUnreadable || loadedUserId != nil }
 
-    private func isBlocked(_ agentId: String) -> Bool {
+    func isBlocked(_ agentId: String) -> Bool {
         state(agentId: agentId, protocolVersion: nil).isBlocking
     }
 

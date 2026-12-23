@@ -21,6 +21,7 @@ const computer = (over: Partial<Agent> = {}): Agent => ({
   agentVersion: null,
   agentProtocolVersion: 9,
   supportsDeviceOrders: true,
+  strictMode: false,
   ...over,
 });
 

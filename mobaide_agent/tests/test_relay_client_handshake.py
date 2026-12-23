@@ -52,7 +52,9 @@ class TestAuthenticateExtensions:
         assert sent["protocol_version"] == PROTOCOL_VERSION
         assert sent["agent_version"] == __version__
         # Without a settings object the agent is strict, and it says so.
-        assert sent["capabilities"] == {"custom_agent_types": True, "strict_mode": True}
+        assert sent["capabilities"] == {
+            "custom_agent_types": True, "preview": True, "strict_mode": True,
+        }
 
     async def test_auth_ok_persists_manifest_pointer(self, client):
         body = {

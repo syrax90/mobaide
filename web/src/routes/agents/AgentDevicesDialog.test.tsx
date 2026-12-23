@@ -61,6 +61,7 @@ const AGENT: Agent = {
   agentVersion: null,
   agentProtocolVersion: null,
   supportsDeviceOrders: true,
+  strictMode: false,
 };
 
 // With a phone on the list, the offer to refuse browsers starts checked.

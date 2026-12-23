@@ -16,6 +16,7 @@ from mobaide.core.antigravity_auth import AntigravityKeyUse
 AGENT_SETTINGS_CAPABILITIES: dict[str, object] = {
     "keep_awake": True,
     "antigravity_key": True,
+    "previews": True,
 }
 
 
@@ -44,13 +45,22 @@ class AntigravityKeyStatus(BaseModel):
     use_for: list[AntigravityKeyUse]
 
 
+class PreviewsSettingsStatus(BaseModel):
+    """The "Allow previews" switch. On by default: each grant still needs
+    an explicit user action for its port."""
+
+    allowed: bool
+
+
 class AgentSettingsResponse(BaseModel):
     """``GET /api/agent/settings``, every settings write, and the
     ``agent_settings.changed`` event payload. ``antigravity`` is null on
-    an agent without the key store."""
+    an agent without the key store, ``previews`` on an agent without
+    dev-server previews."""
 
     keep_awake: KeepAwakeStatus
     antigravity: AntigravityKeyStatus | None = None
+    previews: PreviewsSettingsStatus | None = None
 
 
 class AntigravityKeyRequest(BaseModel):
@@ -72,6 +82,13 @@ class AntigravityKeySaveResponse(AgentSettingsResponse):
     could not check the key) or null."""
 
     note: str | None = None
+
+
+class PreviewsSettingsRequest(BaseModel):
+    """``PUT /api/agent/settings/previews``: allow dev-server previews on this
+    computer, or turn them off and close every open preview."""
+
+    allowed: bool = Field(strict=True)
 
 
 class KeepAwakeSettingsRequest(BaseModel):

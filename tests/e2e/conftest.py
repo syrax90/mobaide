@@ -366,7 +366,7 @@ def _agent_ready(port: int):
     return check
 
 
-def _boot_relay(request, xprocess) -> Relay:
+def _boot_relay(request, xprocess, *, previews: bool = False) -> Relay:
     """Boot a central server and log an owner in. It stops when ``request`` ends."""
     tmp = Path(tempfile.mkdtemp(prefix="cla78-e2e-"))
     request.addfinalizer(lambda: shutil.rmtree(tmp, ignore_errors=True))
@@ -404,6 +404,12 @@ def _boot_relay(request, xprocess) -> Relay:
         "LOG_LEVEL": "INFO",
         "PYTHONUNBUFFERED": "1",
     }
+    if previews:
+        server_env.update(
+            PREVIEW_ENABLED="true",
+            PREVIEW_DOMAIN=f"preview.e2e.test:{server_port}",
+            PREVIEW_INSECURE_HTTP="true",
+        )
     server_starter = _make_starter(
         args=[sys.executable, "-u", "-m", "central_server"],
         env=server_env,
@@ -618,3 +624,26 @@ def tapped_agent(request, xprocess, e2e_stack):
     agent.restart({"RELAY_SERVER_URL": tap.ws_base})
     e2e_stack.client.wait_agent_online(agent.agent_id)
     return TappedAgent(agent=agent, tap=tap)
+
+
+@dataclass
+class PreviewStack(Relay):
+    """What ``preview_stack`` hands to a test: a relay with dev-server previews
+    on and an agent on it. Preview hosts are
+    ``<label>.preview.e2e.test:<server_port>``; no DNS name resolves them, so a
+    test connects to 127.0.0.1 and sends ``Host`` itself."""
+
+    app: EnrolledApp
+
+
+@pytest.fixture(scope="module")
+def preview_stack(request, xprocess):
+    """A relay of its own with previews on (plain HTTP, as ``manual_stack up
+    --preview``), so the shared ``e2e_stack`` relay keeps them off. Its agent is
+    in compatible mode: strict mode serves no previews."""
+    relay = _boot_relay(request, xprocess, previews=True)
+    agent = _agent_spawner(request, xprocess, relay)("e2e-preview-agent", mode="compatible")
+    relay.client.wait_agent_online(agent.agent_id)
+    return PreviewStack(
+        **{f.name: getattr(relay, f.name) for f in fields(relay)}, app=agent.app
+    )

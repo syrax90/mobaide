@@ -423,6 +423,49 @@ async def force_disconnect_user(
 
 
 @router.post(
+    "/users/{user_id}/preview-block", response_class=HTMLResponse
+)
+async def block_user_previews(
+    request: Request,
+    user_id: str,
+    user: UserTokenPayload = Depends(_require_admin),
+):
+    """Block dev-server previews for the account; its open ones end at once."""
+    return await _set_preview_block(request, user_id, user.sub, blocked=True)
+
+
+@router.delete(
+    "/users/{user_id}/preview-block", response_class=HTMLResponse
+)
+async def unblock_user_previews(
+    request: Request,
+    user_id: str,
+    user: UserTokenPayload = Depends(_require_admin),
+):
+    return await _set_preview_block(request, user_id, user.sub, blocked=False)
+
+
+async def _set_preview_block(
+    request: Request, user_id: str, admin_id: str, *, blocked: bool
+):
+    """Store the block and return the button for the next change."""
+    db = request.app.state.db
+    if await db.get_user_by_id(user_id) is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    await db.set_preview_blocked(user_id, blocked)
+    request.app.state.preview_service.on_block_changed(user_id, blocked=blocked)
+    logger.info(
+        "user.preview_block_changed user_id=%s blocked=%s by_admin=%s",
+        user_id, blocked, admin_id,
+    )
+    return templates.TemplateResponse(
+        request,
+        "_preview_block_button.html",
+        {"u": await db.get_user_by_id(user_id)},
+    )
+
+
+@router.post(
     "/agents/{agent_id}/disconnect", response_class=HTMLResponse
 )
 async def force_disconnect_agent(

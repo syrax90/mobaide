@@ -179,6 +179,21 @@ extension VersionInfoResponse {
         return cliAvailable("antigravity") == true
     }
 
+    /// `capabilities.agent_settings.previews`: the agent has the "Allow
+    /// previews" switch. Explicit JSON `true` only.
+    var previewsSettingCapability: Bool {
+        if case .bool(true)? = capabilities["agent_settings"]?["previews"] { return true }
+        return false
+    }
+
+    /// `capabilities.preview`: on an agent, `/api/previews` exists; on the
+    /// relay, the launch route and the preview hosts are on. Explicit JSON
+    /// `true` only.
+    var previewCapability: Bool {
+        if case .bool(true)? = capabilities["preview"] { return true }
+        return false
+    }
+
     /// `capabilities.custom_agent_types.local`: the agent keeps its own custom
     /// agent types and finds their launch command itself. Explicit JSON `true`
     /// only; any other agent must be updated first.

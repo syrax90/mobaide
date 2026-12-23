@@ -14,10 +14,10 @@ continue the same sessions. A fork is made by a second, short-lived
 approval before a tool call; only an extension's dialogs
 (``extension_ui_request``) become request cards.
 
-It runs as ``python -I pi_bridge.py <pi command...> [-- <session options...>]``:
-only the standard library, no ``mobaide`` imports. The options after ``--``
-go to each ``pi`` session; ``pi auth check`` and ``pi --version`` get the
-bare command.
+It runs as ``python -I pi_bridge.py [--stop-grace <seconds>] <pi command...>
+[-- <session options...>]``: only the standard library, no ``mobaide`` imports.
+The options after ``--`` go to each ``pi`` session; ``pi auth check`` and
+``pi --version`` get the bare command.
 """
 from __future__ import annotations
 
@@ -46,9 +46,13 @@ STEER_METHOD = "_session/steering"
 VERSION_TIMEOUT = 10.0
 AUTH_CHECK_TIMEOUT = 10.0
 SESSION_OPTIONS_SEPARATOR = "--"
-# How long Pi gets for its orderly shutdown before it is killed.
-STOP_GRACE = 1.2
-TERMINATE_GRACE = 0.3
+STOP_GRACE_OPTION = "--stop-grace"
+# How long Pi gets for its orderly shutdown before the first signal. Pi may be
+# saving a renewed login: a kill then loses it for every Pi on the computer.
+STOP_GRACE = 5.0
+# The wait after each of the two SIGTERMs that follow, before SIGKILL.
+SIGNAL_GRACE = 0.5
+ESCALATION_TIME = 2 * SIGNAL_GRACE
 # A fork starts a second Pi that copies the session file at its start. Below
 # the 20 s the agent gives a fork, so a late copy is never left running.
 FORK_HELPER_TIMEOUT = 15.0
@@ -619,6 +623,7 @@ class _Pi:
 
     def __init__(self, argv: list[str], cwd: str, events: queue.SimpleQueue[tuple[Any, ...]]) -> None:
         self.cwd = cwd
+        self._reaper: threading.Thread | None = None
         self.stderr_tail: list[str] = []
         self.proc = subprocess.Popen(
             spawn_command(argv),
@@ -671,39 +676,56 @@ class _Pi:
         except (OSError, ValueError):
             return False
 
-    def stop(self) -> None:
-        """Ask for an orderly shutdown (stdin EOF); kill what is left after
-        the grace period."""
+    def stop(self, grace: float) -> None:
+        """Ask for an orderly shutdown (stdin EOF); end what is left after
+        ``grace`` seconds."""
+        if self._reaper is not None:
+            return
         try:
             if self.proc.stdin is not None:
                 self.proc.stdin.close()
         except (OSError, ValueError):
             pass
-        threading.Thread(target=self.reap, args=(STOP_GRACE,), daemon=True).start()
+        self._reaper = threading.Thread(target=self._reap, args=(grace,), daemon=True)
+        self._reaper.start()
 
-    def reap(self, grace: float) -> None:
-        """Wait ``grace`` seconds for the exit, then end the process: first
-        with a signal Pi answers by stopping the commands it runs."""
-        proc = self.proc
-        try:
-            proc.wait(max(0.0, grace))
+    def join(self) -> None:
+        """Wait until a stopped Pi has exited or was killed."""
+        if self._reaper is not None:
+            self._reaper.join()
+
+    def _reap(self, grace: float) -> None:
+        """Pi stops the commands it runs on the first SIGTERM and goes on with
+        its shutdown; the second makes it exit at once and stop its MCP
+        servers. Those have process groups of their own, so a SIGKILL alone
+        would leave them running."""
+        if self._exits_within(grace):
             return
-        except subprocess.TimeoutExpired:
-            pass
         if sys.platform != "win32":
-            proc.terminate()
-            try:
-                proc.wait(TERMINATE_GRACE)
-                return
-            except subprocess.TimeoutExpired:
-                pass
-        kill_tree(proc)
+            for _ in range(2):
+                self.proc.terminate()
+                if self._exits_within(SIGNAL_GRACE):
+                    return
+        kill_tree(self.proc)
+
+    def _exits_within(self, seconds: float) -> bool:
+        try:
+            self.proc.wait(seconds)
+        except subprocess.TimeoutExpired:
+            return False
+        return True
 
 
 class Bridge:
-    def __init__(self, pi_argv: list[str], session_options: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        pi_argv: list[str],
+        session_options: list[str] | None = None,
+        stop_grace: float = STOP_GRACE,
+    ) -> None:
         self._pi_argv = pi_argv
         self._session_options = session_options or []
+        self._stop_grace = stop_grace
         # ``SimpleQueue``: the SIGTERM handler puts into it on the thread that
         # reads it, and a ``Queue`` would deadlock on its own lock there.
         self._events: queue.SimpleQueue[tuple[Any, ...]] = queue.SimpleQueue()
@@ -827,12 +849,17 @@ class Bridge:
         self._reap_stopped()
         return 0
 
+    def _stop_pi(self, pi: _Pi) -> None:
+        pi.stop(self._stop_grace)
+        self._stopped = [old for old in self._stopped if old.proc.poll() is None]
+        self._stopped.append(pi)
+
     def _reap_stopped(self) -> None:
-        """Wait for every stopped child inside one grace period. Without
-        this the bridge would exit first, and the reaper threads with it."""
-        deadline = time.monotonic() + STOP_GRACE
+        """Wait for every stopped child; their grace periods run in parallel.
+        Without this the bridge would exit first, and the reaper threads with
+        it."""
         for pi in self._stopped:
-            pi.reap(deadline - time.monotonic())
+            pi.join()
 
     def _on_client(self, message: dict[str, Any]) -> None:
         method = message.get("method")
@@ -1050,9 +1077,7 @@ class Bridge:
         if timer is not None:
             timer.cancel()
         if forker is not None:
-            forker.stop()
-            self._stopped = [old for old in self._stopped if old.proc.poll() is None]
-            self._stopped.append(forker)
+            self._stop_pi(forker)
         if request_id is None:
             return
         if error is not None:
@@ -1208,9 +1233,7 @@ class Bridge:
             self._end_fork(error=(ERR_INTERNAL, "The chat closed before the fork was made"))
         pi, self._pi = self._pi, None
         if pi is not None:
-            pi.stop()
-            self._stopped = [old for old in self._stopped if old.proc.poll() is None]
-            self._stopped.append(pi)
+            self._stop_pi(pi)
         self._session_id = None
         self._pi_calls.clear()
         self._prompt_id = None
@@ -1917,11 +1940,20 @@ class Bridge:
 
 
 def main(argv: list[str]) -> int:
+    stop_grace: float | None = STOP_GRACE
+    if argv[:1] == [STOP_GRACE_OPTION]:
+        try:
+            stop_grace = float(argv[1])
+        except (IndexError, ValueError):
+            stop_grace = None
+        argv = argv[2:]
     pi_argv, session_options = split_argv(argv)
-    if not pi_argv:
-        sys.stderr.write("usage: pi_bridge.py <pi command...> [-- <session options...>]\n")
+    if not pi_argv or stop_grace is None:
+        sys.stderr.write(
+            f"usage: pi_bridge.py [{STOP_GRACE_OPTION} <seconds>] <pi command...> [-- <session options...>]\n"
+        )
         return 2
-    bridge = Bridge(pi_argv, session_options)
+    bridge = Bridge(pi_argv, session_options, stop_grace)
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, lambda *_: bridge._events.put(("eof",)))
     return bridge.run()

@@ -435,6 +435,9 @@ fun AppNavigation(
             val onCreateSession: (workspace: String?) -> Unit = { workspace ->
                 navController.navigate(Routes.createSession(workspace))
             }
+            val openAgentSettings: () -> Unit = {
+                navController.navigate(Routes.AGENT_SETTINGS) { launchSingleTop = true }
+            }
             // A session screen shows the full notice only for a computer that cannot serve this device.
             val accessNotice: @Composable () -> Unit = {
                 SecureChannelNoticeSection(
@@ -458,6 +461,7 @@ fun AppNavigation(
                     onSwitchAfterStop = onSwitchAfterStop,
                     onCreateSession = onCreateSession,
                     connectionNotice = accessNotice,
+                    onOpenAgentSettings = openAgentSettings,
                 )
                 SessionScreenKind.Terminal -> TerminalScreen(
                     viewModel = hiltViewModel(),
@@ -474,6 +478,7 @@ fun AppNavigation(
                     onSwitchAfterStop = onSwitchAfterStop,
                     onCreateSession = onCreateSession,
                     connectionNotice = accessNotice,
+                    onOpenAgentSettings = openAgentSettings,
                 )
                 null -> SessionRouteLoading(onBack = onBack, notice = accessNotice)
             }

@@ -67,6 +67,7 @@ from .trust import (
     PiFolderTrust,
     WorkspaceTrust,
     antigravity_settings_path,
+    chat_folder_trust,
     claude_config_path,
     codex_config_path,
     copilot_config_path,
@@ -218,6 +219,10 @@ CURSOR_NO_BROWSER_ENV = "NO_OPEN_BROWSER"
 CURSOR_CLIENT_META = {"parameterizedModelPicker": True}
 CODEX_BRIDGE_SCRIPT = os.path.abspath(codex_bridge.__file__)
 PI_BRIDGE_SCRIPT = os.path.abspath(pi_bridge.__file__)
+# The bridge ends a Pi that does not exit; the kill of the bridge's process
+# group is only the backstop, so it must come later than the bridge's last step.
+PI_CLOSE_MARGIN = 2.0
+PI_CLOSE_GRACE = pi_bridge.STOP_GRACE + pi_bridge.ESCALATION_TIME + PI_CLOSE_MARGIN
 
 
 class ChatAgentUnavailableError(RuntimeError):
@@ -344,6 +349,9 @@ class ChatLaunchPlan:
     # blocks next to the text. Off for an agent that mishandles them: it then
     # gets the ``@path`` in the text only.
     prompt_links: bool = True
+    # The least time the agent process gets to exit once its input is closed,
+    # on every close but the user's Force stop (seconds).
+    min_close_grace: float = 0.0
 
 
 class ChatAgentSpec(Protocol):
@@ -1028,7 +1036,10 @@ class ClaudeChatSpec(_AdapterSpec):
             trust=(
                 None
                 if self.uses_fake_agent()
-                else ClaudeFolderTrust(spec.cwd, config_path=claude_config_path(env))
+                else chat_folder_trust(
+                    spec.cwd,
+                    lambda folder: ClaudeFolderTrust(folder, config_path=claude_config_path(env)),
+                )
             ),
             ensure_argv=ensure,
             sign_in=claude_sign_in_methods(
@@ -1348,8 +1359,11 @@ class AntigravityChatSpec(_ChatSpecBase):
             trust=(
                 None
                 if fake
-                else AntigravityFolderTrust(
-                    spec.cwd, settings_path=antigravity_settings_path(self._app_data_dir)
+                else chat_folder_trust(
+                    spec.cwd,
+                    lambda folder: AntigravityFolderTrust(
+                        folder, settings_path=antigravity_settings_path(self._app_data_dir)
+                    ),
                 )
             ),
             # ACP takes absolute paths; ``--add-dir`` read them from the cwd.
@@ -1520,7 +1534,14 @@ class CopilotChatSpec(_ChatSpecBase):
             initial_prompt=options.initial_prompt or None,
             initial_config=copilot_config_intents(options),
             process_cwd=os.path.expanduser("~"),
-            trust=None if fake else CopilotFolderTrust(cwd, config_path=copilot_config_path(env)),
+            trust=(
+                None
+                if fake
+                else chat_folder_trust(
+                    cwd,
+                    lambda folder: CopilotFolderTrust(folder, config_path=copilot_config_path(env)),
+                )
+            ),
             sign_in=copilot_sign_in_methods(
                 None if fake else self._copilot_bin(), env, fake=fake
             ),
@@ -1601,7 +1622,14 @@ class CursorChatSpec(_ChatSpecBase):
             cwd=cwd,
             initial_prompt=options.initial_prompt or None,
             process_cwd=cwd,
-            trust=None if fake else CursorFolderTrust(cwd, projects_dir=cursor_projects_dir(env)),
+            trust=(
+                None
+                if fake
+                else chat_folder_trust(
+                    cwd,
+                    lambda folder: CursorFolderTrust(folder, projects_dir=cursor_projects_dir(env)),
+                )
+            ),
             sign_in=cursor_sign_in_methods(
                 None if fake else self._cursor_bin(), env, fake=fake
             ),
@@ -1689,8 +1717,11 @@ class JunieChatSpec(_ChatSpecBase):
             trust=(
                 None
                 if fake
-                else JunieFolderTrust(
-                    cwd, junie_dir=junie_home(env), record_path=self._trust_record
+                else chat_folder_trust(
+                    cwd,
+                    lambda folder: JunieFolderTrust(
+                        folder, junie_dir=junie_home(env), record_path=self._trust_record
+                    ),
                 )
             ),
             sign_in_hint=JUNIE_SIGN_IN_HINT,
@@ -1744,8 +1775,16 @@ class PiChatSpec(_ChatSpecBase):
         if not pi_bin:
             return None
         # By file path and isolated, like the Codex bridge: the bridge needs
-        # only the standard library.
-        return [sys.executable, "-I", PI_BRIDGE_SCRIPT, *shim_safe_argv(pi_bin)]
+        # only the standard library. It gets the grace that PI_CLOSE_GRACE was
+        # made from, whatever an update has put on disk since.
+        return [
+            sys.executable,
+            "-I",
+            PI_BRIDGE_SCRIPT,
+            pi_bridge.STOP_GRACE_OPTION,
+            str(pi_bridge.STOP_GRACE),
+            *shim_safe_argv(pi_bin),
+        ]
 
     def available(self) -> bool:
         return self.command() is not None
@@ -1763,7 +1802,13 @@ class PiChatSpec(_ChatSpecBase):
         pi_bin = self._pi_bin()
         if pi_bin:
             prepend_path_dir(env, os.path.dirname(pi_bin))
-        return ChatLaunchPlan(argv=self._argv(), env=env, cwd=home, process_cwd=home)
+        return ChatLaunchPlan(
+            argv=self._argv(),
+            env=env,
+            cwd=home,
+            process_cwd=home,
+            min_close_grace=PI_CLOSE_GRACE,
+        )
 
     async def prepare(self, target: LaunchTarget, options: PiOptions) -> ChatLaunchPlan:
         # Before the launcher can create a worktree.
@@ -1783,9 +1828,16 @@ class PiChatSpec(_ChatSpecBase):
             cwd=cwd,
             initial_prompt=options.initial_prompt or None,
             process_cwd=os.path.expanduser("~"),
-            trust=None if fake else PiFolderTrust(cwd, agent_dir=pi_agent_dir(env)),
+            trust=(
+                None
+                if fake
+                else chat_folder_trust(
+                    cwd, lambda folder: PiFolderTrust(folder, agent_dir=pi_agent_dir(env))
+                )
+            ),
             sign_in=pi_sign_in_methods(None if fake else self._pi_bin(), env, fake=fake),
             sign_in_prompt=PI_SIGN_IN_PROMPT,
+            min_close_grace=PI_CLOSE_GRACE,
         )
 
 

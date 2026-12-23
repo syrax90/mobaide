@@ -32,21 +32,27 @@ final class AgentRepositoryTests: XCTestCase {
         XCTAssertEqual(repo.currentAgents.first?.online, true)
     }
 
-    func testUpdateAgentOnlinePatchesProtocolVersionAndKeepsItWhenTheEventHasNone() async throws {
+    func testUpdateAgentOnlinePatchesTheVersionAndStrictModeAndKeepsThemWhenTheEventHasNone() async throws {
         // A just-paired computer is fetched before its tunnel connects, so its
         // row has no version and the list asked to update Mobaide until a
         // manual refresh. The online event's version must land in the cache.
+        // Previews are off for as long as the row says strict mode.
         let repo = makeRepo()
         StubURLProtocol.enqueue(status: 200, body: agentsJSON(id: "a1", online: false))
         try await repo.refreshAgents()
 
-        await repo.updateAgentOnline(agentId: "a1", online: true, protocolVersion: 8)
+        await repo.updateAgentOnline(agentId: "a1", online: true, protocolVersion: 8, strictMode: true)
         XCTAssertEqual(repo.currentAgents.first?.online, true)
         XCTAssertEqual(repo.currentAgents.first?.agent_protocol_version, 8)
+        XCTAssertEqual(repo.currentAgents.first?.strict_mode, true)
 
         await repo.updateAgentOnline(agentId: "a1", online: false, protocolVersion: nil)
         XCTAssertEqual(repo.currentAgents.first?.online, false)
         XCTAssertEqual(repo.currentAgents.first?.agent_protocol_version, 8)
+        XCTAssertEqual(repo.currentAgents.first?.strict_mode, true)
+
+        await repo.updateAgentOnline(agentId: "a1", online: false, protocolVersion: nil, strictMode: false)
+        XCTAssertEqual(repo.currentAgents.first?.strict_mode, false)
     }
 
     func testUpdateAgentOnlineKeepsTheCapabilityFlags() async throws {

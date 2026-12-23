@@ -1,0 +1,18 @@
+{
+  "type": "PreviewLaunchRequest",
+  "cases": [
+    {
+      "name": "with_path",
+      "wire": {
+        "path": "/path?x=1"
+      }
+    },
+    {
+      "name": "root",
+      "wire": {
+        "path": null
+      },
+      "decoded_canonical": {}
+    }
+  ]
+}

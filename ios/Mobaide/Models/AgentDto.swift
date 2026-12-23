@@ -17,6 +17,9 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
     /// A hint from the relay: 8 or higher means that the computer can use the
     /// secure channel. It only selects the text that the app shows.
     let agent_protocol_version: Int?
+    /// A hint from the relay that the computer is in strict mode, so its
+    /// previews are off. It selects no route to the computer.
+    let strict_mode: Bool?
 
     init(
         agent_id: String,
@@ -27,7 +30,8 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
         supports_uninstall_order: Bool = false,
         supports_device_orders: Bool = false,
         supports_approval_tickets: Bool = false,
-        agent_protocol_version: Int? = nil
+        agent_protocol_version: Int? = nil,
+        strict_mode: Bool? = nil
     ) {
         self.agent_id = agent_id
         self.name = name
@@ -38,6 +42,7 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
         self.supports_device_orders = supports_device_orders
         self.supports_approval_tickets = supports_approval_tickets
         self.agent_protocol_version = agent_protocol_version
+        self.strict_mode = strict_mode
     }
 }
 
@@ -54,11 +59,12 @@ extension AgentSummaryResponse {
         supports_approval_tickets =
             try container.decodeIfPresent(Bool.self, forKey: .supports_approval_tickets) ?? false
         agent_protocol_version = try container.decodeIfPresent(Int.self, forKey: .agent_protocol_version)
+        strict_mode = try container.decodeIfPresent(Bool.self, forKey: .strict_mode)
     }
 
-    /// The same agent with a new online flag and protocol version. Every other
-    /// stored field is copied, so a status event drops no capability.
-    func with(online: Bool, agentProtocolVersion: Int?) -> AgentSummaryResponse {
+    /// The same agent with a new online flag, protocol version and strict mode
+    /// hint. Every other stored field is copied, so a status event drops no capability.
+    func with(online: Bool, agentProtocolVersion: Int?, strictMode: Bool?) -> AgentSummaryResponse {
         AgentSummaryResponse(
             agent_id: agent_id,
             name: name,
@@ -68,7 +74,8 @@ extension AgentSummaryResponse {
             supports_uninstall_order: supports_uninstall_order,
             supports_device_orders: supports_device_orders,
             supports_approval_tickets: supports_approval_tickets,
-            agent_protocol_version: agentProtocolVersion
+            agent_protocol_version: agentProtocolVersion,
+            strict_mode: strictMode
         )
     }
 }

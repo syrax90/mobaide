@@ -328,8 +328,9 @@ def parse_openssl_dates(text: str) -> tuple[datetime | None, datetime | None]:
     return found["notBefore"], found["notAfter"]
 
 
-def parse_origin_probe(lines: Iterable[str]) -> OriginProbe:
-    """Read the ORIGIN_* facts out of the remote preflight's stdout.
+def parse_origin_probe(lines: Iterable[str], prefix: str = "ORIGIN") -> OriginProbe:
+    """Read the ORIGIN_* facts (or another prefix's, such as PREVIEW_*) out of
+    the remote preflight's stdout.
 
     `ORIGIN_SANS=` is emitted only when openssl actually produced output, so
     its presence — not the PEM file's — is what sets `sans_read`. An unreadable
@@ -343,19 +344,24 @@ def parse_origin_probe(lines: Iterable[str]) -> OriginProbe:
     sans_read = False
     not_before: datetime | None = None
     not_after: datetime | None = None
+    present_key = f"{prefix}_PRESENT="
+    sans_key = f"{prefix}_SANS="
+    cert_key = f"{prefix}_CERT_PUB="
+    key_key = f"{prefix}_KEY_PUB="
+    dates_key = f"{prefix}_DATES="
     for line in lines:
-        if line.startswith("ORIGIN_PRESENT="):
+        if line.startswith(present_key):
             present = True
-        elif line.startswith("ORIGIN_SANS="):
+        elif line.startswith(sans_key):
             present = True
             sans_read = True
-            sans = tuple(parse_openssl_san_output(line[len("ORIGIN_SANS="):]))
-        elif line.startswith("ORIGIN_CERT_PUB="):
-            cert_pub = line[len("ORIGIN_CERT_PUB="):].strip()
-        elif line.startswith("ORIGIN_KEY_PUB="):
-            key_pub = line[len("ORIGIN_KEY_PUB="):].strip()
-        elif line.startswith("ORIGIN_DATES="):
-            not_before, not_after = parse_openssl_dates(line[len("ORIGIN_DATES="):])
+            sans = tuple(parse_openssl_san_output(line[len(sans_key):]))
+        elif line.startswith(cert_key):
+            cert_pub = line[len(cert_key):].strip()
+        elif line.startswith(key_key):
+            key_pub = line[len(key_key):].strip()
+        elif line.startswith(dates_key):
+            not_before, not_after = parse_openssl_dates(line[len(dates_key):])
     return OriginProbe(
         present, sans, cert_pub, key_pub, sans_read, not_before, not_after
     )
@@ -369,7 +375,28 @@ def proxied_hosts(domain: str) -> tuple[str, ...]:
 EXPIRY_WARN_DAYS = 30
 
 
-def _validity_warning(probe: OriginProbe, now: datetime) -> TlsWarning | None:
+_ORIGIN_EXPIRED_DETAIL = (
+    "Cloudflare rejects an expired origin certificate with a 526 on",
+    "every proxied host — the apex, www and api, i.e. every agent",
+    "tunnel and mobile client, not just the SPA.",
+    "Re-issue it before deploying: this deploy's forced reload is what",
+    "loads whatever is on disk.",
+)
+_ORIGIN_EXPIRING_DETAIL = (
+    "Nothing renews this certificate automatically — Cloudflare Origin",
+    "certs are operator-managed, unlike the ACME-issued app host.",
+    "Re-issue and rotate per docs/deployment.md before it lapses.",
+)
+
+
+def _validity_warning(
+    probe: OriginProbe,
+    now: datetime,
+    *,
+    name: str = "Origin cert",
+    expired_detail: tuple[str, ...] = _ORIGIN_EXPIRED_DETAIL,
+    expiring_detail: tuple[str, ...] = _ORIGIN_EXPIRING_DETAIL,
+) -> TlsWarning | None:
     """Expired, not-yet-valid, or expiring soon.
 
     Worth checking here because the deploy's forced reload is what makes staged
@@ -388,19 +415,13 @@ def _validity_warning(probe: OriginProbe, now: datetime) -> TlsWarning | None:
     if probe.not_after <= now:
         return TlsWarning(
             "expiry",
-            f"Origin cert EXPIRED on {probe.not_after:%Y-%m-%d} ({window})",
-            (
-                "Cloudflare rejects an expired origin certificate with a 526 on",
-                "every proxied host — the apex, www and api, i.e. every agent",
-                "tunnel and mobile client, not just the SPA.",
-                "Re-issue it before deploying: this deploy's forced reload is what",
-                "loads whatever is on disk.",
-            ),
+            f"{name} EXPIRED on {probe.not_after:%Y-%m-%d} ({window})",
+            expired_detail,
         )
     if probe.not_before is not None and probe.not_before > now:
         return TlsWarning(
             "expiry",
-            f"Origin cert is not valid until {probe.not_before:%Y-%m-%d} ({window})",
+            f"{name} is not valid until {probe.not_before:%Y-%m-%d} ({window})",
             (
                 "Cloudflare rejects a not-yet-valid certificate the same way it",
                 "rejects an expired one. Check the server clock if this is",
@@ -411,13 +432,9 @@ def _validity_warning(probe: OriginProbe, now: datetime) -> TlsWarning | None:
         days = (probe.not_after - now).days
         return TlsWarning(
             "expiry",
-            f"Origin cert expires in {days} day{'s' if days != 1 else ''} "
+            f"{name} expires in {days} day{'s' if days != 1 else ''} "
             f"({probe.not_after:%Y-%m-%d})",
-            (
-                "Nothing renews this certificate automatically — Cloudflare Origin",
-                "certs are operator-managed, unlike the ACME-issued app host.",
-                "Re-issue and rotate per docs/deployment.md before it lapses.",
-            ),
+            expiring_detail,
             "advisory",
         )
     return None
@@ -504,6 +521,96 @@ def origin_cert_warnings(
                     "  openssl x509 -in origin-cert.pem -noout -pubkey | openssl sha256",
                     "  openssl pkey  -in origin-key.pem  -pubout | openssl sha256",
                 ),
+            )
+        )
+    return warnings
+
+
+def preview_cert_warnings(
+    probe: OriginProbe,
+    preview_domain: str,
+    domain: str,
+    now: datetime | None = None,
+) -> list[TlsWarning]:
+    """The ways the preview certificate (tls/preview-cert.pem) can be wrong.
+
+    It is a Cloudflare Origin CA certificate for `*.<preview domain>`. A
+    wildcard there is expected and harmless: the preview domain is a domain of
+    its own, so the wildcard cannot cover app.<domain>. Only a SAN that does
+    cover app.<domain> is the shadow fault of `origin_cert_warnings`.
+    """
+    if not probe.present:
+        return []
+    warnings: list[TlsWarning] = []
+    sample_host = f"x.{preview_domain}"
+    app_host = f"app.{domain}"
+    if probe.sans_read:
+        covering = shadowing_sans(probe.sans, app_host)
+        if covering:
+            warnings.append(
+                TlsWarning(
+                    "shadow",
+                    f"Preview cert SAN {covering[0]!r} covers {app_host} — the browser "
+                    f"SPA will serve a certificate no browser trusts",
+                    (
+                        "Caddy's certificate cache is global: a loaded cert matching",
+                        f"{app_host} disables automatic HTTPS for it.",
+                        f"Issue the preview cert for *.{preview_domain} only.",
+                    ),
+                )
+            )
+        if not any(san_covers_host(san, sample_host) for san in probe.sans):
+            warnings.append(
+                TlsWarning(
+                    "missing",
+                    f"Preview cert does not cover *.{preview_domain} — every preview "
+                    f"page will fail TLS at the Cloudflare edge",
+                    (
+                        "Cloudflare's Full (strict) mode answers 526 when the origin",
+                        "certificate does not name the host.",
+                        f"Issue a Cloudflare Origin certificate for *.{preview_domain}.",
+                        f"Currently present: {', '.join(probe.sans) or '(none)'}",
+                    ),
+                )
+            )
+    else:
+        warnings.append(
+            TlsWarning(
+                "unchecked",
+                "Could not read the preview cert's SANs on the server — the "
+                "coverage check did NOT run",
+                ("This is not an all-clear: openssl failed or the PEM is unreadable.",),
+                "advisory",
+            )
+        )
+    validity = _validity_warning(
+        probe,
+        now or datetime.now(timezone.utc),
+        name="Preview cert",
+        expired_detail=("Every preview page fails at the Cloudflare edge until it is re-issued.",),
+        expiring_detail=("Nothing renews it automatically. Re-issue it before then.",),
+    )
+    if validity is not None:
+        warnings.append(validity)
+    if probe.cert_pubkey and probe.key_pubkey and probe.cert_pubkey != probe.key_pubkey:
+        warnings.append(
+            TlsWarning(
+                "pair",
+                "preview-cert.pem and preview-key.pem are not a pair (public keys differ)",
+                (
+                    "The remote `caddy validate` step will reject the config and stop",
+                    "the deploy before anything changes.",
+                ),
+            )
+        )
+    elif not (probe.cert_pubkey and probe.key_pubkey):
+        warnings.append(
+            TlsWarning(
+                "unchecked",
+                "Could not derive both preview public keys on the server — the "
+                "cert/key pair check did NOT run",
+                ("A mismatched pair bricks the next Caddy restart.",),
+                "advisory",
             )
         )
     return warnings

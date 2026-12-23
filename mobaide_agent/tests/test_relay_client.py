@@ -47,6 +47,7 @@ from mobaide.relay.envelope import (
     encode,
 )
 from mobaide.acp.session import RequestGoneError
+from mobaide.agent.app import create_app
 from mobaide.agent.events.bus import AgentEvent
 from mobaide.agent.git.changes_service import (
     GitBadRequestError,
@@ -58,7 +59,13 @@ from mobaide.core import (
     CodexAuthRequiredError,
     CodexBinaryNotFoundError,
 )
-from mobaide.core.models import SessionEvent, SessionInfo, SessionKind, SessionState
+from mobaide.core.models import (
+    SessionConfig,
+    SessionEvent,
+    SessionInfo,
+    SessionKind,
+    SessionState,
+)
 
 
 def _assert_real_signature(fn, await_args) -> None:
@@ -1680,6 +1687,42 @@ class TestWatchSessionChangesInputPumps:
         for task in (watcher, kept_pump):
             task.cancel()
         await asyncio.gather(watcher, kept_pump, return_exceptions=True)
+
+
+class TestDeletedSession:
+    async def test_its_clients_get_stopped_when_another_client_deletes_it(
+        self, relay_config, test_mode_agent_config, compatible_settings
+    ):
+        """In the wiring of the app, which ends the fan-out and the bridge of the
+        session right after its stop. Without the state a terminal shows the
+        session as running."""
+        state = create_app(config=test_mode_agent_config).state
+        client = RelayClient(
+            config=relay_config,
+            session_manager=state.session_manager,
+            event_bus=state.event_bus,
+            broadcaster=state.broadcaster,
+            app_state=state,
+            secure_settings=compatible_settings,
+        )
+        tunnel = _DrainingTunnel()
+        client._ws = tunnel
+        watcher = asyncio.create_task(client._watch_session_changes(tunnel))
+        try:
+            await state.session_manager.create_session(
+                SessionConfig(session_id="s1", command=["does-not-run"])
+            )
+            await _wait_until(lambda: "s1" in client._bridges)
+
+            await state.session_manager.stop_session("s1")
+            await _wait_until(lambda: "s1" not in client._bridges)
+
+            assert tunnel.frames[-1:] == [_state_frame("stopped", None)]
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
+            await _stop_bridges(client)
+            await state.session_manager.shutdown()
 
 
 def _attention_session_wire(**overrides) -> dict:
@@ -4427,6 +4470,7 @@ class TestProxyVersionCapabilities:
             "fs": {"dirs": True, "windows_paths": sys.platform == "win32"},
             "chat": {},
             "agent_settings": AGENT_SETTINGS_CAPABILITIES,
+            "preview": True,
         }
 
     async def test_version_body_keeps_core_fields(self, client, mock_app_state):

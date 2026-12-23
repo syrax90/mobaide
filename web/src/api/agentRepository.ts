@@ -17,6 +17,12 @@ export interface Agent {
    * "Secure channel device management", Capability). `false`: send and queue none.
    */
   supportsDeviceOrders: boolean;
+  /**
+   * The relay stored that the agent is in strict mode (PROTOCOL.md "Secure
+   * channel strict mode", The list hint). Only a hint that previews are off:
+   * it never selects a route.
+   */
+  strictMode: boolean;
 }
 
 type AgentSummary = components['schemas']['AgentSummary'];
@@ -46,6 +52,7 @@ function toAgents(rows: readonly AgentSummary[]): Agent[] {
         agentVersion: agent.agent_version ?? null,
         agentProtocolVersion: agent.agent_protocol_version ?? null,
         supportsDeviceOrders: agent.supports_device_orders ?? false,
+        strictMode: agent.strict_mode ?? false,
       })),
   );
 }

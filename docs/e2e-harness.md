@@ -97,6 +97,16 @@ drops or reroutes frames, between the device and the relay.
 
 `tests/e2e/test_e2e_strict_mode.py`, `test_e2e_custom_agent_types.py` and `test_e2e_secure_alerts.py` cover strict mode (plaintext refusals, close code 4026, `mobaide-agent mode`), custom agent types kept on the agent, and wake-notice alerts. They use the `TunnelTap` helper and the `tapped_agent` fixture in `conftest.py`, which record what the relay sees on the agent tunnel.
 
+`tests/e2e/test_e2e_preview.py` covers dev-server previews. Its `preview_stack` fixture (`conftest.py`) boots a second relay with previews on (`PREVIEW_ENABLED`, `PREVIEW_DOMAIN=preview.e2e.test:<port>`, `PREVIEW_INSECURE_HTTP`, as `manual_stack.py up --preview` does), so the shared `e2e_stack` relay keeps them off. Its agent is in compatible mode, because strict mode serves no previews; an enrolled device opens the grants on the secure channel. No DNS name resolves a preview host: the test connects to `127.0.0.1` and sends the preview `Host` header itself. A test opens a grant, spends the launch link as a browser does (the GET page, then its same-origin POST), and sends the preview cookie with each request.
+
+- By default (and in CI) two tests run, with small Python servers as the dev server. In the first, a page, a POST body and a WebSocket go through the real relay and agent, and the dev server gets none of the preview's own headers. The second checks that a `304` and the answer to a `HEAD` request arrive complete, without a body.
+- `MOBAIDE_E2E_PREVIEW=1` adds Vite and Next.js dev servers, installed from npm into a temp dir: each page loads through the relay, and a source edit reaches the page through the HMR socket. It also checks that a 50 MB preview response does not slow terminal echo in another session. These tests skip when `node`, `npm` or the npm registry is missing.
+- `MOBAIDE_E2E_PREVIEW_SLOW=1` turns on the same tests and adds an HMR socket that stays idle for 10 minutes.
+
+```
+MOBAIDE_E2E_PREVIEW=1 python -m pytest tests/e2e/test_e2e_preview.py -v
+```
+
 ## Prerequisites
 
 - Python 3.12+, with **both** packages installed editable from the repo root:

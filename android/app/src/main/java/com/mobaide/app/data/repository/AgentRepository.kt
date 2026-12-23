@@ -71,20 +71,29 @@ class AgentRepository(
 
     /**
      * Patch the online flag on a single agent in the cached list, and its
-     * protocol version when the event carries it: a computer that was just
-     * paired or updated is listed with no version or an old one.
+     * protocol version and strict mode when the event carries them: a
+     * computer that was just paired or updated is listed with no version or
+     * an old one, and the relay sends the event again after a mode change.
      * Idempotent; a no-op if the agent isn't in the cache (e.g. it was
      * just created on another device and we haven't refreshed yet — the
      * next `refreshAgents` call will pick it up).
      */
-    fun updateAgentOnline(agentId: String, online: Boolean, protocolVersion: Int? = null) {
+    fun updateAgentOnline(
+        agentId: String,
+        online: Boolean,
+        protocolVersion: Int? = null,
+        strictMode: Boolean? = null,
+    ) {
         _agents.update { current ->
             var changed = false
             val next = current.map { a ->
                 val version = protocolVersion ?: a.agent_protocol_version
-                if (a.agent_id == agentId && (a.online != online || a.agent_protocol_version != version)) {
+                val strict = strictMode ?: a.strict_mode
+                if (a.agent_id == agentId &&
+                    (a.online != online || a.agent_protocol_version != version || a.strict_mode != strict)
+                ) {
                     changed = true
-                    a.copy(online = online, agent_protocol_version = version)
+                    a.copy(online = online, agent_protocol_version = version, strict_mode = strict)
                 } else a
             }
             if (changed) next else current

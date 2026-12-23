@@ -165,6 +165,7 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         return
 
     conn = routing.register_agent(agent_id, websocket)
+    preview_service = getattr(app.state, "preview_service", None)
     try:
         # Stamp the negotiated version on the live connection before the first
         # await: the DB handshake write below can lose a race between two
@@ -183,6 +184,16 @@ async def agent_tunnel(websocket: WebSocket) -> None:
             isinstance(handshake_capabilities, dict)
             and handshake_capabilities.get("custom_agent_types") is True
         )
+        conn.preview = (
+            isinstance(handshake_capabilities, dict)
+            and handshake_capabilities.get("preview") is True
+        )
+        if preview_service is not None:
+            # A preview socket of the previous tunnel closes; the agent dials a
+            # new one after this tunnel's auth_ok.
+            preview_service.on_tunnel_registered(
+                agent_id, conn.conn_id, preview=conn.preview, strict=conn.strict_mode
+            )
         if conn.strict_mode:
             # Plaintext clients that outlived the previous tunnel.
             close_plaintext_for_strict_agent(routing, agent_id)
@@ -233,7 +244,12 @@ async def agent_tunnel(websocket: WebSocket) -> None:
             "server_version": __version__,
             # This relay reports the plaintext listeners of each stream, so the
             # agent can stop sending a stream in plaintext when nobody reads it.
-            "capabilities": {"plaintext_streams": True},
+            # "preview": the agent may dial /ws/agent-preview.
+            "capabilities": (
+                {"plaintext_streams": True, "preview": True}
+                if preview_service is not None and preview_service.enabled
+                else {"plaintext_streams": True}
+            ),
             "latest_agent_version": None,
             "manifest_body": None,
             "manifest_signature": None,
@@ -289,6 +305,8 @@ async def agent_tunnel(websocket: WebSocket) -> None:
             task.cancel()
     finally:
         disconnected_clients = routing.unregister_agent(agent_id, conn.conn_id)
+        if preview_service is not None:
+            preview_service.on_tunnel_closed(agent_id, conn.conn_id)
         # Before the first await: once unregistered, no new request can join
         # this connection, and the ones on it can no longer be answered. A
         # superseded tunnel fails only its own requests (keyed by conn_id).
@@ -491,6 +509,9 @@ async def _handle_control_json(
             logger.info("agent_tunnel.secure_mode agent_id=%s strict=%s", agent_id, strict)
             if strict:
                 close_plaintext_for_strict_agent(routing, agent_id)
+                preview_service = getattr(websocket.app.state, "preview_service", None)
+                if preview_service is not None:
+                    preview_service.on_strict(agent_id)
             if conn.owner_user_id:
                 _broadcast_status(
                     routing, conn.owner_user_id, agent_id, online=True,

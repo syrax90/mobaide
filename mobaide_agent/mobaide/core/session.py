@@ -993,6 +993,10 @@ class TerminalSession:
             pass
         logger.info("Session %s stopped", self.session_id)
 
+    async def shutdown(self) -> None:
+        """Stop because the agent itself stops."""
+        await self.stop(force=True)
+
     async def release(self) -> None:
         """Free the PTY of a crashed session with no state change, event or signal.
 

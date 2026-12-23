@@ -696,6 +696,47 @@ describe('applyAgentEvent voice.changed', () => {
   });
 });
 
+describe('applyAgentEvent previews.changed', () => {
+  const previews = { enabled: true, reason: null, grants: [], candidates: [] };
+  const grant = {
+    id: 'g1',
+    port: 5173,
+    session_id: 's1',
+    created_at: '2026-12-15T10:00:00Z',
+    last_used_at: null,
+    expires_at: '2026-12-16T10:00:00Z',
+  };
+
+  it("patches the agent's previews entries instead of invalidating them", () => {
+    client.setQueryData(queryKeys.previews('a1', 's1'), previews);
+
+    const outcome = applyAgentEvent(
+      client,
+      'a1',
+      frame('previews.changed', { enabled: true, reason: null, grants: [grant] }),
+    );
+
+    expect(outcome).toEqual({
+      kind: 'patched',
+      type: 'previews.changed',
+      keys: [queryKeys.previewsOfAgent('a1')],
+    });
+    expect(client.getQueryData(queryKeys.previews('a1', 's1'))).toMatchObject({
+      grants: [{ id: 'g1', port: 5173 }],
+    });
+    expect(invalidated).toEqual([]);
+  });
+
+  it('drops a frame it cannot type', () => {
+    client.setQueryData(queryKeys.previews('a1', 's1'), previews);
+
+    const outcome = applyAgentEvent(client, 'a1', frame('previews.changed', { enabled: 'yes' }));
+
+    expect(outcome).toEqual({ kind: 'dropped' });
+    expect(client.getQueryData(queryKeys.previews('a1', 's1'))).toEqual(previews);
+  });
+});
+
 describe('applyUserEvent session_mode_order.updated', () => {
   const order = (version: number, modes: string[]) => ({
     order: modes,
