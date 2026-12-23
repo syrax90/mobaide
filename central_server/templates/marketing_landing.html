@@ -10,9 +10,9 @@
      'unsafe-inline', so either would be blocked. Icons are inline <svg>
      markup rather than data: URIs for the same reason.
   2. Every claim here is checked against the code. In particular: never write
-     "end-to-end" (transport is TLS per hop, not E2E), and never state the
-     worktree feature without both qualifiers — opt-in per launch, Git workspaces
-     only.
+     "end-to-end" (see the accuracy gate in docs/website.md), and never state
+     the worktree feature without both qualifiers — opt-in per launch, Git
+     workspaces only.
 #}<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -94,6 +94,7 @@
   <nav class="site-nav" aria-label="Site">
     <a href="#how">How it works</a>
     <a href="#features">Features</a>
+    <a href="#agents">Agents</a>
     <a href="/voice-input">Voice input</a>
     <a href="/auto-scan">Auto Scan</a>
     <a href="#faq">FAQ</a>
@@ -151,9 +152,9 @@
     <figure class="hero-shot">
       <div class="browser">
         <div class="browser-bar" aria-hidden="true"><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-url">app.mobaide.com</span></div>
-        <img src="/static/site/img/shot-web-chat.webp?v={{ asset_version }}" width="1400" height="742"
+        <img src="/static/site/img/shot-web-chat.webp?v={{ asset_version }}" width="1400" height="752"
              decoding="async" fetchpriority="high"
-             alt="The Mobaide web app in an Antigravity CLI chat session: the session list on the left, a Markdown answer with headings and a table, and mode, model and effort chips over the message field.">
+             alt="The Mobaide web app in an Antigravity CLI chat: on the left the sessions of two computers, grouped by workspace; on the right a Markdown answer with a table, and mode, model and effort chips over the message field.">
       </div>
     </figure>
   </section>
@@ -162,11 +163,10 @@
     <ul class="strip-list">
       <li><span class="px-bullet"></span>Agent runs on <strong>Windows, macOS, Linux</strong></li>
       <li><span class="px-bullet"></span>Android and iOS apps</li>
-      <li><span class="px-bullet"></span>Free, no paywalled features</li>
+      <li><span class="px-bullet"></span>Free and open source</li>
       {# NOT "no inbound ports": the agent always starts a listener, on
-         0.0.0.0:8000 by default and wherever HOST/PORT point otherwise
-         (mobaide_agent/mobaide/agent/config.py:51). What is true is that
-         nothing has to be reachable from the internet. #}
+         127.0.0.1 (mobaide_agent/mobaide/agent/config.py). What is true is
+         that nothing has to be reachable from the internet. #}
       <li><span class="px-bullet"></span>No public IP or port forwarding</li>
     </ul>
   </section>
@@ -182,7 +182,7 @@
       <li class="step notch">
         <span class="step-n">01</span>
         <h3>Install the agent</h3>
-        <p>One line on the machine you want to reach.</p>
+        <p>One line on the machine you want to reach. No Python needed.</p>
         {# One .copyblock per command, rather than the single <pre> that held
            both: a per-command copy button needs a per-command block. The
            command string lives in exactly ONE place — the <code> element —
@@ -224,11 +224,9 @@
         <span class="step-n">03</span>
         <h3>Start an agent</h3>
         <p>
-          Pick a workspace, pick what to run — Claude Code, Codex CLI, Antigravity
-          CLI, OpenCode, GitHub Copilot CLI, Cursor CLI, Junie CLI, Pi, a raw shell,
-          or one of your own agent types. Claude Code, Codex, Antigravity, OpenCode,
-          GitHub Copilot, Cursor, Junie and Pi open as a chat; shells and your own
-          types open in a terminal.
+          Pick a workspace, pick what to run: a built-in agent, a raw shell, or
+          one of your own agent types. Built-in agents open as a chat; shells
+          and your own types open in a terminal.
         </p>
       </li>
     </ol>
@@ -243,25 +241,48 @@
           <span class="card-ico">
             <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M2 3h20v13H2zM4 5v9h16V5z"/><rect x="5" y="16" width="4" height="2"/><rect x="5" y="18" width="2" height="2"/><rect x="7" y="7" width="10" height="2"/><rect x="7" y="10" width="6" height="2"/></svg>
           </span>
-          <span class="chip chip-brand chip-sm">New</span>
         </div>
         <h3>A chat built for the phone</h3>
         {# Facts from docs/features.md "Chat Sessions". The chat is the default
            for the eight built-ins only; custom types and Terminal stay a PTY,
-           and the built-ins keep a Terminal UI toggle under Advanced. Cursor
-           lists its chat sessions only, not the ones of its terminal UI. #}
+           and the built-ins can open in Terminal too. Cursor lists its chat
+           sessions only, not the ones of its terminal UI. Copilot and Cursor
+           have no Fork chat. #}
         <p>
-          Claude Code, Codex CLI, Antigravity CLI, OpenCode, GitHub Copilot CLI,
-          Cursor CLI, Junie CLI and Pi sessions open as a native chat: Markdown
-          answers, one
-          card per tool call with its diff, approval buttons, questions and plan
-          progress. Continue a session you started in a terminal on your
-          computer — with Cursor, an earlier chat session.
+          Every built-in agent opens as a native chat: Markdown answers, one
+          card per tool call with its diff, approval buttons, questions and
+          plan progress. Type <code>@</code> to mention files and folders of
+          the workspace.
         </p>
         <p>
-          Need the CLI's own interface? Turn on <strong>Terminal UI</strong> for
-          a full two-way terminal. Raw shells and your own agent types always
-          get one.
+          Continue a session you started in a terminal on your computer, or use
+          <strong>Fork chat</strong> to try another direction and keep the
+          original. Cursor continues only its chats; Cursor and Copilot do not
+          fork.
+        </p>
+        <p>
+          Need the CLI's own interface? Choose <strong>Terminal</strong> under
+          <strong>Open sessions in</strong>. Raw shells and your own agent types always
+          get one, with Ctrl, Alt and Shift shortcuts you define on the phone.
+        </p>
+      </article>
+
+      {# Facts from docs/features.md "Session Notifications". The buttons are on
+         Android and iOS only, for one plain tool request of a chat. #}
+      <article class="card card-feature notch">
+        <div class="card-head">
+          <span class="card-ico">
+            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="11" y="2" width="2" height="2"/><rect x="8" y="4" width="8" height="2"/><rect x="6" y="6" width="12" height="8"/><rect x="4" y="14" width="16" height="3"/><rect x="10" y="19" width="4" height="2"/></svg>
+          </span>
+          <span class="chip chip-brand chip-sm">New</span>
+        </div>
+        <h3>Approve from the notification</h3>
+        <p>
+          A chat alerts you when it needs approval, finishes its turn or fails.
+          When it asks to run a tool, the alert has <strong>Allow</strong> and
+          <strong>Deny</strong> buttons: answer on Android, iPhone or Apple
+          Watch without opening the app. Alerts come from every computer you
+          paired, not only the selected one.
         </p>
       </article>
 
@@ -273,7 +294,6 @@
           <span class="card-ico">
             <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="9" y="2" width="6" height="11"/><rect x="5" y="9" width="2" height="5"/><rect x="17" y="9" width="2" height="5"/><rect x="7" y="14" width="10" height="2"/><rect x="11" y="16" width="2" height="3"/><rect x="7" y="19" width="10" height="2"/></svg>
           </span>
-          <span class="chip chip-brand chip-sm">New</span>
         </div>
         <h3>Dictate your prompts</h3>
         <p>
@@ -292,19 +312,16 @@
           </span>
         </div>
         <h3>Built-in agents, fully configurable</h3>
+        {# The flags the launchers pass (mobaide_agent/mobaide/core/*_launcher.py);
+           --yolo is Codex's alias of --dangerously-bypass-approvals-and-sandbox. #}
         <p>
-          Claude Code, Codex CLI and Antigravity CLI each launch with their own
-          options — model, reasoning effort, sandbox and approval policy, plan
-          mode, an initial prompt, extra directories — chosen per session in the
-          app. OpenCode starts with its own settings; you pick its model and
-          agent inside the session. GitHub Copilot CLI starts with one choice,
-          whether it may act without asking; you change its mode inside the
-          session. Cursor CLI starts with one choice as well, whether it may run
-          commands without asking; you pick its mode and model inside the
-          session. Junie CLI can start in Plan mode or in Brave mode, which runs
-          commands without asking; you pick its model and effort inside the
-          session. Pi starts with its own settings; you pick its model and
-          thinking level inside the session.
+          Pick the model, reasoning effort, permissions and sandbox that the
+          agent offers, before the launch or inside the chat. Let the agent ask
+          on your phone, or start it with
+          <code>--dangerously-skip-permissions</code> (Claude Code,
+          Antigravity), <code>--yolo</code> (Codex), <code>--allow-all</code>
+          (Copilot), <code>--force</code> (Cursor) or <code>--brave</code>
+          (Junie). Pi never asks.
         </p>
       </article>
 
@@ -318,7 +335,7 @@
         <p>
           Define an agent from any command your shell can run, with whatever
           flags you like. Name it and it sits in the mode picker beside the
-          built-ins. Up to 20 per account, synced live across your devices.
+          built-ins on all your devices. Up to 20 per computer.
         </p>
       </article>
 
@@ -330,10 +347,10 @@
         </div>
         <h3>Optional Git worktrees — for every kind</h3>
         <p>
-          Start any session in its own dedicated Git worktree, so parallel runs
-          never collide: Claude Code, Codex, Antigravity, OpenCode, GitHub
-          Copilot, Cursor, Junie, Pi, a raw terminal, and your own custom types all support
-          it. <strong>Opt-in per launch, and Git workspaces only</strong> — a
+          Start any session in its own dedicated Git worktree, from the base
+          branch you pick, so parallel runs never collide. Every built-in agent,
+          a raw terminal and your own types support it.
+          <strong>Opt-in per launch, and Git workspaces only</strong> — a
           non-Git workspace just runs in the workspace root.
         </p>
       </article>
@@ -354,24 +371,8 @@
           a <strong>launchd</strong> job on macOS,
           and a <strong>Scheduled Task</strong> on Windows (both start at
           sign-in) — each supervised, so it restarts itself if it dies.
-          Turn on <strong>Keep awake</strong> and the agent also stops an idle
-          computer from going to sleep, so your sessions stay reachable from
-          your phone.
-        </p>
-      </article>
-
-      <article class="card notch">
-        <div class="card-head">
-          <span class="card-ico">
-            <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M1 5h22v14H1zM3 7v10h18V7z"/><rect x="5" y="9" width="2" height="2"/><rect x="9" y="9" width="2" height="2"/><rect x="13" y="9" width="2" height="2"/><rect x="17" y="9" width="2" height="2"/><rect x="7" y="13" width="10" height="2"/></svg>
-          </span>
-        </div>
-        <h3>Shortcuts you define</h3>
-        <p>
-          Build control-key chords from Ctrl, Alt or Shift plus a key — letters,
-          digits, F-keys, Tab, Enter, Space, Backspace — save them as named
-          buttons on the terminal's control bar per session kind, and they sync
-          across your devices.
+          Turn on <strong>Keep awake</strong> to stop an idle computer from going
+          to sleep, so your sessions stay reachable.
         </p>
       </article>
 
@@ -396,11 +397,12 @@
             <svg viewBox="0 0 24 24" width="24" height="24" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="2" y="3" width="4" height="4"/><rect x="8" y="4" width="14" height="2"/><rect x="2" y="10" width="4" height="4"/><rect x="8" y="11" width="14" height="2"/><rect x="2" y="17" width="4" height="4"/><rect x="8" y="18" width="14" height="2"/></svg>
           </span>
         </div>
-        <h3>Run several at once</h3>
+        <h3>All computers, all sessions</h3>
         <p>
-          Up to 32 concurrent sessions on one agent — a Claude Code run, a Codex
-          review and a shell, side by side in the session list, each with its own
-          scrollback and state.
+          Run up to 32 sessions at once on each computer. One panel shows them
+          all as a tree — computer, workspace, session — and marks which ones
+          are working, ready or need permission. Fold any part, and drag
+          computers and workspaces into your own order.
         </p>
       </article>
 
@@ -424,9 +426,10 @@
       <li class="chip chip-brand">Your own types — up to 20</li>
     </ul>
     <p class="fineprint">
-      Tap an agent to see it at work on the web, Android and iPhone. Mobaide
-      launches the CLIs you already have installed and signed in on your own
-      machine. It does not resell or proxy any model provider.
+      Tap an agent to see it at work. Mobaide launches the CLIs you already
+      have installed and signed in, and does not resell or proxy any model
+      provider. Auto Scan starts an agent for each GitHub or Linear issue you
+      label.
     </p>
   </section>
 
@@ -455,27 +458,35 @@
           </figure>
           <figure class="shot">
             <div class="device">
-              <img src="/static/site/img/shot-android-sessions.webp?v={{ asset_version }}" width="420" height="832"
+              <img src="/static/site/img/shot-android-notification.webp?v={{ asset_version }}" width="420" height="914"
                    loading="lazy" decoding="async"
-                   alt="Mobaide for Android listing an Auto Scan that is scanning plus three running Claude Code and Codex sessions.">
+                   alt="A Mobaide notification on Android: a chat session wants to run a command, with Allow and Deny buttons.">
             </div>
-            <figcaption>Several sessions at once, each with its own state.</figcaption>
+            <figcaption>Allow or deny a tool request without opening the app.</figcaption>
           </figure>
           <figure class="shot">
             <div class="device">
-              <img src="/static/site/img/shot-android-modes.webp?v={{ asset_version }}" width="420" height="837"
+              <img src="/static/site/img/shot-android-sessions.webp?v={{ asset_version }}" width="420" height="909"
                    loading="lazy" decoding="async"
-                   alt="Mobaide for Android offering Claude Code, Codex, Antigravity, Auto Scan, Terminal and a custom agent type.">
+                   alt="The sessions panel of Mobaide for Android: two computers with their workspaces, and sessions marked Working, Needs permission and Ready.">
             </div>
-            <figcaption>Claude Code, Codex, Antigravity, Auto Scan, Terminal — or your own.</figcaption>
+            <figcaption>Every computer, workspace and session in one tree.</figcaption>
           </figure>
           <figure class="shot">
             <div class="device">
-              <img src="/static/site/img/shot-android-options.webp?v={{ asset_version }}" width="420" height="841"
+              <img src="/static/site/img/shot-android-modes.webp?v={{ asset_version }}" width="420" height="914"
                    loading="lazy" decoding="async"
-                   alt="Mobaide for Android configuring a Claude Code session: model, effort, skip permissions and a new worktree.">
+                   alt="Mobaide for Android offering Claude Code, Codex, Antigravity, OpenCode, GitHub Copilot, Cursor, Junie, Pi, Auto Scan and Terminal.">
             </div>
-            <figcaption>Model, effort, permissions and worktree, chosen before launch.</figcaption>
+            <figcaption>Eight built-in agents, Auto Scan, Terminal — or your own.</figcaption>
+          </figure>
+          <figure class="shot">
+            <div class="device">
+              <img src="/static/site/img/shot-android-options.webp?v={{ asset_version }}" width="420" height="909"
+                   loading="lazy" decoding="async"
+                   alt="Mobaide for Android configuring a Claude Code session: Chat or Terminal, model, effort, skip permissions and a new worktree.">
+            </div>
+            <figcaption>Chat or terminal, model, effort and permissions, chosen before launch.</figcaption>
           </figure>
           <figure class="shot">
             <div class="device">
@@ -501,22 +512,6 @@
             </div>
             <figcaption>Read every diff line by line before you commit.</figcaption>
           </figure>
-          <figure class="shot">
-            <div class="device">
-              <img src="/static/site/img/shot-android-pairing.webp?v={{ asset_version }}" width="420" height="840"
-                   loading="lazy" decoding="async"
-                   alt="Mobaide for Android with no agents yet, offering install commands and a QR scanner.">
-            </div>
-            <figcaption>Pairing is an install command and a QR scan.</figcaption>
-          </figure>
-          <figure class="shot">
-            <div class="device">
-              <img src="/static/site/img/shot-android-qr.webp?v={{ asset_version }}" width="420" height="810"
-                   loading="lazy" decoding="async"
-                   alt="Mobaide for Android scanning the pairing QR the agent prints in its terminal after install.">
-            </div>
-            <figcaption>The agent prints the pairing QR; the phone scans it.</figcaption>
-          </figure>
         </div>
       </div>
 
@@ -534,27 +529,35 @@
           </figure>
           <figure class="shot">
             <div class="device">
-              <img src="/static/site/img/shot-ios-sessions.webp?v={{ asset_version }}" width="420" height="858"
+              <img src="/static/site/img/shot-ios-notification.webp?v={{ asset_version }}" width="420" height="856"
                    loading="lazy" decoding="async"
-                   alt="Mobaide for iOS listing an Auto Scan that is scanning plus three running Claude Code and Codex sessions.">
+                   alt="A Mobaide notification on an iPhone: a chat session wants to run a command, with Allow and Deny buttons.">
             </div>
-            <figcaption>Several sessions at once, each with its own state.</figcaption>
+            <figcaption>Allow or deny a tool request without opening the app.</figcaption>
           </figure>
           <figure class="shot">
             <div class="device">
-              <img src="/static/site/img/shot-ios-modes.webp?v={{ asset_version }}" width="420" height="855"
+              <img src="/static/site/img/shot-ios-sessions.webp?v={{ asset_version }}" width="420" height="856"
                    loading="lazy" decoding="async"
-                   alt="Mobaide for iOS offering Claude Code, Codex, Antigravity, Auto Scan, Terminal and a custom agent type.">
+                   alt="The sessions panel of Mobaide for iOS: two computers with their workspaces, and sessions marked Working, Needs permission and Ready.">
             </div>
-            <figcaption>Claude Code, Codex, Antigravity, Auto Scan, Terminal — or your own.</figcaption>
+            <figcaption>Every computer, workspace and session in one tree.</figcaption>
           </figure>
           <figure class="shot">
             <div class="device">
-              <img src="/static/site/img/shot-ios-options.webp?v={{ asset_version }}" width="420" height="818"
+              <img src="/static/site/img/shot-ios-modes.webp?v={{ asset_version }}" width="420" height="856"
                    loading="lazy" decoding="async"
-                   alt="Mobaide for iOS configuring a Claude Code session: model, effort, permissions, memory and a new worktree.">
+                   alt="Mobaide for iOS offering Claude Code, Codex, Antigravity, OpenCode, GitHub Copilot, Cursor, Junie, Pi, Auto Scan and Terminal.">
             </div>
-            <figcaption>Model, effort, permissions and worktree, chosen before launch.</figcaption>
+            <figcaption>Eight built-in agents, Auto Scan, Terminal — or your own.</figcaption>
+          </figure>
+          <figure class="shot">
+            <div class="device">
+              <img src="/static/site/img/shot-ios-options.webp?v={{ asset_version }}" width="420" height="856"
+                   loading="lazy" decoding="async"
+                   alt="Mobaide for iOS configuring a Claude Code session: Chat or Terminal, model, effort, skip permissions and a new worktree.">
+            </div>
+            <figcaption>Chat or terminal, model, effort and permissions, chosen before launch.</figcaption>
           </figure>
           <figure class="shot">
             <div class="device">
@@ -580,22 +583,6 @@
             </div>
             <figcaption>Read every diff line by line before you commit.</figcaption>
           </figure>
-          <figure class="shot">
-            <div class="device">
-              <img src="/static/site/img/shot-ios-pairing.webp?v={{ asset_version }}" width="420" height="862"
-                   loading="lazy" decoding="async"
-                   alt="Mobaide for iOS with no agents yet, offering install commands, a QR scanner and a pairing code.">
-            </div>
-            <figcaption>Pairing is an install command and a QR scan.</figcaption>
-          </figure>
-          <figure class="shot">
-            <div class="device">
-              <img src="/static/site/img/shot-ios-qr.webp?v={{ asset_version }}" width="420" height="732"
-                   loading="lazy" decoding="async"
-                   alt="Mobaide for iOS scanning the pairing QR the agent prints in its terminal after install.">
-            </div>
-            <figcaption>The agent prints the pairing QR; the phone scans it.</figcaption>
-          </figure>
         </div>
       </div>
     </div>
@@ -612,27 +599,35 @@
           encrypted WebSocket, so nothing has to be reachable from the internet
           and you open no ports on your router. That is what makes it work behind
           NAT, on a corporate router, on café Wi-Fi or on mobile data — no SSH,
-          no tunnel to configure. (The agent does serve a local HTTP API on the
-          machine it runs on; it is never exposed publicly.)
+          no tunnel to configure. (The agent's own HTTP API listens only on
+          <code>127.0.0.1</code>.)
         </p>
       </details>
 
       <details>
-        <summary>Do I have to install the app to try it?</summary>
+        <summary>What does my computer need?</summary>
         <p>
-          No. Sign in at <a href="{{ app_origin }}/login">app.mobaide.com</a> and
-          the browser client gives you the same account, agents and sessions as
-          the phone app — install the Android or iOS app when you want it in
-          your pocket. You still install the agent on the computer the sessions
-          run on; that part is the product.
+          Windows, Linux or macOS 11 and newer, on an x86-64 or ARM64
+          processor, and at least one agent CLI, installed and signed in. For
+          Claude Code and Codex, the chat also needs Node.js 22 or newer.
         </p>
       </details>
 
       <details>
-        <summary>Is it actually free?</summary>
+        <summary>Is there an iPhone app, or can I use the browser?</summary>
         <p>
-          Yes. There is no subscription and no paywalled feature — the app and
-          the agent are free. You bring your own Claude Code, Codex, Antigravity,
+          Both. Mobaide is on the App Store and on Google Play, and the web app
+          runs at <a href="{{ app_origin }}/login">app.mobaide.com</a>. They use
+          the same account, so your agents and sessions follow you.
+        </p>
+      </details>
+
+      <details>
+        <summary>Is it free and open source?</summary>
+        <p>
+          Yes. There is no subscription and no paywalled feature, and the
+          <a href="https://github.com/syrax90/mobaide" rel="noopener">source code</a>
+          is on GitHub under the Apache 2.0 license. You bring your own Claude Code, Codex, Antigravity,
           OpenCode, GitHub Copilot, Cursor, Junie or Pi access and run the agent on hardware
           you already own.
         </p>
@@ -656,8 +651,9 @@
         </p>
         <p>
           The relay does persist the things that have to sync across your
-          devices: your account, your paired devices, prompt templates, saved
-          shortcuts and custom agent types. The agent carries no analytics
+          devices: your account, your paired devices, prompt templates and saved
+          shortcuts. Older versions also kept custom agent types there; now they
+          stay on your computer. The agent carries no analytics
           SDK; the mobile apps carry Google's Firebase Analytics for one
           purpose — telling Google Ads which installs went on to pair an
           agent — and it never sees your sessions. The
@@ -670,33 +666,21 @@
         <p>
           Yes. Define a custom agent type from any command your login shell can
           run — any binary, any flags — and launch it exactly like a built-in,
-          including the optional Git worktree. Up to 20 per account.
+          including the optional Git worktree.
         </p>
       </details>
 
       <details>
         <summary>How is the connection secured?</summary>
         {# Keep the TLS claim scoped to the relay: it is the only path a client
-           can take. The clients still carry unreachable DIRECT-mode plumbing
-           that would build ws:// for a non-HTTPS agent URL
-           (WebSocketManager.kt: `if (agentUrl.startsWith("https")) "wss" else "ws"`),
-           so do not widen this to a bare "every hop is TLS" — and do not
-           describe a direct/LAN mode either, since no client can enter one. #}
+           can take, and the agent's own listener is plain HTTP on 127.0.0.1.
+           Do not describe a direct/LAN mode: there is none. #}
         <p>
           Going through the relay, every hop is TLS-encrypted (WSS). The app
           authenticates to the relay with a JWT, and each agent authenticates
           with its own per-agent token; pairing pins the relay's signing key on
           first use. Tokens are held in Android's EncryptedSharedPreferences,
           backed by the Keystore, and in the system Keychain on iOS.
-        </p>
-      </details>
-
-      <details>
-        <summary>Is there an iPhone app?</summary>
-        <p>
-          Yes — Mobaide is on the App Store and on Google Play. Both apps use
-          the same account, so your agents and sessions follow you between them
-          and the browser client.
         </p>
       </details>
 

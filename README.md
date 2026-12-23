@@ -59,8 +59,8 @@ Requirements and details: [Get started](#get-started).
 <table align="center">
   <tr>
     <td align="center"><img src="central_server/static/site/img/shot-android-chat.webp" width="165" alt="An Antigravity CLI chat: a Markdown answer with a table, mode, model and effort chips, and the command field."></td>
-    <td align="center"><img src="central_server/static/site/img/shot-android-sessions.webp" width="165" alt="An Auto Scan and three running Claude Code and Codex sessions."></td>
-    <td align="center"><img src="central_server/static/site/img/shot-android-modes.webp" width="165" alt="The mode picker: Claude Code, Codex, Antigravity, Auto Scan, Terminal and a custom agent."></td>
+    <td align="center"><img src="central_server/static/site/img/shot-android-sessions.webp" width="165" alt="The sessions panel: two computers with their workspaces, and sessions marked Working, Needs permission and Ready."></td>
+    <td align="center"><img src="central_server/static/site/img/shot-android-modes.webp" width="165" alt="The mode picker: Claude Code, Codex, Antigravity, OpenCode, GitHub Copilot, Cursor, Junie, Pi, Auto Scan, Terminal and a custom agent."></td>
     <td align="center"><img src="central_server/static/site/img/shot-android-git-diff.webp" width="165" alt="A file diff with line numbers and a Changes / Full file switch."></td>
   </tr>
   <tr>
@@ -149,7 +149,7 @@ The agent on your computer dials out to the relay, so it works behind any router
                                                  └──────────────────────┘
 ```
 
-**Your data.** Going through the relay, every hop is TLS-encrypted (WSS). The relay terminates TLS, so this is transport encryption, not end-to-end encryption. Session traffic passes through its in-memory routing and is never written to its database, logs or backups. The relay does store what must sync across your devices: your account, paired devices, prompt templates, saved shortcuts and custom agent types.
+**Your data.** Going through the relay, every hop is TLS-encrypted (WSS). The relay terminates TLS, so this is transport encryption, not end-to-end encryption. Session traffic passes through its in-memory routing and is never written to its database, logs or backups. The relay does store what must sync across your devices: your account, paired devices, prompt templates and saved shortcuts. Your custom agent types stay on your computer.
 
 The agent carries no analytics SDK. The mobile apps carry Google's Firebase Analytics for one purpose, telling Google Ads which installs went on to pair an agent, and it never sees your sessions. The [privacy policy](https://mobaide.com/privacy.html) lists every field.
 

@@ -72,7 +72,7 @@ AGENT_PAGES: tuple[AgentPage, ...] = (
     AgentPage("antigravity", "Antigravity CLI", "Antigravity CLI", "Google", _clips(29, 28, 29)),
     AgentPage("opencode", "OpenCode", "OpenCode", "the makers of OpenCode", _clips(29, 29, 29)),
     AgentPage("github-copilot", "GitHub Copilot CLI", "GitHub Copilot CLI", "GitHub", _clips(29, 28, 29)),
-    AgentPage("cursor", "Cursor CLI", "Cursor CLI", "Anysphere, the maker of Cursor", _clips(29, 29, 28, ios_height=1562)),
+    AgentPage("cursor", "Cursor CLI", "Cursor CLI", "the makers of Cursor", _clips(29, 29, 28, ios_height=1562)),
     AgentPage("junie", "Junie CLI", "Junie CLI", "JetBrains", _clips(29, 29, 29)),
     AgentPage("pi", "Pi", "Pi coding agent", "the makers of Pi", _clips(29, 29, 29)),
 )

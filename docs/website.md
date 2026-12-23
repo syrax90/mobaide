@@ -107,10 +107,10 @@ CLA-170), but the website must not repeat them:
 
 | Do not write | Why | Write instead |
 |---|---|---|
-| "end-to-end" (auth or encryption) | Transport is TLS per hop; the relay terminates TLS and forwards plaintext through in-memory routing. There is no E2E crypto anywhere in the repo. | "Going through the relay — the default — every hop is TLS-encrypted (WSS)", and name the two auth mechanisms separately. **Both halves need the qualifiers in the "JWT auth on every hop" and unqualified "every hop is TLS-encrypted" rows** — do not write a bare "every hop is TLS-encrypted" or "JWT auth on every hop". |
+| "end-to-end" (auth or encryption) | Transport is TLS per hop; the relay terminates TLS and forwards plaintext through in-memory routing. The secure channel between a device and the computer ([PROTOCOL.md](../PROTOCOL.md)) is not on for every connection, and the site does not describe it yet: say nothing about it. | "Going through the relay — the default — every hop is TLS-encrypted (WSS)", and name the two auth mechanisms separately. **Both halves need the qualifiers in the "JWT auth on every hop" and unqualified "every hop is TLS-encrypted" rows** — do not write a bare "every hop is TLS-encrypted" or "JWT auth on every hop". |
 | "32 sessions **per agent type**", or 32 as a hard limit | `max_sessions` (`mobaide_agent/mobaide/core/session_manager.py`) is one global cap over a flat session dict, and it is configurable (`mobaide/agent/config.py`); 32 is the default. | "Up to 32 concurrent sessions on one agent" |
 | "**each** session in its own dedicated Git worktree" | Worktrees are opt-in per launch and Git-only. A `worktree=true` request against a non-Git workspace logs a warning and falls back to the workspace root. | The worktree claim **with both qualifiers**: opt-in per launch, Git workspaces only |
-| any implication that nothing is stored server-side | The relay persists accounts, paired devices, prompt templates, saved shortcuts and custom agent types. | "the relay never persists session traffic" + name what it does persist |
+| any implication that nothing is stored server-side | The relay persists accounts, paired devices, prompt templates and saved shortcuts. It also still holds the custom agent types that agents from before 2026-12-09 use; newer agents keep them on the computer. | "the relay never persists session traffic" + name what it does persist |
 | "no inbound ports", "nothing listens on your machine" | The agent always starts a listener, however the app reaches it — on `127.0.0.1:8000` by default; a non-loopback `HOST` is replaced with `127.0.0.1` outside `MOBAIDE_ENV=test`, and `PORT` can change (`mobaide_agent/mobaide/agent/config.py`, passed to uvicorn in `mobaide/__main__.py`). | "No public IP or port forwarding", "nothing has to be reachable from the internet" |
 | "10,000-line scrollback" replays on reconnect | Two different buffers. The realtime WS path replays byte-exactly from a ring capped at `RING_MAX_BYTES` (4 MiB, `core/session.py`); the 10,000 figure is `scrollback_size`, a deque of read **chunks** that backs the REST `/scrollback` endpoint (see `get_scrollback`'s docstring). | "a rolling buffer of recent output" — state the guarantee, not a line count |
 | "JWT auth on every hop" | Only the app→relay hop is a JWT. Each agent presents an opaque per-agent token verified by SHA-256 `compare_digest` (`auth/service.py` → `db.verify_agent_token`). | name the two mechanisms separately |
@@ -536,7 +536,7 @@ answer and the shared footer; the sitemap lists it.
   | `helper.py` | The three-minute idle exit |
   | `central_server/central_server/cloud_voice/` and its `CLOUD_VOICE_*` settings | Mobaide Cloud: the 2-minute recording cap, the daily limits, the text kept up to 14 days by the speech service and never the audio |
   | *Mobaide Cloud* section of [`docs/voice-input.md`](voice-input.md) | The 28 Mobaide Cloud languages (the speech service's list; this repo has no other source) |
-  | `cleanup.py` | The opt-in transcript cleanup through the session's AI agent, stated in *Where your voice goes* and the FAQ |
+  | `cleanup.py` | The opt-in transcript cleanup through the session's AI agent and the model of each agent, stated in *Clean up dictated text*, with one line in *Where your voice goes* |
   | *Voice input* section of [`docs/deployment.md`](deployment.md) | Disk, download hosts, the CLI |
 
 - **The hero is a drawn mock** (`.voice-demo`, `.dict-*` in `site.css`, inside one
@@ -565,7 +565,7 @@ template fills the blocks.
 | Hero: kicker, H1, lede, store badges and the web app button | Lede per agent |
 | Demo: one clip per client behind a tab switch, plus the three clip steps | Shared |
 | *Three ways to work with …*: chat, voice input, terminal | Per-agent paragraph in each card |
-| *Made for …*: three cards, then the *at a glance* list | Per agent |
+| *Made for …*: three cards, then the *at a glance* list. Its *Before you start* row sets the name of each control in bold, as the app shows it, with the CLI flag or value after it | Per agent |
 | *Set it up*: install commands, QR, start the agent | Shared, plus a per-agent note on what the computer needs |
 | *Also in every session*, FAQ, other agents, closing CTA | Shared, plus two or three per-agent FAQ answers |
 
@@ -682,8 +682,12 @@ the FAQ, and no screenshot shows it.
   (`web/src/routes/sessions/create/panels/AutoScanPanel.tsx`,
   `GitHubSourcePanel.tsx`, `autoScanSetup.ts`) and *Auto Scan Mode* in
   `docs/features.md`: the label removal, the tips, the 1-minute to 24-hour
-  interval, the worktree rules, the eight agents, the 50 templates. Change the
-  page when one of these changes.
+  interval, the worktree rules, the eight agents, the 50 templates. The flags
+  in the FAQ come from `mobaide_agent/mobaide/core/*_launcher.py`, their
+  defaults from `AUTO_SCAN_AGENT_DEFAULTS` (`wizardState.ts`), Code Mode and
+  Codex Auto review from the options panels, and the wait after a usage limit
+  from `mobaide_agent/mobaide/acp/session.py`. Change the page when one of
+  these changes.
 - **Regenerating.** The clips come from
   `~/Documents/ML/Projects/mobaide-related/videos/auto-scan-github-{web,android,ios}.mp4`;
   the folder `auto-scan-github-src/` beside them holds the scenario (a `gh`
@@ -701,13 +705,13 @@ The landing hero is a capture too: `shot-web-chat.webp`, the web app's chat view
 in the same `.browser` frame as the `/voice-input` web capture. It is above the
 fold, so it is not `loading="lazy"`.
 
-`#screens` carries **two panels of nine captures each**, Android and iOS, behind an
+`#screens` carries **two panels of eight captures each**, Android and iOS, behind an
 `aria` tab pair. The phone body around every capture is drawn by `.device` in CSS, so
 the files must stay **bare app captures** — a screenshot with a frame already baked in
 double-frames.
 
 **The switch degrades to both panels.** The markup ships with the tablist at
-`display: none` and *neither* panel `hidden`, so the page shows all eighteen
+`display: none` and *neither* panel `hidden`, so the page shows all sixteen
 screenshots under their `On Android` / `On iOS` headings when scripting is off,
 `site.js` fails to load, or `setUpShotSwitch()` returns early because an id does not
 resolve. `setUpShotSwitch()` adds `is-live` to `[data-shots-switch]` only after both
@@ -716,8 +720,7 @@ is the `can-copy` pattern: never a hidden state that only a *successful* run can
 
 - **Captions are platform-neutral**, so the tab is the only thing naming the platform.
   The `alt` text is not: it names the platform and the per-platform control
-  differences (Android's *command field* vs iOS's *message field*, iOS's extra "Pair
-  with a code" affordance).
+  differences (Android's *command field* vs iOS's *message field*).
 - **Tabs use automatic activation** (Left/Right move *and* select), cheap because the
   hidden panel's images are `loading="lazy"` and never fetched. **Up/Down are
   deliberately not handled:** the tablist is horizontal, and claiming the vertical
@@ -800,22 +803,27 @@ a one-off script, not committed; recreate it when assets need to change:
    - Crop to the bbox — 454×81 — then box-downscale by 2.
    - Ship one resolution only: `image-rendering: pixelated` wants a crisp
      nearest-neighbour upscale, so a 2x variant is heavier and smoother than intended.
-3. Screenshots: Android in `Google Play Console/Screenshots/original/<design>/`, iOS
-   in `IOS/app-store-connect/screenshots/original/<design>/`.
+3. Screenshots. The hero, the web voice dialog, the Auto Scan sessions shot, and the
+   notification, sessions, mode and options shots of both phones come from one
+   scripted run of the manual stack, so that they show the same computers, workspaces
+   and sessions:
+   `~/Documents/ML/Projects/mobaide-related/videos/site-screens-src/` holds the
+   scripts, the full captures and `convert.py`, which writes the WebP files. Take a
+   changed screen there again. The others come from the store captures: Android in
+   `Google Play Console/Screenshots/original/<design>/`, iOS in
+   `IOS/app-store-connect/screenshots/original/<design>/`.
    - Take the **bare app captures**, **not** any `*_1080px.png` sibling: those are
      store marketing composites with a headline and phone frame baked in, which would
      double-frame against the CSS device frame.
-   - Resize to 420px wide, WebP quality 72, name the output
+   - Crop the status bar off, resize to 420px wide, WebP quality 72, name the output
      `shot-<android|ios>-<slug>.webp`, and record each file's encoded height (the
      template declares it).
    - The in-session capture is `inside-session-acp.png` (the chat view), shipped as
-     `shot-<android|ios>-chat.webp`. The landing hero is the web app's
-     `web-app/Screenshots/inside-session-acp.png`, shipped as `shot-web-chat.webp`
-     at 1400px wide, quality 80, inside the same `.browser` frame as the voice page.
-   - The `/voice-input` captures are the `voice-recognition.*` files in those two
-     trees, plus the web app's `web-app/Screenshots/voice-recognition.png`, shipped
-     as `shot-web-voice.webp` at 1600px wide, quality 80 so its small terminal text
-     stays legible in the 880px frame.
+     `shot-<android|ios>-chat.webp`. The landing hero, `shot-web-chat.webp`, is 1400px
+     wide, quality 80, inside the same `.browser` frame as the voice page.
+   - The `/voice-input` phone captures are the `voice-recognition.*` files in those
+     two trees. `shot-web-voice.webp` is 1600px wide, quality 80, so that its small
+     text stays legible in the 880px frame.
 4. Icons: `favicon.ico` multi-size 16/32/48; `apple-touch-icon.png` at 180px
    quantized to 64 colours.
 5. OG card: 1200×630 **PNG or JPEG** (several scrapers reject WebP), composed
