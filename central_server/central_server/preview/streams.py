@@ -5,6 +5,8 @@ relay sends a ``DATA`` frame only when its credit covers the whole frame, and
 returns the agent's credit with ``WINDOW`` once it has passed the bytes on to
 the browser. So a slow browser holds at most one window of a stream in the
 relay, and a slow dev server holds the browser back instead of filling memory.
+While the account of the stream is at its memory mark (preview/memory.py), the
+credit stays here.
 
 What waits for the agent is state of the stream, not a list of frames: one sum
 of credit, one end, one reset. The writer of the socket asks for the frames
@@ -43,6 +45,7 @@ from .frames import (
 )
 
 if TYPE_CHECKING:
+    from .memory import Account
     from .socket import AgentPreviewSocket
 
 # Codes of the relay's own that end a stream; the agent gets ``cancelled``.
@@ -53,11 +56,14 @@ FAIL_TOO_LARGE = "too_large"
 FAIL_BUDGET = "budget_exceeded"
 FAIL_CLIENT_GONE = "client_gone"
 FAIL_ACCESS_REVOKED = "access_revoked"
+FAIL_RELAY_FULL = "relay_full"
 # DATA frames of one stream that wait for the browser.
 MAX_WAITING_FRAMES = 8192
 # Memory of a queued frame besides its bytes. Without it, frames of a few bytes
 # would hold several times the bound they are counted against.
 _FRAME_OVERHEAD = 64
+# The same for a payload in an inbox or in a list of fragments.
+_HELD_OVERHEAD = 128
 _WIRE_CODES = frozenset({
     RESET_GRANT_CLOSED,
     RESET_CONNECT_FAILED,
@@ -147,12 +153,17 @@ def queue_size(frame: bytes) -> int:
     return len(frame) + _FRAME_OVERHEAD
 
 
+def held_size(payload: bytes) -> int:
+    """What a payload counts while the relay holds it (preview/memory.py)."""
+    return len(payload) + _HELD_OVERHEAD
+
+
 class RelayStream:
     def __init__(
         self,
         stream_id: int,
         grant: Grant,
-        user_id: str,
+        account: "Account",
         socket: "AgentPreviewSocket",
         *,
         open_frame: bytes,
@@ -160,19 +171,30 @@ class RelayStream:
     ) -> None:
         self.id = stream_id
         self.grant = grant
-        self.user_id = user_id
+        self.account = account
         self.upgrade = upgrade
         self._socket = socket
         self._send_credit = INITIAL_WINDOW
+        # Payload bytes that went into the queue to the agent.
+        self.data_sent = 0
         self._credit_added = asyncio.Event()
         self._unreturned = 0
         self._inbox: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        # The inbox, and the payload that ``next_event`` gave out last.
+        self._inbox_held = account.hold()
+        self._given_out = 0
+        # Credit that waits for the account to have room.
+        self._credit_kept = 0
+        self.in_message = False
+        self._message_has_credit = False
         self._head_seen = False
         self._end_received = False
         self._end_sent = False
         # What waits for the agent.
         self._open_frame: bytes | None = open_frame
         self._data: deque[bytes] = deque()
+        self._queued = account.hold(for_agent=True)
+        self._queued.add(queue_size(open_frame))
         self._credit_due = 0
         self._end_due = False
         self._reset_due: str | None = None
@@ -180,6 +202,7 @@ class RelayStream:
         self.opened = False
         self.failed: str | None = None
         self.closed = False
+        account.streams.add(self)
 
     @property
     def has_frames(self) -> bool:
@@ -226,7 +249,12 @@ class RelayStream:
         self._data.clear()
         self._credit_due = 0
         self._end_due = False
-        self._socket.release(sum(queue_size(frame) for frame in dropped))
+        self.release(sum(queue_size(frame) for frame in dropped))
+
+    def release(self, size: int) -> None:
+        """``OPEN`` and ``DATA`` frames of this size left the queue to the agent."""
+        self._socket.release(size)
+        self._queued.remove(size)
 
     def on_head(self, payload: bytes) -> None:
         if self._head_seen:
@@ -252,6 +280,7 @@ class RelayStream:
         if self._inbox.qsize() >= MAX_WAITING_FRAMES:
             raise StreamFailed(RESET_FLOW_CONTROL)
         self._inbox.put_nowait(("data", payload))
+        self._inbox_held.add(held_size(payload))
 
     def on_window(self, credit: int) -> None:
         self._send_credit += credit
@@ -280,6 +309,8 @@ class RelayStream:
         if self.failed is not None or self.closed:
             return
         self.failed = code
+        # First: what the stream frees below could give out its own credit.
+        self.account.forget(self)
         both_ended = self._end_received and self._end_sent and not self._data
         if not (notify_agent and both_ended):
             self._drop_frames()
@@ -289,30 +320,51 @@ class RelayStream:
         self._inbox.put_nowait(("reset", code))
         self._credit_added.set()
 
+    def drop(self, code: str) -> None:
+        """``fail``, also for what already waits for the browser."""
+        self._empty_inbox()
+        if self.failed is not None:
+            # The reader may still wait for the reset that was there.
+            self._inbox.put_nowait(("reset", self.failed))
+        self.fail(code)
+
+    def _empty_inbox(self) -> None:
+        while not self._inbox.empty():
+            self._inbox.get_nowait()
+        self._inbox_held.clear()
+        self._given_out = 0
+
     async def next_event(self) -> tuple[str, Any]:
         """``("head", Head)``, ``("data", bytes)`` or ``("end", None)``. Raises
         StreamFailed once the stream failed."""
+        self._inbox_held.remove(self._given_out)
+        self._given_out = 0
         if self.failed is not None and self._inbox.empty():
             raise StreamFailed(self.failed)
         kind, value = await self._inbox.get()
         if kind == "reset":
             raise StreamFailed(value)
+        if kind == "data":
+            self._given_out = held_size(value)
         return kind, value
 
     async def send_data(self, payload: bytes) -> None:
-        """One ``DATA`` frame, once the credit covers all of it."""
+        """One ``DATA`` frame, once the credit covers all of it and the queue
+        to the agent has room."""
         while self._send_credit < len(payload):
             if self.failed is not None:
                 raise StreamFailed(self.failed)
             self._credit_added.clear()
             await self._credit_added.wait()
+        frame = encode_frame(DATA, self.id, payload)
+        size = queue_size(frame)
+        await self._socket.reserve(size)
+        self._queued.add(size)
         if self.failed is not None:
+            self.release(size)
             raise StreamFailed(self.failed)
         self._send_credit -= len(payload)
-        frame = encode_frame(DATA, self.id, payload)
-        if not self._socket.reserve(queue_size(frame)):
-            self.fail(FAIL_BUFFER_FULL)
-            raise StreamFailed(FAIL_BUFFER_FULL)
+        self.data_sent += len(payload)
         self._data.append(frame)
         self._socket.schedule(self)
 
@@ -323,11 +375,32 @@ class RelayStream:
         self._end_due = True
         self._socket.schedule(self)
 
-    def returned(self, count: int) -> None:
-        """Give back credit for ``count`` bytes that went on to the browser."""
+    def returned(self, count: int, *, in_message: bool = False) -> None:
+        """Give back credit for ``count`` bytes that went on to the browser, or
+        that a WebSocket message which is still coming keeps here (``in_message``).
+
+        At the mark of the account the credit waits there. Not for a message that
+        already got some: it frees what it holds only when it is complete."""
         if count <= 0 or self.failed is not None:
             return
-        self._credit_due += count
+        self._credit_kept += count
+        self.in_message = in_message
+        if self.account.full and not self._message_has_credit:
+            self.account.withhold(self)
+        else:
+            self.give_credit()
+
+    def message_complete(self) -> None:
+        """The message that was coming is all here. Its credit stays until the
+        browser took it (``returned``), and others can have their turn."""
+        self.in_message = False
+        self._message_has_credit = False
+        self.account.forget(self)
+
+    def give_credit(self) -> None:
+        self._message_has_credit = self.in_message
+        self._credit_due += self._credit_kept
+        self._credit_kept = 0
         self._socket.schedule(self)
 
     def close(self) -> None:
@@ -335,5 +408,6 @@ class RelayStream:
         if not self.closed:
             self.closed = True
             # Its last frame may still wait for a turn: keep no unread bytes with it.
-            self._inbox = asyncio.Queue()
+            self._empty_inbox()
+            self.account.streams.discard(self)
             self._socket.forget(self)

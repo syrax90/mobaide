@@ -476,3 +476,29 @@ def test_a_separate_preview_domain_turns_previews_on(monkeypatch, raw, domain):
     monkeypatch.setenv("PREVIEW_DOMAIN", raw)
     config = CentralServerConfig.from_env()
     assert (config.preview_domain, config.preview_on) == (domain, True)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (("", "", ""), (64 * 1024**2, 1024**3, 16)),
+        (("33554432", "2147483648", "4"), (32 * 1024**2, 2 * 1024**3, 4)),
+        # One message of 16 MiB always fits, and 0 does not turn a limit off.
+        (("0", "1", "0"), (16 * 1024**2, 16 * 1024**2, 1)),
+        (("64M", "-1", "1e3"), (64 * 1024**2, 1024**3, 16)),
+    ],
+    ids=["defaults", "set", "below the floor", "not a number"],
+)
+def test_the_memory_limits_of_previews_parse(monkeypatch, raw, expected):
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-secret")
+    names = (
+        "PREVIEW_HELD_BYTES_PER_ACCOUNT", "PREVIEW_HELD_BYTES_TOTAL", "PREVIEW_UPGRADES_PER_ACCOUNT",
+    )
+    for name, value in zip(names, raw):
+        monkeypatch.setenv(name, value)
+    config = CentralServerConfig.from_env()
+    assert (
+        config.preview_held_bytes_per_account,
+        config.preview_held_bytes_total,
+        config.preview_upgrades_per_account,
+    ) == expected

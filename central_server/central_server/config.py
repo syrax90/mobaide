@@ -537,6 +537,13 @@ class CentralServerConfig:
     preview_global_daily_bytes: int = 50 * 1024**3
     # Accounts that get no previews.
     preview_blocked_emails: tuple[str, ...] = ()
+    # Bytes of previews that wait in this process for a slow browser or agent
+    # (preview/memory.py): at the first mark one account waits, and above the
+    # second the account that holds the most loses its streams.
+    preview_held_bytes_per_account: int = 64 * 1024**2
+    preview_held_bytes_total: int = 1024**3
+    # Preview WebSockets of one account that are open at once; the rest wait.
+    preview_upgrades_per_account: int = 16
 
     def __post_init__(self) -> None:
         if self.preview_domain is not None:
@@ -858,6 +865,15 @@ class CentralServerConfig:
                 "PREVIEW_GLOBAL_DAILY_BYTES", 50 * 1024**3, 0, 2**50
             ),
             preview_blocked_emails=_env_email_list("PREVIEW_BLOCKED_EMAILS"),
+            preview_held_bytes_per_account=_env_int_clamped(
+                "PREVIEW_HELD_BYTES_PER_ACCOUNT", 64 * 1024**2, 16 * 1024**2, 2**40
+            ),
+            preview_held_bytes_total=_env_int_clamped(
+                "PREVIEW_HELD_BYTES_TOTAL", 1024**3, 16 * 1024**2, 2**40
+            ),
+            preview_upgrades_per_account=_env_int_clamped(
+                "PREVIEW_UPGRADES_PER_ACCOUNT", 16, 1, 1000
+            ),
         )
         if (
             config.relay_pairing_private_key_b64

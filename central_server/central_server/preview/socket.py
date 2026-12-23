@@ -35,6 +35,7 @@ from .frames import (
 from .streams import FAIL_SOCKET_CLOSED, Grant, RelayStream, StreamFailed, queue_size
 
 if TYPE_CHECKING:
+    from .memory import Account
     from .service import PreviewService
 
 logger = logging.getLogger(__name__)
@@ -45,8 +46,8 @@ AUTH_TIMEOUT = 10.0
 SILENCE_TIMEOUT = 90.0
 _WATCH_STEP = 5.0
 # OPEN and DATA frames waiting to go to one agent. Credit bounds the DATA of each
-# stream to one window; this bounds the sum. The other frames need no limit:
-# each stream holds at most one of a kind.
+# stream to one window; this bounds the sum, and a frame without room waits. The
+# other frames need no limit: each stream holds at most one of a kind.
 MAX_QUEUED_BYTES = 8 * 1024 * 1024
 # The largest frame an agent sends is a HEAD with its headers.
 MAX_AGENT_MESSAGE = 1024 * 1024
@@ -84,7 +85,8 @@ class AgentPreviewSocket:
         self._sending_since: float | None = None
         self._queued = 0
         self._room = asyncio.Event()
-        self._opening = asyncio.Lock()
+        # Its holder is the next to get room.
+        self._entering = asyncio.Lock()
         # Unfinished WebSocket messages of this agent's upgraded streams
         # (preview/host.py caps the sum).
         self.ws_buffered = 0
@@ -104,21 +106,17 @@ class AgentPreviewSocket:
         return self._stop.is_set()
 
     async def open_stream(
-        self, grant: Grant, user_id: str, request: dict[str, Any]
+        self, grant: Grant, account: "Account", request: dict[str, Any]
     ) -> RelayStream:
         """Register a stream and queue its ``OPEN``, once the queue has room."""
         # The lock keeps the order, and only its holder has the frame encoded.
-        async with self._opening:
+        async with self._entering:
             frame = encode_frame(OPEN, self._next_id, orjson.dumps(request))
-            while not self._stop.is_set() and not self.reserve(queue_size(frame)):
-                self._room.clear()
-                await self._room.wait()
-            if self._stop.is_set():
-                raise StreamFailed(FAIL_SOCKET_CLOSED)
+            await self._take_room(queue_size(frame))
             stream = RelayStream(
                 self._next_id,
                 grant,
-                user_id,
+                account,
                 self,
                 open_frame=frame,
                 upgrade=bool(request.get("upgrade")),
@@ -145,12 +143,19 @@ class AgentPreviewSocket:
         else:
             self._ready.pop(stream, None)
 
-    def reserve(self, size: int) -> bool:
-        """Count an ``OPEN`` or ``DATA`` frame; False when there is no room."""
-        if self._stop.is_set() or self._queued + size > MAX_QUEUED_BYTES:
-            return False
+    async def reserve(self, size: int) -> None:
+        """Count a ``DATA`` frame once the queue has room for it, in the order
+        of the calls. Raises StreamFailed when the socket closes."""
+        async with self._entering:
+            await self._take_room(size)
+
+    async def _take_room(self, size: int) -> None:
+        while not self._stop.is_set() and self._queued + size > MAX_QUEUED_BYTES:
+            self._room.clear()
+            await self._room.wait()
+        if self._stop.is_set():
+            raise StreamFailed(FAIL_SOCKET_CLOSED)
         self._queued += size
-        return True
 
     def release(self, size: int) -> None:
         self._queued -= size
@@ -213,9 +218,11 @@ class AgentPreviewSocket:
                     del self._ready[stream]
                     frames, size = stream.take_frames()
                     self.schedule(stream)
-                    for frame in frames:
-                        await self._send(frame)
-                    self.release(size)
+                    try:
+                        for frame in frames:
+                            await self._send(frame)
+                    finally:
+                        stream.release(size)
                 else:
                     self._wake.clear()
                     await self._wake.wait()

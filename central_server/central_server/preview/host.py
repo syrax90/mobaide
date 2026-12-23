@@ -32,6 +32,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..config import normalize_origin
 from ..logging_setup import PREVIEW_REQUEST
+from ..ws_protocol import CONNECTION, STALL_SECONDS, UTF8
 from . import pages
 from .cookie import (
     PREVIEW_COOKIE_NAMES,
@@ -59,13 +60,17 @@ from .streams import (
     FAIL_BUFFER_FULL,
     FAIL_BUSY,
     FAIL_CLIENT_GONE,
+    FAIL_RELAY_FULL,
     FAIL_SOCKET_CLOSED,
     FAIL_TOO_LARGE,
     RelayStream,
     StreamFailed,
+    held_size,
 )
 
 if TYPE_CHECKING:
+    from ..ws_protocol import Connection
+    from .memory import Account, Hold
     from .service import Access, PreviewService
     from .socket import AgentPreviewSocket
     from .streams import Grant, Head
@@ -81,9 +86,9 @@ _MAX_LAUNCH_FORM = 4096
 # How long a stream stays open for the agent's ``END`` after its response is
 # complete. A correct agent sends it at once.
 END_WAIT_SECONDS = 10.0
-# Bytes of unfinished WebSocket messages from the dev server that one agent's
-# upgraded streams may hold in the relay together. Credit goes back as
-# fragments arrive, so without this cap many open sockets could each hold a
+# What unfinished WebSocket messages from the dev server may hold in the relay
+# for one agent, over all its upgraded streams (``held_size``). Credit goes back
+# as fragments arrive, so without this cap many open sockets could each hold a
 # message of up to MAX_WS_MESSAGE.
 MAX_WS_BUFFERED_PER_AGENT = 32 * 1024 * 1024
 
@@ -189,6 +194,29 @@ class _Browser:
             elif message["type"] != "http.request" or message.get("more_body", False):
                 # Reading on would keep a body or messages of any size here.
                 await asyncio.Event().wait()
+
+
+class _BrowserSocket(_Browser):
+    """A browser's WebSocket. A message stays in uvicorn, which then reads no
+    more from the browser, until the relay takes it."""
+
+    def __init__(self, receive: Receive, connection: "Connection") -> None:
+        super().__init__(receive)
+        self.connection = connection
+
+    async def left(self) -> None:
+        # A browser sends nothing before the answer to its handshake. A client
+        # that does can leave unseen: uvicorn reads no more after its message.
+        await self.connection.peek()
+
+    async def next_message(self, account: "Account") -> Message:
+        """The next message, once the account has room for it."""
+        while (
+            (message := await self.connection.peek())["type"] == "websocket.receive"
+            and not account.takes(len(message["bytes"]))
+        ):
+            await account.room()
+        return await self.receive()
 
 
 class PreviewHostMiddleware:
@@ -532,7 +560,7 @@ def _failure_page(code: str, grant: "Grant") -> tuple[int, tuple[str, tuple[str,
         return 403, pages.REOPEN
     if code == RESET_CONNECT_FAILED:
         return 502, pages.not_answering(grant.port)
-    if code in (RESET_TOO_MANY_STREAMS, FAIL_BUFFER_FULL, FAIL_BUSY):
+    if code in (RESET_TOO_MANY_STREAMS, FAIL_BUSY, FAIL_RELAY_FULL):
         return 503, pages.BUSY
     if code == FAIL_TOO_LARGE:
         return 413, pages.TOO_LARGE
@@ -586,11 +614,12 @@ async def _open_stream(
     send: Send,
     service: "PreviewService",
     access: "Access",
-    user_id: str,
+    account: "Account",
     headers: dict[str, list[str]],
 ) -> RelayStream | None:
-    """The stream of this request; the caller gives its slot back. Returns None
-    after a refusal was sent, or when the browser left before the stream was open."""
+    """The stream of this request; the caller gives back its slot, and the place
+    of a WebSocket. Returns None after a refusal was sent, or when the browser
+    left before the stream was open."""
     target = _target(scope)
     if target is None:
         await _refuse(scope, browser.receive, send, 400, pages.BAD_TARGET)
@@ -608,7 +637,7 @@ async def _open_stream(
     websocket = scope["type"] == "websocket"
     opening = asyncio.create_task(service.open_stream(
         access,
-        user_id,
+        account,
         {
             "grant_id": access.grant.grant_id,
             "method": "GET" if websocket else scope["method"],
@@ -644,20 +673,22 @@ async def _serve_http(
         await _send_body(send, 413, pages.render(pages.TOO_LARGE))
         return
     browser = _Browser(receive)
-    stream = await _open_stream(scope, browser, send, service, access, user_id, headers)
-    if stream is None:
-        return
-    try:
-        watch = asyncio.create_task(_watch_access(service, preview_pass, label, stream))
+    with service.memory.account(user_id) as account:
+        stream = await _open_stream(scope, browser, send, service, access, account, headers)
+        if stream is None:
+            return
         try:
-            await _relay_http(
-                send, browser.receive, stream, service, user_id, scope["method"], _has_body(headers)
-            )
+            watch = asyncio.create_task(_watch_access(service, preview_pass, label, stream))
+            try:
+                await _relay_http(
+                    send, browser.receive, stream, service, user_id,
+                    scope["method"], _has_body(headers),
+                )
+            finally:
+                watch.cancel()
+                await asyncio.gather(watch, return_exceptions=True)
         finally:
-            watch.cancel()
-            await asyncio.gather(watch, return_exceptions=True)
-    finally:
-        service.release_slot(access.grant)
+            service.release_slot(access.grant)
 
 
 async def _relay_http(
@@ -782,6 +813,7 @@ async def _pump_request(
     """Send the request body with the credit rules, then watch for the
     browser leaving, which cancels the stream (a server-sent event stream
     would otherwise stay open on the agent)."""
+    held = stream.account.hold(for_agent=True)
     try:
         if has_body:
             total = 0
@@ -791,6 +823,7 @@ async def _pump_request(
                     stream.fail(FAIL_CLIENT_GONE)
                     return
                 body = message.get("body", b"")
+                held.add(held_size(body))
                 total += len(body)
                 if total > MAX_REQUEST_BODY:
                     stream.fail(FAIL_TOO_LARGE)
@@ -799,6 +832,7 @@ async def _pump_request(
                     piece = body[offset:offset + MAX_DATA]
                     await stream.send_data(piece)
                     service.note_bytes(user_id, inbound=len(piece))
+                held.clear()
                 if await service.usage.check(user_id):
                     service.note_budget_refusal()
                     stream.fail(FAIL_BUDGET)
@@ -813,6 +847,8 @@ async def _pump_request(
                 return
     except StreamFailed:
         return
+    finally:
+        held.clear()
 
 
 async def _serve_websocket(
@@ -827,24 +863,37 @@ async def _serve_websocket(
         return
     access, preview_pass = admitted
     user_id = preview_pass.user_id
-    browser = _Browser(receive)
-    stream = await _open_stream(scope, browser, send, service, access, user_id, headers)
-    if stream is None:
-        return
-    try:
-        watch = asyncio.create_task(_watch_access(service, preview_pass, label, stream))
+    connection: Connection = scope["extensions"][CONNECTION]
+    connection.keep_utf8()
+    browser = _BrowserSocket(receive, connection)
+    with service.memory.account(user_id) as account:
+        stream = await _open_stream(scope, browser, send, service, access, account, headers)
+        if stream is None:
+            return
+        unsent = account.hold()
+        account.connections.add(connection)
         try:
-            await _relay_websocket(scope, browser, send, stream, access.socket, service, user_id)
+            watch = asyncio.create_task(_watch_access(service, preview_pass, label, stream))
+            try:
+                if not await _accept_upgrade(scope, browser, send, stream):
+                    return
+                close_code = await _relay_messages(
+                    browser, send, stream, access.socket, service, unsent
+                )
+            finally:
+                watch.cancel()
+                await asyncio.gather(watch, return_exceptions=True)
+                if stream.failed is not None:
+                    service.note_reset()
+                else:
+                    stream.fail(FAIL_CLIENT_GONE)
+                stream.close()
+                service.release_slot(access.grant)
+            await _close_browser(send, connection, close_code)
         finally:
-            watch.cancel()
-            await asyncio.gather(watch, return_exceptions=True)
-            if stream.failed is not None:
-                service.note_reset()
-            else:
-                stream.fail(FAIL_CLIENT_GONE)
-            stream.close()
-    finally:
-        service.release_slot(access.grant)
+            unsent.clear()
+            account.connections.discard(connection)
+            account.give_upgrade()
 
 
 async def _fail_when_left(browser: _Browser, stream: RelayStream) -> None:
@@ -852,15 +901,10 @@ async def _fail_when_left(browser: _Browser, stream: RelayStream) -> None:
     stream.fail(FAIL_CLIENT_GONE)
 
 
-async def _relay_websocket(
-    scope: Scope,
-    browser: _Browser,
-    send: Send,
-    stream: RelayStream,
-    socket: "AgentPreviewSocket",
-    service: "PreviewService",
-    user_id: str,
-) -> None:
+async def _accept_upgrade(
+    scope: Scope, browser: _Browser, send: Send, stream: RelayStream
+) -> bool:
+    """Pass the dev server's answer on; False when it is no open WebSocket."""
     leaving = asyncio.create_task(_fail_when_left(browser, stream))
     try:
         _, head = await stream.next_event()
@@ -868,28 +912,75 @@ async def _relay_websocket(
         if exc.code != FAIL_CLIENT_GONE:
             status, page = _failure_page(exc.code, stream.grant)
             await _refuse(scope, browser.receive, send, status, page)
-        return
+        return False
     finally:
         leaving.cancel()
         await asyncio.gather(leaving, return_exceptions=True)
     if head.status != 101:
         await _refused_upgrade(scope, send, head)
-        return
+        return False
     await send({
         "type": "websocket.accept",
         "subprotocol": head.subprotocol,
         "headers": _response_headers(head, upgrade=True),
     })
-    tasks = {
-        asyncio.create_task(_browser_to_agent(browser.receive, stream, service, user_id)),
-        asyncio.create_task(_agent_to_browser(send, stream, socket, service, user_id)),
-    }
+    return True
+
+
+async def _relay_messages(
+    browser: _BrowserSocket,
+    send: Send,
+    stream: RelayStream,
+    socket: "AgentPreviewSocket",
+    service: "PreviewService",
+    unsent: "Hold",
+) -> int | None:
+    """Relay both ways until one end is done. Returns the close code for the
+    browser, or None when it left."""
+    to_agent = asyncio.create_task(_browser_to_agent(browser, stream, service))
+    to_browser = asyncio.create_task(
+        _agent_to_browser(browser, send, stream, socket, service, unsent)
+    )
+    leaving = asyncio.create_task(_fail_when_stuck(browser.connection, stream))
     try:
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait({to_agent, to_browser}, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        for task in tasks:
+        for task in (to_agent, to_browser, leaving):
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(to_agent, to_browser, leaving, return_exceptions=True)
+    if not to_browser.cancelled():
+        return to_browser.result()
+    return None if stream.failed is None else _failure_close_code(stream.failed)
+
+
+async def _fail_when_stuck(connection: "Connection", stream: RelayStream) -> None:
+    """What a browser sent before it left still goes to the dev server, but not
+    to one that takes nothing any more."""
+    await connection.left()
+    sent = -1
+    while stream.data_sent > sent:
+        sent = stream.data_sent
+        await asyncio.sleep(STALL_SECONDS)
+    stream.fail(FAIL_CLIENT_GONE)
+
+
+def _failure_close_code(code: str) -> int | None:
+    if code == FAIL_CLIENT_GONE:
+        return None
+    if code in (FAIL_BUDGET, FAIL_ACCESS_REVOKED):
+        return 1008
+    # 1013: try again later.
+    return 1013 if code == FAIL_RELAY_FULL else 1011
+
+
+async def _close_browser(send: Send, connection: "Connection", code: int | None) -> None:
+    """End the browser's socket. What it did not take yet holds memory until it
+    does, and one that takes nothing any more loses the connection."""
+    await connection.sent(closing=True)
+    if code is not None:
+        with contextlib.suppress(OSError, RuntimeError):
+            await send({"type": "websocket.close", "code": code})
+            await connection.sent(closing=True)
 
 
 async def _refused_upgrade(scope: Scope, send: Send, head: Head) -> None:
@@ -904,23 +995,23 @@ async def _refused_upgrade(scope: Scope, send: Send, head: Head) -> None:
 
 
 async def _browser_to_agent(
-    receive: Receive, stream: RelayStream, service: "PreviewService", user_id: str
+    browser: _BrowserSocket, stream: RelayStream, service: "PreviewService"
 ) -> None:
     step = MAX_DATA - 1
+    user_id = stream.account.user_id
+    held = stream.account.hold(for_agent=True)
     try:
         while True:
-            message = await receive()
+            message = await browser.next_message(stream.account)
             if message["type"] == "websocket.disconnect":
                 # END closes the dev server's socket.
                 stream.send_end()
                 return
             if message["type"] != "websocket.receive":
                 continue
-            text = message.get("text")
-            if text is not None:
-                data, flags = text.encode("utf-8"), WS_TEXT
-            else:
-                data, flags = message.get("bytes") or b"", 0
+            data = message["bytes"]
+            flags = WS_TEXT if message.get(UTF8) else 0
+            held.add(held_size(data))
             offset = 0
             while True:
                 piece = data[offset:offset + step]
@@ -930,85 +1021,93 @@ async def _browser_to_agent(
                 service.note_bytes(user_id, inbound=len(piece))
                 if last:
                     break
+            del message, data
+            held.clear()
             if await service.usage.check(user_id):
                 service.note_budget_refusal()
                 stream.fail(FAIL_BUDGET)
                 return
     except StreamFailed:
         return
+    finally:
+        held.clear()
 
 
 async def _agent_to_browser(
+    browser: _BrowserSocket,
     send: Send,
     stream: RelayStream,
     socket: "AgentPreviewSocket",
     service: "PreviewService",
-    user_id: str,
-) -> None:
+    unsent: "Hold",
+) -> int | None:
+    """Returns the close code for the browser, or None when it left."""
+    user_id = stream.account.user_id
     parts: list[bytes] = []
-    # Bytes of the unfinished message, also counted in socket.ws_buffered.
-    held = 0
-    close_code = 1000
+    size = 0
+    # The unfinished message, also counted in socket.ws_buffered.
+    held = stream.account.hold()
     try:
         while True:
             kind, value = await stream.next_event()
             if kind == "end":
-                break
+                return 1000
             if not value:
                 stream.fail(RESET_BAD_REQUEST)
-                close_code = 1011
-                break
+                return 1011
             flags, piece = value[0], value[1:]
-            if held + len(piece) > MAX_WS_MESSAGE:
+            size += len(piece)
+            if size > MAX_WS_MESSAGE:
                 stream.fail(RESET_BAD_REQUEST)
-                close_code = 1009
-                break
-            if flags & WS_LAST:
+                return 1009
+            last = bool(flags & WS_LAST)
+            if last:
+                # No cap check, so a message can always finish.
                 data = b"".join((*parts, piece))
                 parts = []
-                # Counted until send returns: a slow browser keeps it here.
-                # No cap check, so a message can always finish.
-                held += len(piece)
-                socket.ws_buffered += len(piece)
+                size = 0
+                socket.ws_buffered -= held.size
+                unsent.take(held)
+                unsent.add(held_size(data) - unsent.size)
+                stream.message_complete()
+                message: Message = {"type": "websocket.send"}
                 if flags & WS_TEXT:
                     try:
-                        text = data.decode("utf-8")
+                        message["text"] = data.decode("utf-8")
                     except UnicodeDecodeError:
                         stream.fail(RESET_BAD_REQUEST)
-                        close_code = 1007
-                        break
-                    await send({"type": "websocket.send", "text": text})
+                        return 1007
                 else:
-                    await send({"type": "websocket.send", "bytes": data})
-                socket.ws_buffered -= held
-                held = 0
+                    message["bytes"] = data
+                await send(message)
+                # The connection has a copy of its own, until the browser took it.
+                del message, data
+                await browser.connection.sent()
+                unsent.clear()
             elif piece:
-                if socket.ws_buffered + len(piece) > MAX_WS_BUFFERED_PER_AGENT:
+                count = held_size(piece)
+                if socket.ws_buffered + count > MAX_WS_BUFFERED_PER_AGENT:
                     stream.fail(FAIL_BUFFER_FULL)
-                    close_code = 1009
-                    break
+                    return 1009
                 parts.append(piece)
-                held += len(piece)
-                socket.ws_buffered += len(piece)
+                held.add(count)
+                socket.ws_buffered += count
             service.note_bytes(user_id, outbound=len(piece))
             # Credit goes back once the bytes went on, or into the buffer of a
             # message that is still coming: a message larger than the window
             # must not stall its own stream.
-            stream.returned(len(value))
+            stream.returned(len(value), in_message=not last)
             if await service.usage.check(user_id):
                 service.note_budget_refusal()
                 stream.fail(FAIL_BUDGET)
-                close_code = 1008
-                break
+                return 1008
     except StreamFailed as exc:
-        close_code = 1008 if exc.code in (FAIL_BUDGET, FAIL_ACCESS_REVOKED) else 1011
-    except OSError:
-        # The browser left while a message was on its way.
-        stream.fail(FAIL_CLIENT_GONE)
-        return
-    finally:
-        socket.ws_buffered -= held
-    try:
-        await send({"type": "websocket.close", "code": close_code})
+        return _failure_close_code(exc.code)
     except (OSError, RuntimeError):
-        pass
+        # The browser left while a message was on its way, or uvicorn closed
+        # the socket after its ping timeout.
+        stream.fail(FAIL_CLIENT_GONE)
+        return None
+    finally:
+        socket.ws_buffered -= held.size
+        held.clear()
