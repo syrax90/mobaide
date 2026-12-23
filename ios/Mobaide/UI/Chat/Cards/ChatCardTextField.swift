@@ -45,6 +45,8 @@ struct ChatCardFieldConfig {
 private extension UITextInput {
     /// False when an edit does not fit in the limit: this then puts in the part that fits.
     func takes(_ inserted: String, in range: NSRange, of text: String, limit: Int) -> Bool {
+        // The word that an input method composes can get shorter; fitted cuts it.
+        if markedTextRange != nil { return true }
         let fitting = ChatCardText.room(for: inserted, replacing: range, in: text, limit: limit)
         if fitting == inserted { return true }
         if !fitting.isEmpty,
@@ -54,6 +56,30 @@ private extension UITextInput {
             replace(target, withText: fitting)
         }
         return false
+    }
+
+    /// The value of a field that now shows typed: an edit of old, cut to the
+    /// limit. The field itself is cut only once no input method composes in
+    /// it, because a cut would break the composition.
+    func fitted(_ typed: String, after old: String, limit: Int) -> String {
+        guard let excess = ChatCardText.excess(in: typed, after: old, limit: limit),
+              let cut = Range(excess, in: typed) else { return typed }
+        if markedTextRange == nil,
+           let start = position(from: beginningOfDocument, offset: excess.location),
+           let end = position(from: start, offset: excess.length),
+           let target = textRange(from: start, to: end) {
+            let caret = selectedTextRange.map { offset(from: beginningOfDocument, to: $0.end) }
+            replace(target, withText: "")
+            // The user can end a composition with a tap elsewhere in the field.
+            if let caret,
+               let kept = position(
+                   from: beginningOfDocument,
+                   offset: caret - min(max(caret - excess.location, 0), excess.length)
+               ) {
+                selectedTextRange = textRange(from: kept, to: kept)
+            }
+        }
+        return typed.replacingCharacters(in: cut, with: "")
     }
 }
 
@@ -88,7 +114,7 @@ struct ChatCardTextField: UIViewRepresentable {
         context.coordinator.text = $text
         context.coordinator.focused = $focused
         context.coordinator.limit = config.limit
-        if field.text != text { field.text = text }
+        if field.markedTextRange == nil, field.text != text { field.text = text }
         field.attributedPlaceholder = config.placeholder.map {
             NSAttributedString(string: $0, attributes: [.foregroundColor: config.placeholderColor])
         }
@@ -118,7 +144,7 @@ struct ChatCardTextField: UIViewRepresentable {
         }
 
         @objc func changed(_ field: UITextField) {
-            text.wrappedValue = field.text ?? ""
+            text.wrappedValue = field.fitted(field.text ?? "", after: text.wrappedValue, limit: limit)
         }
 
         func textField(
@@ -135,6 +161,9 @@ struct ChatCardTextField: UIViewRepresentable {
         }
 
         func textFieldDidEndEditing(_ field: UITextField) {
+            // A composition can still be open here, and no edit follows.
+            field.unmarkText()
+            changed(field)
             focused.wrappedValue = false
         }
 
@@ -186,7 +215,7 @@ struct ChatCardTextArea: UIViewRepresentable {
         context.coordinator.text = $text
         context.coordinator.focused = $focused
         context.coordinator.limit = config.limit
-        if view.text != text { view.text = text }
+        if view.markedTextRange == nil, view.text != text { view.text = text }
         view.isEditable = config.enabled
         view.textColor = config.textColor
         view.accessibilityLabel = config.label
@@ -218,7 +247,7 @@ struct ChatCardTextArea: UIViewRepresentable {
         }
 
         func textViewDidChange(_ view: UITextView) {
-            text.wrappedValue = view.text
+            text.wrappedValue = view.fitted(view.text, after: text.wrappedValue, limit: limit)
             (view as? ChatCardUITextView)?.revealCaretAfterLayout()
         }
 
@@ -235,6 +264,9 @@ struct ChatCardTextArea: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ view: UITextView) {
+            // A composition can still be open here, and no edit follows.
+            view.unmarkText()
+            textViewDidChange(view)
             focused.wrappedValue = false
         }
     }

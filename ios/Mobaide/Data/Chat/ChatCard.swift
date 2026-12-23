@@ -738,6 +738,21 @@ enum ChatCardText {
         return prefix(inserted, codePoints: max(limit - text.unicodeScalars.count + removed, 0))
     }
 
+    /// The part of next, an edit of old, that is over limit code points: the
+    /// end of what was put in, so that the text around it stays. nil when next fits.
+    static func excess(in next: String, after old: String, limit: Int) -> NSRange? {
+        let from = Array(old.unicodeScalars)
+        let to = Array(next.unicodeScalars)
+        let over = to.count - limit
+        guard over > 0 else { return nil }
+        let head = zip(from, to).prefix { $0 == $1 }.count
+        let tail = zip(from[head...].reversed(), to[head...].reversed()).prefix { $0 == $1 }.count
+        let end = to.count - tail
+        let start = max(end - over, head)
+        func units(_ scalars: ArraySlice<Unicode.Scalar>) -> Int { scalars.reduce(0) { $0 + UTF16.width($1) } }
+        return NSRange(location: units(to[..<start]), length: units(to[start..<end]))
+    }
+
     static func prefix(_ text: String, codePoints: Int) -> String {
         let scalars = text.unicodeScalars
         guard scalars.count > codePoints else { return text }
