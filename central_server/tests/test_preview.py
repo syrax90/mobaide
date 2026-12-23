@@ -1652,7 +1652,8 @@ class TestForwarding:
         assert page.status == 200
         assert page.body == b"<p>hi</p>"
         assert page.header("cache-control") == ["private, no-store"]
-        assert page.header("referrer-policy") == ["no-referrer"]
+        # Not no-referrer: a form POST of the page would carry "Origin: null".
+        assert page.header("referrer-policy") == ["same-origin"]
         assert page.header("x-robots-tag") == ["noindex"]
         # Host-only: a Domain cookie would reach the user's other previews.
         assert page.header("set-cookie") == [

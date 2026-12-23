@@ -136,6 +136,33 @@ class TestCreate:
 
         assert previews.grant(grant.id).address == "::1"
 
+    @pytest.mark.skipif(not _ipv6_loopback(), reason="no IPv6 loopback on this host")
+    async def test_two_programs_on_one_port_open_the_one_of_the_session(self, previews, monkeypatch):
+        """On Windows, WSL forwards its dev server to 127.0.0.1, next to a dev
+        server of Windows on ::1."""
+        async def accept(reader, writer):
+            writer.close()
+
+        async def session_pid(session_id: str) -> int:
+            return {"wsl": 1, "windows": 2, "other": 3}[session_id]
+
+        own = {1: "127.0.0.1", 2: "::1"}
+        monkeypatch.setattr(preview_service, "loopback_address", lambda pid, port: own.get(pid))
+        previews._session_pid = session_pid
+        async with await asyncio.start_server(accept, "127.0.0.1", 0) as forwarded:
+            port = _port(forwarded)
+            async with await asyncio.start_server(accept, "::1", port):
+                windows, _ = await previews.create(port, "windows")
+                assert previews.grant(windows.id).address == "::1"
+                # A session without a listener there keeps the open preview.
+                assert await previews.create(port, "other") == (windows, False)
+
+                wsl, created = await previews.create(port, "wsl")
+
+                assert created and previews.grant(wsl.id).address == "127.0.0.1"
+                # A new grant, so a new origin: the two apps share no storage.
+                assert [grant.id for grant in previews.public_grants()] == [wsl.id]
+
     @pytest.mark.parametrize(
         ("port", "status", "code"),
         [

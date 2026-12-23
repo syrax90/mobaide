@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from .candidates import MIN_PORT, listening_ports
+from .candidates import MIN_PORT, listening_ports, loopback_address
 from .models import (
     PREVIEWS_EVENT,
     PreviewCandidate,
@@ -255,7 +255,8 @@ class PreviewService:
 
     async def create(self, port: int, session_id: str | None) -> tuple[PreviewGrant, bool]:
         """Open a grant for ``port``. Returns the grant and whether it is new: an
-        open grant for the same port is returned as it is."""
+        open grant for the same port is returned as it is, unless the dev server
+        is now at the other loopback address. Then a new grant replaces it."""
         self._raise_if_off()
         if not MIN_PORT <= port <= MAX_PORT:
             raise PreviewError(
@@ -264,22 +265,29 @@ class PreviewService:
         if port == self._agent_port:
             raise PreviewError(409, "port_is_agent", "This port is the Mobaide agent itself.")
         async with self._create_lock:
-            for grant in self._grants.values():
-                if grant.port == port:
-                    return grant.public(), False
-            if len(self._grants) >= MAX_GRANTS:
+            current = next((g for g in self._grants.values() if g.port == port), None)
+            # Another program can hold the port on the other address: on Windows,
+            # WSL forwards the ports of its own dev servers to 127.0.0.1.
+            first = await self._session_address(session_id, port)
+            if first is None and current is not None:
+                first = current.address
+            address = await self._find_listener(port, first)
+            # The mode can change, and the grant can close, while the checks run.
+            self._raise_if_off()
+            if current is not None and current.id not in self._grants:
+                current = None
+            if current is not None and address in (None, current.address):
+                return current.public(), False
+            if current is None and len(self._grants) >= MAX_GRANTS:
                 raise PreviewError(
                     409,
                     "too_many_grants",
                     f"At most {MAX_GRANTS} previews can be open on one computer. Close one first.",
                 )
-            address = await self._find_listener(port)
             if address is None:
                 raise PreviewError(
                     409, "no_listener", f"Nothing listens on port {port} on this computer."
                 )
-            # The mode can change while the listener check runs.
-            self._raise_if_off()
             mono, wall = self._clock(), self._wall()
             grant = Grant(
                 id=secrets.token_urlsafe(16),
@@ -292,6 +300,9 @@ class PreviewService:
                 last_used_at=None,
                 last_used_mono=mono,
             )
+            if current is not None:
+                del self._grants[current.id]
+                logger.info("preview.grant_replaced grant_id=%s", current.id)
             self._grants[grant.id] = grant
         logger.info("preview.grant_opened grant_id=%s port=%d", grant.id, port)
         self._start_sweeper()
@@ -332,8 +343,9 @@ class PreviewService:
             await asyncio.sleep(SWEEP_SECONDS)
             self.sweep()
 
-    async def _find_listener(self, port: int) -> str | None:
-        for address in LOOPBACK_ADDRESSES:
+    async def _find_listener(self, port: int, first: str | None) -> str | None:
+        """The loopback address that answers on ``port``; ``first`` is tried first."""
+        for address in sorted(LOOPBACK_ADDRESSES, key=lambda address: address != first):
             try:
                 _, writer = await asyncio.wait_for(
                     asyncio.open_connection(address, port), LISTENER_TIMEOUT
@@ -345,6 +357,16 @@ class PreviewService:
                 await asyncio.wait_for(writer.wait_closed(), LISTENER_TIMEOUT)
             return address
         return None
+
+    async def _session_address(self, session_id: str | None, port: int) -> str | None:
+        if session_id is None or self._session_pid is None:
+            return None
+        try:
+            pid = await self._session_pid(session_id)
+            return await asyncio.to_thread(loopback_address, pid, port) if pid else None
+        except Exception:
+            logger.warning("preview.listener_scan_failed", exc_info=True)
+            return None
 
     async def _candidates_for(self, session_id: str) -> list[PreviewCandidate]:
         now = self._clock()

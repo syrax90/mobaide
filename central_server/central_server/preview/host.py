@@ -142,9 +142,12 @@ _WS_HANDSHAKE = frozenset({
 })
 # Cloudflare caches JS and CSS by file extension; the cache rule of the
 # preview zone and this header both keep a preview out of shared caches.
+# Referrer-Policy same-origin: no other site gets a preview address. With
+# no-referrer a browser sends "Origin: null" with a form POST of the page, which
+# the CSRF checks of dev servers (Django, Rails) refuse.
 _PREVIEW_RESPONSE_HEADERS = (
     ("cache-control", "private, no-store"),
-    ("referrer-policy", "no-referrer"),
+    ("referrer-policy", "same-origin"),
     ("x-robots-tag", "noindex"),
 )
 _CROSS_SITE = frozenset({"cross-site", "same-site"})

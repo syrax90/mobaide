@@ -386,7 +386,7 @@ One deliberate gap: an **unhandled** exception is turned into a 500 by Starlette
 The preview hosts (`<label>.<PREVIEW_DOMAIN>`) are outside this coverage by design, see [Dev-server previews](#dev-server-previews):
 
 - The relay's own pages there set `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a CSP of their own (`preview/pages.py`).
-- Forwarded dev-server responses get only `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. The page belongs to the dev server, so the relay adds no CSP.
+- Forwarded dev-server responses get only `Cache-Control: private, no-store`, `Referrer-Policy: same-origin` and `X-Robots-Tag: noindex`. The page belongs to the dev server, so the relay adds no CSP.
 
 #### Cross-Origin-Opener-Policy
 

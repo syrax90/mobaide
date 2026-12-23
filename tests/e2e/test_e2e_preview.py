@@ -289,7 +289,7 @@ def test_a_page_and_its_websocket_go_through_the_real_relay_and_agent(
         assert page.status_code == 200
         assert page.text == "hello from the dev server"
         assert page.headers["cache-control"] == "private, no-store"
-        assert page.headers["referrer-policy"] == "no-referrer"
+        assert page.headers["referrer-policy"] == "same-origin"
         assert page.headers["x-robots-tag"] == "noindex"
         assert page.headers.get_list("set-cookie") == ["app=2; Path=/"]
 
