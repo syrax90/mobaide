@@ -507,9 +507,13 @@ class ChatCardTest {
     /** Typing and pasting stop at the limit of a field, counted in code points as the PC agent counts them. */
     @Test
     fun anEditOverTheLimit_losesItsEnd_andTheTextAroundItStays() {
-        assertEquals("ab\uD83D\uDE0012z", ChatCardText.fit("ab\uD83D\uDE00z", "ab\uD83D\uDE001234z", 6))
-        assertEquals("a full field takes nothing more", "abcdef", ChatCardText.fit("abcdef", "abcxdef", 6))
-        assertEquals("xyzdef", ChatCardText.fit("abcdef", "xyzdef", 6))
+        fun cut(old: String, next: String, caret: Int, limit: Int): String =
+            ChatCardText.excess(old, next, caret, limit)?.let { next.removeRange(it) } ?: next
+
+        assertEquals("ab\uD83D\uDE0012z", cut("ab\uD83D\uDE00z", "ab\uD83D\uDE001234z", caret = 8, limit = 6))
+        assertEquals("a full field takes nothing more", "abcdef", cut("abcdef", "abcxdef", caret = 4, limit = 6))
+        assertEquals("xyzdef", cut("abcdef", "xyzdef", caret = 3, limit = 6))
+        assertEquals("a paste that begins like the text after it", "aaazz", cut("aazz", "abaazz", caret = 2, limit = 5))
     }
 
     @Test

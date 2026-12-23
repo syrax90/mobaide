@@ -78,6 +78,16 @@ final class ChatCardTextFieldTests: XCTestCase {
             XCTAssertEqual(input.value, "abnyz1")
             XCTAssertEqual(input.caret, 0)
         }
+        // A word that begins like the text after it, put in as a whole.
+        try inEachInput("ab你z1", caret: 2) { input in
+            input.mark("你好")
+            input.view.unmarkText()
+            input.settle()
+
+            XCTAssertEqual(input.shown, "ab你你z1")
+            XCTAssertEqual(input.value, "ab你你z1")
+            XCTAssertEqual(input.caret, 3)
+        }
     }
 
     func testTheFieldAndItsValueAreCutWhenEditingEndsDuringAComposition() throws {
@@ -185,7 +195,7 @@ private final class HostedInput {
         return area.delegate?.textView?(area, shouldChangeTextIn: range, replacementText: text) ?? true
     }
 
-    private func mark(_ text: String) {
+    func mark(_ text: String) {
         view.setMarkedText(text, selectedRange: NSRange(location: text.utf16.count, length: 0))
     }
 

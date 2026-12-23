@@ -62,20 +62,17 @@ private extension UITextInput {
     /// limit. The field itself is cut only once no input method composes in
     /// it, because a cut would break the composition.
     func fitted(_ typed: String, after old: String, limit: Int) -> String {
-        guard let excess = ChatCardText.excess(in: typed, after: old, limit: limit),
+        let caret = selectedTextRange.map { offset(from: beginningOfDocument, to: $0.end) } ?? typed.utf16.count
+        guard let excess = ChatCardText.excess(in: typed, after: old, caret: caret, limit: limit),
               let cut = Range(excess, in: typed) else { return typed }
         if markedTextRange == nil,
            let start = position(from: beginningOfDocument, offset: excess.location),
            let end = position(from: start, offset: excess.length),
            let target = textRange(from: start, to: end) {
-            let caret = selectedTextRange.map { offset(from: beginningOfDocument, to: $0.end) }
             replace(target, withText: "")
             // The user can end a composition with a tap elsewhere in the field.
-            if let caret,
-               let kept = position(
-                   from: beginningOfDocument,
-                   offset: caret - min(max(caret - excess.location, 0), excess.length)
-               ) {
+            let place = caret - min(max(caret - excess.location, 0), excess.length)
+            if let kept = position(from: beginningOfDocument, offset: place) {
                 selectedTextRange = textRange(from: kept, to: kept)
             }
         }

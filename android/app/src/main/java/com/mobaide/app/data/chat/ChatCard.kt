@@ -795,14 +795,19 @@ internal object ChatCardText {
     fun prefix(text: String, codePoints: Int): String =
         if (codePoints(text) <= codePoints) text else text.substring(0, text.offsetByCodePoints(0, codePoints))
 
-    /** [next], an edit of [old], cut to [limit] code points: what was put in loses its end, the text around it stays. */
-    fun fit(old: String, next: String, limit: Int): String {
+    /**
+     * The part of [next], an edit of [old], that is over [limit] code points: the end of what was put in, so that
+     * the text around it stays. What was put in can look like the text next to it, so [caret] tells where it ends.
+     */
+    fun excess(old: String, next: String, caret: Int, limit: Int): IntRange? {
         val over = codePoints(next) - limit
-        if (over <= 0) return next
-        val before = old.commonPrefixWith(next)
-        val after = old.removePrefix(before).commonSuffixWith(next.removePrefix(before))
-        val inserted = next.substring(before.length, next.length - after.length)
-        return before + prefix(inserted, (codePoints(inserted) - over).coerceAtLeast(0)) + after
+        if (over <= 0) return null
+        val head = old.commonPrefixWith(next).length
+        val tail = old.commonSuffixWith(next).length
+        val start = minOf(head, maxOf(caret - (next.length - old.length), old.length - tail))
+        val end = next.length - minOf(tail, old.length - start)
+        val inserted = next.substring(start, end)
+        return start + prefix(inserted, (codePoints(inserted) - over).coerceAtLeast(0)).length until end
     }
 
     /** Bytes of [json] as compact JSON in UTF-8, the measure of the card size limit (the PC agent's json_size). */

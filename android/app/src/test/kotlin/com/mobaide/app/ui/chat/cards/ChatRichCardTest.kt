@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.chat.ChatCard
 import com.mobaide.app.data.chat.ChatCardValue
@@ -161,6 +163,31 @@ class ChatRichCardTest {
                 "Budget in $: 250.75\nNotes: Tell support first. Then start.",
             card.actionMessage("go", state.values),
         )
+    }
+
+    @Test
+    fun aPasteOverTheLimit_losesItsEnd_andTheCaretIsAfterTheRest() {
+        val old = "aa" + "z".repeat(497)
+        card = ChatCard.decode(
+            Json.parseToJsonElement(
+                """
+                {"version":"1.0","catalogId":"mobaide.com:cards.v1","title":"Deploy","components":[
+                  {"id":"root","component":"Column","children":["note","go"]},
+                  {"id":"note","component":"TextField","label":"Note","value":{"@path":"/note"}},
+                  {"id":"go","component":"Button","label":"Run"}
+                ],"dataModel":{"note":"$old"}}
+                """,
+            ),
+        )!!
+        setContent()
+        val field = composeRule.onNodeWithContentDescription("Note")
+
+        field.performSemanticsAction(SemanticsActions.SetSelection) { it(0, 0, false) }
+        // It begins like the text after it.
+        field.performTextInput("ab")
+
+        assertEquals(ChatCardValue.Text("a$old"), state.values["note"])
+        field.assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(1)))
     }
 
     @Test

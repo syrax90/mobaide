@@ -739,18 +739,22 @@ enum ChatCardText {
     }
 
     /// The part of next, an edit of old, that is over limit code points: the
-    /// end of what was put in, so that the text around it stays. nil when next fits.
-    static func excess(in next: String, after old: String, limit: Int) -> NSRange? {
+    /// end of what was put in, so that the text around it stays. What was put
+    /// in can look like the text next to it, so caret tells where it ends. nil
+    /// when next fits.
+    static func excess(in next: String, after old: String, caret: Int, limit: Int) -> NSRange? {
         let from = Array(old.unicodeScalars)
         let to = Array(next.unicodeScalars)
         let over = to.count - limit
         guard over > 0 else { return nil }
         let head = zip(from, to).prefix { $0 == $1 }.count
-        let tail = zip(from[head...].reversed(), to[head...].reversed()).prefix { $0 == $1 }.count
-        let end = to.count - tail
-        let start = max(end - over, head)
+        let tail = zip(from.reversed(), to.reversed()).prefix { $0 == $1 }.count
+        let place = String(decoding: next.utf16.prefix(caret), as: UTF16.self).unicodeScalars.count
+        let start = min(head, max(place - (to.count - from.count), from.count - tail))
+        let end = to.count - min(tail, from.count - start)
+        let cut = max(end - over, start)
         func units(_ scalars: ArraySlice<Unicode.Scalar>) -> Int { scalars.reduce(0) { $0 + UTF16.width($1) } }
-        return NSRange(location: units(to[..<start]), length: units(to[start..<end]))
+        return NSRange(location: units(to[..<cut]), length: units(to[cut..<end]))
     }
 
     static func prefix(_ text: String, codePoints: Int) -> String {

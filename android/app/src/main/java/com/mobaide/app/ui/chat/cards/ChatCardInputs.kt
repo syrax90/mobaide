@@ -67,9 +67,11 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.chat.ChatCardBlock
 import com.mobaide.app.data.chat.ChatCardFieldVariant
@@ -132,8 +134,8 @@ internal fun CardFigureLabel(label: String, figure: String, modifier: Modifier =
 @Composable
 internal fun CardTextField(block: ChatCardBlock.TextField, scope: CardScope, modifier: Modifier = Modifier) {
     // Typing lands here first: a hoisted value that comes back a frame later would lose keys.
-    var text by remember(scope.itemId, block.path) {
-        mutableStateOf((scope.value(block.path) as? ChatCardValue.Text)?.text.orEmpty())
+    var field by remember(scope.itemId, block.path) {
+        mutableStateOf(TextFieldValue((scope.value(block.path) as? ChatCardValue.Text)?.text.orEmpty()))
     }
     val name = spokenName(block.accessibility, block.label)
     val long = block.variant == ChatCardFieldVariant.LongText
@@ -141,10 +143,18 @@ internal fun CardTextField(block: ChatCardBlock.TextField, scope: CardScope, mod
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         CardFieldLabel(block.label)
         OutlinedTextField(
-            value = text,
-            onValueChange = {
-                text = ChatCardText.fit(text, it, block.limit)
-                scope.set(block.path, ChatCardValue.Text(text))
+            value = field,
+            onValueChange = { next ->
+                val old = field.text
+                val caret = next.selection.end
+                // Also inside a composition: keyboards compose every plain word, which would else show and then vanish.
+                val excess = ChatCardText.excess(old, next.text, caret, block.limit)
+                field = if (excess == null) {
+                    next
+                } else {
+                    TextFieldValue(next.text.removeRange(excess), TextRange(caret - excess.count { it < caret }))
+                }
+                if (field.text != old) scope.set(block.path, ChatCardValue.Text(field.text))
             },
             enabled = !scope.locked,
             singleLine = !long,
