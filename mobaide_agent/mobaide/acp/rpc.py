@@ -126,8 +126,11 @@ class AcpConnection:
         on_request: RequestHandler,
         on_exit: ExitHandler | None = None,
         name: str = "acp",
+        min_grace: float = 0.0,
     ) -> None:
         self._argv = list(argv)
+        # No close but a forced one kills the process sooner than this.
+        self._min_grace = min_grace
         self._cwd = cwd
         self._env = dict(env) if env is not None else None
         self._on_notification = on_notification
@@ -238,16 +241,26 @@ class AcpConnection:
             return
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
 
-    async def close(self, grace: float = 2.0) -> None:
+    async def close(self, grace: float = 2.0, *, force: bool = False) -> None:
         """Close stdin, give the process ``grace`` seconds, then kill its tree.
 
+        ``grace`` is at least the connection's ``min_grace``, unless ``force``.
+
         Every caller waits for the same close, and cancelling one caller does
-        not stop it, so a process is never left half-closed.
+        not stop it, so a process is never left half-closed. A forced close
+        also cuts short one that is already waiting.
         """
+        if not force:
+            grace = max(grace, self._min_grace)
         if self._close_task is None:
             self._closed = True
             self._out_queue.put(None)
             self._close_task = asyncio.ensure_future(self._finish_close(grace))
+        elif force:
+            await asyncio.wait({self._close_task}, timeout=grace)
+            proc = self._proc
+            if proc is not None and not self._close_task.done() and proc.poll() is None:
+                await asyncio.get_running_loop().run_in_executor(_PROC_POOL, _kill_tree, proc)
         await asyncio.shield(self._close_task)
 
     async def _finish_close(self, grace: float) -> None:

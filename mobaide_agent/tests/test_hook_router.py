@@ -37,10 +37,10 @@ class _FakeSession:
     def on_claude_hook(self, kind: HookKind, payload: dict[str, Any]) -> None:
         self.hooks.append((kind, payload))
 
-    async def stop(self, force: bool = False) -> None:
+    async def shutdown(self) -> None:
         # The ``app`` fixture's teardown runs ``session_manager.shutdown()``,
-        # which calls ``stop(force=True)`` on every registered session. A
-        # no-op keeps these injected stand-ins compatible with that path.
+        # which calls ``shutdown()`` on every registered session. A no-op
+        # keeps these injected stand-ins compatible with that path.
         return None
 
 

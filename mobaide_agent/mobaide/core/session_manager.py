@@ -663,13 +663,13 @@ class SessionManager:
             logger.exception("session_manager.hook_failed", session_id=session_id)
 
     async def stop_all(self) -> None:
-        """Stop all sessions concurrently."""
+        """Stop all sessions concurrently, for the end of the agent."""
         async with self._lock:
             sessions = list(self._sessions.values())
             self._sessions.clear()
         if sessions:
             await asyncio.gather(
-                *(s.stop(force=True) for s in sessions),
+                *(s.shutdown() for s in sessions),
                 return_exceptions=True,
             )
             logger.info("All %d sessions stopped", len(sessions))

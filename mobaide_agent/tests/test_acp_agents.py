@@ -79,6 +79,14 @@ from tests.conftest import skip_if_not_linux
 from tests.git_repo_support import init_repo, requires_git, run_git_sync
 from tests.test_acp_install import fake_npm
 
+PI_BRIDGE_ARGV = [
+    sys.executable,
+    "-I",
+    pi_bridge.__file__,
+    pi_bridge.STOP_GRACE_OPTION,
+    str(pi_bridge.STOP_GRACE),
+]
+
 
 class FakeLauncher:
     """What a chat spec uses of a ``ClaudeLauncher``: four calls and its hook endpoint."""
@@ -2431,10 +2439,20 @@ class TestPiCommand:
         """Pi has no ACP server: the bridge runs isolated, by file path."""
         spec = PiChatSpec(FakePiLauncher())
 
-        assert spec.command() == [sys.executable, "-I", pi_bridge.__file__, "/opt/pi/bin/pi"]
+        assert spec.command() == [*PI_BRIDGE_ARGV, "/opt/pi/bin/pi"]
         assert os.path.isabs(spec.command()[2])
         assert spec.available() is True
         assert spec.uses_fake_agent() is False
+
+    async def test_the_bridge_ends_pi_before_the_agent_kills_them_both(self, tmp_path):
+        spec = PiChatSpec(FakePiLauncher())
+
+        chat = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), PiOptions())
+        catalog = await spec.catalog_plan()
+
+        for plan in (chat, catalog):
+            grace = float(plan.argv[plan.argv.index(pi_bridge.STOP_GRACE_OPTION) + 1])
+            assert plan.min_close_grace > grace + 2 * pi_bridge.SIGNAL_GRACE
 
     def test_no_pi_is_unavailable(self):
         spec = PiChatSpec(FakePiLauncher(binary=None))
@@ -2478,7 +2496,7 @@ class TestPiPrepare:
 
         plan = await PiChatSpec(launcher).prepare(AdHocLaunch(cwd=str(workspace)), options)
 
-        assert plan.argv == [sys.executable, "-I", pi_bridge.__file__, "/opt/pi/bin/pi"]
+        assert plan.argv == [*PI_BRIDGE_ARGV, "/opt/pi/bin/pi"]
         # The folder goes to the bridge in ``session/new``; the bridge runs in home.
         assert plan.cwd == str(workspace)
         assert plan.process_cwd == str(home)
@@ -2552,7 +2570,7 @@ class TestPiPrepare:
 
         plan = await spec.catalog_plan()
 
-        assert plan.argv == [sys.executable, "-I", pi_bridge.__file__, "/opt/pi/bin/pi"]
+        assert plan.argv == [*PI_BRIDGE_ARGV, "/opt/pi/bin/pi"]
         assert plan.env["PATH"].split(os.pathsep) == ["/opt/pi/bin", str(bin_dir)]
         assert plan.cwd == os.path.expanduser("~")
 
@@ -2675,7 +2693,7 @@ class TestCodeModePrepare:
         on = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), PiOptions(code_mode=True))
         off = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), PiOptions())
 
-        bridge = [sys.executable, "-I", pi_bridge.__file__, "/opt/pi/bin/pi"]
+        bridge = [*PI_BRIDGE_ARGV, "/opt/pi/bin/pi"]
         assert on.argv == [*bridge, "--", "--tools", "+codemode"]
         assert off.argv == bridge
 
