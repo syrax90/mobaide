@@ -79,6 +79,18 @@ def _no_node_version_manager_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_login_shell(monkeypatch):
+    """No test runs the developer's shell profile or gets its PATH.
+    ``test_host_path.py`` puts the real reader back."""
+    from mobaide.core import host_path
+
+    monkeypatch.setattr(host_path, "_login_path", [])
+    monkeypatch.setattr(host_path, "_login_path_due", 0.0)
+    monkeypatch.setattr(host_path, "_login_read", None)
+    monkeypatch.setattr(host_path, "_read_login_shell_path", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _pin_claude_binary(monkeypatch):
     """Pin the resolver to the literal string ``"claude"`` for every test.
 

@@ -16,10 +16,10 @@
 {% endblock %}
 
 {% block chat %}
-  Chips above the message field switch the permission mode, the model and
-  the effort; the top bar shows context use and cost. When Claude Code hands
-  work to sub-agents or a workflow, the header says
-  <strong>Working in background</strong> until that work ends.
+  Chips set the mode, model and effort; the top bar shows context use and
+  cost. Each subagent has a card with its task, state, tool calls and a
+  <strong>Stop</strong> button. Claude's suggested next prompt is a chip: tap
+  it to fill the message field.
 {% endblock %}
 
 {% block voice_cleanup %}Claude Haiku{% endblock %}
@@ -28,26 +28,27 @@
   On Android and iPhone, a control-key bar sends Mode (Shift+Tab), Rewind
   (Esc Esc), Esc, Ctrl+C, Enter, Tab, the arrow keys, Ctrl+O, Ctrl+R and
   Ctrl+L, and you can save your own key chords as buttons. In the browser,
-  your keyboard types every chord straight in.
+  you use your own keyboard.
 {% endblock %}
 
 {% block made_for %}
   <article class="card notch">
-    <h3>Every launch option</h3>
+    <h3>Continues after a usage limit</h3>
     <p>
-      Model, effort and skip permissions — then, under
-      <strong>Advanced</strong>, fast mode (Opus only), Ultracode, no memory,
-      an appended system prompt and debug logging. Chosen per session, before
-      it starts.
+      A chat that reaches the 5-hour limit waits on your computer and goes on
+      by itself after the reset. The <strong>Auto-continue</strong> row shows
+      the time and a Cancel button. It waits up to 6 hours, at most three
+      times in a row.
     </p>
   </article>
   <article class="card notch">
-    <h3>Pick up where you left off</h3>
+    <h3>Resume and fork sessions</h3>
     <p>
-      <strong>Continue a session</strong> lists the Claude Code sessions
-      stored on your computer — also the ones you started by running
-      <code>claude</code> in a terminal — and opens one with its history.
-      Delete the ones you no longer need from the same list.
+      <strong>Continue a session</strong> opens a stored session with its
+      history, as <code>claude --resume</code> does.
+      <strong>Fork chat</strong> copies a chat into a new one, as
+      <code>--fork-session</code> does; <strong>Fork from here</strong> copies
+      it up to the answer you pick.
     </p>
   </article>
   <article class="card notch">
@@ -64,37 +65,34 @@
 {% block options %}
   <div class="spec-row">
     <dt>Before you start</dt>
-    <dd>Model, Effort and Skip permissions. Under Advanced: Fast mode (Opus only), Ultracode, No memory, Append system prompt and Debug logging. Terminal sessions add Focus view. Code Mode works in the terminal and, with Claude Code 2.1.332 or later, in the chat.</dd>
+    <dd><strong>Model</strong> (<code>--model</code>), <strong>Effort</strong> (<code>--effort</code>) and <strong>Skip permissions</strong> (<code>--dangerously-skip-permissions</code>). Under Advanced: <strong>Fast mode</strong> (Opus only, <code>fastMode</code>), <strong>Ultracode</strong> (<code>ultracode</code>), <strong>Append system prompt</strong> (<code>--append-system-prompt</code>), <strong>Debug logging</strong> (<code>--debug</code>) and <strong>No memory</strong>, which turns off auto memory (<code>CLAUDE_CODE_DISABLE_AUTO_MEMORY</code>) but still loads <code>CLAUDE.md</code>.</dd>
+  </div>
+  <div class="spec-row">
+    <dt>Code Mode</dt>
+    <dd>Experimental (<code>CLAUDE_CODE_EXPERIMENTAL_CODE_MODE</code>): Claude writes JavaScript that makes several tool calls in one step. Needs Claude Code 2.1.323 or later, or 2.1.332 in the chat.</dd>
   </div>
   <div class="spec-row">
     <dt>In the chat</dt>
-    <dd>Mode, model and effort chips, slash-command suggestions, image attachments, prompt templates, <strong>Send now</strong> to steer with a queued message, and <strong>New conversation</strong> to start over in the same folder.</dd>
-  </div>
-  <div class="spec-row">
-    <dt>Sign-in</dt>
-    <dd>A <strong>Sign-in needed</strong> card when Claude Code is signed out: a Claude account or the Console, then paste the code the page shows.</dd>
+    <dd>A mode chip with Manual, Accept edits, Plan, Auto and Bypass permissions. Slash commands, <code>@</code> file mentions, images, <strong>Send now</strong> to steer with a queued message, and <strong>New conversation</strong> (<code>/clear</code>) to start over in the same folder.</dd>
   </div>
   <div class="spec-row">
     <dt>Earlier sessions</dt>
-    <dd>Every Claude Code session stored on the computer, for this folder or all folders, including ones started outside Mobaide. Delete removes one for good.</dd>
-  </div>
-  <div class="spec-row">
-    <dt>Voice cleanup</dt>
-    <dd>Optional, with on-computer voice: Claude Code tidies each transcript with Claude Haiku under your account.</dd>
+    <dd>Listed for this folder or all folders, also ones started outside Mobaide. Delete removes one for good.</dd>
   </div>
 {% endblock %}
 
 {% block setup_note %}
   The chat view also needs Node.js 22 or later on that computer; the Mobaide
-  agent installs the chat adapter for Claude Code by itself. Terminal
-  sessions need only Claude Code.
+  agent installs the chat adapter by itself. Terminal sessions need only
+  Claude Code.
 {% endblock %}
 
 {% block faq_signin %}
-  You normally stay signed in on the computer, as today. If Claude Code is
-  signed out, the chat shows a <strong>Sign-in needed</strong> card: choose a
-  Claude account or the Console, open the page, and paste the code it shows.
-  The Mobaide agent runs Claude Code's own login on your computer.
+  You stay signed in on the computer, as today. If Claude Code is signed
+  out, or you send <code>/login</code>, the chat shows a
+  <strong>Sign-in needed</strong> card: choose Claude subscription or
+  Anthropic Console, open the page, and paste the code it shows. The Mobaide
+  agent runs <code>claude auth login</code> on your computer.
 {% endblock %}
 
 {% block faq_continue %}
@@ -107,12 +105,13 @@
 
 {% block faq_extra %}
       <details>
-        <summary>Can I use plan mode from my phone?</summary>
+        <summary>Can I use plan mode or auto mode from my phone?</summary>
         <p>
-          Yes. Switch the mode chip above the message field to plan mode at
-          any time — in a terminal session, Mode (Shift+Tab) on the control-key
-          bar does the same. Claude Code then plans before it changes files,
-          and the plan arrives in the chat as Markdown, as in the demo above.
+          Yes. Pick Plan or Auto on the mode chip above the message field, or
+          tap Mode (Shift+Tab) in a terminal session. In plan mode, Claude
+          Code asks you to approve its plan before it changes files. In auto
+          mode, on models that support it, a classifier reviews actions
+          instead of you.
         </p>
       </details>
 {% endblock %}

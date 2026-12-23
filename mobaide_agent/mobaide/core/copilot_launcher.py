@@ -23,6 +23,7 @@ from .cli_launcher import (
     resolve_standard_worktree_cwd,
     windows_npm_fallbacks,
 )
+from .host_path import session_env
 from .workspaces_config import WorkspaceConfig
 
 if TYPE_CHECKING:
@@ -96,6 +97,9 @@ class CopilotOptions:
     base_branch: str | None = None
     # First message, sent with ``--interactive`` (Auto Scan only).
     initial_prompt: str | None = None
+    # Set by Auto Scan, never by a client: its chats keep asking before
+    # read-only shell commands when ``allow_all`` is off.
+    auto_scan: bool = False
 
 
 class CopilotLauncher:
@@ -165,7 +169,7 @@ class CopilotLauncher:
     def build_env(self, target: LaunchTarget) -> dict[str, str]:
         """The environment of a Copilot process for ``target``. Does not need
         the binary, so a chat session can use it before Copilot is looked up."""
-        env = os.environ.copy()
+        env = session_env()
         env.setdefault("TERM", "xterm-256color")
         env["PYTHONIOENCODING"] = "utf-8"
 

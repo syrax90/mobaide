@@ -76,6 +76,7 @@ from mobaide.core.opencode_launcher import OpenCodeBinaryNotFoundError, OpenCode
 from mobaide.core.pi_launcher import PiBinaryNotFoundError, PiOptions
 from mobaide.core.workspaces_config import WorkspaceConfig
 from tests.conftest import skip_if_not_linux
+from tests.git_repo_support import init_repo, requires_git, run_git_sync
 from tests.test_acp_install import fake_npm
 
 
@@ -499,6 +500,56 @@ class TestPrepare:
         plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
 
         assert "CLAUDE_CODE_EXECUTABLE" not in plan.env
+
+    async def test_windows_npm_shim_gives_the_adapter_its_claude_exe(
+        self, bin_dir, tmp_path, monkeypatch
+    ):
+        # Node.js cannot spawn a batch file: every chat failed with EINVAL.
+        monkeypatch.setattr(sys, "platform", "win32")
+        shim = tmp_path / "npm" / "claude.cmd"
+        exe = shim.parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"MZ\x90\x00")
+        spec = ClaudeChatSpec(FakeLauncher(binary=str(shim)), command_override="adapter")
+
+        plan = await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert plan.env["CLAUDE_CODE_EXECUTABLE"] == str(exe)
+        assert plan.env["PATH"].split(os.pathsep)[0] == str(shim.parent)
+        assert all(str(shim) in method.argv for method in plan.sign_in)
+
+    async def test_windows_batch_file_without_claude_exe_fails_before_the_launcher_builds(
+        self, bin_dir, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(sys, "platform", "win32")
+        shim = str(tmp_path / "claude.cmd")
+        launcher = FakeLauncher(binary=shim)
+        spec = ClaudeChatSpec(launcher, command_override="adapter")
+
+        with pytest.raises(ChatAgentUnavailableError) as excinfo:
+            await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert shim in str(excinfo.value)
+        assert "MOBAIDE_CLAUDE_BIN" in str(excinfo.value)
+        assert launcher.built == []
+
+    @pytest.mark.parametrize(
+        ("spec_fields", "operator_value"),
+        [({"command_override": "adapter"}, r"C:\custom\claude.exe"), ({"test_mode": True}, None)],
+        ids=["operator-executable", "fake-agent"],
+    )
+    async def test_windows_batch_file_is_no_error_when_the_adapter_does_not_run_it(
+        self, bin_dir, tmp_path, monkeypatch, spec_fields, operator_value
+    ):
+        monkeypatch.setattr(sys, "platform", "win32")
+        if operator_value is not None:
+            monkeypatch.setenv("CLAUDE_CODE_EXECUTABLE", operator_value)
+        launcher = FakeLauncher(binary=str(tmp_path / "claude.cmd"))
+        spec = ClaudeChatSpec(launcher, **spec_fields)
+
+        await spec.prepare(AdHocLaunch(cwd="/work"), ClaudeOptions())
+
+        assert len(launcher.built) == 1
 
     async def test_plan_turns_on_claude_artifacts(self, bin_dir):
         spec = ClaudeChatSpec(FakeLauncher(), command_override="adapter")
@@ -1455,6 +1506,23 @@ class TestCopilotPrepare:
         assert plain.argv == ["/opt/copilot/bin/copilot", "--acp"]
         # The stored-session list runs without the flag.
         assert (await spec.catalog_plan()).argv == ["/opt/copilot/bin/copilot", "--acp"]
+
+    async def test_only_a_chat_a_user_starts_auto_approves_read_only_commands(self, tmp_path):
+        """An Auto Scan chat runs unattended on untrusted issue text, so
+        Copilot must keep asking there before ``cat`` or ``env``."""
+        spec = CopilotChatSpec(FakeCopilotLauncher())
+        target = AdHocLaunch(cwd=str(tmp_path))
+
+        user = await spec.prepare(target, CopilotOptions())
+        scan = await spec.prepare(target, CopilotOptions(auto_scan=True))
+        user_again = await spec.prepare(target, CopilotOptions())
+
+        user_meta = dict(user.client_meta["github.com/copilot"])
+        assert user_meta.pop("approveReadOnlyShellCommands") is True
+        # Both keep the events that background work depends on.
+        assert user_meta["events"]
+        assert scan.client_meta == {"github.com/copilot": user_meta}
+        assert user_again.client_meta == user.client_meta
 
     @pytest.mark.parametrize(
         "make_spec",
@@ -2712,3 +2780,64 @@ class TestChatFirstMessage:
         )
 
         assert plan.initial_prompt == "Fix issue #7"
+
+
+@requires_git
+class TestChatInANewWorktree:
+    @pytest.mark.parametrize("kind", ["claude", "antigravity", "copilot", "cursor", "junie", "pi"])
+    async def test_trust_in_the_workspace_covers_its_new_worktree(self, bin_dir, tmp_path, kind):
+        """Every agent whose chat asks for folder trust asks once per
+        repository, not again for each worktree."""
+        state = tmp_path / "state"
+        state.mkdir()
+        spec, options = {
+            "claude": lambda: (
+                ClaudeChatSpec(
+                    FakeLauncher(env={"CLAUDE_CONFIG_DIR": str(state)}), command_override="adapter"
+                ),
+                ClaudeOptions(),
+            ),
+            "antigravity": lambda: (
+                AntigravityChatSpec(
+                    FakeAgyLauncher(), command_override="agy acp", app_data_dir=state
+                ),
+                AntigravityOptions(),
+            ),
+            "copilot": lambda: (
+                CopilotChatSpec(FakeCopilotLauncher(env={"COPILOT_HOME": str(state)})),
+                CopilotOptions(),
+            ),
+            "cursor": lambda: (
+                CursorChatSpec(FakeCursorLauncher(env={"CURSOR_DATA_DIR": str(state)})),
+                CursorOptions(),
+            ),
+            "junie": lambda: (
+                JunieChatSpec(
+                    FakeJunieLauncher(env={"JUNIE_HOME": str(state)}),
+                    trust_record=state / "junie-trusted-folders.json",
+                ),
+                JunieOptions(),
+            ),
+            "pi": lambda: (
+                PiChatSpec(FakePiLauncher(env={"PI_CODING_AGENT_DIR": str(state)})),
+                PiOptions(),
+            ),
+        }[kind]()
+        workspace = tmp_path / "work" / "app"
+        init_repo(str(workspace))
+        # Pi asks only about a folder with files it would load.
+        (workspace / ".pi").mkdir()
+        (workspace / ".pi" / "settings.json").write_text("{}", encoding="utf-8")
+        run_git_sync(str(workspace), "add", "-A")
+        run_git_sync(str(workspace), "commit", "-q", "-m", "pi")
+        worktree = tmp_path / "worktrees" / "app" / "fix"
+        run_git_sync(str(workspace), "worktree", "add", "-q", "-b", "fix", str(worktree))
+
+        async def trust_of(folder: Path):
+            plan = await spec.prepare(AdHocLaunch(cwd=str(folder)), options)
+            assert plan.trust is not None
+            return plan.trust
+
+        assert (await trust_of(worktree)).is_trusted() is False
+        assert (await trust_of(workspace)).grant() is True
+        assert (await trust_of(worktree)).is_trusted() is True

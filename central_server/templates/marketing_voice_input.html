@@ -16,7 +16,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Voice input for Claude Code, Codex, Copilot, Cursor and more | Mobaide</title>
-<meta name="description" content="Dictate prompts to Claude Code, Codex CLI, Antigravity CLI, OpenCode, GitHub Copilot CLI, Cursor CLI, Junie CLI and Pi from your phone or browser. Mobaide Cloud turns the audio into text at once, or your own computer does it with an open speech model. Nothing is sent to your agent until you send it.">
+<meta name="description" content="Voice dictation for Claude Code, Codex CLI and other coding agents, from your phone or browser. Speech to text in Mobaide Cloud, or on your own computer with NVIDIA Parakeet.">
 <link rel="canonical" href="{{ site_origin }}/voice-input">
 <meta name="theme-color" content="#121212">
 
@@ -56,6 +56,7 @@
   </a>
   <nav class="site-nav" aria-label="Site">
     <a href="#how">How it works</a>
+    <a href="#cleanup">Cleanup</a>
     <a href="#setup">Set up</a>
     <a href="#faq">FAQ</a>
     <a class="btn btn-ghost" href="{{ app_origin }}/login">Sign in</a>
@@ -69,13 +70,13 @@
 
   <section class="hero">
     <div class="hero-copy">
-      <p class="hero-kicker"><span class="chip chip-brand chip-sm">New</span> Voice input</p>
+      <p class="hero-kicker"><span class="chip chip-brand chip-sm">Voice input</span> iPhone · Android · Web</p>
       <h1>Dictate to your coding agents.</h1>
       <p class="lede">
         <strong>Say it instead of thumb-typing it.</strong> Mobaide records
         while you talk and turns the audio into text: with Mobaide Cloud at
         once, or privately on your own Windows, macOS or Linux machine. The
-        text waits in the command field for you to check. Nothing is sent
+        text waits in the message field for you to check. Nothing is sent
         until you send it.
       </p>
       <div class="cta">
@@ -160,7 +161,6 @@
           Private: the computer that runs your agent turns the speech into
           text itself, and neither the audio nor the text is stored anywhere.
           It needs a one-time download of about 0.7 GB.
-          The rest of this page describes it in detail.
         </p>
       </article>
 
@@ -184,9 +184,9 @@
         <span class="step-n">01</span>
         <h3>Tap the mic and talk</h3>
         <p>
-          In the command field on Android and iOS, or in the session toolbar in
-          the browser. A level meter shows it hears you; stop whenever you are
-          done.
+          The mic is beside the message field, in a chat or a terminal
+          session. A terminal in the browser has it in the toolbar. A level
+          meter shows it hears you.
         </p>
       </li>
       <li class="flow-node">
@@ -208,8 +208,8 @@
         <h3>Your computer transcribes</h3>
         <p>
           The agent runs NVIDIA's open Parakeet speech model on its own CPU and
-          turns the audio into text. Nothing outside your computer hears it. If
-          you turn on cleanup, the session's own AI agent then tidies the text.
+          turns the audio into text. Nothing outside your computer hears it. An
+          optional <a href="#cleanup">cleanup</a> then tidies the text.
         </p>
       </li>
       <li class="flow-node">
@@ -219,7 +219,7 @@
         <span class="step-n">04</span>
         <h3>You review, then send</h3>
         <p>
-          The text appears in the command field — in a review box in the
+          The text appears in the message field — in a review box in the
           browser. Fix a word if you need to; nothing reaches the agent until
           you send it.
         </p>
@@ -257,11 +257,11 @@
     <figure class="shot voice-shot-web">
       <div class="browser">
         <div class="browser-bar" aria-hidden="true"><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-dot"></span><span class="browser-url">app.mobaide.com</span></div>
-        <img src="/static/site/img/shot-web-voice.webp?v={{ asset_version }}" width="1600" height="838"
+        <img src="/static/site/img/shot-web-voice.webp?v={{ asset_version }}" width="1600" height="839"
              loading="lazy" decoding="async"
-             alt="The Mobaide web app recording a dictation over an Antigravity CLI session: a Recording dialog with the elapsed time, a level meter, Cancel and Stop, opened from the mic in the session toolbar.">
+             alt="The Mobaide web app recording a dictation over a coding agent session: a Recording dialog with the elapsed time, a level meter, Cancel and Stop.">
       </div>
-      <figcaption><strong>Browser.</strong> The mic in the session toolbar opens a recording dialog; the text then waits in a review box.</figcaption>
+      <figcaption><strong>Browser.</strong> The mic opens a recording dialog; the text then waits in a review box.</figcaption>
     </figure>
   </section>
 
@@ -279,15 +279,6 @@
       </article>
 
       <article class="card notch">
-        <h3>Nothing sent behind your back</h3>
-        <p>
-          A misheard word should never become a command. The transcript always
-          waits in the command field, so you read it, edit it, and send it
-          yourself.
-        </p>
-      </article>
-
-      <article class="card notch">
         <h3>No GPU, no fuss</h3>
         <p>
           Transcription runs on the CPU at below-normal priority, so it gives
@@ -297,67 +288,86 @@
       </article>
 
       <article class="card notch">
-        <h3>Speak your language</h3>
+        <h3>NVIDIA Parakeet, an open model</h3>
         <p>
-          Twenty-five languages, and the model works out which one you are
-          speaking — there is nothing to switch when you change language.
-        </p>
-      </article>
-
-      <article class="card notch">
-        <h3>Every session kind</h3>
-        <p>
-          The transcript is plain text in the command field, so it works for
-          Claude Code, Codex CLI, Antigravity CLI, OpenCode, GitHub Copilot CLI,
-          Cursor CLI, Junie CLI, Pi, a raw terminal and your own agent types alike.
-        </p>
-      </article>
-
-      <article class="card notch">
-        <h3>Off until you want it</h3>
-        <p>
-          Voice input is opt-in per computer. Nothing is recorded or downloaded
-          until you choose, the app shows the cost first, and you can remove
-          the download again at any time.
+          Speech to text runs on
+          <a href="https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3" rel="noopener">Parakeet TDT 0.6B v3</a>
+          (int8 ONNX) through the open-source sherpa-onnx runtime. The model is
+          released under CC BY 4.0; the apps show its license.
         </p>
       </article>
 
     </div>
   </section>
 
+  <section id="cleanup" class="section" data-reveal>
+    <h2 class="h-pixel">Clean up dictated text</h2>
+    <p class="section-lede">
+      Turn on <strong>Clean up dictated text</strong> in the voice input
+      settings, and the session's own AI agent removes filler words and false
+      starts and fixes punctuation and technical terms: “package dot json”
+      becomes “package.json”. It is for on-computer voice and off by default;
+      Mobaide Cloud already returns tidy text. Each agent uses a small or
+      default model:
+    </p>
+    <dl class="spec">
+      <div class="spec-row">
+        <dt>Claude Code</dt>
+        <dd>Claude Haiku: <code>claude -p --model haiku</code></dd>
+      </div>
+      <div class="spec-row">
+        <dt>Codex CLI</dt>
+        <dd>The newest GPT Luna, such as <code>gpt-6-luna</code>, with <code>codex exec</code></dd>
+      </div>
+      <div class="spec-row">
+        <dt>Antigravity CLI</dt>
+        <dd>A Gemini model on low thinking, such as <code>gemini-4-hydrogen-low</code>. On a Google login, Google may treat this cleanup as outside its Antigravity terms. Google can then suspend your Antigravity access, but not your Google account. A Gemini API key avoids this risk: add one in this computer's settings under Antigravity and turn on <strong>Voice cleanup</strong>.</dd>
+      </div>
+      <div class="spec-row">
+        <dt>OpenCode</dt>
+        <dd>The small model of its default provider, else its default model</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Cursor, Junie</dt>
+        <dd>Auto in Cursor CLI, Junie Lite in Junie CLI</dd>
+      </div>
+      <div class="spec-row">
+        <dt>Copilot, Pi</dt>
+        <dd>The default model of GitHub Copilot CLI or Pi</dd>
+      </div>
+    </dl>
+    <p class="fineprint fineprint-after">
+      The cleanup runs under your own account and counts toward your usage. The
+      app tells you this before you turn it on. If a cleanup fails, you get the
+      text as heard.
+    </p>
+  </section>
+
   <section id="setup" class="section" data-reveal>
     <h2 class="h-pixel">Set it up</h2>
     <p class="section-lede">
-      Choose once for each computer. Mobaide Cloud works with any agent.
-      On-computer voice needs agent version 0.3.17 or later — agents update on
-      their own.
+      Choose once for each computer. Nothing is recorded or downloaded until
+      you do.
     </p>
     <div class="grid">
 
       <article class="card notch">
-        <h3>On Android</h3>
+        <h3>On Android, iPhone and iPad</h3>
         <ol class="card-steps">
-          <li>Open a session and tap the mic in the command field — or go to <strong>My Agents → ⋮ → Settings</strong>.</li>
+          <li>Open a session and tap the mic beside the message field.</li>
           <li>Keep <strong>Mobaide Cloud</strong>, or choose <strong>On this computer</strong> and check its download and memory cost. Tap <strong>Continue</strong>.</li>
           <li>Allow the microphone the first time you dictate.</li>
-        </ol>
-      </article>
-
-      <article class="card notch">
-        <h3>On iPhone and iPad</h3>
-        <ol class="card-steps">
-          <li>Open a session and tap the mic in the message field — or go to <strong>My Agents → ⋯ → Settings</strong>.</li>
-          <li>Keep <strong>Mobaide Cloud</strong>, or choose <strong>On this computer</strong> and check its download and memory cost. Tap <strong>Continue</strong>.</li>
-          <li>Allow the microphone the first time you dictate.</li>
+          <li>To change it later, go to <strong>My Agents → ⋮ → Settings</strong> (<strong>⋯</strong> on iPhone and iPad).</li>
         </ol>
       </article>
 
       <article class="card notch">
         <h3>In the browser</h3>
         <ol class="card-steps">
-          <li>At <a href="{{ app_origin }}/">app.mobaide.com</a>, open <strong>Agents</strong> and choose <strong>Voice input</strong> on your computer's card (it must be online).</li>
-          <li>Under <strong>Speech recognition</strong>, keep <strong>Mobaide Cloud</strong>, or choose <strong>On this computer</strong> and then <strong>Enable voice input</strong>.</li>
-          <li>In a session, press the mic in the toolbar and allow the microphone when the browser asks.</li>
+          <li>At <a href="{{ app_origin }}/">app.mobaide.com</a>, open a session and press the mic.</li>
+          <li>Keep <strong>Mobaide Cloud</strong>, or choose <strong>On this computer</strong>. Press <strong>Continue</strong>.</li>
+          <li>Allow the microphone when the browser asks.</li>
+          <li>To change it later, open <strong>Agents</strong> and choose <strong>Voice input</strong> on your computer's card (it must be online).</li>
         </ol>
       </article>
 
@@ -395,10 +405,6 @@
       <div class="spec-row">
         <dt>Recommended</dt>
         <dd>12 GB of memory, 4 CPU cores and 2 GB of free disk. On a smaller computer the app warns you first, and you can still turn it on.</dd>
-      </div>
-      <div class="spec-row">
-        <dt>Per dictation</dt>
-        <dd>Up to two minutes. Dictate again to add more.</dd>
       </div>
     </dl>
   </section>
@@ -476,18 +482,17 @@
     <h2 class="h-pixel">Where your voice goes</h2>
     <ul class="checklist">
       <li><span class="px-bullet"></span>The microphone records only while you dictate, and only with Mobaide on screen.</li>
-      <li><span class="px-bullet"></span><strong>On your own computer:</strong> going through the relay, the audio is TLS-encrypted on every hop and goes only to your own agent. The relay routes it in memory and keeps neither the audio nor the text.</li>
+      <li><span class="px-bullet"></span><span><strong>On your own computer:</strong> going through the relay, the audio is TLS-encrypted on every hop and goes only to your own agent. The relay routes it in memory and keeps neither the audio nor the text.</span></li>
       <li><span class="px-bullet"></span>Your agent holds the audio in memory until the text is ready, then drops it. It never logs or saves the audio or the text.</li>
       <li><span class="px-bullet"></span>The only extra downloads are the model and its runtime, once, from the Mobaide download mirror (Hugging Face as a fallback) and PyPI.</li>
-      <li><span class="px-bullet"></span><strong>Mobaide Cloud:</strong> the recording goes over TLS through the Mobaide server to Mobaide's own speech service. Both hold the audio only until the text is ready and never store it.</li>
+      <li><span class="px-bullet"></span><span><strong>Mobaide Cloud:</strong> the recording goes over TLS through the Mobaide server to Mobaide's own speech service. Both hold the audio only until the text is ready and never store it.</span></li>
       <li><span class="px-bullet"></span>The speech service keeps the recognised text for up to 14 days with your account's internal ID, only to find and stop abuse, and then deletes it. It is not used for advertising or to train models.</li>
       <li><span class="px-bullet"></span>No third-party speech service is involved, whichever you choose.</li>
-      <li><span class="px-bullet"></span>Transcript cleanup is for on-computer voice. It is optional and off until you turn it on. When it is on, your agent hands each transcript to the session's own AI agent on your computer, which cleans it up with its cheapest model under your own account — Claude Code uses Claude Haiku, Codex uses GPT Luna, Antigravity uses a Gemini model on low thinking, Junie uses Junie Lite and OpenCode uses the small model of its default provider (else its default model); GitHub Copilot, Cursor and Pi use their default model. The text then goes to that agent's provider, like the prompts you send, and counts toward your usage. Mobaide still stores none of it. Antigravity on a Google login: Google may treat this cleanup as outside its Antigravity terms. Google can then suspend your Antigravity access, but not your Google account. A Gemini API key avoids this risk: add one in this computer's settings under Antigravity and turn on Voice cleanup.</li>
+      <li><span class="px-bullet"></span><span><strong>Transcript cleanup</strong>, if you <a href="#cleanup">turn it on</a>, sends the text to your AI agent's provider, like the prompts you send. Mobaide stores none of it.</span></li>
     </ul>
     <p class="fineprint">
       The <a href="/privacy.html">privacy policy</a> describes voice input in
-      full. The on-computer model is NVIDIA Parakeet TDT 0.6B v3, released under CC BY 4.0;
-      the apps show its license in the voice input settings.
+      full.
     </p>
   </section>
 
@@ -506,7 +511,7 @@
       <details>
         <summary>Will it send my prompt by itself?</summary>
         <p>
-          No. The transcript always waits in the command field — or in the
+          No. The transcript always waits in the message field — or in the
           browser's review box — until you send it. In the browser you can tick
           <strong>Insert dictated text directly</strong> to skip the review box;
           the text still lands in the session's input without pressing Enter.
@@ -514,22 +519,14 @@
       </details>
 
       <details>
-        <summary>Can it tidy up what I said?</summary>
+        <summary>Does it work with an API key?</summary>
         <p>
-          Mobaide Cloud already returns tidy text. For on-computer voice, yes,
-          if you want it to. Turn on <strong>Clean up dictated text</strong>
-          in the voice input settings, and the session's own AI agent removes
-          filler words and false starts and fixes punctuation and technical
-          terms before the text appears. It uses your own AI agent with its
-          cheapest model — Claude Haiku in Claude Code, GPT Luna in Codex,
-          a Gemini model on low thinking in Antigravity, Junie Lite in Junie, the small model
-          of its default provider in OpenCode (else its default model); GitHub Copilot, Cursor
-          and Pi use their default model — under your account, so the text goes to
-          that agent's provider and counts toward your usage. The app tells you
-          this before you turn it on. If a cleanup fails, you get the text as
-          heard.
+          Yes. Dictation does not use your agent's account, so it works with a
+          subscription, an API key or any other sign-in. Only the optional
+          cleanup uses that account.
         </p>
       </details>
+
       <details>
         <summary>How long can I talk?</summary>
         <p>
@@ -556,18 +553,17 @@
           The agent must be online. If you chose <strong>Hide the mic for this
           agent</strong>, turn it back on in the agent's voice input settings.
           Where Mobaide Cloud is not offered to your account, the mic also
-          needs an agent at version 0.3.17 or later (it updates itself) on a
-          computer the voice model can run on.
+          needs a computer the voice model can run on.
         </p>
       </details>
 
       <details>
         <summary>Can I still use my keyboard's dictation?</summary>
         <p>
-          Yes. The command field is an ordinary text field, so your phone's
+          Yes. The message field is an ordinary text field, so your phone's
           keyboard dictation keeps working. Mobaide's on-computer voice is the
           option that keeps your audio between your device and your own
-          computer, and voice input works the same way in a desktop browser.
+          computer.
         </p>
       </details>
 

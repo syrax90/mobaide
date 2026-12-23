@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.24](https://github.com/syrax90/mobaide/compare/ios-v1.1.23...ios-v1.1.24) (2026-12-22)
+
+
+### Features
+
+* **agent,android,ios,web:** add a Refresh button to the base branch picker ([#1193](https://github.com/syrax90/mobaide/issues/1193)) ([b858a8a](https://github.com/syrax90/mobaide/commit/b858a8a3e8a20f54d0a7484f6e515a3df21b137e))
+* **agent,server,android,ios,web:** run Claude Code Mode in chat sessions ([#1192](https://github.com/syrax90/mobaide/issues/1192)) ([4908b58](https://github.com/syrax90/mobaide/commit/4908b58ba5d4f48334c37a04e78287b44a6cf8be))
+
+
+### Bug Fixes
+
+* **agent:** start Claude chats on Windows when npm installed Claude Code ([#1222](https://github.com/syrax90/mobaide/issues/1222)) ([bd30054](https://github.com/syrax90/mobaide/commit/bd3005410704f3ea695f5e1c898c26e9ed3a3a92))
+
 ## [1.1.23](https://github.com/syrax90/mobaide/compare/ios-v1.1.22...ios-v1.1.23) (2026-12-19)
 
 

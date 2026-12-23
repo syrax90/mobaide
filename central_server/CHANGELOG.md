@@ -1,5 +1,25 @@
 # central_server Changelog
 
+## [0.2.48](https://github.com/syrax90/mobaide/compare/server-v0.2.47...server-v0.2.48) (2026-12-23)
+
+
+### Features
+
+* **server:** update the website for current features ([#1238](https://github.com/syrax90/mobaide/issues/1238)) ([6ac8186](https://github.com/syrax90/mobaide/commit/6ac8186ff98c3b835699ad82be161d7c856c47e5))
+
+## [0.2.47](https://github.com/syrax90/mobaide/compare/server-v0.2.46...server-v0.2.47) (2026-12-22)
+
+
+### Features
+
+* **agent,server,android,ios,web:** run Claude Code Mode in chat sessions ([#1192](https://github.com/syrax90/mobaide/issues/1192)) ([4908b58](https://github.com/syrax90/mobaide/commit/4908b58ba5d4f48334c37a04e78287b44a6cf8be))
+
+
+### Bug Fixes
+
+* **agent:** stop asking before read-only shell commands in Copilot chats ([#1221](https://github.com/syrax90/mobaide/issues/1221)) ([43f663d](https://github.com/syrax90/mobaide/commit/43f663dcf48b702422ee99407363278956ab3c76))
+* **server:** drop the old tunnel on re-register and fail its proxied requests at once ([#1183](https://github.com/syrax90/mobaide/issues/1183)) ([d7f5049](https://github.com/syrax90/mobaide/commit/d7f5049791ee6f094256c1a4aa30359fcd516ae1))
+
 ## [0.2.46](https://github.com/syrax90/mobaide/compare/server-v0.2.45...server-v0.2.46) (2026-12-19)
 
 

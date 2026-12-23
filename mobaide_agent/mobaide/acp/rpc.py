@@ -39,6 +39,8 @@ ERR_INVALID_PARAMS = -32602
 ERR_INTERNAL = -32603
 ERR_AUTH_REQUIRED = -32000
 ERR_NOT_FOUND = -32002
+# ACP "Quotas and limits" RFD: an exhausted allowance refused the request.
+ERR_QUOTA_EXCEEDED = -32003
 ERR_CANCELLED = -32800
 CANCEL_REQUEST_METHOD = "$/cancel_request"
 

@@ -1818,11 +1818,36 @@ h1 {
   margin-bottom: 0;
 }
 
-/* Short tokens such as auto-scan: a break at the hyphen reads as two words. */
+/* Flags and short tokens such as --allow-all: a break at the hyphen reads as
+   two words. Not an inline block: that lets a line end between a bracket and
+   its token. */
+.faq p code,
+.card p code,
+.spec dd code,
+.fineprint code,
+.lede code,
 .flow-node p code,
-.scan-step p code,
-.scan-cards p code {
+.scan-step p code {
   white-space: nowrap;
+}
+
+/* A whole command, or a token wider than a phone line. */
+.faq p .code-long,
+.card p .code-long,
+.fineprint .code-long {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 359px) {
+  .faq p code,
+  .card p code,
+  .spec dd code,
+  .fineprint code,
+  .scan-step p code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 /* The crops are 2x captures of a 562px-wide column, so this cap shows their
@@ -2021,6 +2046,16 @@ h1 {
   .lede {
     max-width: none;
   }
+
+  /* Keeps the landing header, with six links, on one row on a tablet. */
+  .site-nav {
+    gap: 10px;
+    letter-spacing: 0.04em;
+  }
+
+  .brand-mark {
+    width: 128px;
+  }
 }
 
 @media (max-width: 560px) {
@@ -2047,10 +2082,6 @@ h1 {
 
   .hero-agent .cta {
     gap: 8px 12px;
-  }
-
-  .brand-mark {
-    width: 128px;
   }
 
   /* Fits the ~42-character transcript into a 320px viewport without needing

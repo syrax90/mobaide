@@ -31,7 +31,7 @@ import sys
 import threading
 from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -65,7 +65,11 @@ from mobaide.acp.install import AdapterInstallError
 from mobaide.acp.presence import ConversationPresence
 from mobaide.acp.rpc import AcpConnection, AcpRpcError
 from mobaide.acp.session import ChatSession
-from mobaide.acp.wake import COPILOT_CLIENT_META, OPENCODE_CLIENT_META
+from mobaide.acp.wake import (
+    COPILOT_CLIENT_META,
+    COPILOT_USER_CLIENT_META,
+    OPENCODE_CLIENT_META,
+)
 from mobaide.core.antigravity_auth import GEMINI_AUTH_METHOD, GEMINI_KEY_ENV, AcpKeyAuth
 from mobaide.core.attention_dedupe import SharedTurnDedupe, real_cwd
 from mobaide.core.attention_gate import AttentionGate, HookKind
@@ -1243,6 +1247,54 @@ class TestUsageLimitWait:
         assert self._wait(m) is None
         assert m.state["queue"] == []
 
+    @pytest.mark.parametrize(
+        ("flavor", "error_text"),
+        [("codex", "You've hit your usage limit."), ("opencode", "Usage limit reached.")],
+    )
+    async def test_a_codex_or_opencode_limit_shows_the_error_and_waits_for_its_reset(
+        self, open_chat, monkeypatch, flavor, error_text
+    ):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_LIMIT_RESET", "3600")
+        m = await open_chat(argv=fake_agent_argv(flavor))
+        sent_at = datetime.now(UTC)
+        await m.command("prompt", text="usagelimit")
+        await m.until(lambda: self._wait(m) is not None and m.status == "ready")
+
+        wait = self._wait(m)
+        assert m.state["queue"] == [
+            {"id": wait["queue_id"], "text": session_mod.AUTO_CONTINUE_PROMPT, "images": 0}
+        ]
+        assert wait["limit_type"] is None
+        resets_at = datetime.fromisoformat(wait["resets_at"])
+        continues_at = datetime.fromisoformat(wait["continues_at"])
+        assert timedelta(minutes=59) < resets_at - sent_at < timedelta(minutes=62)
+        assert continues_at - resets_at == timedelta(seconds=session_mod.LIMIT_WAIT_MARGIN)
+        assert any(error_text in text for text in m.texts("error"))
+        assert "turn_failed" not in m.attention
+
+        assert (await m.command("dequeue", queue_id=wait["queue_id"]))["ok"] is True
+        await m.until(lambda: self._wait(m) is None)
+        assert m.state["queue"] == []
+
+    @pytest.mark.parametrize("flavor", ["codex", "opencode"])
+    async def test_a_codex_or_opencode_chat_continues_at_most_three_times(
+        self, open_chat, monkeypatch, flavor
+    ):
+        monkeypatch.setattr(session_mod, "LIMIT_WAIT_MARGIN", 0.0)
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_LIMIT_RESET", "0")
+        m = await open_chat(argv=fake_agent_argv(flavor))
+
+        await m.command("prompt", text="usagelimit")
+        await m.until(_turn_done(m, f"You said: {session_mod.AUTO_CONTINUE_PROMPT}"))
+        assert m.texts("user") == ["usagelimit", session_mod.AUTO_CONTINUE_PROMPT]
+        assert "turn_failed" not in m.attention
+
+        await m.command("prompt", text="usagelimit 9")
+        await m.until(lambda: "turn_failed" in m.attention and m.status == "ready")
+        assert m.texts("user")[2:] == ["usagelimit 9"] + [session_mod.AUTO_CONTINUE_PROMPT] * 3
+        assert self._wait(m) is None
+        assert m.state["queue"] == []
+
     @pytest.mark.parametrize("op", ["dequeue", "new_conversation", "clear", "agent_exit"])
     async def test_the_wait_ends_with_the_conversation_or_on_request(self, open_chat, op):
         m = await open_chat()
@@ -1313,6 +1365,70 @@ class TestUsageLimitWait:
 )
 def test_usage_limit_reset_reads_the_adapter_error_data(data, expected):
     exc = AcpRpcError(-32603, "You've hit your session limit", data)
+    assert session_mod._usage_limit_reset(exc) == expected
+
+
+def test_usage_limit_reset_keeps_the_claude_limit_type_under_the_standard_code():
+    data = {
+        "errorKind": "rate_limit",
+        "rateLimit": {"rateLimitType": "five_hour", "resetsAt": 1_800_000_000},
+        "resetsAt": "2027-01-15T09:00:00Z",
+    }
+    exc = AcpRpcError(-32003, "You've hit your session limit", data)
+    assert session_mod._usage_limit_reset(exc) == (1_800_000_000.0, "five_hour")
+
+
+@pytest.mark.parametrize(
+    ("code", "data", "expected"),
+    [
+        (-32003, {"resetsAt": "2027-01-15T08:00:00.000Z", "poolId": "codex"}, 1_800_000_000.0),
+        (-32003, {"resetsAt": "2027-01-15T10:00:00+02:00"}, 1_800_000_000.0),
+        (-32003, {"poolId": "codex"}, None),
+        (-32003, {"resetsAt": None}, None),
+        (-32003, {"resetsAt": "2027-01-15T08:00:00"}, None),
+        (-32003, {"resetsAt": "2027-01-15"}, None),
+        (-32003, {"resetsAt": "2027-01-15T08:00:00Z" + " " * 60}, None),
+        (-32003, {"resetsAt": "in two hours"}, None),
+        (-32603, {"resetsAt": "2027-01-15T08:00:00Z"}, None),
+        (-32603, {"codexErrorInfo": "usageLimitExceeded"}, None),
+    ],
+    ids=[
+        "utc", "offset", "absent", "null", "no-timezone", "date-only", "too-long",
+        "not-a-time", "other-code", "codex-acp-2.13",
+    ],
+)
+def test_usage_limit_reset_reads_the_standard_quota_error(code, data, expected):
+    exc = AcpRpcError(code, "You've hit your usage limit", data)
+    assert session_mod._usage_limit_reset(exc) == (None if expected is None else (expected, None))
+
+
+@pytest.mark.parametrize("code", [-32603, -32003])
+@pytest.mark.parametrize(
+    ("data", "delay"),
+    [
+        ({"errorName": "provider.quota", "retryAfterMs": 90_000}, 90.0),
+        ({"errorName": "provider.quota", "retryAfterMs": 6 * 3_600_000}, 6 * 3600.0),
+        ({"errorName": "provider.quota", "retryAfterMs": 6 * 3_600_000 + 1}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": 10**400}, None),
+        ({"errorName": "provider.quota"}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": 0}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": -1}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": float("nan")}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": float("inf")}, None),
+        ({"errorName": "provider.quota", "retryAfterMs": True}, None),
+        ({"errorName": "provider.rate-limit", "retryAfterMs": 90_000}, None),
+    ],
+    ids=[
+        "delay", "maximum", "over-maximum", "huge", "absent", "zero", "negative", "nan",
+        "infinite", "bool", "rate-limit",
+    ],
+)
+def test_usage_limit_reset_adds_the_opencode_delay_to_the_arrival_time(
+    monkeypatch, code, data, delay
+):
+    monkeypatch.setattr(session_mod.time, "time", lambda: 1_800_000_000.0)
+    exc = AcpRpcError(code, "Usage limit reached", data)
+    expected = None if delay is None else (1_800_000_000.0 + delay, None)
     assert session_mod._usage_limit_reset(exc) == expected
 
 
@@ -3709,6 +3825,66 @@ class TestCopilotChat:
             for p in ev["item"]["content"]
         ]
         assert not any("shellId" in text for text in sent), sent
+
+    async def test_a_read_only_command_runs_unasked_in_a_chat_the_user_started(self, open_chat):
+        m = await open_chat(
+            argv=fake_agent_argv("copilot"), client_meta=COPILOT_USER_CLIENT_META
+        )
+
+        await m.command("prompt", text="readonly")
+        await m.until(_turn_done(m, "The working tree is clean."))
+
+        assert not _asked(m.frames)
+        assert "awaiting_permission" not in m.attention
+
+        # Copilot reads the opt-in once per process, so a restart sends it again.
+        await m.command("prompt", text="crash")
+        await m.until(lambda: m.status == "error")
+        assert (await m.command("restart"))["ok"] is True
+        await m.until(lambda: m.status == "ready")
+        answered = m.texts("agent").count("The working tree is clean.")
+        await m.command("prompt", text="readonly again")
+        await m.until(
+            lambda: m.status == "ready"
+            and m.texts("agent").count("The working tree is clean.") == answered + 1
+        )
+        assert not _asked(m.frames)
+
+        # A command that writes still asks.
+        await m.command("prompt", text="permission")
+        await m.until(lambda: bool(m.state.get("requests")))
+
+    async def test_a_read_only_command_asks_in_an_auto_scan_chat(self, open_chat):
+        m = await open_chat(argv=fake_agent_argv("copilot"), client_meta=COPILOT_CLIENT_META)
+
+        await m.command("prompt", text="readonly")
+        await m.until(lambda: "awaiting_permission" in m.attention and bool(m.state["requests"]))
+        [request] = m.state["requests"]
+        assert [o["id"] for o in request["options"]] == ["allow_once", "reject_once"]
+
+        await m.command("respond", request_id=request["id"], option_id="allow_once")
+        await m.until(_turn_done(m, "The working tree is clean."))
+
+    async def test_send_now_joins_a_turn_that_waits_on_a_background_shell(self, open_chat):
+        """A second prompt would make Copilot cancel the waiting one."""
+        m = await open_chat(
+            argv=fake_agent_argv("copilot"),
+            wakes_after_turn=True,
+            client_meta=COPILOT_USER_CLIENT_META,
+        )
+        await m.command("prompt", text="background")
+        await m.until(lambda: m.state.get("background") == "waiting")
+        queued = await m.command("prompt", text="also check the README")
+
+        steered = await m.command("steer", queue_id=queued["data"]["queue_id"])
+
+        assert steered["data"] == {"steered": True}
+        await m.until(lambda: m.status == "ready" and _says(m, "The background tests passed."))
+        assert _says(m, "(Noted mid-turn: also check the README)")
+        assert m.texts("user") == ["background", "also check the README"]
+        assert m.state["queue"] == []
+        # A cancelled turn would leave its mark in the timeline.
+        assert m.of_type("turn_end") == []
 
 
 class TestJunieChat:

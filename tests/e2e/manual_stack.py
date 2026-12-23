@@ -78,6 +78,7 @@ DEFAULT_AVD = "Mobaide-E2E"
 # quick-boot snapshots bring later boots down to seconds.
 EMULATOR_BOOT_TIMEOUT = 420.0
 DEFAULT_STOP_TIMEOUT = 90.0
+PROJECTS_EXAMPLE = '{"MyApp": {"path": "/path/to/my-app"}}'
 # Dropped into the state dir by `stop`; `up` polls for it. Windows has no
 # SIGTERM a second shell could send, so this is the cross-platform stop path.
 STOP_REQUEST_NAME = "stop.request"
@@ -4071,6 +4072,27 @@ def _add_ios_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def projects_seed(value: str) -> str:
+    """Check a ``--projects`` value here: the agent stops at boot on text that
+    is not JSON, and drops an entry with no path without a word."""
+    try:
+        seed = json.loads(value)
+    except ValueError:
+        seed = None
+    if not isinstance(seed, dict) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("path"), str)
+        for entry in seed.values()
+    ):
+        hint = (
+            '. In cmd and Windows PowerShell 5.1, write \\" for each double quote inside'
+            if os.name == "nt" else ""
+        )
+        raise argparse.ArgumentTypeError(
+            f"expected JSON such as {PROJECTS_EXAMPLE}, got {value!r}{hint}"
+        )
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="manual_stack.py",
@@ -4152,8 +4174,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "the READY banner)")
     up.add_argument("--agent-name", default=None,
                     help=f"agent display name (default {DEFAULT_AGENT_NAME})")
-    up.add_argument("--projects", default=None,
-                    help="optional PROJECTS seed for the agent (real workspace dirs)")
+    up.add_argument("--projects", default=None, type=projects_seed, metavar="JSON",
+                    help="optional workspaces for the agent, as JSON with real "
+                         f"folders: {PROJECTS_EXAMPLE}")
     up.add_argument("--reinstall", action="store_true",
                     help="re-run the editable pip installs before booting "
                          "(also in the WSL agent's venv with --wsl)")

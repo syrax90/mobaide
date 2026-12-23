@@ -46,8 +46,10 @@ from mobaide.core import (
     SessionKind,
     SessionManager,
 )
+from mobaide.acp.agents import ChatAgentUnavailableError
 from mobaide.acp.install import PROBE_POOL
 from mobaide.core.cli_launcher import CliLauncher, append_path_dir, probe_cli_available
+from mobaide.core.host_path import refresh_login_path
 from mobaide.core.opencode_launcher import INITIAL_PROMPT_MAX
 from mobaide.core.terminal_size import TerminalSizeMemory
 from mobaide.core.workspaces_config import AUTO_SCAN_OPTION_FIELDS
@@ -92,6 +94,14 @@ logger = get_logger(__name__)
 # ``(agent kind, folder, launch env)`` → the trust record that agent's
 # terminal app reads for the folder, or ``None``.
 FolderTrustFactory = Callable[[str, str, Mapping[str, str]], Any]
+
+
+async def _check_chat_ready(session_manager: Any, cli: str) -> None:
+    """Raise ``ChatAgentUnavailableError`` when a chat of ``cli`` is known not
+    to start on this PC."""
+    spec = getattr(session_manager, "chat_agents", {}).get(cli)
+    if spec is not None:
+        await asyncio.get_running_loop().run_in_executor(PROBE_POOL, spec.check_ready)
 
 
 class AutoScanAlreadyRunning(Exception):
@@ -195,8 +205,9 @@ def _agent_options(cli: str, options: Mapping[str, object] | None, prompt: str):
     values = {key: value for key, value in chosen.items() if key in allowed}
     if "add_dirs" in values:
         values["add_dirs"] = tuple(values["add_dirs"])  # type: ignore[arg-type]
-    if option_type is AntigravityOptions:
-        # The Gemini API key's ``auto_scan`` switch picks the login.
+    if option_type in (AntigravityOptions, CopilotOptions):
+        # Antigravity: the Gemini API key's ``auto_scan`` switch picks the
+        # login. Copilot: read-only shell commands are not auto-approved.
         values["auto_scan"] = True
     return option_type(**values, initial_prompt=prompt)
 
@@ -591,6 +602,13 @@ class AutoScanInstance:
                     )
                     self._emit_error(f"Aborting scan cycle: {exc}")
                     break
+                except ChatAgentUnavailableError as exc:
+                    logger.error(
+                        "autoscan.aborting_cycle reason=chat_unavailable cli=%s workspace=%s",
+                        self._cli, self._workspace_name,
+                    )
+                    self._emit_error(f"Aborting scan cycle: {exc}")
+                    break
                 processed_count += 1
                 self._issues_processed += 1
         else:
@@ -640,6 +658,11 @@ class AutoScanInstance:
             ensure_auth = getattr(launcher, "ensure_auth", None)
             if ensure_auth is not None:
                 await ensure_auth(self._launch_workspace())
+            if self._ui == "chat":
+                await _check_chat_ready(self._session_manager, self._cli)
+        except ChatAgentUnavailableError as exc:
+            self._emit_issue(issue, "session_spawn", "failed", error=str(exc))
+            raise
         except CliBinaryNotFoundError:
             error = f"{self._cli_name} is not installed"
             self._emit_issue(issue, "session_spawn", "failed", error=error)
@@ -850,6 +873,7 @@ class AutoScanInstance:
         )
 
         self._emit_issue(issue, "worktree_create", "started")
+        await refresh_login_path()
         try:
             spec = await self._launcher.build(workspace, opts, session_id=session_id)
         except WorktreeCreationError as exc:
@@ -922,6 +946,7 @@ class AutoScanInstance:
         if cwd is None:
             return
 
+        await refresh_login_path()
         try:
             options = _agent_options(self._cli, self._agent_options, prompt)
             spec = await launcher.build(
@@ -1521,6 +1546,11 @@ class AutoScanSessionManager:
                 f"The chat view is not available for {name} on this PC. "
                 "Choose the terminal."
             )
+        if ui == "chat":
+            try:
+                await _check_chat_ready(self._session_manager, cli)
+            except ChatAgentUnavailableError as exc:
+                raise AutoScanSourceError(str(exc)) from exc
         # Claude's absence surfaces per issue, as it always has.
         if cli == "claude":
             return

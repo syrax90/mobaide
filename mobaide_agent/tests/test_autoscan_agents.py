@@ -16,6 +16,7 @@ from typing import cast
 
 import pytest
 
+from mobaide.acp.agents import ChatAgentUnavailableError
 from mobaide.core import SessionKind, SessionManager, WorkspacesStore
 from mobaide.core.models import SessionInfo, SessionState
 from mobaide.core import claude_launcher, codex_launcher, hook_settings, junie_launcher, pi_launcher
@@ -511,6 +512,37 @@ async def test_an_agent_that_cannot_run_ends_the_cycle_before_any_issue_is_taken
     assert worktrees.created == []
     assert sessions.configs == []
     assert _issue_events(inst) == [("#1", "session_spawn", "failed")]
+
+
+class _BrokenChatAgent:
+    def check_ready(self) -> None:
+        raise ChatAgentUnavailableError("claude", "claude.cmd is a batch file")
+
+
+@pytest.mark.parametrize(("ui", "taken"), [("chat", []), ("terminal", ["1", "2"])])
+async def test_a_chat_that_cannot_start_ends_the_cycle_before_any_issue_is_taken(
+    tmp_path, ui, taken,
+):
+    source = _FakeSource([_issue(1, "First"), _issue(2, "Second")])
+    worktrees = _FakeWorktrees(tmp_path / "worktrees")
+    inst, _, sessions = _instance(
+        tmp_path, cli="claude", launcher=ClaudeLauncher(worktree_mgr=worktrees),
+        source=source, worktrees=worktrees, ui=ui,
+    )
+    sessions.chat_agents = {"claude": _BrokenChatAgent()}
+
+    await inst._scan_once()
+
+    # Only the chat view is broken: a terminal scan goes on.
+    assert source.claimed == taken
+    assert len(worktrees.created) == len(sessions.configs) == len(taken)
+    if ui == "chat":
+        assert _issue_events(inst) == [("#1", "session_spawn", "failed")]
+        errors = [
+            e["payload"]["line"] for e in inst.get_status()["recent_events"]
+            if e["type"] == "log" and e["payload"].get("level") == "error"
+        ]
+        assert errors == ["Aborting scan cycle: claude.cmd is a batch file"]
 
 
 @pytest.mark.parametrize(
@@ -1050,6 +1082,30 @@ async def test_a_chat_scan_opens_each_issue_in_the_chat_view_in_its_worktree(
     [item] = await inst.list_workitems()
     assert (item.id, item.worktree_path) == ("#7", worktree)
     assert _issue_events(inst)[-1] == ("#7", "session_spawn", "ok")
+
+
+@pytest.mark.parametrize(
+    ("agent_options", "allow_all"),
+    [
+        pytest.param(None, True, id="default-allow-all"),
+        pytest.param({"allow_all": False, "auto_scan": False}, False, id="allow-all-off"),
+    ],
+)
+async def test_a_copilot_chat_scan_is_marked_whatever_options_it_was_started_with(
+    tmp_path, agent_options, allow_all,
+):
+    """Without the mark, Copilot runs read-only shell commands unasked on
+    untrusted issue text."""
+    inst, _, sessions = _instance(
+        tmp_path, cli="copilot", launcher=CopilotLauncher(), source=_FakeSource([_issue()]),
+        agent_options=agent_options, ui="chat",
+    )
+
+    await inst._scan_once()
+
+    [config] = sessions.configs
+    assert config.copilot_options.auto_scan is True
+    assert config.copilot_options.allow_all is allow_all
 
 
 @pytest.mark.parametrize(
