@@ -49,6 +49,7 @@ from mobaide.core import (
 from mobaide.acp.agents import ChatAgentUnavailableError
 from mobaide.acp.install import PROBE_POOL
 from mobaide.core.cli_launcher import CliLauncher, append_path_dir, probe_cli_available
+from mobaide.core.host_path import refresh_login_path
 from mobaide.core.opencode_launcher import INITIAL_PROMPT_MAX
 from mobaide.core.terminal_size import TerminalSizeMemory
 from mobaide.core.workspaces_config import AUTO_SCAN_OPTION_FIELDS
@@ -872,6 +873,7 @@ class AutoScanInstance:
         )
 
         self._emit_issue(issue, "worktree_create", "started")
+        await refresh_login_path()
         try:
             spec = await self._launcher.build(workspace, opts, session_id=session_id)
         except WorktreeCreationError as exc:
@@ -944,6 +946,7 @@ class AutoScanInstance:
         if cwd is None:
             return
 
+        await refresh_login_path()
         try:
             options = _agent_options(self._cli, self._agent_options, prompt)
             spec = await launcher.build(

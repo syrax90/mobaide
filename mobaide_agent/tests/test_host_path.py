@@ -1,8 +1,10 @@
-"""Tests for ``core.host_path``: picking up PATH folders saved after start.
+"""Tests for ``core.host_path``: picking up PATH folders saved after start,
+and the login shell's PATH for sessions.
 
 The registry read is replaced by a fake saved PATH and only ``host_path``'s
 view of the platform is switched, so the real ``shutil.which`` runs natively
-and no test touches the registry or leaks a PATH change.
+and no test touches the registry or leaks a PATH change. The login shell is a
+script that stands in for the user's shell and profile.
 """
 from __future__ import annotations
 
@@ -14,7 +16,15 @@ from types import SimpleNamespace
 import pytest
 
 from mobaide.core import host_path
+from mobaide.core.claude_launcher import ClaudeLauncher, ClaudeOptions
 from mobaide.core.host_path import refresh_process_path, which_first
+from mobaide.core.models import SessionConfig, SessionKind
+from mobaide.core.pty_backend import FakePtyBackend
+from mobaide.core.session_manager import SessionManager
+from tests.conftest import skip_if_not_linux
+
+# Taken before the autouse fixture that keeps other tests off the real shell.
+_READ_LOGIN_SHELL_PATH = host_path._read_login_shell_path
 
 
 @pytest.fixture
@@ -146,3 +156,69 @@ class TestWhichFirst:
 
         assert which_first(("agy.exe",)) is None
         assert os.environ["PATH"] == before
+
+
+@skip_if_not_linux
+class TestLoginShellPath:
+
+    @pytest.fixture
+    def login_shell(self, monkeypatch, tmp_path):
+        """Install ``profile`` as the user's shell startup; returns the file
+        with one line for each time the shell ran."""
+        monkeypatch.setattr(host_path, "_read_login_shell_path", _READ_LOGIN_SHELL_PATH)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.delenv("MOBAIDE_ENV", raising=False)
+        runs = tmp_path / "runs"
+
+        def install(profile: str) -> Path:
+            shell = tmp_path / "zsh"
+            # Called as ``zsh -l -i -c <script>``.
+            shell.write_text(
+                f'#!/bin/sh\necho run >> "{runs}"\n{profile}\neval "$4"\n', encoding="utf-8"
+            )
+            shell.chmod(0o755)
+            monkeypatch.setenv("SHELL", str(shell))
+            return runs
+
+        return install
+
+    async def _session_path(self, session_id: str = "s1") -> list[str]:
+        """The PATH a new Claude Code terminal session starts with."""
+        manager = SessionManager(launcher=ClaudeLauncher(), backend_factory=FakePtyBackend)
+        try:
+            config = SessionConfig(
+                session_id=session_id,
+                command=[],
+                cwd=os.path.expanduser("~"),
+                kind=SessionKind.CLAUDE,
+                claude_options=ClaudeOptions(),
+            )
+            await manager.create_session(config)
+            assert config.env is not None
+            return config.env["PATH"].split(os.pathsep)
+        finally:
+            await manager.shutdown()
+
+    async def test_a_session_gets_the_login_shell_folders_before_the_agents_own(
+        self, login_shell, monkeypatch
+    ):
+        before = _set_path(monkeypatch, "/usr/bin", "/bin", "/service/bin")
+        login_shell(
+            'echo "Welcome back"\nPATH="/sdk/platform-tools:relative/bin::/bin:/usr/bin/"'
+        )
+
+        assert await self._session_path() == [
+            "/sdk/platform-tools", "/bin", "/usr/bin/", "/service/bin",
+        ]
+        assert os.environ["PATH"] == before
+
+    async def test_a_profile_that_hangs_is_stopped_and_not_asked_again_for_the_next_session(
+        self, login_shell, monkeypatch
+    ):
+        _set_path(monkeypatch, "/usr/bin", "/bin")
+        monkeypatch.setattr(host_path, "_LOGIN_SHELL_TIMEOUT", 0.3)
+        runs = login_shell("sleep 600")
+
+        assert await self._session_path("s1") == ["/usr/bin", "/bin"]
+        assert await self._session_path("s2") == ["/usr/bin", "/bin"]
+        assert runs.read_text(encoding="utf-8").count("run") == 1

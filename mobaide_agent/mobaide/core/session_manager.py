@@ -30,6 +30,7 @@ from .cli_launcher import CliLauncher, append_path_dir
 from .codex_launcher import CodexLauncher, CodexOptions
 from .copilot_launcher import CopilotLauncher, CopilotOptions
 from .cursor_launcher import CursorLauncher, CursorOptions
+from .host_path import refresh_login_path
 from .junie_launcher import JunieLauncher, JunieOptions
 from .models import (
     SessionConfig,
@@ -196,6 +197,8 @@ class SessionManager:
         # Checked before the launch step too: that step can create a worktree,
         # a branch and a hook settings file that a refusal would strand.
         self._check_session_limit()
+        if managed:
+            await refresh_login_path()
         try:
             if config.project_name is not None:
                 if managed:
@@ -282,6 +285,7 @@ class SessionManager:
             if config.cwd is None:
                 raise ValueError("cwd is required for a session without a workspace")
             target = AdHocLaunch(cwd=config.cwd)
+        await refresh_login_path()
         plan = await spec.prepare(target, options)
         if config.chat_initial_config is not None:
             # A fork goes on with the settings of the chat it came from.
