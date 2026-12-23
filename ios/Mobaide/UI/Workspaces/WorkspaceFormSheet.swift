@@ -221,7 +221,7 @@ private struct WorkspaceFormContent: View {
             )
         } header: {
             HStack {
-                PixelSectionHeader("Auto-scan filter")
+                Text("Auto-scan filter").sectionHeading()
                 Spacer()
                 Button {
                     Task { await model.refreshMetadata() }
@@ -230,6 +230,7 @@ private struct WorkspaceFormContent: View {
                         .foregroundStyle(colors.accent)
                 }
             }
+            .pixelPinnedHeader()
         }
         .pixelFormSection()
     }

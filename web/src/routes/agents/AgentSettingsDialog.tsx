@@ -2,22 +2,19 @@ import { useId } from 'react';
 import type { Agent } from '../../api/agentRepository';
 import { Modal } from '../../components/Modal';
 import { CheckboxField } from '../../components/form/CheckboxField';
-import {
-  KEEP_AWAKE_STATE,
-  type KeepAwakeStatus,
-  type PreviewsSettings,
-} from '../../protocol/dto/agentSettings';
-import { PREVIEW_TEXT, isSecureFirst } from '../../previews/previewText';
+import { KEEP_AWAKE_STATE, type KeepAwakeStatus } from '../../protocol/dto/agentSettings';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
+import { useAgentEncryption } from '../../securechannel/encryptionState';
 import { useVoiceReprobeOnline, voiceQueryFailed } from '../../voice/useVoiceStatus';
-import { AgentEncryptionDetails } from './AgentEncryption';
+import { AgentEncryptionDetails, encryptionLine } from './AgentEncryption';
+import { AgentSettingsSection } from './AgentSettingsSection';
 import { AntigravityKeySetting } from './AntigravityKeySetting';
+import { PreviewsSetting } from './PreviewsSetting';
 import {
   useAgentSettings,
   useAntigravityKeyCapability,
   useKeepAwakeCapability,
   useKeepAwakeSetting,
-  usePreviewsAllowedSetting,
   usePreviewsSettingCapability,
 } from './useKeepAwake';
 
@@ -26,12 +23,13 @@ interface AgentSettingsDialogProps {
   onClose: () => void;
 }
 
+const KEEP_AWAKE_TITLE = 'Keep awake';
+
 /** Android `KeepAwakeCopy` and iOS `KeepAwakeCopy` hold the same text. */
 export function keepAwakeHint(agentName: string): string {
   return (
-    `Stops ${agentName} from going to sleep while it is idle, so your sessions stay reachable. ` +
-    'The screen can still turn off, except on some Windows laptops on battery, ' +
-    'where it stays on and does not lock by itself. Closing a laptop lid still puts it to sleep.'
+    `Keeps your sessions reachable while ${agentName} is idle. ` +
+    'The screen can still turn off on most computers. Closing a laptop lid still puts it to sleep.'
   );
 }
 
@@ -48,6 +46,7 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   const supported = capability.data === true;
   const antigravityKey = useAntigravityKeyCapability(agent.agentId).data === true;
   const previewsSetting = usePreviewsSettingCapability(agent.agentId).data === true;
+  const encryption = useAgentEncryption(agent);
   const settings = useAgentSettings(agent.agentId, supported);
   const settingsFailed = supported && voiceQueryFailed(settings);
   // The capability probe is shared with voice input: the same re-probe when
@@ -83,14 +82,19 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
     const previews = settings.data.previews;
     body = (
       <>
+        {previewsSetting && previews !== undefined && (
+          <PreviewsSetting
+            agentId={agent.agentId}
+            agentName={agent.name}
+            status={previews}
+            encrypted={encryption.kind === 'encrypted'}
+          />
+        )}
         <KeepAwakeSetting
           agentId={agent.agentId}
           agentName={agent.name}
           status={settings.data.keep_awake}
         />
-        {previewsSetting && previews !== undefined && (
-          <PreviewsSetting agentId={agent.agentId} agentName={agent.name} status={previews} />
-        )}
         {antigravityKey && antigravity !== undefined && (
           <AntigravityKeySetting
             agentId={agent.agentId}
@@ -103,11 +107,15 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   }
 
   return (
-    <Modal labelledBy={titleId} onClose={onClose}>
+    <Modal labelledBy={titleId} onClose={onClose} className="agent-settings-dialog">
       <h2 id={titleId}>Settings · {agent.name}</h2>
       <div className="agent-settings">
+        {/* The details name their own region, and hold the approval dialog while a state loads. */}
+        <div className="agent-settings-section">
+          {encryptionLine(encryption) !== null && <h3 className="field-label">Encryption</h3>}
+          <AgentEncryptionDetails agent={agent} />
+        </div>
         {body}
-        <AgentEncryptionDetails agent={agent} />
       </div>
       <div className="button-row agent-settings-footer">
         <button type="button" className="button" onClick={onClose}>
@@ -144,7 +152,7 @@ function KeepAwakeSetting({
     note = { text: status.message, alert: false };
   }
   return (
-    <>
+    <AgentSettingsSection title={KEEP_AWAKE_TITLE}>
       <CheckboxField
         label={`Keep ${agentName} awake`}
         hint={keepAwakeHint(agentName)}
@@ -162,40 +170,6 @@ function KeepAwakeSetting({
           {note.text}
         </p>
       )}
-    </>
-  );
-}
-
-/** "Allow previews": the dev-server previews of this computer. Turning it off closes every preview. */
-function PreviewsSetting({
-  agentId,
-  agentName,
-  status,
-}: {
-  agentId: string;
-  agentName: string;
-  status: PreviewsSettings;
-}) {
-  const save = usePreviewsAllowedSetting(agentId);
-  const checked = save.isPending ? (save.variables ?? status.allowed) : status.allowed;
-  return (
-    <>
-      <CheckboxField
-        label={PREVIEW_TEXT.allowLabel}
-        hint={PREVIEW_TEXT.allowHint(agentName)}
-        checked={checked}
-        disabled={save.isPending}
-        onChange={(on) => {
-          save.mutate(on);
-        }}
-      />
-      {save.isError && (
-        <p className="agent-settings-error" role="alert">
-          {isSecureFirst(save.error)
-            ? PREVIEW_TEXT.secureFirstSetting
-            : PREVIEW_TEXT.allowSaveFailed(agentName)}
-        </p>
-      )}
-    </>
+    </AgentSettingsSection>
   );
 }

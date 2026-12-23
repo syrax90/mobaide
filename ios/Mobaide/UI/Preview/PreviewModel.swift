@@ -201,7 +201,10 @@ final class PreviewModel {
             do {
                 try await repository.stop(grantId: grant.id)
             } catch {
-                fail(error, port: grant.port)
+                refusedUnencrypted = PreviewCopy.isSecureFirst(error)
+                self.error = refusedUnencrypted
+                    ? PreviewCopy.secureFirst
+                    : PreviewCopy.stopErrorText(error, port: grant.port)
             }
             stoppingGrant = nil
             await loadList()

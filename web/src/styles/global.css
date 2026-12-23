@@ -1068,6 +1068,8 @@ input[type='radio']:checked {
   display: flex;
   flex: 1;
   flex-direction: column;
+  /* A long session title is cut: it does not widen the page. */
+  min-width: 0;
   min-height: 0;
   background: var(--bg);
 }
@@ -4733,11 +4735,19 @@ body:has(dialog[open]) {
   justify-content: flex-end;
 }
 
-/* Agent settings dialog: one column of settings, laid out like the voice panel. */
+/* Agent settings dialog: one titled plate for each setting. */
+.agent-settings-dialog {
+  width: min(36rem, calc(100vw - 32px));
+}
+
 .agent-settings {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+.agent-settings-dialog .agent-settings {
+  gap: 1.25rem;
 }
 
 .agent-settings p {
@@ -4752,7 +4762,7 @@ body:has(dialog[open]) {
   justify-content: flex-end;
 }
 
-.agent-settings-section,
+.agent-settings-plate,
 .agent-settings-form,
 .agent-settings-group {
   display: flex;
@@ -4761,16 +4771,52 @@ body:has(dialog[open]) {
 }
 
 .agent-settings-section {
-  margin-top: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
 }
 
-.agent-settings-title {
+.agent-settings-section > h3 {
   margin: 0;
-  font-family: var(--font-chrome);
-  font-size: var(--pix-sm);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text);
+  font-weight: 400;
+}
+
+.agent-settings-plate {
+  padding: 1rem;
+  box-shadow: inset 0 0 0 2px var(--surface-2);
+}
+
+.agent-settings-group {
+  padding-top: 0.75rem;
+  border-top: 2px solid var(--surface-2);
+}
+
+.agent-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.agent-settings-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-settings-row-title {
+  font-weight: 600;
 }
 
 .agent-settings-group-title {

@@ -85,7 +85,7 @@ struct PreviewSheet: View {
     @ViewBuilder
     private func ready(candidates: [PreviewCandidate], grants: [PreviewGrant]) -> some View {
         let busy = model.openingPort != nil
-        PixelSectionHeader(PreviewCopy.detected)
+        Text(PreviewCopy.detected).sectionHeading()
         if candidates.isEmpty {
             hint(PreviewCopy.noCandidates)
         } else {
@@ -96,7 +96,7 @@ struct PreviewSheet: View {
                 }
             }
         }
-        PixelSectionHeader(PreviewCopy.openPreviews)
+        Text(PreviewCopy.openPreviews).sectionHeading()
         if grants.isEmpty {
             hint(PreviewCopy.noGrants)
         } else {
@@ -107,12 +107,12 @@ struct PreviewSheet: View {
                     Button(PreviewCopy.stop) { model.stop(grant) }
                         .buttonStyle(PixelButtonStyle(variant: .dangerGhost, size: .small))
                         .disabled(model.stoppingGrant != nil)
-                        .accessibilityLabel("Stop the preview of port \(grant.port)")
+                        .accessibilityLabel(PreviewCopy.stopLabel(grant.port))
                         .accessibilityIdentifier("preview_grant_stop_\(grant.id)")
                 }
             }
         }
-        PixelSectionHeader(PreviewCopy.anotherPort)
+        Text(PreviewCopy.anotherPort).sectionHeading()
         HStack(spacing: 8) {
             TextField("5173", text: $portText)
                 .keyboardType(.numberPad)

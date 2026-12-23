@@ -10,9 +10,8 @@ enum KeepAwakeCopy {
     static func label(_ agent: String) -> String { "Keep \(agent) awake" }
 
     static func hint(_ agent: String) -> String {
-        "Stops \(agent) from going to sleep while it is idle, so your sessions stay reachable. "
-            + "The screen can still turn off, except on some Windows laptops on battery, "
-            + "where it stays on and does not lock by itself. Closing a laptop lid still puts it to sleep."
+        "Keeps your sessions reachable while \(agent) is idle. "
+            + "The screen can still turn off on most computers. Closing a laptop lid still puts it to sleep."
     }
 
     static func checking(_ agent: String) -> String { "Checking \(agent)…" }

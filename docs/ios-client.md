@@ -764,9 +764,11 @@ same rules.
   `openURL` with `textView(_:primaryActionFor:defaultAction:)`.
   Foundation's Markdown parser does not turn a bare `http://[::1]:<port>`
   into a link.
-- **Allow previews.** `UI/Settings/PreviewsSettingSection.swift`, after keep
-  awake. `KeepAwakeModel.load()` probes `capabilities.agent_settings.previews`
-  with the other agent-settings capabilities.
+- **Agent settings.** `UI/Settings/PreviewsSettingSection.swift`: the "Allow
+  previews" switch and the open previews of the computer with **Stop**.
+  `KeepAwakeModel.load()` probes `capabilities.agent_settings.previews` with
+  the other agent-settings capabilities. A preview whose session is not in the
+  synced session list shows "Session closed".
 
 ## Layout
 

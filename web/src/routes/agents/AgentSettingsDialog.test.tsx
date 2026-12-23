@@ -5,6 +5,16 @@ import type { Agent } from '../../api/agentRepository';
 import { toApiError } from '../../api/errors';
 import { agentSettingsSchema, type AgentSettings } from '../../protocol/dto/agentSettings';
 import { agentVersionSchema, type AgentVersionInfo } from '../../protocol/dto/agentVersion';
+import {
+  previewGrantSchema,
+  type PreviewGrant,
+  type PreviewsResponse,
+} from '../../protocol/dto/previews';
+import { PREVIEW_TEXT } from '../../previews/previewText';
+import { applyAgentEvent } from '../../realtime/queryBridge';
+import { markSessionsSynced, resetSessionsSynced } from '../../realtime/__testing__/sessionsSynced';
+import { useSecureChannelStore } from '../../securechannel/runtime';
+import { queryKeys } from '../../lib/queryKeys';
 import { VOICE_UNREACHABLE_POLL_MS } from '../../voice/useVoiceStatus';
 import { AgentSettingsDialog } from './AgentSettingsDialog';
 
@@ -18,14 +28,20 @@ const agentApi = vi.hoisted(
     version: () => Promise<AgentVersionInfo>;
     settings: () => Promise<AgentSettings>;
     allowPreviews: (allowed: boolean) => Promise<AgentSettings>;
+    previews: () => Promise<PreviewsResponse>;
+    stopPreview: (grantId: string) => Promise<void>;
     probes: number;
     reads: number;
+    previewReads: number;
   } => ({
     version: () => Promise.reject(new Error('set by each test')),
     settings: () => Promise.reject(new Error('set by each test')),
     allowPreviews: () => Promise.reject(new Error('set by each test')),
+    previews: () => Promise.reject(new Error('set by each test')),
+    stopPreview: () => Promise.reject(new Error('set by each test')),
     probes: 0,
     reads: 0,
+    previewReads: 0,
   }),
 );
 
@@ -48,6 +64,11 @@ vi.mock('../../api/previewRepository', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/previewRepository')>()),
   setPreviewsAllowed: (_agentId: string, allowed: boolean): Promise<AgentSettings> =>
     agentApi.allowPreviews(allowed),
+  getPreviews: (): Promise<PreviewsResponse> => {
+    agentApi.previewReads += 1;
+    return agentApi.previews();
+  },
+  deletePreview: (_agentId: string, grantId: string): Promise<void> => agentApi.stopPreview(grantId),
 }));
 
 const AGENT: Agent = {
@@ -73,6 +94,24 @@ const WITH_KEEP_AWAKE = agentVersionSchema.parse({
 
 const OFF = agentSettingsSchema.parse({
   keep_awake: { enabled: false, state: 'off', message: null },
+});
+
+const WITH_PREVIEWS_SWITCH = agentVersionSchema.parse({
+  ...WITH_KEEP_AWAKE,
+  capabilities: { agent_settings: { keep_awake: true, previews: true } },
+});
+
+const ALLOWED = agentSettingsSchema.parse({
+  keep_awake: { enabled: false, state: 'off', message: null },
+  previews: { allowed: true },
+});
+
+/** `GET /api/previews` of a computer with these previews open. */
+const open = (grants: PreviewGrant[]): PreviewsResponse => ({
+  enabled: true,
+  reason: undefined,
+  grants,
+  candidates: [],
 });
 
 const UNREACHABLE = `Couldn’t reach ${AGENT.name}. Is it online?`;
@@ -103,12 +142,16 @@ beforeEach(() => {
   vi.useFakeTimers();
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   comeBack();
+  agentApi.previews = () => Promise.resolve(open([]));
   agentApi.probes = 0;
   agentApi.reads = 0;
+  agentApi.previewReads = 0;
 });
 
 afterEach(() => {
   cleanup();
+  resetSessionsSynced();
+  useSecureChannelStore.setState(useSecureChannelStore.getInitialState(), true);
   vi.useRealTimers();
 });
 
@@ -163,14 +206,6 @@ describe('AgentSettingsDialog for an agent that did not answer', () => {
 });
 
 describe('AgentSettingsDialog "Allow previews"', () => {
-  const WITH_PREVIEWS_SWITCH = agentVersionSchema.parse({
-    ...WITH_KEEP_AWAKE,
-    capabilities: { agent_settings: { keep_awake: true, previews: true } },
-  });
-  const ALLOWED = agentSettingsSchema.parse({
-    keep_awake: { enabled: false, state: 'off', message: null },
-    previews: { allowed: true },
-  });
   const ALLOW = 'Allow previews';
 
   it.each([
@@ -214,5 +249,144 @@ describe('AgentSettingsDialog "Allow previews"', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent(text);
     expect(screen.getByRole('checkbox', { name: ALLOW })).toBeChecked();
+  });
+});
+
+describe('AgentSettingsDialog open previews', () => {
+  const grant = (id: string, port: number, sessionId: string): PreviewGrant =>
+    previewGrantSchema.parse({
+      id,
+      port,
+      session_id: sessionId,
+      created_at: '2026-12-15T10:00:00Z',
+      last_used_at: null,
+      expires_at: '2026-12-16T10:00:00Z',
+    });
+  const OF_LIVE_SESSION = grant('g-live', 3000, 's-live');
+  const OF_CLOSED_SESSION = grant('g-orphan', 5173, 's-closed');
+  const LIVE_SESSION = {
+    session_id: 's-live',
+    state: 'running',
+    created_at: '2026-12-15T09:00:00Z',
+    kind: 'claude',
+    title: 'Fix the header',
+  };
+
+  /** The dialog with its list read: the capability, then the settings, then the previews. */
+  const show = async () => {
+    render(dialog(AGENT));
+    await advance(1);
+    await advance(1);
+    await advance(1);
+  };
+  /** An event of the agent's events channel. */
+  const push = async (type: string, payload: unknown) => {
+    act(() => {
+      applyAgentEvent(client, AGENT.agentId, JSON.stringify({ type, payload }));
+    });
+    await advance(1);
+  };
+  const stopButton = (port: number) =>
+    screen.queryByRole('button', { name: PREVIEW_TEXT.stopLabel(port) });
+  const row = (port: number) => stopButton(port)?.closest('li');
+
+  beforeEach(() => {
+    agentApi.version = () => Promise.resolve(WITH_PREVIEWS_SWITCH);
+    agentApi.settings = () => Promise.resolve(ALLOWED);
+    agentApi.previews = () => Promise.resolve(open([OF_LIVE_SESSION, OF_CLOSED_SESSION]));
+  });
+
+  it('stops the preview of a closed session, and keeps the others open', async () => {
+    let grants = [OF_LIVE_SESSION, OF_CLOSED_SESSION];
+    agentApi.previews = () => Promise.resolve(open(grants));
+    agentApi.stopPreview = (grantId) => {
+      grants = grants.filter((item) => item.id !== grantId);
+      return Promise.resolve();
+    };
+    markSessionsSynced(AGENT.agentId);
+    await show();
+    await push('sessions.changed', { sessions: [LIVE_SESSION] });
+    expect(row(3000)).toHaveTextContent(LIVE_SESSION.title);
+    expect(row(5173)).toHaveTextContent(PREVIEW_TEXT.sessionClosed);
+
+    fireEvent.click(stopButton(5173) as HTMLElement);
+    await advance(1);
+
+    expect(grants).toEqual([OF_LIVE_SESSION]);
+    expect(stopButton(5173)).toBeNull();
+    expect(stopButton(3000)).toBeEnabled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says that a session is closed only on the list of the connected agent', async () => {
+    // A list from before: the session of the preview started after it.
+    client.setQueryData(queryKeys.sessions(AGENT.agentId), []);
+    await show();
+    expect(row(3000)).not.toHaveTextContent(PREVIEW_TEXT.sessionClosed);
+
+    markSessionsSynced(AGENT.agentId);
+    await push('sessions.changed', { sessions: [LIVE_SESSION] });
+
+    expect(row(3000)).toHaveTextContent(LIVE_SESSION.title);
+    expect(row(5173)).toHaveTextContent(PREVIEW_TEXT.sessionClosed);
+  });
+
+  it('follows previews.changed without polling the agent', async () => {
+    await show();
+    await advance(60_000);
+    expect(agentApi.previewReads).toBe(1);
+
+    await push('previews.changed', { enabled: true, reason: null, grants: [OF_LIVE_SESSION] });
+    expect(stopButton(5173)).toBeNull();
+    expect(stopButton(3000)).toBeInTheDocument();
+
+    await push('previews.changed', { enabled: false, reason: 'previews_off', grants: [] });
+    expect(stopButton(3000)).toBeNull();
+    expect(agentApi.previewReads).toBe(1);
+  });
+
+  it.each([
+    ['secure_channel_required', 403, PREVIEW_TEXT.secureFirstSetting],
+    ['internal', 500, PREVIEW_TEXT.stopFailed(5173)],
+    // Closed already, from another device or by its time limit.
+    ['grant_not_found', 404, null],
+  ])('explains a Stop refused with %s', async (code, status, text) => {
+    agentApi.stopPreview = () =>
+      Promise.reject(toApiError(new Response(null, { status }), { detail: { code, message: 'No.' } }));
+    await show();
+
+    fireEvent.click(stopButton(5173) as HTMLElement);
+    await advance(1);
+
+    expect(screen.queryByRole('alert')?.textContent ?? null).toBe(text);
+    expect(stopButton(5173)).toBeEnabled();
+
+    // The error goes with its preview: a Stop whose answer was lost still closed it.
+    await push('previews.changed', { enabled: true, reason: null, grants: [OF_LIVE_SESSION] });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    ['secure_channel_required', []],
+    ['internal', [PREVIEW_TEXT.allowSaveFailed(AGENT.name), PREVIEW_TEXT.stopFailed(5173)]],
+  ])('keeps after this device is encrypted, of the refusals with %s: %j', async (code, kept) => {
+    const refuse = () =>
+      Promise.reject(toApiError(new Response(null, { status: 403 }), { detail: { code, message: 'No.' } }));
+    agentApi.allowPreviews = refuse;
+    agentApi.stopPreview = refuse;
+    await show();
+    fireEvent.click(screen.getByRole('checkbox', { name: PREVIEW_TEXT.allowLabel }));
+    fireEvent.click(stopButton(5173) as HTMLElement);
+    await advance(1);
+    expect(screen.getAllByRole('alert')).toHaveLength(2);
+
+    act(() => {
+      useSecureChannelStore.setState({
+        keys: 'ready',
+        pinned: new Map([[AGENT.agentId, 'fingerprint']]),
+      });
+    });
+
+    expect(screen.queryAllByRole('alert').map((alert) => alert.textContent)).toEqual(kept);
   });
 });

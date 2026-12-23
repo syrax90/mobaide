@@ -22,7 +22,7 @@ object PreviewCopy {
     const val NOTE =
         "Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them."
     const val OUTDATED = "Update Mobaide on the computer to use previews."
-    const val STRICT = "Previews are off while this computer is in strict mode."
+    const val STRICT = "Previews are off while “Encrypted devices only” is on for this computer."
     const val OFF = "Previews are turned off for this computer."
     const val OFF_ACTION = "Agent settings"
     const val RELAY_UNSUPPORTED = "This server does not offer previews."
@@ -37,16 +37,29 @@ object PreviewCopy {
     const val CANCEL = "Cancel"
     const val ALLOW_LABEL = "Allow previews"
     const val SETTING_TITLE = "Previews"
+    const val OPEN_HINT =
+        "A preview stays open after its session closes. It stops by itself after 2 hours without use, " +
+            "and at most 24 hours after you opened it."
+    const val SESSION_CLOSED = "Session closed"
 
     fun linkHint(port: Int) =
         "It points at port $port on the computer. Open preview shows that page through Mobaide; " +
             "Open link opens it on this device."
 
     fun allowHint(agentName: String) =
-        "Lets you open a dev server that runs on $agentName in a browser tab. Each preview still needs " +
-            "your tap for its port. Turning this off closes every preview."
+        "Lets you open a website that runs on $agentName, such as a dev server, in a browser tab. " +
+            "Turning this off stops every open preview."
 
     fun allowSaveFailed(agentName: String) = "Couldn’t save this setting on $agentName. Try again."
+
+    fun portName(port: Int) = "Port $port"
+
+    /** [time] is a relative time such as "5 min ago" or "Just now". */
+    fun opened(time: String) = "Opened ${time.replaceFirstChar { it.lowercase() }}"
+
+    fun stopLabel(port: Int) = "Stop the preview of port $port"
+
+    fun stopFailed(port: Int) = "Couldn’t stop the preview of port $port. Try again."
 
     const val SECURE_FIRST_TITLE = "Secure this device first"
     const val SECURE_FIRST =
@@ -55,7 +68,7 @@ object PreviewCopy {
     const val SECURED = "This device is encrypted now. Open the preview again."
     const val SECURE_FIRST_SETTING =
         "This computer already has a device with end-to-end encryption, so only encrypted devices can " +
-            "change this setting. Choose “Secure this computer” on this screen, then try again."
+            "change its previews. Choose “Secure this computer” on this screen, then try again."
 
     /** One short text for each refusal of the agent and the relay; the server's own message otherwise. */
     fun errorText(error: Throwable, port: Int?): String {
@@ -79,6 +92,10 @@ object PreviewCopy {
                 ?: "Couldn’t open the preview. Try again."
         }
     }
+
+    /** A Stop that failed; null when the preview was closed already, which is what the user asked for. */
+    fun stopErrorText(error: Throwable, port: Int): String? =
+        if (codeOf(detailOf(error)) == "grant_not_found") null else stopFailed(port)
 
     /** True when [error] is the agent's `secure_channel_required` refusal. */
     fun isSecureChannelRequired(error: Throwable): Boolean =

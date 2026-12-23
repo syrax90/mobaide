@@ -276,6 +276,27 @@ class PreviewViewModelTest {
     }
 
     @Test
+    fun stopRefused_namesThePort_butAPreviewThatIsClosedAlreadyIsNoError() = runTest {
+        snapshot.value = enabled(GRANT)
+        val vm = viewModel()
+        vm.openSheet()
+        runCurrent()
+        val cases = listOf(
+            IOException("offline") to PreviewCopy.stopFailed(GRANT.port),
+            ApiException(404, """{"detail":{"code":"grant_not_found","message":"This preview is already closed."}}""") to
+                null,
+        )
+
+        for ((refusal, text) in cases) {
+            coEvery { repository.stop(GRANT.id) } throws refusal
+            vm.stop(GRANT)
+            runCurrent()
+            assertEquals("$refusal", text, vm.uiState.value.error)
+            assertNull(vm.uiState.value.stoppingGrant)
+        }
+    }
+
+    @Test
     fun secureFirst_followsTheLastRefusal_ofAnOpenAStopAndAChatLink() = runTest {
         val unencrypted =
             ApiException(403, """{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}""")

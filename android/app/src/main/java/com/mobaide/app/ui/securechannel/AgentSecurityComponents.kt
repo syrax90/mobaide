@@ -53,6 +53,7 @@ import com.mobaide.app.ui.common.pixel.PixelAlertDialog
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
+import com.mobaide.app.ui.common.pixel.PixelSettingsSection
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -77,18 +78,7 @@ fun AgentSecurityLine(state: AgentSecurityState, modifier: Modifier = Modifier) 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(
-            imageVector = when {
-                state is AgentSecurityState.Encrypted -> Icons.Default.Lock
-                state.isFault -> Icons.Default.Warning
-                // The open lock means that plaintext is possible. A waiting approval sends none.
-                state is AgentSecurityState.ApprovalCarried -> Icons.Default.HourglassEmpty
-                else -> OpenLockIcon
-            },
-            contentDescription = null,
-            tint = color,
-            modifier = Modifier.size(14.dp),
-        )
+        StateIcon(state, Modifier.size(14.dp))
         Text(
             text = SecureChannelCopy.line(state),
             style = MaterialTheme.typography.labelSmall,
@@ -97,9 +87,26 @@ fun AgentSecurityLine(state: AgentSecurityState, modifier: Modifier = Modifier) 
     }
 }
 
+@Composable
+private fun StateIcon(state: AgentSecurityState, modifier: Modifier) {
+    Icon(
+        imageVector = when {
+            state is AgentSecurityState.Encrypted -> Icons.Default.Lock
+            state.isFault -> Icons.Default.Warning
+            // The open lock means that plaintext is possible. A waiting approval sends none.
+            state is AgentSecurityState.ApprovalCarried -> Icons.Default.HourglassEmpty
+            else -> OpenLockIcon
+        },
+        contentDescription = null,
+        tint = stateColor(state),
+        modifier = modifier,
+    )
+}
+
 /**
  * The action that a state offers, or nothing: "Secure this computer" opens the
- * steps, and "Try again" reads the key store again.
+ * steps, and "Try again" reads the key store again. [prominent] draws it as a
+ * button, for a place where it is the main action.
  */
 @Composable
 fun AgentSecurityAction(
@@ -107,6 +114,7 @@ fun AgentSecurityAction(
     onSecure: () -> Unit,
     onRetryKeys: () -> Unit,
     modifier: Modifier = Modifier,
+    prominent: Boolean = false,
 ) {
     when (state) {
         is AgentSecurityState.Encrypted,
@@ -114,10 +122,12 @@ fun AgentSecurityAction(
         is AgentSecurityState.BrowsersRefused,
         is AgentSecurityState.ApprovalCarried,
         -> Unit
-        AgentSecurityState.KeysUnreadable -> PixelTextButton(
+        AgentSecurityState.KeysUnreadable -> SecurityButton(
+            text = SecureChannelCopy.TRY_AGAIN,
             onClick = onRetryKeys,
+            prominent = prominent,
             modifier = modifier.testTag("agent_security_retry"),
-        ) { Text(SecureChannelCopy.TRY_AGAIN) }
+        )
         AgentSecurityState.NotEncrypted,
         AgentSecurityState.OtherAccount,
         AgentSecurityState.StrictMode,
@@ -126,10 +136,21 @@ fun AgentSecurityAction(
         is AgentSecurityState.ApprovalNeedsUpdate,
         is AgentSecurityState.ApprovalRefused,
         is AgentSecurityState.KeyChanged,
-        -> PixelTextButton(
+        -> SecurityButton(
+            text = SecureChannelCopy.SECURE_ACTION,
             onClick = onSecure,
+            prominent = prominent,
             modifier = modifier.testTag("agent_security_secure"),
-        ) { Text(SecureChannelCopy.SECURE_ACTION) }
+        )
+    }
+}
+
+@Composable
+private fun SecurityButton(text: String, onClick: () -> Unit, prominent: Boolean, modifier: Modifier = Modifier) {
+    if (prominent) {
+        PixelButton(text = text, onClick = onClick, style = PixelButtonStyle.Primary, modifier = modifier)
+    } else {
+        PixelTextButton(onClick = onClick, modifier = modifier) { Text(text) }
     }
 }
 
@@ -345,19 +366,19 @@ fun AgentSecuritySection(
     modifier: Modifier = Modifier,
 ) {
     if (state == null) return
-    Column(
-        modifier = modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .testTag("agent_security_section"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(text = SecureChannelCopy.SECTION_TITLE, style = MaterialTheme.typography.titleMedium)
-        Text(
-            text = SecureChannelCopy.line(state),
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            style = MaterialTheme.typography.bodyMedium,
-            color = stateColor(state),
-        )
+    PixelSettingsSection(title = SecureChannelCopy.SECTION_TITLE, modifier = modifier.testTag("agent_security_section")) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            StateIcon(state, Modifier.size(16.dp))
+            Text(
+                text = SecureChannelCopy.line(state),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodyMedium,
+                color = stateColor(state),
+            )
+        }
         when (state) {
             is AgentSecurityState.Encrypted -> Note(SecureChannelCopy.ENCRYPTED_DETAIL)
             AgentSecurityState.NotEncrypted,
@@ -400,7 +421,7 @@ fun AgentSecuritySection(
             else -> null
         }
         if (fingerprint != null) FingerprintDisclosure(fingerprint)
-        AgentSecurityAction(state = state, onSecure = onSecure, onRetryKeys = onRetryKeys)
+        AgentSecurityAction(state = state, onSecure = onSecure, onRetryKeys = onRetryKeys, prominent = true)
     }
 }
 

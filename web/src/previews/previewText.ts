@@ -18,7 +18,7 @@ export const PREVIEW_TEXT = {
   stop: 'Stop',
   note: 'Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them.',
   outdated: 'Update Mobaide on the computer to use previews.',
-  strict: 'Previews are off while this computer is in strict mode.',
+  strict: 'Previews are off while “Encrypted devices only” is on for this computer.',
   off: 'Previews are turned off for this computer.',
   offAction: 'Agent settings',
   secureFirstTitle: 'Secure this device first',
@@ -26,7 +26,7 @@ export const PREVIEW_TEXT = {
     'This computer already has a device with end-to-end encryption, so it opens previews only from encrypted devices. This device is not encrypted yet. Secure it once, then open the preview again.',
   secured: 'This device is encrypted now. Open the preview again.',
   secureFirstSetting:
-    'This computer already has a device with end-to-end encryption, so only encrypted devices can change this setting. Choose “Secure this computer” on this screen, then try again.',
+    'This computer already has a device with end-to-end encryption, so only encrypted devices can change its previews. Choose “Secure this computer” on this screen, then try again.',
   relayUnsupported: 'This server does not offer previews.',
   checking: 'Checking previews…',
   unreachable: 'Couldn’t reach the computer. Is it online?',
@@ -42,13 +42,26 @@ export const PREVIEW_TEXT = {
     `It points at port ${String(port)} on the computer. Open preview shows that page through Mobaide; Open link opens it on this device.`,
   allowLabel: 'Allow previews',
   allowHint: (agentName: string) =>
-    `Lets you open a dev server that runs on ${agentName} in a browser tab. Each preview still needs your tap for its port. Turning this off closes every preview.`,
+    `Lets you open a website that runs on ${agentName}, such as a dev server, in a browser tab. Turning this off stops every open preview.`,
   allowSaveFailed: (agentName: string) => `Couldn’t save this setting on ${agentName}. Try again.`,
+  settingTitle: 'Previews',
+  openHint:
+    'A preview stays open after its session closes. It stops by itself after 2 hours without use, and at most 24 hours after you opened it.',
+  portName: (port: number) => `Port ${String(port)}`,
+  sessionClosed: 'Session closed',
+  opened: (when: string) => `Opened ${when.charAt(0).toLowerCase()}${when.slice(1)}`,
+  stopLabel: (port: number) => `Stop the preview of port ${String(port)}`,
+  stopFailed: (port: number) => `Couldn’t stop the preview of port ${String(port)}. Try again.`,
 } as const;
 
 /** The computer has enrolled devices, and this one is not encrypted: the user must secure it first. */
 export function isSecureFirst(error: unknown): boolean {
   return previewErrorCode(error) === 'secure_channel_required';
+}
+
+/** A Stop that failed; null when the preview was closed already, which is what the user asked for. */
+export function previewStopErrorText(error: unknown, port: number): string | null {
+  return previewErrorCode(error) === 'grant_not_found' ? null : PREVIEW_TEXT.stopFailed(port);
 }
 
 /** One short text for each refusal of the agent and the relay; the server's own message otherwise. */

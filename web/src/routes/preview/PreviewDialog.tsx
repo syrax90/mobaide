@@ -4,7 +4,7 @@ import { deletePreview } from '../../api/previewRepository';
 import { Modal } from '../../components/Modal';
 import { queryKeys } from '../../lib/queryKeys';
 import { parsePreviewPort } from '../../previews/previewLink';
-import { PREVIEW_TEXT, isSecureFirst, previewErrorText } from '../../previews/previewText';
+import { PREVIEW_TEXT, isSecureFirst, previewStopErrorText } from '../../previews/previewText';
 import { PREVIEWS_OFF_REASON, type PreviewGrant } from '../../protocol/dto/previews';
 import { PreviewOpenStatus } from './PreviewOpenStatus';
 import { PreviewSecureFirst } from './PreviewSecureFirst';
@@ -50,6 +50,10 @@ export function PreviewDialog({
     },
     meta: { silent: true },
   });
+  const stopError =
+    stop.isError && !isSecureFirst(stop.error)
+      ? previewStopErrorText(stop.error, stop.variables.port)
+      : null;
   const busy = opener.state.status === 'opening';
   // An "update" answer may predate an agent update: each open asks again,
   // and shows Checking from the first paint until the answer comes.
@@ -177,7 +181,7 @@ export function PreviewDialog({
                     type="button"
                     className="button button-danger"
                     disabled={stop.isPending && stop.variables.id === grant.id}
-                    aria-label={`Stop the preview of port ${String(grant.port)}`}
+                    aria-label={PREVIEW_TEXT.stopLabel(grant.port)}
                     onClick={() => {
                       // One refusal at a time: a failed Open must not stay beside this one.
                       if (opener.state.status === 'error') opener.reset();
@@ -221,9 +225,9 @@ export function PreviewDialog({
           )}
         </form>
         {stop.isError && isSecureFirst(stop.error) && <PreviewSecureFirst agentId={agentId} />}
-        {stop.isError && !isSecureFirst(stop.error) && (
+        {stopError !== null && (
           <p className="agent-settings-error" role="alert">
-            {previewErrorText(stop.error, stop.variables.port)}
+            {stopError}
           </p>
         )}
         <PreviewOpenStatus agentId={agentId} state={opener.state} />

@@ -3,24 +3,17 @@ package com.mobaide.app.ui.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -30,9 +23,9 @@ import com.mobaide.app.ui.common.pixel.PixelAlertDialog
 import com.mobaide.app.ui.common.pixel.PixelBlinkCursor
 import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
-import com.mobaide.app.ui.common.pixel.PixelCheckbox
+import com.mobaide.app.ui.common.pixel.PixelCheckboxRow
+import com.mobaide.app.ui.common.pixel.PixelSettingsSection
 import com.mobaide.app.ui.common.pixel.PixelTextButton
-import com.mobaide.app.ui.common.pixel.pixelSwitchColors
 import com.mobaide.app.ui.securechannel.DeviceApprovalCopy
 import com.mobaide.app.ui.theme.MobaideTheme
 
@@ -59,18 +52,7 @@ fun ComputerDevicesSection(
 ) {
     // While the computer still takes plaintext, a removal and the browser switch stop only the encrypted way in.
     val strict = (state.content as? ComputerDevicesContent.Loaded)?.strictMode == true
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(16.dp)
-            .testTag("computer_devices"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = DeviceApprovalCopy.DEVICES_TITLE,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.semantics { heading() },
-        )
+    PixelSettingsSection(title = DeviceApprovalCopy.DEVICES_TITLE, modifier = modifier.testTag("computer_devices")) {
         when (val content = state.content) {
             ComputerDevicesContent.NotEncrypted -> Note(DeviceApprovalCopy.NOT_ENCRYPTED)
             ComputerDevicesContent.Offline -> Note(DeviceApprovalCopy.COMPUTER_OFFLINE)
@@ -91,8 +73,8 @@ fun ComputerDevicesSection(
                 content.devices.forEach { row ->
                     DeviceRow(row = row, enabled = !state.busy, onRemove = { onAskRemove(row) })
                 }
-                SettingSwitchRow(
-                    title = DeviceApprovalCopy.ALLOW_BROWSERS,
+                PixelCheckboxRow(
+                    label = DeviceApprovalCopy.ALLOW_BROWSERS,
                     hint = if (strict) {
                         DeviceApprovalCopy.ALLOW_BROWSERS_HINT
                     } else {
@@ -104,8 +86,8 @@ fun ComputerDevicesSection(
                     modifier = Modifier.testTag("computer_devices_allow_browsers"),
                 )
                 content.strictMode?.let { strict ->
-                    SettingSwitchRow(
-                        title = DeviceApprovalCopy.STRICT_MODE,
+                    PixelCheckboxRow(
+                        label = DeviceApprovalCopy.STRICT_MODE,
                         hint = DeviceApprovalCopy.STRICT_MODE_HINT,
                         checked = strict,
                         enabled = !state.busy,
@@ -251,29 +233,17 @@ private fun StrictModeDialog(
 
 @Composable
 private fun RefuseBrowsersRow(checked: Boolean, browsersEnrolled: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
-            .testTag("computer_devices_strict_refuse_browsers"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PixelCheckbox(checked = checked, onCheckedChange = null)
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(DeviceApprovalCopy.STRICT_REFUSE_BROWSERS, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                text = if (browsersEnrolled) {
-                    "${DeviceApprovalCopy.STRICT_REFUSE_BROWSERS_HINT} ${DeviceApprovalCopy.STRICT_BROWSERS_LOSE_ACCESS}"
-                } else {
-                    DeviceApprovalCopy.STRICT_REFUSE_BROWSERS_HINT
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
+    PixelCheckboxRow(
+        label = DeviceApprovalCopy.STRICT_REFUSE_BROWSERS,
+        hint = if (browsersEnrolled) {
+            "${DeviceApprovalCopy.STRICT_REFUSE_BROWSERS_HINT} ${DeviceApprovalCopy.STRICT_BROWSERS_LOSE_ACCESS}"
+        } else {
+            DeviceApprovalCopy.STRICT_REFUSE_BROWSERS_HINT
+        },
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = Modifier.testTag("computer_devices_strict_refuse_browsers"),
+    )
 }
 
 @Composable
@@ -323,34 +293,6 @@ private fun DeviceRow(row: ComputerDeviceRow, enabled: Boolean, onRemove: () -> 
         if (!row.isThisDevice) {
             PixelTextButton(onClick = onRemove, enabled = enabled) { Text(DeviceApprovalCopy.REMOVE) }
         }
-    }
-}
-
-@Composable
-private fun SettingSwitchRow(
-    title: String,
-    hint: String,
-    checked: Boolean,
-    enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                text = hint,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled, colors = pixelSwitchColors())
     }
 }
 

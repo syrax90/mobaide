@@ -1,28 +1,17 @@
 package com.mobaide.app.ui.settings
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.dp
 import com.mobaide.app.data.network.dto.KeepAwakeStatus
-import com.mobaide.app.ui.common.pixel.PixelCheckbox
+import com.mobaide.app.ui.common.pixel.PixelCheckboxRow
+import com.mobaide.app.ui.common.pixel.PixelSettingsSection
 import com.mobaide.app.ui.theme.MobaideTheme
 
 /** Web `AgentSettingsDialog.tsx` and iOS `KeepAwakeCopy` hold the same text. */
@@ -36,9 +25,8 @@ object KeepAwakeCopy {
     fun label(agentName: String) = "Keep $agentName awake"
 
     fun hint(agentName: String) =
-        "Stops $agentName from going to sleep while it is idle, so your sessions stay reachable. " +
-            "The screen can still turn off, except on some Windows laptops on battery, " +
-            "where it stays on and does not lock by itself. Closing a laptop lid still puts it to sleep."
+        "Keeps your sessions reachable while $agentName is idle. " +
+            "The screen can still turn off on most computers. Closing a laptop lid still puts it to sleep."
 
     fun checking(agentName: String) = "Checking $agentName…"
 
@@ -67,13 +55,7 @@ fun KeepAwakeSection(
     modifier: Modifier = Modifier,
 ) {
     val name = state.agentName
-    Column(
-        modifier = modifier
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .testTag("keep_awake_section"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(text = KeepAwakeCopy.TITLE, style = MaterialTheme.typography.titleMedium)
+    PixelSettingsSection(title = KeepAwakeCopy.TITLE, modifier = modifier.testTag("keep_awake_section")) {
         val status = state.status
         when {
             state.availability == KeepAwakeAvailability.NoAgent -> Note(KeepAwakeCopy.NO_AGENT)
@@ -96,25 +78,14 @@ private fun KeepAwakeRow(
     val unsupported = status.state == KeepAwakeStatus.STATE_UNSUPPORTED
     val checked = state.saving ?: status.enabled
     val enabled = state.saving == null && !(unsupported && !status.enabled)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onKeepAwakeChange)
-            .testTag("keep_awake_checkbox"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PixelCheckbox(checked = checked, onCheckedChange = null, enabled = enabled)
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(KeepAwakeCopy.label(name), style = MaterialTheme.typography.bodyMedium)
-            Text(
-                text = KeepAwakeCopy.hint(name),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
+    PixelCheckboxRow(
+        label = KeepAwakeCopy.label(name),
+        hint = KeepAwakeCopy.hint(name),
+        checked = checked,
+        enabled = enabled,
+        onCheckedChange = onKeepAwakeChange,
+        modifier = Modifier.testTag("keep_awake_checkbox"),
+    )
     when {
         state.saveFailed -> Note(KeepAwakeCopy.saveFailed(name), error = true)
         unsupported -> Note(KeepAwakeCopy.unsupported(name, status.message))

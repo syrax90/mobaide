@@ -329,7 +329,7 @@ private fun ReadyContent(
                     style = PixelButtonStyle.DangerOutline,
                     enabled = state.stoppingGrant == null,
                     modifier = Modifier
-                        .semantics { contentDescription = "Stop the preview of port ${grant.port}" }
+                        .semantics { contentDescription = PreviewCopy.stopLabel(grant.port) }
                         .testTag(previewGrantStopTag(grant.id)),
                 )
             }

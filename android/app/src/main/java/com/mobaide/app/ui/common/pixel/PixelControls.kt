@@ -6,7 +6,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
@@ -16,6 +19,7 @@ import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -73,6 +77,51 @@ fun PixelCheckbox(
                 .background(fill)
                 .pixelFrame(ring),
         )
+    }
+}
+
+/** The box of a [PixelCheckbox] or [PixelRadio] whose row is the touch target: as tall as the first line of its label. */
+val PixelRowControlSize = 20.dp
+
+/** A checkbox with its label and [hint], the whole row one target. */
+@Composable
+fun PixelCheckboxRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    hint: String? = null,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .heightIn(min = 48.dp)
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = if (hint == null) Alignment.CenterVertically else Alignment.Top,
+    ) {
+        PixelCheckbox(
+            checked = checked,
+            onCheckedChange = null,
+            modifier = Modifier.size(PixelRowControlSize),
+            enabled = enabled,
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            hint?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -185,16 +234,18 @@ private fun PixelControlsPreviewLight() {
 
 @Composable
 private fun PixelControlsPreviewContent() {
-    Row(
-        modifier = Modifier.padding(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PixelCheckbox(checked = true, onCheckedChange = {})
-        PixelCheckbox(checked = false, onCheckedChange = {})
-        PixelRadio(selected = true, onClick = {})
-        PixelRadio(selected = false, onClick = {})
-        PixelFab(onClick = {}) { PixelStatusDot(Color.White) }
+    Column(modifier = Modifier.padding(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PixelCheckbox(checked = true, onCheckedChange = {})
+            PixelCheckbox(checked = false, onCheckedChange = {})
+            PixelRadio(selected = true, onClick = {})
+            PixelRadio(selected = false, onClick = {})
+            PixelFab(onClick = {}) { PixelStatusDot(Color.White) }
+        }
+        PixelCheckboxRow(label = "Keep MacBook awake", hint = "One line of hint.", checked = true, onCheckedChange = {})
     }
 }
 
