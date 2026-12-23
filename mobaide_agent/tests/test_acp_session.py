@@ -75,6 +75,8 @@ from mobaide.core.attention_dedupe import SharedTurnDedupe, real_cwd
 from mobaide.core.attention_gate import AttentionGate, HookKind
 from mobaide.core.hook_settings import chat_hook_settings
 from mobaide.core.models import SessionConfig, SessionKind, SessionState
+from mobaide.core.session_manager import SessionManager
+from tests.conftest import skip_if_not_linux
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -2876,6 +2878,115 @@ def _notices(m: TimelineMirror) -> list[str]:
     return [n.get("title", "") for n in m.of_type("notice")]
 
 
+# Exits a moment after its input ends and logs that to argv[1]: an agent that
+# is killed first logs nothing.
+LATE_EXIT_AGENT = MINI_AGENT + r"""
+import time
+time.sleep(0.8)
+with open(sys.argv[1], "a", encoding="utf-8") as log:
+    log.write("exited\n")
+"""
+
+
+@pytest.fixture
+def late_exit(tmp_path, monkeypatch):
+    """The log and the plan of an agent that exits later than every grace of
+    the chat itself, but well inside the plan's ``min_close_grace``."""
+    monkeypatch.setattr(session_mod, "CLOSE_TIMEOUT", 0.2)
+    log = tmp_path / "exits.log"
+    plan = {"argv": [sys.executable, "-c", LATE_EXIT_AGENT, str(log)], "min_close_grace": 20.0}
+    return log, plan
+
+
+class TestMinCloseGrace:
+    """A Pi that is killed while it saves a renewed login loses the login."""
+
+    @pytest.mark.parametrize("path", ["stop", "restart", "new_conversation", "unanswered_cancel"])
+    async def test_the_agent_process_ends_on_its_own(self, open_chat, late_exit, monkeypatch, path):
+        monkeypatch.setattr(session_mod, "CANCEL_GRACE", 0.1)
+        log, plan = late_exit
+        if path == "restart":
+            # Restart takes only a chat that failed; this one has a live process.
+            plan["initial_config"] = [ConfigIntent("no-such-mode", category="mode", required=True)]
+        m = await open_chat(**plan)
+
+        if path == "stop":
+            await m.session.stop()
+        elif path == "unanswered_cancel":
+            await m.command("prompt", text="hang")
+            await m.until(lambda: "Working" in m.texts("agent"))
+            await m.command("cancel")
+            await m.until(lambda: m.status == "error")
+        else:
+            assert (await m.command(path))["ok"] is True
+
+        assert _methods(log) == ["exited"]
+
+    async def test_the_end_of_the_pc_agent_waits_for_every_chat(self, open_chat, late_exit):
+        log, plan = late_exit
+        manager = SessionManager()
+        # A log each: on Windows two appends at the same moment lose one.
+        logs = [log.with_name(f"exits-{i}.log") for i in range(2)]
+        for own_log in logs:
+            m = await open_chat(**{**plan, "argv": [*plan["argv"][:-1], str(own_log)]})
+            manager._sessions[m.session.session_id] = m.session
+
+        await manager.stop_all()
+
+        assert [_methods(own_log) for own_log in logs] == [["exited"], ["exited"]]
+
+    async def test_the_end_of_the_pc_agent_waits_for_a_stop_that_already_runs(
+        self, open_chat, late_exit
+    ):
+        """The stopped chat has left the session list by then."""
+        log, plan = late_exit
+        manager = SessionManager()
+        m = await open_chat(**plan)
+        manager._sessions[m.session.session_id] = m.session
+        stop = asyncio.create_task(manager.stop_session(m.session.session_id))
+        while manager.list_sessions():
+            await asyncio.sleep(0)
+
+        await manager.stop_all()
+
+        assert _methods(log) == ["exited"]
+        await stop
+
+    @skip_if_not_linux
+    @pytest.mark.parametrize("closing", [False, True], ids=["idle", "already-closing"])
+    async def test_force_stop_does_not_wait(self, open_chat, late_exit, closing):
+        """Also when a new conversation already waits for the process to exit."""
+        log, plan = late_exit
+        m = await open_chat(**plan)
+        pid = m.session.pid
+        if closing:
+            conn = m.session._conn
+            await m.session.handle_command(b'{"id": "n1", "op": "new_conversation"}')
+            while conn._close_task is None:
+                await asyncio.sleep(0)
+
+        await m.session.stop(force=True)
+
+        assert _methods(log) == []
+        assert not psutil.pid_exists(pid)
+
+    async def test_force_stop_cuts_a_stop_that_already_runs(self, open_chat, late_exit):
+        log, plan = late_exit
+        manager = SessionManager()
+        m = await open_chat(**plan)
+        manager._sessions[m.session.session_id] = m.session
+        pid = m.session.pid
+        stop = asyncio.create_task(manager.stop_session(m.session.session_id))
+        while m.session._conn._close_task is None:
+            await asyncio.sleep(0)
+
+        await manager.stop_session(m.session.session_id, force=True)
+
+        assert _methods(log) == []
+        assert not psutil.pid_exists(pid)
+        await stop
+
+
 class TestAdapterInstall:
     SETUP = "Setting up the Claude Code chat on your PC"
 
@@ -3662,10 +3773,10 @@ class TestSharedHost:
         close = AcpConnection.close
         at_close: list[tuple[bool, list[str]]] = []
 
-        async def note_turn_then_close(conn, grace=2.0):
+        async def note_turn_then_close(conn, grace=2.0, **options):
             if not at_close:
                 at_close.append((turn.done() and not turn.cancelled(), _methods(log)))
-            await close(conn, grace)
+            await close(conn, grace, **options)
 
         monkeypatch.setattr(AcpConnection, "close", note_turn_then_close)
 

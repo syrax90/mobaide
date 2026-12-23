@@ -244,6 +244,7 @@ class ChatCatalog:
                 on_notification=lambda _m, _p: None,
                 on_request=no_requests,
                 name=f"acp-catalog-{kind}",
+                min_grace=plan.min_close_grace,
             )
 
         async def initialize(conn: AcpConnection) -> Any:

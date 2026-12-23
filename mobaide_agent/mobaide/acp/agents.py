@@ -219,6 +219,10 @@ CURSOR_NO_BROWSER_ENV = "NO_OPEN_BROWSER"
 CURSOR_CLIENT_META = {"parameterizedModelPicker": True}
 CODEX_BRIDGE_SCRIPT = os.path.abspath(codex_bridge.__file__)
 PI_BRIDGE_SCRIPT = os.path.abspath(pi_bridge.__file__)
+# The bridge ends a Pi that does not exit; the kill of the bridge's process
+# group is only the backstop, so it must come later than the bridge's last step.
+PI_CLOSE_MARGIN = 2.0
+PI_CLOSE_GRACE = pi_bridge.STOP_GRACE + pi_bridge.ESCALATION_TIME + PI_CLOSE_MARGIN
 
 
 class ChatAgentUnavailableError(RuntimeError):
@@ -345,6 +349,9 @@ class ChatLaunchPlan:
     # blocks next to the text. Off for an agent that mishandles them: it then
     # gets the ``@path`` in the text only.
     prompt_links: bool = True
+    # The least time the agent process gets to exit once its input is closed,
+    # on every close but the user's Force stop (seconds).
+    min_close_grace: float = 0.0
 
 
 class ChatAgentSpec(Protocol):
@@ -1768,8 +1775,16 @@ class PiChatSpec(_ChatSpecBase):
         if not pi_bin:
             return None
         # By file path and isolated, like the Codex bridge: the bridge needs
-        # only the standard library.
-        return [sys.executable, "-I", PI_BRIDGE_SCRIPT, *shim_safe_argv(pi_bin)]
+        # only the standard library. It gets the grace that PI_CLOSE_GRACE was
+        # made from, whatever an update has put on disk since.
+        return [
+            sys.executable,
+            "-I",
+            PI_BRIDGE_SCRIPT,
+            pi_bridge.STOP_GRACE_OPTION,
+            str(pi_bridge.STOP_GRACE),
+            *shim_safe_argv(pi_bin),
+        ]
 
     def available(self) -> bool:
         return self.command() is not None
@@ -1787,7 +1802,13 @@ class PiChatSpec(_ChatSpecBase):
         pi_bin = self._pi_bin()
         if pi_bin:
             prepend_path_dir(env, os.path.dirname(pi_bin))
-        return ChatLaunchPlan(argv=self._argv(), env=env, cwd=home, process_cwd=home)
+        return ChatLaunchPlan(
+            argv=self._argv(),
+            env=env,
+            cwd=home,
+            process_cwd=home,
+            min_close_grace=PI_CLOSE_GRACE,
+        )
 
     async def prepare(self, target: LaunchTarget, options: PiOptions) -> ChatLaunchPlan:
         # Before the launcher can create a worktree.
@@ -1816,6 +1837,7 @@ class PiChatSpec(_ChatSpecBase):
             ),
             sign_in=pi_sign_in_methods(None if fake else self._pi_bin(), env, fake=fake),
             sign_in_prompt=PI_SIGN_IN_PROMPT,
+            min_close_grace=PI_CLOSE_GRACE,
         )
 
 

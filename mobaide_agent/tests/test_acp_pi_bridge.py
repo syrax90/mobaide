@@ -27,7 +27,8 @@ READ_TIMEOUT = 20.0
 # A Pi in RPC mode that plays the scenario of ``FAKE_PI_SCENARIO`` and logs
 # every command to ``FAKE_PI_LOG``. A prompt plays the turn named by its first
 # word; it has no model while ``signed_out_marker`` exists. ``at_eof`` (``slow``,
-# ``stay``, ``ignore_terminate``) is how it takes the end of its input.
+# ``stay``, ``second_terminate``, ``ignore_terminate``) is how it takes the end
+# of its input.
 # ``get_session_stats`` answers with the next of ``stats`` (the last one
 # stays), and ``pi auth check`` reports a login of ``auth_type`` (with none,
 # it cannot tell). With ``--fork <file>`` it copies that session under
@@ -43,6 +44,7 @@ import time
 
 SCENARIO = json.loads(os.environ.get("FAKE_PI_SCENARIO") or "{}")
 LEVELS = ["off", "low", "medium", "high"]
+SIGNALS = []
 
 
 def log(record):
@@ -66,6 +68,13 @@ def terminated(*_):
     os._exit(0)
 
 
+def terminated_twice(*_):
+    log({"terminated_at": time.monotonic()})
+    if len(SIGNALS) == 1:
+        os._exit(0)
+    SIGNALS.append(1)
+
+
 def main():
     argv = sys.argv[1:]
     if argv == ["--version"]:
@@ -83,6 +92,8 @@ def main():
     at_eof = SCENARIO.get("at_eof")
     if at_eof == "stay":
         signal.signal(signal.SIGTERM, terminated)
+    elif at_eof == "second_terminate":
+        signal.signal(signal.SIGTERM, terminated_twice)
     elif at_eof == "ignore_terminate":
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if "exit_on_start" in SCENARIO:
@@ -196,7 +207,7 @@ def main():
             respond(data=stats.pop(0) if len(stats) > 1 else stats[0])
         else:
             respond()
-    if at_eof in ("stay", "ignore_terminate"):
+    if at_eof in ("stay", "second_terminate", "ignore_terminate"):
         # Not for ever: a bridge that leaves it behind must not leak it.
         time.sleep(30)
         return 0
@@ -1039,12 +1050,15 @@ def pi_home(tmp_path) -> Path:
 @pytest.fixture
 async def bridge(tmp_path, pi_home):
     """Starts the bridge in front of a fake Pi that plays ``scenario``. The
-    ``session_options`` go after ``--``, as Code Mode's do."""
+    ``session_options`` go after ``--``, as Code Mode's do. ``stop_grace``
+    is for a Pi that does not exit, which would take the full one."""
     fake_pi = tmp_path / "fake_pi.py"
     fake_pi.write_text(FAKE_PI, encoding="utf-8")
     clients: list[BridgeClient] = []
 
-    async def start(session_options: tuple[str, ...] = (), **scenario: Any) -> BridgeClient:
+    async def start(
+        session_options: tuple[str, ...] = (), stop_grace: float | None = None, **scenario: Any
+    ) -> BridgeClient:
         scenario.setdefault("models", [SONNET, HAIKU, GPT])
         log_path = tmp_path / f"pi-{len(clients)}.log"
         env = {
@@ -1058,6 +1072,7 @@ async def bridge(tmp_path, pi_home):
             sys.executable,
             "-I",
             BRIDGE,
+            *([] if stop_grace is None else [pi_bridge.STOP_GRACE_OPTION, str(stop_grace)]),
             sys.executable,
             "-I",
             str(fake_pi),
@@ -1159,7 +1174,7 @@ class TestInitialize:
     ):
         """First with the signal Pi answers by stopping the commands it
         runs, then by force: no Pi outlives its bridge."""
-        client = await bridge(at_eof=at_eof)
+        client = await bridge(at_eof=at_eof, stop_grace=0.1)
         await client.new_session(work)
         pid = client.pi_log()[0]["pid"]
 
@@ -1167,6 +1182,23 @@ class TestInitialize:
 
         assert await _is_gone(pid)
         assert ({"terminated": True} in client.pi_log()) is got_the_signal
+
+    @skip_if_not_linux
+    @pytest.mark.parametrize("closed_first", [False, True], ids=["open-session", "closed-session"])
+    async def test_the_second_terminate_signal_comes_a_while_after_the_first(
+        self, bridge, work, closed_first
+    ):
+        """Pi goes on with its shutdown after one signal and drops it on the
+        second. Two at once would cut off what the first one started."""
+        client = await bridge(at_eof="second_terminate", stop_grace=0.1)
+        session_id = await client.new_session(work)
+        if closed_first:
+            await client.result("session/close", {"sessionId": session_id})
+
+        assert await client.close() == 0
+
+        first, second = [r["terminated_at"] for r in client.pi_log() if "terminated_at" in r]
+        assert second - first > pi_bridge.SIGNAL_GRACE / 2
 
     @skip_if_not_linux
     async def test_a_terminate_signal_ends_the_bridge_and_its_pi(self, bridge, work):

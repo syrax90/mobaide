@@ -1201,7 +1201,7 @@ class _FakeChatSession:
     async def start(self) -> None:
         return None
 
-    async def stop(self, force: bool = False) -> None:
+    async def shutdown(self) -> None:
         return None
 
 

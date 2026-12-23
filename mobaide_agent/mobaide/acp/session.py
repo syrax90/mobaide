@@ -582,7 +582,17 @@ class ChatSession:
         return True
 
     async def stop(self, force: bool = False) -> None:
+        await self._stop(quick=force, kill=force)
+
+    async def shutdown(self) -> None:
+        """Stop because the agent itself stops: quick, but the process keeps
+        the plan's ``min_close_grace``, which the user's Force stop skips."""
+        await self._stop(quick=True, kill=False)
+
+    async def _stop(self, *, quick: bool, kill: bool) -> None:
         if self._state in (SessionState.STOPPED, SessionState.STOPPING):
+            if kill and self._conn is not None:
+                await self._conn.close(grace=0.5, force=True)
             return
         self._stopping = True
         self._state = SessionState.STOPPING
@@ -603,13 +613,13 @@ class ChatSession:
         if self._limit_task is not None:
             self._limit_task.cancel()
         self._resolve_all_requests_cancelled()
-        await self._close_fork_process()
+        await self._close_fork_process(force=kill)
         conn = self._conn
         if conn is not None:
             # On a shared host, session/close would also stop a turn that
             # another app runs: dropping the connection leaves it to them.
             if (
-                not force
+                not quick
                 and not self._plan.shared_host
                 and conn.alive
                 and self._acp_session_id
@@ -621,7 +631,7 @@ class ChatSession:
                     )
                 except Exception:
                     pass
-            await conn.close(grace=0.5 if force else CLOSE_TIMEOUT)
+            await conn.close(grace=0.5 if quick else CLOSE_TIMEOUT, force=kill)
         self._release_presence()
         self._drop_consoles()
         self._timeline.patch_state(status="stopped", urgent=True)
@@ -752,6 +762,7 @@ class ChatSession:
             on_request=on_request,
             on_exit=on_exit,
             name=f"acp-{self.session_id}",
+            min_grace=self._plan.min_close_grace,
         )
         holder.append(conn)
         await conn.start()
@@ -2442,6 +2453,7 @@ class ChatSession:
                 on_request=refuse,
                 on_exit=lambda returncode: None,
                 name=f"acp-fork-{self.session_id}",
+                min_grace=self._plan.min_close_grace,
             )
             self._fork_conn = conn
             return conn
@@ -2456,10 +2468,10 @@ class ChatSession:
         )
         return await conn.request("session/fork", params, fk.FORK_LATE_TIMEOUT)
 
-    async def _close_fork_process(self) -> None:
+    async def _close_fork_process(self, *, force: bool = False) -> None:
         conn, self._fork_conn = self._fork_conn, None
         if conn is not None:
-            await conn.close(grace=0.5)
+            await conn.close(grace=0.5, force=force)
 
     async def _close_fork_copy(self, conn: AcpConnection, fork_id: str) -> None:
         try:
