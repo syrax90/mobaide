@@ -348,12 +348,13 @@ final class SecureWebSocketConnection: TerminableTransportConnection, Sendable {
         guard let opened = open(record) else { return false }
         guard case .message(let message) = opened else { return true }
         guard let result = try? JSONSerialization.jsonObject(with: message) as? [String: Any],
-              let ok = result["ok"] as? Bool
+              // A cast to Bool also takes the number 1.
+              let ok = result["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID()
         else {
             fail(code: SecureChannelCloseCode.recordInvalid)
             return false
         }
-        guard ok else {
+        guard ok.boolValue else {
             let refusal = (result["error"] as? String).flatMap(SecureOpenRefusal.init(rawValue:)) ?? .openRefused
             state.withLock { $0.refusal = refusal }
             if refusal == .approvalRefused {

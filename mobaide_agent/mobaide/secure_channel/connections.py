@@ -33,7 +33,7 @@ from .approval_ticket import (
     parse_ticket,
 )
 from .channel import AgentHandshake, Purpose, SecureChannel, build_prologue
-from .noise import KeyPair, NoiseError
+from .noise import MAX_NOISE_MESSAGE_LEN, KeyPair, NoiseError
 from .orders import order_in_window
 from .store import (
     ADDED_BY_PAIRING,
@@ -72,9 +72,15 @@ PURPOSE_NAMES: dict[str, Purpose] = {
 MAX_PENDING_CONNECTIONS = 64
 MAX_CONNECTIONS = 256
 INBOX_MAX_FRAMES = 1024
+# A device that is not proven yet gets little memory. More than one frame,
+# because it can send messages directly after its open request.
+PENDING_INBOX_MAX_FRAMES = 16
 OUTBOX_MAX_MESSAGES = 512
 OUTBOX_MAX_BYTES = 8 * 1024 * 1024
 _UNKNOWN_CONNECTION_MEMORY = 256
+# A smaller difference between the clocks is their resolution, not a sleep:
+# Windows moves both in steps of 16 ms, and not at the same moment.
+_MIN_SLEEP = 1.0
 _MAX_CONNECTION_ID_CHARS = 64
 
 
@@ -167,9 +173,11 @@ class SecureConnection:
         self._channel: SecureChannel | None = None
         self._ping_due = False
         self._last_ping = 0.0
-        # The clocks at the last liveness check: their gap shows a sleep.
-        self._last_mono = 0.0
-        self._last_wall = 0.0
+        # The clocks at the last look: their gap shows a sleep.
+        self._last_mono = owner.clock()
+        self._last_wall = owner.wall_clock()
+        self._asleep = 0.0
+        self._suspended = False
         self._received_since_ping = 0
         # Flow control: (records sent after this one, when it went out, its size)
         self._unacked: deque[tuple[int, float, int]] = deque()
@@ -178,6 +186,32 @@ class SecureConnection:
         self._handler: PurposeHandler | None = None
         self._tasks: list[asyncio.Task] = []
         self.run_task: asyncio.Task | None = None
+
+    def _now(self) -> float:
+        """The monotonic time plus the sleep of the computer, which the
+        monotonic clock can leave out. The wall clock shows that sleep."""
+        owner = self._owner
+        mono, wall = owner.clock(), owner.wall_clock()
+        slept = (wall - self._last_wall) - (mono - self._last_mono)
+        self._last_mono, self._last_wall = mono, wall
+        if slept >= _MIN_SLEEP:
+            self._asleep += slept
+        if slept >= owner.timings.suspend_gap:
+            self._suspended = True
+        return mono + self._asleep
+
+    async def next_frame(self, limit: float) -> bytes | None:
+        """The next frame, or ``None`` when it did not come within ``limit``.
+
+        The timer of the event loop can leave a sleep out too, so a frame that
+        the relay held over a sleep is checked for its time again."""
+        started = self._now()
+        try:
+            frame = await asyncio.wait_for(self.inbox.get(), limit)
+        except asyncio.TimeoutError:
+            return None
+        late = self._now() - started >= limit
+        return None if late or self._suspended else frame
 
     @property
     def device_label(self) -> str:
@@ -298,7 +332,7 @@ class SecureConnection:
         channel = self._channel
         assert channel is not None
         self._ping_due = False
-        self._last_ping = self._owner.clock()
+        self._last_ping = self._now()
         self._received_since_ping = 0
         await self._put_on_wire(channel.ping())
 
@@ -306,29 +340,24 @@ class SecureConnection:
         channel = self._channel
         assert channel is not None
         # The limit of a record runs from the moment it goes to the tunnel.
-        self._unacked.append((channel.records_sent, self._owner.clock(), len(record)))
+        self._unacked.append((channel.records_sent, self._now(), len(record)))
         self._unacked_bytes += len(record)
         await self._owner.send_frame(self.connection_id, record)
 
     def _liveness_lapsed(self) -> bool:
-        """True when the computer slept since the last check, or a record sent
-        ``ack_timeout`` ago is still not confirmed. Each tick checks it, and so
-        does each record before it is opened: after a wake the event loop can
-        read a record that the relay held over the sleep before the next tick,
-        and a late ping must not confirm what was already too old."""
-        owner = self._owner
-        timings = owner.timings
-        now, wall = owner.clock(), owner.wall_clock()
-        slept = (wall - self._last_wall) - (now - self._last_mono)
-        self._last_mono, self._last_wall = now, wall
-        if slept >= timings.suspend_gap:
+        """True when the computer slept while this connection was up, or a
+        record sent ``ack_timeout`` ago is still not confirmed. It is checked
+        before each record is opened too: a record that the relay held over a
+        sleep must not confirm one that was already too old."""
+        now = self._now()
+        if self._suspended:
             logger.info(
                 "secure.closed_after_suspend connection=%s device=%s",
                 self.connection_id, self.device_label,
             )
             return True
         self._drop_confirmed()
-        if self._unacked and now - self._unacked[0][1] >= timings.ack_timeout:
+        if self._unacked and now - self._unacked[0][1] >= self._owner.timings.ack_timeout:
             logger.info(
                 "secure.unconfirmed_record connection=%s device=%s",
                 self.connection_id, self.device_label,
@@ -344,7 +373,7 @@ class SecureConnection:
             if self._liveness_lapsed():
                 owner.close_soon(self, CLOSE_TIMEOUT)
                 return
-            if self._last_mono - self._last_ping >= timings.ping_interval:
+            if self._now() - self._last_ping >= timings.ping_interval:
                 self._ping_due = True
                 self._kick()
 
@@ -431,7 +460,15 @@ class SecureConnections:
                     self._refused_unknown.popitem(last=False)
                 self._spawn(self._request_close(connection_id, CLOSE_AGENT_TRANSIENT))
             return
+        if len(payload) > MAX_NOISE_MESSAGE_LEN:
+            self.close_soon(
+                conn,
+                CLOSE_HANDSHAKE_FAILED if conn._channel is None else CLOSE_RECORD_INVALID,
+            )
+            return
         try:
+            if not conn.is_open and conn.inbox.qsize() >= PENDING_INBOX_MAX_FRAMES:
+                raise asyncio.QueueFull
             conn.inbox.put_nowait(payload)
         except asyncio.QueueFull:
             logger.warning(
@@ -659,11 +696,8 @@ class SecureConnections:
     async def _serve(self, conn: SecureConnection) -> int:
         """Run one connection to its end. Returns the close code."""
         timings = self.timings
-        try:
-            message_1 = await asyncio.wait_for(
-                conn.inbox.get(), timings.handshake_timeout
-            )
-        except asyncio.TimeoutError:
+        message_1 = await conn.next_frame(timings.handshake_timeout)
+        if message_1 is None:
             return CLOSE_HANDSHAKE_FAILED
         agent_key = self.current_agent_key()
         conn.agent_public_key = agent_key.public_key
@@ -680,13 +714,17 @@ class SecureConnections:
         conn.device_key = device_public_key.hex()
         conn.device_name = hello.name
         conn.platform = hello.platform
-        await self.send_frame(conn.connection_id, message_2)
+        try:
+            await asyncio.wait_for(
+                self.send_frame(conn.connection_id, message_2), timings.handshake_timeout
+            )
+        except asyncio.TimeoutError:
+            return CLOSE_HANDSHAKE_FAILED
 
         # Nothing above proves that the device is present: a first handshake
         # message can be a replay. The open request does.
-        try:
-            record = await asyncio.wait_for(conn.inbox.get(), timings.open_timeout)
-        except asyncio.TimeoutError:
+        record = await conn.next_frame(timings.open_timeout)
+        if record is None:
             return CLOSE_TIMEOUT
         try:
             request = _parse_json_object(channel.open(record))
@@ -707,8 +745,7 @@ class SecureConnections:
 
         conn._handler = handler
         conn.is_open = True
-        conn._last_ping = conn._last_mono = self.clock()
-        conn._last_wall = self.wall_clock()
+        conn._last_ping = conn._now()
         conn._tasks = [
             asyncio.create_task(
                 conn._write_loop(), name=f"secure-writer-{conn.connection_id}"

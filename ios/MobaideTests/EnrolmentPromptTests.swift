@@ -70,7 +70,7 @@ final class EnrolmentPromptTests: XCTestCase {
         XCTAssertNil(prompt.shown, "a computer that was asked about gets no second prompt")
     }
 
-    func testAnOpenPromptMovesAComputerWhoseModeChangedAndNamesNoNewOne() {
+    func testAnOpenPromptMovesAComputerWhoseModeChangedDropsOneThatLeftAndNamesNoNewOne() {
         StubURLProtocol.reset()
         let harness = AgentHarness()
         let keyring = SecureChannelKeyring(
@@ -93,7 +93,7 @@ final class EnrolmentPromptTests: XCTestCase {
         XCTAssertEqual(atOpen, ["desk:false", "laptop:true", "old:false"])
         XCTAssertEqual(
             prompt.shownCandidates.map { "\($0.agentId):\($0.strict)" },
-            ["desk:true", "laptop:false", "old:false"]
+            ["desk:true", "laptop:false"]
         )
     }
 

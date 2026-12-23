@@ -14,8 +14,12 @@ A device that is enrolled with an agent talks to it on the secure channel
 (PROTOCOL.md, proto-v8): ``MockDevice`` holds the device key and the pinned
 agent keys, and the ``secure_*`` helpers open secure connections. The
 handshake and the records come from ``mobaide.secure_channel``, which
-implements the device side too. The plaintext helpers stay: apps from before
-the secure channel, and devices that are not enrolled, still use them.
+implements the device side too. ``EnrolledApp`` binds an enrolled device to one
+agent: a test that is not about the channel itself uses it.
+
+The plaintext helpers (``proxy_request``, ``drive_session``,
+``read_sessions_list``) stand for an app from before the secure channel or a
+device that is not enrolled. Only an agent in compatible mode serves them.
 """
 from __future__ import annotations
 
@@ -26,12 +30,12 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
 import websockets
 
-from mobaide.agent.pairing_qr import parse_qr_payload, parse_qr_payload_v2
+from mobaide.agent.pairing_qr import parse_qr_payload_v2
 from mobaide.agent.ws.session_io import (
     FRAME_EXECUTE,
     FRAME_INPUT,
@@ -68,6 +72,7 @@ from mobaide.secure_channel.device_link import (
 from mobaide.secure_channel.noise import KeyPair, NoiseError
 
 __all__ = [
+    "EnrolledApp",
     "MockDevice",
     "MockMobileClient",
     "SecureChannelClosed",
@@ -448,13 +453,6 @@ class MockMobileClient:
     def _bearer(self, token: str | None = None) -> dict[str, str]:
         return {"Authorization": f"Bearer {token or self.access_token}"}
 
-    def create_agent(self, name: str = "e2e-agent") -> tuple[str, str]:
-        """Register an agent owned by the logged-in user; returns (agent_id, raw_token)."""
-        resp = self._http.post("/api/agents", json={"name": name}, headers=self._bearer())
-        resp.raise_for_status()
-        body = resp.json()
-        return body["agent_id"], body["token"]
-
     def list_agents(self) -> list[dict]:
         resp = self._http.get("/api/agents", headers=self._bearer())
         resp.raise_for_status()
@@ -524,26 +522,39 @@ class MockMobileClient:
         self, agent_id: str, *, timeout: float = 45.0, interval: float = 0.25
     ) -> dict:
         """Poll the owner's agent list until ``agent_id`` has a live tunnel."""
+        return self._wait_agent(agent_id, True, timeout, interval)
+
+    def wait_agent_offline(
+        self, agent_id: str, *, timeout: float = 45.0, interval: float = 0.25
+    ) -> dict:
+        """Poll the owner's agent list until the tunnel of ``agent_id`` is gone."""
+        return self._wait_agent(agent_id, False, timeout, interval)
+
+    def _wait_agent(
+        self, agent_id: str, online: bool, timeout: float, interval: float
+    ) -> dict:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 for agent in self.list_agents():
-                    if agent.get("agent_id") == agent_id and agent.get("online"):
+                    if agent.get("agent_id") == agent_id and bool(agent.get("online")) is online:
                         return agent
             except httpx.HTTPError:
                 pass
             time.sleep(interval)
-        raise TimeoutError(f"agent {agent_id} not online after {timeout}s")
+        raise TimeoutError(
+            f"agent {agent_id} not {'online' if online else 'offline'} after {timeout}s"
+        )
 
     def claim_pairing_code(
         self, code: str, device: MockDevice, *, friendly_name: str | None = None
     ) -> str:
         """Claim the relay nonce of a scanned pairing code; return the agent ID.
 
-        Reads ``MOBA1`` and ``MOBA2``. The agent key and the pairing secret
-        of a ``MOBA2`` code never go to the relay: ``enrol`` uses them.
+        The agent key and the pairing secret of the code never go to the
+        relay: ``enrol`` uses them.
         """
-        parsed = parse_qr_payload_v2(code) or parse_qr_payload(code)
+        parsed = parse_qr_payload_v2(code)
         if parsed is None or not parsed.nonce:
             raise ValueError("not a pairing code with a relay nonce")
         body = {
@@ -559,54 +570,17 @@ class MockMobileClient:
         resp.raise_for_status()
         return resp.json()["agent_id"]
 
-    def create_shell_session(
-        self, agent_id: str, mobile_token: str, **overrides
-    ) -> str:
-        """Create a SHELL session over the server proxy; returns ``session_id``.
+    def pair(self, device: MockDevice, code: str, name: str) -> "EnrolledApp":
+        """Pair an unpaired agent as a user does, with one scan of its code.
 
-        An empty body yields a non-managed shell session: the agent's FakePtyBackend
-        is used and no claude/codex CLI binary is resolved.
+        The device claims the nonce at the relay, then enrols with the agent
+        key and the one-time pairing secret that only the code carries.
         """
-        resp = self._http.post(
-            f"/proxy/{agent_id}/api/sessions",
-            json=dict(overrides),
-            headers=self._bearer(mobile_token),
-        )
-        resp.raise_for_status()
-        return resp.json()["session_id"]
-
-    def create_workspace(
-        self, agent_id: str, mobile_token: str, name: str, path: str
-    ) -> dict:
-        """Create a workspace on the agent over the server proxy."""
-        resp = self._http.post(
-            f"/proxy/{agent_id}/api/projects",
-            json={"name": name, "path": path},
-            headers=self._bearer(mobile_token),
-        )
-        resp.raise_for_status()
-        return resp.json()
-
-    def list_workspaces(self, agent_id: str, mobile_token: str) -> list[dict]:
-        """List the agent's workspaces over the server proxy."""
-        resp = self._http.get(
-            f"/proxy/{agent_id}/api/projects",
-            headers=self._bearer(mobile_token),
-        )
-        resp.raise_for_status()
-        return resp.json()
-
-    def reorder_workspaces(
-        self, agent_id: str, mobile_token: str, names: list[str]
-    ) -> list[dict]:
-        """Reorder the agent's workspaces via ``PATCH`` over the server proxy."""
-        resp = self._http.patch(
-            f"/proxy/{agent_id}/api/projects/order",
-            json={"names": names},
-            headers=self._bearer(mobile_token),
-        )
-        resp.raise_for_status()
-        return resp.json()
+        agent_id = self.claim_pairing_code(code, device, friendly_name=name)
+        self.wait_agent_online(agent_id)
+        app = EnrolledApp(self, device, agent_id, self.mint_mobile_token(agent_id, device=device))
+        asyncio.run(self.enrol(device, code, agent_id=agent_id, mobile_token=app.token))
+        return app
 
     # The account list of custom agent types at the relay ("Custom-type REST
     # registry"); agents from before "Custom agent types on the agent" use it.
@@ -766,16 +740,18 @@ class MockMobileClient:
         session_id: str,
         mobile_token: str,
         *,
-        frame: bytes,
+        frame: bytes | list[bytes],
         expect: bytes,
         io_timeout: float = 15.0,
     ) -> bytes:
         """``drive_session`` over a secure ``session_io`` connection."""
+        frames = [frame] if isinstance(frame, bytes) else frame
         async with await self.secure_connect(
             device, agent_id, "session_io", mobile_token, session_id=session_id
         ) as conn:
             await conn.read_replay(io_timeout)
-            await conn.send(frame)
+            for each in frames:
+                await conn.send(each)
             return await conn.collect_output(expect, io_timeout)
 
     async def secure_read_json(
@@ -1021,3 +997,73 @@ class MockMobileClient:
                 f"{expect!r} not in the output after {timeout}s; it ends with "
                 f"{bytes(buf[-800:])!r}"
             ) from None
+
+
+@dataclass
+class EnrolledApp:
+    """The app on a device that is enrolled with one agent.
+
+    Every call goes over the secure channel, as in a current app that pinned
+    the key of the computer. Each call opens a connection of its own.
+    """
+
+    client: MockMobileClient
+    device: MockDevice
+    agent_id: str
+    token: str
+
+    async def request(self, method: str, path: str, body: Any = None) -> SecureResponse:
+        """One agent API call. ``path`` starts with ``/api/`` and may hold a query."""
+        target = urlsplit(path)
+        return await self.client.secure_request(
+            self.device,
+            self.agent_id,
+            self.token,
+            method,
+            target.path,
+            body,
+            query=dict(parse_qsl(target.query)) or None,
+        )
+
+    def call(self, method: str, path: str, body: Any = None) -> SecureResponse:
+        """``request`` for a test that runs no event loop."""
+        return asyncio.run(self.request(method, path, body))
+
+    async def create_session(self, body: dict | None = None) -> str:
+        """Create a session; return its ID. Without a body it is a SHELL
+        session, which resolves no CLI binary."""
+        created = await self.request("POST", "/api/sessions", body or {})
+        assert created.status == 201, created
+        return created.body["session_id"]
+
+    async def attach(self, session_id: str) -> SecureConnection:
+        """Open the I/O of a session; the replay is not read yet."""
+        return await self.client.secure_connect(
+            self.device, self.agent_id, "session_io", self.token, session_id=session_id
+        )
+
+    async def drive_session(
+        self,
+        session_id: str,
+        *,
+        frame: bytes | list[bytes],
+        expect: bytes,
+        io_timeout: float = 15.0,
+    ) -> bytes:
+        """Attach, send, and return the output up to and including ``expect``."""
+        return await self.client.secure_drive_session(
+            self.device,
+            self.agent_id,
+            session_id,
+            self.token,
+            frame=frame,
+            expect=expect,
+            io_timeout=io_timeout,
+        )
+
+    async def sessions_list(self) -> list[dict]:
+        """The first snapshot of the live session list."""
+        (sessions,) = await self.client.secure_read_json(
+            self.device, self.agent_id, "sessions_list", self.token
+        )
+        return sessions

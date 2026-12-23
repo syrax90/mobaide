@@ -9,14 +9,13 @@ const candidate = (agentId: string, strict: boolean): EnrolmentCandidate => ({
 });
 
 describe('regroupCandidates', () => {
-  it('moves a named computer whose mode changed, keeps the group of one that left, and names no new one', () => {
+  it('moves a named computer whose mode changed, drops one that left, and names no new one', () => {
     const shown = [candidate('desk', false), candidate('laptop', true), candidate('old', false)];
     const current = [candidate('laptop', false), candidate('desk', true), candidate('new', true)];
 
     expect(regroupCandidates(shown, current)).toEqual([
       candidate('desk', true),
       candidate('laptop', false),
-      candidate('old', false),
     ]);
   });
 });

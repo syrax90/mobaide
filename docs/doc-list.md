@@ -76,5 +76,5 @@ Every documentation file in this repository, grouped by topic. Read this first, 
 
 | File | What it covers |
 |---|---|
-| [e2e-harness.md](e2e-harness.md) | Python E2E harness in `tests/e2e/`: real server + agent subprocesses and a mock mobile client over the real protocol, QR pairing with a `MOBA2` code, secure channel and hostile-relay tests. |
-| [manual-e2e-testing.md](manual-e2e-testing.md) | `tests/e2e/manual_stack.py`: a LAN-reachable stack for real devices, emulators and the web client, with connectivity modes, an optional second agent inside WSL on Windows (`up --wsl`), fake or real cloud voice (`up --fake-cloud-voice`, `up --cloud-voice`), secure channel enrolment codes (`devices add`), iOS ATS traps and troubleshooting. |
+| [e2e-harness.md](e2e-harness.md) | Python E2E harness in `tests/e2e/`: real server + agent subprocesses and a mock mobile client over the real protocol, agents paired by `MOBA2` code and enrolled devices, plaintext, secure channel, hostile-relay and refused-version tests. |
+| [manual-e2e-testing.md](manual-e2e-testing.md) | `tests/e2e/manual_stack.py`: a LAN-reachable stack for real devices, emulators and the web client, with connectivity modes, an optional second agent inside WSL on Windows (`up --wsl`), fake or real cloud voice (`up --fake-cloud-voice`, `up --cloud-voice`), a paired agent with enrolled apps by default, enrolment codes for other devices (`devices add`), iOS ATS traps and troubleshooting. |

@@ -157,7 +157,7 @@ The plaintext of a record is one kind byte and a body.
 | More | ``0x01`` | A fragment that is not the last one. Exactly 65,518 bytes. |
 | Ping | ``0x02`` | 8 bytes: a count (see [Secure channel liveness](#secure-channel-liveness)). The record carries no message. |
 
-The first record in each direction is a final record: the [open request](#secure-channel-first-records) or the open result. So a side holds at most 65,518 bytes for a connection that is not open yet.
+The first record in each direction is a final record: the [open request](#secure-channel-first-records) or the open result. So a side needs at most 65,518 bytes to read the first message. The agent keeps at most 16 frames that wait for a connection that is not open yet, and closes it with ``4025`` above that. It refuses a frame of more than 65,535 bytes at once, with ``4020`` before message 1 and with ``4021`` after it.
 
 ### Secure channel liveness
 
@@ -233,6 +233,7 @@ Rules:
 * An agent from before approval tickets does not know ``approval_ticket`` and ignores it. Its answer to a device that is not on the list is ``device_not_enrolled``.
 * The agent sends the open result before any other message. After a refusal it sends nothing more and closes.
 * A device can send messages directly after the open request. The agent drops them when it refuses the connection.
+* ``ok`` is a JSON boolean. A device closes with ``4021`` on an open result that has another type or no value there.
 * The open result arrives inside the channel, so the device can trust it. A close code comes from the relay and is only a hint (see [Secure channel close codes](#secure-channel-close-codes)).
 * Both sides ignore keys that they do not know.
 * The agent does not show or log the ``device_id`` of an open request that it refused.
@@ -263,6 +264,7 @@ A ``requests`` connection replaces the HTTP proxy route ``/proxy/{agent_id}/…`
 Rules:
 
 * Status codes and error bodies stay as they are on the proxy route.
+* A response needs a ``request_id`` and a ``status``. A device closes the connection with ``4021`` on a message that has no valid value for one of them. A valid response for an ID that no call waits for has no effect.
 * Several requests can be open at one time. Responses can arrive in any order.
 * **The agent runs a request ID one time only.** It keeps the request IDs of each device key for at least 10 minutes, across connections. For an ID that it has seen, it runs nothing and answers ``409`` with the body ``{"detail": "duplicate_request"}``.
 * A device waits 30 seconds for a response, the same limit as the proxy route. After that it reports ``504`` to its caller.
@@ -336,6 +338,7 @@ The vectors are in ``tests/protocol_fixtures/secure_channel/``. Every key in the
 |------|---------|
 | ``noise_ik_public.json`` | Published vectors for ``Noise_IK_25519_AESGCM_SHA256`` from two open-source Noise implementations. They prove the pattern. |
 | ``handshake.json`` | Mobaide vectors: prologues, complete handshakes with the first records, handshake messages that each side must refuse, and device names before and after the cleaning steps. |
+| ``low_order_keys.json`` | The X25519 public keys that give the all-zero shared secret (RFC 7748, section 6.1), each as a pinned agent key and in a handshake message that only the check for that secret can refuse. |
 | ``records.json`` | Mobaide vectors: one stream of messages and a ping with their records and fragments, and record sequences that the receiver must refuse. |
 | ``device_link.json`` | Mobaide vectors for [device approval](#secure-channel-device-approval): approval codes to encode and to parse, sealed agent keys, and sealed values that the new device must refuse. |
 | ``approval_ticket.json`` | Mobaide vectors for the [approval ticket](#secure-channel-approval-ticket): ticket keys, tickets with their open requests, and open requests with the open result that the agent must give. |
@@ -344,7 +347,7 @@ The handshake vectors also hold pings with their counts.
 
 ``mobaide_agent/tests/secure_channel_vectors.py`` builds the Mobaide files from the Python implementation. An independent Noise implementation checked that output during development. A change to this chapter changes the vectors in the same pull request.
 
-The agent implements both sides of the handshake. A client implements only the device side, so it skips the list ``rejected_message_1``.
+The agent implements both sides of the handshake. A client implements only the device side, so it skips the list ``rejected_message_1`` and each ``message_1_hex`` of ``low_order_keys.json``.
 
 Only the agent opens a ticket, so a client skips the list ``agent_cases`` of ``approval_ticket.json``. The fixed nonce of the ticket vectors exists only there: a device makes a new random nonce for each ticket. A browser makes no ticket. The web client checks the form of each ticket and builds each open request.
 
@@ -472,10 +475,10 @@ A device keeps, for each agent ID, at most one pinned agent key. These rules giv
 * **Key changed.** A handshake that fails three times in a row while the agent is online means that the device cannot prove the agent. The device shows "This computer's key changed" with the steps to pair again at the computer. It keeps trying with its normal backoff. Before the third failure it shows only its normal reconnect text.
 * **Custom agent types.** An agent with the capability ``custom_agent_types`` starts its own types on the request channel (see [Custom agent types on the agent](#custom-agent-types-on-the-agent)). An older agent answers a session create for a custom agent type with ``400`` and the detail ``Custom agent types can only be launched through the relay`` on the request channel. For exactly this answer the client shows "Update Mobaide on this computer to start custom agent types." It does not send that request in plaintext.
 * **Strict mode.** A device without a pin for an agent in strict mode follows the client rules of [Secure channel strict mode](#secure-channel-strict-mode).
-* **Prompt for a device without a key.** The row line of a computer stays the lasting reminder. In addition, a client shows one prompt when the signed-in device first sees a computer with no pin under any account on this device, that can use the secure channel (version 8 or higher) or is in strict mode (the list hint or a refusal), and for which the device holds no approval ticket and waits for no queued approval. The prompt names all such computers: those that the device reaches without encryption, and those that refuse it. While the prompt is open, a computer whose mode changes moves to the other group; a new computer waits for the next prompt. Its choices, in this order: "Approve from your phone" (one approval covers every computer that the phone uses, also a computer that is offline), "Use a code from the computer" (``mobaide-agent devices add``), "Not now". Every choice marks the named computers as asked. When the app closes the prompt with no choice, for example to open a session from a notification, the prompt opens again on the next home screen. The device keeps the asked computers for each account with the keys of the account, so an explicit sign-out clears them: a new sign-in asks again, and a computer that appears later asks once. A computer that is too old, and a device whose key store cannot be read, get no prompt. The prompt opens only on the home screens of the app, not over a session or a pairing, enrolment or approval flow. The prompt is help for the user and no protection: only [strict mode](#secure-channel-strict-mode) refuses plaintext.
+* **Prompt for a device without a key.** The row line of a computer stays the lasting reminder. In addition, a client shows one prompt when the signed-in device first sees a computer with no pin under any account on this device, that can use the secure channel (version 8 or higher) or is in strict mode (the list hint or a refusal), and for which the device holds no approval ticket and waits for no queued approval. The prompt names all such computers: those that the device reaches without encryption, and those that refuse it. While the prompt is open, a computer whose mode changes moves to the other group, and one that no longer needs the prompt leaves it (the device enrolled with it in another tab, or it left the account); the prompt closes when none is left. A new computer waits for the next prompt. Its choices, in this order: "Approve from your phone" (one approval covers every computer that the phone uses, also a computer that is offline), "Use a code from the computer" (``mobaide-agent devices add``), "Not now". Every choice marks the named computers as asked. When the app closes the prompt with no choice, for example to open a session from a notification, the prompt opens again on the next home screen. The device keeps the asked computers for each account with the keys of the account, so an explicit sign-out clears them: a new sign-in asks again, and a computer that appears later asks once. A computer that is too old, and a device whose key store cannot be read, get no prompt. The prompt opens only on the home screens of the app, not over a session or a pairing, enrolment or approval flow. The prompt is help for the user and no protection: only [strict mode](#secure-channel-strict-mode) refuses plaintext.
 * **Pairing result.** After a device pairs a new computer with a pairing code, and ``GET /api/devices`` lists other devices of the account, the pairing result adds one line. On a phone it says that the other devices need an approval for this computer, and that each one chooses "Approve from your phone". In a browser it names the code from ``mobaide-agent devices add`` instead, because a browser cannot approve. A new computer gets the other devices of the account only in this way: one approval scan, or one code, on each.
 * **Requests.** The device keeps one ``requests`` connection for each agent that it talks to. It opens the connection again when it is needed. It applies the 30-second limit and the ``503`` and ``409`` rules of the request channel. After a connection that did not open, the device answers new calls with the same ``503`` for a while instead of opening a connection for each call: 30 seconds after ``device_not_enrolled``; after failed handshakes in a row, 1 second, doubled after each one, up to 30 seconds. A connection that opens, or a new pin, ends the wait.
-* **Liveness.** After the open request, the device sends a ping every 30 seconds and closes with ``4027`` when a record that it sent 90 seconds ago is not confirmed. Its clock counts the time that the device or the page was asleep. It puts records and pings on the wire through one writer.
+* **Liveness.** After the open request, the device sends a ping every 30 seconds and closes with ``4027`` when a record that it sent 90 seconds ago is not confirmed. Its clock counts the time that the device or the page was asleep, for the ping too. A client whose timers can stop while records still arrive (Android, a browser) also checks the ping interval when a record arrives. It puts records and pings on the wire through one writer.
 * **Fingerprint.** A client shows the fingerprint of a pinned agent key as the SHA-256 hash of the 32 key bytes: 64 lowercase hex characters in 16 groups of four, with one space between groups. ``mobaide-agent key`` prints the same text at the computer.
 * **Browser.** The secure channel needs X25519 in Web Crypto: Chrome or Edge 133, Firefox 130, Safari 17. An older browser shows "Update your browser" for a pinned agent.
 
@@ -720,6 +723,7 @@ What this gives:
 * **Bound to the new device.** The key of the new device is in the associated data. The agent takes that key from handshake message 1, which the device proved with its private key. So a ticket that another device presents does not open.
 * **Bound to one agent.** The agent ID is in the associated data, and the shared secret belongs to one agent key. A ticket for one computer does not open at another. After ``mobaide-agent key replace``, no older ticket opens.
 * **Bound to what the user saw.** The platform is in the ticket, and the hello must say the same platform. The name is not in the ticket. The agent takes it from the hello, as at pairing.
+* **Separate from the handshake.** The ``ss`` step of the handshake uses the same shared secret. The two keys stay independent: the ticket key uses an empty salt and its own label, and the handshake mixes the secret into a chaining key that already holds a fresh key agreement. No key and no ciphertext of one use is valid in the other.
 * **No state on the agent.** The agent keeps nothing for a ticket. A ticket that arrives again after the enrolment changes nothing: the device is on the list, and the agent does not read the ticket. After a removal, the removal record refuses it.
 
 **Agent checks.** The agent reads ``approval_ticket`` of an open request only on a ``requests`` connection, and only when the device key is not on the device list and the request has no pairing secret. It then runs these checks in order. The first one that fails decides the answer.
@@ -786,10 +790,10 @@ The running agent applies a change within a few seconds, also when the command a
 | ``mobile_session_attach``, ``request_events_snapshot`` | Sends nothing. |
 | ``open_autoscan`` | Answers ``close_autoscan`` with the reason ``secure_channel_required``. |
 | Session input on ``CH_SESSION_IO``, Auto Scan input on ``CH_AUTOSCAN`` | Drops it. |
-| ``plaintext_streams`` | Ignores the counts. The agent sends no session output, session list or event outside a secure channel. |
+| ``plaintext_streams`` | Keeps the counts and sends nothing for them. The agent sends no session output, session list or event outside a secure channel. |
 | ``resolved_command`` and ``resolved_name`` | Never reach a session create, because no plaintext path runs. |
 
-* The agent drops every other control message of the relay before a handler runs, unless it is one of ``ping``, ``secure_open``, ``secure_close``, ``close_autoscan``, ``mobile_session_detach``, ``agent_manifest_update`` and ``agent_uninstall``. So a message type that a later version adds is refused in strict mode until this section allows it.
+* The agent drops every other control message of the relay before a handler runs, unless it is one of ``ping``, ``plaintext_streams``, ``secure_open``, ``secure_close``, ``close_autoscan``, ``mobile_session_detach``, ``agent_manifest_update`` and ``agent_uninstall``. So a message type that a later version adds is refused in strict mode until this section allows it.
 * The secure connections do not change. The agent accepts the open request of an enrolled device, of a device that brings a valid pairing secret from a code that this computer showed, and of a device that brings a valid [approval ticket](#secure-channel-approval-ticket) of an enrolled phone.
 * The device-code pairing at the computer (``mobaide-agent pair --code``) stays refused (decision D10).
 * The update notice, the credential push at pairing, ``ping`` and ``agent_uninstall`` do not change in this step.
@@ -3279,4 +3283,4 @@ Before bumping ``PROTOCOL_VERSION``, confirm that **every deployed agent release
 
 The bootstrap is the only channel that can deliver a manifest pointer to an agent whose ``protocol_version`` is below ``MIN_CLIENT_PROTOCOL_VERSION``; an agent that pre-dates the bootstrap is stranded by any incompatible bump and must be reinstalled by hand.
 
-The release pipeline does not enforce this gate yet — it is a release-checklist item until the ``test_e2e_autoupdate`` suite grows coverage for the bootstrap path itself.
+The release pipeline does not enforce this gate: it is a release-checklist item. ``tests/e2e/test_e2e_refused_version_update.py`` covers the path itself (over plain HTTP on loopback): an agent that the relay refuses with close code 4002 reads the manifest and installs the new release.

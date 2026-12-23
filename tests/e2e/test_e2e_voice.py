@@ -34,57 +34,55 @@ def _poll(fetch, done, *, timeout: float = 60.0, interval: float = 0.2) -> dict:
 
 
 def test_voice_enable_dictate_remove_over_the_relay(e2e_stack):
-    client = e2e_stack.client
-    agent = e2e_stack.agent_id
-    token = client.mint_mobile_token(agent)
+    app = e2e_stack.app
 
     def call(method: str, path: str, body: dict | None = None):
-        return client.proxy_request(agent, token, method, f"api/voice/{path}", body)
+        return app.call(method, f"/api/voice/{path}", body)
 
-    version = client.proxy_request(agent, token, "GET", "api/version")
-    assert version.status_code == 200
-    assert version.json()["capabilities"]["voice"] == VOICE_CAPABILITIES
+    version = app.call("GET", "/api/version")
+    assert version.status == 200
+    assert version.body["capabilities"]["voice"] == VOICE_CAPABILITIES
 
     status = call("GET", "status")
-    assert status.status_code == 200
-    assert status.json()["state"] == "not_installed"
-    assert status.json()["model"]["id"] == "fake-stt"
+    assert status.status == 200
+    assert status.body["state"] == "not_installed"
+    assert status.body["model"]["id"] == "fake-stt"
 
     refused = call("POST", "dictations", {})
-    assert refused.status_code == 409
-    assert refused.json()["detail"]["code"] == "voice_not_ready"
+    assert refused.status == 409
+    assert refused.body["detail"]["code"] == "voice_not_ready"
 
     started = call("POST", "install")
-    assert started.status_code == 200
-    assert started.json()["enabled"] is True
+    assert started.status == 200
+    assert started.body["enabled"] is True
 
     ready = _poll(
-        lambda: call("GET", "status").json(),
+        lambda: call("GET", "status").body,
         lambda s: s["state"] in ("ready", "failed"),
     )
     assert ready["state"] == "ready", ready
     assert ready["speed_factor"] is not None
 
     created = call("POST", "dictations", {})
-    assert created.status_code == 200
-    dictation = created.json()["dictation_id"]
+    assert created.status == 200
+    dictation = created.body["dictation_id"]
 
     chunk = {"seq": 0, "pcm16_b64": ONE_SECOND_B64}
     first = call("POST", f"dictations/{dictation}/audio", chunk)
     retried = call("POST", f"dictations/{dictation}/audio", chunk)
-    assert first.status_code == retried.status_code == 200
-    assert first.json() == retried.json() == {"seq": 0, "duration_ms": 1000}
+    assert first.status == retried.status == 200
+    assert first.body == retried.body == {"seq": 0, "duration_ms": 1000}
 
     gap = call("POST", f"dictations/{dictation}/audio", {"seq": 5, "pcm16_b64": ONE_SECOND_B64})
-    assert gap.status_code == 409
-    assert gap.json()["detail"] == {
+    assert gap.status == 409
+    assert gap.body["detail"] == {
         "code": "seq_gap",
         "message": "An earlier audio chunk is missing.",
         "expected_seq": 1,
     }
 
     result = _poll(
-        lambda: call("POST", f"dictations/{dictation}/finish", {"last_seq": 0}).json(),
+        lambda: call("POST", f"dictations/{dictation}/finish", {"last_seq": 0}).body,
         lambda r: r.get("state") != "transcribing",
     )
     assert result == {
@@ -95,13 +93,13 @@ def test_voice_enable_dictate_remove_over_the_relay(e2e_stack):
     }
 
     deleted = call("DELETE", f"dictations/{dictation}")
-    assert deleted.status_code == 204
-    assert deleted.content == b""
+    assert deleted.status == 204
+    assert deleted.body is None
     gone = call("POST", f"dictations/{dictation}/finish", {"last_seq": 0})
-    assert gone.status_code == 404
-    assert gone.json()["detail"]["code"] == "dictation_not_found"
+    assert gone.status == 404
+    assert gone.body["detail"]["code"] == "dictation_not_found"
 
     removed = call("DELETE", "model")
-    assert removed.status_code == 200
-    assert removed.json()["state"] == "not_installed"
-    assert call("GET", "status").json()["enabled"] is False
+    assert removed.status == 200
+    assert removed.body["state"] == "not_installed"
+    assert call("GET", "status").body["enabled"] is False

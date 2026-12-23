@@ -5,9 +5,9 @@ the shared ``e2e_stack`` agent. It runs with ``MOBAIDE_ENV=test`` from a scratch
 prefix, so it advertises the ``uninstall`` capability but, not being an
 installed release, deletes nothing when ordered to.
 
-The offline path needs no agent process: a raw tunnel client presents the
-removed agent's old credentials, exactly as a real agent does when it comes
-back online.
+On the offline path the agent is stopped before its removal, and a raw tunnel
+client presents its old credentials, exactly as a real agent does when it
+comes back online.
 """
 from __future__ import annotations
 
@@ -64,14 +64,8 @@ async def _authenticate(ws_base: str, agent_id: str, token: str):
         return frames, ws.close_code, ws.close_reason
 
 
-def test_connected_test_mode_agent_advertises_uninstall(e2e_stack, spawn_agent):
-    agent = spawn_agent("e2e-uninstall-advertise")
-
-    summary = _wait_until(
-        lambda: (s := _agent_summary(e2e_stack.client, agent.agent_id))
-        and s["online"]
-        and s,
-    )
+def test_connected_test_mode_agent_advertises_uninstall(e2e_stack):
+    summary = _agent_summary(e2e_stack.client, e2e_stack.agent_id)
 
     assert summary["supports_uninstall"] is True
 
@@ -79,9 +73,6 @@ def test_connected_test_mode_agent_advertises_uninstall(e2e_stack, spawn_agent):
 def test_live_uninstall_order_stops_the_agent_for_good(e2e_stack, spawn_agent):
     client = e2e_stack.client
     agent = spawn_agent("e2e-uninstall-live", extra_env=_FAST_RECONNECT_ENV)
-    _wait_until(
-        lambda: (s := _agent_summary(client, agent.agent_id)) and s["online"]
-    )
 
     client.delete_agent(agent.agent_id, uninstall=True)
 
@@ -94,27 +85,22 @@ def test_live_uninstall_order_stops_the_agent_for_good(e2e_stack, spawn_agent):
     assert _agent_summary(client, agent.agent_id) is None
 
 
-def test_offline_agent_gets_the_order_when_it_next_connects(e2e_stack):
+@pytest.mark.parametrize(
+    ("uninstall", "expected"),
+    [
+        (True, ([{"type": "agent_uninstall"}], 4001, "Agent removed")),
+        (False, ([], 4001, "Invalid agent credentials")),
+    ],
+    ids=["uninstall", "plain-removal"],
+)
+def test_removed_offline_agent_gets_the_order_only_when_the_user_asked_for_it(
+    e2e_stack, spawn_agent, uninstall, expected
+):
     client = e2e_stack.client
-    agent_id, agent_token = client.create_agent("e2e-uninstall-offline")
+    agent = spawn_agent("e2e-uninstall-offline")
+    agent.stop()
 
-    client.delete_agent(agent_id, uninstall=True)
-    frames, code, reason = asyncio.run(
-        _authenticate(client.ws_base, agent_id, agent_token)
-    )
+    client.delete_agent(agent.agent_id, uninstall=uninstall)
+    answer = asyncio.run(_authenticate(client.ws_base, agent.agent_id, agent.relay_token()))
 
-    assert frames == [{"type": "agent_uninstall"}]
-    assert (code, reason) == (4001, "Agent removed")
-
-
-def test_plain_removal_sends_no_order_to_old_credentials(e2e_stack):
-    client = e2e_stack.client
-    agent_id, agent_token = client.create_agent("e2e-plain-removal")
-
-    client.delete_agent(agent_id, uninstall=False)
-    frames, code, reason = asyncio.run(
-        _authenticate(client.ws_base, agent_id, agent_token)
-    )
-
-    assert frames == []
-    assert (code, reason) == (4001, "Invalid agent credentials")
+    assert answer == expected

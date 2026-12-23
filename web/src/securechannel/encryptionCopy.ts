@@ -32,6 +32,9 @@ export const ENCRYPTION_COPY = {
    */
   customTypeOnEncrypted: 'Update Mobaide on this computer to start custom agent types.',
   keysUnreadable: 'Cannot read the encryption keys on this device.',
+  /** A browser that stored a key which it cannot read back needs a new one. */
+  keysUnreadableDetailWeb:
+    'If Try again does not help, sign out and sign in again. This browser then needs a new approval.',
   tryAgain: 'Try again',
   updateBrowser: 'Update your browser to connect to this computer.',
   fingerprintLabel: 'Key fingerprint',

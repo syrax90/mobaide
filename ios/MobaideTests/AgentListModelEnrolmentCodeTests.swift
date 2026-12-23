@@ -119,6 +119,32 @@ final class AgentListModelEnrolmentCodeTests: XCTestCase {
         )
     }
 
+    func testTheCodeOfALaunchArgumentIsTakenOnceAndNotAfterAFailedList() async throws {
+        AgentListModel.devPairingCodeTaken = false
+        defer { AgentListModel.devPairingCodeTaken = false }
+        let suite = "launch-code-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // An expired code: the scan path answers it at once.
+        defaults.set(code(relay: "https://central.example.com", exp: 999), forKey: AgentListModel.devPairingCodeKey)
+
+        let failed = makeModel()
+        StubURLProtocol.enqueue(status: 500, body: "")
+        await failed.refresh()
+        failed.scanDevPairingCodeIfRequested(defaults: defaults)
+        XCTAssertEqual(failed.qrPairing, .idle)
+
+        let loaded = makeModel()
+        StubURLProtocol.enqueue(status: 200, body: agentsJSON(id: "a1"))
+        await loaded.refresh()
+        loaded.scanDevPairingCodeIfRequested(defaults: defaults)
+        XCTAssertEqual(errorText(loaded), SecureEnrolment.codeExpired)
+
+        loaded.resetPairing()
+        loaded.scanDevPairingCodeIfRequested(defaults: defaults)
+        XCTAssertEqual(loaded.qrPairing, .idle)
+    }
+
     func testAnExpiredCodeIsRefusedBeforeAnyLookup() {
         let model = makeModel()
 

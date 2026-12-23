@@ -131,15 +131,26 @@ describe('AgentRequestChannel', () => {
     expect(await list).toEqual({ status: 200, body: [] });
   });
 
-  it('closes the connection with 4021 when a message is not a JSON object', async () => {
+  it.each([
+    'not json',
+    '[1,2]',
+    'null',
+    '{"status":200}',
+    '{"request_id":1,"status":200}',
+    '{"request_id":"id-1"}',
+    '{"request_id":"id-1","status":"200"}',
+    '{"request_id":"id-1","status":200.5}',
+  ])('closes the connection with 4021 for the message %s, which is no response', async (message) => {
     const h = harness();
-    void h.channel.request(GET_SESSIONS);
+    const pending = h.channel.request(GET_SESSIONS);
     const socket = await h.open();
 
-    socket.onmessage?.({ data: 'not json' });
-    socket.respond([1, 2]);
+    socket.onmessage?.({ data: message });
 
-    expect(socket.failedRecords).toBe(2);
+    expect(socket.failedRecords).toBe(1);
+    // The message answered no call.
+    socket.respond({ request_id: 'id-1', status: 200, body: ['fresh'] });
+    expect(await pending).toEqual({ status: 200, body: ['fresh'] });
   });
 
   it('answers 504 when the agent sends no response in time', async () => {

@@ -115,13 +115,16 @@ final class EnrolmentPrompt {
     }
 
     /// The computers of the open prompt, each in its group of now: a mode
-    /// change while the prompt is open moves the computer to the other group.
+    /// change while the prompt is open moves the computer to the other group,
+    /// and one that is no candidate any more, for example removed from the
+    /// account, leaves the prompt.
     var shownCandidates: [Candidate] {
         guard let shown else { return [] }
         let current = Dictionary(candidates.map { ($0.agentId, $0.strict) }, uniquingKeysWith: { first, _ in first })
-        return shown.candidates.map { candidate in
-            guard let strict = current[candidate.agentId], strict != candidate.strict else { return candidate }
-            return Candidate(agentId: candidate.agentId, name: candidate.name, strict: strict)
+        return shown.candidates.compactMap { candidate in
+            current[candidate.agentId].map {
+                Candidate(agentId: candidate.agentId, name: candidate.name, strict: $0)
+            }
         }
     }
 

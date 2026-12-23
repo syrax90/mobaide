@@ -414,10 +414,9 @@ class _AutoscanHandler(_PumpHandler):
             self._release()
 
     async def on_message(self, message: bytes) -> None:
+        parse_json_object(message)
         try:
             self._inbox.put_nowait(message.decode("utf-8"))
-        except UnicodeDecodeError as exc:
-            raise MessageRefused("not UTF-8") from exc
         except asyncio.QueueFull:
             logger.warning(
                 "secure.autoscan_inbox_full connection=%s — dropping device frame",

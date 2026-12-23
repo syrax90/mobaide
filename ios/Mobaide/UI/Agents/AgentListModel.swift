@@ -924,9 +924,10 @@ extension AgentListModel {
     static var devPairingCodeTaken = false
 
     /// Debug builds only: the simulator has no camera, so a launch argument
-    /// `-MobaideDevPairingCode <code>` takes the same path as a scan.
+    /// `-MobaideDevPairingCode <code>` takes the same path as a scan. Not after
+    /// a failed list: a session that the server refuses must not use the code up.
     func scanDevPairingCodeIfRequested(defaults: UserDefaults = .standard) {
-        guard !Self.devPairingCodeTaken,
+        guard !Self.devPairingCodeTaken, message == nil,
               let code = defaults.string(forKey: Self.devPairingCodeKey), !code.isEmpty
         else { return }
         Self.devPairingCodeTaken = true

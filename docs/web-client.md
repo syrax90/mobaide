@@ -698,7 +698,7 @@ Every agent connection and agent API call for a computer with a pinned key goes 
 | Module | Role |
 |---|---|
 | `src/securechannel/install.ts` | Called from `main.tsx` before the session loads; binds the key store and the agent API transport. |
-| `keyStore.ts`, `runtime.ts` | One device key per account (non-extractable, in IndexedDB), the pinned agent keys, and the route rules for each agent. |
+| `keyStore.ts`, `runtime.ts` | One device key per account (non-extractable, in IndexedDB), the pinned agent keys, and the route rules for each agent. A new device key counts as stored only when the browser reads it back and it still works. Safari 26 and 27 cannot read back a stored X25519 key ([WebKit bug 312279](https://bugs.webkit.org/show_bug.cgi?id=312279)): there the key is stored encrypted with a non-extractable AES-GCM key. |
 | `noiseIk.ts`, `secureChannel.ts`, `secureSocket.ts` | The Noise handshake, the records, and a secure socket shaped like a WebSocket. |
 | `secureConnect.ts` | The one place that picks the plaintext route, the secure route, or no connection. |
 | `requestChannel.ts`, `requestTransport.ts` | Agent API calls on the request channel, with the same status codes as the proxy route. |

@@ -30,9 +30,9 @@ python <checkout>/tests/e2e/manual_stack.py up --all
 
 `--all` = `--install-app --web --emulator`, plus the iOS simulator on macOS. Android gets the emulator URL `http://10.0.2.2:<port>`, except when `--host` binds one specific interface: then that address is used, because 10.0.2.2 reaches only the host's loopback and wildcard listeners. When the stack is READY:
 
-- **Android:** the emulator `Mobaide-E2E` is booted (visible), and the debug app is installed, launched and signed in.
-- **iOS (macOS):** a simulator is booted and shown in Simulator.app, and the debug app is installed, launched and signed in. An already booted simulator is reused; `--simulator NAME_OR_UDID` picks one.
-- **Web:** a browser tab opens on `http://localhost:5173/login` and signs in (`--no-browser` skips the tab). The first run installs `web/node_modules` with `npm ci`.
+- **Android:** the emulator `Mobaide-E2E` is booted (visible), and the debug app is installed, launched, signed in and enrolled.
+- **iOS (macOS):** a simulator is booted and shown in Simulator.app, and the debug app is installed, launched, signed in and enrolled. An already booted simulator is reused; `--simulator NAME_OR_UDID` picks one.
+- **Web:** a browser tab opens on `http://localhost:5173`, signs in, and asks to secure the computer (`--no-browser` skips the tab). The first run installs `web/node_modules` with `npm ci`.
 
 Stop it with `Ctrl+C`, or from any other shell (the only graceful stop on Windows):
 
@@ -59,6 +59,16 @@ The apps that the script launches sign in by themselves with the banner account.
 
 On a real phone, or for an app you launched yourself, **log in** with the credentials from the banner (email `dev@test.local`, password `Qwe>1234` — both fixed, easy dev-testing defaults; override with `--email`/`--password`), pick the `manual-e2e-agent`, and start testing.
 
+### A paired agent and enrolled devices
+
+The stack works as a user's computer does:
+
+- The stack agent starts unpaired, as after an install. A device of the script claims its `MOBA2` code at the relay and enrols with it on the secure channel. The next `up` uses the same agent and the same device again.
+- Each app that the script opens gets an enrolment code of its own, once for each device and agent. The apps take it at launch as a camera scan: iOS as the `-MobaideDevPairingCode` launch argument, Android as an `am start` extra. Only **debug** builds read it. The browser gets a `/pair#` link; press **Secure this computer** there.
+- Enrol every other device with `devices add`: a real phone, a second browser, or an app that lost its keys (after a sign-out or a cleared app).
+
+The agent is in compatible mode, so a device that is not enrolled reaches it in plaintext. To test strict mode, run `python -m mobaide mode strict --keep-browsers --prefix <state dir>/agent`. Without `--keep-browsers` the agent also refuses the web client; `devices browsers allow` lets it in again.
+
 `Ctrl+C` stops the stack and **restores `android/local.properties` and `ios/Config/Local.xcconfig`** to their previous `CENTRAL_SERVER_URL` (e.g. `https://mobaide.com`), so the checkout is left as it was found.
 
 State persists, so the next `up` reuses the same account, agent, and database — the phone stays logged in. Pass `--keep-android` / `--keep-ios` to leave the test URL in place across restarts instead.
@@ -67,16 +77,17 @@ State persists, so the next `up` reuses the same account, agent, and database �
 
 1. Ensures both packages are installed editable (Python 3.12+).
 2. Boots `python -m central_server` bound to `0.0.0.0:9000` with `MOBAIDE_ENV=test`: throwaway SQLite DB, in-process email sink (no SMTP), `EMAIL_VERIFICATION_REQUIRED=false`.
-3. Registers (or logs back into) the tester account and creates (or reuses) the agent over the real REST flow, exactly like the Android app would.
+3. Registers (or logs back into) the tester account over the real REST flow, and publishes a manifest signed with the stack's own release key. The agent learns the relay pairing key from it.
 4. Boots `python -m mobaide` in **production mode** — a **real PTY**, so SHELL sessions run a real shell and claude/codex/antigravity/opencode/copilot/cursor/junie/pi sessions run the real CLIs.
    - It is pointed at the local relay over `ws://127.0.0.1:9000` (`MOBAIDE_AGENT_ALLOW_INSECURE_WS=1`).
    - All agent state is isolated under a throwaway `MOBAIDE_AGENT_PREFIX`.
-5. Gates readiness on `/api/health` → `agents_online >= 1` (the same 4012-safe gate the automated harness uses).
-   - Those counts are admin-gated, so the server is also booted with an internal, script-only admin account (`ADMIN_SEED_EMAIL`/`ADMIN_SEED_PASSWORD`, distinct from your tester login) whose token the script uses to poll them. `status` does the same, falling back to bare status if that login fails.
+   - On the first run the script pairs it (see [above](#a-paired-agent-and-enrolled-devices)). A state dir from before the stack paired its agent gets a new agent, and the old one leaves the account.
+5. Gates readiness on the agent's `online` flag in `GET /api/agents`, so no app meets close code 4012.
+   - `status` shows `agents_online` from `/api/health`. That count is admin-gated, so the server is also booted with an internal, script-only admin account (`ADMIN_SEED_EMAIL`/`ADMIN_SEED_PASSWORD`, distinct from your tester login). `status` falls back to bare status if that login fails.
 6. Syncs the **gitignored** client overrides (next section) and prints the READY banner, then streams `[server]` / `[agent]` logs until `Ctrl+C` (logs are also written under the state dir).
    - iOS is synced only on macOS, where the app can actually be built; `--ios` forces it elsewhere.
 7. With `--web`, boots `npm run dev` in `web/` on port 5173 (`--web-port` to change) with the Vite proxy pointed at the actual `--host`/`--port` via `MOBAIDE_WEB_PROXY_TARGET`, auto-running `npm ci` first when `web/node_modules` is missing or older than the lockfile.
-   - Once the stack is READY it opens `http://localhost:5173/login` in a new browser tab (`--no-browser` to skip, e.g. over SSH; on macOS through `open`, which also brings the browser to the front). The form is pre-filled and submits itself once per page load, so a later sign-out stays signed out.
+   - Once the stack is READY it opens the web client in a new browser tab: the `/pair#` link on the first run with this agent, later `/login` (`--no-browser` to skip, e.g. over SSH; on macOS through `open`, which also brings the browser to the front). The form is pre-filled and submits itself once per page load, so a later sign-out stays signed out.
    - The credentials travel to the login form's `defaultValues` as `MOBAIDE_WEB_DEV_LOGIN_EMAIL`/`_PASSWORD`, which `web/vite.config.ts` injects **only** under `vite dev` -- `vite build` always bakes `null`, so no production bundle can carry them.
    - The web child is supervised, logged (`[web]`, `<state>/logs/web.log`), stopped and crash-reaped like server and agent. It writes nothing to the checkout except the gitignored `web/node_modules` (kept across runs).
 8. With `--emulator [AVD]` (default AVD `Mobaide-E2E`), reuses that AVD if it is already running, otherwise boots it (detached, log in `<state>/logs/emulator.log`).
@@ -102,9 +113,10 @@ State persists, so the next `up` reuses the same account, agent, and database �
 
 **State directory.** State lives in `<system-temp>/mobaide-manual-e2e` by default (`--state-dir` to move it):
 
-- `state.json` (JWT secret, account, agent id + token, last-used port),
+- `state.json` (JWT secret, account, agent id, the key of the script's own device, last-used port),
+- `trust-key` and `relay-pairing-key` (the stack's release key and relay pairing key),
 - `server/` (DB + manifest),
-- `agent/` (isolated agent prefix),
+- `agent/` (isolated agent prefix, with the identity from the pairing in `mobaide_agent/.env`),
 - `logs/`.
 
 An explicit `--port` is remembered; bare re-runs reuse it.
@@ -115,7 +127,7 @@ An explicit `--port` is remembered; bare re-runs reuse it.
 
 Chat sessions follow the same switch. In production mode they run the real ACP adapters (Node.js on the PC and a signed-in `claude` or `codex`; for Antigravity, a signed-in `agy` that supports `agy acp`; for GitHub Copilot, a signed-in `copilot`; for Cursor, a signed-in `cursor-agent`; for Junie, a signed-in `junie`; for Pi, a signed-in `pi`, driven through the agent's own RPC bridge). `MOBAIDE_ACP_CODEX_COMMAND`, `MOBAIDE_ACP_ANTIGRAVITY_COMMAND`, `MOBAIDE_ACP_COPILOT_COMMAND`, `MOBAIDE_ACP_CURSOR_COMMAND` and `MOBAIDE_ACP_JUNIE_COMMAND` override the Codex adapter, the `agy acp` command, the `copilot --acp` command, the `cursor-agent acp` command and the `junie --acp=true` command. `MOBAIDE_ACP_PI_COMMAND` overrides the Pi chat command (it must speak ACP). With `--fake-pty` they run the scripted fake ACP agent (`mobaide_agent/mobaide/acp/fake_agent.py`), so every chat state is reachable without an account: the message text picks the scenario — `tools`, `permission`, `question`, `plan`, `markdown`, `slow` (also use it to try Send now), `external` (a message from another app), `fail`, `crash`, `readonly` (GitHub Copilot only: a read-only command, which asks only in an Auto Scan chat without allow-all), anything else echoes. To try the sign-in card, create the marker file named by `MOBAIDE_FAKE_ACP_SIGNED_OUT`: the fake agent then answers authRequired. `fake_agent.py login` is the scripted login command, and it clears the marker. Codex sessions use `--flavor codex` of the fake agent, Antigravity sessions use `--flavor antigravity`, Cursor sessions use `--flavor cursor`, Junie sessions use `--flavor junie`, and Pi sessions use `--flavor pi`. OpenCode sessions use `--flavor opencode`; there, the message `retry` shows the model-retry wait in the chat header (two retries `MOBAIDE_FAKE_ACP_RETRY_DELAY` seconds apart, default 3, then an answer). Continue a session lists two fake stored sessions. Every flavor but Copilot and Cursor supports forking a chat (`session/fork`; the OpenCode, Antigravity and Pi flavors copy the whole chat): a fork is saved under the directory named by `MOBAIDE_FAKE_ACP_STORE` (default: a temp directory), so the new chat can reload it in another process.
 
-This is safe on a machine with a production agent install: the auto-updater is fail-closed (no trust key in the throwaway prefix), and the explicit child environment + throwaway `MOBAIDE_AGENT_PREFIX` keep the test agent away from any real install's `.env`, stores, and state.
+This is safe on a machine with a production agent install: the auto-updater is off for an agent that runs from a checkout, the stack's manifest names the checkout's own version, and the explicit child environment + throwaway `MOBAIDE_AGENT_PREFIX` keep the test agent away from any real install's `.env`, stores, and state.
 
 ## What the script writes into your checkout
 
@@ -208,9 +220,9 @@ On Windows, `up --wsl` also runs a second agent, `manual-e2e-wsl-agent`, inside 
 1. Checks for Python 3.12+. When `python3-venv` is missing (a fresh Ubuntu image), installs it with `apt-get` as root.
 2. Copies `mobaide_agent/` to `~/.mobaide-manual-e2e/src` on every `up`, without `.env`, `users.json`, `projects.json`, `state/` and `tests/`, so the WSL agent never takes the Windows dev agent's identity.
 3. Creates `~/.mobaide-manual-e2e/venv` and pip-installs the agent into it. Later runs reinstall only when `pyproject.toml` changed, or with `--reinstall`.
-4. Starts the agent through `wsl.exe` with its prefix in `~/.mobaide-manual-e2e/agent`. The agent id and token travel through `WSLENV`, never on a command line.
+4. Starts the agent through `wsl.exe` with its prefix in `~/.mobaide-manual-e2e/agent`. On the first run the script pairs it by its `MOBA2` code, as the Windows agent. The identity stays in that prefix.
    - The agent runs in a login shell, so CLIs installed in the distro (`~/.local/bin` and so on) are on `PATH` for managed sessions.
-5. Waits until `agents_online >= 2`. Logs show as `[wsl-agent]` and go to `<state>/logs/wsl-agent.log`.
+5. Waits until the agent is online at the relay. To enrol an app with it, run `devices --wsl add`. Logs show as `[wsl-agent]` and go to `<state>/logs/wsl-agent.log`.
 
 **Networking.** The agent first tries the server directly: `relay_host` when set, else `127.0.0.1` (mirrored networking) and, for a wildcard `--host`, the PC's LAN IP. It uses the first one that serves `/api/health`.
 
@@ -228,10 +240,10 @@ On Windows, `up --wsl` also runs a second agent, `manual-e2e-wsl-agent`, inside 
 
 | Command | Effect |
 |---|---|
-| `up --all` | everything: emulator + simulator booted and visible, both apps installed, launched and signed in, web client open and signed in |
-| `up` | boot; reuses persisted account/agent/DB (phone stays logged in) |
-| `up --fresh` | wipe state first: new secret, account, agent, empty DB |
-| `up --fake-pty [--smoke]` | echo-backend infra check (no shells/CLIs needed) |
+| `up --all` | everything: emulator + simulator booted and visible, both apps installed, launched, signed in and enrolled, web client open and signed in |
+| `up` | boot; reuses persisted account/agent/DB (phone stays logged in and enrolled) |
+| `up --fresh` | wipe state first: new secret, account, agent, empty DB. The stack's release key stays, because browsers and phones pinned it at their first scan |
+| `up --fake-pty [--smoke]` | echo-backend infra check (no shells/CLIs needed); `--smoke` drives one session over the secure channel |
 | `up --fake-voice` | voice input against a tiny generated model with deterministic `fake transcript <n> ms` results (`MOBAIDE_VOICE_FAKE=1`), so the enable → dictate flows need no 670 MB download |
 | `up --fake-cloud-voice` | cloud voice input against a built-in fake speech service with deterministic `fake cloud transcript <n> ms` results. Create the file `fake-cloud-voice.down` in the state folder to make it answer 503 (the "unavailable" flows); delete it to bring it back |
 | `up --cloud-voice` | cloud voice input against a real speech service. It reads `CLOUD_VOICE_URL`, `CLOUD_VOICE_API_KEY`, `CLOUD_VOICE_MODEL` and the optional `CLOUD_VOICE_PROMPT` from `voice/cloud-voice.env` in the release dir (`~/.config/mobaide-release/`, or `MOBAIDE_RELEASE_DIR`; file mode 600, `KEY=value` or `export KEY='value'` lines). A variable exported in your shell overrides the file. Without one of these two flags the stack has no cloud voice input, whatever your environment holds |
@@ -245,10 +257,10 @@ On Windows, `up --wsl` also runs a second agent, `manual-e2e-wsl-agent`, inside 
 | `stop` | gracefully stop the running `up` from another shell (any OS; the only graceful stop on Windows); reaps a hard-killed run's leftovers |
 | `up --wsl` / `up --wsl-reset` | Windows: also run a second agent inside the WSL distro from `tests/e2e/wsl_agent.toml`; `--wsl-reset` re-imports the distro from its snapshot first (see [Second agent in WSL](#second-agent-in-wsl-windows)) |
 | `up --projects '{"MyApp": {"path": "/path/to/my-app"}}'` | seed the agent's workspace list with real directories. The value is JSON: each workspace name with its `path`. `up` refuses other text before it boots anything. On Windows, write paths with `/`, and in Windows PowerShell 5.1 write `\"` for each inner double quote: `'{\"MyApp\": {\"path\": \"C:/path/to/my-app\"}}'` |
-| `devices add` / `devices` / `devices remove <n> --yes` | run `mobaide-agent devices …` for the stack agent, from another shell while `up` runs: `add` shows a secure channel enrolment code (`MOBA2`) for an app signed in to the stack account, `devices` lists the enrolled devices, `remove` removes one |
+| `devices add` / `devices` / `devices remove <n> --yes` | run `mobaide-agent devices …` for the stack agent, from another shell while `up` runs: `add` shows a secure channel enrolment code (`MOBA2`) for an app signed in to the stack account, `devices` lists the enrolled devices, `remove` removes one. `devices --wsl …` acts on the agent in WSL |
 | `up --unpaired` | boot a new unpaired agent, as after an install, instead of the stack agent, so an app pairs it by QR. Run `show-qr` from another shell to see its code. After the scan, `devices` commands act on that agent. Each run starts a new one; a plain `up` uses the stack agent again. Not with `--wsl` or `--smoke` |
 | `show-qr` | while `up --unpaired` runs: run `mobaide-agent show-qr` for its agent. It prints the QR, the code line (`MOBA2` by default) and the `/pair#` link, only to this terminal. With `--web` the link opens the stack's web client |
-| `up --unpaired --pairing-qr-v1` | the unpaired agent shows `MOBA1` codes (`MOBAIDE_AGENT_PAIRING_QR_VERSION=1`), as for an app from before the secure channel |
+| `up --unpaired --pairing-qr-v1` | the unpaired agent (only with `--unpaired`) shows `MOBA1` codes (`MOBAIDE_AGENT_PAIRING_QR_VERSION=1`), as for an app from before the secure channel |
 | `up --keep-android` / `--keep-ios` | on stop, leave the test URL in place (default: restore it) |
 | `up --no-android` / `--no-ios` | skip that client's file sync entirely |
 | `up --ios` | sync the iOS override off macOS too (default: macOS only) |
@@ -277,6 +289,7 @@ On Windows, `up --wsl` also runs a second agent, `manual-e2e-wsl-agent`, inside 
 | iOS: agent offline / wrong server after a URL change | The relay URL is persisted in the keychain at sign-in, and an uninstall does **not** clear it. `ios --install-app` handles it (uninstall + `simctl keychain reset`); by hand, sign out in-app or `xcrun simctl keychain <udid> reset`. |
 | `no booted iOS simulator` | `xcrun simctl boot 'iPhone 16'` (or open Simulator.app) and re-run `ios --install-app`. |
 | `could not log in ... state.json no longer match` | DB and state diverged (e.g. deleted one of them). `up --fresh`, or pass matching `--email/--password`. |
+| `Trust key changed for …` after a scan or a pairing link | `clean` deleted the stack's release key, which this browser or app pinned for the relay URL. Clear the site data of the web client, or the data of the app. |
 | Registration/verification emails | Never sent — the test server uses an in-process email sink. Verification is disabled; password-reset flows are not testable locally. |
 | Google Sign-In fails | Expected against the local server (in the apps and in the `--web` browser client alike); use email/password. |
 | `--web needs npm on PATH` | Install Node.js in the version range from `web/package.json` `engines.node`, or rerun without `--web`. |

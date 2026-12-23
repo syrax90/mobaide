@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import (
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from mobaide.secure_channel import noise
 from mobaide.secure_channel.approval_ticket import make_ticket, ticket_key
 from mobaide.secure_channel.channel import (
     MAX_FRAGMENT_BODY_LEN,
@@ -43,7 +44,13 @@ from mobaide.secure_channel.noise import (
 )
 from tests.secure_channel_vectors import FIXTURE_DIR, build_vectors, pattern_bytes, render
 
-_BUILT_FILES = ("handshake.json", "records.json", "device_link.json", "approval_ticket.json")
+_BUILT_FILES = (
+    "handshake.json",
+    "low_order_keys.json",
+    "records.json",
+    "device_link.json",
+    "approval_ticket.json",
+)
 
 
 def _read(name: str) -> dict:
@@ -52,6 +59,7 @@ def _read(name: str) -> dict:
 
 _PUBLIC = _read("noise_ik_public.json")
 _HANDSHAKE = _read("handshake.json")
+_LOW_ORDER = _read("low_order_keys.json")
 _RECORDS = _read("records.json")
 _DEVICE_LINK = _read("device_link.json")
 _APPROVAL_TICKET = _read("approval_ticket.json")
@@ -110,7 +118,7 @@ def test_committed_vectors_equal_what_the_builder_makes(name: str):
 
 @pytest.mark.parametrize(
     "doc",
-    [_PUBLIC, _HANDSHAKE, _RECORDS, _DEVICE_LINK, _APPROVAL_TICKET],
+    [_PUBLIC, _HANDSHAKE, _LOW_ORDER, _RECORDS, _DEVICE_LINK, _APPROVAL_TICKET],
     ids=["public", *_BUILT_FILES],
 )
 def test_every_vector_file_is_marked_test_only(doc: dict):
@@ -248,6 +256,47 @@ def test_device_refuses_a_bad_second_message(case: dict):
         device.finish(bytes.fromhex(case["message_2_hex"]))
     with pytest.raises(NoiseError):
         device.finish(bytes.fromhex(base["message_2_hex"]))
+
+
+def _low_order_base() -> dict:
+    return next(c for c in _HANDSHAKE["handshakes"] if c["name"] == _LOW_ORDER["handshake"])
+
+
+@pytest.mark.parametrize("case", _named(_LOW_ORDER["keys"]))
+def test_both_sides_refuse_a_key_that_gives_the_all_zero_secret(case: dict):
+    base = _low_order_base()
+    hello = DeviceHello(**base["device_hello"])
+
+    with pytest.raises(NoiseError):
+        _agent(base).receive(bytes.fromhex(case["message_1_hex"]))
+    device = _device(base)
+    device.start(hello)
+    with pytest.raises(NoiseError):
+        device.finish(bytes.fromhex(case["message_2_hex"]))
+    with pytest.raises(NoiseError):
+        _device(base, bytes.fromhex(case["public_key_hex"])).start(hello)
+
+
+@pytest.mark.parametrize("case", _named(_LOW_ORDER["keys"]))
+def test_only_the_check_for_the_all_zero_secret_refuses_the_low_order_messages(
+    case: dict, monkeypatch: pytest.MonkeyPatch
+):
+    """Without this, a message that fails its tag anyway would pass the test above."""
+    checked = noise.dh
+
+    def unchecked(private_key: bytes, public_key: bytes) -> bytes:
+        try:
+            return checked(private_key, public_key)
+        except NoiseError:
+            return bytes(32)
+
+    monkeypatch.setattr(noise, "dh", unchecked)
+    base = _low_order_base()
+
+    _agent(base).receive(bytes.fromhex(case["message_1_hex"]))
+    device = _device(base)
+    device.start(DeviceHello(**base["device_hello"]))
+    device.finish(bytes.fromhex(case["message_2_hex"]))
 
 
 def test_fresh_ephemeral_keys_give_each_handshake_its_own_hash():

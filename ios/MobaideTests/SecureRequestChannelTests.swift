@@ -131,6 +131,22 @@ final class SecureRequestChannelTests: XCTestCase {
         }
     }
 
+    func testAResponseWithoutAnIntegerStatusClosesWith4021() async throws {
+        for (index, status) in [#""200""#, "null", "200.5", "true"].enumerated() {
+            let pending = call()
+            let socket = try await connection(index + 1)
+            socket.emit(.opened)
+            await waitUntil("the request") { !socket.sentTexts.isEmpty }
+
+            socket.emit(.text(#"{"request_id":"\#(pending.id)","status":\#(status)}"#))
+
+            let failure = await error(of: pending.outcome)
+            XCTAssertEqual(failure, Self.offline, status)
+            XCTAssertEqual(socket.closeCalls.map(\.code), [SecureChannelCloseCode.recordInvalid], status)
+            await channel.close()
+        }
+    }
+
     func testDeviceNotEnrolledHoldsNewConnectionsFor30Seconds() async throws {
         let refused = call().outcome
         try await connection(1).emit(.closed(code: SecureChannelCloseCode.deviceNotEnrolled, reason: ""))

@@ -44,15 +44,15 @@ export function enrolmentCandidates(
 /**
  * The computers of an open prompt, each in its group of now: a mode change
  * while the prompt is open moves the computer to the other group. One that
- * left the candidates keeps its group.
+ * left the candidates, for example enrolled in another tab, leaves the prompt.
  */
 export function regroupCandidates(
   shown: readonly EnrolmentCandidate[],
   current: readonly EnrolmentCandidate[],
 ): EnrolmentCandidate[] {
   const strictNow = new Map(current.map((candidate) => [candidate.agentId, candidate.strict]));
-  return shown.map((candidate) => {
+  return shown.flatMap((candidate) => {
     const strict = strictNow.get(candidate.agentId);
-    return strict === undefined || strict === candidate.strict ? candidate : { ...candidate, strict };
+    return strict === undefined ? [] : [{ ...candidate, strict }];
   });
 }

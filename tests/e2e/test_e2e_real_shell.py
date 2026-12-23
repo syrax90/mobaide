@@ -32,19 +32,14 @@ def _echo_joined(left: str, right: str) -> bytes:
     return f"echo {left}''{right}".encode()
 
 
-def test_input_bar_message_runs_in_the_default_shell(e2e_stack, spawn_agent):
-    agent = spawn_agent("e2e-real-shell", extra_env={"MOBAIDE_ENV": "production"})
-    client = e2e_stack.client
-    client.wait_agent_online(agent.agent_id)
-    token = client.mint_mobile_token(agent.agent_id)
-    session_id = client.create_shell_session(agent.agent_id, token)
-
+def test_input_bar_message_runs_in_the_default_shell(spawn_agent):
+    app = spawn_agent("e2e-real-shell", extra_env={"MOBAIDE_ENV": "production"}).app
     left, right = f"E2E{uuid.uuid4().hex[:6]}", uuid.uuid4().hex[:6]
-    output = asyncio.run(
-        client.drive_session(
-            agent.agent_id,
+
+    async def scenario() -> bytes:
+        session_id = await app.create_session()
+        return await app.drive_session(
             session_id,
-            token,
             # Text typed on the terminal first: the message replaces it.
             frame=[
                 FRAME_INPUT + b"stale",
@@ -53,7 +48,8 @@ def test_input_bar_message_runs_in_the_default_shell(e2e_stack, spawn_agent):
             expect=(left + right).encode(),
             io_timeout=30.0,
         )
-    )
+
+    output = asyncio.run(scenario())
 
     assert (left + right).encode() in output
     assert b"is not recognized" not in output
