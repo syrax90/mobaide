@@ -26,6 +26,7 @@ import orjson
 from .frames import (
     DATA,
     END,
+    FRAME_HEADER_SIZE,
     INITIAL_WINDOW,
     MAX_DATA,
     MAX_HEADER_BYTES,
@@ -175,8 +176,13 @@ class RelayStream:
         self.upgrade = upgrade
         self._socket = socket
         self._send_credit = INITIAL_WINDOW
-        # Payload bytes that went into the queue to the agent.
-        self.data_sent = 0
+        # Grows while the agent takes data: the bytes that the writer took for it,
+        # and the credit that it returned for bytes that the dev server took.
+        self.progress = 0
+        # The agent sent its ``END``, or the stream failed.
+        self.ended = asyncio.Event()
+        # Nobody takes the answers of the dev server any more.
+        self.browser_left = False
         self._credit_added = asyncio.Event()
         self._unreturned = 0
         self._inbox: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
@@ -233,6 +239,7 @@ class RelayStream:
             frame = self._data.popleft()
             frames.append(frame)
             size = queue_size(frame)
+            self.progress += len(frame) - FRAME_HEADER_SIZE
         elif self._end_due:
             self._end_due = False
             frames.append(encode_frame(END, self.id))
@@ -284,6 +291,7 @@ class RelayStream:
 
     def on_window(self, credit: int) -> None:
         self._send_credit += credit
+        self.progress += credit
         self._credit_added.set()
 
     def on_end(self) -> None:
@@ -291,6 +299,7 @@ class RelayStream:
             raise StreamFailed(RESET_BAD_REQUEST)
         self._end_received = True
         self._inbox.put_nowait(("end", None))
+        self.ended.set()
 
     def on_reset(self, payload: bytes) -> None:
         code = RESET_CANCELLED
@@ -319,6 +328,7 @@ class RelayStream:
         self._socket.schedule(self)
         self._inbox.put_nowait(("reset", code))
         self._credit_added.set()
+        self.ended.set()
 
     def drop(self, code: str) -> None:
         """``fail``, also for what already waits for the browser."""
@@ -364,7 +374,6 @@ class RelayStream:
             self.release(size)
             raise StreamFailed(self.failed)
         self._send_credit -= len(payload)
-        self.data_sent += len(payload)
         self._data.append(frame)
         self._socket.schedule(self)
 
@@ -389,6 +398,15 @@ class RelayStream:
             self.account.withhold(self)
         else:
             self.give_credit()
+
+    def dropped(self, count: int) -> None:
+        """Give back credit for bytes that go nowhere. They hold no memory, so it
+        does not wait at the mark of the account."""
+        if self.failed is not None:
+            return
+        self._credit_kept += count
+        self.account.forget(self)
+        self.give_credit()
 
     def message_complete(self) -> None:
         """The message that was coming is all here. Its credit stays until the

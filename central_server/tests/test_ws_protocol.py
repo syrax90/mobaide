@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 import uvicorn
+from starlette.websockets import WebSocket
 from websockets.client import ClientProtocol
 from websockets.frames import Frame, Opcode
 from websockets.protocol import State
@@ -21,6 +22,7 @@ from websockets.uri import parse_uri
 
 import central_server.__main__ as entrypoint
 from central_server import ws_protocol
+from central_server.preview import socket as preview_socket
 from central_server.ws_protocol import CONNECTION, UTF8, Connection
 
 try:
@@ -319,6 +321,35 @@ def test_a_closing_connection_whose_peer_takes_nothing_is_dropped(server, monkey
                 await peer.send_close()
             await _within(server.app_done.wait())
             assert unsent == [0]
+            assert await peer.dropped()
+
+    run(scenario())
+
+
+def test_an_ended_preview_socket_whose_agent_takes_nothing_is_dropped(server, monkeypatch, run):
+    """The relay ends the socket itself, for example because the agent dialed
+    again. No ping runs any more then, so what is unsent would stay for as long
+    as the agent likes, once for each dial."""
+    monkeypatch.setattr(ws_protocol, "STALL_SECONDS", 0.1)
+    monkeypatch.setattr(preview_socket, "CLOSE_TIMEOUT", 0.05)
+    connections: list[Connection] = []
+
+    async def handler(connection: Connection, receive, send) -> None:
+        connections.append(connection)
+        await send({"type": "websocket.send", "bytes": b"x" * LARGE})
+        await preview_socket._safe_close(
+            WebSocket(server.scope, receive, send), preview_socket.WS_CLOSE_REPLACED, "replaced"
+        )
+
+    async def scenario() -> None:
+        async with server.running(handler):
+            peer = await server.connect()
+            await _within(server.app_done.wait())
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(TIMEOUT):
+                    while connections[0].unsent:
+                        await asyncio.sleep(0.01)
+            assert connections[0].unsent == 0
             assert await peer.dropped()
 
     run(scenario())

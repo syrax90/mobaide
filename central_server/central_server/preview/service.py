@@ -66,6 +66,10 @@ STREAM_SLOT_WAIT_SECONDS = 30.0
 # an overhead for each. No browser has this many requests open at once.
 MAX_WAITING_BYTES_PER_ACCOUNT = 8 * 1024 * 1024
 _WAITING_OVERHEAD = 4096
+# The first body bytes of an upload, which the relay and uvicorn hold meanwhile.
+# They can be about 512 KiB; this counts less, so that the 100 uploads of one
+# HTTP/2 connection fit.
+_WAITING_BODY = 64 * 1024
 FLUSH_INTERVAL_SECONDS = 60.0
 
 
@@ -532,13 +536,20 @@ class PreviewService:
 
 
     async def open_stream(
-        self, access: Access, account: "Account", request: dict[str, Any]
+        self,
+        access: Access,
+        account: "Account",
+        request: dict[str, Any],
+        *,
+        has_body: bool = False,
     ) -> RelayStream:
         """Open a stream in one of the grant's 32 slots, which the caller gives
         back with ``release_slot``; an upgrade also takes one of the account's
         places (``Account.give_upgrade``). Waits up to 30 s for both and for
         room in the queue to the agent, then raises StreamFailed."""
         size = header_bytes(request["headers"]) + _WAITING_OVERHEAD
+        if has_body:
+            size += _WAITING_BODY
         if account.waiting + size > MAX_WAITING_BYTES_PER_ACCOUNT:
             raise StreamFailed(FAIL_BUSY)
         account.waiting += size

@@ -1,10 +1,9 @@
 """Daily byte budgets of dev-server previews.
 
 Bytes are counted in memory for every message of a preview socket (socket.py)
-and written to ``preview_usage`` every 60 s and at shutdown. The first check of
-an account on a day reads the stored count once; later checks are in memory. One
-lock keeps a read and a write of the same counts apart, so a count is neither
-lost nor added twice.
+and written to ``preview_usage`` every 60 s and at shutdown. One lock keeps a
+read and a write of the same counts apart, so a count is neither lost nor added
+twice.
 """
 from __future__ import annotations
 

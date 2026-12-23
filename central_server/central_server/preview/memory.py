@@ -1,18 +1,10 @@
 """What previews hold in the memory of the relay, for each account and in all.
 
-The relay is one process for every terminal and chat session, and both ends of
-a preview can be slow, by accident or on purpose. So each byte of a preview that
-waits here for one of them counts in the account of the agent's owner and in
-the total:
-
-* At its own mark an account waits: its browser sockets are not read, and its
-  streams get no new credit. When bytes on their way to an agent are part of the
-  reason, the streams get some (``_return_credit``). Nothing is reset.
-* When the total stays above the mark of the relay, the account that holds the
-  most loses its streams, then the next one, until the total is below the mark.
-
-What uvicorn holds before the relay code sees it (one message of each browser
-socket) cannot count here; the number of WebSockets of an account bounds it.
+Both ends of a preview can be slow, so each byte that waits here for one of them
+counts for the agent's owner and in the total. At its own mark an account waits
+and nothing is reset; while the total stays above the mark of the relay, the
+account that holds the most loses its streams. The message that uvicorn reads
+ahead for each browser socket is not in the count.
 """
 from __future__ import annotations
 

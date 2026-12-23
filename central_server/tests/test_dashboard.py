@@ -904,8 +904,6 @@ class TestAdminDeleteAgent:
 
 
 class TestPreviewBlock:
-    """The live effect on open previews is in test_preview.py."""
-
     async def test_the_users_page_shows_the_action_for_the_stored_state(
         self, client, app, dashboard_headers, viewer_user
     ):

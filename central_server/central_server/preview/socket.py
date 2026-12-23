@@ -22,6 +22,7 @@ from fastapi import APIRouter, WebSocket
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from ..ws_origin import enforce_ws_origin
+from ..ws_protocol import STALL_SECONDS
 from .frames import (
     DATA,
     END,
@@ -217,6 +218,10 @@ class AgentPreviewSocket:
         finally:
             self._stop.set()
             self._room.set()
+            stalled = (
+                self._sending_since is not None
+                and time.monotonic() - self._sending_since > STALL_SECONDS
+            )
             for task in tasks:
                 task.cancel()
             for result in await asyncio.gather(*tasks, return_exceptions=True):
@@ -226,6 +231,11 @@ class AgentPreviewSocket:
                         self.agent_id,
                         type(result).__name__,
                     )
+            if stalled:
+                # Counted here: uvicorn's ping timeout mostly comes before the
+                # one of the watchdog.
+                logger.warning("preview.socket_stalled agent_id=%s", self.agent_id)
+                self._service.note_socket_stalled()
             self._fail_streams()
             self._streams.clear()
             await _safe_close(self._websocket, self._close_code, self._close_reason)
@@ -308,8 +318,6 @@ class AgentPreviewSocket:
             # An agent that sends but does not read passes the check above. A
             # correct one is never here: it must read each ping to answer it.
             if self._sending_since is not None and now - self._sending_since > SILENCE_TIMEOUT:
-                logger.warning("preview.socket_stalled agent_id=%s", self.agent_id)
-                self._service.note_socket_stalled()
                 self.close(1011, "write_timeout")
                 return
 

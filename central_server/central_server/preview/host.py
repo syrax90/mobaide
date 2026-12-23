@@ -86,6 +86,9 @@ _MAX_LAUNCH_FORM = 4096
 # How long a stream stays open for the agent's ``END`` after its response is
 # complete. A correct agent sends it at once.
 END_WAIT_SECONDS = 10.0
+# How long the agent can still count a WebSocket against the grant's streams
+# after its ``END``: it gives the dev server 2 s to answer the close.
+AGENT_CLOSE_SECONDS = 2.5
 # What unfinished WebSocket messages from the dev server may hold in the relay
 # for one agent, over all its upgraded streams (``held_size``). Credit goes back
 # as fragments arrive, so without this cap many open sockets could each hold a
@@ -644,6 +647,7 @@ async def _open_stream(
             "headers": forwarded,
             "upgrade": websocket,
         },
+        has_body=not websocket and _has_body(headers),
     ))
     try:
         await asyncio.wait({opening, leaving}, return_when=asyncio.FIRST_COMPLETED)
@@ -728,6 +732,8 @@ async def _relay_http(
             "headers": response_headers,
         })
         started = True
+        # No count holds them, and the response can stay open for hours.
+        del head, response_headers
         sent = 0
         ended = False
         while sent != length:
@@ -861,12 +867,18 @@ async def _serve_websocket(
             finally:
                 watch.cancel()
                 await asyncio.gather(watch, return_exceptions=True)
+                agent_closes = stream.failed is None and stream.ended.is_set()
                 if stream.failed is not None:
                     service.note_reset(stream.failed)
                 else:
                     stream.fail(FAIL_CLIENT_GONE)
                 stream.close()
-                service.release_slot(access.grant)
+                if agent_closes:
+                    asyncio.get_running_loop().call_later(
+                        AGENT_CLOSE_SECONDS, service.release_slot, access.grant
+                    )
+                else:
+                    service.release_slot(access.grant)
             await _close_browser(send, connection, close_code)
         finally:
             unsent.clear()
@@ -932,9 +944,12 @@ async def _fail_when_stuck(connection: "Connection", stream: RelayStream) -> Non
     """What a browser sent before it left still goes to the dev server, but not
     to one that takes nothing any more."""
     await connection.left()
-    sent = -1
-    while stream.data_sent > sent:
-        sent = stream.data_sent
+    stream.browser_left = True
+    # The credit that waits at the mark: the dev server can need it to read on.
+    stream.dropped(0)
+    before = -1
+    while stream.progress > before:
+        before = stream.progress
         await asyncio.sleep(STALL_SECONDS)
     stream.fail(FAIL_CLIENT_GONE)
 
@@ -976,8 +991,10 @@ async def _browser_to_agent(browser: _BrowserSocket, stream: RelayStream) -> Non
         while True:
             message = await browser.next_message(stream.account)
             if message["type"] == "websocket.disconnect":
-                # END closes the dev server's socket.
+                # The agent answers with its own END once the dev server has all
+                # messages. The RESET of the caller would drop them before that.
                 stream.send_end()
+                await stream.ended.wait()
                 return
             if message["type"] != "websocket.receive":
                 continue
@@ -1017,6 +1034,8 @@ async def _agent_to_browser(
             kind, value = await stream.next_event()
             if kind == "end":
                 return 1000
+            if stream.browser_left:
+                raise ConnectionError
             if not value:
                 stream.fail(RESET_BAD_REQUEST)
                 return 1011
@@ -1066,8 +1085,24 @@ async def _agent_to_browser(
     except (OSError, RuntimeError):
         # The browser left while a message was on its way, or uvicorn closed
         # the socket after its ping timeout.
-        stream.fail(FAIL_CLIENT_GONE)
-        return None
+        message = data = None
+        parts = []
+        unsent.clear()
     finally:
         socket.ws_buffered -= held.size
         held.clear()
+    # Not in the except block: the traceback would hold the message.
+    stream.dropped(len(value))
+    await _drop_answers(stream)
+    return None
+
+
+async def _drop_answers(stream: RelayStream) -> None:
+    """The browser left, but the dev server still gets what it sent before. A dev
+    server whose answers nobody takes would stop reading."""
+    with contextlib.suppress(StreamFailed):
+        while True:
+            kind, value = await stream.next_event()
+            if kind == "end":
+                return
+            stream.dropped(len(value))

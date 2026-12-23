@@ -86,10 +86,10 @@ href="{{ href }}" hx-boost="true" hx-select="#users-panel" hx-target="#users-pan
                     <span class="badge badge-unverified" title="Email not verified yet">Unverified</span>
                     {% endif %}
                 </td>
-                <td>{{ u.created_at }}</td>
+                <td title="{{ u.created_at }}">{{ u.created_at[:16]|replace("T", " ") }}</td>
                 <td>{{ u.agent_count }}</td>
                 <td><span id="user-online-{{ u.id }}">{{ u.online_count }}</span></td>
-                <td><span id="user-last-activity-{{ u.id }}">{{ u.last_activity or "—" }}</span></td>
+                <td><span id="user-last-activity-{{ u.id }}"{% if u.last_activity %} title="{{ u.last_activity }}"{% endif %}>{{ u.last_activity[:16]|replace("T", " ") if u.last_activity else "—" }}</span></td>
                 <td data-no-row-toggle>
                     <div class="row-actions">
                         <button type="button"

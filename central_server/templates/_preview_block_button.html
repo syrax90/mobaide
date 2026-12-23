@@ -1,6 +1,8 @@
-{# Swaps itself: the response of each request is this button for `u` again. #}
+{# Swaps itself: the response of each request is this button for `u` again. htmx
+   gives the new button the focus back only when both have the same id. #}
 {% if u.preview_blocked_at %}
 <button type="button"
+        id="preview-block-{{ u.id }}"
         class="btn btn-sm"
         title="Previews blocked at {{ u.preview_blocked_at }}"
         hx-delete="/dashboard/users/{{ u.id }}/preview-block"
@@ -9,6 +11,7 @@
 </button>
 {% else %}
 <button type="button"
+        id="preview-block-{{ u.id }}"
         class="btn btn-sm"
         hx-post="/dashboard/users/{{ u.id }}/preview-block"
         hx-swap="outerHTML"

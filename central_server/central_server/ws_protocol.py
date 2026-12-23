@@ -128,6 +128,8 @@ class RelayWebSocketProtocol(WebSocketsSansIOProtocol):
             while not self.queue.empty():
                 self.queue.get_nowait()
             del extensions[CONNECTION]
+            # uvicorn stops its pings when it closes, so no timeout follows.
+            self._drop_when_stalled()
 
     def handle_cont(self, event: Frame) -> None:
         if self.transport.is_closing():
