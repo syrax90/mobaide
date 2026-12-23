@@ -1,7 +1,7 @@
 {#
   /agents/pi. Facts: docs/features.md (Chat Sessions: Pi sessions, Pi chat
-  options, Pi wizard, Code Mode, Sign-in; the control-key bar) and the Pi
-  options panels. See marketing_agent.html for the rules.
+  options, Pi wizard, Fork a chat, Code Mode, Sign-in; the control-key bar)
+  and the Pi options panels. See marketing_agent.html for the rules.
 #}{% extends "marketing_agent.html" %}
 
 {% block title %}Pi coding agent on your phone: iPhone, Android, web | Mobaide{% endblock %}
@@ -19,9 +19,10 @@
 
 {% block chat %}
   Two chips: <strong>Model</strong>, with the models of every signed-in
-  provider, and <strong>Thinking</strong>. <strong>Send now</strong> steers a
-  running turn with your next message, <code>/compact</code> works, and the
-  top bar shows how much context is in use.
+  provider, and <strong>Thinking</strong>, <code>off</code> to
+  <code>max</code>. <strong>Send now</strong> steers a running turn with your
+  next message. Tap the context meter in the top bar for the tokens and, with
+  an API key, the session cost.
 {% endblock %}
 
 {% block voice_cleanup %}Pi's default model{% endblock %}
@@ -30,17 +31,16 @@
   On Android and iPhone, a control-key bar sends Thinking (Shift+Tab), Ctrl+P
   (next model), Ctrl+L (model list) and Ctrl+O (expand tool output), then Esc,
   Ctrl+C, Enter, Tab and the arrow keys. Two taps on Esc open Pi's session
-  tree.
+  tree (<code>/tree</code>).
 {% endblock %}
 
 {% block made_for %}
   <article class="card notch">
-    <h3>Sign in with the account you have</h3>
+    <h3>Fork a chat</h3>
     <p>
-      The Sign-in needed card offers a <strong>ChatGPT account</strong> or a
-      <strong>Claude account</strong>, or an OpenRouter, Gemini, OpenAI or
-      Anthropic API key. The Mobaide agent runs Pi's own
-      <code>pi auth login</code> on your computer.
+      <strong>Fork chat</strong> in the chat menu copies the conversation
+      with <code>pi --fork</code> into a new Pi session, and the first chat
+      stays as it is. <code>pi --resume</code> lists both.
     </p>
   </article>
   <article class="card notch">
@@ -54,10 +54,10 @@
   <article class="card notch">
     <h3>Code Mode</h3>
     <p>
-      Turn on <strong>Code Mode</strong> (Pi 1.1.0 or later), and Pi writes a
-      short script that makes several tool calls in one step. The chat shows
-      it as one <strong>Run script</strong> card with the output and the
-      script.
+      Turn it on, and Pi starts with <code>--tools +codemode</code> (Pi 1.1.0
+      or later): the model writes JavaScript that makes several tool calls in
+      one step. The chat shows it as one <strong>Run script</strong> card with
+      the output and the script.
     </p>
   </article>
 {% endblock %}
@@ -65,11 +65,11 @@
 {% block options %}
   <div class="spec-row">
     <dt>Before you start</dt>
-    <dd>Code Mode. Pi runs commands and edits files without asking, as it does in a terminal; pick the model and the thinking level inside the session.</dd>
+    <dd><strong>Code Mode</strong>, off by default. Pi runs its tools without asking; pick the model and the thinking level inside the session.</dd>
   </div>
   <div class="spec-row">
     <dt>In the chat</dt>
-    <dd>Model and Thinking chips, <strong>Send now</strong>, <code>/compact</code>, your extension commands, prompt templates and skills, and context use in the top bar.</dd>
+    <dd>Model and Thinking chips, <strong>Send now</strong>, <code>/compact</code>, <strong>Fork chat</strong>, image attachments, context use and, with an API key, session cost.</dd>
   </div>
   <div class="spec-row">
     <dt>Sign-in</dt>
@@ -77,7 +77,7 @@
   </div>
   <div class="spec-row">
     <dt>Earlier sessions</dt>
-    <dd>Pi's own session files — the same list as <code>pi --resume</code> — opened with their history.</dd>
+    <dd>The same sessions as <code>pi --resume</code>, opened with their history.</dd>
   </div>
   <div class="spec-row">
     <dt>Voice cleanup</dt>
@@ -87,16 +87,17 @@
 
 {% block setup_note %}
   The chat view needs only the <code>pi</code> binary; Pi has no ACP server,
-  so the Mobaide agent brings its own bridge to Pi's RPC mode. Install Pi as
-  in the Pi quickstart.
+  so the Mobaide agent brings its own bridge to <code>pi --mode rpc</code>.
+  Install Pi as in the
+  <a href="https://pi.dev/docs/latest/quickstart" rel="noopener">Pi quickstart</a>.
 {% endblock %}
 
 {% block faq_signin %}
-  You normally stay signed in on the computer. If Pi has no provider, the
-  chat shows a <strong>Sign-in needed</strong> card: sign in with a ChatGPT
-  or Claude account, or paste an OpenRouter, Gemini, OpenAI or Anthropic API
-  key. Set up other providers with <code>/login</code> in Pi's terminal
-  interface.
+  If Pi has no provider on your computer, the chat shows a
+  <strong>Sign-in needed</strong> card: sign in with a ChatGPT or Claude
+  account, or paste an OpenRouter, Gemini, OpenAI or Anthropic API key.
+  Mobaide runs <code>pi auth login</code> on your computer. Set up other
+  providers with <code>/login</code> in Pi's terminal interface.
 {% endblock %}
 
 {% block faq_continue %}
