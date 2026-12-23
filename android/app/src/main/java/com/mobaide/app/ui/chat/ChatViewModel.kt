@@ -751,6 +751,10 @@ class ChatViewModel @Inject constructor(
     fun showCardTab(itemId: String, tabsId: String, childId: String) =
         updateCard(itemId) { it.copy(shownTabs = it.shownTabs + (tabsId to childId)) }
 
+    /** The search text of a ChoicePicker; like a tab, it still changes after the card was sent. */
+    fun setCardFilter(itemId: String, path: String, text: String) =
+        updateCard(itemId) { it.copy(filters = it.filters + (path to text)) }
+
     /** "Show as text" on a card, or back to the card. */
     fun showCardText(itemId: String, show: Boolean) = updateCard(itemId) { it.copy(showsText = show) }
 

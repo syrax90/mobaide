@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +48,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -143,11 +145,15 @@ fun ChatTimeline(
     val reversed = remember(rows) { rows.asReversed() }
     val canRestart = ui.state.status == ChatStatus.ERROR && ui.live && !ui.sessionClosed
     val restartEnabled = ui.canRestart
+    val density = LocalDensity.current
+    val cardTop = remember(listState, density) { CardTopHold(listState, density, horizontal = 16.dp, vertical = 12.dp) }
+    SideEffect { cardTop.onCards(cardStates, reversed) }
+    LaunchedEffect(cardTop) { cardTop.followLayout() }
     LazyColumn(
         state = listState,
         reverseLayout = true,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = cardTop.contentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
     ) {
         items(

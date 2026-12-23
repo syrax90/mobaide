@@ -653,6 +653,8 @@ data class ChatCardViewState(
     val values: Map<String, ChatCardValue> = emptyMap(),
     /** The child each Tabs shows, by the id of the Tabs; one it does not name shows its first tab. */
     val shownTabs: Map<String, String> = emptyMap(),
+    /** The search text of each filterable ChoicePicker, by path name. It only hides options. */
+    val filters: Map<String, String> = emptyMap(),
     val showsText: Boolean = false,
     /** A tap is on its way or was sent: the card takes no more taps in this view. */
     val sent: Boolean = false,

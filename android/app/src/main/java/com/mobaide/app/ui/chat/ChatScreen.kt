@@ -442,6 +442,7 @@ fun ChatScreen(
                         ChatCardActions(
                             onValue = viewModel::setCardValue,
                             onTab = viewModel::showCardTab,
+                            onFilter = viewModel::setCardFilter,
                             onShowText = viewModel::showCardText,
                             onPress = { itemId, buttonId ->
                                 if (viewModel.sendCardAction(itemId, buttonId)) {

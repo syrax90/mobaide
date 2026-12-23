@@ -113,6 +113,7 @@ class ChatRichCardTest {
                         actions = ChatCardActions(
                             onValue = { _, path, value -> state = state.copy(values = state.values + (path to value)) },
                             onTab = { _, tabsId, childId -> state = state.copy(shownTabs = state.shownTabs + (tabsId to childId)) },
+                            onFilter = { _, path, text -> state = state.copy(filters = state.filters + (path to text)) },
                             onShowText = { _, show -> state = state.copy(showsText = show) },
                             onPress = { _, buttonId -> pressed += buttonId },
                         ),
