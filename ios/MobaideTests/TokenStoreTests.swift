@@ -36,14 +36,6 @@ final class TokenStoreTests: XCTestCase {
         XCTAssertEqual(store.getRefreshToken(), "rt")
     }
 
-    func testEffectiveBaseUrlIsTheRelayProxyOfTheAgent() {
-        let (store, _) = makeStore()
-        XCTAssertNil(store.getEffectiveBaseUrl())
-
-        saveRelayCredentials(store)
-        XCTAssertEqual(store.getEffectiveBaseUrl(), "https://relay.example.com/proxy/A1")
-    }
-
     func testAgentScopeKeyIsTheAgentId() {
         let (store, keychain) = makeStore()
         XCTAssertNil(store.getAgentScopeKey(), "a device that reached no agent has no per-agent bucket")
@@ -92,7 +84,8 @@ final class TokenStoreTests: XCTestCase {
         XCTAssertTrue(store.isLoggedIn())
         XCTAssertEqual(store.getAccessToken(), "at")
         XCTAssertEqual(store.getRefreshToken(), "rt")
-        XCTAssertEqual(store.getEffectiveBaseUrl(), "https://relay.example.com/proxy/A1")
+        XCTAssertEqual(store.getRelayServerUrl(), "https://relay.example.com")
+        XCTAssertEqual(store.getAgentId(), "A1")
     }
 
     func testClearWipesTheWholeStore() {

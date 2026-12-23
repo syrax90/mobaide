@@ -5,8 +5,8 @@ import Foundation
 /// agent/template repositories implement them in iOS-06.
 protocol AgentStatusApplying: Sendable {
     /// Patch the online flag of one agent in the local snapshot, and its
-    /// protocol version and strict mode hint when the event carries them.
-    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?, strictMode: Bool?) async
+    /// protocol version when the event carries it.
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async
     /// Full REST reconcile after (re)connect, recovering transitions
     /// missed while the socket was down.
     func refreshAgents() async throws
@@ -33,23 +33,13 @@ protocol ShortcutSyncApplying: Sendable {
     func applyUpserted(_ shortcut: ShortcutDto) async
     /// Remove by `shortcut_id`.
     func applyDeleted(shortcutId: String) async
-    /// Remove every cached shortcut of one wire kind — the client half of the
-    /// server-side cascade on `custom_type.deleted`, which soft-deletes the
-    /// type's shortcuts without emitting per-shortcut `shortcut.deleted` events.
-    func purgeKind(_ kind: String) async
     /// Full REST reconcile after (re)connect.
     func refreshShortcuts() async throws
     /// Drop the cached snapshot on sign-out (cross-account isolation).
     func clear() async
 }
 
-protocol CustomTypeSyncApplying: Sendable {
-    /// Insert-or-replace by `id`.
-    func applyUpserted(_ type: CustomAgentTypeDto) async
-    /// Remove by `id`.
-    func applyDeleted(typeId: String) async
-    /// Full REST reconcile after (re)connect.
-    func refreshCustomTypes() async throws
+protocol ModeOrderSyncApplying: Sendable {
     /// `session_mode_order.updated`: the account's new mode-picker order.
     func applyModeOrder(_ order: SessionModeOrderDto) async
     /// REST reconcile of the mode-picker order after (re)connect.
@@ -78,7 +68,7 @@ protocol FirstAgentPairedApplying: Sendable {
 }
 
 struct NoOpAgentStatusApplier: AgentStatusApplying {
-    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?, strictMode: Bool?) async {}
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async {}
     func applyAgentOrder(_ agentIds: [String]) async {}
     func refreshAgents() async throws {}
     func clear() async {}
@@ -94,15 +84,11 @@ struct NoOpTemplateSyncApplier: TemplateSyncApplying {
 struct NoOpShortcutSyncApplier: ShortcutSyncApplying {
     func applyUpserted(_ shortcut: ShortcutDto) async {}
     func applyDeleted(shortcutId: String) async {}
-    func purgeKind(_ kind: String) async {}
     func refreshShortcuts() async throws {}
     func clear() async {}
 }
 
-struct NoOpCustomTypeSyncApplier: CustomTypeSyncApplying {
-    func applyUpserted(_ type: CustomAgentTypeDto) async {}
-    func applyDeleted(typeId: String) async {}
-    func refreshCustomTypes() async throws {}
+struct NoOpModeOrderSyncApplier: ModeOrderSyncApplying {
     func applyModeOrder(_ order: SessionModeOrderDto) async {}
     func refreshModeOrder() async throws {}
     func clear() async {}

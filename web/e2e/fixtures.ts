@@ -4,8 +4,8 @@ import type { BrowserContext, Page } from '@playwright/test';
 export const SERVER_INFO = {
   name: 'central_server',
   server_version: '0.9.9',
-  protocol_versions: [6, 7, 8],
-  min_client_version: 6,
+  protocol_versions: [8, 9],
+  min_client_version: 8,
   capabilities: {},
   google_client_id: null,
   apple_web_client_id: null,
@@ -20,16 +20,9 @@ export const AGENTS = [
     created_at: '2026-07-01T10:00:00+00:00',
     last_seen_at: '2026-08-01T10:00:00+00:00',
     agent_version: '0.9.9',
-    agent_protocol_version: 7,
+    agent_protocol_version: 9,
   },
 ];
-
-/** `CreateAgentResponse` — the manual-add path, which returns a token once. */
-export const CREATED_AGENT = {
-  agent_id: 'agent-00000002',
-  name: 'Laptop',
-  token: 'agent-token-shown-once',
-};
 
 /** The agent a pairing claim attaches to the account. */
 export const PENDING_AGENT = {
@@ -39,7 +32,7 @@ export const PENDING_AGENT = {
   created_at: '2026-08-04T10:00:00+00:00',
   last_seen_at: null,
   agent_version: '0.9.9',
-  agent_protocol_version: 7,
+  agent_protocol_version: 9,
 };
 
 /** `PairingClaimResponse`. `ws_delivered` is tri-state; this is the `true` arm. */
@@ -110,6 +103,11 @@ export interface StubRelayOptions {
    */
   pendingPairing?: boolean;
   /**
+   * The computers that the account has already. When it is absent: `AGENTS`,
+   * and none with `pendingPairing`.
+   */
+  agents?: unknown[];
+  /**
    * Sign in without the readable marker cookie. The marker is what tells a
    * booting tab to try the cookie restore, so suppressing it leaves the
    * `BroadcastChannel` handover as the only way a second tab can get in —
@@ -136,6 +134,12 @@ const MARKER_COOKIE = 'mobaide_signed_in';
  */
 export interface RelayStub {
   bringPendingAgentOnline: () => void;
+  /**
+   * The requests and sockets for an agent that no `FakeAgent` took: every
+   * plaintext one, and a secure one of a browser that must not open any. Empty
+   * in a correct app.
+   */
+  strayAgentTraffic: string[];
 }
 
 export async function stubRelay(
@@ -145,10 +149,11 @@ export async function stubRelay(
 ): Promise<RelayStub> {
   let claimed = false;
   let pendingOnline = false;
+  const strayAgentTraffic: string[] = [];
   const agentsSnapshot = () => {
-    if (options.pendingPairing !== true) return AGENTS;
-    if (!claimed) return [];
-    return [{ ...PENDING_AGENT, online: pendingOnline }];
+    if (options.pendingPairing !== true) return options.agents ?? AGENTS;
+    const already = options.agents ?? [];
+    return claimed ? [...already, { ...PENDING_AGENT, online: pendingOnline }] : already;
   };
 
   await target.route('**/api/version', (route) => route.fulfill(json(version)));
@@ -179,7 +184,7 @@ export async function stubRelay(
   // Cookie-aware on purpose. An unconditional 200 here would let the
   // "session survives closing every tab" test pass with the cookie mechanism
   // entirely broken — the same fixture-certifies-the-bug trap the agent-token
-  // and method-aware stubs below exist to avoid.
+  // stub below exists to avoid.
   await target.route('**/api/auth/refresh', (route) => {
     const cookies = route.request().headers()['cookie'] ?? '';
     if (!cookies.includes(`${REFRESH_COOKIE}=`)) {
@@ -199,23 +204,7 @@ export async function stubRelay(
       body: '',
     }),
   );
-  // The sessions list is the index route, so a signed-in visitor hits these on
-  // arrival. Without the agent-token mint the client retries a 404 and leaves
-  // noise in the log, for the same reason the refresh stub exists.
-  //
-  // Method-aware: `/api/agents` is both the list (GET) and manual create
-  // (POST). A single handler would answer a create with an array, which the
-  // repository reads as `data.agent_id === undefined` — a fixture that
-  // certifies the very bug it exists to cover.
-  await target.route('**/api/agents', (route) => {
-    if (route.request().method() === 'POST') {
-      return route.fulfill({
-        ...json(CREATED_AGENT),
-        status: 201,
-      });
-    }
-    return route.fulfill(json(agentsSnapshot()));
-  });
+  await target.route('**/api/agents', (route) => route.fulfill(json(agentsSnapshot())));
   await target.route('**/api/pairing/claim', (route) => {
     // The claim only proves the relay persisted credentials. The agent coming
     // online is a separate fact the relay learns later, so the row appears
@@ -236,10 +225,24 @@ export async function stubRelay(
       }),
     ),
   );
-  await target.route('**/api/custom-agent-types', (route) => route.fulfill(json([])));
-  await target.route('**/proxy/*/api/sessions', (route) => route.fulfill(json([])));
+  // The stubbed agent token is not a JWT, so every reuse tries a rotation
+  // first; refusing it keeps that off the log and falls back to the mint.
+  await target.route('**/api/mobile/refresh', (route) =>
+    route.fulfill({ ...json({ detail: 'no' }), status: 401 }),
+  );
+  // The app reaches an agent only through the secure channel, which
+  // `fakeAgent.ts` answers. Nothing may arrive here.
+  await target.route('**/proxy/**', (route) => {
+    strayAgentTraffic.push(`${route.request().method()} ${route.request().url()}`);
+    return route.abort();
+  });
+  await target.routeWebSocket(/\/relay\/ws\//, (ws) => {
+    strayAgentTraffic.push(ws.url());
+    void ws.close({ code: 4012 });
+  });
 
   return {
+    strayAgentTraffic,
     bringPendingAgentOnline: () => {
       pendingOnline = true;
     },

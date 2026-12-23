@@ -82,10 +82,11 @@ final class PermissionActionHandler {
     /// `PermissionActionReceiver`. nil: no answer in time.
     ///
     /// A computer that this device cannot use on the secure channel answers
-    /// like an offline one, or with `403`: the state gives the true reason.
+    /// like an offline one: the state gives the true reason. Without access
+    /// the alert names both ways to get it.
     static func failureBody(for error: (any Error)?, secureBlock: SecureChannelState? = nil) -> String {
-        if secureBlock == .encryptedOnly || (error as? APIError) == StrictModeGate.refusedError {
-            return "This computer accepts only encrypted devices. Tap to open."
+        if secureBlock == .notEnrolled || isNotEnrolled(error) {
+            return "\(SecureChannelCopy.notEnrolled) \(SecureChannelCopy.notEnrolledDetail)"
         }
         if secureBlock != nil { return "This device cannot use this computer now. Tap to open." }
         // A computer that hangs may still apply an answer the relay already
@@ -103,6 +104,13 @@ final class PermissionActionHandler {
         case 503: return "Your computer is offline. Tap to open."
         default: return "Something went wrong. Tap to open."
         }
+    }
+
+    /// The refusal that this app makes itself, for an action that comes before
+    /// the first read of the key store.
+    private static func isNotEnrolled(_ error: (any Error)?) -> Bool {
+        guard let api = error as? APIError, api.code == 503 else { return false }
+        return ConflictDetail.stringOrNil(from: api.errorBody) == SecureChannelBlock.notEnrolled.message
     }
 }
 
@@ -149,7 +157,6 @@ struct PermissionAnswerSender: Sendable {
         let api = AgentAPI(
             agent: { RelayRouting.AgentAddress(relayServerURL: relay, agentId: agentId) },
             tokens: MintedAgentToken(value: tokens.access_token),
-            client: agentAPI.client,
             secure: agentAPI.secure
         )
         _ = try await api.respondToChatRequest(sessionId: action.sessionId, request: body)

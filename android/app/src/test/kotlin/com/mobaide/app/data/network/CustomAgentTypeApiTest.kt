@@ -1,5 +1,6 @@
 package com.mobaide.app.data.network
 
+import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.network.dto.UpdateCustomAgentTypeRequest
 import io.mockk.every
 import io.mockk.mockk
@@ -18,14 +19,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Wire-contract tests for the [CentralApi] custom-agent-type endpoints
- * (proto-v7, `/api/custom-agent-types`): URL + HTTP method construction
- * (including the non-standard PATCH), the user-token Authorization header,
- * request-body shape — notably that the PATCH encoder drops null-defaulted
- * fields, since `{"name": null}` and `{}` are server-side 422s — and
- * [ApiException] mapping for the 409s the editor surfaces inline.
+ * Wire-contract tests for the custom-agent-type endpoints of the connected
+ * computer ([RestApi], `/api/custom-agent-types`): URL + HTTP method
+ * construction (including the non-standard PATCH) and request-body shape —
+ * notably that the PATCH encoder drops null-defaulted fields, since
+ * `{"name": null}` and `{}` are server-side 422s.
  *
- * Follows the OkHttpClient/Call/Response MockK pattern of [CentralApiTest].
+ * Follows the OkHttpClient/Call/Response MockK pattern of [RestApiTest].
  */
 class CustomAgentTypeApiTest {
 
@@ -54,9 +54,10 @@ class CustomAgentTypeApiTest {
         return captured
     }
 
-    private fun newApi(): Pair<CentralApi, OkHttpClient> {
+    private fun newApi(): Pair<RestApi, OkHttpClient> {
         val client = mockk<OkHttpClient>()
-        return Pair(CentralApi(client, "https://central.example.com"), client)
+        val tokenStore = mockk<TokenStore> { every { getEffectiveBaseUrl() } returns AGENT_URL }
+        return Pair(RestApi(client, tokenStore), client)
     }
 
     private fun bodyOf(req: Request): String {
@@ -80,10 +81,10 @@ class CustomAgentTypeApiTest {
         val (api, client) = newApi()
         val captured = stubCall(client) { req -> responseFor(req, 200, typeJson) }
 
-        val created = api.createCustomAgentType("tok-user", "Aider", "aider --model sonnet")
+        val created = api.createCustomAgentType("Aider", "aider --model sonnet")
 
         assertEquals(
-            "https://central.example.com/api/custom-agent-types",
+            "$AGENT_URL/api/custom-agent-types",
             captured.captured.url.toString(),
         )
         assertEquals("POST", captured.captured.method)
@@ -102,13 +103,12 @@ class CustomAgentTypeApiTest {
         val captured = stubCall(client) { req -> responseFor(req, 200, typeJson) }
 
         api.updateCustomAgentType(
-            "tok-user",
             "ab12cd34ef56",
             UpdateCustomAgentTypeRequest(name = "New", command = "new-cmd"),
         )
 
         assertEquals(
-            "https://central.example.com/api/custom-agent-types/ab12cd34ef56",
+            "$AGENT_URL/api/custom-agent-types/ab12cd34ef56",
             captured.captured.url.toString(),
         )
         assertEquals("PATCH", captured.captured.method)
@@ -125,7 +125,6 @@ class CustomAgentTypeApiTest {
         val captured = stubCall(client) { req -> responseFor(req, 200, typeJson) }
 
         api.updateCustomAgentType(
-            "tok-user",
             "ab12cd34ef56",
             UpdateCustomAgentTypeRequest(name = "OnlyName"),
         )
@@ -138,4 +137,7 @@ class CustomAgentTypeApiTest {
         )
     }
 
+    private companion object {
+        const val AGENT_URL = "https://relay.example.com/proxy/agent-1"
+    }
 }

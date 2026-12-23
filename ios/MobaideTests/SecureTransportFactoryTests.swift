@@ -1,20 +1,40 @@
 import XCTest
 @testable import Mobaide
 
-/// The time of the strict-mode wait: it moves only when the test moves it.
-private final class TestClock: @unchecked Sendable {
+/// A keychain that runs `afterRead` one time, after it read one item and
+/// before the caller gets the old value.
+private final class InterruptedKeychainStore: KeychainStoring, @unchecked Sendable {
+    let accessibility = KeychainAccessibility.afterFirstUnlockThisDeviceOnly
+    private let items = InMemoryKeychainStore(accessibility: .afterFirstUnlockThisDeviceOnly)
     private let lock = NSLock()
-    private let start = ContinuousClock.now
-    private var offset = Duration.zero
+    private var pending: (key: String, run: () -> Void)?
 
-    var now: ContinuousClock.Instant { lock.withLock { start.advanced(by: offset) } }
-    func advance(by duration: Duration) { lock.withLock { offset += duration } }
+    func afterRead(of key: String, _ run: @escaping () -> Void) {
+        lock.withLock { pending = (key, run) }
+    }
+
+    func read(forKey key: String) -> KeychainReadResult {
+        let result = items.read(forKey: key)
+        let run = lock.withLock { () -> (() -> Void)? in
+            guard let pending, pending.key == key else { return nil }
+            self.pending = nil
+            return pending.run
+        }
+        run?()
+        return result
+    }
+
+    func data(forKey key: String) -> Data? { items.data(forKey: key) }
+    func set(_ data: Data, forKey key: String) { items.set(data, forKey: key) }
+    func removeValue(forKey key: String) { items.removeValue(forKey: key) }
+    func removeAll() { items.removeAll() }
+    func add(_ data: Data, forKey key: String) -> Bool { items.add(data, forKey: key) }
+    func update(_ data: Data, forKey key: String) -> Bool { items.update(data, forKey: key) }
 }
 
 /// `SecureTransportFactory` is the one place where the app opens a WebSocket
-/// to an agent. A pinned agent gets the secure route only, an agent that no
-/// account on this device pinned gets its plaintext socket unchanged, and
-/// every other case opens nothing. "Nothing" must never become plaintext.
+/// to an agent. A pinned agent gets the secure route only, and every other
+/// case opens nothing.
 final class SecureTransportFactoryTests: XCTestCase {
     private let user = "user-1"
     private let agent = "A1"
@@ -37,7 +57,6 @@ final class SecureTransportFactoryTests: XCTestCase {
             keyring: keyring,
             device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") }
         )
-        factory.strictMode.hintsRead([])
     }
 
     private func url(_ string: String) throws -> URL {
@@ -47,6 +66,48 @@ final class SecureTransportFactoryTests: XCTestCase {
     private func pin(for userId: String) throws {
         XCTAssertTrue(keyring.ensureDeviceKey(userId: userId))
         try keyring.pinAgentKey(X25519KeyPair().publicKey, userId: userId, agentId: agent, replacing: false)
+    }
+
+    private func agentURL(_ purpose: SecureChannelWire.Purpose, sessionId: String = "") throws -> URL {
+        try url(try XCTUnwrap(RelayRouting.agentWebSocketURLString(
+            relayServerURL: "https://relay.test",
+            channel: .init(agentId: agent, purpose: purpose, sessionId: sessionId),
+            token: "t"
+        )))
+    }
+
+    /// The realtime channels of the app: a terminal or a chat, the sessions
+    /// list, the event bus and Auto Scan.
+    private func realtimeURLs() throws -> [URL] {
+        [
+            try agentURL(.sessionIO, sessionId: "s-1"),
+            try agentURL(.sessionsList),
+            try agentURL(.events),
+            try agentURL(.autoscan),
+        ]
+    }
+
+    /// A waiting connection opens no socket and gives its owner no event, so
+    /// no reconnect loop starts. After `end` it ends as rerouted, and that is
+    /// its first event.
+    private func assertWaits(
+        _ connections: [any WebSocketTransportConnection], until end: () throws -> Void,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        connections.forEach { $0.start() }
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertTrue(plain.connections.isEmpty, "a socket was opened", file: file, line: line)
+        try end()
+        for connection in connections {
+            var first: WebSocketTransportEvent?
+            for await event in connection.events {
+                first = event
+                break
+            }
+            guard case .closed(let code, _) = first, code == SecureChannelCloseCode.rerouted else {
+                return XCTFail("expected a rerouted connection, got \(String(describing: first))", file: file, line: line)
+            }
+        }
     }
 
     /// A refused connection fails at once, so the owner's reconnect logic asks the factory again.
@@ -66,45 +127,111 @@ final class SecureTransportFactoryTests: XCTestCase {
         }
     }
 
-    func testAnAgentThatNoAccountPinnedGetsItsPlaintextSocketUnchanged() throws {
-        let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
+    func testTheOwnChannelOfTheRelayGetsItsSocketUnchanged() throws {
         let own = try url("wss://relay.test/ws/user-events?token=t")
 
-        _ = factory.makeConnection(url: events)
         _ = factory.makeConnection(url: own)
 
-        XCTAssertEqual(plain.connections.map(\.url), [events, own])
+        XCTAssertEqual(plain.connections.map(\.url), [own])
     }
 
     func testAPinnedAgentOpensOnlyTheSecureRoute() throws {
         try pin(for: user)
 
-        let session = factory.makeConnection(url: try url("wss://relay.test/relay/ws/session/A1/s-1?token=t"))
+        let realtime = try realtimeURLs().map(factory.makeConnection(url:))
         let requests = factory.makeRequestsConnection(agentId: agent, relayServerURL: "https://relay.test", token: "t")
 
-        XCTAssertTrue(session is SecureWebSocketConnection)
+        XCTAssertTrue(realtime.allSatisfy { $0 is SecureWebSocketConnection })
         XCTAssertNotNil(requests)
         XCTAssertEqual(
             plain.connections.map(\.url.absoluteString),
             [
                 "wss://relay.test/relay/ws/secure/A1/session_io?token=t&session_id=s-1",
+                "wss://relay.test/relay/ws/secure/A1/sessions_list?token=t",
+                "wss://relay.test/relay/ws/secure/A1/events?token=t",
+                "wss://relay.test/relay/ws/secure/A1/autoscan?token=t",
                 "wss://relay.test/relay/ws/secure/A1/requests?token=t",
             ]
         )
     }
 
-    func testAPinOfAnotherAccountOnThisDeviceOpensNoSocket() async throws {
+    /// With no pin, a realtime connection opens nothing and only waits. The
+    /// pin reroutes it, and the next connection of its owner is secure.
+    func testWithoutAPinEachRealtimeConnectionWaitsAndIsReroutedAfterThePin() async throws {
+        let waiting = try realtimeURLs().map(factory.makeConnection(url:))
+
+        try await assertWaits(waiting) {
+            try pin(for: user)
+            factory.rerouteConnections(agentId: agent)
+        }
+
+        XCTAssertTrue(plain.connections.isEmpty)
+        let next = factory.makeConnection(url: try agentURL(.events))
+        XCTAssertTrue(next is SecureWebSocketConnection)
+        XCTAssertEqual(plain.connections.map(\.url), [try agentURL(.events)])
+    }
+
+    func testAPinOfAnotherAccountOnThisDeviceOpensNoSocketAndTheConnectionWaits() async throws {
         try pin(for: "user-2")
+        let waiting = try realtimeURLs().map(factory.makeConnection(url:))
 
-        let connection = factory.makeConnection(url: try url("wss://relay.test/relay/ws/events/A1?token=t"))
+        try await assertWaits(waiting) {
+            factory.rerouteConnections(agentId: agent)
+        }
 
-        await assertRefused(connection, "another account's pin")
         XCTAssertNil(factory.makeRequestsConnection(agentId: agent, relayServerURL: "https://relay.test", token: "t"))
         XCTAssertTrue(plain.connections.isEmpty)
     }
 
+    /// The pin and its reroute come while the factory decides: the reroute
+    /// finds no connection yet, and the new one must not wait for ever.
+    func testAPinThatComesDuringTheDecisionReroutesTheNewConnection() async throws {
+        let keychain = InterruptedKeychainStore()
+        let keyring = SecureChannelKeyring(keychain: keychain, userIdentityStore: identity)
+        XCTAssertTrue(keyring.ensureDeviceKey(userId: user))
+        let factory = SecureTransportFactory(
+            plain: plain,
+            keyring: keyring,
+            device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") }
+        )
+        keychain.afterRead(of: SecureChannelKeyring.pinOwnersItem) { [user, agent] in
+            try? keyring.pinAgentKey(X25519KeyPair().publicKey, userId: user, agentId: agent, replacing: false)
+            factory.rerouteConnections(agentId: agent)
+        }
+
+        let connection = factory.makeConnection(url: try agentURL(.events))
+
+        XCTAssertNotNil(try keyring.pinnedAgentKey(userId: user, agentId: agent))
+        XCTAssertTrue(plain.connections.isEmpty)
+        let first = Task { () -> WebSocketTransportEvent? in
+            for await event in connection.events { return event }
+            return nil
+        }
+        let limit = Task {
+            try await Task.sleep(for: .seconds(5))
+            connection.cancel()
+        }
+        connection.start()
+        let event = await first.value
+        limit.cancel()
+        guard case .closed(let code, _) = event, code == SecureChannelCloseCode.rerouted else {
+            return XCTFail("the connection waits although the pin is there: \(String(describing: event))")
+        }
+        XCTAssertTrue(factory.makeConnection(url: try agentURL(.events)) is SecureWebSocketConnection)
+    }
+
+    func testARerouteOfAnotherAgentLeavesTheConnectionWaiting() async throws {
+        let waiting = factory.makeConnection(url: try agentURL(.events))
+
+        factory.rerouteConnections(agentId: "A2")
+
+        try await assertWaits([waiting]) {
+            factory.rerouteConnections(agentId: agent)
+        }
+    }
+
     func testNoAccountOrAnEnrolmentInProgressOpensNoSocket() async throws {
-        let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
+        let events = try agentURL(.events)
 
         keyring.beginEnrolment(agentId: agent)
         await assertRefused(factory.makeConnection(url: events), "enrolment in progress")
@@ -117,15 +244,27 @@ final class SecureTransportFactoryTests: XCTestCase {
         await assertRefused(factory.makeConnection(url: events), "signed out")
     }
 
-    func testAURLThatIsNotAKnownRouteOpensNoSocketAlsoWithNoPin() async throws {
-        for string in [
-            "wss://relay.test/relay/ws/events/bad%2Fid?token=t",
-            "wss://relay.test/relay/ws/events/bad%20id?token=t",
-            "wss://relay.test/relay/ws/session/A1/s%2F1?token=t",
-            "wss://relay.test/relay/ws/terminal/A1?token=t",
+    /// The plaintext routes of an agent are no known routes: with a pin and
+    /// with no pin they open nothing.
+    func testAURLThatIsNotAKnownRouteOpensNoSocket() async throws {
+        let unknown = [
+            "wss://relay.test/relay/ws/session/A1/s-1?token=t",
+            "wss://relay.test/relay/ws/sessions/A1?token=t",
+            "wss://relay.test/relay/ws/events/A1?token=t",
+            "wss://relay.test/relay/ws/autoscan/A1?token=t",
+            "wss://relay.test/ws/events?token=t",
+            "wss://relay.test/relay/ws/secure/bad%2Fid/events?token=t",
+            "wss://relay.test/relay/ws/secure/bad%20id/events?token=t",
+            "wss://relay.test/relay/ws/secure/A1/session_io?token=t&session_id=s%2F1",
+            "wss://relay.test/relay/ws/secure/A1/terminal?token=t",
             "wss://relay.test/ws/other?token=t",
-        ] {
-            await assertRefused(factory.makeConnection(url: try url(string)), string)
+        ]
+        for string in unknown {
+            await assertRefused(factory.makeConnection(url: try url(string)), "no pin, \(string)")
+        }
+        try pin(for: user)
+        for string in unknown {
+            await assertRefused(factory.makeConnection(url: try url(string)), "pinned, \(string)")
         }
         XCTAssertNil(factory.makeRequestsConnection(agentId: "a/b", relayServerURL: "https://relay.test", token: "t"))
         XCTAssertTrue(plain.connections.isEmpty)
@@ -134,200 +273,5 @@ final class SecureTransportFactoryTests: XCTestCase {
     func testARequestsConnectionExistsOnlyForAPinnedAgent() {
         XCTAssertNil(factory.makeRequestsConnection(agentId: agent, relayServerURL: "https://relay.test", token: "t"))
         XCTAssertTrue(plain.connections.isEmpty)
-    }
-
-    /// PROTOCOL.md "Secure channel strict mode", Clients: after the relay
-    /// closes a plaintext socket with `4026`, this device opens one plaintext
-    /// socket to that agent each 30 seconds. Data on a plaintext socket ends
-    /// the wait.
-    func testAStrictAgentGetsOnePlaintextSocketEach30SecondsUntilItServesPlaintext() async throws {
-        let clock = TestClock()
-        let factory = SecureTransportFactory(
-            plain: plain,
-            keyring: keyring,
-            device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") },
-            now: { clock.now }
-        )
-        factory.strictMode.hintsRead([])
-        let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
-
-        let first = factory.makeConnection(url: events)
-        first.start()
-        try XCTUnwrap(plain.connections.first).emit(
-            .closed(code: SecureChannelCloseCode.secureChannelRequired, reason: "secure_channel_required")
-        )
-        for await event in first.events {
-            if case .closed = event { break }
-        }
-
-        clock.advance(by: .seconds(29))
-        let held = factory.makeConnection(url: events)
-        XCTAssertEqual(plain.connections.count, 1)
-        held.start()
-        var firstHeld: WebSocketTransportEvent?
-        for await event in held.events {
-            firstHeld = event
-            break
-        }
-        guard case .failed = firstHeld else {
-            return XCTFail("expected a failed connection, got \(String(describing: firstHeld))")
-        }
-
-        clock.advance(by: .seconds(1))
-        let retry = factory.makeConnection(url: events)
-        _ = factory.makeConnection(url: events)
-        // The window has one try only.
-        XCTAssertEqual(plain.connections.count, 2)
-
-        retry.start()
-        plain.connections[1].emit(.text("{}"))
-        for await event in retry.events {
-            if case .text = event { break }
-        }
-        _ = factory.makeConnection(url: events)
-
-        XCTAssertEqual(plain.connections.count, 3)
-    }
-
-    /// PROTOCOL.md "Secure channel strict mode", The list hint: while the
-    /// agent list says strict mode, an agent with no pin gets no plaintext
-    /// socket at all, not even one each 30 seconds. A pin wins over it.
-    func testTheStrictHintOfTheAgentListOpensNoPlaintextSocketUntilItGoes() async throws {
-        let clock = TestClock()
-        let factory = SecureTransportFactory(
-            plain: plain,
-            keyring: keyring,
-            device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") },
-            now: { clock.now }
-        )
-        factory.strictMode.hintsRead([])
-        let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
-        factory.strictMode.setStrictHints([agent])
-
-        await assertRefused(factory.makeConnection(url: events), "while the hint holds")
-        clock.advance(by: .seconds(60))
-        await assertRefused(factory.makeConnection(url: events), "a minute later")
-
-        factory.strictMode.setStrictHints([])
-        _ = factory.makeConnection(url: events)
-        XCTAssertEqual(plain.connections.map(\.url), [events])
-
-        factory.strictMode.setStrictHints([agent])
-        try pin(for: user)
-        XCTAssertTrue(factory.makeConnection(url: events) is SecureWebSocketConnection)
-    }
-
-    /// A factory whose strict-hint timer ends only when the test releases the sleeper.
-    private func hintWaitFactory(sleeper: ManualSleeper) -> SecureTransportFactory {
-        SecureTransportFactory(
-            plain: plain,
-            keyring: keyring,
-            device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") },
-            sleeper: sleeper
-        )
-    }
-
-    private func firstEvent(of connection: any WebSocketTransportConnection) async -> WebSocketTransportEvent? {
-        for await event in connection.events {
-            return event
-        }
-        return nil
-    }
-
-    /// PROTOCOL.md "Secure channel strict mode": until the agent list of the
-    /// account answered once, a plaintext socket of an agent with no pin opens
-    /// nothing. Then the answer decides: a strict hint refuses the socket, no
-    /// hint opens it. The wait itself is no refusal.
-    func testAPlaintextSocketWaitsForTheFirstAgentListAndTheListDecides() async throws {
-        let sleeper = ManualSleeper()
-        defer { sleeper.release() }
-        let factory = hintWaitFactory(sleeper: sleeper)
-        let strict = try url("wss://relay.test/relay/ws/events/A1?token=t")
-        let notStrict = try url("wss://relay.test/relay/ws/events/A2?token=t")
-
-        let held = factory.makeConnection(url: strict)
-        let waiting = factory.makeConnection(url: notStrict)
-        held.start()
-        waiting.start()
-        XCTAssertFalse(factory.strictMode.hintsKnown)
-        XCTAssertTrue(plain.connections.isEmpty)
-
-        factory.strictMode.hintsRead([agent])
-
-        let refused = await firstEvent(of: held)
-        guard case .failed = refused else {
-            return XCTFail("expected a refused socket, got \(String(describing: refused))")
-        }
-        let socket = try await plain.connection(1)
-        XCTAssertEqual(socket.url, notStrict)
-        XCTAssertEqual(plain.connections.count, 1)
-    }
-
-    /// With no answer of the agent list, the wait ends after `maxHintWait` on
-    /// the gate's own timer: a list that cannot be read keeps no computer closed.
-    func testThePlaintextWaitEndsAfterFiveSecondsWithNoAgentList() async throws {
-        let sleeper = ManualSleeper()
-        let factory = hintWaitFactory(sleeper: sleeper)
-        let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
-        let waiting = factory.makeConnection(url: events)
-        waiting.start()
-
-        sleeper.release()
-
-        let socket = try await plain.connection(1)
-        XCTAssertEqual(socket.url, events)
-        XCTAssertEqual(sleeper.durations, [StrictModeGate.maxHintWait])
-        XCTAssertTrue(factory.strictMode.hintsKnown)
-    }
-
-    /// Another account signed in: its plaintext sockets wait again for its own
-    /// agent list, and that list decides.
-    func testAnotherAccountWaitsAgainForItsAgentList() async throws {
-        let sleeper = ManualSleeper()
-        defer { sleeper.release() }
-        let factory = hintWaitFactory(sleeper: sleeper)
-        let events = try url("wss://relay.test/relay/ws/events/A1?token=t")
-        factory.strictMode.hintsRead([])
-
-        factory.strictMode.accountChanged()
-
-        XCTAssertFalse(factory.strictMode.hintsKnown)
-        let held = factory.makeConnection(url: events)
-        held.start()
-        guard plain.connections.isEmpty else {
-            return XCTFail("a plaintext socket opened before the list of the new account answered")
-        }
-        factory.strictMode.hintsRead([agent])
-        let refused = await firstEvent(of: held)
-        guard case .failed = refused else {
-            return XCTFail("expected a refused socket, got \(String(describing: refused))")
-        }
-        XCTAssertTrue(plain.connections.isEmpty)
-    }
-
-    /// PROTOCOL.md "The list hint": a hint that goes says that the agent left
-    /// strict mode, so its refusal goes too; an agent whose hint did not change
-    /// keeps its 30-second wait.
-    func testAHintThatGoesEndsTheRefusalOfThatAgentOnly() {
-        let gate = StrictModeGate(reporter: nil)
-        gate.hintsRead([agent])
-        gate.refused(agentId: agent)
-        gate.refused(agentId: "A2")
-
-        gate.setStrictHints([])
-
-        XCTAssertTrue(gate.claimAttempt(agentId: agent))
-        XCTAssertFalse(gate.claimAttempt(agentId: "A2"))
-    }
-
-    /// Sign-out ends every wait: the next account starts with no held agent.
-    func testSignOutEndsTheStrictModeWait() {
-        let gate = StrictModeGate(reporter: nil)
-        gate.refused(agentId: agent)
-        XCTAssertFalse(gate.claimAttempt(agentId: agent))
-
-        gate.forgetAll()
-
-        XCTAssertTrue(gate.claimAttempt(agentId: agent))
     }
 }

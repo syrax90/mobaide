@@ -147,7 +147,11 @@ class SecureChannelEnrolment(
                 when (e.reason) {
                     BlockReason.KeysUnreadable -> SecureRequestInterceptor.KEYS_UNREADABLE_DETAIL
                     BlockReason.InvalidAgentId -> INVALID_COMPUTER
-                    BlockReason.NoAccount, BlockReason.NoDeviceKey, BlockReason.OtherAccount -> NO_DEVICE_KEY
+                    BlockReason.NoAccount,
+                    BlockReason.NoDeviceKey,
+                    BlockReason.NotEnrolled,
+                    BlockReason.OtherAccount,
+                    -> NO_DEVICE_KEY
                 },
             )
         } catch (e: SecureChannelKeyStoreException) {

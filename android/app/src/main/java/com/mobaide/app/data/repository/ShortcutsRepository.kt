@@ -102,18 +102,6 @@ class ShortcutsRepository(
         }
     }
 
-    /**
-     * Purge every cached shortcut of [kind] — the client half of the
-     * server-side cascade on `custom_type.deleted`, which soft-deletes the
-     * type's shortcuts without emitting per-shortcut `shortcut.deleted`
-     * events.
-     */
-    fun purgeKind(kind: String) {
-        _shortcuts.update { current ->
-            current.filterNot { it.kind == kind }
-        }
-    }
-
     fun clear() {
         _shortcuts.value = emptyList()
     }

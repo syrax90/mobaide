@@ -82,11 +82,11 @@ object RepositoryModule {
             userClient = userClient,
             secureDialer = secureDialer,
             secureSockets = secureSockets,
-            strictModeGate = secureChannelManager,
         ).also { manager ->
-            // A new pin moves each live connection of that agent to the secure
-            // route at once: those of the connected agent, and the sessions
-            // panel's channel to it when it is another agent.
+            // After a new pin the connections of that agent, which opened
+            // nothing or used the old key, open at once: those of the
+            // connected agent, and the sessions panel's channel to it when it
+            // is another agent.
             secureChannelManager.addPolicyListener { agentId ->
                 if (agentId == null || agentId == tokenStore.getAgentId()) manager.reconnectAgentConnections()
                 manager.reconnectOtherAgentConnections(agentId)

@@ -43,9 +43,6 @@ export interface SecureDeviceList {
   thisDevice: string;
 }
 
-/** A browser asked to turn strict mode off: only a phone or the computer can. */
-export const BROWSERS_CANNOT_WEAKEN = 'browsers_cannot_weaken';
-
 function detailOf(body: unknown): string | null {
   if (typeof body !== 'object' || body === null) return null;
   const { detail } = body as { detail?: unknown };
@@ -184,7 +181,7 @@ export async function removeSecureDevice(
  */
 async function putSecureSettings(
   agentId: string,
-  settings: { refuse_browsers: boolean } | { strict_mode: boolean; refuse_browsers?: true },
+  settings: { refuse_browsers: boolean } | { strict_mode: true; refuse_browsers?: true },
 ): Promise<{ refuse_browsers?: unknown; strict_mode?: unknown } | null | undefined> {
   const response = await sendAgentRequest(agentId, {
     method: 'PUT',
@@ -212,29 +209,23 @@ export interface SecureSettings {
 }
 
 /**
- * The mode (PROTOCOL.md "Secure channel strict mode"). Only for an agent whose
- * device list has `strict_mode`: an older agent refuses a body without
- * `refuse_browsers`. A browser that turns it off gets `403`
- * `browsers_cannot_weaken`. `refuseBrowsers` adds `"refuse_browsers": true`
- * to the same order. Answers with the values that the agent keeps.
+ * Turn strict mode on (PROTOCOL.md "Secure channel strict mode"). Only for an
+ * agent whose device list has `strict_mode`: an older agent refuses a body
+ * without `refuse_browsers`. No order turns it off: only a person at the
+ * computer can. `refuseBrowsers` adds `"refuse_browsers": true` to the same
+ * order. Answers with the values that the agent keeps.
  */
-export async function setStrictMode(
+export async function turnOnStrictMode(
   agentId: string,
-  strict: boolean,
   options: { refuseBrowsers?: boolean } = {},
 ): Promise<SecureSettings> {
   const body = await putSecureSettings(
     agentId,
     options.refuseBrowsers === true
-      ? { strict_mode: strict, refuse_browsers: true }
-      : { strict_mode: strict },
+      ? { strict_mode: true, refuse_browsers: true }
+      : { strict_mode: true },
   );
   return { refuseBrowsers: body?.refuse_browsers === true, strictMode: body?.strict_mode === true };
-}
-
-/** The agent refused to turn strict mode off for this browser. */
-export function isBrowsersCannotWeakenError(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 403 && error.detail === BROWSERS_CANNOT_WEAKEN;
 }
 
 /**

@@ -49,13 +49,11 @@ fun ComputerDevicesSection(
     onDismissRemove: () -> Unit,
     onAllowBrowsersChange: (Boolean) -> Unit,
     onApprove: () -> Unit,
-    onStrictModeChange: (Boolean) -> Unit,
+    onAskStrictMode: () -> Unit,
     onStrictRefuseBrowsersChange: (Boolean) -> Unit,
     onConfirmStrictMode: () -> Unit,
     onDismissStrictMode: () -> Unit,
     modifier: Modifier = Modifier,
-    computerName: String = "",
-    onConfirmStrictModeOff: () -> Unit = {},
 ) {
     // While the computer still takes plaintext, a removal and the browser switch stop only the encrypted way in.
     val strict = (state.content as? ComputerDevicesContent.Loaded)?.strictMode == true
@@ -72,7 +70,6 @@ fun ComputerDevicesSection(
             modifier = Modifier.semantics { heading() },
         )
         when (val content = state.content) {
-            ComputerDevicesContent.NotEncrypted -> Note(DeviceApprovalCopy.NOT_ENCRYPTED)
             ComputerDevicesContent.Offline -> Note(DeviceApprovalCopy.COMPUTER_OFFLINE)
             ComputerDevicesContent.Loading -> Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -106,10 +103,15 @@ fun ComputerDevicesSection(
                 content.strictMode?.let { strict ->
                     SettingSwitchRow(
                         title = DeviceApprovalCopy.STRICT_MODE,
-                        hint = DeviceApprovalCopy.STRICT_MODE_HINT,
+                        hint = if (strict) {
+                            "${DeviceApprovalCopy.STRICT_MODE_HINT} ${DeviceApprovalCopy.STRICT_OFF_AT_COMPUTER}"
+                        } else {
+                            DeviceApprovalCopy.STRICT_MODE_HINT
+                        },
                         checked = strict,
-                        enabled = !state.busy,
-                        onCheckedChange = onStrictModeChange,
+                        // No order turns it off: the computer refuses it.
+                        enabled = !state.busy && !strict,
+                        onCheckedChange = { on -> if (on) onAskStrictMode() },
                         modifier = Modifier.testTag("computer_devices_strict_mode"),
                     )
                 }
@@ -157,29 +159,6 @@ fun ComputerDevicesSection(
             onDismiss = onDismissStrictMode,
         )
     }
-    if (state.strictOffConfirm) {
-        PixelAlertDialog(
-            onDismissRequest = onDismissStrictMode,
-            title = { Text(DeviceApprovalCopy.STRICT_OFF_TITLE) },
-            text = {
-                Text(
-                    text = DeviceApprovalCopy.strictOffText(computerName.ifBlank { "This computer" }),
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                )
-            },
-            confirmButton = {
-                PixelButton(
-                    text = DeviceApprovalCopy.STRICT_OFF_CONFIRM,
-                    onClick = onConfirmStrictModeOff,
-                    style = PixelButtonStyle.Danger,
-                    modifier = Modifier.testTag("computer_devices_strict_off_confirm"),
-                )
-            },
-            dismissButton = {
-                PixelTextButton(onClick = onDismissStrictMode) { Text(DeviceApprovalCopy.CANCEL) }
-            },
-        )
-    }
 }
 
 @Composable
@@ -223,6 +202,7 @@ private fun StrictModeDialog(
                     }
                 }
                 Text(DeviceApprovalCopy.STRICT_OLD_APPS)
+                Text(DeviceApprovalCopy.STRICT_OFF_AT_COMPUTER)
                 if (confirm is StrictModeConfirm.Ready) {
                     confirm.refuseBrowsers?.let { refuse ->
                         RefuseBrowsersRow(
@@ -398,7 +378,7 @@ private fun PreviewSection(state: ComputerDevicesUiState) {
         onDismissRemove = {},
         onAllowBrowsersChange = {},
         onApprove = {},
-        onStrictModeChange = {},
+        onAskStrictMode = {},
         onStrictRefuseBrowsersChange = {},
         onConfirmStrictMode = {},
         onDismissStrictMode = {},

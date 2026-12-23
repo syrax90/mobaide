@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter, useLocation, type Location } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubLocalStorage } from '../../test/localStorageStub';
-import type { Agent, AgentCredentials } from '../../api/agentRepository';
+import type { Agent } from '../../api/agentRepository';
 import {
   decodePairingFragment,
   encodePairingFragment,
@@ -12,21 +12,12 @@ import { MALFORMED_PAYLOAD_MESSAGE } from '../pair/pairCopy';
 
 const api = vi.hoisted((): {
   agents: Agent[];
-  created: string[];
-  deleted: string[];
-  uninstallFlags: boolean[];
-  reregistered: string[];
-  credentials: AgentCredentials;
-  createError: Error | null;
+  /** The arguments of each delete, so that a flag beside the ID would show. */
+  deletes: unknown[][];
   deleteError: Error | null;
 } => ({
   agents: [],
-  created: [],
-  deleted: [],
-  uninstallFlags: [],
-  reregistered: [],
-  credentials: { agentId: 'agent-new', name: 'Laptop', token: 'tok-shown-once' },
-  createError: null,
+  deletes: [],
   deleteError: null,
 }));
 
@@ -37,19 +28,8 @@ const seams = vi.hoisted((): { clearedTokens: string[]; disconnected: string[] }
 
 vi.mock('../../api/agentRepository', () => ({
   listAgents: () => Promise.resolve(api.agents),
-  createAgent: (name: string) => {
-    api.created.push(name);
-    const failure = api.createError;
-    if (failure !== null) return Promise.reject(failure);
-    return Promise.resolve<AgentCredentials>({ ...api.credentials, name });
-  },
-  reregisterAgent: (agentId: string, name: string) => {
-    api.reregistered.push(agentId);
-    return Promise.resolve<AgentCredentials>({ agentId, name, token: 'tok-rotated' });
-  },
-  deleteAgent: (agentId: string, uninstall = false) => {
-    api.deleted.push(agentId);
-    api.uninstallFlags.push(uninstall);
+  deleteAgent: (...args: unknown[]) => {
+    api.deletes.push(args);
     const failure = api.deleteError;
     if (failure !== null) return Promise.reject(failure);
     return Promise.resolve();
@@ -77,7 +57,6 @@ const { useSelectedAgentStore } = await import('../../stores/selectedAgentStore'
 // Left real rather than mocked: the bucket it deletes lives in the stubbed
 // storage above, so the assertion can be the storage state itself.
 const { noteRecentPath, readRecentPaths } = await import('../../stores/recentPaths');
-const { useToastStore } = await import('../../stores/toastStore');
 const { Agents } = await import('./Agents');
 
 const agent = (agentId: string, name: string): Agent => ({
@@ -88,9 +67,7 @@ const agent = (agentId: string, name: string): Agent => ({
   lastSeenAt: null,
   agentVersion: '0.9.9',
   agentProtocolVersion: 7,
-  supportsUninstall: false,
   supportsDeviceOrders: false,
-  strictMode: false,
 });
 
 let client: QueryClient;
@@ -131,11 +108,7 @@ function paste(text: string) {
 beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   api.agents = [agent('agent-1', 'Workstation'), agent('agent-2', 'Laptop')];
-  api.created.length = 0;
-  api.deleted.length = 0;
-  api.uninstallFlags.length = 0;
-  api.reregistered.length = 0;
-  api.createError = null;
+  api.deletes.length = 0;
   api.deleteError = null;
   seams.clearedTokens.length = 0;
   seams.disconnected.length = 0;
@@ -150,48 +123,32 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe('Agents manual add', () => {
-  const openAddAndCreate = async (name: string) => {
+describe('Agents add', () => {
+  it('leads to the page with the link and the paste box, and offers no manual credentials', async () => {
     renderAgents();
-    fireEvent.click(await screen.findByRole('button', { name: 'Add manually' }));
-    fireEvent.change(screen.getByLabelText('Agent name'), { target: { value: name } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-  };
+    await screen.findByText('Workstation');
 
-  it('shows the one-time credentials after a create', async () => {
-    await openAddAndCreate('Laptop');
-
-    expect(await screen.findByText('Agent created')).toBeInTheDocument();
-    expect(api.created).toEqual(['Laptop']);
-    expect(screen.getByTestId('cred-token')).toHaveTextContent('tok-shown-once');
-    expect(screen.getByTestId('cred-agent-id')).toHaveTextContent('agent-new');
+    expect(screen.getByRole('link', { name: 'Add an agent' })).toHaveAttribute('href', '/pair');
+    expect(screen.queryByRole('button', { name: /add manually/i })).toBeNull();
+    expect(screen.queryByText(/token/i)).toBeNull();
   });
+});
 
-  it('replaces the add dialog rather than stacking the panel on it', async () => {
-    // One panel at a time: a token shown exactly once must not be reachable
-    // from two states at the same time.
-    await openAddAndCreate('Laptop');
+describe('Agents pair again', () => {
+  it('names the command at the computer and leads to the box for its code', async () => {
+    renderAgents();
+    const row = (await screen.findByText('Workstation')).closest('li') as HTMLElement;
 
-    expect(await screen.findByText('Agent created')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Agent name')).toBeNull();
-  });
+    fireEvent.click(within(row).getByRole('button', { name: 'Pair again' }));
 
-  it('offers Done as the only way out of the credentials panel', async () => {
-    // Both mobile clients block every other dismissal route because the token
-    // is never retrievable again.
-    await openAddAndCreate('Laptop');
-    const panel = await screen.findByRole('dialog');
-
-    expect(screen.getByTestId('cred-done')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /cancel|close/i })).toBeNull();
-
-    fireEvent.keyDown(panel, { key: 'Escape' });
-    expect(screen.getByTestId('cred-token')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('cred-done'));
-    await waitFor(() => {
-      expect(screen.queryByTestId('cred-token')).toBeNull();
-    });
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('mobaide-agent re-pair')).toBeInTheDocument();
+    expect(within(dialog).getByRole('link', { name: 'Enter the code' })).toHaveAttribute(
+      'href',
+      '/pair',
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
 
@@ -218,7 +175,7 @@ describe('Agents remove', () => {
     await waitFor(() => {
       expect(seams.clearedTokens).toEqual(['agent-1']);
     });
-    expect(api.deleted).toEqual(['agent-1']);
+    expect(api.deletes).toEqual([['agent-1']]);
     expect(seams.disconnected).toEqual(['agent-1']);
   });
 
@@ -248,13 +205,27 @@ describe('Agents remove', () => {
     });
   });
 
+  it('offers no remote uninstall and names the command, also for an online computer', async () => {
+    renderAgents();
+    const dialog = await openRemoveFor('Workstation');
+
+    expect(within(dialog).queryByRole('checkbox')).toBeNull();
+    expect(dialog).toHaveTextContent('Mobaide stays installed on the computer.');
+    expect(within(dialog).getByText('mobaide-agent uninstall')).toBeInTheDocument();
+    confirmRemove(dialog);
+
+    await waitFor(() => {
+      expect(api.deletes).toEqual([['agent-1']]);
+    });
+  });
+
   it('does not touch anything until the confirmation is accepted', async () => {
     renderAgents();
     const dialog = await openRemoveFor('Workstation');
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
-    expect(api.deleted).toEqual([]);
+    expect(api.deletes).toEqual([]);
     expect(seams.clearedTokens).toEqual([]);
   });
 
@@ -276,81 +247,12 @@ describe('Agents remove', () => {
     confirmRemove(await openRemoveFor('Workstation'));
 
     await waitFor(() => {
-      expect(api.deleted).toEqual(['agent-1']);
+      expect(api.deletes).toEqual([['agent-1']]);
     });
     expect(seams.clearedTokens).toEqual([]);
     expect(seams.disconnected).toEqual([]);
     expect(readRecentPaths('agent-1')).toEqual(['/srv/one']);
   });
-});
-
-describe('Agents remove and uninstall', () => {
-  const UNINSTALL_LABEL = 'Also uninstall Mobaide from this computer';
-
-  const openRemoveFor = async (name: string): Promise<HTMLElement> => {
-    const row = (await screen.findByText(name)).closest('li') as HTMLElement;
-    fireEvent.click(within(row).getByRole('button', { name: 'Remove' }));
-    return screen.findByRole('alertdialog');
-  };
-
-  const confirmRemove = (dialog: HTMLElement) => {
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
-  };
-
-  beforeEach(() => {
-    useToastStore.setState({ toasts: [] });
-  });
-
-  it('offers no uninstall option for a build that cannot uninstall itself', async () => {
-    renderAgents();
-    const dialog = await openRemoveFor('Workstation');
-
-    expect(within(dialog).queryByLabelText(UNINSTALL_LABEL)).toBeNull();
-    expect(dialog.textContent).toContain('The host keeps running');
-    confirmRemove(dialog);
-
-    await waitFor(() => {
-      expect(api.deleted).toEqual(['agent-1']);
-    });
-    expect(api.uninstallFlags).toEqual([false]);
-  });
-
-  it('checks the uninstall option by default and sends it', async () => {
-    api.agents = [{ ...agent('agent-1', 'Workstation'), supportsUninstall: true }];
-    renderAgents();
-    const dialog = await openRemoveFor('Workstation');
-
-    const checkbox = within(dialog).getByLabelText(UNINSTALL_LABEL);
-    expect((checkbox as HTMLInputElement).checked).toBe(true);
-    expect(dialog.textContent).not.toContain('The host keeps running');
-    confirmRemove(dialog);
-
-    await waitFor(() => {
-      expect(api.uninstallFlags).toEqual([true]);
-    });
-    await waitFor(() => {
-      expect(useToastStore.getState().toasts.map((toast) => toast.message)).toEqual([
-        '“Workstation” is uninstalling itself.',
-      ]);
-    });
-  });
-
-  it('removes only when the option is unchecked', async () => {
-    api.agents = [{ ...agent('agent-1', 'Workstation'), supportsUninstall: true }];
-    renderAgents();
-    const dialog = await openRemoveFor('Workstation');
-
-    fireEvent.click(within(dialog).getByLabelText(UNINSTALL_LABEL));
-    expect(dialog.textContent).toContain('The host keeps running');
-    confirmRemove(dialog);
-
-    await waitFor(() => {
-      expect(api.deleted).toEqual(['agent-1']);
-    });
-    expect(api.uninstallFlags).toEqual([false]);
-    expect(useToastStore.getState().toasts).toEqual([]);
-  });
-
 });
 
 describe('Agents setup guide', () => {
@@ -359,6 +261,19 @@ describe('Agents setup guide', () => {
     renderAgents();
     await screen.findByRole('heading', { name: 'No agents yet' });
   };
+
+  it('leads with the install command and show-qr, and then the paste box', async () => {
+    await renderEmpty();
+
+    expect(screen.getAllByRole('heading', { level: 3 }).map((step) => step.textContent)).toEqual([
+      'Step 1: Install the agent on your computer',
+      'Step 2: Show the pairing code',
+      'Step 3: Paste the link or the code',
+    ]);
+    expect(screen.getByText('mobaide-agent show-qr')).toBeInTheDocument();
+    expect(screen.getByLabelText('Pairing code or link')).toBeInTheDocument();
+    expect(screen.queryByText(/type a code|token/i)).toBeNull();
+  });
 
   it('hands a pasted payload to /pair as the fragment the agent would print', async () => {
     // Navigating rather than pairing here: `/pair` owns the confirm → claim →

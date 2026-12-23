@@ -115,7 +115,7 @@ vi.mock('../../api/sessionRepository', () => ({
 
 // Consulted by the header label once the list is synced; nothing here reads it.
 vi.mock('../../api/customAgentTypeRepository', () => ({
-  listCustomAgentTypes: () => Promise.resolve([]),
+  listAgentCustomAgentTypes: () => Promise.resolve({ types: [] }),
 }));
 
 /** One modified file under a clean `main`, enough to see the viewer render. */
@@ -186,7 +186,7 @@ vi.mock('../../api/agentCapabilities', () => ({
 }));
 
 // The approval flow itself is not under test here: only that its dialog
-// outlives the strict-mode notice that opened it.
+// outlives the notice that opened it.
 vi.mock('../pair/RequestApproval', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../pair/RequestApproval')>();
   const { createElement } = await import('react');
@@ -244,7 +244,6 @@ const { markSessionsSynced, resetSessionsSynced } = await import(
   '../../realtime/__testing__/sessionsSynced'
 );
 const { useSecureChannelStore } = await import('../../securechannel/runtime');
-const { forgetStrictRefusals, noteStrictRefusal } = await import('../../securechannel/strictMode');
 
 /** What `hasFinePointer` asks: the focus hand-backs are for mouse and trackpad users. */
 const FINE_POINTER_QUERY = '(pointer: fine)';
@@ -1248,18 +1247,30 @@ describe('TerminalScreen sessions panel', () => {
   });
 });
 
-describe('TerminalScreen strict mode', () => {
+describe('TerminalScreen of a computer that this browser is not enrolled with', () => {
   afterEach(() => {
-    forgetStrictRefusals(null);
     useSecureChannelStore.setState({ keys: 'loading', pinned: new Map() });
   });
 
-  it('keeps the approval dialog open when the approval pins the computer', async () => {
-    // The approval pins the computer, and the strict-mode notice that offered
-    // it goes away. The dialog must stay: the flow still asks its questions
-    // and shows its last step from there.
+  it('shows the two ways in, the approval first, in place of the connection chip', async () => {
     useSecureChannelStore.setState({ keys: 'ready' });
-    noteStrictRefusal('a1');
+    acquireTerminal('a1', 's1');
+    renderTerminal();
+
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent('This computer accepts only encrypted devices.');
+    expect(notice).toHaveTextContent('mobaide-agent devices add');
+    const approve = within(notice).getByRole('button', { name: 'Approve from another device' });
+    const secure = within(notice).getByRole('link', { name: 'Secure this computer' });
+    expect(approve.compareDocumentPosition(secure)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.queryByText('Reconnecting…')).toBeNull();
+  });
+
+  it('keeps the approval dialog open when the approval pins the computer', async () => {
+    // The approval pins the computer, and the notice that offered it goes
+    // away. The dialog must stay: the flow still asks its questions and shows
+    // its last step from there.
+    useSecureChannelStore.setState({ keys: 'ready' });
     acquireTerminal('a1', 's1');
     renderTerminal();
 

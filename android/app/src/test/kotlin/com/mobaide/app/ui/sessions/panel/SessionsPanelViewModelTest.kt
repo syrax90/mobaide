@@ -21,6 +21,7 @@ import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureChannelSnapshot
 import com.mobaide.app.testing.MainDispatcherRule
+import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -59,6 +60,9 @@ class SessionsPanelViewModelTest {
     private fun agent(id: String, online: Boolean = true): AgentSummaryResponse =
         AgentSummaryResponse(agent_id = id, name = "agent-$id", online = online, created_at = "t")
 
+    private fun pinned(vararg agentIds: String) =
+        SecureChannelSnapshot(ready = true, pins = agentIds.associateWith { "aaaa bbbb" })
+
     private class Fixture(
         val sessionRepo: SessionRepository,
         val agentRepository: AgentRepository,
@@ -83,6 +87,7 @@ class SessionsPanelViewModelTest {
         refreshFails: Boolean = false,
         initialSessions: List<SessionResponse> = emptyList(),
         initialAgents: List<AgentSummaryResponse> = emptyList(),
+        security: MutableStateFlow<SecureChannelSnapshot> = MutableStateFlow(SecureChannelSnapshot()),
     ): Fixture {
         val sessionRepo = mockk<SessionRepository>()
         val workspacesRepo = mockk<WorkspacesRepository>()
@@ -119,7 +124,7 @@ class SessionsPanelViewModelTest {
             check(held.add(agentId)) { "$agentId held twice" }
             AgentChannelHold { check(held.remove(agentId)) { "$agentId released twice" } }
         }
-        every { secureChannelManager.snapshot } returns MutableStateFlow(SecureChannelSnapshot())
+        every { secureChannelManager.snapshot } returns security
         every { folds.collapsed } returns MutableStateFlow(emptyList())
         if (refreshFails) {
             coEvery { agentRepository.refreshAgents() } throws RuntimeException("offline")
@@ -219,7 +224,7 @@ class SessionsPanelViewModelTest {
 
     @Test
     fun channels_areHeldForOnlineOtherAgents_onlyWhileThePanelIsOpen() = runTest {
-        val fx = build(connectedAgentId = "a1")
+        val fx = build(connectedAgentId = "a1", security = MutableStateFlow(pinned("a1", "a2", "a3")))
         fx.agentsFlow.value = listOf(agent("a1"), agent("a2"), agent("a3", online = false))
         advanceUntilIdle()
         assertEquals("nothing is held while the panel is closed", emptySet<String>(), fx.held)
@@ -236,6 +241,29 @@ class SessionsPanelViewModelTest {
         fx.vm.setPanelOpen(false)
         advanceUntilIdle()
         assertEquals(emptySet<String>(), fx.held)
+    }
+
+    @Test
+    fun channel_ofAnAgentWithoutAPin_isHeldOnceThePinArrives_andThePanelSaysWhyUntilThen() = runTest {
+        val security = MutableStateFlow(pinned("a1"))
+        val fx = build(connectedAgentId = "a1", security = security)
+        fx.agentsFlow.value = listOf(agent("a1"), agent("a2"))
+        fx.vm.setPanelOpen(true)
+
+        fx.vm.uiState.test {
+            advanceUntilIdle()
+            assertEquals(emptySet<String>(), fx.held)
+            assertEquals(
+                listOf(null, SecureChannelCopy.NOT_ENROLLED),
+                expectMostRecentItem().agents.map { it.blockMessage },
+            )
+
+            security.value = pinned("a1", "a2")
+            advanceUntilIdle()
+            assertEquals(setOf("a2"), fx.held)
+            assertEquals(listOf(null, null), expectMostRecentItem().agents.map { it.blockMessage })
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     @Test

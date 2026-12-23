@@ -8,6 +8,7 @@ import com.mobaide.app.data.securechannel.APPROVAL_CODE_TAG
 import com.mobaide.app.data.securechannel.APPROVAL_CODE_TAG_CAPS
 import com.mobaide.app.data.securechannel.isValidAgentId
 import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.mlkit.common.MlKitException
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanner
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
@@ -118,6 +119,14 @@ fun parsePairingCode(raw: String): ParsedQrPairingPayload? {
     return parseMoba1(text) ?: parseMoba2(text)
 }
 
+/** When a pairing code ends, in the words of the web client. The code is still valid here. */
+internal fun expiresInMessage(expUnix: Long, nowSeconds: Long): String =
+    when (val minutes = (expUnix - nowSeconds).coerceAtLeast(0) / 60) {
+        0L -> "in under a minute"
+        1L -> "in 1 minute"
+        else -> "in $minutes minutes"
+    }
+
 /** What the paste box gives, as a scan result: [NOT_A_CODE] for text that is no pairing code. */
 fun pastedPairingCode(text: String): Result<ParsedQrPairingPayload> =
     parsePairingCode(text.trim())?.let { Result.success(it) }
@@ -158,7 +167,7 @@ class QrScanLauncher internal constructor(
                 onResult(Result.failure(CancellationException("scan cancelled")))
             }
             .addOnFailureListener { exc ->
-                onResult(Result.failure(exc))
+                onResult(Result.failure(scanFailure(exc)))
             }
     }
 
@@ -183,13 +192,20 @@ class QrScanLauncher internal constructor(
                 onResult(Result.failure(CancellationException("scan cancelled")))
             }
             .addOnFailureListener { exc ->
-                onResult(Result.failure(exc))
+                onResult(Result.failure(scanFailure(exc)))
             }
     }
 }
 
 /** Wraps the platform scanner so the cancel-from-user flow surfaces cleanly. */
 class CancellationException(message: String) : Exception(message)
+
+/**
+ * The system Back button closes the scanner with no result, and the library
+ * reports that as `INTERNAL`, not as a cancel. A real scanner error has its own code.
+ */
+internal fun scanFailure(exc: Exception): Exception =
+    if (exc is MlKitException && exc.errorCode == MlKitException.INTERNAL) CancellationException("scan closed") else exc
 
 @Composable
 fun rememberQrPairingScanner(): QrScanLauncher {

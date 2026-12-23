@@ -11,9 +11,8 @@ import { ENCRYPTION_COPY } from '../../../securechannel/encryptionCopy';
 
 export type CreateFailureKind =
   | 'codexAuthRequired'
-  | 'agentUpdateRequired'
   | 'customTypeDeleted'
-  | 'customTypeOnEncrypted'
+  | 'customTypesNeedUpdate'
   | 'chatUnavailable'
   | 'generic';
 
@@ -36,26 +35,12 @@ function markerAt(body: Record<string, unknown> | null, marker: string): boolean
 }
 
 /**
- * Whether an error body carries a marker.
- *
- * The same marker appears at two depths depending on the axis: the relay puts it
- * top-level, while the agent's own REST route raises `HTTPException` with a dict
- * `detail` and FastAPI nests it. A browser only ever takes the relay path, but
- * checking both costs nothing and keeps this honest against a direct-agent
- * deployment.
- *
- * `agent_update_required` is the exception — it is relay-authored only, and
- * `_ProxyRejection` exists specifically to keep it unwrapped.
+ * Whether an error body carries a marker: at the top level, or nested where the
+ * agent's REST route raises `HTTPException` with a dict `detail`.
  */
-export function hasErrorMarker(
-  body: unknown,
-  marker: string,
-  options?: { topLevelOnly?: boolean },
-): boolean {
+export function hasErrorMarker(body: unknown, marker: string): boolean {
   const top = asRecord(body);
-  if (markerAt(top, marker)) return true;
-  if (options?.topLevelOnly === true) return false;
-  return markerAt(asRecord(top?.detail), marker);
+  return markerAt(top, marker) || markerAt(asRecord(top?.detail), marker);
 }
 
 /** The `detail` string, or `null` when `detail` is absent or not a string. */
@@ -79,24 +64,19 @@ export const RELAY_ONLY_CUSTOM_TYPE_DETAIL = 'Custom agent types can only be lau
 export function classifyCreateError(
   error: unknown,
   request: { cli?: string | null },
-  /** `encrypted`: this device has a pinned key for the computer. */
-  computer: { encrypted?: boolean } = {},
 ): CreateFailure {
   const body = isApiError(error) ? error.body : undefined;
 
   if (
-    computer.encrypted === true &&
     isApiError(error) &&
     error.status === 400 &&
     request.cli?.startsWith('custom_') === true &&
     errorDetailString(body) === RELAY_ONLY_CUSTOM_TYPE_DETAIL
   ) {
     // By contract, not a fault: an agent that does not keep its own custom
-    // agent types takes the command from the relay, and the relay cannot write
-    // into the secure channel. Such an agent answers 400 with this detail; a
-    // newer one finds the command itself. The detail decides, so the text is
-    // right also before the capability probe answers.
-    return { kind: 'customTypeOnEncrypted', message: ENCRYPTION_COPY.customTypeOnEncrypted };
+    // agent types answers 400 with this detail. The detail decides, so the text
+    // is right also before the capability probe answers.
+    return { kind: 'customTypesNeedUpdate', message: ENCRYPTION_COPY.customTypesNeedUpdate };
   }
 
   if (hasErrorMarker(body, 'codex_auth_required')) {
@@ -105,13 +85,6 @@ export function classifyCreateError(
     return {
       kind: 'codexAuthRequired',
       message: errorDetailString(body) ?? 'Codex is not signed in on this agent.',
-    };
-  }
-
-  if (hasErrorMarker(body, 'agent_update_required', { topLevelOnly: true })) {
-    return {
-      kind: 'agentUpdateRequired',
-      message: 'Update your agent to launch custom agent types',
     };
   }
 

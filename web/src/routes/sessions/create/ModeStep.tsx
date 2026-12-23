@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { useDragReorder } from '../../../lib/useDragReorder';
 import { RadarIcon, TerminalIcon } from '../../chat/ChatIcons';
+import { ENCRYPTION_COPY } from '../../../securechannel/encryptionCopy';
 import { CUSTOM_TYPES_COPY } from './CustomTypeDialogs';
 import { DragHandle, REORDER_HINT } from './DragHandle';
 import type { ModeCard } from './modeCatalog';
@@ -14,10 +15,8 @@ interface ModeStepProps {
   /** Move a card; the container saves the account's mode order. */
   onMoveCard: (from: number, to: number) => void;
   onBack: () => void;
-  /** The computer keeps its own custom agent types, not the account list. */
-  localCustomTypes?: boolean;
-  /** The computer's own list is empty and the account list is not. */
-  reAddTypesHint?: boolean;
+  /** The Mobaide on the computer is too old to keep custom agent types. */
+  customTypesNeedUpdate?: boolean;
 }
 
 /**
@@ -34,10 +33,10 @@ export function ModeStep({
   onDeleteCustomType,
   onMoveCard,
   onBack,
-  localCustomTypes = false,
-  reAddTypesHint = false,
+  customTypesNeedUpdate = false,
 }: ModeStepProps) {
   const reasonIdPrefix = useId();
+  const addHintId = `${reasonIdPrefix}-add`;
   const sortable = useDragReorder({
     keys: cards.map((card) => card.mode),
     onMove: onMoveCard,
@@ -47,7 +46,6 @@ export function ModeStep({
     <div className="wizard-body">
       <h2>What should it run?</h2>
       <p className="field-hint">{REORDER_HINT}</p>
-      {reAddTypesHint && <p className="field-hint">{CUSTOM_TYPES_COPY.reAddHint}</p>}
 
       <ul className="mode-list" {...sortable.listProps}>
         {cards.map((card, index) => {
@@ -101,12 +99,23 @@ export function ModeStep({
 
         <li className="mode-item">
           <span className="drag-handle-spacer" aria-hidden="true" />
-          <button type="button" className="mode-card" onClick={onAddCustomType}>
+          <button
+            type="button"
+            className="mode-card"
+            aria-disabled={customTypesNeedUpdate}
+            aria-describedby={addHintId}
+            onClick={() => {
+              if (!customTypesNeedUpdate) onAddCustomType();
+            }}
+          >
             <span className="mode-title">Add custom agent…</span>
-            <span className="mode-subtitle">
-              {localCustomTypes
-                ? CUSTOM_TYPES_COPY.addHintLocal
-                : CUSTOM_TYPES_COPY.addHintAccount}
+            <span
+              className={customTypesNeedUpdate ? 'mode-subtitle-warning' : 'mode-subtitle'}
+              id={addHintId}
+            >
+              {customTypesNeedUpdate
+                ? ENCRYPTION_COPY.customTypesNeedUpdate
+                : CUSTOM_TYPES_COPY.addHint}
             </span>
           </button>
         </li>

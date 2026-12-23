@@ -4,9 +4,6 @@ import os
 
 /// What this device may open to one agent.
 enum SecureChannelAccess: Sendable {
-    /// No account on this device has a pinned key for the agent: the
-    /// proto-v7 plaintext routes.
-    case plaintext
     /// The signed-in account has a pinned key: secure connections only.
     case secure(deviceKey: X25519KeyPair, agentKey: Data)
     /// No connection and no call at all.
@@ -21,7 +18,19 @@ enum SecureChannelBlock: Sendable, Equatable {
     case enrolling
     /// Another account on this device has a pinned key for the agent.
     case otherAccount
+    /// No account on this device has a pinned key for the agent.
+    case notEnrolled
     case invalidAgent
+
+    /// The `detail` of a call that this device refuses itself.
+    var message: String {
+        switch self {
+        case .notEnrolled: SecureChannelCopy.notEnrolled
+        case .otherAccount: SecureChannelCopy.securedByOtherAccount
+        case .keysUnreadable: SecureChannelCopy.keysUnreadable
+        case .signedOut, .enrolling, .invalidAgent: "Secure channel is not available"
+        }
+    }
 }
 
 /// The part of the key store that the session lifecycle owns.
@@ -37,15 +46,11 @@ protocol SecureChannelAccountKeys: Sendable {
 ///
 /// Rules that hold for every answer:
 /// - Fail closed. A store that cannot be read, no signed-in account, a user
-///   ID or an agent ID that is not valid, or a deletion that is not finished
-///   blocks. None of them is ever read as "no pinned key", which would select
-///   the plaintext routes.
-/// - The plaintext decision is for the device, not for the account. Pins are
-///   stored for each account, and one more item lists which accounts hold a
-///   pin for each agent ID. The relay chooses the user ID in its sign-in
-///   answer, so a pin of any account on this device forbids plaintext to that
-///   agent. The list is written before a pin and cleared after one, so a
-///   failed write can only block.
+///   ID or an agent ID that is not valid, a deletion that is not finished, or
+///   an agent with no pinned key blocks.
+/// - Pins are stored for each account, and one more item lists which accounts
+///   hold a pin for each agent ID, so a key of another account is a different
+///   state from no key. The list is written before a pin and cleared after one.
 /// - Only `ensureDeviceKey` (sign-in and app start) makes a device key.
 /// - `deleteAccount` is checked. When a delete does not hold, a marker
 ///   stays, and the delete is finished before any key is made or used again.
@@ -113,7 +118,7 @@ final class SecureChannelKeyring: SecureChannelAccountKeys, Sendable {
         } else if snapshot.owners[agentId, default: []].contains(where: { $0 != userId }) {
             access = .blocked(.otherAccount)
         } else {
-            access = .plaintext
+            access = .blocked(.notEnrolled)
         }
         // A sign-out clears the account before it deletes the keys. So when
         // the account is still the same after a read of the keychain, that

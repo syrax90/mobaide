@@ -1,7 +1,6 @@
 package com.mobaide.app.data.securechannel
 
 import java.io.IOException
-import java.io.InterruptedIOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -61,25 +60,19 @@ internal sealed interface AgentRoute {
 }
 
 /**
- * Answers the agent API calls of a pinned agent from its request channel, so
- * that none of them reaches the relay's HTTP proxy route. For an agent with no
- * pin it watches the plaintext call for strict mode: after a `403`
- * `secure_channel_required` it sends at most one plaintext call to that agent
- * in 30 seconds, and answers the others with a `403` itself. Both `403`s
- * carry a text for the user in place of the code. It sits after the
- * interceptor that adds the agent token: the token of the call opens the
- * request channel, and a 401 from here makes that interceptor refresh the
- * token and call again.
+ * Answers the agent API calls from the agent's request channel, so that none
+ * of them reaches the network as an HTTP request: `/proxy/{agent_id}/api/…` is
+ * only the internal address of a call. When the secure channel cannot open
+ * (this device is not enrolled, the keys cannot be read, no valid account, a
+ * route that does not parse), the answer is 503 with a text for the user.
  *
- * A call goes on as it is only when no account on this device has a pinned
- * key for the agent. In every other case that is not "secure" (the keys cannot
- * be read, no valid account, a route that does not parse, a pin of another
- * account) no call goes on: the answer is 503.
+ * It sits after the interceptor that adds the agent token: the token of the
+ * call opens the request channel, and a 401 from here makes that interceptor
+ * refresh the token and call again.
  */
 class SecureRequestInterceptor(
     private val dialer: SecureDialer,
     private val channels: SecureRequestChannels,
-    private val strictMode: StrictModeGate? = null,
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -90,12 +83,11 @@ class SecureRequestInterceptor(
             AgentRoute.Malformed -> return answer(request, SecureResponse.detail(503, BAD_ROUTE_DETAIL))
             is AgentRoute.Call -> route
         }
-        awaitStrictModeHints(chain, call.agentId)
         val params = try {
             dialer.paramsFor(call.agentId, Purpose.REQUESTS)
         } catch (e: SecureChannelBlockedException) {
             return answer(request, SecureResponse.detail(503, blockDetail(e.reason)))
-        } ?: return plaintext(chain, call.agentId)
+        }
 
         val token = request.header("Authorization")?.removePrefix("Bearer ")?.takeIf { it.isNotBlank() }
             ?: return answer(request, SecureResponse.detail(401, "Session expired"))
@@ -137,43 +129,6 @@ class SecureRequestInterceptor(
             }
         } ?: throw IOException("Canceled")
         return answer(request, explained(secureRequest, response))
-    }
-
-    // The pins are read after this wait: a pin can come meanwhile.
-    private fun awaitStrictModeHints(chain: Interceptor.Chain, agentId: String) {
-        val gate = strictMode ?: return
-        while (true) {
-            val wait = gate.strictHintWaitMs(agentId)
-            if (wait <= 0L) return
-            if (chain.call().isCanceled()) throw IOException("Canceled")
-            try {
-                Thread.sleep(minOf(wait, CANCEL_POLL_MS))
-            } catch (e: InterruptedException) {
-                throw InterruptedIOException("Canceled")
-            }
-        }
-    }
-
-    private fun plaintext(chain: Interceptor.Chain, agentId: String): Response {
-        val gate = strictMode ?: return chain.proceed(chain.request())
-        if (gate.claimPlaintextTry(agentId) > 0) {
-            return answer(chain.request(), SecureResponse.detail(403, STRICT_MODE_DETAIL))
-        }
-        val response = chain.proceed(chain.request())
-        if (response.code == 403 && isSecureChannelRequired(response)) {
-            gate.secureChannelRequired(agentId)
-            response.close()
-            return answer(chain.request(), SecureResponse.detail(403, STRICT_MODE_DETAIL))
-        }
-        if (response.isSuccessful) gate.plaintextServed(agentId)
-        return response
-    }
-
-    private fun isSecureChannelRequired(response: Response): Boolean = try {
-        val body = Json.parseToJsonElement(response.peekBody(MAX_DETAIL_BYTES).string())
-        ((body as? JsonObject)?.get("detail") as? JsonPrimitive)?.content == StrictModeGate.SECURE_CHANNEL_REQUIRED
-    } catch (e: Exception) {
-        false
     }
 
     /**
@@ -220,22 +175,21 @@ class SecureRequestInterceptor(
         const val OTHER_ACCOUNT_DETAIL = "This computer is secured by another account on this device."
         const val NO_ACCOUNT_DETAIL = "Sign in again to connect to this computer."
         const val BAD_ROUTE_DETAIL = "This request has no valid route to a computer."
-        const val CUSTOM_TYPE_DETAIL = "Update Mobaide on this computer to start custom agent types."
+        const val CUSTOM_TYPE_DETAIL = "Update Mobaide on this computer to use custom agent types."
 
         /** The `detail` of an agent from before custom agent types on the agent, for a custom kind. */
         const val RELAY_ONLY_CUSTOM_TYPE_DETAIL = "Custom agent types can only be launched through the relay"
 
-        /** The text of a `403` `secure_channel_required`, and of a plaintext call held back after one. */
-        const val STRICT_MODE_DETAIL = "This computer accepts only encrypted devices."
+        const val NOT_ENROLLED_DETAIL = "This computer accepts only encrypted devices."
 
         fun blockDetail(reason: BlockReason): String = when (reason) {
             BlockReason.KeysUnreadable, BlockReason.NoDeviceKey -> KEYS_UNREADABLE_DETAIL
+            BlockReason.NotEnrolled -> NOT_ENROLLED_DETAIL
             BlockReason.OtherAccount -> OTHER_ACCOUNT_DETAIL
             BlockReason.NoAccount -> NO_ACCOUNT_DETAIL
             BlockReason.InvalidAgentId -> BAD_ROUTE_DETAIL
         }
         private const val CANCEL_POLL_MS = 100L
-        private const val MAX_DETAIL_BYTES = 4096L
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
     }
 }

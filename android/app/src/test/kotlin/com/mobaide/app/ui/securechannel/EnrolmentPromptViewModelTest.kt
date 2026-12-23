@@ -40,10 +40,10 @@ class EnrolmentPromptViewModelTest {
         val vm = openPrompt(MAC, LINUX)
         assertEquals(listOf(MAC, LINUX), vm.uiState.value.prompt)
 
-        // LINUX turned strict mode on, and WINDOWS came after the prompt opened.
-        candidates.value = listOf(LINUX.copy(strict = true), WINDOWS)
+        // MAC got its key, and WINDOWS came after the prompt opened.
+        candidates.value = listOf(LINUX, WINDOWS)
         runCurrent()
-        assertEquals(listOf(LINUX.copy(strict = true)), vm.uiState.value.prompt)
+        assertEquals(listOf(LINUX), vm.uiState.value.prompt)
 
         candidates.value = emptyList()
         runCurrent()
@@ -51,8 +51,8 @@ class EnrolmentPromptViewModelTest {
     }
 
     private companion object {
-        val MAC = PromptComputer("agent-1", "Mac", strict = false)
-        val LINUX = PromptComputer("agent-2", "Linux", strict = false)
-        val WINDOWS = PromptComputer("agent-3", "Windows", strict = false)
+        val MAC = PromptComputer("agent-1", "Mac")
+        val LINUX = PromptComputer("agent-2", "Linux")
+        val WINDOWS = PromptComputer("agent-3", "Windows")
     }
 }

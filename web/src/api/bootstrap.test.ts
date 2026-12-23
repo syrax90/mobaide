@@ -9,8 +9,8 @@ import {
 function serverInfo(overrides: Partial<ServerInfo> = {}): ServerInfo {
   return {
     serverVersion: '1.2.3',
-    protocolVersions: [6, 7],
-    minClientVersion: 6,
+    protocolVersions: [8, 9],
+    minClientVersion: 8,
     googleClientId: null,
     appleWebClientId: null,
     ...overrides,
@@ -70,8 +70,15 @@ describe('fetchServerInfo', () => {
 describe('checkVersionGate', () => {
   it('passes when the client version is offered and at or above the minimum', () => {
     expect(
-      checkVersionGate(serverInfo({ protocolVersions: [6, 7, 8], minClientVersion: 6 })),
+      checkVersionGate(serverInfo({ protocolVersions: [8, 9, 10], minClientVersion: 8 })),
     ).toBeNull();
+  });
+
+  it('speaks protocol version 9, the same number as the Android and iOS apps', () => {
+    expect(checkVersionGate(serverInfo({ protocolVersions: [9], minClientVersion: 9 }))).toBeNull();
+    expect(
+      checkVersionGate(serverInfo({ protocolVersions: [8], minClientVersion: 8 })),
+    ).not.toBeNull();
   });
 
   it('passes when the client is exactly the minimum and the only protocol', () => {
@@ -87,19 +94,19 @@ describe('checkVersionGate', () => {
 
   it('fails when the server has moved past this client', () => {
     const gate = checkVersionGate(
-      serverInfo({ protocolVersions: [9, 10], minClientVersion: 9 }),
+      serverInfo({ protocolVersions: [10, 11], minClientVersion: 10 }),
     );
 
     expect(gate).not.toBeNull();
-    expect(gate?.minClientVersion).toBe(9);
+    expect(gate?.minClientVersion).toBe(10);
     expect(gate?.reason).toContain(`v${String(APP_PROTOCOL_VERSION)}`);
   });
 
   it('fails when the version is dropped from the set despite a lower minimum', () => {
     // Set membership, not a range: min 6 admits this client, but the server
-    // no longer speaks v8, so the handshake would still fail.
+    // no longer speaks v9, so the handshake would still fail.
     expect(
-      checkVersionGate(serverInfo({ protocolVersions: [6, 7], minClientVersion: 6 })),
+      checkVersionGate(serverInfo({ protocolVersions: [6, 7, 8], minClientVersion: 6 })),
     ).not.toBeNull();
   });
 

@@ -5,18 +5,18 @@ import androidx.lifecycle.viewModelScope
 import com.mobaide.app.BuildConfig
 import com.mobaide.app.data.auth.DevLoginHandoff
 import com.mobaide.app.data.auth.DeviceIdentityStore
-import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
-import com.mobaide.app.data.events.AgentEventBus
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
 import com.mobaide.app.data.repository.DeviceRepository
 import com.mobaide.app.data.repository.SwitchDestination
+import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
 import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureChannelSnapshot
+import com.mobaide.app.data.securechannel.stateOf
 import com.mobaide.app.data.security.TrustKeyPinning
 import com.mobaide.app.ui.securechannel.EnrolDialogState
 import com.mobaide.app.ui.securechannel.EnrolmentFlow
@@ -119,11 +119,6 @@ internal const val WAIT_FOR_ONLINE_TIMEOUT_SECONDS: Int = 60
  */
 internal const val DEFENSIVE_REFETCH_SECONDS: Int = 5
 
-internal const val DEVICE_CODE_POLL_INTERVAL_MS: Long = 2_000L
-
-/** The `detail.error` discriminator on the relay's account-trust-pin refusal. */
-internal const val TRUST_PIN_MISMATCH_CODE: String = "trust_key_pin_mismatch"
-
 /**
  * Body of the "Agent not online yet" dialog. Same wording as iOS
  * (`AgentListModel.waitTimeoutMessage`) and web (`waitTimeoutMessage`), and
@@ -154,13 +149,13 @@ data class AgentListUiState(
     val agents: List<AgentSummaryResponse> = emptyList(),
     val isLoading: Boolean = false,
     val error: String? = null,
-    val addDialogState: AddAgentDialogState = AddAgentDialogState.Hidden,
-    val reRegisterDialogState: ReRegisterDialogState = ReRegisterDialogState.Hidden,
-    val deleteConfirmAgent: AgentSummaryResponse? = null,
+    /** The agent whose "Pair again" steps show. */
+    val pairAgainAgent: AgentSummaryResponse? = null,
+    /** The question before an agent is removed. */
+    val removal: AgentRemovalState? = null,
     val isConnecting: Boolean = false,
     val connectedAgentId: String? = null,
     val qrPairing: QrPairingState = QrPairingState.Idle,
-    val deviceCodePairing: DeviceCodePairingState = DeviceCodePairingState.Idle,
     /**
      * True between [AgentListViewModel.onScanQrClicked] and the first
      * [AgentListViewModel.onScanResult] callback. Drives a thin
@@ -182,14 +177,13 @@ internal const val NOT_A_CODE = "This is not a Mobaide pairing code."
 class AgentListViewModel @Inject constructor(
     private val agentRepository: AgentRepository,
     private val tokenStore: TokenStore,
-    private val sessionManager: SessionManager,
-    private val agentEventBus: AgentEventBus,
     private val deviceIdentityStore: DeviceIdentityStore,
     private val trustKeyPinning: TrustKeyPinning,
     private val agentSwitchCoordinator: AgentSwitchCoordinator,
     private val secureChannelManager: SecureChannelManager,
     secureChannelEnrolment: SecureChannelEnrolment,
     private val deviceRepository: DeviceRepository,
+    private val agentRemovals: AgentRemovals,
 ) : ViewModel() {
 
     private val enrolFlow = EnrolmentFlow(secureChannelEnrolment, viewModelScope)
@@ -238,27 +232,6 @@ class AgentListViewModel @Inject constructor(
      */
     private var waitForOnlineJob: Job? = null
 
-    /**
-     * Poll job for the device-code flow. Held here for the same reason as
-     * [waitForOnlineJob]: every exit from the polling phase — a machine
-     * arrives, the code expires, the user backs out — cancels it from one
-     * place.
-     */
-    private var deviceCodePollJob: Job? = null
-
-    /**
-     * Wall clock the device-code poll measures its deadline against.
-     *
-     * Overridable because `delay` inside a `runTest` advances only the
-     * scheduler's virtual clock — a loop that compares
-     * `System.currentTimeMillis()` against a deadline therefore never
-     * terminates under `advanceUntilIdle`, since each iteration schedules
-     * another `delay` and the real clock barely moves. Tests point this at
-     * `testScheduler.currentTime` so virtual time drives the deadline too.
-     * iOS carries the same seam as `AgentListModel.now`.
-     */
-    internal var nowMillis: () -> Long = { System.currentTimeMillis() }
-
     init {
         viewModelScope.launch {
             agentRepository.observeAgents().collect { agents ->
@@ -276,6 +249,26 @@ class AgentListViewModel @Inject constructor(
         viewModelScope.launch {
             agentSwitchCoordinator.errors.collect { message ->
                 _uiState.update { it.copy(error = message) }
+            }
+        }
+        viewModelScope.launch {
+            agentRemovals.state.collect { removal ->
+                _uiState.update {
+                    it.copy(
+                        removal = removal,
+                        // A removal of the connected computer disconnects it first.
+                        connectedAgentId = if (removal == null) tokenStore.getAgentId() else it.connectedAgentId,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            agentRemovals.results.collect { result ->
+                if (result.failed) {
+                    _uiState.update { it.copy(error = result.text) }
+                } else {
+                    _messages.send(result.text)
+                }
             }
         }
         viewModelScope.launch {
@@ -304,7 +297,7 @@ class AgentListViewModel @Inject constructor(
         super.onCleared()
         waitForOnlineJob?.cancel()
         waitForOnlineJob = null
-        cancelDeviceCodePoll()
+        agentRemovals.dismiss()
     }
 
     fun refresh() {
@@ -329,14 +322,6 @@ class AgentListViewModel @Inject constructor(
         _uiState.update { it.copy(error = null) }
     }
 
-    fun showAddDialog() {
-        _uiState.update { it.copy(addDialogState = AddAgentDialogState.Input) }
-    }
-
-    fun dismissAddDialog() {
-        _uiState.update { it.copy(addDialogState = AddAgentDialogState.Hidden) }
-    }
-
     fun showInstallSheet() {
         _uiState.update { it.copy(showInstallSheet = true) }
     }
@@ -345,107 +330,28 @@ class AgentListViewModel @Inject constructor(
         _uiState.update { it.copy(showInstallSheet = false) }
     }
 
-    fun createAgent(name: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(addDialogState = AddAgentDialogState.Loading) }
-            try {
-                val result = agentRepository.createAgent(name)
-                _uiState.update {
-                    it.copy(
-                        addDialogState = AddAgentDialogState.ShowingCredentials(
-                            agentId = result.agent_id,
-                            token = result.token,
-                        ),
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        addDialogState = AddAgentDialogState.Hidden,
-                        error = e.message ?: "Failed to create agent",
-                    )
-                }
-            }
-        }
+    fun showPairAgain(agent: AgentSummaryResponse) {
+        _uiState.update { it.copy(pairAgainAgent = agent) }
     }
 
-    fun showReRegisterDialog(agent: AgentSummaryResponse) {
-        _uiState.update {
-            it.copy(
-                reRegisterDialogState = ReRegisterDialogState.Confirming(
-                    agentId = agent.agent_id,
-                    agentName = agent.name,
-                ),
-            )
-        }
+    fun dismissPairAgain() {
+        _uiState.update { it.copy(pairAgainAgent = null) }
     }
 
-    fun dismissReRegisterDialog() {
-        _uiState.update { it.copy(reRegisterDialogState = ReRegisterDialogState.Hidden) }
+    fun askRemove(agent: AgentSummaryResponse) {
+        val enrolled = _uiState.value.security.stateOf(agent.agent_id, agent.agent_protocol_version, agent.online) is
+            AgentSecurityState.Encrypted
+        agentRemovals.ask(
+            agentId = agent.agent_id,
+            agentName = agent.name,
+            canUninstall = agent.online && agent.supports_uninstall_order && enrolled,
+        )
     }
 
-    fun confirmReRegister(agentId: String) {
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(reRegisterDialogState = ReRegisterDialogState.Loading(agentId))
-            }
-            try {
-                val result = agentRepository.reregisterAgent(agentId)
-                _uiState.update {
-                    it.copy(
-                        reRegisterDialogState = ReRegisterDialogState.ShowingCredentials(
-                            agentId = result.agent_id,
-                            token = result.token,
-                        ),
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        reRegisterDialogState = ReRegisterDialogState.Hidden,
-                        error = e.message ?: "Failed to re-register agent",
-                    )
-                }
-            }
-        }
-    }
+    fun dismissRemove() = agentRemovals.dismiss()
 
-    fun showDeleteConfirm(agent: AgentSummaryResponse) {
-        _uiState.update { it.copy(deleteConfirmAgent = agent) }
-    }
-
-    fun dismissDeleteConfirm() {
-        _uiState.update { it.copy(deleteConfirmAgent = null) }
-    }
-
-    fun confirmDelete(agentId: String, uninstall: Boolean = false) {
-        val agent = _uiState.value.deleteConfirmAgent?.takeIf { it.agent_id == agentId }
-        viewModelScope.launch {
-            _uiState.update { it.copy(deleteConfirmAgent = null) }
-            try {
-                // If deleting the currently connected agent, disconnect first
-                if (agentId == _uiState.value.connectedAgentId) {
-                    agentEventBus.stop()
-                    sessionManager.agentDisconnect()
-                    _uiState.update { it.copy(connectedAgentId = null) }
-                }
-                agentRepository.deleteAgent(agentId, uninstall)
-                if (uninstall && agent != null) {
-                    _messages.send(
-                        if (agent.online) {
-                            "“${agent.name}” is uninstalling itself."
-                        } else {
-                            "“${agent.name}” will uninstall itself when it next comes online."
-                        },
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(error = e.message ?: "Failed to delete agent")
-                }
-            }
-        }
-    }
+    /** Removes the agent of the question, see [AgentRemovals.confirm]. */
+    fun confirmRemove(uninstall: Boolean) = agentRemovals.confirm(uninstall)
 
     fun onScanQrClicked() {
         if (_uiState.value.isScannerLaunching) return
@@ -481,240 +387,6 @@ class AgentListViewModel @Inject constructor(
             friendlyName = state.friendlyName,
             wsDeliveredAtClaim = state.wsDeliveredAtClaim,
         )
-    }
-
-    /** Mint a pairing code and start watching for a machine to enter it. */
-    fun startDeviceCodePairing() {
-        if (_uiState.value.deviceCodePairing !is DeviceCodePairingState.Idle) return
-        _uiState.update { it.copy(deviceCodePairing = DeviceCodePairingState.Minting) }
-        viewModelScope.launch {
-            try {
-                val minted = agentRepository.mintDeviceCode()
-                _uiState.update {
-                    it.copy(
-                        deviceCodePairing = DeviceCodePairingState.WaitingForHost(
-                            requestId = minted.request_id,
-                            code = minted.code,
-                            command = minted.verification_command,
-                        ),
-                    )
-                }
-                startDeviceCodePoll(minted.request_id, minted.expires_at)
-            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        deviceCodePairing = DeviceCodePairingState.Error(
-                            deviceCodeErrorMessage(e)
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    /**
-     * Poll until a machine redeems the code, or the code dies.
-     *
-     * Polled rather than pushed, unlike everything else in this ViewModel that
-     * reads from [AgentEventBus]: a redemption is a step inside a handshake,
-     * not a change to any entity a `*.changed` event describes, and inventing
-     * a server event for it would put a per-account channel behind a
-     * two-minute foreground interaction. Same shape as the bounded loop in
-     * [startWaitingForOnlineWatcher], and it stops the moment the request
-     * settles.
-     */
-    private fun startDeviceCodePoll(requestId: String, expiresAt: String) {
-        cancelDeviceCodePoll()
-        // Bounded by the request's own deadline, not by `while (true)`: a
-        // client that loses connectivity with the dialog open would otherwise
-        // wake the radio every two seconds for the life of the process.
-        //
-        // Re-read on every poll because the deadline *moves*: before redemption
-        // it is the code's expiry, and once a machine redeems, the relay swaps
-        // in the nonce's — a different, later clock. Pinning the mint value
-        // would declare a still-confirmable request expired.
-        var deadline = parseInstantMillis(expiresAt)
-        deviceCodePollJob = viewModelScope.launch {
-            // `let` binds a stable local: `deadline` is reassigned from inside
-            // this closure, so it cannot smart-cast in the condition itself.
-            while (deadline.let { it == null || nowMillis() < it }) {
-                delay(DEVICE_CODE_POLL_INTERVAL_MS)
-                val status = try {
-                    agentRepository.getDeviceCodeStatus(requestId)
-                } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // A dropped poll is not a failed pairing: the code is
-                    // still live server-side, so keep polling rather than
-                    // tearing down a request the user can still complete.
-                    continue
-                }
-                // Polling continues through Confirming, deliberately. The
-                // confirm window is the nonce's, so a user who sits on the
-                // screen past it would otherwise be looking at a live button
-                // whose only possible outcome is a 410.
-                val current = _uiState.value.deviceCodePairing
-                if (current !is DeviceCodePairingState.WaitingForHost &&
-                    current !is DeviceCodePairingState.Confirming
-                ) {
-                    return@launch
-                }
-                parseInstantMillis(status.expires_at)?.let { deadline = it }
-                when (status.status) {
-                    "redeemed" -> {
-                        _uiState.update {
-                            it.copy(
-                                deviceCodePairing = DeviceCodePairingState.Confirming(
-                                    requestId = requestId,
-                                    hostname = status.hostname ?: "an unnamed machine",
-                                    os = status.os,
-                                    repairAgentName = status.repair_agent_name,
-                                    blockedReason = DeviceCodeBlockedReason
-                                        .fromWire(status.blocked_reason),
-                                ),
-                            )
-                        }
-                    }
-                    "expired", "canceled" -> {
-                        val confirming = current is DeviceCodePairingState.Confirming
-                        _uiState.update {
-                            it.copy(
-                                deviceCodePairing = DeviceCodePairingState.Error(
-                                    if (confirming) {
-                                        "This pairing request expired before it was " +
-                                            "confirmed. Get a new code."
-                                    } else {
-                                        "That code expired before any machine used " +
-                                            "it. Get a new one."
-                                    }
-                                ),
-                            )
-                        }
-                        return@launch
-                    }
-                }
-            }
-            if (_uiState.value.deviceCodePairing !is DeviceCodePairingState.Claiming) {
-                _uiState.update {
-                    it.copy(
-                        deviceCodePairing = DeviceCodePairingState.Error(
-                            "This pairing request expired. Get a new code."
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    /** ISO-8601 to epoch millis, or null when the relay sends a shape we cannot parse. */
-    private fun parseInstantMillis(value: String): Long? = try {
-        java.time.OffsetDateTime.parse(value).toInstant().toEpochMilli()
-    } catch (_: java.time.format.DateTimeParseException) {
-        null
-    }
-
-    /** Approve the machine that entered the code. */
-    fun confirmDeviceCode() {
-        val state = _uiState.value.deviceCodePairing
-        if (state !is DeviceCodePairingState.Confirming) return
-        if (state.blockedReason != null) return
-        cancelDeviceCodePoll()
-        pendingEnrolment = null
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    deviceCodePairing = DeviceCodePairingState.Claiming(state.requestId),
-                )
-            }
-            try {
-                val response = agentRepository.confirmDeviceCode(
-                    requestId = state.requestId,
-                    mobileDeviceId = deviceIdentityStore.getOrCreateDeviceId(),
-                    mobileDeviceName = deviceIdentityStore.getDeviceName(),
-                    friendlyName = null,
-                )
-                // Hand off to the shared tail: from here the two pairing
-                // directions are the same problem — the relay has the
-                // credentials and the agent still has to pick them up.
-                _uiState.update {
-                    it.copy(deviceCodePairing = DeviceCodePairingState.Idle)
-                }
-                startWaitingForOnlineWatcher(
-                    agentId = response.agent_id,
-                    friendlyName = response.agent_friendly_name,
-                    wsDeliveredAtClaim = response.ws_delivered,
-                )
-            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        deviceCodePairing = DeviceCodePairingState.Error(
-                            deviceCodeErrorMessage(e)
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    /**
-     * Abandon the pairing request.
-     *
-     * The cancel call is best-effort: it is a courtesy to the agent waiting on
-     * its WebSocket, and a failure changes nothing the user can act on.
-     */
-    fun dismissDeviceCodePairing() {
-        cancelDeviceCodePoll()
-        val current = _uiState.value.deviceCodePairing
-        val requestId = when (current) {
-            is DeviceCodePairingState.WaitingForHost -> current.requestId
-            is DeviceCodePairingState.Confirming -> current.requestId
-            else -> null
-        }
-        _uiState.update { it.copy(deviceCodePairing = DeviceCodePairingState.Idle) }
-        if (requestId != null) {
-            viewModelScope.launch {
-                try {
-                    agentRepository.cancelDeviceCode(requestId)
-                } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                }
-            }
-        }
-    }
-
-    private fun cancelDeviceCodePoll() {
-        deviceCodePollJob?.cancel()
-        deviceCodePollJob = null
-    }
-
-    /**
-     * Copy for the reversed direction's failures.
-     *
-     * Separate from the QR flow's messages because the remedies differ.
-     */
-    private fun deviceCodeErrorMessage(e: Exception): String {
-        if (e !is ApiException) return e.message ?: "Pairing failed"
-        return when {
-            e.errorBody.contains(TRUST_PIN_MISMATCH_CODE) ->
-                "This relay's signing key is not the one this account first paired " +
-                    "with. Pairing is refused. Compare the fingerprint on a machine " +
-                    "you already paired (mobaide-agent show-trust-fp) and contact the " +
-                    "relay operator if they differ."
-            e.code == 404 -> "This pairing request no longer exists. Get a new code."
-            e.code == 409 -> DeviceCodeBlockedReason.OWNED_BY_OTHER.message
-            e.code == 410 ->
-                "This pairing request expired or was already used. Get a new code."
-            e.code == 429 -> "Too many pairing attempts. Wait a moment and try again."
-            e.code == 503 ->
-                "Pairing is not configured on this relay — it is missing its manifest " +
-                    "signing keys. Contact the relay operator."
-            else -> e.message ?: "Pairing failed (HTTP ${e.code})"
-        }
     }
 
     private fun cancelWaitForOnlineWatcher() {
@@ -950,7 +622,8 @@ class AgentListViewModel @Inject constructor(
     }
 
     /**
-     * The paired computer is online. A `MOBA1` pairing is complete. A `MOBA2`
+     * The paired computer is online. A `MOBA1` code has no agent key: the
+     * device is not enrolled, and the dialog offers the way in. A `MOBA2`
      * pairing now enrols this device, before any other connection to the
      * computer opens: the user cannot open the computer while the dialog shows.
      */

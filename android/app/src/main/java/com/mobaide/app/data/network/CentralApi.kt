@@ -5,17 +5,10 @@ import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.CancelAccountDeletionResponse
 import com.mobaide.app.data.network.dto.CloudVoiceEngineRequest
 import com.mobaide.app.data.network.dto.CloudVoiceStatus
-import com.mobaide.app.data.network.dto.CreateAgentRequest
-import com.mobaide.app.data.network.dto.CreateAgentResponse
-import com.mobaide.app.data.network.dto.CreateCustomAgentTypeRequest
 import com.mobaide.app.data.network.dto.MeResponse
 import com.mobaide.app.data.network.dto.CreateShortcutRequest
 import com.mobaide.app.data.network.dto.CreateTemplateRequest
-import com.mobaide.app.data.network.dto.CustomAgentTypeDto
 import com.mobaide.app.data.network.dto.DeleteAccountRequest
-import com.mobaide.app.data.network.dto.DeviceCodeConfirmRequest
-import com.mobaide.app.data.network.dto.DeviceCodeMintResponse
-import com.mobaide.app.data.network.dto.DeviceCodeStatusResponse
 import com.mobaide.app.data.network.dto.DeviceLinkCreatedResponse
 import com.mobaide.app.data.network.dto.DeviceLinkSealRequest
 import com.mobaide.app.data.network.dto.DeviceLinkStateResponse
@@ -27,7 +20,6 @@ import com.mobaide.app.data.network.dto.MobileTokenRequest
 import com.mobaide.app.data.network.dto.MobileTokenResponse
 import com.mobaide.app.data.network.dto.PairingClaimRequest
 import com.mobaide.app.data.network.dto.PairingClaimResponse
-import com.mobaide.app.data.network.dto.ReRegisterAgentResponse
 import com.mobaide.app.data.network.dto.ResendVerificationRequest
 import com.mobaide.app.data.network.dto.ResendVerificationResponse
 import com.mobaide.app.data.network.dto.ResetPasswordRequest
@@ -36,7 +28,6 @@ import com.mobaide.app.data.network.dto.SessionModeOrderDto
 import com.mobaide.app.data.network.dto.ShortcutDto
 import com.mobaide.app.data.network.dto.TemplateDto
 import com.mobaide.app.data.network.dto.TrustPinResponse
-import com.mobaide.app.data.network.dto.UpdateCustomAgentTypeRequest
 import com.mobaide.app.data.network.dto.UpdateSessionModeOrderRequest
 import com.mobaide.app.data.network.dto.UpdateShortcutRequest
 import com.mobaide.app.data.network.dto.UpdateTemplateRequest
@@ -198,30 +189,9 @@ class CentralApi(
         return execute(request)
     }
 
-    suspend fun createAgent(userToken: String, name: String): CreateAgentResponse {
-        val body = json.encodeToString(CreateAgentRequest(name))
-            .toRequestBody(jsonMediaType)
+    suspend fun deleteAgent(userToken: String, agentId: String) {
         val request = Request.Builder()
-            .url("${baseUrl()}/api/agents")
-            .post(body)
-            .header("Authorization", "Bearer $userToken")
-            .build()
-        return execute(request)
-    }
-
-    suspend fun reregisterAgent(userToken: String, agentId: String): ReRegisterAgentResponse {
-        val request = Request.Builder()
-            .url("${baseUrl()}/api/agents/$agentId/reregister")
-            .post("".toRequestBody(jsonMediaType))
-            .header("Authorization", "Bearer $userToken")
-            .build()
-        return execute(request)
-    }
-
-    suspend fun deleteAgent(userToken: String, agentId: String, uninstall: Boolean = false) {
-        val query = if (uninstall) "?uninstall=true" else ""
-        val request = Request.Builder()
-            .url("${baseUrl()}/api/agents/$agentId$query")
+            .url("${baseUrl()}/api/agents/$agentId")
             .delete()
             .header("Authorization", "Bearer $userToken")
             .build()
@@ -364,63 +334,6 @@ class CentralApi(
         return execute(request)
     }
 
-    /**
-     * Mint a short pairing code for the operator to retype on the agent host.
-     *
-     * Supersedes this account's previous unredeemed code, so the set of live
-     * codes stays at one — part of what keeps the ~34.6-bit code space safe.
-     */
-    suspend fun mintDeviceCode(userToken: String): DeviceCodeMintResponse {
-        val request = Request.Builder()
-            .url("${baseUrl()}/api/pairing/device-code")
-            .post("".toRequestBody(jsonMediaType))
-            .header("Authorization", "Bearer $userToken")
-            .build()
-        return execute(request)
-    }
-
-    suspend fun getDeviceCodeStatus(
-        userToken: String,
-        requestId: String,
-    ): DeviceCodeStatusResponse {
-        val request = Request.Builder()
-            .url("${baseUrl()}/api/pairing/device-code/$requestId")
-            .get()
-            .header("Authorization", "Bearer $userToken")
-            .build()
-        return execute(request)
-    }
-
-    /**
-     * Approve a redeemed code, releasing credentials to the waiting agent.
-     *
-     * Throws [ApiException] with HTTP 409 when the target agent belongs to
-     * another account or the relay's trust key no longer matches this
-     * account's pin, and 410 once the request has expired or settled.
-     */
-    suspend fun confirmDeviceCode(
-        userToken: String,
-        requestId: String,
-        body: DeviceCodeConfirmRequest,
-    ): PairingClaimResponse {
-        val payload = json.encodeToString(body).toRequestBody(jsonMediaType)
-        val request = Request.Builder()
-            .url("${baseUrl()}/api/pairing/device-code/$requestId/confirm")
-            .post(payload)
-            .header("Authorization", "Bearer $userToken")
-            .build()
-        return execute(request)
-    }
-
-    suspend fun cancelDeviceCode(userToken: String, requestId: String) {
-        val request = Request.Builder()
-            .url("${baseUrl()}/api/pairing/device-code/$requestId")
-            .delete()
-            .header("Authorization", "Bearer $userToken")
-            .build()
-        executeNoContent(request)
-    }
-
     suspend fun getTrustPin(userToken: String): TrustPinResponse {
         val request = Request.Builder()
             .url("${baseUrl()}/api/pairing/trust-pin")
@@ -532,55 +445,6 @@ class CentralApi(
     suspend fun deleteShortcut(userToken: String, shortcutId: String) {
         val request = Request.Builder()
             .url("${baseUrl()}/api/shortcuts/$shortcutId")
-            .delete()
-            .header("Authorization", "Bearer $userToken")
-            .build()
-        executeNoContent(request)
-    }
-
-    // Custom agent type endpoints (per-user CRUD, JWT-authed via the user dashboard token).
-
-    suspend fun listCustomAgentTypes(userToken: String): List<CustomAgentTypeDto> {
-        val request = Request.Builder()
-            .url("${baseUrl()}/api/custom-agent-types")
-            .get()
-            .header("Authorization", "Bearer $userToken")
-            .build()
-        return execute(request)
-    }
-
-    suspend fun createCustomAgentType(
-        userToken: String,
-        name: String,
-        command: String,
-    ): CustomAgentTypeDto {
-        val payload = json.encodeToString(CreateCustomAgentTypeRequest(name, command))
-            .toRequestBody(jsonMediaType)
-        val request = Request.Builder()
-            .url("${baseUrl()}/api/custom-agent-types")
-            .post(payload)
-            .header("Authorization", "Bearer $userToken")
-            .build()
-        return execute(request)
-    }
-
-    suspend fun updateCustomAgentType(
-        userToken: String,
-        typeId: String,
-        update: UpdateCustomAgentTypeRequest,
-    ): CustomAgentTypeDto {
-        val payload = json.encodeToString(update).toRequestBody(jsonMediaType)
-        val request = Request.Builder()
-            .url("${baseUrl()}/api/custom-agent-types/$typeId")
-            .method("PATCH", payload)
-            .header("Authorization", "Bearer $userToken")
-            .build()
-        return execute(request)
-    }
-
-    suspend fun deleteCustomAgentType(userToken: String, typeId: String) {
-        val request = Request.Builder()
-            .url("${baseUrl()}/api/custom-agent-types/$typeId")
             .delete()
             .header("Authorization", "Bearer $userToken")
             .build()

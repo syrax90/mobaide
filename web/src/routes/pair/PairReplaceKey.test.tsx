@@ -26,9 +26,7 @@ vi.mock('../../api/agentRepository', () => ({
         lastSeenAt: null,
         agentVersion: null,
         agentProtocolVersion: 8,
-        supportsUninstall: false,
         supportsDeviceOrders: false,
-        strictMode: false,
       },
     ]),
   fetchTrustPin: () => Promise.reject(new Error('no pin')),
@@ -107,7 +105,7 @@ function renderAndStartEnrolment() {
 }
 
 function enterCode() {
-  fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: enrolmentCode() } });
+  fireEvent.change(screen.getByLabelText('Pairing code or link'), { target: { value: enrolmentCode() } });
   fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
 }
 

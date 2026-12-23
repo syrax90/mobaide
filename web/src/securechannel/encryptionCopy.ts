@@ -7,7 +7,6 @@ import type { ApprovalRefusalReason } from './runtime';
 export const ENCRYPTION_COPY = {
   encrypted: 'Encrypted',
   encryptedDetail: 'Session traffic between this device and this computer is encrypted.',
-  notEncrypted: 'Not encrypted',
   secureAction: 'Secure this computer',
   /** Step 1 of "Secure this computer", before the command. */
   secureStepRun: '1. On the computer, run:',
@@ -17,7 +16,7 @@ export const ENCRYPTION_COPY = {
    * shows.", but a browser has no camera for the code: it takes the text or the link.
    */
   secureStepPasteWeb: '2. Paste the code line that it prints, or open its link.',
-  updateComputer: 'Not encrypted. Update Mobaide on your computer.',
+  updateComputer: 'Update Mobaide on this computer. Its version is too old for this app.',
   removed: 'This device was removed from this computer.',
   otherAccount: 'This computer is secured by another account on this device.',
   keyChanged: "This computer's key changed.",
@@ -25,12 +24,9 @@ export const ENCRYPTION_COPY = {
     'Pair again at the computer: run mobaide-agent devices add and scan the code.',
   /** The same step where nothing can scan: a browser takes the text or the link. */
   keyChangedDetailWeb:
-    'Pair again at the computer: run mobaide-agent devices add, then paste the code line here or open the link that the command prints.',
-  /**
-   * An agent from before "Custom agent types on the agent" answers a custom
-   * session create on the request channel with 400.
-   */
-  customTypeOnEncrypted: 'Update Mobaide on this computer to start custom agent types.',
+    'Pair again at the computer: run mobaide-agent devices add, then paste the code line under Secure this computer or open the link that the command prints.',
+  /** An agent from before "Custom agent types on the agent" keeps no list of its own. */
+  customTypesNeedUpdate: 'Update Mobaide on this computer to use custom agent types.',
   keysUnreadable: 'Cannot read the encryption keys on this device.',
   /** A browser that stored a key which it cannot read back needs a new one. */
   keysUnreadableDetailWeb:
@@ -44,7 +40,11 @@ export const ENCRYPTION_COPY = {
   savedKeyLabel: 'Saved key',
   newKeyLabel: 'New key',
   replaceKeyBody: 'Only continue if you ran the command on your own computer.',
-  pairedNotEncrypted: 'is paired, but its traffic is NOT encrypted',
+  pairedNotEnrolled: 'is paired, but this browser has no access to it yet',
+  pairedNotEnrolledNext:
+    'The computer is in your account. To use it in this browser, secure this computer:',
+  /** The title when a code from `mobaide-agent devices add` did not work. */
+  secureFailed: 'This browser still has no access',
   replaceKeyConfirm: 'Replace key',
   cancel: 'Cancel',
   browsersRefused: 'This computer does not accept browsers.',
@@ -57,22 +57,26 @@ export const ENCRYPTION_COPY = {
   approvalNeedsUpdate: 'Update Mobaide on this computer.',
   /** Under the reason of a refused approval: the two ways in. */
   approvalRefusedDetail:
-    'Approve this browser again from a phone that this computer already accepts, or run mobaide-agent devices add on the computer, then paste the code line here or open its link.',
+    'Approve this browser again from a phone that this computer already accepts, or run mobaide-agent devices add on the computer. Then paste the code line under Secure this computer, or open its link.',
   approveFromOtherDevice: 'Approve from another device',
   /** The first option of "Secure this computer" in a browser. */
   approveThisBrowser: 'Approve this browser from your phone',
   approveThisBrowserHint:
     'A browser can lose its keys, for example Safari after 7 days without a visit. Then it needs a new approval.',
   secureWithCodeTitle: 'Or use a code from the computer',
-  /** PROTOCOL.md "Secure channel strict mode": a device without a pin for such an agent. */
-  strictRequired: 'This computer accepts only encrypted devices.',
-  strictRequiredStepApprove:
+  /** A device with no pin for the computer: it is not enrolled there, so it opens nothing. */
+  notEnrolled: 'This computer accepts only encrypted devices.',
+  notEnrolledStepApprove:
     'Approve this browser from a phone that this computer already accepts.',
-  strictRequiredStepCode:
-    'Or run mobaide-agent devices add on the computer, then paste the code line here or open its link.',
-  /** A browser that is not enrolled cannot know the browser setting of the computer. */
-  strictRequiredBrowsersNote:
-    'If this computer refuses browsers, first turn on Allow browsers from a phone, or run mobaide-agent devices browsers allow on the computer.',
+  /** Before the command `secureCommand`. */
+  notEnrolledStepCode: 'Or run on the computer:',
+  notEnrolledStepCodeNext: 'Then paste the code line under Secure this computer, or open its link.',
+  /**
+   * A browser that is not enrolled cannot know the browser setting of the
+   * computer. Before the command `browsersAllowCommand`.
+   */
+  notEnrolledBrowsersNote:
+    'If this computer refuses browsers, first turn on Allow browsers from a phone, or run on the computer:',
 } as const;
 
 /**
@@ -98,12 +102,12 @@ export const APPROVAL_REFUSED_COPY: Readonly<Record<ApprovalRefusalReason, strin
 
 /** Under "Update Mobaide on this computer", while this device holds a ticket that the computer cannot read. */
 export function approvalNeedsUpdateDetail(approverName: string): string {
-  return `${approverName} approved this browser, but this computer runs a Mobaide that cannot read the approval. After the update, this browser connects by itself. Or run mobaide-agent devices add on the computer, then paste the code line here or open its link.`;
+  return `${approverName} approved this browser, but this computer runs a Mobaide that cannot read the approval. After the update, this browser connects by itself. Or run mobaide-agent devices add on the computer. Then paste the code line under Secure this computer, or open its link.`;
 }
 
 /** Under "Waiting for the approval to reach this computer". */
 export function approvalPendingDetail(approverName: string): string {
-  return `It arrives when ${approverName} next connects to this computer while the computer is online. Or run mobaide-agent devices add on the computer, then paste the code line here or open its link.`;
+  return `It arrives when ${approverName} next connects to this computer while the computer is online. Or run mobaide-agent devices add on the computer. Then paste the code line under Secure this computer, or open its link.`;
 }
 
 /** The device list of one computer (PROTOCOL.md "Secure channel device management"). */
@@ -136,11 +140,9 @@ export const DEVICE_LIST_COPY = {
   /** PROTOCOL.md "Secure channel strict mode". */
   strictMode: 'Encrypted devices only',
   strictModeHint: 'This computer refuses every connection that is not encrypted end to end.',
-  /** A browser can turn strict mode on, but not off. */
-  strictModeOffWeb:
-    'To turn it off, use a phone that this computer accepts, or run mobaide-agent mode compatible on the computer.',
-  browserCannotWeaken:
-    'A browser cannot turn this off. Use a phone that this computer accepts, or run mobaide-agent mode compatible on the computer.',
+  /** A device can turn strict mode on, but not off. The same words on every client. */
+  strictModeOffAtComputer:
+    'Only the computer can turn it off: run mobaide-agent mode compatible there.',
   strictOnTitle: 'Turn on encrypted devices only?',
   strictOnConfirm: 'Turn on',
   /** The confirm button while "Also refuse browsers" is checked. */
@@ -151,7 +153,6 @@ export const DEVICE_LIST_COPY = {
   strictOnNoOthers: 'Every device of your account is on this list.',
   strictOnDevicesLoading: 'Loading the devices of your account…',
   strictOnDevicesFailed: 'Could not read the devices of your account.',
-  strictOnBrowser: 'This browser cannot turn it off again.',
   strictOnRefuseBrowsers: 'Also refuse browsers',
   strictOnRefuseBrowsersHint:
     'A browser runs code that the Mobaide server sends, so "Encrypted devices only" cannot protect it.',
@@ -222,7 +223,7 @@ export const REMOVE_COPY = {
     'Waits until the computer is online. This browser sends the order then, so keep Mobaide on it.',
   /** A computer that can use the secure channel, and this browser has no pinned key for it. */
   notPinned:
-    'Not removed. This browser does not use this computer with encryption. Remove it in the devices of that computer from a phone that does, or run mobaide-agent devices remove on the computer.',
+    'Not removed. This browser has no access to this computer. Remove it in the devices of that computer from a phone that does, or run mobaide-agent devices remove on the computer.',
   notSaved: 'Not saved: too many orders wait. Remove it in the devices of this computer later.',
   refused: 'Not removed. The computer refused the order.',
   olderAgent: 'Not removed. Update Mobaide on this computer.',
@@ -302,7 +303,7 @@ export function waitingComputersLine(count: number, approverName: string): strin
 
 /** A computer that could be encrypted, has no pin here, and that the approval did not name. */
 export function notIncludedLine(computerName: string, approverName: string): string {
-  return `Not included: ${computerName}. ${approverName} does not use it with encryption, or could not add this browser there.`;
+  return `Not included: ${computerName}. ${approverName} has no access to it, or could not add this browser there.`;
 }
 
 /** Before a sign-out while this account has a pinned computer: the sign-out deletes the keys. */
@@ -330,10 +331,9 @@ export function signOutOrdersLine(count: number): string {
  */
 export const ENROLMENT_PROMPT_COPY = {
   title: 'Encrypt this browser',
-  notEncryptedIntro: 'This browser reaches these computers without encryption:',
-  strictIntro: 'These computers accept only encrypted devices and refuse this browser:',
+  intro: 'These computers accept only encrypted devices, and this browser has no access to them yet:',
   hint: 'One approval from your phone covers every computer that the phone uses, also a computer that is offline.',
-  approve: 'Approve from your phone',
+  approve: ENCRYPTION_COPY.approveFromOtherDevice,
   code: 'Use a code from the computer',
   notNow: 'Not now',
 } as const;

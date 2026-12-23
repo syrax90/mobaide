@@ -282,16 +282,19 @@ class TerminalViewModel @Inject constructor(
             .map { it.cwd }
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private val gitProbes = MutableStateFlow(0)
+
     /** The agent's `capabilities.git`: one `GET /api/version` probe per
      *  subscription, every key read as an explicit `true`; an older agent or
      *  an unreadable probe hides every gated entry. */
     val gitCapabilities: StateFlow<GitCapabilities> =
-        flow {
-            emit(
-                runCatching { sessionRepository.getAgentVersion().toGitCapabilities() }
-                    .getOrDefault(GitCapabilities.NONE),
-            )
+        gitProbes.map {
+            runCatching { sessionRepository.getAgentVersion().toGitCapabilities() }
+                .getOrDefault(GitCapabilities.NONE)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GitCapabilities.NONE)
+
+    /** The computer takes this device again: the probe that it refused runs once more. */
+    fun onAccessRestored() = gitProbes.update { it + 1 }
 
     /** Whether the `⋯` menu offers Commit… (`capabilities.git.commit`). */
     val gitCommitAvailable: StateFlow<Boolean> =

@@ -9,14 +9,13 @@ import {
   type ApprovalRefusalReason,
   type KeysStatus,
 } from './runtime';
-import { useStrictModeStore } from './strictMode';
 
 export type AgentEncryption =
   /** The keys of the account are still loading: show nothing yet. */
   | { kind: 'loading' }
   | { kind: 'keysUnreadable' }
-  /** A pinned agent in a browser without X25519. */
-  | { kind: 'browserUnsupported'; fingerprint: string }
+  /** This browser has no X25519, so it can reach no computer. */
+  | { kind: 'browserUnsupported'; fingerprint?: string }
   /** The open result said that the agent no longer lists this device. */
   | { kind: 'removed'; fingerprint: string }
   /**
@@ -40,16 +39,11 @@ export type AgentEncryption =
   | { kind: 'browsersRefused'; fingerprint: string }
   | { kind: 'keyChanged'; fingerprint: string }
   | { kind: 'encrypted'; fingerprint: string }
-  /** Another account of this device pinned a key for this agent: no plaintext. */
+  /** Another account of this device pinned a key for this agent. */
   | { kind: 'otherAccount' }
-  /**
-   * No pin, and the agent refused a plaintext try as an agent in strict mode
-   * (PROTOCOL.md "Secure channel strict mode"): only an enrolled device gets in.
-   */
-  | { kind: 'strictRequired' }
-  /** No pin, and the agent can use the secure channel. */
-  | { kind: 'canSecure' }
-  /** No pin, and the agent is too old, or its version is unknown. */
+  /** No pin: this device is not enrolled, so it opens no connection. */
+  | { kind: 'notEnrolled' }
+  /** No pin, and the agent is known to be too old for the secure channel. */
   | { kind: 'updateComputer' };
 
 export interface EncryptionSubject {
@@ -73,10 +67,6 @@ export interface EncryptionFacts {
   /** Agent ID to the reason of the open result `approval_refused`. */
   approvalRefused?: ReadonlyMap<string, ApprovalRefusalReason>;
   handshakeFailures: ReadonlyMap<string, number>;
-  /** Agents with no pin whose relay said "strict mode" (a hint: it selects text only). */
-  strictRequired?: ReadonlySet<string>;
-  /** Agents whose entry in the agent list says strict mode (a hint: a pin wins). */
-  strictHinted?: ReadonlySet<string>;
 }
 
 const SECURE_CHANNEL_MIN_PROTOCOL_VERSION = 8;
@@ -90,19 +80,16 @@ export function agentEncryption(agent: EncryptionSubject, facts: EncryptionFacts
   if (facts.keys === 'loading') return { kind: 'loading' };
   if (facts.keys === 'unreadable') return { kind: 'keysUnreadable' };
   const fingerprint = facts.pinned.get(agent.agentId);
+  if (facts.keys === 'unsupported') {
+    return { kind: 'browserUnsupported', ...(fingerprint === undefined ? {} : { fingerprint }) };
+  }
   if (fingerprint === undefined) {
     if (facts.pinnedElsewhere?.has(agent.agentId) === true) return { kind: 'otherAccount' };
-    if (
-      facts.strictRequired?.has(agent.agentId) === true ||
-      facts.strictHinted?.has(agent.agentId) === true
-    ) {
-      return { kind: 'strictRequired' };
-    }
-    return supportsSecureChannel(agent.agentProtocolVersion)
-      ? { kind: 'canSecure' }
+    // An unknown version gets the ways in: only a known old one needs an update first.
+    return agent.agentProtocolVersion === null || supportsSecureChannel(agent.agentProtocolVersion)
+      ? { kind: 'notEnrolled' }
       : { kind: 'updateComputer' };
   }
-  if (facts.keys === 'unsupported') return { kind: 'browserUnsupported', fingerprint };
   const ticketApprover = facts.approvalTickets?.get(agent.agentId);
   const approverName = facts.approvalPending?.get(agent.agentId);
   if (ticketApprover !== undefined) {
@@ -151,7 +138,8 @@ export function isBlockingEncryption(state: AgentEncryption): boolean {
     state.kind === 'approvalRefused' ||
     state.kind === 'browsersRefused' ||
     state.kind === 'keyChanged' ||
-    state.kind === 'strictRequired'
+    state.kind === 'notEnrolled' ||
+    state.kind === 'updateComputer'
   );
 }
 
@@ -166,8 +154,6 @@ export function useEncryptionFacts(): EncryptionFacts {
   const approvalTickets = useSecureChannelStore((state) => state.approvalTickets);
   const approvalRefused = useSecureChannelStore((state) => state.approvalRefused);
   const handshakeFailures = useSecureChannelStore((state) => state.handshakeFailures);
-  const strictRequired = useStrictModeStore((state) => state.refused);
-  const strictHinted = useStrictModeStore((state) => state.hinted);
   return useMemo(
     () => ({
       keys,
@@ -179,8 +165,6 @@ export function useEncryptionFacts(): EncryptionFacts {
       approvalTickets,
       approvalRefused,
       handshakeFailures,
-      strictRequired,
-      strictHinted,
     }),
     [
       keys,
@@ -192,8 +176,6 @@ export function useEncryptionFacts(): EncryptionFacts {
       approvalTickets,
       approvalRefused,
       handshakeFailures,
-      strictRequired,
-      strictHinted,
     ],
   );
 }

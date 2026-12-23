@@ -16,7 +16,7 @@ const DARK_QUERY = '(prefers-color-scheme: dark)';
  * Only `(prefers-color-scheme: dark)` is answered; every other query reports
  * non-matching. Without that guard `stubPrefersDark(true)` would also make
  * `(prefers-reduced-motion: reduce)` and `(display-mode: standalone)` match, and
- * a suite rendering `AgentCredentialsPanel` or anything reading `browserEnv`
+ * a suite rendering anything that reads `browserEnv`
  * would take the wrong branch with nothing in its assertions to show it.
  *
  * Never undone with `vi.unstubAllGlobals`: that would take the localStorage

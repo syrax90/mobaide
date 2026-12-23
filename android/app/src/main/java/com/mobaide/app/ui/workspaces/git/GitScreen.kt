@@ -60,6 +60,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.network.dto.BusyHolder
 import com.mobaide.app.data.network.dto.GitItem
 import com.mobaide.app.ui.common.DeleteSwipeBackground
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 
 const val GIT_NEW_BRANCH_BUTTON_TAG = "git_new_branch_button"
 const val GIT_FILTER_TAG = "git_filter"
@@ -74,9 +76,11 @@ fun GitScreen(
     workspaceName: String,
     viewModel: GitViewModel,
     onBack: () -> Unit,
+    connectionNotice: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    OnAccessRestored(viewModel::reloadAll)
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
@@ -157,6 +161,11 @@ fun GitScreen(
         },
         snackbarHost = { PixelSnackbarHost(snackbarHostState) },
     ) { padding ->
+        // A blocked computer sends no list: its notice is the whole screen.
+        if (LocalSecureChannelBlock.current != null) {
+            Box(modifier = Modifier.padding(padding)) { connectionNotice() }
+            return@PixelScaffold
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()

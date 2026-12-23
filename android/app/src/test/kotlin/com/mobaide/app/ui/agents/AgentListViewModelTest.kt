@@ -1,5 +1,6 @@
 package com.mobaide.app.ui.agents
 
+import androidx.lifecycle.ViewModelStore
 import app.cash.turbine.test
 import com.mobaide.app.data.auth.ConnectionStore
 import com.mobaide.app.data.auth.SessionManager
@@ -16,21 +17,29 @@ import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
 import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureChannelSnapshot
+import com.mobaide.app.data.securechannel.SecureOrders
+import com.mobaide.app.data.securechannel.SecureResponse
 import com.mobaide.app.data.security.TrustKeyPinning
 import com.mobaide.app.testing.MainDispatcherRule
+import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -40,9 +49,9 @@ import org.junit.Test
 
 /**
  * Unit tests for [AgentListViewModel] -- exercises the init side-effects,
- * refresh, add/re-register/delete dialog state transitions, the auto-connect
- * flow ([connectToAgent]), error propagation, and the guard against
- * concurrent connects.
+ * refresh, the removal of an agent (with the uninstall order first, when the
+ * user asks for it), the auto-connect flow ([connectToAgent]), error
+ * propagation, and the guard against concurrent connects.
  *
  * Dependencies exposing flows are stubbed with real [MutableStateFlow]
  * instances. [MainDispatcherRule] installs a `StandardTestDispatcher` as the
@@ -61,12 +70,15 @@ class AgentListViewModelTest {
         id: String,
         name: String = "agent-$id",
         online: Boolean = true,
+        supportsUninstallOrder: Boolean = false,
     ): AgentSummaryResponse = AgentSummaryResponse(
         agent_id = id,
         name = name,
         online = online,
         created_at = "2026-04-16T12:00:00Z",
         last_seen_at = null,
+        supports_uninstall_order = supportsUninstallOrder,
+        agent_protocol_version = 9,
     )
 
     private class Fixture(
@@ -79,7 +91,11 @@ class AgentListViewModelTest {
         val trustKeyPinning: TrustKeyPinning,
         val agentsFlow: MutableStateFlow<List<AgentSummaryResponse>>,
         val coordinator: AgentSwitchCoordinator,
-    )
+        val secureOrders: SecureOrders = mockk(),
+    ) {
+        // Real, and shared by the ViewModels of one fixture as the app shares its singleton.
+        val removals = AgentRemovals(agentRepository, tokenStore, sessionManager, agentEventBus, secureOrders)
+    }
 
     private fun newFixture(
         initialAgents: List<AgentSummaryResponse> = emptyList(),
@@ -95,10 +111,11 @@ class AgentListViewModelTest {
 
         val agentsFlow = MutableStateFlow(initialAgents)
         every { agentRepository.observeAgents() } returns agentsFlow
-        every { tokenStore.getAgentId() } returns connectedAgentId
+        var storedAgentId = connectedAgentId
+        every { tokenStore.getAgentId() } answers { storedAgentId }
         every { agentEventBus.stop() } just Runs
         every { agentEventBus.start() } just Runs
-        every { sessionManager.agentDisconnect() } just Runs
+        every { sessionManager.agentDisconnect() } answers { storedAgentId = null }
         every { sessionManager.tryMarkAgentConnected(any()) } answers { firstArg<() -> Unit>().invoke(); true }
         every { sessionManager.isUserAuthenticated() } returns true
         every { sessionManager.isLoggedIn() } returns (connectedAgentId != null)
@@ -119,18 +136,22 @@ class AgentListViewModelTest {
 
     private fun Fixture.buildVm(): AgentListViewModel =
         AgentListViewModel(
-            agentRepository, tokenStore,
-            sessionManager, agentEventBus, deviceIdentityStore,
+            agentRepository, tokenStore, deviceIdentityStore,
             trustKeyPinning,
             coordinator,
             mockk<SecureChannelManager>(relaxed = true).also {
-                every { it.snapshot } returns MutableStateFlow(SecureChannelSnapshot())
+                every { it.snapshot } returns MutableStateFlow(
+                    SecureChannelSnapshot(ready = true, pins = mapOf(PINNED to "aaaa bbbb")),
+                )
             },
             mockk<SecureChannelEnrolment>(relaxed = true),
             mockk<DeviceRepository>(relaxed = true),
+            removals,
         )
 
     companion object {
+        /** The only agent that this device has a key for. */
+        private const val PINNED = "a-1"
         private const val TEST_DEVICE_ID = "dev-uuid-vm"
         private const val TEST_DEVICE_NAME = "Test Device"
     }
@@ -166,43 +187,7 @@ class AgentListViewModelTest {
         assertFalse(vm.uiState.value.isLoading)
     }
 
-    // ---- Add agent dialog state ------------------------------------------------
-
-    @Test
-    fun createAgent_happyPath_transitionsToShowingCredentials() = runTest {
-        val fx = newFixture()
-        val vm = fx.buildVm()
-        advanceUntilIdle()
-
-        coEvery { fx.agentRepository.createAgent("my-agent") } returns
-            com.mobaide.app.data.network.dto.CreateAgentResponse(
-                agent_id = "a-new", name = "my-agent", token = "secret-tok",
-            )
-
-        vm.createAgent("my-agent")
-        advanceUntilIdle()
-
-        val state = vm.uiState.value.addDialogState
-        assertTrue(state is AddAgentDialogState.ShowingCredentials)
-        val creds = state as AddAgentDialogState.ShowingCredentials
-        assertEquals("a-new", creds.agentId)
-        assertEquals("secret-tok", creds.token)
-    }
-
-    @Test
-    fun createAgent_onException_dismissesDialog_andSetsError() = runTest {
-        val fx = newFixture()
-        val vm = fx.buildVm()
-        advanceUntilIdle()
-
-        coEvery { fx.agentRepository.createAgent("bad") } throws RuntimeException("409 conflict")
-
-        vm.createAgent("bad")
-        advanceUntilIdle()
-
-        assertEquals(AddAgentDialogState.Hidden, vm.uiState.value.addDialogState)
-        assertEquals("409 conflict", vm.uiState.value.error)
-    }
+    // ---- QR scan ---------------------------------------------------------------
 
     @Test
     fun onScanResult_clearsIsScannerLaunching_onSuccess() = runTest {
@@ -278,167 +263,292 @@ class AgentListViewModelTest {
         }
     }
 
-    // ---- Re-register dialog state ----------------------------------------------
+    // ---- Removal ---------------------------------------------------------------
+
+    private fun Fixture.answerTheUninstallOrder(answer: suspend () -> SecureResponse) =
+        coEvery { secureOrders.call(PINNED, "POST", "/api/secure/uninstall") } coAnswers { answer() }
+
+    private fun fromAgent(status: Int, detail: String) =
+        SecureResponse(status, buildJsonObject { put("detail", detail) }, fromAgent = true)
+
+    /** The removal of the connected computer resets the back stack: this screen is gone. */
+    private fun AgentListViewModel.leave() = ViewModelStore().also { it.put("agents", this) }.clear()
+
+    private fun uninstalling() =
+        SecureResponse(200, buildJsonObject { put("uninstalling", true) }, fromAgent = true)
+
+    private val removable = agent(PINNED, name = "Laptop", supportsUninstallOrder = true)
 
     @Test
-    fun confirmReRegister_happyPath_transitionsToShowingCredentials() = runTest {
-        val fx = newFixture()
+    fun confirmRemove_withUninstall_deletesTheAgent_onlyAfterTheComputerTookTheOrder() = runTest {
+        val fx = newFixture(initialAgents = listOf(removable), connectedAgentId = PINNED)
+        val order = CompletableDeferred<SecureResponse>()
+        fx.answerTheUninstallOrder { order.await() }
         val vm = fx.buildVm()
         advanceUntilIdle()
 
-        coEvery { fx.agentRepository.reregisterAgent("a-1") } returns
-            com.mobaide.app.data.network.dto.ReRegisterAgentResponse(
-                agent_id = "a-1", token = "rotated-tok",
-            )
+        vm.messages.test {
+            vm.askRemove(removable)
+            runCurrent()
+            assertTrue(vm.uiState.value.removal!!.canUninstall)
+            vm.confirmRemove(uninstall = true)
+            advanceUntilIdle()
 
-        vm.confirmReRegister("a-1")
-        advanceUntilIdle()
+            // The order is out: nothing is removed yet, and the question cannot be left or asked twice.
+            vm.dismissRemove()
+            vm.confirmRemove(uninstall = true)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.removal!!.working)
+            coVerify(exactly = 0) { fx.agentRepository.deleteAgent(any()) }
+            verify(exactly = 0) { fx.sessionManager.agentDisconnect() }
 
-        val state = vm.uiState.value.reRegisterDialogState
-        assertTrue(state is ReRegisterDialogState.ShowingCredentials)
-        val creds = state as ReRegisterDialogState.ShowingCredentials
-        assertEquals("a-1", creds.agentId)
-        assertEquals("rotated-tok", creds.token)
-    }
+            order.complete(uninstalling())
+            advanceUntilIdle()
 
-    @Test
-    fun confirmReRegister_onException_dismissesDialog_andSetsError() = runTest {
-        val fx = newFixture()
-        val vm = fx.buildVm()
-        advanceUntilIdle()
-
-        coEvery { fx.agentRepository.reregisterAgent("a-1") } throws RuntimeException("500")
-
-        vm.confirmReRegister("a-1")
-        advanceUntilIdle()
-
-        assertEquals(ReRegisterDialogState.Hidden, vm.uiState.value.reRegisterDialogState)
-        assertEquals("500", vm.uiState.value.error)
-    }
-
-    // ---- Delete dialog state ---------------------------------------------------
-
-    @Test
-    fun confirmDelete_happyPath_clearsConfirmAndDelegates() = runTest {
-        val fx = newFixture()
-        val vm = fx.buildVm()
-        advanceUntilIdle()
-
-        coEvery { fx.agentRepository.deleteAgent("a-1") } just Runs
-
-        vm.confirmDelete("a-1")
-        advanceUntilIdle()
-
-        assertNull(vm.uiState.value.deleteConfirmAgent)
-        coVerify(exactly = 1) { fx.agentRepository.deleteAgent("a-1") }
-    }
-
-    @Test
-    fun confirmDelete_withUninstall_forwardsFlag() = runTest {
-        val fx = newFixture()
-        val vm = fx.buildVm()
-        advanceUntilIdle()
-
-        coEvery { fx.agentRepository.deleteAgent("a-1", true) } just Runs
-
-        vm.confirmDelete("a-1", uninstall = true)
-        advanceUntilIdle()
-
-        assertNull(vm.uiState.value.deleteConfirmAgent)
+            coVerify(exactly = 1) { fx.secureOrders.call(PINNED, "POST", "/api/secure/uninstall") }
+            coVerify(exactly = 1) { fx.agentRepository.deleteAgent(PINNED) }
+            assertEquals("“Laptop” is uninstalling Mobaide.", awaitItem())
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertNull(vm.uiState.value.removal)
         assertNull(vm.uiState.value.error)
-        coVerify(exactly = 1) { fx.agentRepository.deleteAgent("a-1", true) }
     }
 
     @Test
-    fun confirmDelete_ofConnectedAgent_disconnectsFirst() = runTest {
+    fun confirmRemove_whenTheUninstallOrderFails_removesNothing_andSaysSo() = runTest {
+        val fx = newFixture(initialAgents = listOf(removable), connectedAgentId = PINNED)
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        val refused = "Mobaide was not uninstalled, and nothing was removed: “Laptop” is still in your account."
+        val notConfirmed = "The computer did not confirm the uninstall, so “Laptop” is still in your account. " +
+            "If it stays offline, remove it here."
+        val answers = mapOf(
+            fromAgent(404, "Not found") to "$refused ${SecureChannelCopy.APPROVAL_NEEDS_UPDATE}",
+            fromAgent(409, "not_installed") to "$refused Mobaide runs there without an installation.",
+            fromAgent(503, "The uninstaller did not start") to "$refused The uninstaller did not start.",
+            // A code is not a text for the user.
+            fromAgent(403, "browsers_cannot_uninstall") to "$refused The computer refused the order.",
+            SecureResponse(500, null, fromAgent = true) to "$refused The computer refused the order.",
+            // Accepted is not done.
+            SecureResponse(202, null, fromAgent = true) to "$refused The computer refused the order.",
+            // This app made these answers: the computer can have taken the order.
+            SecureResponse.detail(503, "Agent is offline") to notConfirmed,
+            SecureResponse.detail(504, "The computer did not answer.") to notConfirmed,
+        )
+
+        vm.messages.test {
+            for ((answer, text) in answers) {
+                fx.answerTheUninstallOrder { answer }
+                vm.askRemove(removable)
+                vm.confirmRemove(uninstall = true)
+                advanceUntilIdle()
+
+                val removal = vm.uiState.value.removal!!
+                assertFalse(removal.working)
+                assertEquals(text, removal.error)
+            }
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        coVerify(exactly = 0) { fx.agentRepository.deleteAgent(any()) }
+        verify(exactly = 0) { fx.sessionManager.agentDisconnect() }
+        assertEquals(PINNED, vm.uiState.value.connectedAgentId)
+    }
+
+    @Test
+    fun confirmRemove_whenOnlyTheAccountRemovalFails_saysThatTheAgentIsStillInTheAccount() = runTest {
+        val fx = newFixture(initialAgents = listOf(removable))
+        fx.answerTheUninstallOrder { uninstalling() }
+        coEvery { fx.agentRepository.deleteAgent(PINNED) } throws RuntimeException("offline")
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        vm.messages.test {
+            vm.askRemove(removable)
+            vm.confirmRemove(uninstall = true)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(
+            "“Laptop” is uninstalling Mobaide, but it is still in your account. Remove it again.",
+            vm.uiState.value.error,
+        )
+        assertNull(vm.uiState.value.removal)
+    }
+
+    @Test
+    fun theUninstallIsOffered_onlyForAnOnlineAgentThatTakesTheOrder_onADeviceWithItsKey() = runTest {
+        val fx = newFixture()
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        val notPinned = agent("a-2", supportsUninstallOrder = true)
+        val offline = removable.copy(online = false)
+        val tooOld = removable.copy(supports_uninstall_order = false)
+
+        for (agent in listOf(notPinned, offline, tooOld)) {
+            vm.askRemove(agent)
+            runCurrent()
+            assertFalse(vm.uiState.value.removal!!.canUninstall)
+
+            // The strict mock of the orders fails on any call: only the account removal goes out.
+            vm.confirmRemove(uninstall = true)
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.removal)
+        }
+        coVerify(exactly = 1) { fx.agentRepository.deleteAgent("a-2") }
+        coVerify(exactly = 2) { fx.agentRepository.deleteAgent(PINNED) }
+        coVerify(exactly = 0) { fx.secureOrders.call(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun confirmRemove_withoutUninstall_sendsNoOrder_andPostsNoMessage() = runTest {
+        val fx = newFixture(initialAgents = listOf(removable))
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        vm.messages.test {
+            vm.askRemove(removable)
+            vm.confirmRemove(uninstall = false)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertNull(vm.uiState.value.removal)
+        coVerify(exactly = 1) { fx.agentRepository.deleteAgent(PINNED) }
+        coVerify(exactly = 0) { fx.secureOrders.call(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun confirmRemove_onFailure_showsTheReason_andClosesTheQuestion() = runTest {
+        val fx = newFixture()
+        coEvery { fx.agentRepository.deleteAgent("a-2") } throws RuntimeException("forbidden")
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        vm.askRemove(agent("a-2"))
+        vm.confirmRemove(uninstall = false)
+        advanceUntilIdle()
+
+        assertEquals("forbidden", vm.uiState.value.error)
+        assertNull(vm.uiState.value.removal)
+    }
+
+    @Test
+    fun confirmRemove_ofConnectedAgent_disconnectsFirst() = runTest {
         val fx = newFixture(connectedAgentId = "a-1")
         val vm = fx.buildVm()
         advanceUntilIdle()
 
-        coEvery { fx.agentRepository.deleteAgent("a-1") } just Runs
-
-        vm.confirmDelete("a-1")
+        vm.askRemove(agent("a-1"))
+        vm.confirmRemove(uninstall = false)
         advanceUntilIdle()
 
-        verify(exactly = 1) { fx.agentEventBus.stop() }
-        verify(exactly = 1) { fx.sessionManager.agentDisconnect() }
+        coVerifyOrder {
+            fx.agentEventBus.stop()
+            fx.sessionManager.agentDisconnect()
+            fx.agentRepository.deleteAgent("a-1")
+        }
         assertNull(vm.uiState.value.connectedAgentId)
-        coVerify(exactly = 1) { fx.agentRepository.deleteAgent("a-1") }
     }
 
     @Test
-    fun confirmDelete_ofDifferentAgent_doesNotDisconnect() = runTest {
+    fun confirmRemove_ofDifferentAgent_doesNotDisconnect() = runTest {
         val fx = newFixture(connectedAgentId = "a-1")
         val vm = fx.buildVm()
         advanceUntilIdle()
 
-        coEvery { fx.agentRepository.deleteAgent("a-2") } just Runs
-
-        vm.confirmDelete("a-2")
+        vm.askRemove(agent("a-2"))
+        vm.confirmRemove(uninstall = false)
         advanceUntilIdle()
 
-        // stop() should NOT be called for deleting a different agent
+        coVerify(exactly = 1) { fx.agentRepository.deleteAgent("a-2") }
         verify(exactly = 0) { fx.agentEventBus.stop() }
         verify(exactly = 0) { fx.sessionManager.agentDisconnect() }
         assertEquals("a-1", vm.uiState.value.connectedAgentId)
     }
 
     @Test
-    fun confirmDelete_withUninstall_ofOnlineAgent_announcesUninstallNow() = runTest {
-        val fx = newFixture()
-        val vm = fx.buildVm()
+    fun aRemovalThatOutlivesTheScreen_stillDeletesTheAgent_andTheNextScreenTellsTheResult() = runTest {
+        val fx = newFixture(initialAgents = listOf(removable), connectedAgentId = PINNED)
+        val order = CompletableDeferred<SecureResponse>()
+        fx.answerTheUninstallOrder { order.await() }
+        val first = fx.buildVm()
+        advanceUntilIdle()
+        first.askRemove(removable)
+        first.confirmRemove(uninstall = true)
         advanceUntilIdle()
 
-        coEvery { fx.agentRepository.deleteAgent("a-1", true) } just Runs
+        first.leave()
+        val next = fx.buildVm()
+        advanceUntilIdle()
+        assertTrue("the next screen shows the running removal", next.uiState.value.removal!!.working)
 
-        vm.messages.test {
-            vm.showDeleteConfirm(agent("a-1", name = "Laptop", online = true))
-            vm.confirmDelete("a-1", uninstall = true)
+        next.messages.test {
+            order.complete(uninstalling())
             advanceUntilIdle()
 
-            assertEquals("“Laptop” is uninstalling itself.", awaitItem())
-            expectNoEvents()
+            coVerify(exactly = 1) { fx.agentRepository.deleteAgent(PINNED) }
+            assertEquals("“Laptop” is uninstalling Mobaide.", awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
-        assertNull(vm.uiState.value.deleteConfirmAgent)
+        assertNull(next.uiState.value.removal)
+        assertNull(next.uiState.value.connectedAgentId)
     }
 
     @Test
-    fun confirmDelete_withoutUninstall_postsNoMessage() = runTest {
-        val fx = newFixture()
-        val vm = fx.buildVm()
+    fun aQuestionThatIsStillOpen_isNotAskedAgainOnTheNextScreen() = runTest {
+        val fx = newFixture(initialAgents = listOf(removable))
+        val first = fx.buildVm()
+        advanceUntilIdle()
+        first.askRemove(removable)
+
+        first.leave()
+        val next = fx.buildVm()
         advanceUntilIdle()
 
-        coEvery { fx.agentRepository.deleteAgent("a-1", false) } just Runs
+        assertNull(next.uiState.value.removal)
+        coVerify(exactly = 0) { fx.agentRepository.deleteAgent(any()) }
+    }
 
-        vm.messages.test {
-            vm.showDeleteConfirm(agent("a-1", name = "Laptop", online = true))
-            vm.confirmDelete("a-1", uninstall = false)
+    /** The user signs out while the order is out, the computer answers [answer], and an account signs in. */
+    private suspend fun TestScope.assertTheNextAccountIsToldNothing(answer: SecureResponse) {
+        val fx = newFixture(initialAgents = listOf(removable), connectedAgentId = PINNED)
+        val order = CompletableDeferred<SecureResponse>()
+        fx.answerTheUninstallOrder { order.await() }
+        val first = fx.buildVm()
+        advanceUntilIdle()
+        first.askRemove(removable)
+        first.confirmRemove(uninstall = true)
+        advanceUntilIdle()
+
+        every { fx.sessionManager.isUserAuthenticated() } returns false
+        first.leave()
+        order.complete(answer)
+        advanceUntilIdle()
+        every { fx.sessionManager.isUserAuthenticated() } returns true
+        val next = fx.buildVm()
+
+        next.messages.test {
             advanceUntilIdle()
-
             expectNoEvents()
             cancelAndIgnoreRemainingEvents()
         }
+        assertNull(next.uiState.value.error)
+        assertNull(next.uiState.value.removal)
     }
 
     @Test
-    fun confirmDelete_withUninstall_onFailure_postsNoMessage() = runTest {
-        val fx = newFixture()
-        val vm = fx.buildVm()
-        advanceUntilIdle()
+    fun aRemovalThatEndsAfterTheSignOut_tellsTheNextAccountNothing() = runTest {
+        assertTheNextAccountIsToldNothing(uninstalling())
+    }
 
-        coEvery { fx.agentRepository.deleteAgent("a-1", true) } throws
-            RuntimeException("forbidden")
-
-        vm.messages.test {
-            vm.showDeleteConfirm(agent("a-1", name = "Laptop", online = true))
-            vm.confirmDelete("a-1", uninstall = true)
-            advanceUntilIdle()
-
-            expectNoEvents()
-            cancelAndIgnoreRemainingEvents()
-        }
-        assertEquals("forbidden", vm.uiState.value.error)
+    @Test
+    fun aFailedOrderThatEndsAfterTheSignOut_showsTheNextAccountNoQuestion() = runTest {
+        assertTheNextAccountIsToldNothing(SecureResponse.detail(503, "Agent is offline"))
     }
 
     // ---- connectToAgent --------------------------------------------------------

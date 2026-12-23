@@ -1,56 +1,44 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import {
-  createAgent,
-  deleteAgent,
-  listAgents,
-  reregisterAgent,
-  type Agent,
-  type AgentCredentials,
-} from '../../api/agentRepository';
+import { deleteAgent, listAgents, type Agent } from '../../api/agentRepository';
 import { clearAgentToken } from '../../auth/agentTokens';
+import { CopyableCode } from '../../components/CopyableCode';
 import { ErrorState } from '../../components/ErrorState';
 import { Modal } from '../../components/Modal';
-import { CheckboxField } from '../../components/form/CheckboxField';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { disconnectAgentEvents } from '../../realtime';
 import { useLastSessionStore } from '../../stores/lastSessionStore';
 import { clearRecentPaths } from '../../stores/recentPaths';
 import { useSelectedAgentStore } from '../../stores/selectedAgentStore';
 import { useToastStore } from '../../stores/toastStore';
-import { AddAgentDialog } from './AddAgentDialog';
 import { AgentCard } from './AgentCard';
-import { AgentCredentialsPanel } from './AgentCredentialsPanel';
 import { AgentDevicesDialog } from './AgentDevicesDialog';
+import { useApprovalDialog } from './AgentEncryption';
 import { AgentSettingsDialog } from './AgentSettingsDialog';
 import { AgentsEmptyState } from './AgentsEmptyState';
-import { InstallCommandsPanel } from './InstallCommandsPanel';
+import { RE_PAIR_COMMAND, UNINSTALL_COMMAND } from './setupCopy';
 import { VoiceSettingsDialog } from './VoiceSettingsDialog';
 import { useVoicePrefsStore } from '../../voice/voicePrefsStore';
+import { PAIR_PATH } from '../pair/pairPaths';
 
 type Panel =
   | { kind: 'none' }
-  | { kind: 'add' }
-  | { kind: 'install' }
-  | { kind: 'credentials'; title: string; credentials: AgentCredentials }
-  | { kind: 'confirmReregister'; agent: Agent }
-  | { kind: 'confirmDelete'; agent: Agent; uninstall: boolean }
+  | { kind: 'pairAgain'; agent: Agent }
+  | { kind: 'confirmDelete'; agent: Agent }
   | { kind: 'voice'; agent: Agent }
   | { kind: 'settings'; agent: Agent }
   | { kind: 'devices'; agent: Agent };
 
 /**
  * Everything an account can do to its agents, minus pairing itself (`/pair`).
- *
- * One panel is open at a time, as a union rather than a bag of booleans: the
- * credentials panel must replace the add dialog rather than stack on it, and a
- * token that is only ever shown once should not be reachable from two states.
+ * One panel is open at a time, as a union rather than a bag of booleans.
  */
 export function Agents() {
   const queryClient = useQueryClient();
   const [panel, setPanel] = useState<Panel>({ kind: 'none' });
   const removeCancelRef = useRef<HTMLButtonElement>(null);
+  const approval = useApprovalDialog();
 
   const agents = useQuery({
     queryKey: queryKeys.agents(),
@@ -62,35 +50,9 @@ export function Agents() {
     await queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
   };
 
-  const create = useMutation({
-    mutationFn: createAgent,
-    onSuccess: async (credentials) => {
-      setPanel({ kind: 'credentials', title: 'Agent created', credentials });
-      await invalidateAgents();
-    },
-    onError: () => {
-      setPanel({ kind: 'none' });
-      useToastStore.getState().show('Could not create the agent', 'error');
-    },
-  });
-
-  const reregister = useMutation({
-    mutationFn: (agent: Agent) => reregisterAgent(agent.agentId, agent.name),
-    // No invalidation: rotating the token changes nothing the list renders, and
-    // both mobile clients leave the row untouched for the same reason.
-    onSuccess: (credentials) => {
-      setPanel({ kind: 'credentials', title: 'New credentials', credentials });
-    },
-    onError: () => {
-      setPanel({ kind: 'none' });
-      useToastStore.getState().show('Could not re-register the agent', 'error');
-    },
-  });
-
   const remove = useMutation({
-    mutationFn: ({ agent, uninstall }: { agent: Agent; uninstall: boolean }) =>
-      deleteAgent(agent.agentId, uninstall),
-    onSuccess: async (_result, { agent, uninstall }) => {
+    mutationFn: (agent: Agent) => deleteAgent(agent.agentId),
+    onSuccess: async (_result, agent) => {
       setPanel({ kind: 'none' });
       // `clearAgentToken`, never `sessionStore.agentDisconnect()` — that one
       // drops *every* agent's tokens, which would sign the browser out of the
@@ -107,16 +69,6 @@ export function Agents() {
         selected.setSelectedAgent(null);
       }
       await invalidateAgents();
-      if (uninstall) {
-        useToastStore
-          .getState()
-          .show(
-            agent.online
-              ? `“${agent.name}” is uninstalling itself.`
-              : `“${agent.name}” will uninstall itself when it next comes online.`,
-            'success',
-          );
-      }
     },
     onError: () => {
       setPanel({ kind: 'none' });
@@ -124,7 +76,7 @@ export function Agents() {
     },
   });
 
-  const busy = create.isPending || reregister.isPending || remove.isPending;
+  const busy = remove.isPending;
   const isEmpty = agents.data?.length === 0;
 
   return (
@@ -149,13 +101,7 @@ export function Agents() {
         />
       )}
 
-      {isEmpty && (
-        <AgentsEmptyState
-          onAddManually={() => {
-            setPanel({ kind: 'add' });
-          }}
-        />
-      )}
+      {isEmpty && <AgentsEmptyState />}
 
       <ul className="device-list">
         {agents.data?.map((agent) => (
@@ -163,17 +109,11 @@ export function Agents() {
             key={agent.agentId}
             agent={agent}
             busy={busy}
-            onReregister={(target) => {
-              setPanel({ kind: 'confirmReregister', agent: target });
+            onPairAgain={(target) => {
+              setPanel({ kind: 'pairAgain', agent: target });
             }}
             onDelete={(target) => {
-              // Checked by default: once removed, an agent left on its host can
-              // never reconnect and only retries forever.
-              setPanel({
-                kind: 'confirmDelete',
-                agent: target,
-                uninstall: target.supportsUninstall,
-              });
+              setPanel({ kind: 'confirmDelete', agent: target });
             }}
             onVoice={(target) => {
               setPanel({ kind: 'voice', agent: target });
@@ -184,53 +124,21 @@ export function Agents() {
             onDevices={(target) => {
               setPanel({ kind: 'devices', agent: target });
             }}
+            onApproveFromOtherDevice={approval.open}
           />
         ))}
       </ul>
 
-      {/* Suppressed while the guide is up: every one of these actions appears
-          there in an order, and a flat row beside it would undo the ordering
-          that is the whole point of the empty state. */}
+      {/* The guide of the empty state already is "Add an agent". */}
       {!isEmpty && (
         <div className="button-row">
-          <Link className="button button-primary" to="/agents/pair">
+          <Link className="button button-primary" to={PAIR_PATH}>
             Add an agent
           </Link>
-          <Link className="button" to="/pair">
-            Pair from a code
-          </Link>
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              setPanel({ kind: 'install' });
-            }}
-          >
-            Show install commands
-          </button>
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              setPanel({ kind: 'add' });
-            }}
-          >
-            Add manually
-          </button>
         </div>
       )}
 
-      {panel.kind === 'add' && (
-        <AddAgentDialog
-          busy={create.isPending}
-          onCreate={(name) => {
-            create.mutate(name);
-          }}
-          onCancel={() => {
-            setPanel({ kind: 'none' });
-          }}
-        />
-      )}
+      {approval.dialog}
 
       {panel.kind === 'voice' && (
         <VoiceSettingsDialog
@@ -261,57 +169,32 @@ export function Agents() {
         />
       )}
 
-      {panel.kind === 'install' && (
-        <InstallCommandsPanel
-          onClose={() => {
-            setPanel({ kind: 'none' });
-          }}
-        />
-      )}
-
-      {panel.kind === 'credentials' && (
-        <AgentCredentialsPanel
-          title={panel.title}
-          credentials={panel.credentials}
-          onDone={() => {
-            setPanel({ kind: 'none' });
-          }}
-        />
-      )}
-
-      {panel.kind === 'confirmReregister' && (
+      {panel.kind === 'pairAgain' && (
         <Modal
-          labelledBy="reregister-title"
-          dismissible={!reregister.isPending}
+          labelledBy="pair-again-title"
           onClose={() => {
             setPanel({ kind: 'none' });
           }}
         >
-          <h2 id="reregister-title">Re-register agent?</h2>
+          <h2 id="pair-again-title">Pair again at the computer</h2>
           <p>
-            This generates new credentials for &ldquo;{panel.agent.name}&rdquo; and
-            invalidates the existing token immediately.
+            Do this when &ldquo;{panel.agent.name}&rdquo; can no longer connect to your account.
+            On that computer, run:
           </p>
+          <CopyableCode label="Pair again" value={RE_PAIR_COMMAND} />
+          <p>Then paste the code line that it prints, or open its link.</p>
           <div className="button-row">
-            <button
-              type="button"
-              className="button button-primary"
-              disabled={reregister.isPending}
-              onClick={() => {
-                reregister.mutate(panel.agent);
-              }}
-            >
-              Re-register
-            </button>
+            <Link className="button button-primary" to={PAIR_PATH}>
+              Enter the code
+            </Link>
             <button
               type="button"
               className="button"
-              disabled={reregister.isPending}
               onClick={() => {
                 setPanel({ kind: 'none' });
               }}
             >
-              Cancel
+              Close
             </button>
           </div>
         </Modal>
@@ -329,33 +212,18 @@ export function Agents() {
         >
           <h2 id="remove-agent-title">Remove agent?</h2>
           <p>
-            Permanently removes &ldquo;{panel.agent.name}&rdquo; and all of its data.
-            {panel.uninstall
-              ? ' The agent then stops and deletes itself from its computer.'
-              : ' The host keeps running until you stop it, and can be paired again from scratch.'}
+            Removes &ldquo;{panel.agent.name}&rdquo; and all of its data from your account.
+            Mobaide stays installed on the computer.
           </p>
-          {panel.agent.supportsUninstall && (
-            <CheckboxField
-              label="Also uninstall Mobaide from this computer"
-              hint={
-                panel.agent.online
-                  ? 'The agent stops and deletes itself right away.'
-                  : 'The agent is offline, so this happens the next time it connects (within 30 days).'
-              }
-              checked={panel.uninstall}
-              disabled={remove.isPending}
-              onChange={(checked) => {
-                setPanel({ ...panel, uninstall: checked });
-              }}
-            />
-          )}
+          <p>To uninstall it too, run this on the computer:</p>
+          <CopyableCode label="Uninstall Mobaide" value={UNINSTALL_COMMAND} />
           <div className="button-row">
             <button
               type="button"
               className="button button-danger"
               disabled={remove.isPending}
               onClick={() => {
-                remove.mutate({ agent: panel.agent, uninstall: panel.uninstall });
+                remove.mutate(panel.agent);
               }}
             >
               Remove

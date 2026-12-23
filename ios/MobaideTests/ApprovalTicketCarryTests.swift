@@ -30,6 +30,20 @@ private final class EventLog: @unchecked Sendable {
     }
 }
 
+/// The agents whose online state a status asked for. A failed handshake of
+/// a marker asks for it and changes nothing else, so a marker that is here was
+/// applied, with every report before it.
+@MainActor
+private final class AppliedMarkers {
+    private(set) var seen: Set<String> = []
+
+    func isOnline(_ agentId: String) -> Bool {
+        guard agentId.hasPrefix("marker-") else { return true }
+        seen.insert(agentId)
+        return false
+    }
+}
+
 private struct WaitTimeout: Error {
     let what: String
 }
@@ -73,6 +87,7 @@ final class ApprovalTicketCarryTests: XCTestCase {
     private var connections: [SecureWebSocketConnection] = []
     private var collectors: [Task<Void, Never>] = []
     private var markers = 0
+    private let applied = AppliedMarkers()
 
     override func setUp() async throws {
         try await super.setUp()
@@ -113,7 +128,7 @@ final class ApprovalTicketCarryTests: XCTestCase {
             mintToken: { _, _ in "minted" },
             relayServerURL: { "https://relay.test" }
         )
-        let status = SecureChannelStatus(keyring: keyring, orderQueue: queue, isAgentOnline: { _ in true })
+        let status = SecureChannelStatus(keyring: keyring, orderQueue: queue, isAgentOnline: { [applied] in applied.isOnline($0) })
         let (states, sink) = AsyncStream.makeStream(of: AuthState.self)
         authStates = sink
         status.start(reports: reporter.reports, authStates: states)
@@ -205,22 +220,22 @@ final class ApprovalTicketCarryTests: XCTestCase {
             carrier.socket.emit(.closed(code: code, reason: ""))
         }
         try await until("the end of the connection: \(end)") { carrier.log.settled }
-        try await settle(status, reporter)
+        try await settle(reporter)
     }
 
-    /// Waits until `status` applied every report that `reporter` has now.
-    private func settle(_ status: SecureChannelStatus, _ reporter: SecureChannelReporter) async throws {
+    /// Waits until the status of `reporter` applied every report that it has now.
+    private func settle(_ reporter: SecureChannelReporter) async throws {
         markers += 1
         let marker = "marker-\(markers)"
-        reporter.report(.secureChannelRequired(agentId: marker))
-        try await until("the status reads its reports") { status.encryptedOnlyAgents.contains(marker) }
+        reporter.report(.handshakeFailed(agentId: marker))
+        try await until("the status reads its reports") { applied.seen.contains(marker) }
     }
 
     /// The status after an app restart: the same stores, nothing in memory,
     /// and no read of the stores yet. Its connections report to `reporter`.
     private func statusAfterRestart() -> (status: SecureChannelStatus, reporter: SecureChannelReporter) {
         keyring.forgetCachedKeys()
-        let restarted = SecureChannelStatus(keyring: keyring, orderQueue: queue, isAgentOnline: { _ in true })
+        let restarted = SecureChannelStatus(keyring: keyring, orderQueue: queue, isAgentOnline: { [applied] in applied.isOnline($0) })
         let reporter = SecureChannelReporter()
         let (states, sink) = AsyncStream.makeStream(of: AuthState.self)
         restartedAuthStates.append(sink)
@@ -290,8 +305,8 @@ final class ApprovalTicketCarryTests: XCTestCase {
     func testOnlyTheRequestsConnectionOpensWhileATicketIsHeldAndItsOpenRequestCarriesTheTicket() async throws {
         let ticket = try makeTicket()
         try hold(ticket)
-        let sessionIO = try XCTUnwrap(URL(string: "wss://relay.test/relay/ws/session/A1/s-1?token=t"))
-        let events = try XCTUnwrap(URL(string: "wss://relay.test/relay/ws/events/A1?token=t"))
+        let sessionIO = try XCTUnwrap(URL(string: "wss://relay.test/relay/ws/secure/A1/session_io?token=t&session_id=s-1"))
+        let events = try XCTUnwrap(URL(string: "wss://relay.test/relay/ws/secure/A1/events?token=t"))
         func listed(online: Bool) -> [AgentSummaryResponse] {
             [
                 AgentSummaryResponse(
@@ -511,14 +526,14 @@ final class ApprovalTicketCarryTests: XCTestCase {
         readsFirst.refresh()
         let afterTheRead = readsFirst.state(agentId: agentId, protocolVersion: 8)
         itsReports.report(.refused(agentId: agentId, .deviceNotEnrolled))
-        try await settle(readsFirst, itsReports)
+        try await settle(itsReports)
 
         XCTAssertEqual(afterTheRead, reason)
         XCTAssertEqual(readsFirst.state(agentId: agentId, protocolVersion: 8), reason)
 
         let (isToldFirst, reports) = statusAfterRestart()
         reports.report(.refused(agentId: agentId, .deviceNotEnrolled))
-        try await settle(isToldFirst, reports)
+        try await settle(reports)
         isToldFirst.refresh()
 
         XCTAssertEqual(isToldFirst.state(agentId: agentId, protocolVersion: 8), reason)

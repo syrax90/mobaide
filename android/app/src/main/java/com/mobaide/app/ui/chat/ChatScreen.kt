@@ -106,8 +106,9 @@ import com.mobaide.app.ui.terminal.FullScreenInputSheet
 import com.mobaide.app.ui.terminal.SaveTemplateDialog
 import com.mobaide.app.ui.terminal.TemplatesPickerSheet
 import com.mobaide.app.ui.terminal.TerminalOverflowMenu
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.securechannel.reconnectingText
-import com.mobaide.app.ui.securechannel.strictModeBlocks
+import com.mobaide.app.ui.securechannel.sessionNoticeShows
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
@@ -203,6 +204,10 @@ fun ChatScreen(
         }
     }
 
+    OnAccessRestored {
+        viewModel.onAccessRestored()
+        voiceViewModel.onAccessRestored()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onScreenVisible() }
     DisposableEffect(Unit) {
         viewModel.markScreenVisible()
@@ -439,8 +444,8 @@ fun ChatScreen(
                     val status = ui.status
                     Box(modifier = Modifier.fillMaxSize().dismissKeyboardOnTap()) {
                         when {
-                            // A refused device never loads: the strict notice says why.
-                            !ui.loaded && strictModeBlocks() -> Unit
+                            // A device without access loads nothing: the notice says why.
+                            !ui.loaded && sessionNoticeShows() -> Unit
                             !ui.loaded -> ChatLoadingState("Opening the session…")
                             ui.items.isEmpty() && status == ChatStatus.STARTING ->
                                 ChatLoadingState(if (agentName.isBlank()) "Starting…" else "Starting $agentName…")
@@ -940,7 +945,7 @@ private fun ReconnectingBanner(pill: Boolean, notice: @Composable () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (pill && !strictModeBlocks()) {
+        if (pill && !sessionNoticeShows()) {
             Box(
                 modifier = Modifier
                     .background(PxDarkSurface)

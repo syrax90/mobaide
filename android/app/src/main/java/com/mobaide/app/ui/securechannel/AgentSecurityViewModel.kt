@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class AgentSecurityUiState(
-    /** Null when no computer is connected, or when its keys or its version are not known yet. */
+    /** Null when no computer is connected, or when its keys are not known yet. */
     val security: AgentSecurityState? = null,
     val enrol: EnrolDialogState = EnrolDialogState.Hidden,
 )
@@ -54,8 +54,7 @@ class AgentSecurityViewModel @Inject constructor(
             snapshot.stateOf(it, agent?.agent_protocol_version, online = agent?.online ?: true)
         }
         AgentSecurityUiState(
-            // The version of a computer that is not in the list yet is not "too old".
-            security = security.takeUnless { it == AgentSecurityState.UpdateComputer && agent == null },
+            security = security,
             enrol = enrol,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AgentSecurityUiState())

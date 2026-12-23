@@ -37,8 +37,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberDrawerState
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.securechannel.reconnectingText
-import com.mobaide.app.ui.securechannel.strictModeBlocks
+import com.mobaide.app.ui.securechannel.sessionNoticeShows
 import com.mobaide.app.ui.theme.pixel
 import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
@@ -185,6 +186,10 @@ fun TerminalScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.sessionEnded.collect { onSessionEnded() }
+    }
+    OnAccessRestored {
+        viewModel.onAccessRestored()
+        voiceViewModel.onAccessRestored()
     }
 
     val voice = rememberVoiceComposerSlots(
@@ -673,7 +678,7 @@ private fun ConnectionOverlay(state: ConnectionState, notice: @Composable () -> 
     ) {
         // Floats over the always-dark terminal grid, so it hardcodes the dark
         // tokens instead of following the app theme.
-        if (label != null && !strictModeBlocks()) {
+        if (label != null && !sessionNoticeShows()) {
             Box(
                 modifier = Modifier
                     .background(PxDarkSurface)

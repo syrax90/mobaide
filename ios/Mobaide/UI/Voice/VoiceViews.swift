@@ -311,9 +311,8 @@ struct VoicePanel: View {
             )
             if lowResources { lowResourcesWarning(status.host.reasons) }
             Text(
-                "\(voice.agentName) transcribes what you say. The audio goes to it through the Mobaide relay "
-                    + "and is never stored. The text lands in the command field for you to review and is never "
-                    + "sent on its own."
+                "\(voice.agentName) transcribes what you say. "
+                    + "\(CloudVoiceCopy.localAudioNote(agent: voice.agentName)) \(CloudVoiceCopy.reviewNote)"
             )
             .font(.caption)
             .foregroundStyle(colors.textMuted)
@@ -381,9 +380,15 @@ struct VoicePanel: View {
     @ViewBuilder
     private var useCloudButton: some View {
         if voice.cloudOffered {
-            VoiceTextButton("Use \(CloudVoiceCopy.cloudName) instead: nothing to install") { voice.useCloud() }
-                .disabled(voice.engineSaving)
-                .accessibilityIdentifier("voice_use_cloud_button")
+            VStack(alignment: .leading, spacing: 4) {
+                VoiceTextButton("Use \(CloudVoiceCopy.cloudName) instead: nothing to install") { voice.useCloud() }
+                    .disabled(voice.engineSaving)
+                    .accessibilityIdentifier("voice_use_cloud_button")
+                // This switch skips the chooser, which says it otherwise.
+                Text(CloudVoiceCopy.cloudEncryptionNote)
+                    .font(.caption)
+                    .foregroundStyle(colors.textMuted)
+            }
         }
     }
 

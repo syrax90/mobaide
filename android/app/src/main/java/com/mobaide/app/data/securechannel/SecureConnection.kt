@@ -31,7 +31,6 @@ object SecureCloseCodes {
     const val PAIRING_REFUSED = 4023
     const val OPEN_REFUSED = 4024
     const val QUEUE_FULL = 4025
-    const val REQUIRED = 4026
     const val TIMEOUT = 4027
     const val UNAVAILABLE = 4028
 }

@@ -1,7 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import { VOICE_RECOMMENDATION_LOW, VOICE_STATE, type VoiceStatus } from '../protocol/dto/voice';
 import { CleanupToggle } from './CleanupToggle';
-import { CLOUD_VOICE_NAME } from './cloudVoiceCopy';
+import {
+  CLOUD_VOICE_ENCRYPTION_NOTE,
+  CLOUD_VOICE_NAME,
+  VOICE_REVIEW_NOTE,
+  localVoiceAudioNote,
+} from './cloudVoiceCopy';
 import { VoiceSessionToggles } from './VoiceSessionToggles';
 import {
   useVoiceActions,
@@ -70,9 +75,13 @@ export function VoicePanel({
   const setMicHidden = useVoicePrefsStore((state) => state.setMicHidden);
   const settings = variant === 'settings';
   const useCloud = onUseCloud !== undefined && (
-    <button type="button" className="link-button" onClick={onUseCloud}>
-      Use {CLOUD_VOICE_NAME} instead: nothing to install
-    </button>
+    <>
+      <button type="button" className="link-button" onClick={onUseCloud}>
+        Use {CLOUD_VOICE_NAME} instead: nothing to install
+      </button>
+      {/* This switch skips the chooser, which says it otherwise. */}
+      <p className="page-note">{CLOUD_VOICE_ENCRYPTION_NOTE}</p>
+    </>
   );
   const cleanupSupported = useVoiceCleanupCapability(agentId, settings).data === true;
   const cleanUp = useVoiceCleanupSetting(agentId, status);
@@ -162,9 +171,8 @@ export function VoicePanel({
           </p>
           {lowResources && <LowResourcesWarning status={status} />}
           <p className="page-note">
-            {agentName} transcribes what you say. The audio travels through the Mobaide relay
-            and is never stored. The text appears for you to review and is never sent on its
-            own.
+            {agentName} transcribes what you say. {localVoiceAudioNote(agentName)}{' '}
+            {VOICE_REVIEW_NOTE}
           </p>
           <div className="button-row">
             <button

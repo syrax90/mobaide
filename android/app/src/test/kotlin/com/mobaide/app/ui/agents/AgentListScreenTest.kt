@@ -5,12 +5,21 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -105,5 +114,47 @@ class AgentListScreenTest {
             .getUnclippedBoundsInRoot()
             .right
         assertTrue("Copy button ends at $right, past the screen edge $rootRight", right <= rootRight)
+    }
+
+    /** The texts of every node that the user can press, from top to bottom. */
+    private fun actions(): List<String> = composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes()
+        .sortedBy { it.positionInRoot.y }
+        .mapNotNull { node -> node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text } }
+
+    @Test
+    fun anEmptyAccount_offersTheScanFirst_thenThePasteBox_andNoCodeToType() {
+        var pastes = 0
+        composeRule.setContent {
+            Surface { EmptyAgentsState(onShowInstallClick = {}, onScanClick = {}, onPasteCodeClick = { pastes++ }) }
+        }
+
+        val actions = actions()
+        assertEquals(listOf("Scan QR code", PASTE_CODE_INSTEAD), actions.takeLast(2))
+        assertEquals("the install command is the only other action: $actions", 3, actions.size)
+        composeRule.onNodeWithText(PASTE_CODE_INSTEAD).performClick()
+        assertEquals(1, pastes)
+    }
+
+    @Test
+    fun theMenu_offersThePasteBox_andTheInstallCommand_only() {
+        var pastes = 0
+        composeRule.setContent {
+            Surface { AgentListOverflowMenu(onPasteCode = { pastes++ }, onShowInstall = {}) }
+        }
+
+        composeRule.onNode(hasClickAction()).performClick()
+
+        composeRule.onAllNodes(hasClickAction() and hasAnyAncestor(isPopup())).assertCountEquals(2)
+        composeRule.onNode(hasText("Paste", substring = true) and hasClickAction()).performClick()
+        assertEquals(1, pastes)
+    }
+
+    @Test
+    fun pairAgain_namesTheCommandAtTheComputer_andShowsNoToken() {
+        composeRule.setContent { PairAgainDialog("workstation", onScan = {}, onPaste = {}, onDismiss = {}) }
+
+        composeRule.onNodeWithText("mobaide-agent re-pair").assertExists()
+        composeRule.onNodeWithTag("pair_again_paste").assertExists()
+        composeRule.onNodeWithText("token", substring = true, ignoreCase = true).assertDoesNotExist()
     }
 }

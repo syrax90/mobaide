@@ -14,8 +14,8 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 
 /**
- * Opens the realtime connections of a pinned agent. The listener sees the same
- * events as on a plaintext route: `onOpen` after the open result `ok`, then
+ * Opens the realtime connections of a pinned agent. The listener sees the
+ * events of a plain socket: `onOpen` after the open result `ok`, then
  * each decrypted message as text or as bytes, then one `onClosed` or
  * `onFailure`. So the reconnect logic above stays as it is, and each new
  * attempt runs a new handshake.

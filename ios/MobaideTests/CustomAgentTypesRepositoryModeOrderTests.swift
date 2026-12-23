@@ -72,9 +72,9 @@ final class CustomAgentTypesRepositoryModeOrderTests: XCTestCase {
     }
 
     func testPushThroughTheSyncProtocolReachesTheRepository() async {
-        // `UserEventBus` holds the repository as `any CustomTypeSyncApplying`.
+        // `UserEventBus` holds the repository as `any ModeOrderSyncApplying`.
         let repo = makeRepo()
-        let sync: any CustomTypeSyncApplying = repo
+        let sync: any ModeOrderSyncApplying = repo
 
         await sync.applyModeOrder(order(1, ["auto_scan", "claude"]))
 
@@ -83,7 +83,7 @@ final class CustomAgentTypesRepositoryModeOrderTests: XCTestCase {
 
     func testReconcileThroughTheSyncProtocolFetchesTheOrder() async throws {
         let repo = makeRepo()
-        let sync: any CustomTypeSyncApplying = repo
+        let sync: any ModeOrderSyncApplying = repo
         StubURLProtocol.enqueue(status: 200, body: orderJSON(4, ["codex"]))
 
         try await sync.refreshModeOrder()

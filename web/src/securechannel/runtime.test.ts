@@ -30,6 +30,8 @@ import type { SecureSocketOutcome } from './secureSocket';
 
 const USER = 'user-1';
 const AGENT = 'agent-1';
+/** No account of this device has a pin for the agent. */
+const NOT_ENROLLED = { mode: 'blocked', reason: 'notEnrolled' };
 
 let profile: IDBFactory;
 
@@ -59,8 +61,8 @@ function install(over: Partial<SecureChannelRuntime> = {}) {
 }
 
 describe('resolveAgentSecurity', () => {
-  it('uses the plaintext routes until the secure channel is installed', async () => {
-    expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'plaintext' });
+  it('opens nothing before the secure channel is installed', async () => {
+    expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'blocked', reason: 'notReady' });
   });
 
   it('opens no agent connection for a signed-out browser', async () => {
@@ -82,10 +84,10 @@ describe('resolveAgentSecurity', () => {
     expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'blocked', reason: 'signedOut' });
   });
 
-  it('makes the device key at sign-in and keeps an agent with no pin on plaintext', async () => {
+  it('makes the device key at sign-in and opens nothing to an agent with no pin', async () => {
     const { store } = install();
 
-    expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'plaintext' });
+    expect(await resolveAgentSecurity(AGENT)).toEqual(NOT_ENROLLED);
 
     expect(await store.deviceKey(USER)).not.toBeNull();
     expect(useSecureChannelStore.getState().keys).toBe('ready');
@@ -102,19 +104,19 @@ describe('resolveAgentSecurity', () => {
     expect(security.agentKey).toEqual(key);
     expect(security.deviceKey.publicKey).toEqual((await store.deviceKey(USER))?.publicKey);
     expect(useSecureChannelStore.getState().pinned.get(AGENT)).toBe(await keyFingerprint(key));
-    expect(await resolveAgentSecurity('agent-2')).toEqual({ mode: 'plaintext' });
+    expect(await resolveAgentSecurity('agent-2')).toEqual(NOT_ENROLLED);
   });
 
   it('sees a pin that another tab stored, at the next connection', async () => {
     const { otherTab } = install();
-    expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'plaintext' });
+    expect(await resolveAgentSecurity(AGENT)).toEqual(NOT_ENROLLED);
 
     await otherTab.pinAgentKey(USER, AGENT, await agentKey());
 
     expect((await resolveAgentSecurity(AGENT)).mode).toBe('secure');
   });
 
-  it('blocks and never falls back to plaintext when the key store cannot be read', async () => {
+  it('blocks every agent when the key store cannot be read', async () => {
     const { store } = install();
     await store.pinAgentKey(USER, AGENT, await agentKey());
     expect((await resolveAgentSecurity(AGENT)).mode).toBe('secure');
@@ -141,15 +143,14 @@ describe('resolveAgentSecurity', () => {
     });
   });
 
-  it('blocks only the pinned agents in a browser without X25519, and makes no key', async () => {
+  it('blocks every agent in a browser without X25519, pinned or not, and makes no key', async () => {
     const { store } = install({ x25519Supported: () => Promise.resolve(false) });
     await store.pinAgentKey(USER, AGENT, await agentKey());
+    const blocked = { mode: 'blocked', reason: 'browserUnsupported' };
 
-    expect(await resolveAgentSecurity(AGENT)).toEqual({
-      mode: 'blocked',
-      reason: 'browserUnsupported',
-    });
-    expect(await resolveAgentSecurity('agent-2')).toEqual({ mode: 'plaintext' });
+    expect(await resolveAgentSecurity(AGENT)).toEqual(blocked);
+    // Not "not enrolled": this browser could not use an approval either.
+    expect(await resolveAgentSecurity('agent-2')).toEqual(blocked);
     expect(await store.deviceKey(USER)).toBeNull();
   });
 
@@ -161,7 +162,7 @@ describe('resolveAgentSecurity', () => {
       resolved = security.mode;
     });
 
-    expect(await resolveAgentSecurity('agent-2')).toEqual({ mode: 'plaintext' });
+    expect(await resolveAgentSecurity('agent-2')).toEqual(NOT_ENROLLED);
     await settle();
     expect(resolved).toBeNull();
 
@@ -185,7 +186,7 @@ describe('the keys of an account', () => {
     session.userId = USER;
     activateAccount(USER);
 
-    expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'plaintext' });
+    expect(await resolveAgentSecurity(AGENT)).toEqual(NOT_ENROLLED);
     expect((await store.deviceKey(USER))?.publicKey).not.toEqual(oldDeviceKey);
   });
 
@@ -210,7 +211,7 @@ describe('the keys of an account', () => {
     activateAccount(USER);
 
     // The old keys are still in the store. They are not used, and no agent
-    // falls to plaintext while the deletion waits.
+    // counts as "not enrolled" while the deletion waits.
     const blocked = { mode: 'blocked', reason: 'keysUnreadable' };
     expect(await resolveAgentSecurity(AGENT)).toEqual(blocked);
     expect(await resolveAgentSecurity('agent-2')).toEqual(blocked);
@@ -222,13 +223,13 @@ describe('the keys of an account', () => {
     installSecureChannelRuntime(null);
     const next = install({ deletionMarkers });
 
-    expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'plaintext' });
+    expect(await resolveAgentSecurity(AGENT)).toEqual(NOT_ENROLLED);
     expect(marked.userIds).toEqual([]);
     expect(await next.store.pinnedAgentKey(USER, AGENT)).toBeNull();
     expect((await next.store.deviceKey(USER))?.publicKey).not.toEqual(oldDeviceKey);
   });
 
-  it('belong to one account, but a pin of any account forbids plaintext on this device', async () => {
+  it('belong to one account, and a pin of another account of this device has its own reason', async () => {
     const { store, session } = install();
     await store.pinAgentKey(USER, AGENT, await agentKey());
     expect((await resolveAgentSecurity(AGENT)).mode).toBe('secure');
@@ -239,7 +240,7 @@ describe('the keys of an account', () => {
     expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'blocked', reason: 'otherAccount' });
     expect(useSecureChannelStore.getState().pinned.size).toBe(0);
     expect(useSecureChannelStore.getState().pinnedElsewhere.has(AGENT)).toBe(true);
-    expect(await resolveAgentSecurity('agent-2')).toEqual({ mode: 'plaintext' });
+    expect(await resolveAgentSecurity('agent-2')).toEqual(NOT_ENROLLED);
     expect(await store.pinnedAgentKey(USER, AGENT)).not.toBeNull();
   });
 });
@@ -538,7 +539,7 @@ describe('the approval ticket that this device holds for an agent', () => {
     session.userId = USER;
     activateAccount(USER);
 
-    expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'plaintext' });
+    expect(await resolveAgentSecurity(AGENT)).toEqual(NOT_ENROLLED);
     expect(await store.approvalTickets(USER)).toEqual(new Map());
     await store.pinAgentKey(USER, AGENT, key);
     expect(await carried()).toBeUndefined();

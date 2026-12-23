@@ -1,26 +1,6 @@
 import XCTest
 @testable import Mobaide
 
-/// The request channel of a pinned agent, with one answer for every call.
-private final class FixedAnswerChannel: AgentRequestSecuring {
-    let status: Int
-    let body: Data
-
-    init(status: Int, body: String) {
-        self.status = status
-        self.body = Data(body.utf8)
-    }
-
-    func route(agentId: String) -> AgentRequestRoute { .channel }
-    func newRequestId() -> String { "request-1" }
-
-    func send(
-        _ request: AgentChannelRequest, agentId: String, relayServerURL: String, token: String
-    ) async throws -> AgentChannelResponse {
-        AgentChannelResponse(status: status, body: body)
-    }
-}
-
 @MainActor
 final class CreateSessionModelTests: XCTestCase {
     private struct StubAgentTokens: AgentTokenProviding {
@@ -80,12 +60,10 @@ final class CreateSessionModelTests: XCTestCase {
         )
     }
 
-    /// `channel`: the agent calls go on this request channel instead of the network.
     private func stubbedModel(
         prefs: PreferencesStore? = nil,
         typesRepo: CustomAgentTypesRepository? = nil,
         tokenStore: TokenStore? = nil,
-        channel: (any AgentRequestSecuring)? = nil,
         workspace: String? = nil
     ) -> CreateSessionModel {
         let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
@@ -95,9 +73,8 @@ final class CreateSessionModelTests: XCTestCase {
             tokenStore: harness.tokenStore
         )
         let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
-        let base = channel == nil ? "http://agent.example.com" : "https://relay.test/proxy/A1"
         let agentAPI = AgentAPI(
-            baseURL: { base }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client, secure: channel
+            baseURL: { "http://agent.example.com" }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client
         )
         let repo = SessionRepository(agentAPI: agentAPI, agentEventBus: bus, terminalSessionStore: TerminalTestSupport.store(harness), sessionManager: harness.sessionManager)
         return CreateSessionModel(
@@ -1513,7 +1490,7 @@ final class CreateSessionModelTests: XCTestCase {
         model.branchName = "feat"
         let request = try XCTUnwrap(model.buildRequest(mode: .custom("ab12cd34ef56")))
         XCTAssertEqual(request.cli, "custom_ab12cd34ef56")
-        XCTAssertNil(request.command, "the stored command is resolved relay-side — the client never sends it")
+        XCTAssertNil(request.command, "the computer finds the stored command — the client never sends it")
         XCTAssertNil(request.claude_options)
         XCTAssertNil(request.codex_options)
         XCTAssertNil(request.antigravity_options)
@@ -1912,6 +1889,7 @@ final class CreateSessionModelTests: XCTestCase {
     func testSaveCustomTypeCreateSuccessDismissesAndUpserts() async throws {
         StubURLProtocol.reset()
         let typesRepo = makeTypesRepo()
+        await typesRepo.receiveList([])
         let model = stubbedModel(typesRepo: typesRepo)
         model.typeEditorTarget = .create
         StubURLProtocol.enqueue(
@@ -1932,7 +1910,7 @@ final class CreateSessionModelTests: XCTestCase {
     func testSaveCustomTypeEditSanitizesPastedPunctuationAndPatchesBothFields() async throws {
         StubURLProtocol.reset()
         let typesRepo = makeTypesRepo()
-        await typesRepo.applyUpserted(makeCustomAgentType())
+        await typesRepo.receiveList([makeCustomAgentType()])
         let model = stubbedModel(typesRepo: typesRepo)
         model.typeEditorTarget = .edit(makeCustomAgentType())
         StubURLProtocol.enqueue(
@@ -1968,14 +1946,14 @@ final class CreateSessionModelTests: XCTestCase {
 
     // MARK: - Custom agent types: delete flow
 
-    func testConfirmDeleteType403CountsAsSuccessAndRefreshes() async {
+    func testConfirmDeleteTypeThatIsGoneAlreadyCountsAsSuccessAndRefreshes() async {
         StubURLProtocol.reset()
         let typesRepo = makeTypesRepo()
-        await typesRepo.applyUpserted(makeCustomAgentType())
+        await typesRepo.receiveList([makeCustomAgentType()])
         let model = stubbedModel(typesRepo: typesRepo)
         model.typeDeleteTarget = makeCustomAgentType()
-        StubURLProtocol.enqueue(status: 403, body: #"{"detail":"Custom agent type not found"}"#)
-        StubURLProtocol.enqueue(status: 200, body: "[]")
+        StubURLProtocol.enqueue(status: 404, body: #"{"detail":"Custom agent type not found"}"#)
+        StubURLProtocol.enqueue(status: 200, body: #"{"types":[]}"#)
 
         await model.confirmDeleteType(makeCustomAgentType())
 
@@ -1986,7 +1964,7 @@ final class CreateSessionModelTests: XCTestCase {
         )
         XCTAssertEqual(
             StubURLProtocol.requests.compactMap(\.httpMethod), ["DELETE", "GET"],
-            "the 403 triggers a best-effort refresh so the cards converge"
+            "the 404 triggers a best-effort refresh so the cards converge"
         )
         XCTAssertTrue(typesRepo.currentTypes.isEmpty)
     }
@@ -1994,7 +1972,7 @@ final class CreateSessionModelTests: XCTestCase {
     func testConfirmDeleteTypeFailureSurfacesToastAndKeepsCache() async {
         StubURLProtocol.reset()
         let typesRepo = makeTypesRepo()
-        await typesRepo.applyUpserted(makeCustomAgentType())
+        await typesRepo.receiveList([makeCustomAgentType()])
         let model = stubbedModel(typesRepo: typesRepo)
         model.typeDeleteTarget = makeCustomAgentType()
         StubURLProtocol.enqueue(status: 500, body: "boom")
@@ -2011,28 +1989,15 @@ final class CreateSessionModelTests: XCTestCase {
 
     // MARK: - Custom agent types: launch errors
 
-    func testCreateCustomModeAgentUpdateRequired409() async {
-        StubURLProtocol.reset()
-        let model = stubbedModel()
-        model.selection = .stored("a")
-        model.mode = .custom("ab12cd34ef56")
-        StubURLProtocol.enqueue(status: 409, body: #"{"agent_update_required": true, "detail": "agent protocol too old"}"#)
-
-        await model.create()
-
-        XCTAssertEqual(model.error, "Update your agent to launch custom agent types")
-        XCTAssertFalse(model.submitting)
-    }
-
     func testCreateCustomModeDeletedType404RefreshesTypes() async {
         StubURLProtocol.reset()
         let typesRepo = makeTypesRepo()
-        await typesRepo.applyUpserted(makeCustomAgentType())
+        await typesRepo.receiveList([makeCustomAgentType()])
         let model = stubbedModel(typesRepo: typesRepo)
         model.selection = .stored("a")
         model.mode = .custom("ab12cd34ef56")
         StubURLProtocol.enqueue(status: 404, body: #"{"detail":"Custom agent type not found"}"#)
-        StubURLProtocol.enqueue(status: 200, body: "[]")
+        StubURLProtocol.enqueue(status: 200, body: #"{"types":[]}"#)
 
         await model.create()
 
@@ -2040,24 +2005,47 @@ final class CreateSessionModelTests: XCTestCase {
         XCTAssertTrue(typesRepo.currentTypes.isEmpty, "the stale card disappears via the best-effort refresh")
     }
 
-    /// On the request channel an agent without its own list answers a custom
-    /// type with 400 and one exact detail (PROTOCOL.md "Custom agent types on
-    /// the agent"). Any other 400 is the agent's own reason, which must show,
-    /// also before the probe has told whose list it is.
-    func testCreateCustomModeOnTheRequestChannel400DependsOnTheDetail() async {
-        let olderAgent = stubbedModel(channel: FixedAnswerChannel(
-            status: 400, body: #"{"detail":"Custom agent types can only be launched through the relay"}"#
-        ))
-        let newerAgent = stubbedModel(channel: FixedAnswerChannel(status: 400, body: #"{"detail":"Command is not allowed"}"#))
-
-        for model in [olderAgent, newerAgent] {
+    /// An agent without its own list answers a custom type with 400 and one
+    /// exact detail (PROTOCOL.md "Custom agent types on the agent"). Any other
+    /// 400 is the agent's own reason, which must show.
+    func testCreateCustomMode400DependsOnTheDetail() async {
+        let answers = [
+            #"{"detail":"Custom agent types can only be launched through the relay"}"#,
+            #"{"detail":"Command is not allowed"}"#,
+        ]
+        var errors: [String?] = []
+        for answer in answers {
+            StubURLProtocol.reset()
+            StubURLProtocol.enqueue(status: 400, body: answer)
+            let model = stubbedModel()
             model.selection = .stored("a")
             model.mode = .custom("ab12cd34ef56")
             await model.create()
             XCTAssertFalse(model.submitting)
+            errors.append(model.error)
         }
 
-        XCTAssertEqual(olderAgent.error, CreateSessionModel.customTypeNeedsAgentUpdateMessage)
-        XCTAssertEqual(newerAgent.error?.contains("Command is not allowed"), true, "got \(newerAgent.error ?? "nil")")
+        XCTAssertEqual(errors[0], "Update Mobaide on this computer to use custom agent types.")
+        XCTAssertEqual(errors[1]?.contains("Command is not allowed"), true, "got \(errors[1] ?? "nil")")
+    }
+
+    /// The "add" card asks for an update only when the computer told that it
+    /// keeps no list. Before the probe nothing is known.
+    func testAComputerThatKeepsNoCustomTypesAsksForAnUpdate() async {
+        XCTAssertFalse(makeModel().customTypesNeedUpdate)
+
+        let older = await modelWithCapabilities(#"{"cli":{"claude":{"available":true}}}"#)
+        XCTAssertTrue(older.customTypesNeedUpdate)
+        XCTAssertEqual(older.customTypes, [])
+
+        let newer = await modelWithCapabilities(
+            #"{"cli":{"claude":{"available":true}},"custom_agent_types":{"local":true}}"#
+        )
+        XCTAssertFalse(newer.customTypesNeedUpdate)
+        // The probe also reads the list; it must not take the stub of the next test.
+        await waitUntil { StubURLProtocol.requests.count == 2 }
+        XCTAssertEqual(
+            StubURLProtocol.requests.last?.url?.absoluteString, "http://agent.example.com/api/custom-agent-types"
+        )
     }
 }

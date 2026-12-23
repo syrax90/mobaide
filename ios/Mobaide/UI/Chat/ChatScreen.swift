@@ -113,8 +113,8 @@ struct ChatScreen: View {
             }
             if !model.isLive && !model.sessionClosed {
                 // As on the terminal: the full notice in place of the chip.
-                if container.connectedAgentSecureBlock == .encryptedOnly {
-                    SecureChannelBlockBanner(container: container, only: { $0 == .encryptedOnly })
+                if container.connectedAgentSecureBlock?.hasSessionNotice == true {
+                    SecureChannelBlockBanner(container: container, only: { $0.hasSessionNotice })
                 } else {
                     ChatOverlayChip(text: container.reconnectingText())
                 }
@@ -228,10 +228,10 @@ struct ChatScreen: View {
         .task { await panel.observeCustomTypes() }
         .task { await panel.observeAgents() }
         .task { await panel.refreshAgents() }
-        .task {
+        .task(id: container.secureChannelStatus.accessEpoch) {
             gitCapabilities = (try? await container.agentAPI.getAgentVersion())?.gitCapabilities ?? .none
         }
-        .task {
+        .task(id: container.secureChannelStatus.accessEpoch) {
             voice.onTranscript = { [model] text in model.insertTranscript(text) }
             voice.onNotice = { [model] text in model.message = ToastMessage(text: text, tone: .warning) }
             voice.sessionKind = sessionRow?.kind

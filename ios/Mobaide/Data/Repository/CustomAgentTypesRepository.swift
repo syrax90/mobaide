@@ -1,25 +1,11 @@
 import Foundation
 
-/// App-scoped live custom-agent-type list (Android `CustomAgentTypesRepository`).
-///
-/// Two lists, and `types()` streams the one that applies to the connected
-/// computer (PROTOCOL.md, "Custom agent types on the agent"):
-///
-/// - The account list of the relay, mutated by REST responses and by
-///   `custom_type.*` pushes that `UserEventBus` routes here through
-///   `CustomTypeSyncApplying`. Upserts key on `id` only (idempotent; the
-///   server is the single writer). It serves agents without the capability.
-/// - The own list of a connected agent with
-///   `capabilities.custom_agent_types.local`, from its API and its
-///   `custom_agent_types.changed` events. The relay adds no launch command
-///   for such an agent. Leaving the connected state forgets it.
-///
-/// It also holds the account's order of the mode picker's cards (built-in
-/// modes and custom types, by mode id), from `GET /api/session-mode-order` and
-/// the `session_mode_order.updated` push. `modeOrder()` streams the order to
-/// show: a save in flight shows its own order until the server confirms it.
+/// The custom agent types of the connected computer (PROTOCOL.md, "Custom agent
+/// types on the agent"), and the account's order of the mode cards.
+/// `modeOrder()` streams the order to show: a save in flight shows its own
+/// order until the server confirms it.
 @MainActor
-final class CustomAgentTypesRepository: CustomTypeSyncApplying {
+final class CustomAgentTypesRepository: ModeOrderSyncApplying {
     /// The own list of one agent. `types` is nil until the first answer.
     private struct AgentList {
         let agentId: String
@@ -28,14 +14,11 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
 
     private let centralAPI: CentralAPI
     private let userIdentityStore: UserIdentityStore
-    private let agentAPI: AgentAPI?
+    private let agentAPI: AgentAPI
     private let connectedAgentId: @MainActor () -> String?
     private let broadcaster = Broadcaster<[CustomAgentTypeDto]>.stateFlow()
 
-    /// The list that applies to the connected computer.
     private(set) var currentTypes: [CustomAgentTypeDto] = []
-    /// The account list of the relay, whatever computer is connected.
-    private(set) var accountTypes: [CustomAgentTypeDto] = []
     private var agentList: AgentList?
     /// Counts the `custom_agent_types.changed` events. A REST answer read
     /// before an event is older than that event and is not applied.
@@ -53,7 +36,7 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
     init(
         centralAPI: CentralAPI,
         userIdentityStore: UserIdentityStore,
-        agentAPI: AgentAPI? = nil,
+        agentAPI: AgentAPI,
         connectedAgentId: @escaping @MainActor () -> String? = { nil }
     ) {
         self.centralAPI = centralAPI
@@ -87,47 +70,19 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
     }
 
     /// The connected computer keeps its own list (capability
-    /// `custom_agent_types.local`): types are read, saved and started there.
+    /// `custom_agent_types.local`). Else it has no custom agent types.
     var isAgentLocal: Bool {
         guard let agentList, let agentId = connectedAgentId() else { return false }
         return agentList.agentId == agentId
     }
 
     private func publish() {
-        let list = isAgentLocal ? (agentList?.types ?? []) : accountTypes
+        let list = isAgentLocal ? (agentList?.types ?? []) : []
         currentTypes = list
         broadcaster.emit(list)
     }
 
-    private func setAccountTypes(_ list: [CustomAgentTypeDto]) {
-        accountTypes = list
-        publish()
-    }
-
-    // MARK: - CustomTypeSyncApplying
-
-    func refreshCustomTypes() async throws {
-        // Account-generation guard: a refresh started for one account must not
-        // apply after logout cleared the cache (or after another account
-        // signed in) — the stale response would silently repopulate it. The
-        // user id is the generation marker (unlike the token, it survives
-        // token refresh mid-flight).
-        let requestUserId = userIdentityStore.getUserId()
-        let list = try await centralAPI.listCustomAgentTypes(userToken: try userToken())
-        guard userIdentityStore.getUserId() == requestUserId else { return }
-        setAccountTypes(list)
-    }
-
-    func applyUpserted(_ type: CustomAgentTypeDto) async {
-        setAccountTypes(Self.upserting(type, into: accountTypes))
-    }
-
-    func applyDeleted(typeId: String) async {
-        setAccountTypes(accountTypes.filter { $0.id != typeId })
-    }
-
     func clear() async {
-        accountTypes = []
         agentList = nil
         publish()
         serverModeOrder = .empty
@@ -169,15 +124,15 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
     /// Reads the list of the connected agent again, when it keeps its own.
     /// An event that arrived in the meantime is newer and wins.
     func refreshAgentTypes() async throws {
-        guard let agentAPI, isAgentLocal, let agentId = connectedAgentId() else { return }
+        guard isAgentLocal, let agentId = connectedAgentId() else { return }
         let before = agentListEvents
         let list = try await agentAPI.listCustomAgentTypes()
         guard isCurrent(agentId: agentId, events: before) else { return }
         applyAgentList(list)
     }
 
-    private func isCurrent(agentId: String, events: Int) -> Bool {
-        agentListEvents == events && connectedAgentId() == agentId && agentList?.agentId == agentId
+    private func isCurrent(agentId: String?, events: Int) -> Bool {
+        agentListEvents == events && agentId != nil && connectedAgentId() == agentId && agentList?.agentId == agentId
     }
 
     private func applyAgentEvent(_ list: CustomAgentTypesResponse) {
@@ -264,76 +219,44 @@ final class CustomAgentTypesRepository: CustomTypeSyncApplying {
 
     // MARK: - Mutations
 
-    // Mutations carry the same account-generation guard as
-    // `refreshCustomTypes`: their Tasks outlive the screen, so a response
-    // landing after an account switch must not write the previous account's
-    // row into the cache the new account observes. The server row is still
-    // returned on mismatch — only the cache write is skipped. A computer
-    // with its own list gets the mutation instead of the relay, with the same
-    // guard on the connected agent.
+    // The computer keeps the list and answers each change. Its answer is not
+    // applied after a switch to another computer.
 
     @discardableResult
     func createType(name: String, command: String) async throws -> CustomAgentTypeDto {
-        if let agentAPI, isAgentLocal, let agentId = connectedAgentId() {
-            let before = agentListEvents
-            let created = try await agentAPI.createCustomAgentType(CreateCustomAgentTypeRequest(name: name, command: command))
-            applyAgentUpserted(created, agentId: agentId, events: before)
-            return created
-        }
-        let requestUserId = userIdentityStore.getUserId()
-        let created = try await centralAPI.createCustomAgentType(
-            userToken: try userToken(),
-            name: name,
-            command: command
-        )
-        if userIdentityStore.getUserId() == requestUserId {
-            await applyUpserted(created)
-        }
+        let agentId = connectedAgentId()
+        let before = agentListEvents
+        let created = try await agentAPI.createCustomAgentType(CreateCustomAgentTypeRequest(name: name, command: command))
+        applyAgentUpserted(created, agentId: agentId, events: before)
         return created
     }
 
     @discardableResult
     func updateType(typeId: String, name: String, command: String) async throws -> CustomAgentTypeDto {
-        let update = UpdateCustomAgentTypeRequest(name: name, command: command)
-        if let agentAPI, isAgentLocal, let agentId = connectedAgentId() {
-            let before = agentListEvents
-            let updated = try await agentAPI.updateCustomAgentType(typeId: typeId, update: update)
-            applyAgentUpserted(updated, agentId: agentId, events: before)
-            return updated
-        }
-        let requestUserId = userIdentityStore.getUserId()
-        let updated = try await centralAPI.updateCustomAgentType(
-            userToken: try userToken(),
-            typeId: typeId,
-            update: update
+        let agentId = connectedAgentId()
+        let before = agentListEvents
+        let updated = try await agentAPI.updateCustomAgentType(
+            typeId: typeId, update: UpdateCustomAgentTypeRequest(name: name, command: command)
         )
-        if userIdentityStore.getUserId() == requestUserId {
-            await applyUpserted(updated)
-        }
+        applyAgentUpserted(updated, agentId: agentId, events: before)
         return updated
     }
 
-    /// On a computer with its own list, the saved shortcuts of the kind stay:
-    /// another computer can have a type with the same ID.
+    /// The saved shortcuts of the kind stay: another computer can have a type
+    /// with the same ID.
     func deleteType(typeId: String) async throws {
-        if let agentAPI, isAgentLocal, let agentId = connectedAgentId() {
-            let before = agentListEvents
-            try await agentAPI.deleteCustomAgentType(typeId: typeId)
-            guard isCurrent(agentId: agentId, events: before), var list = agentList else { return }
-            list.types = list.types?.filter { $0.id != typeId }
-            agentList = list
-            publish()
-            return
-        }
-        let requestUserId = userIdentityStore.getUserId()
-        try await centralAPI.deleteCustomAgentType(userToken: try userToken(), typeId: typeId)
-        guard userIdentityStore.getUserId() == requestUserId else { return }
-        await applyDeleted(typeId: typeId)
+        let agentId = connectedAgentId()
+        let before = agentListEvents
+        try await agentAPI.deleteCustomAgentType(typeId: typeId)
+        guard isCurrent(agentId: agentId, events: before), var list = agentList else { return }
+        list.types = list.types?.filter { $0.id != typeId }
+        agentList = list
+        publish()
     }
 
     /// An event that arrived during the request is a newer whole list: the
     /// agent sends one after each change, this one too, so it wins.
-    private func applyAgentUpserted(_ type: CustomAgentTypeDto, agentId: String, events: Int) {
+    private func applyAgentUpserted(_ type: CustomAgentTypeDto, agentId: String?, events: Int) {
         guard isCurrent(agentId: agentId, events: events), var list = agentList else { return }
         list.types = Self.upserting(type, into: list.types ?? [])
         agentList = list

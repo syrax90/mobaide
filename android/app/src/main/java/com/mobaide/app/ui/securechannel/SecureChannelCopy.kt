@@ -1,27 +1,59 @@
 package com.mobaide.app.ui.securechannel
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.securechannel.ApprovalRefusal
+import com.mobaide.app.data.securechannel.SecureRequestInterceptor
 
 /**
- * The line of the secure channel state that blocks the connection to the
- * connected computer, or null. The activity provides it; a "no connection"
- * chip shows it in place of its own text.
+ * The secure channel state that blocks the connection to the connected
+ * computer, or null. The activity provides it; a "no connection" chip shows
+ * its line in place of its own text.
  */
-val LocalSecureChannelBlock = compositionLocalOf<String?> { null }
+val LocalSecureChannelBlock = compositionLocalOf<AgentSecurityState?> { null }
 
 /** The text of a "no connection" chip: the blocking state when there is one. */
 @Composable
-fun reconnectingText(fallback: String = "Reconnecting…"): String = LocalSecureChannelBlock.current ?: fallback
+fun reconnectingText(fallback: String = "Reconnecting…"): String =
+    LocalSecureChannelBlock.current?.let(SecureChannelCopy::line) ?: fallback
+
+/** A session screen shows the full notice for these states; the other blocks keep the chip alone. */
+val AgentSecurityState.hasSessionNotice: Boolean
+    get() = this is AgentSecurityState.NotEnrolled || this is AgentSecurityState.UpdateComputer
 
 /**
- * True while strict mode on the connected computer refuses this device. A
- * session screen then shows the full notice, and no chip that repeats its line.
+ * True while a session screen shows the full notice: the connected computer
+ * cannot serve this device. No chip repeats its line then, and nothing loads.
  */
 @Composable
-fun strictModeBlocks(): Boolean = LocalSecureChannelBlock.current == SecureChannelCopy.STRICT_MODE
+fun sessionNoticeShows(): Boolean = LocalSecureChannelBlock.current?.hasSessionNotice == true
+
+/**
+ * Runs [action] when the connected computer takes this device again after a
+ * block that this screen saw, also when the approval came on another screen:
+ * what the screen asked for in the meantime was refused.
+ */
+@Composable
+fun OnAccessRestored(action: () -> Unit) {
+    val blocked = LocalSecureChannelBlock.current != null
+    var sawBlock by rememberSaveable { mutableStateOf(false) }
+    val currentAction by rememberUpdatedState(action)
+    LaunchedEffect(blocked) {
+        if (blocked) {
+            sawBlock = true
+        } else if (sawBlock) {
+            sawBlock = false
+            currentAction()
+        }
+    }
+}
 
 /** The secure channel texts. The iOS and web clients use the same words where they show the same state. */
 object SecureChannelCopy {
@@ -32,15 +64,15 @@ object SecureChannelCopy {
     const val FINGERPRINT_LABEL = "Key fingerprint"
     const val FINGERPRINT_HINT = "To check it, run mobaide-agent key on the computer. The text must match."
 
-    const val NOT_ENCRYPTED = "Not encrypted"
     const val SECURE_ACTION = "Secure this computer"
     const val STEP_RUN = "1. On the computer, run: mobaide-agent devices add"
     const val STEP_SCAN = "2. Scan the code that it shows."
     const val SCAN_ACTION = "Scan code"
     const val GET_APPROVAL_ACTION = "Approve from another device"
-    const val GET_APPROVAL_HINT = "Or approve this device from a phone that already uses this computer."
+    const val GET_APPROVAL_HINT = "Approve this device from a phone that this computer already accepts."
+    const val CODE_TITLE = "Or use a code from the computer"
 
-    const val UPDATE_COMPUTER = "Not encrypted. Update Mobaide on your computer."
+    const val UPDATE_COMPUTER = "Update Mobaide on this computer. Its version is too old for this app."
 
     const val DEVICE_REMOVED = "This device was removed from this computer."
 
@@ -64,7 +96,7 @@ object SecureChannelCopy {
             "After the update, this device connects by itself. " +
             "Or run mobaide-agent devices add on the computer and scan the code."
 
-    const val APPROVAL_REFUSED_STEPS = "Approve this device again from a phone that already uses this computer, " +
+    const val APPROVAL_REFUSED_STEPS = "Approve this device again from a phone that this computer already accepts, " +
         "or run mobaide-agent devices add on the computer and scan the code."
 
     const val BROWSERS_REFUSED = "This computer does not accept browsers."
@@ -79,9 +111,9 @@ object SecureChannelCopy {
 
     const val OTHER_ACCOUNT = "This computer is secured by another account on this device."
 
-    const val STRICT_MODE = "This computer accepts only encrypted devices."
-    const val STRICT_MODE_STEPS = "Approve this device from a phone that already uses this computer, " +
-        "or run mobaide-agent devices add on the computer and scan the code."
+    const val NOT_ENROLLED = SecureRequestInterceptor.NOT_ENROLLED_DETAIL
+    const val NOT_ENROLLED_STEPS = "$GET_APPROVAL_HINT " +
+        "Or run mobaide-agent devices add on the computer and scan the code."
     const val TRY_AGAIN = "Try again"
 
     const val LOGOUT_TITLE = "Log out?"
@@ -100,11 +132,11 @@ object SecureChannelCopy {
 
     // The prompt of a device that has no key for some computers
     const val PROMPT_TITLE = "Encrypt this device"
-    const val PROMPT_NOT_ENCRYPTED = "This device reaches these computers without encryption:"
-    const val PROMPT_STRICT = "These computers accept only encrypted devices and refuse this device:"
+    const val PROMPT_INTRO =
+        "These computers accept only encrypted devices, and this device has no access to them yet:"
     const val PROMPT_HINT =
         "One approval from your phone covers every computer that the phone uses, also a computer that is offline."
-    const val PROMPT_APPROVE = "Approve from your phone"
+    const val PROMPT_APPROVE = GET_APPROVAL_ACTION
     const val PROMPT_CODE = "Use a code from the computer"
     const val PROMPT_NOT_NOW = "Not now"
 
@@ -118,21 +150,22 @@ object SecureChannelCopy {
     const val CANCEL = "Cancel"
 
     const val WORKING_TITLE = "Securing this computer…"
-    const val FAILED_TITLE = "Not encrypted"
+    const val FAILED_TITLE = "This device still has no access"
     const val PAIRING_CODE_HERE = "This code pairs a new computer. Scan it in My Agents."
     const val SCAN_FAILED = "The code could not be scanned."
 
     fun pairedDone(agentName: String) = "$agentName is paired. $ENCRYPTED_DETAIL"
 
     const val PAIRED_OTHER_DEVICES = "Your other devices need an approval for this computer. " +
-        "On each one, open Mobaide and choose Approve from your phone."
+        "On each one, open Mobaide and choose Approve from another device."
 
-    fun pairedNotEncrypted(reason: String) =
-        "The computer is paired, but it is not encrypted. $reason"
+    const val PAIRED_SECURE_NEXT = "The computer is in your account. To use it on this device, secure this computer."
+
+    fun pairedNotEnrolled(reason: String) =
+        "The computer is paired, but this device has no access to it yet. $reason"
 
     fun line(state: AgentSecurityState): String = when (state) {
         is AgentSecurityState.Encrypted -> ENCRYPTED
-        AgentSecurityState.NotEncrypted -> NOT_ENCRYPTED
         AgentSecurityState.UpdateComputer -> UPDATE_COMPUTER
         is AgentSecurityState.DeviceRemoved -> DEVICE_REMOVED
         is AgentSecurityState.ApprovalPending -> APPROVAL_PENDING
@@ -143,7 +176,7 @@ object SecureChannelCopy {
         is AgentSecurityState.KeyChanged -> KEY_CHANGED
         AgentSecurityState.KeysUnreadable -> KEYS_UNREADABLE
         AgentSecurityState.OtherAccount -> OTHER_ACCOUNT
-        AgentSecurityState.StrictMode -> STRICT_MODE
+        AgentSecurityState.NotEnrolled -> NOT_ENROLLED
     }
 }
 
@@ -160,7 +193,6 @@ object DeviceApprovalCopy {
     const val ADDED_BY_PAIRING = "Added by pairing"
     const val UPDATE_COMPUTER = "Update Mobaide on this computer to manage its devices here."
     const val COMPUTER_OFFLINE = "This computer is offline. Its devices show when it is online."
-    const val NOT_ENCRYPTED = "Secure this computer to manage its devices here."
     const val LOADING = "Loading devices…"
     const val ALLOW_BROWSERS = "Allow browsers"
     const val ALLOW_BROWSERS_HINT = "When this is off, browsers cannot connect to this computer."
@@ -181,10 +213,10 @@ object DeviceApprovalCopy {
         "A browser runs code that the Mobaide server sends, so \"Encrypted devices only\" cannot protect it."
     const val STRICT_BROWSERS_LOSE_ACCESS = "Enrolled browsers lose access to this computer."
     const val STRICT_CONFIRM = "Turn on"
-    const val STRICT_OFF_TITLE = "Turn off encrypted devices only?"
-    fun strictOffText(computer: String) = "$computer will again accept connections that are not encrypted. " +
-        "The Mobaide server can read them and can send this computer its own requests."
-    const val STRICT_OFF_CONFIRM = "Turn off"
+
+    /** A device can turn strict mode on, but not off. */
+    const val STRICT_OFF_AT_COMPUTER =
+        "Only the computer can turn it off: run mobaide-agent mode compatible there."
     const val UNNAMED_DEVICE = "Unnamed device"
 
     /**
@@ -260,7 +292,7 @@ object DeviceApprovalCopy {
     const val REMOVAL_SENDING = "Sending the remove order…"
     const val REMOVAL_SENT = "Removed"
     const val REMOVAL_QUEUED = REMOVE_WAITING
-    const val REMOVAL_NO_KEY = "Not removed. This device does not use this computer with encryption. " +
+    const val REMOVAL_NO_KEY = "Not removed. This device has no access to this computer. " +
         "Remove it in the devices of that computer from a phone that does, " +
         "or run mobaide-agent devices remove on the computer."
     fun removalNotSaved(detail: String?) = if (detail.isNullOrBlank()) "Not saved." else "Not saved. $detail"

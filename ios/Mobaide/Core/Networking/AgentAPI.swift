@@ -2,69 +2,18 @@ import Foundation
 
 struct AgentURLNotConfiguredError: Error {}
 
-/// Mirror of Android `RestApi` (21 routes) plus the `AuthInterceptor` policy:
-/// Bearer injection is skipped for paths ending in the auth suffixes; a dead
-/// session synthesizes a local 401 `{"detail":"Session expired"}` without
-/// touching the network; a 401 response triggers exactly one reactive
-/// refresh-and-retry unless the token was just pre-emptively refreshed.
+/// The API of one agent (Android `RestApi`). Every call goes over the agent's
+/// request channel: `{relay}/proxy/{agent_id}/api/…` is only the internal
+/// address of a call and never reaches the network. A dead session gets a
+/// local 401 `{"detail":"Session expired"}`; a token that the relay refuses gets
+/// exactly one refresh and retry, unless it was just refreshed.
 struct AgentAPI: Sendable {
-    static let skipAuthSuffixes = [
-        "/api/auth/token",
-        "/api/auth/refresh",
-        "/api/mobile/refresh",
-        "/api/auth/register",
-        "/api/auth/login",
-        "/api/auth/google",
-    ]
-
     private static let sessionExpiredBody = #"{"detail":"Session expired"}"#
 
-    /// Effective base URL, re-evaluated per call: `{relay}/proxy/{agentId}`
-    /// (Android `TokenStore.getEffectiveBaseUrl`).
-    let baseURL: @Sendable () async -> String?
+    /// The agent of this client, read again for each call.
+    let agent: @Sendable () async -> RelayRouting.AgentAddress?
     let tokens: any AgentTokenProviding
-    let client: HTTPClient
-    /// For an agent with a pinned key, every call goes through its request
-    /// channel instead of the proxy route. nil only where no key store exists.
-    let secure: (any AgentRequestSecuring)?
-    /// The agent of this client as values, for the decision between the
-    /// request channel and the proxy route. Without it, the decision reads
-    /// the URL strictly.
-    let agent: (@Sendable () async -> RelayRouting.AgentAddress?)?
-
-    init(
-        baseURL: @escaping @Sendable () async -> String?,
-        tokens: any AgentTokenProviding,
-        client: HTTPClient = HTTPClient(),
-        secure: (any AgentRequestSecuring)? = nil,
-        agent: (@Sendable () async -> RelayRouting.AgentAddress?)? = nil
-    ) {
-        self.baseURL = baseURL
-        self.tokens = tokens
-        self.client = client
-        self.secure = secure
-        self.agent = agent
-    }
-
-    /// The client of one agent, given as values: the base URL and the
-    /// routing decision both come from `agent`.
-    init(
-        agent: @escaping @Sendable () async -> RelayRouting.AgentAddress?,
-        tokens: any AgentTokenProviding,
-        client: HTTPClient = HTTPClient(),
-        secure: (any AgentRequestSecuring)?
-    ) {
-        self.init(
-            baseURL: {
-                guard let address = await agent(), WireID.isValidAgentId(address.agentId) else { return nil }
-                return RelayRouting.agentRESTBaseURL(relayServerURL: address.relayServerURL, agentId: address.agentId)
-            },
-            tokens: tokens,
-            client: client,
-            secure: secure,
-            agent: agent
-        )
-    }
+    let secure: any AgentRequestSecuring
 
     // MARK: - Routes
 
@@ -544,8 +493,7 @@ struct AgentAPI: Sendable {
     // MARK: - Custom agent types on the agent
 
     /// The types of this computer, on an agent with
-    /// `capabilities.custom_agent_types.local`. Every other agent keeps them
-    /// in the account list of the relay (`CentralAPI`).
+    /// `capabilities.custom_agent_types.local`. Every other agent has none.
     func listCustomAgentTypes() async throws -> CustomAgentTypesResponse {
         try await execute(method: "GET", url: "\(try await base())/api/custom-agent-types")
     }
@@ -595,18 +543,10 @@ struct AgentAPI: Sendable {
     }
 
     private func base() async throws -> String {
-        guard let base = await baseURL() else {
+        guard let address = await agent(), WireID.isValidAgentId(address.agentId) else {
             throw AgentURLNotConfiguredError()
         }
-        return trimTrailingSlashes(base)
-    }
-
-    private func trimTrailingSlashes(_ url: String) -> String {
-        var trimmed = url
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        return trimmed
+        return RelayRouting.agentRESTBaseURL(relayServerURL: address.relayServerURL, agentId: address.agentId)
     }
 
     private func execute<T: Decodable>(method: String, url: String, rawBody: Data? = nil) async throws -> T {
@@ -635,78 +575,25 @@ struct AgentAPI: Sendable {
         guard let requestURL = URL(string: url) else {
             throw APIError(code: -1, errorBody: "Invalid URL: \(url)")
         }
-        if let secure {
-            // With a key store, a call that is not exactly an agent API call
-            // of a valid agent goes nowhere: it never falls to the proxy route.
-            let target: RelayRouting.ProxyTarget?
-            if let agent {
-                target = await agent().flatMap { RelayRouting.proxyTarget(of: url, for: $0) }
-            } else {
-                target = RelayRouting.proxyTarget(of: requestURL)
-            }
-            guard let target else {
-                throw APIError(code: 503, errorBody: SecureRequestChannel.unavailableBody)
-            }
-            var route = secure.route(agentId: target.agentId)
-            if route == .proxy, await secure.waitForStrictHints() {
-                route = secure.route(agentId: target.agentId)
-            }
-            switch route {
-            case .proxy:
-                // An agent in strict mode refused the proxy route: one
-                // plaintext attempt in 30 s, the others get the same answer
-                // here. Both answers carry the text for the user.
-                guard secure.claimPlaintextAttempt(agentId: target.agentId) else {
-                    throw StrictModeGate.refusedError
-                }
-                let (data, response) = try await authorizedSend(Self.request(method: method, url: requestURL, body: body))
-                let refused = StrictModeGate.isRefusal(
-                    status: response.statusCode, body: String(decoding: data, as: UTF8.self)
-                )
-                if refused || (200...299).contains(response.statusCode) {
-                    secure.notePlaintextAnswer(agentId: target.agentId, refused: refused)
-                }
-                if refused {
-                    throw StrictModeGate.refusedError
-                }
-                return try Self.checked(data, response)
-            case .blocked:
-                throw APIError(code: 503, errorBody: SecureRequestChannel.unavailableBody)
-            case .channel:
-                return try await secureSend(method: method, url: requestURL, target: target, body: body, over: secure)
-            }
+        // A call that is not exactly an agent API call of a valid agent goes nowhere.
+        guard let target = await agent().flatMap({ RelayRouting.proxyTarget(of: url, for: $0) }) else {
+            throw APIError(code: 503, errorBody: SecureRequestChannel.unavailableBody)
         }
-        let (data, response) = try await authorizedSend(Self.request(method: method, url: requestURL, body: body))
-        return try Self.checked(data, response)
+        if case .blocked(let block) = secure.route(agentId: target.agentId) {
+            throw APIError(code: 503, errorBody: SecureRequestChannel.blockedBody(block))
+        }
+        return try await secureSend(method: method, url: requestURL, target: target, body: body)
     }
 
-    private static func request(method: String, url: URL, body: Data?) -> URLRequest {
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        if let body {
-            request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
-        return request
-    }
-
-    private static func checked(_ data: Data, _ response: HTTPURLResponse) throws -> (Data, HTTPURLResponse) {
-        guard (200...299).contains(response.statusCode) else {
-            throw APIError(code: response.statusCode, errorBody: String(decoding: data, as: UTF8.self))
-        }
-        return (data, response)
-    }
-
-    /// The same call on the agent's request channel. The caller sees the same
-    /// status codes and error bodies as on the proxy route. The access token
-    /// travels in the URL of the channel's connection, so a refused token
-    /// (close code 4001) gets the one reactive refresh that a 401 gets.
+    /// The call on the agent's request channel, with the status codes and the
+    /// error bodies of the agent's HTTP API. The access token travels in the URL
+    /// of the channel's connection, so a refused token (close code 4001) gets the
+    /// one reactive refresh that a 401 gets.
     private func secureSend(
         method: String,
         url: URL,
         target: RelayRouting.ProxyTarget,
-        body: Data?,
-        over secure: any AgentRequestSecuring
+        body: Data?
     ) async throws -> (Data, HTTPURLResponse) {
         guard let token = await tokens.validToken() else {
             throw APIError(code: 401, errorBody: Self.sessionExpiredBody)
@@ -744,27 +631,5 @@ struct AgentAPI: Sendable {
             throw APIError(code: -1, errorBody: "Non-HTTP response")
         }
         return (response.body, http)
-    }
-
-    private func authorizedSend(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let path = request.url?.path ?? ""
-        if Self.skipAuthSuffixes.contains(where: { path.hasSuffix($0) }) {
-            return try await client.send(request)
-        }
-        guard let token = await tokens.validToken() else {
-            throw APIError(code: 401, errorBody: Self.sessionExpiredBody)
-        }
-        var authorized = request
-        authorized.setValue("Bearer \(token.value)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await client.send(authorized)
-        guard response.statusCode == 401, !token.justRefreshed else {
-            return (data, response)
-        }
-        guard let refreshed = await tokens.refreshedToken() else {
-            throw APIError(code: 401, errorBody: Self.sessionExpiredBody)
-        }
-        var retried = request
-        retried.setValue("Bearer \(refreshed)", forHTTPHeaderField: "Authorization")
-        return try await client.send(retried)
     }
 }

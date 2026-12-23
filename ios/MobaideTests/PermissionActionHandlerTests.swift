@@ -37,6 +37,36 @@ final class PermissionActionHandlerTests: XCTestCase {
         XCTAssertEqual(presenter.failures.map { $0.body }, ["The request was already answered. Tap to open."])
     }
 
+    /// Without a pin the computer gets nothing, and the alert names both ways
+    /// in. The refusal of the app itself is enough: after a cold launch no
+    /// state is read yet. Another block does not read as an offline computer.
+    func testWithoutAccessTheAlertNamesBothWaysToGetIt() async {
+        let refused = APIError(code: 503, errorBody: SecureRequestChannel.blockedBody(.notEnrolled))
+        let bothWays = "This computer accepts only encrypted devices. "
+            + "Approve this device from a phone that this computer already accepts. "
+            + "Or run mobaide-agent devices add on the computer and scan the code."
+        let cases: [(state: SecureChannelState?, error: any Error, body: String)] = [
+            (.notEnrolled, refused, bothWays),
+            (nil, refused, bothWays),
+            (.updateComputer, refused, bothWays),
+            (.keysUnreadable, APIError(code: 503, errorBody: SecureRequestChannel.unavailableBody),
+             "This device cannot use this computer now. Tap to open."),
+            (nil, APIError(code: 503, errorBody: #"{"detail":"Agent is offline"}"#),
+             "Your computer is offline. Tap to open."),
+        ]
+        for (state, error, body) in cases {
+            let presenter = RecordingPermissionPresenter(shown: ["sess-42": "r:3:a1b2c3"])
+            let handler = PermissionActionHandler(
+                send: { _ in throw error }, presenter: presenter, secureBlock: { _ in state }
+            )
+
+            await handler.handle(action)
+
+            XCTAssertTrue(presenter.removed.isEmpty)
+            XCTAssertEqual(presenter.failures.map { $0.body }, [body], "\(String(describing: state)) \(error)")
+        }
+    }
+
     func testAnOutcomeLeavesTheAlertOfTheNextRequestAlone() async {
         // The agent raises the next request's alert while it answers this one.
         let outcomes: [(name: String, error: (any Error)?)] = [

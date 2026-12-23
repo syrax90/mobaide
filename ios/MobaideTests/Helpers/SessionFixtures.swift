@@ -190,7 +190,7 @@ final class RecordingAgentStatusApplier: AgentStatusApplying, @unchecked Sendabl
     var refreshCount: Int { lock.withLock { refreshCountStorage } }
     var clearCount: Int { lock.withLock { clearCountStorage } }
 
-    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?, strictMode: Bool?) async {
+    func updateAgentOnline(agentId: String, online: Bool, protocolVersion: Int?) async {
         lock.withLock { updatesStorage.append((agentId, online, protocolVersion)) }
     }
 
@@ -243,13 +243,11 @@ final class RecordingShortcutSync: ShortcutSyncApplying, @unchecked Sendable {
     private let lock = NSLock()
     private var upsertsStorage: [ShortcutDto] = []
     private var deletesStorage: [String] = []
-    private var purgesStorage: [String] = []
     private var refreshCountStorage = 0
     private var clearCountStorage = 0
 
     var upserts: [ShortcutDto] { lock.withLock { upsertsStorage } }
     var deletes: [String] { lock.withLock { deletesStorage } }
-    var purges: [String] { lock.withLock { purgesStorage } }
     var refreshCount: Int { lock.withLock { refreshCountStorage } }
     var clearCount: Int { lock.withLock { clearCountStorage } }
 
@@ -261,10 +259,6 @@ final class RecordingShortcutSync: ShortcutSyncApplying, @unchecked Sendable {
         lock.withLock { deletesStorage.append(shortcutId) }
     }
 
-    func purgeKind(_ kind: String) async {
-        lock.withLock { purgesStorage.append(kind) }
-    }
-
     func refreshShortcuts() async throws {
         lock.withLock { refreshCountStorage += 1 }
     }
@@ -274,33 +268,15 @@ final class RecordingShortcutSync: ShortcutSyncApplying, @unchecked Sendable {
     }
 }
 
-final class RecordingCustomTypeSync: CustomTypeSyncApplying, @unchecked Sendable {
+final class RecordingModeOrderSync: ModeOrderSyncApplying, @unchecked Sendable {
     private let lock = NSLock()
-    private var upsertsStorage: [CustomAgentTypeDto] = []
-    private var deletesStorage: [String] = []
-    private var refreshCountStorage = 0
     private var clearCountStorage = 0
     private var modeOrdersStorage: [SessionModeOrderDto] = []
     private var modeOrderRefreshCountStorage = 0
 
-    var upserts: [CustomAgentTypeDto] { lock.withLock { upsertsStorage } }
-    var deletes: [String] { lock.withLock { deletesStorage } }
-    var refreshCount: Int { lock.withLock { refreshCountStorage } }
     var clearCount: Int { lock.withLock { clearCountStorage } }
     var modeOrders: [SessionModeOrderDto] { lock.withLock { modeOrdersStorage } }
     var modeOrderRefreshCount: Int { lock.withLock { modeOrderRefreshCountStorage } }
-
-    func applyUpserted(_ type: CustomAgentTypeDto) async {
-        lock.withLock { upsertsStorage.append(type) }
-    }
-
-    func applyDeleted(typeId: String) async {
-        lock.withLock { deletesStorage.append(typeId) }
-    }
-
-    func refreshCustomTypes() async throws {
-        lock.withLock { refreshCountStorage += 1 }
-    }
 
     func applyModeOrder(_ order: SessionModeOrderDto) async {
         lock.withLock { modeOrdersStorage.append(order) }

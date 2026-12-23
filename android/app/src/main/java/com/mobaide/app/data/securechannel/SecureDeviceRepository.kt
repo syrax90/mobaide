@@ -86,18 +86,17 @@ class SecureDeviceRepository(
         putSettings(agentId, buildJsonObject { put("refuse_browsers", refuse) }) { it.copy(refuse_browsers = refuse) }
 
     /**
-     * Turns strict mode on or off, and with [refuseBrowsers] refuses browsers
-     * in the same order. Not queued, like the browser setting. Null when it
-     * worked. Send it only to an agent whose list has `strict_mode`: an older
-     * agent refuses a body without `refuse_browsers`.
+     * Turns strict mode on; only the computer turns it off. Not queued; null
+     * when it worked. Send it only to an agent whose list has `strict_mode`:
+     * an older agent refuses a body without `refuse_browsers`.
      */
-    suspend fun setStrictMode(agentId: String, strict: Boolean, refuseBrowsers: Boolean = false): String? {
+    suspend fun turnOnStrictMode(agentId: String, refuseBrowsers: Boolean = false): String? {
         val body = buildJsonObject {
-            put("strict_mode", strict)
+            put("strict_mode", true)
             if (refuseBrowsers) put("refuse_browsers", true)
         }
         return putSettings(agentId, body) {
-            it.copy(strict_mode = strict, refuse_browsers = refuseBrowsers || it.refuse_browsers)
+            it.copy(strict_mode = true, refuse_browsers = refuseBrowsers || it.refuse_browsers)
         }
     }
 

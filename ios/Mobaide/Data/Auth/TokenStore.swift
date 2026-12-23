@@ -66,15 +66,6 @@ struct TokenStore: Sendable {
 
     func getDeviceId() -> String? { keychain.string(forKey: Self.keyDeviceId) }
 
-    /// Base URL agent-scoped REST calls should use: the relay's
-    /// `/proxy/{agentId}` prefix.
-    func getEffectiveBaseUrl() -> String? {
-        RelayRouting.agentRESTBaseURL(
-            relayServerURL: getRelayServerUrl(),
-            agentId: getAgentId()
-        )
-    }
-
     /// Identity for per-agent local preference buckets (Android
     /// `agentScopeKey`).
     func getAgentScopeKey() -> String? {

@@ -25,7 +25,6 @@ export const queryKeys = {
   devices: () => ['devices'] as const,
   agents: () => ['agents'] as const,
   templates: () => ['templates'] as const,
-  customAgentTypes: () => ['custom-agent-types'] as const,
   /** The account's order of the create-session mode picker's cards. */
   sessionModeOrder: () => ['session-mode-order'] as const,
   /**
@@ -33,14 +32,6 @@ export const queryKeys = {
    * limits, today's use, and the per-agent engine choices.
    */
   cloudVoice: () => ['cloud-voice'] as const,
-  /**
-   * One in-flight device-code pairing request.
-   *
-   * Polled rather than pushed: pairing is a short foreground handshake with no
-   * entity behind it to carry a `*.changed` event, and the poll stops as soon
-   * as the request settles.
-   */
-  devicePairing: (requestId: string) => ['device-pairing', requestId] as const,
   /** The relay's signing fingerprint and this account's recorded pin. */
   trustPin: () => ['trust-pin'] as const,
 

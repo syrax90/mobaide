@@ -1,4 +1,9 @@
-import { agentEncryption, type EncryptionFacts, type EncryptionSubject } from './encryptionState';
+import {
+  agentEncryption,
+  supportsSecureChannel,
+  type EncryptionFacts,
+  type EncryptionSubject,
+} from './encryptionState';
 
 export interface PromptSubject extends EncryptionSubject {
   name: string;
@@ -7,17 +12,14 @@ export interface PromptSubject extends EncryptionSubject {
 export interface EnrolmentCandidate {
   agentId: string;
   name: string;
-  /** The computer refuses this device (strict mode), rather than taking it without encryption. */
-  strict: boolean;
 }
 
 /**
  * The computers that the prompt of a device without a key names (PROTOCOL.md
  * "Secure channel client rules"), in the order of the list: no pin under any
- * account of this device, and the computer can use the secure channel or is
- * in strict mode. None while the keys of the account are not loaded or
- * cannot be read, and none that this device holds an approval for or that
- * the user was asked about already.
+ * account of this device, and a version that can use the secure channel. None
+ * while the keys of the account are not loaded or cannot be read, and none that
+ * this device holds an approval for or that the user was asked about already.
  */
 export function enrolmentCandidates(
   agents: readonly PromptSubject[],
@@ -34,25 +36,23 @@ export function enrolmentCandidates(
     if (facts.approvalTickets?.has(agentId) === true || facts.approvalPending?.has(agentId) === true) {
       continue;
     }
-    const state = agentEncryption(agent, facts);
-    if (state.kind === 'canSecure') candidates.push({ agentId, name: agent.name, strict: false });
-    else if (state.kind === 'strictRequired') candidates.push({ agentId, name: agent.name, strict: true });
+    // A computer that never connected has no version yet: it waits for the next prompt.
+    if (!supportsSecureChannel(agent.agentProtocolVersion)) continue;
+    if (agentEncryption(agent, facts).kind === 'notEnrolled') {
+      candidates.push({ agentId, name: agent.name });
+    }
   }
   return candidates;
 }
 
 /**
- * The computers of an open prompt, each in its group of now: a mode change
- * while the prompt is open moves the computer to the other group. One that
- * left the candidates, for example enrolled in another tab, leaves the prompt.
+ * The computers of an open prompt that still need it. One that left the
+ * candidates, for example enrolled in another tab, leaves the prompt.
  */
-export function regroupCandidates(
+export function remainingCandidates(
   shown: readonly EnrolmentCandidate[],
   current: readonly EnrolmentCandidate[],
 ): EnrolmentCandidate[] {
-  const strictNow = new Map(current.map((candidate) => [candidate.agentId, candidate.strict]));
-  return shown.flatMap((candidate) => {
-    const strict = strictNow.get(candidate.agentId);
-    return strict === undefined ? [] : [{ ...candidate, strict }];
-  });
+  const now = new Set(current.map((candidate) => candidate.agentId));
+  return shown.filter((candidate) => now.has(candidate.agentId));
 }

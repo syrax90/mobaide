@@ -11,7 +11,7 @@ legacy `mobaide-agent pair --id ... --token ...` invocation.
 - [Trust-On-First-Scan (TOFS) on the mobile](#trust-on-first-scan-tofs-on-the-mobile)
 - [Re-pair semantics](#re-pair-semantics)
 - [Operator runbook](#operator-runbook)
-- [Device-code pairing (the reversed direction)](#device-code-pairing-the-reversed-direction)
+- [Device-code pairing (older apps and agents only)](#device-code-pairing-older-apps-and-agents-only)
 - [Server-side configuration](#server-side-configuration)
 - [Multi-worker deployments](#multi-worker-deployments)
 - [Troubleshooting](#troubleshooting)
@@ -132,7 +132,7 @@ proto-v8 adds a second code version for the secure channel. It appends the agent
 - `devices add` prints the QR, the text line and the `/pair#` link, as above. An enrolment code lives 10 minutes.
 - Under a `MOBA2` code, the agent also prints: "If the app says this is not a Mobaide pairing code, update the app." An app from before proto-v8 says "Scanned QR is not a Mobaide pairing code".
 - A `MOBA2` code holds a secret. The agent service never writes it to its log: the log says that a code is ready, and `mobaide-agent show-qr` shows it.
-- Android and iOS read a code by scanning, or from a paste box. The web client reads it from the paste box or the link.
+- Android and iOS read a code by scanning first; a paste box takes the same code or the link. The web client reads it from the paste box or the link. There is no other way to add a computer: no app creates agent credentials by hand.
 
 ### Approval code (`MOBAE`)
 
@@ -274,10 +274,10 @@ mobaide-agent re-pair --fresh
 
 Set `MOBAIDE_AGENT_SKIP_INSTALL_QR=1` before running the installer (or `$env:MOBAIDE_AGENT_SKIP_INSTALL_QR = "1"` on PowerShell) to suppress the install-time render. The boot-time autorun still produces a QR on the next service start.
 
-## Device-code pairing (the reversed direction)
+## Device-code pairing (older apps and agents only)
 
 > [!IMPORTANT]
-> An agent of protocol version 9 does not take a typed code. `mobaide-agent pair <code>` pairs nothing, sends nothing to the relay, names `mobaide-agent show-qr` and exits 2. The reason: a typed code carries no key of the computer, so the relay could put itself in the middle. Use the QR code or the [pairing link](#printed-pairing-link-webcam-less-pairing). This section describes the relay routes and the agents of version 8, which still use them.
+> No app of protocol version 9 shows a code to type, and an agent of protocol version 9 does not take one. `mobaide-agent pair <code>` pairs nothing, sends nothing to the relay, names `mobaide-agent show-qr` and exits 2. The reason: a typed code carries no key of the computer, so the relay could put itself in the middle. Use the QR code or the [pairing link](#printed-pairing-link-webcam-less-pairing). This section describes the relay routes, which apps and agents of version 8 still use.
 
 The QR direction needs a camera pointed at the agent's terminal, which fails on an SSH jump host, a VM console, or any machine whose screen the phone cannot see. The device-code direction inverts the flow so nothing has to travel *off* the agent host — the operator only types eight characters *into* it.
 
@@ -423,7 +423,7 @@ The device-code direction makes this worse. A QR claim's dropped push is recover
 | Symptom | Likely cause | Action |
 |---|---|---|
 | `pair-qr` returns 503 | Server lacks `MANIFEST_SIGNING_PUBLIC_KEY` or `RELAY_PAIRING_PRIVATE_KEY` | Set the missing env var on the relay; restart |
-| `mobaide-agent pair` exits 2 ("pairing with a typed code is removed") | The app shows a code to type. An agent of version 9 does not take one | Run `mobaide-agent show-qr` and scan the QR code, or open the pairing link |
+| `mobaide-agent pair` exits 2 ("pairing with a typed code is removed") | An app of version 8 shows a code to type. An agent of version 9 does not take one | Run `mobaide-agent show-qr` and scan the QR code, or open the pairing link |
 | `show-qr` or `pair-qr` exits 8 | The secure channel keys of the computer are not usable | Run `mobaide-agent key replace`. Every device must then scan a code again |
 | `pair-qr` exits 7 ("no relay pairing key") | The signed release data names no relay pairing key, or the agent could not fetch it | Check the relay is reachable and run the Mobaide installer again to get a current agent |
 | `pair-qr` returns 4 ("trust key not pinned") | The install did not pin the key (`<prefix>/trust/central_server.pub` is missing) | Run the Mobaide installer again |
@@ -440,7 +440,7 @@ Entries too long for a table cell:
 
 - **HTTP 403 (Cloudflare error 1010) on `pair-qr`.** Cloudflare Bot Fight Mode blocked the default `Python-urllib` User-Agent. Agent v0.1.3+ sends `User-Agent: mobaide-agent/<version>`, which passes default Bot Fight Mode; older agents must be upgraded. With Super Bot Fight Mode and JA3/JA4 "Block", add a Cloudflare WAF Skip rule: `(http.user_agent wildcard "mobaide-agent/*") and (http.request.uri.path starts_with "/api/")`.
 - **`show-qr` exits 9 ("still paired with the credentials it started with").** The agent on the host booted before `re-pair` blanked `.env`, so it is still paired and no pairing monitor is waiting on any QR. Run `mobaide-agent re-pair` again from a terminal outside Mobaide (its restart also stops any agent process left from the install). On Windows, re-run the installer once to get the supervisor that ends its whole process tree (before it, `schtasks /End` killed only the supervisor, the orphaned agent kept the port, and the restarted one exited).
-- **Browser sits on "waiting for a machine to enter the code" until the code expires.** Causes: the agent is of protocol version 9 and takes no typed code (use `mobaide-agent show-qr`); nothing redeemed the code; the operator has not answered the agent's `y/N` prompt yet (expected — the request stays `pending` until answered); or the relay runs multiple workers and the confirm landed on a worker without the agent's WS. Check the command actually ran on the agent host and that the relay is single-worker (see "Multi-worker deployments"). All three clients bound this screen with the deadline the relay reported, so it ends in an expiry message even if the poll fails.
+- **An app of version 8 sits on "waiting for a machine to enter the code" until the code expires.** Causes: the agent is of protocol version 9 and takes no typed code (use `mobaide-agent show-qr`); nothing redeemed the code; the operator has not answered the agent's `y/N` prompt yet (expected — the request stays `pending` until answered); or the relay runs multiple workers and the confirm landed on a worker without the agent's WS. Check the command actually ran on the agent host and that the relay is single-worker (see "Multi-worker deployments"). The clients bound this screen with the deadline the relay reported, so it ends in an expiry message even if the poll fails.
 - **QR scan succeeded but the client shows "Waiting for agent…", then after 60 s "Agent not online yet"** (not an error — the claim already succeeded; "Keep waiting" restarts the wait). The agent relay client did not come online in time: the agent process crashed after writing `.env`, a Windows service build older than v0.1.11 hit a `cp1252`/`cp437` `UnicodeEncodeError` in the QR render, or a `relay_url` scheme mismatch made the agent discard its own credentials. Check that the agent service is running, or run `mobaide-agent show-qr` there to restart pairing; upgrade Windows service builds below v0.1.11.
 - **Scan succeeded, the client shows "Agent not online yet", and the agent log shows `pairing_monitor.ws_failed … signature verification failed`.** The agent does not trust the key that signed its credentials. The relay signs them with `RELAY_PAIRING_PRIVATE_KEY`, and an agent older than 0.3.38 trusts only the release key. A paired agent updates itself, but an agent that was never paired has no updater, so an old install that waited unpaired since before 0.3.38 can no longer pair. Run the Mobaide installer again on that computer and scan the new QR. Each failed scan leaves an agent in the account that never comes online: remove it in the app. A relay rolled back to a release that signs with the release key causes the same symptom for current agents (see [Rollback](deployment.md#rollback)).
 - **QR scan succeeded (mobile shows "Paired") but the agent stays offline / `pairing_pending: true` persists.** Upgrade to v0.1.9+; older agents lost the post-pairing restart (no-op `sudo -n systemctl restart`, or `sys.exit(75)` before credentials were flushed), and Windows service builds v0.1.7–v0.1.8 dropped all log output (v0.1.9+ captures stdout to `<prefix>\logsgent.out.log`). On older Linux/macOS installs, manually run `sudo systemctl restart mobaide-agent` or `launchctl unload … && launchctl load …` once after the initial pairing scan.

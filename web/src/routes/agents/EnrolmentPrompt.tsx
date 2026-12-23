@@ -9,7 +9,7 @@ import { ENROLMENT_PROMPT_COPY } from '../../securechannel/encryptionCopy';
 import { useEncryptionFacts } from '../../securechannel/encryptionState';
 import {
   enrolmentCandidates,
-  regroupCandidates,
+  remainingCandidates,
   type EnrolmentCandidate,
 } from '../../securechannel/enrolmentPrompt';
 import { markAgentsAsked, readAskedAgents } from '../../securechannel/runtime';
@@ -80,7 +80,7 @@ export function EnrolmentPrompt() {
     () => (agents.data === undefined ? [] : enrolmentCandidates(agents.data, facts, askedIds)),
     [agents.data, facts, askedIds],
   );
-  const named = prompt === null ? [] : regroupCandidates(prompt.candidates, candidates);
+  const named = prompt === null ? [] : remainingCandidates(prompt.candidates, candidates);
   // A prompt of another account or with no computer left is over; one that waits off a home screen
   // shows again there.
   const pending = prompt !== null && prompt.userId === userId && named.length > 0 ? prompt : null;
@@ -132,9 +132,6 @@ export function EnrolmentPrompt() {
     else if (next === 'code') void navigate(SECURE_PATH);
   };
 
-  const notEncrypted = named.filter((candidate) => !candidate.strict);
-  const refusing = named.filter((candidate) => candidate.strict);
-
   return (
     <>
       {shown !== null && (
@@ -145,18 +142,8 @@ export function EnrolmentPrompt() {
           }}
         >
           <h2 id={titleId}>{ENROLMENT_PROMPT_COPY.title}</h2>
-          {notEncrypted.length > 0 && (
-            <div>
-              <p>{ENROLMENT_PROMPT_COPY.notEncryptedIntro}</p>
-              <CandidateList candidates={notEncrypted} />
-            </div>
-          )}
-          {refusing.length > 0 && (
-            <div>
-              <p>{ENROLMENT_PROMPT_COPY.strictIntro}</p>
-              <CandidateList candidates={refusing} />
-            </div>
-          )}
+          <p>{ENROLMENT_PROMPT_COPY.intro}</p>
+          <CandidateList candidates={named} />
           <p className="page-note">{ENROLMENT_PROMPT_COPY.hint}</p>
           <div className="button-row">
             <button

@@ -1,6 +1,5 @@
 package com.mobaide.app.ui.agents
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,12 +18,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
@@ -88,8 +84,8 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.mobaide.app.ui.securechannel.DeviceApprovalHost
 import com.mobaide.app.ui.securechannel.DeviceApprovalViewModel
+import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import com.mobaide.app.ui.securechannel.SecureStepsDialog
-import com.mobaide.app.ui.common.CopyableCodeBlock
 import com.mobaide.app.ui.common.GraceBannerSection
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -149,14 +145,12 @@ fun AgentListScreen(
 
     BlockEnrolmentPrompt(
         active = uiState.qrPairing != QrPairingState.Idle ||
-            uiState.deviceCodePairing != DeviceCodePairingState.Idle ||
             uiState.enrol != EnrolDialogState.Hidden ||
             uiState.isScannerLaunching ||
             secureSteps != null ||
             showPasteBox ||
-            uiState.addDialogState != AddAgentDialogState.Hidden ||
-            uiState.reRegisterDialogState != ReRegisterDialogState.Hidden ||
-            uiState.deleteConfirmAgent != null ||
+            uiState.pairAgainAgent != null ||
+            uiState.removal != null ||
             uiState.showInstallSheet,
     )
 
@@ -166,10 +160,8 @@ fun AgentListScreen(
                 title = { Text("My Agents") },
                 actions = {
                     AgentListOverflowMenu(
-                        onShowInstall = viewModel::showInstallSheet,
-                        onAddManually = viewModel::showAddDialog,
-                        onPairWithCode = viewModel::startDeviceCodePairing,
                         onPasteCode = { showPasteBox = true },
+                        onShowInstall = viewModel::showInstallSheet,
                     )
                     PixelIconButton(Icons.Default.Settings, "Settings", onClick = onSettingsClick)
                 },
@@ -198,8 +190,6 @@ fun AgentListScreen(
                     EmptyAgentsState(
                         onShowInstallClick = viewModel::showInstallSheet,
                         onScanClick = viewModel::onScanQrClicked,
-                        onPairWithCodeClick = viewModel::startDeviceCodePairing,
-                        onAddManuallyClick = viewModel::showAddDialog,
                         onPasteCodeClick = { showPasteBox = true },
                     )
                 } else {
@@ -218,14 +208,15 @@ fun AgentListScreen(
                                 isConnecting = uiState.isConnecting,
                                 onClick = { viewModel.connectToAgent(agent) },
                                 onSettings = { viewModel.openAgentSettings(agent) },
-                                onReRegister = { viewModel.showReRegisterDialog(agent) },
-                                onDelete = { viewModel.showDeleteConfirm(agent) },
+                                onPairAgain = { viewModel.showPairAgain(agent) },
+                                onDelete = { viewModel.askRemove(agent) },
                                 security = uiState.security.takeIf { it.ready }?.stateOf(
                                     agent.agent_id,
                                     agent.agent_protocol_version,
                                     agent.online,
                                 ),
                                 onSecure = { state -> secureSteps = state },
+                                onGetApproval = onGetApproval,
                                 onRetryKeys = viewModel::retryKeys,
                             )
                         }
@@ -244,25 +235,26 @@ fun AgentListScreen(
         }
     }
 
-    AddAgentDialog(
-        state = uiState.addDialogState,
-        onCreateAgent = viewModel::createAgent,
-        onDismiss = viewModel::dismissAddDialog,
-    )
-
-    ReRegisterDialog(
-        state = uiState.reRegisterDialogState,
-        onConfirm = viewModel::confirmReRegister,
-        onDismiss = viewModel::dismissReRegisterDialog,
-    )
-
-    uiState.deleteConfirmAgent?.let { agent ->
-        DeleteAgentDialog(
+    uiState.pairAgainAgent?.let { agent ->
+        PairAgainDialog(
             agentName = agent.name,
-            online = agent.online,
-            supportsUninstall = agent.supports_uninstall,
-            onConfirm = { uninstall -> viewModel.confirmDelete(agent.agent_id, uninstall) },
-            onDismiss = viewModel::dismissDeleteConfirm,
+            onScan = {
+                viewModel.dismissPairAgain()
+                viewModel.onScanQrClicked()
+            },
+            onPaste = {
+                viewModel.dismissPairAgain()
+                showPasteBox = true
+            },
+            onDismiss = viewModel::dismissPairAgain,
+        )
+    }
+
+    uiState.removal?.let { removal ->
+        RemoveAgentDialog(
+            state = removal.against(uiState.agents),
+            onConfirm = viewModel::confirmRemove,
+            onDismiss = viewModel::dismissRemove,
         )
     }
 
@@ -271,12 +263,14 @@ fun AgentListScreen(
         onConfirm = viewModel::confirmQrClaim,
         onKeepWaiting = viewModel::keepWaiting,
         onDismiss = viewModel::dismissQrPairing,
-    )
-
-    DeviceCodePairingDialogs(
-        state = uiState.deviceCodePairing,
-        onConfirm = viewModel::confirmDeviceCode,
-        onDismiss = viewModel::dismissDeviceCodePairing,
+        blockOf = { agentId ->
+            val version = uiState.agents.firstOrNull { it.agent_id == agentId }?.agent_protocol_version
+            uiState.security.takeIf { it.ready }?.stateOf(agentId, version)?.takeIf { it.isBlocking }
+        },
+        onSecure = { state ->
+            viewModel.dismissQrPairing()
+            secureSteps = state
+        },
     )
 
     secureSteps?.let { state ->
@@ -341,10 +335,8 @@ internal fun ScanQrFab(onClick: () -> Unit) {
 /** `internal` (vs the screen file's usual `private`) so `AgentListScreenTest` can compose it directly. */
 @Composable
 internal fun AgentListOverflowMenu(
+    onPasteCode: () -> Unit,
     onShowInstall: () -> Unit,
-    onAddManually: () -> Unit,
-    onPairWithCode: () -> Unit,
-    onPasteCode: (() -> Unit)? = null,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Box {
@@ -353,32 +345,19 @@ internal fun AgentListOverflowMenu(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
         ) {
-            // Above "show install commands" because it is the path that works
-            // when the agent host's screen is not somewhere a camera can see —
-            // an SSH session, a VM console, a machine in another room.
+            // The path that works when the host's screen is not somewhere a
+            // camera can see it: an SSH session, a VM console, another room.
             DropdownMenuItem(
-                text = { Text("Pair with a code") },
+                text = { Text(PASTE_CODE_ACTION) },
                 onClick = {
                     menuExpanded = false
-                    onPairWithCode()
+                    onPasteCode()
                 },
                 leadingIcon = {
-                    Icon(Icons.Default.Keyboard, contentDescription = null)
+                    Icon(Icons.Default.ContentPaste, contentDescription = null)
                 },
+                modifier = Modifier.testTag("agent_list_paste_code"),
             )
-            if (onPasteCode != null) {
-                DropdownMenuItem(
-                    text = { Text(PASTE_CODE_ACTION) },
-                    onClick = {
-                        menuExpanded = false
-                        onPasteCode()
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Default.ContentPaste, contentDescription = null)
-                    },
-                    modifier = Modifier.testTag("agent_list_paste_code"),
-                )
-            }
             DropdownMenuItem(
                 text = { Text("Show install commands") },
                 onClick = {
@@ -387,16 +366,6 @@ internal fun AgentListOverflowMenu(
                 },
                 leadingIcon = {
                     Icon(Icons.Default.Terminal, contentDescription = null)
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Add manually...") },
-                onClick = {
-                    menuExpanded = false
-                    onAddManually()
-                },
-                leadingIcon = {
-                    Icon(Icons.Default.Add, contentDescription = null)
                 },
             )
         }
@@ -408,9 +377,7 @@ internal fun AgentListOverflowMenu(
 internal fun EmptyAgentsState(
     onShowInstallClick: () -> Unit,
     onScanClick: () -> Unit,
-    onPairWithCodeClick: () -> Unit,
-    onAddManuallyClick: () -> Unit,
-    onPasteCodeClick: (() -> Unit)? = null,
+    onPasteCodeClick: () -> Unit,
 ) {
     // Centered while it fits, scrollable once it does not: in landscape, at
     // large font scales, or under the grace banner the two steps plus their
@@ -492,168 +459,10 @@ internal fun EmptyAgentsState(
             }
             // The path that works when the host's screen is not somewhere a
             // camera can see it — an SSH session, a VM console, another room.
-            PixelTextButton(onClick = onPairWithCodeClick) {
-                Text("Pair with a code instead")
-            }
-            if (onPasteCodeClick != null) {
-                PixelTextButton(onClick = onPasteCodeClick) {
-                    Text(PASTE_CODE_INSTEAD)
-                }
-            }
-            PixelTextButton(onClick = onAddManuallyClick) {
-                Text("Add manually instead")
+            PixelTextButton(onClick = onPasteCodeClick) {
+                Text(PASTE_CODE_INSTEAD)
             }
         }
-    }
-}
-
-/**
- * Dialogs for the reversed direction.
- *
- * There is no "waiting for the agent to come online" case here — the flow
- * hands that shared tail to [QrPairingDialogs] once the confirm lands.
- */
-@Composable
-internal fun DeviceCodePairingDialogs(
-    state: DeviceCodePairingState,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    when (state) {
-        DeviceCodePairingState.Idle -> Unit
-        DeviceCodePairingState.Minting -> PixelAlertDialog(
-            onDismissRequest = {},
-            title = { Text("Getting a code…") },
-            text = {
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PixelBlinkCursor()
-                }
-            },
-            confirmButton = {},
-        )
-        is DeviceCodePairingState.WaitingForHost -> PixelAlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("Add an agent") },
-            text = {
-                Column {
-                    Text("On the computer you want to pair, run:")
-                    Spacer(modifier = Modifier.size(8.dp))
-                    CopyableCodeBlock(
-                        label = "Pairing command",
-                        code = state.command,
-                        modifier = Modifier.testTag("device-code-command"),
-                    )
-                    Spacer(modifier = Modifier.size(12.dp))
-                    Text(
-                        "The code is ${state.code} if you would rather type it " +
-                            "yourself. The agent will name this account and ask you " +
-                            "to confirm before it pairs — only enter it on a machine " +
-                            "you own.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.size(12.dp))
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PixelBlinkCursor()
-                    }
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text(
-                        "Waiting for a machine to enter the code…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                PixelTextButton(onClick = onDismiss) { Text("Cancel") }
-            },
-        )
-        is DeviceCodePairingState.Confirming -> PixelAlertDialog(
-            onDismissRequest = onDismiss,
-            title = {
-                Text(
-                    if (state.repairAgentName == null) {
-                        "Is this your machine?"
-                    } else {
-                        "Move '${state.repairAgentName}' to this machine?"
-                    }
-                )
-            },
-            text = {
-                Column {
-                    Text(
-                        state.hostname,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    state.os?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Spacer(modifier = Modifier.size(12.dp))
-                    // The name above is whatever the machine that entered the
-                    // code reported, over an endpoint that authenticates
-                    // nobody — it helps a user recognise their own host and
-                    // proves nothing by itself.
-                    Text(
-                        "A machine calling itself ${state.hostname} entered your " +
-                            "code. If that is not the computer you just typed it " +
-                            "into, do not continue.",
-                    )
-                    state.repairAgentName?.let { name ->
-                        Spacer(modifier = Modifier.size(12.dp))
-                        Text(
-                            "That machine reported it is already '$name'. Continuing " +
-                                "rotates that agent's credentials onto it — if the " +
-                                "real '$name' is a different computer, that one goes " +
-                                "offline.",
-                        )
-                    }
-                    state.blockedReason?.let {
-                        Spacer(modifier = Modifier.size(12.dp))
-                        Text(
-                            it.message,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                PixelTextButton(
-                    onClick = onConfirm,
-                    enabled = state.blockedReason == null,
-                ) { Text("Pair this machine") }
-            },
-            dismissButton = {
-                PixelTextButton(onClick = onDismiss) { Text("Cancel") }
-            },
-        )
-        is DeviceCodePairingState.Claiming -> PixelAlertDialog(
-            onDismissRequest = {},
-            title = { Text("Pairing…") },
-            text = {
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PixelBlinkCursor()
-                }
-            },
-            confirmButton = {},
-        )
-        is DeviceCodePairingState.Error -> PixelAlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("Pairing failed") },
-            text = { Text(state.message) },
-            confirmButton = {
-                PixelButton(onClick = onDismiss) { Text("Close") }
-            },
-        )
     }
 }
 
@@ -663,6 +472,9 @@ private fun QrPairingDialogs(
     onConfirm: () -> Unit,
     onKeepWaiting: () -> Unit,
     onDismiss: () -> Unit,
+    /** The state that keeps this device out of an agent, or null. */
+    blockOf: (agentId: String) -> AgentSecurityState?,
+    onSecure: (AgentSecurityState) -> Unit,
 ) {
     when (state) {
         QrPairingState.Idle -> Unit
@@ -673,7 +485,7 @@ private fun QrPairingDialogs(
                 Text(
                     "Relay: ${state.payload.relayUrl}\n" +
                     "Pairing code: ${state.payload.nonce.take(8)}…\n" +
-                    "Expires at unix ${state.payload.expUnix}.",
+                    "Expires ${expiresInMessage(state.payload.expUnix, System.currentTimeMillis() / 1000)}.",
                 )
             },
             confirmButton = {
@@ -749,19 +561,41 @@ private fun QrPairingDialogs(
                 PixelTextButton(onClick = onDismiss) { Text("Close") }
             },
         )
-        is QrPairingState.Success -> PixelAlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("Paired") },
-            text = {
-                Text(
-                    "Agent ${state.friendlyName} (${state.agentId}) " +
-                    "has been paired to your account.",
-                )
-            },
-            confirmButton = {
-                PixelTextButton(onClick = onDismiss) { Text("OK") }
-            },
-        )
+        is QrPairingState.Success -> when (val block = blockOf(state.agentId)) {
+            null -> PixelAlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("Paired") },
+                text = {
+                    Text(
+                        "Agent ${state.friendlyName} (${state.agentId}) " +
+                            "has been paired to your account.",
+                    )
+                },
+                confirmButton = {
+                    PixelTextButton(onClick = onDismiss) { Text("OK") }
+                },
+            )
+            // A code with no agent key pairs the computer, and enrols no device.
+            AgentSecurityState.UpdateComputer -> PixelAlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("Paired") },
+                text = { Text(SecureChannelCopy.pairedNotEnrolled(SecureChannelCopy.UPDATE_COMPUTER)) },
+                confirmButton = {
+                    PixelTextButton(onClick = onDismiss) { Text("OK") }
+                },
+            )
+            else -> PixelAlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("Paired") },
+                text = { Text(SecureChannelCopy.pairedNotEnrolled(SecureChannelCopy.PAIRED_SECURE_NEXT)) },
+                confirmButton = {
+                    PixelButton(text = SecureChannelCopy.SECURE_ACTION, onClick = { onSecure(block) })
+                },
+                dismissButton = {
+                    PixelTextButton(onClick = onDismiss) { Text("Close") }
+                },
+            )
+        }
         is QrPairingState.Error -> PixelAlertDialog(
             onDismissRequest = onDismiss,
             title = { Text("Pairing failed") },
@@ -780,10 +614,11 @@ private fun AgentCard(
     isConnecting: Boolean,
     onClick: () -> Unit,
     onSettings: () -> Unit,
-    onReRegister: () -> Unit,
+    onPairAgain: () -> Unit,
     onDelete: () -> Unit,
     security: AgentSecurityState?,
     onSecure: (AgentSecurityState) -> Unit,
+    onGetApproval: () -> Unit,
     onRetryKeys: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -831,6 +666,7 @@ private fun AgentCard(
                     AgentSecurityAction(
                         state = security,
                         onSecure = { onSecure(security) },
+                        onGetApproval = onGetApproval,
                         onRetryKeys = onRetryKeys,
                     )
                 }
@@ -866,10 +702,10 @@ private fun AgentCard(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Re-register") },
+                        text = { Text("Pair again") },
                         onClick = {
                             menuExpanded = false
-                            onReRegister()
+                            onPairAgain()
                         },
                         leadingIcon = {
                             Icon(Icons.Default.Refresh, contentDescription = null)
@@ -878,7 +714,7 @@ private fun AgentCard(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                "Delete",
+                                "Remove",
                                 color = MaterialTheme.colorScheme.error,
                             )
                         },

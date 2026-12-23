@@ -14,6 +14,7 @@ import com.mobaide.app.data.repository.PathSuggestionRepository
 import com.mobaide.app.data.repository.WorkspaceConflictException
 import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.repository.apiErrorDetail
+import com.mobaide.app.data.securechannel.isEncryptionRefusal
 import com.mobaide.app.ui.common.PathSuggestionsController
 import com.mobaide.app.ui.common.PathSuggestionsUi
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -143,6 +144,7 @@ class WorkspacesViewModel @Inject constructor(
                     }
                 } catch (e: Exception) {
                     _uiState.update { it.copy(isLoading = false) }
+                    if (isEncryptionRefusal(e)) return@launch
                     // The reason in the body, not the raw "HTTP 503: {json}".
                     val reason = (e as? ApiException)?.let { apiErrorDetail(it.errorBody) } ?: e.message
                     _events.tryEmit(WorkspacesUiEvent.Message("Failed to load workspaces: $reason"))

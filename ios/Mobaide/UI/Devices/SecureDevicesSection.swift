@@ -58,12 +58,6 @@ struct SecureDevicesSection: View {
             } message: { confirmation in
                 Text(strictOnMessage(confirmation))
             }
-            .alert(SecureDevicesCopy.strictOffTitle, isPresented: $model.confirmStrictOff) {
-                Button(SecureDevicesCopy.turnOff, role: .destructive) { model.turnStrictModeOffConfirmed() }
-                Button(SecureChannelCopy.cancel, role: .cancel) {}
-            } message: {
-                Text(SecureDevicesCopy.strictOffMessage(computer: model.agentName))
-            }
             .alert(SecureDevicesCopy.browserOffTitle, isPresented: $model.confirmBrowsersOff) {
                 Button(SecureDevicesCopy.turnOff, role: .destructive) { model.turnBrowsersOffConfirmed() }
                 Button(SecureChannelCopy.cancel, role: .cancel) {}
@@ -171,25 +165,52 @@ struct SecureDevicesSection: View {
         .accessibilityIdentifier("secure_devices_allow_browsers")
     }
 
+    @ViewBuilder
     private var strictRow: some View {
-        Toggle(isOn: Binding(
-            get: { model.savingStrictMode ?? model.strictMode ?? false },
-            set: { model.setStrictMode($0) }
-        )) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(SecureDevicesCopy.strictMode)
-                Text(model.checkingAccountDevices ? SecureDevicesCopy.checkingDevices : SecureDevicesCopy.strictModeHint)
-                    .font(.caption)
-                    .foregroundStyle(colors.textMuted)
+        if model.strictMode == true {
+            // Not a disabled toggle: that greys its label too, and the hint
+            // says how to turn the mode off at the computer.
+            HStack(spacing: 12) {
+                strictLabel
+                Spacer(minLength: 12)
+                PixelCheckbox(isOn: true)
+                    .opacity(0.55)
             }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
+            .accessibilityValue("On")
+            .accessibilityIdentifier("secure_devices_strict_mode")
+        } else {
+            Toggle(isOn: Binding(
+                get: { model.savingStrictMode ?? false },
+                set: { if $0 { model.askStrictMode() } }
+            )) {
+                strictLabel
+            }
+            .disabled(model.savingStrictMode != nil || model.checkingAccountDevices)
+            .padding(.vertical, 4)
+            .accessibilityIdentifier("secure_devices_strict_mode")
         }
-        .disabled(model.savingStrictMode != nil || model.checkingAccountDevices)
-        .padding(.vertical, 4)
-        .accessibilityIdentifier("secure_devices_strict_mode")
+    }
+
+    private var strictLabel: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(SecureDevicesCopy.strictMode)
+            Text(strictHint)
+                .font(.caption)
+                .foregroundStyle(colors.textMuted)
+        }
+    }
+
+    private var strictHint: String {
+        if model.checkingAccountDevices { return SecureDevicesCopy.checkingDevices }
+        guard model.strictMode == true else { return SecureDevicesCopy.strictModeHint }
+        return SecureDevicesCopy.strictModeHint + " " + SecureDevicesCopy.strictOffAtComputer
     }
 
     private func strictOnMessage(_ confirmation: SecureDevicesModel.StrictConfirmation) -> String {
         let message = SecureDevicesCopy.strictOnMessage(outsiders: confirmation.outsiders, computer: model.agentName)
+            + " " + SecureDevicesCopy.strictOffAtComputer
         guard confirmation.offersRefuseBrowsers else { return message }
         return message + " " + SecureDevicesCopy.strictOnBrowsers(enrolled: confirmation.browsersEnrolled)
     }

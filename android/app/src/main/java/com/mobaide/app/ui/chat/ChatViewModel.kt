@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -214,14 +215,17 @@ class ChatViewModel @Inject constructor(
             )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, ChatSessionHeader())
 
+    private val gitProbes = MutableStateFlow(0)
+
     /** The agent's `capabilities.git`, which gates the ⋯ menu's Git entries as on the terminal. */
     val git: StateFlow<GitCapabilities> =
-        flow {
-            emit(
-                runCatching { sessionRepository.getAgentVersion().toGitCapabilities() }
-                    .getOrDefault(GitCapabilities.NONE),
-            )
+        gitProbes.map {
+            runCatching { sessionRepository.getAgentVersion().toGitCapabilities() }
+                .getOrDefault(GitCapabilities.NONE)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GitCapabilities.NONE)
+
+    /** The computer takes this device again: the probe that it refused runs once more. */
+    fun onAccessRestored() = gitProbes.update { it + 1 }
 
     /** Focus view: the timeline folds thinking and tool calls (one setting for every chat). */
     val focusView: StateFlow<Boolean> =

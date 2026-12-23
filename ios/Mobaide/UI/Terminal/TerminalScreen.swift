@@ -93,6 +93,7 @@ private struct SessionUIResolver: View {
                 let isChat = await resolve()
                 if !Task.isCancelled { onResolved(isChat) }
             }
+            .secureChannelGate(container, title: "Session")
     }
 
     private func resolve() async -> Bool {
@@ -510,10 +511,10 @@ private struct TerminalScreenContent: View {
             panel.setOpen(open)
             if open { model.dismissSoftKeyboard() }
         }
-        .task {
+        .task(id: appContainer?.secureChannelStatus.accessEpoch) {
             gitCapabilities = (try? await agentAPI.getAgentVersion())?.gitCapabilities ?? .none
         }
-        .task {
+        .task(id: appContainer?.secureChannelStatus.accessEpoch) {
             // The transcript goes into the composer for review, never sent.
             voice.onTranscript = { [model] text in model.insertTranscript(text) }
             voice.onNotice = { [model] text in model.terminalMessage = ToastMessage(text: text, tone: .warning) }
@@ -556,7 +557,7 @@ private struct TerminalScreenContent: View {
         // Only reachable for a custom-kind session whose row predates the
         // `kind_label` snapshot; the registry is the label's second chance.
         .task {
-            try? await customAgentTypesRepository.refreshCustomTypes()
+            try? await customAgentTypesRepository.refreshAgentTypes()
             for await types in customAgentTypesRepository.types() {
                 customTypeNames = Self.typeNames(types)
             }
@@ -607,10 +608,10 @@ private struct TerminalScreenContent: View {
         case .live:
             EmptyView()
         case .reconnecting:
-            // A computer that accepts only encrypted devices gets the full
+            // A computer that this device has no access to gets the full
             // notice in place of the chip, whose text is its first line.
-            if let appContainer, appContainer.connectedAgentSecureBlock == .encryptedOnly {
-                SecureChannelBlockBanner(container: appContainer, only: { $0 == .encryptedOnly })
+            if let appContainer, appContainer.connectedAgentSecureBlock?.hasSessionNotice == true {
+                SecureChannelBlockBanner(container: appContainer, only: { $0.hasSessionNotice })
             } else {
                 overlayChip(appContainer?.reconnectingText() ?? "Reconnecting…")
             }

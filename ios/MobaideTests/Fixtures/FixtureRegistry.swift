@@ -43,9 +43,6 @@ enum FixtureRegistry {
         "AgentSummaryResponse": runner(AgentSummaryResponse.self),
         "AgentOrderRequest": runner(AgentOrderRequest.self),
         "AgentOrderUpdatedPayload": runner(AgentOrderUpdatedPayload.self),
-        "CreateAgentRequest": runner(CreateAgentRequest.self),
-        "CreateAgentResponse": runner(CreateAgentResponse.self),
-        "ReRegisterAgentResponse": runner(ReRegisterAgentResponse.self),
         "MobileTokenResponse": runner(MobileTokenResponse.self),
         "MobileTokenRequest": runner(MobileTokenRequest.self),
         // AgentSettingsDto.swift
@@ -121,7 +118,6 @@ enum FixtureRegistry {
         "CustomAgentTypeDto": runner(CustomAgentTypeDto.self),
         "CreateCustomAgentTypeRequest": runner(CreateCustomAgentTypeRequest.self),
         "UpdateCustomAgentTypeRequest": runner(UpdateCustomAgentTypeRequest.self),
-        "CustomTypeDeletedPayload": runner(CustomTypeDeletedPayload.self),
         "CustomAgentTypesResponse": runner(CustomAgentTypesResponse.self),
         "SessionModeOrderDto": runner(SessionModeOrderDto.self),
         "UpdateSessionModeOrderRequest": runner(UpdateSessionModeOrderRequest.self),
@@ -164,9 +160,6 @@ enum FixtureRegistry {
         // PairingDtos.swift
         "PairingClaimRequest": runner(PairingClaimRequest.self),
         "PairingClaimResponse": runner(PairingClaimResponse.self),
-        "DeviceCodeMintResponse": runner(DeviceCodeMintResponse.self),
-        "DeviceCodeStatusResponse": runner(DeviceCodeStatusResponse.self),
-        "DeviceCodeConfirmRequest": runner(DeviceCodeConfirmRequest.self),
         "TrustPinResponse": runner(TrustPinResponse.self),
         // WorkspaceInfo.swift
         "ProjectInfo": runner(WorkspaceInfo.self),

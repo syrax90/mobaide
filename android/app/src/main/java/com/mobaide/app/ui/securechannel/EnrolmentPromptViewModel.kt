@@ -2,7 +2,6 @@ package com.mobaide.app.ui.securechannel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.securechannel.EnrolmentPrompt
 import com.mobaide.app.data.securechannel.PromptComputer
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
@@ -20,8 +19,8 @@ import kotlinx.coroutines.launch
 
 /** What "Use a code from the computer" shows: the steps of "Secure this computer", the paste box, or a scan. */
 sealed interface PromptCodeEntry {
-    /** [state] selects the title of the steps. [offerApproval]: the steps of one computer, as its row shows them. */
-    data class Steps(val state: AgentSecurityState, val offerApproval: Boolean) : PromptCodeEntry
+    /** [offerApproval]: the steps of one computer, as its row shows them. */
+    data class Steps(val offerApproval: Boolean) : PromptCodeEntry
 
     data object Paste : PromptCodeEntry
 
@@ -92,12 +91,9 @@ class EnrolmentPromptViewModel @Inject constructor(
             prompt.value = null
             return
         }
-        // A strict mode hint can come after the prompt opened: it moves its computer to the other group.
         // A computer that this device enrolled with in the meantime leaves the prompt.
-        val current = gate.candidates.associateBy { it.agentId }
-        val named = prompt.value.orEmpty().mapNotNull { computer ->
-            current[computer.agentId]?.let { computer.copy(strict = it.strict) }
-        }
+        val current = gate.candidates.mapTo(HashSet()) { it.agentId }
+        val named = prompt.value.orEmpty().filter { it.agentId in current }
         prompt.value = named.ifEmpty { null }
         if (named.isNotEmpty() || gate.busy) return
         val open = gate.candidates.filter { it.agentId !in gate.answered }
@@ -109,7 +105,7 @@ class EnrolmentPromptViewModel @Inject constructor(
         allowed.value = value
     }
 
-    /** "Approve from your phone": the caller opens the approval code of this device. */
+    /** "Approve from another device": the caller opens the approval code of this device. */
     fun approve() {
         answer()
     }
@@ -126,11 +122,7 @@ class EnrolmentPromptViewModel @Inject constructor(
      */
     fun useCode() {
         val named = answer() ?: return
-        val single = named.singleOrNull()
-        codeEntry.value = PromptCodeEntry.Steps(
-            state = if (single?.strict == true) AgentSecurityState.StrictMode else AgentSecurityState.NotEncrypted,
-            offerApproval = single != null,
-        )
+        codeEntry.value = PromptCodeEntry.Steps(offerApproval = named.size == 1)
     }
 
     fun pasteCode() {

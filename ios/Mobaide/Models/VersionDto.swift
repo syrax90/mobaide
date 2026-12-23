@@ -181,7 +181,7 @@ extension VersionInfoResponse {
 
     /// `capabilities.custom_agent_types.local`: the agent keeps its own custom
     /// agent types and finds their launch command itself. Explicit JSON `true`
-    /// only; any other agent uses the account list of the relay.
+    /// only; any other agent must be updated first.
     var customAgentTypesLocal: Bool {
         if case .bool(true)? = capabilities["custom_agent_types"]?["local"] { return true }
         return false

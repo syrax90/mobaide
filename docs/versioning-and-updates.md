@@ -556,7 +556,7 @@ agent that pre-dates the HTTPS-bootstrap release.
 
 ### What users see at protocol version 9
 
-The relay accepts versions 8 and 9. Version 9 makes [strict mode](../PROTOCOL.md#strict-mode-by-default) the default of the agent. Release order: relay, agent, web, Android, iOS.
+The relay accepts versions 8 and 9. Version 9 makes [strict mode](../PROTOCOL.md#strict-mode-by-default) the default of the agent. Release order: relay, agent, web, Android, iOS. An app of version 9 connects only over the secure channel, also to an agent of version 8 or in compatible mode.
 
 | Who | What happens |
 |---|---|
@@ -564,7 +564,8 @@ The relay accepts versions 8 and 9. Version 9 makes [strict mode](../PROTOCOL.md
 | Agent of version 6 or 7 | The relay closes it with 4002. It updates itself over HTTPS and comes back. |
 | Computer whose devices are enrolled | Nothing changes in daily use. |
 | Computer with no enrolled device | After the update it accepts no device. The user runs `mobaide-agent devices add` there and scans the code **once**. Other devices then get an approval from that phone. |
-| Computer with `mobaide-agent mode compatible` | It stays in compatible mode. |
+| Computer with `mobaide-agent mode compatible` | It stays in compatible mode. An app of version 9 still needs an enrolment there. |
+| Agent from before the secure channel | An app of version 9 says "Update Mobaide on this computer. Its version is too old for this app." |
 
 A rollback of the agent keeps strict mode, because the new agent writes the mode to `settings.json` at its first start.
 
