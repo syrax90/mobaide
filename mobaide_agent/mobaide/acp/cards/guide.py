@@ -58,7 +58,7 @@ def _example_text() -> str:
 
 EXAMPLE_TEXT = _example_text()
 FORMAT_REMINDER = (
-    'The input is {"title": "...", "text": "...", "card": {...}}. An example of "card":\n'
+    'The input is {"title": "...", "text": "all that the card shows", "card": {...}}. An example of "card":\n'
     f"{EXAMPLE_TEXT}\n"
     "The description of the tool lists every block and its fields."
 )
@@ -80,7 +80,7 @@ Call it when you have the facts, before you write the final answer.
 Do not use a card for other answers, like a simple question, an explanation or a plain report of a code change.
 Do not use a card for an approval or for a question that blocks your work: ask those the normal way.
 Keep the main answer in normal text. Show at most one card per answer.
-Always give "text": the card as plain text, complete without the card.
+Always give "text": all that the card shows, written out: each figure, table row, tab, list item, and each choice with all its options, like "Size: S, M (chosen), L". The user reads it in place of the card: no summary, no "Fill in the form".
 A card holds no links, URLs, images or code blocks: put them in your answer.
 If the result is an error, fix the card and call the tool again.
 
@@ -256,7 +256,9 @@ def input_schema() -> dict[str, Any]:
                 "required": ["components"],
             },
             "text": _string(
-                "The card as plain text, complete without the card.",
+                "All that the card shows, as plain text in place of the card: each figure, table row, "
+                'tab, list item and input, and all options of a choice. Like "128 passed. Next step: '
+                'Fix the 2 failures (chosen), Open a pull request."',
                 maxLength=cat.MAX_TEXT_VERSION,
             ),
         },

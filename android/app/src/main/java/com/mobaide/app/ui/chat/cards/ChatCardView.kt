@@ -102,6 +102,7 @@ const val CHAT_CARD_TABLE_TAG = "chat_card_table"
 class ChatCardActions(
     val onValue: (itemId: String, path: String, value: ChatCardValue) -> Unit,
     val onTab: (itemId: String, tabsId: String, childId: String) -> Unit,
+    val onFilter: (itemId: String, path: String, text: String) -> Unit,
     val onShowText: (itemId: String, show: Boolean) -> Unit,
     val onPress: (itemId: String, buttonId: String) -> Unit,
 )
@@ -186,6 +187,10 @@ internal class CardScope(
     fun set(path: String, value: ChatCardValue) = actions.onValue(itemId, path, value)
 
     fun showTab(tabsId: String, childId: String) = actions.onTab(itemId, tabsId, childId)
+
+    fun filter(path: String): String = state.filters[path].orEmpty()
+
+    fun setFilter(path: String, text: String) = actions.onFilter(itemId, path, text)
 
     fun press(buttonId: String) = actions.onPress(itemId, buttonId)
 }
@@ -575,7 +580,7 @@ private fun ChatRichCardPreview() {
                 text = "Release check: 128 tests passed, 2 failed.",
                 state = ChatCardViewState.EMPTY,
                 enabled = true,
-                actions = ChatCardActions(onValue = { _, _, _ -> }, onTab = { _, _, _ -> }, onShowText = { _, _ -> }, onPress = { _, _ -> }),
+                actions = ChatCardActions(onValue = { _, _, _ -> }, onTab = { _, _, _ -> }, onFilter = { _, _, _ -> }, onShowText = { _, _ -> }, onPress = { _, _ -> }),
             )
             ChatRichCard(
                 itemId = "toolu_c2",
@@ -583,7 +588,7 @@ private fun ChatRichCardPreview() {
                 text = "Release check: 128 tests passed, 2 failed.",
                 state = ChatCardViewState(showsText = true),
                 enabled = true,
-                actions = ChatCardActions(onValue = { _, _, _ -> }, onTab = { _, _, _ -> }, onShowText = { _, _ -> }, onPress = { _, _ -> }),
+                actions = ChatCardActions(onValue = { _, _, _ -> }, onTab = { _, _, _ -> }, onFilter = { _, _, _ -> }, onShowText = { _, _ -> }, onPress = { _, _ -> }),
             )
         }
     }

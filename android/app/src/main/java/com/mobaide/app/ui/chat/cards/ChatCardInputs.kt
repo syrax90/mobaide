@@ -4,7 +4,6 @@ import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -43,20 +42,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.LocalPinnableContainer
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -179,12 +174,9 @@ internal fun CardTextField(block: ChatCardBlock.TextField, scope: CardScope, mod
 @Composable
 internal fun CardChoices(block: ChatCardBlock.ChoicePicker, scope: CardScope, modifier: Modifier = Modifier) {
     val chosen = (scope.value(block.path) as? ChatCardValue.Choices)?.values.orEmpty()
-    var filter by rememberSaveable(scope.itemId, block.path) { mutableStateOf("") }
-    val options = block.optionsMatching(filter)
-    // The timeline holds its place from the bottom: a card that shrinks under
-    // the filter would move the field, and what the user types, off the screen.
-    var allOptionsHeight by remember(scope.itemId, block.path) { mutableIntStateOf(0) }
-    val optionsHeight = if (filter.isBlank()) 0.dp else with(LocalDensity.current) { allOptionsHeight.toDp() }
+    // Typing lands here first, as in CardTextField.
+    var typed by remember(scope.itemId, block.path) { mutableStateOf(scope.filter(block.path)) }
+    val options = block.optionsMatching(scope.filter(block.path))
     fun pick(option: ChatCardOption) {
         val next = when {
             !block.multiple -> listOf(option.value)
@@ -204,8 +196,11 @@ internal fun CardChoices(block: ChatCardBlock.ChoicePicker, scope: CardScope, mo
         )
         if (block.filterable) {
             OutlinedTextField(
-                value = filter,
-                onValueChange = { filter = it },
+                value = typed,
+                onValueChange = {
+                    typed = it
+                    scope.setFilter(block.path, it)
+                },
                 singleLine = true,
                 placeholder = { Text("Search") },
                 colors = PixelTextFieldDefaults.colors(),
@@ -218,44 +213,38 @@ internal fun CardChoices(block: ChatCardBlock.ChoicePicker, scope: CardScope, mo
                     .semantics { contentDescription = "Search in ${block.label}" },
             )
         }
-        Box(
-            modifier = Modifier
-                .heightIn(min = optionsHeight)
-                .onSizeChanged { if (filter.isBlank()) allOptionsHeight = it.height },
-        ) {
-            when {
-                options.isEmpty() -> Text(
-                    text = "No option matches.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .padding(vertical = 12.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                )
-                block.chips -> FlowRow(
-                    modifier = Modifier.selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    options.forEach { option ->
-                        CardChip(
-                            label = option.label,
-                            selected = option.value in chosen,
-                            multi = block.multiple,
-                            enabled = !scope.locked,
-                            onClick = { pick(option) },
-                        )
-                    }
+        when {
+            options.isEmpty() -> Text(
+                text = "No option matches.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(vertical = 12.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            block.chips -> FlowRow(
+                modifier = Modifier.selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                options.forEach { option ->
+                    CardChip(
+                        label = option.label,
+                        selected = option.value in chosen,
+                        multi = block.multiple,
+                        enabled = !scope.locked,
+                        onClick = { pick(option) },
+                    )
                 }
-                else -> Column(modifier = Modifier.selectableGroup()) {
-                    options.forEach { option ->
-                        PixelOptionRow(
-                            label = option.label,
-                            selected = option.value in chosen,
-                            multi = block.multiple,
-                            enabled = !scope.locked,
-                            onClick = { pick(option) },
-                        )
-                    }
+            }
+            else -> Column(modifier = Modifier.selectableGroup()) {
+                options.forEach { option ->
+                    PixelOptionRow(
+                        label = option.label,
+                        selected = option.value in chosen,
+                        multi = block.multiple,
+                        enabled = !scope.locked,
+                        onClick = { pick(option) },
+                    )
                 }
             }
         }

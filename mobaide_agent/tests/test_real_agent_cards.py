@@ -64,18 +64,21 @@ CARD_PROMPT = (
     "Use the show_card tool to show a card with three planets of the solar system. "
     "Give each planet one Tag. Add one button labelled 'Pick Mars'. Do not use other tools."
 )
-# What a user asks for, and the blocks of which the card must hold one: the
-# model has to read their fields from the description and the schema.
+# What a user asks for, the blocks of which the card must hold one (the model
+# has to read their fields from the description and the schema), and what the
+# text version must say too: a caption in place of the content fails.
 BLOCK_PROMPTS = {
     "comparison": (
         "Use a card to compare SQLite, PostgreSQL and MySQL in a table: license, server process and "
         "best use. Do not use other tools.",
         {"Table"},
+        "public domain",
     ),
     "number in a range": (
         "Use a card to ask me how many worker threads I want, from 1 to 16, with a slider. "
         "Do not use other tools.",
         {"Slider", "DateTimeInput"},
+        "worker",
     ),
 }
 # Longer than "show a card with a block named Map": the tool description lists
@@ -464,13 +467,15 @@ async def test_model_shows_a_valid_card(run: Callable[..., Awaitable[None]]) -> 
 
 @pytest.mark.parametrize("name", BLOCK_PROMPTS)
 async def test_model_fills_in_the_block_that_fits(run: Callable[..., Awaitable[None]], name: str) -> None:
-    prompt, wanted = BLOCK_PROMPTS[name]
+    prompt, wanted, in_text = BLOCK_PROMPTS[name]
 
     def check(chat: RealChat, turn: Turn) -> dict[str, Any]:
         facts = _shows_a_valid_card(chat, turn)
         done = [call for call in _card_calls(chat, turn) if call.get("status") == "completed"]
-        blocks = {block["component"] for block in chat.card_input(done[-1])["card"]["components"]}
+        shown = chat.card_input(done[-1])
+        blocks = {block["component"] for block in shown["card"]["components"]}
         assert blocks & wanted, f"none of {sorted(wanted)} in the card: {sorted(blocks)}"
+        assert in_text in shown["text"].lower(), f"the text version is not complete: {shown['text']!r}"
         return {**facts, "blocks": ",".join(sorted(blocks))}
 
     await run(name, prompt, check)
