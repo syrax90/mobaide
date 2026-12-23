@@ -1,10 +1,10 @@
 """Daily byte budgets of dev-server previews.
 
-Bytes are counted in memory on every chunk and written to ``preview_usage``
-every 60 s and at shutdown, never per chunk. The first check of an account on
-a day reads the stored count once; later checks are in memory. One lock keeps
-a read and a write of the same counts apart, so a count is neither lost nor
-added twice.
+Bytes are counted in memory for every message of a preview socket (socket.py)
+and written to ``preview_usage`` every 60 s and at shutdown. The first check of
+an account on a day reads the stored count once; later checks are in memory. One
+lock keeps a read and a write of the same counts apart, so a count is neither
+lost nor added twice.
 """
 from __future__ import annotations
 
@@ -33,12 +33,17 @@ class UsageMeter:
         self._db = db
         self._user_limit = user_daily_bytes
         self._global_limit = global_daily_bytes
+        # Accounts with a limit from ``set_limit``; the others have ``_user_limit``.
+        self._limits: dict[str, int] = {}
         # Not yet written: (user_id, day) -> bytes.
         self._pending: dict[tuple[str, str], int] = {}
         # Loaded totals, kept current in memory.
         self._used: dict[tuple[str, str], int] = {}
         self._global: dict[str, int] = {}
         self._lock = asyncio.Lock()
+
+    def set_limit(self, user_id: str, daily_bytes: int) -> None:
+        self._limits[user_id] = daily_bytes
 
     def add(self, user_id: str, count: int) -> None:
         if count <= 0:
@@ -58,14 +63,15 @@ class UsageMeter:
         stream)."""
         day = today()
         used = self._used.get((user_id, day))
-        if used is not None and self._user_limit and used >= self._user_limit:
+        limit = self._limits.get(user_id, self._user_limit)
+        if used is not None and limit and used >= limit:
             return True
         total = self._global.get(day)
         return total is not None and bool(self._global_limit) and total >= self._global_limit
 
     async def check(self, user_id: str) -> bool:
         """Load today's counts when needed; True when the budget is used up.
-        In memory once the day is loaded, so it is cheap on every chunk."""
+        In memory once the day is loaded, so it is cheap for every message."""
         day = today()
         if (user_id, day) not in self._used or day not in self._global:
             async with self._lock:

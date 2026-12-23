@@ -16,6 +16,7 @@ import logging
 import time
 import tracemalloc
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -253,12 +254,15 @@ class AsgiSocket:
 class FakeAgent(AsgiSocket):
     """The agent's end of ``/ws/agent-preview``. While ``reading`` is clear it
     takes no message from its socket, and what it sends still arrives. With
-    ``holds_close`` a close waits for ``reading`` too."""
+    ``holds_close`` a close waits for ``reading`` too. ``bytes_in`` and
+    ``bytes_out`` count every message that it got and that it sent."""
 
     def __init__(self, app) -> None:
         self.reading = asyncio.Event()
         self.reading.set()
         self.holds_close = False
+        self.bytes_in = 0
+        self.bytes_out = 0
         super().__init__(app, "/ws/agent-preview", send_gate=self.reading)
         self.frames: list[tuple[int, int, bytes]] = []
         self._credit: dict[int, int] = {}
@@ -267,8 +271,18 @@ class FakeAgent(AsgiSocket):
         if self.holds_close and message["type"] == "websocket.close":
             await self.reading.wait()
         await super()._send(message)
+        if message["type"] == "websocket.send":
+            self.bytes_in += len(message.get("bytes") or message.get("text", "").encode())
 
-    async def auth(self, agent_id: str, token: str) -> dict:
+    def send_text(self, text: str) -> None:
+        self.bytes_out += len(text.encode())
+        super().send_text(text)
+
+    def send_bytes(self, data: bytes) -> None:
+        self.bytes_out += len(data)
+        super().send_bytes(data)
+
+    async def auth(self, agent_id: str, token: str, **extra: Any) -> dict:
         """The relay's answer to the auth message: ``auth_ok`` or a close."""
         first = await self.next()
         if first["type"] != "websocket.accept":
@@ -279,6 +293,7 @@ class FakeAgent(AsgiSocket):
             "token": token,
             "protocol_version": PROTOCOL_VERSION,
             "capabilities": {"preview": True},
+            **extra,
         }))
         return await self.next()
 
@@ -490,9 +505,10 @@ def _mock_ws() -> MagicMock:
     return ws
 
 
-def _tunnel(app, agent_id: str, *, preview: bool = True, strict: bool = False):
+async def _tunnel(app, agent_id: str, *, preview: bool = True, strict: bool = False):
     """A live tunnel in routing, as after an ``auth`` that offered ``preview``."""
     conn = app.state.routing.register_agent(agent_id, _mock_ws())
+    conn.owner_user_id = await app.state.db.get_agent_owner(agent_id)
     conn.protocol_version = PROTOCOL_VERSION
     conn.preview = preview
     conn.strict_mode = strict
@@ -605,9 +621,18 @@ async def _connect(app, agent_id: str, token: str) -> FakeAgent:
     return agent
 
 
+async def _refused_socket(app, agent_id: str, token: str) -> int:
+    """Dial a preview socket that the relay does not take; its close code."""
+    agent = FakeAgent(app)
+    reply = await agent.auth(agent_id, token)
+    assert reply["type"] == "websocket.close"
+    await agent.ended()
+    return reply["code"]
+
+
 async def _go_live(app, agent_id: str, token: str, user_id: str) -> Live:
     service = app.state.preview_service
-    conn = _tunnel(app, agent_id)
+    conn = await _tunnel(app, agent_id)
     agent = await _connect(app, agent_id, token)
     agent.grants((GRANT, LABEL, PORT))
     label = service.host_label(agent_id, LABEL)
@@ -672,6 +697,12 @@ async def _reannounce(app, live: Live, service: PreviewService) -> None:
     live.agent = await _connect(app, live.agent_id, live.token)
     live.agent.grants((GRANT, LABEL, PORT))
     await _until(lambda: service.grant_for_label(live.label) is not None, "the grant")
+
+
+def _used(service: PreviewService) -> int:
+    """The bytes that the service counted, of all accounts."""
+    sample = service.sample()
+    return sample["preview_bytes_in"] + sample["preview_bytes_out"]
 
 
 async def _served(live: Live, page: Page, data: bytes = b"ok", headers=()) -> tuple[dict, Page]:
@@ -820,23 +851,43 @@ class TestPreviewSocket:
             ("no tunnel", 4012),
             ("tunnel without preview", 4012),
             ("strict tunnel", 4012),
+            ("tunnel without an owner", 4012),
+            ("tunnel gone during the checks", 4012),
             ("wrong token", 4001),
             ("first message not auth", 4001),
+            ("auth over 64 KiB", 4001),
         ],
     )
-    async def test_the_socket_is_refused(self, app, service, registered_agent, setup, code):
+    async def test_the_socket_is_refused(
+        self, app, service, registered_agent, monkeypatch, setup, code
+    ):
         agent_id, token = registered_agent
-        if setup == "tunnel without preview":
-            _tunnel(app, agent_id, preview=False)
+        if setup == "tunnel without an owner":
+            (await _tunnel(app, agent_id)).owner_user_id = None
+        elif setup == "tunnel gone during the checks":
+            old = await _tunnel(app, agent_id)
+            owner_refusal = service.owner_refusal
+
+            async def slow_refusal(user_id: str) -> str | None:
+                refusal = await owner_refusal(user_id)
+                app.state.routing.unregister_agent(agent_id, old.conn_id)
+                await _tunnel(app, agent_id)
+                return refusal
+
+            monkeypatch.setattr(service, "owner_refusal", slow_refusal)
+        elif setup == "tunnel without preview":
+            await _tunnel(app, agent_id, preview=False)
         elif setup == "strict tunnel":
-            _tunnel(app, agent_id, strict=True)
+            await _tunnel(app, agent_id, strict=True)
         elif setup != "no tunnel":
-            _tunnel(app, agent_id)
+            await _tunnel(app, agent_id)
         agent = FakeAgent(app)
         if setup == "first message not auth":
             assert (await agent.next())["type"] == "websocket.accept"
             agent.send_text(json.dumps({"type": "grants", "grants": []}))
             reply = await agent.next()
+        elif setup == "auth over 64 KiB":
+            reply = await agent.auth(agent_id, token, pad="x" * socket_module.MAX_AGENT_TEXT)
         else:
             reply = await agent.auth(agent_id, "wrong" if setup == "wrong token" else token)
 
@@ -915,7 +966,7 @@ class TestPreviewSocket:
         monkeypatch.setattr(socket_module, "time", clock)
         monkeypatch.setattr(socket_module, "_WATCH_STEP", 0)
         agent_id, token = registered_agent
-        _tunnel(app, agent_id)
+        await _tunnel(app, agent_id)
         agent = await _connect(app, agent_id, token)
 
         clock.advance(socket_module.SILENCE_TIMEOUT - 10)
@@ -931,6 +982,59 @@ class TestPreviewSocket:
         await agent.ended()
         assert service.sample()["preview_sockets"] == 0
 
+    @pytest.mark.parametrize(
+        "message",
+        [
+            encode_frame(OPEN, 1, b"{}"),
+            encode_frame(99, 1),
+            b"",
+            b"\x02\x00\x00\x00",
+            encode_frame(DATA, 0, b"x"),
+            encode_frame(RESET, 2, b'{"code": "cancelled"}'),
+            encode_frame(DATA, 2, b"x" * socket_module.MAX_AGENT_MESSAGE),
+            "not json",
+            '["grants"]',
+            "[" * 60_000,
+            json.dumps({"type": "pong", "pad": "x" * socket_module.MAX_AGENT_TEXT}),
+            json.dumps({"type": "pong", "pad": "\u00e9" * 40_000}, ensure_ascii=False),
+        ],
+        ids=[
+            "OPEN", "unknown type", "empty frame", "4 bytes", "stream 0", "unused stream",
+            "unused stream in a large frame", "text that is no JSON", "a JSON list",
+            "deep JSON", "text over 64 KiB", "text over 64 KiB in UTF-8",
+        ],
+    )
+    async def test_a_message_that_no_correct_agent_sends_closes_the_socket(
+        self, app, live, service, message
+    ):
+        page = live.page("/", headers=[live.cookie])
+        assert (await live.agent.opened())[0] == 1
+
+        if isinstance(message, bytes):
+            live.agent.send_bytes(message)
+        else:
+            live.agent.send_text(message)
+
+        assert await live.agent.closed() == 1008
+        assert (await page.response()).status == 503
+        await live.agent.ended()
+        sample = service.sample()
+        assert (sample["preview_violations"], sample["preview_sockets"]) == (1, 0)
+        assert _used(service) == live.agent.bytes_in + live.agent.bytes_out
+        # The agent can dial again.
+        live.agent = await _connect(app, live.agent_id, live.token)
+        _, after = await _served(live, live.page("/after", headers=[live.cookie]))
+        assert after.body == b"ok"
+
+    async def test_text_of_64_kib_and_unknown_kinds_of_it_are_legal(self, app, live, service):
+        pad = socket_module.MAX_AGENT_TEXT - len(json.dumps({"type": "later", "pad": ""}))
+        live.agent.send_text(json.dumps({"type": "later", "pad": "x" * pad}))
+        live.agent.send_text("{}")
+
+        _, page = await _served(live, live.page("/", headers=[live.cookie]))
+        assert page.body == b"ok"
+        assert service.sample()["preview_violations"] == 0
+
 
 # Grants -------------------------------------------------------------------------
 
@@ -938,7 +1042,7 @@ class TestPreviewSocket:
 class TestGrants:
     async def test_only_valid_grants_count(self, app, live, service, db, other_user):
         other_agent, other_token = await db.register_agent("other-pc", other_user)
-        _tunnel(app, other_agent)
+        await _tunnel(app, other_agent)
         other = await _connect(app, other_agent, other_token)
         invalid = [
             ("upper", "C" * 26, 3000),
@@ -978,7 +1082,7 @@ class TestGrants:
         announces its label again, also to a restarted relay, keeps its host,
         so its pass stays good."""
         other_agent, other_token = await db.register_agent("other-pc", other_user)
-        _tunnel(app, other_agent)
+        await _tunnel(app, other_agent)
         other = await _connect(app, other_agent, other_token)
         other.grants((GRANT, LABEL, PORT))
         other_label = service.host_label(other_agent, LABEL)
@@ -1112,11 +1216,27 @@ class TestLaunch:
             f"https://{service.host_label(live.agent_id, OTHER_LABEL)}.{DOMAIN}/"
         )
 
+    async def test_a_tunnel_that_closes_during_the_wait_is_offline(
+        self, app, client, live, service, loop_time
+    ):
+        pending = asyncio.create_task(_launch(client, app, live, grant=OTHER_GRANT))
+        await _until(lambda: live.agent_id in service._changed, "the wait")
+        app.state.routing.unregister_agent(live.agent_id, live.conn.conn_id)
+        service.on_tunnel_closed(live.agent_id, live.conn.conn_id)
+        await _idle()
+        await loop_time.advance(service_module.LAUNCH_GRANT_WAIT_SECONDS)
+
+        response = await asyncio.wait_for(pending, timeout=5)
+        assert (response.status_code, response.json()["detail"]["code"]) == (409, "agent_offline")
+
     @pytest.mark.parametrize(
         ("case", "status", "code"),
         [
             ("unknown grant", 404, "grant_not_found"),
             ("agent offline", 409, "agent_offline"),
+            ("no preview socket", 409, "preview_connecting"),
+            ("grant made while the socket is down", 409, "preview_connecting"),
+            ("grant closed on a live socket", 404, "grant_not_found"),
             ("strict agent", 403, "strict_mode"),
             ("blocked account", 403, "preview_disabled"),
             ("token of another agent", 403, "forbidden"),
@@ -1138,10 +1258,21 @@ class TestLaunch:
             grant = "nope"
         elif case == "agent offline":
             app.state.routing.unregister_agent(live.agent_id, live.conn.conn_id)
+        elif case in ("no preview socket", "grant made while the socket is down"):
+            monkeypatch.setattr(service_module, "LAUNCH_GRANT_WAIT_SECONDS", 0)
+            live.agent.leave()
+            await live.agent.ended()
+            if case == "grant made while the socket is down":
+                grant = OTHER_GRANT
+        elif case == "grant closed on a live socket":
+            monkeypatch.setattr(service_module, "LAUNCH_GRANT_WAIT_SECONDS", 0)
+            service = app.state.preview_service
+            live.agent.grants((OTHER_GRANT, OTHER_LABEL, PORT))
+            await _until(lambda: service.grant_for_label(live.label) is None, "the closed grant")
         elif case == "strict agent":
             live.conn.strict_mode = True
         elif case == "blocked account":
-            await _reannounce(app, live, install(preview_blocked_emails=("viewer@test.local",)))
+            install(preview_blocked_emails=("viewer@test.local",))
         elif case == "token of another agent":
             second, _ = await db.register_agent("second-pc", live.user_id)
             token = await _mobile_token(app, second, live.user_id)
@@ -1155,10 +1286,10 @@ class TestLaunch:
         elif case == "path with a backslash":
             path = "/\\evil.example/"
         elif case == "account budget used up":
-            await _reannounce(app, live, install(preview_user_daily_bytes=1000))
+            install(preview_user_daily_bytes=1000)
             await db.add_preview_usage([(live.user_id, DAY, 1000)])
         elif case == "relay budget used up":
-            await _reannounce(app, live, install(preview_global_daily_bytes=1000))
+            install(preview_global_daily_bytes=1000)
             await db.add_preview_usage([(other_user, DAY, 1000)])
 
         response = await _launch(client, app, live, grant=grant, path=path, token=token)
@@ -1200,7 +1331,7 @@ class TestAdmission:
         await _until(lambda: service.grant_for_label(other_grant_label) is not None, "the grant")
         other_agent, _ = await db.register_agent("other-pc", other_user)
         # Online, so only the label can refuse the other account's own pass.
-        _tunnel(app, other_agent)
+        await _tunnel(app, other_agent)
         headers = {
             "no cookie": [],
             "garbage": [_cookie("not-a-pass")],
@@ -1688,18 +1819,37 @@ class TestResponseHeads:
         _, after = await _served(live, live.page("/after", headers=[live.cookie]))
         assert after.body == b"ok"
 
+    @pytest.mark.parametrize("last", ["head", "data", "end"])
     async def test_a_budget_used_up_by_the_last_byte_leaves_the_response_complete(
-        self, app, live, install
+        self, app, live, install, last
     ):
         """An abort here would close a connection that the proxy may already
         use for another user's request."""
-        service = install(preview_user_daily_bytes=5)
+        service = install(preview_user_daily_bytes=1_000_000)
         await _reannounce(app, live, service)
         page = live.page("/", headers=[live.cookie])
-        _, page = await _served(live, page, b"hello", headers=(("content-length", "5"),))
+        stream_id, _ = await live.agent.opened()
+        length = [("content-length", "5")] if last == "data" else []
+        if last != "head":
+            live.agent.head(stream_id, 200, length)
+        if last == "end":
+            live.agent.send_frame(DATA, stream_id, b"hello")
+        await _idle()
+        # The next byte of the agent is over the budget.
+        service.usage.add(live.user_id, 1_000_000 - _used(service) - 1)
+        if last == "head":
+            live.agent.head(stream_id, 204)
+        elif last == "data":
+            live.agent.send_frame(DATA, stream_id, b"hello")
+        else:
+            live.agent.send_frame(END, stream_id)
+        await page.response()
 
-        assert (page.status, page.body, page.complete) == (200, b"hello", True)
-        assert service.sample()["preview_stream_resets"] == 0
+        assert page.complete
+        assert (page.status, page.body) == ((204, b"") if last == "head" else (200, b"hello"))
+        assert await live.agent.closed() == 1008
+        sample = service.sample()
+        assert (sample["preview_stream_resets"], sample["preview_budget_refusals"]) == (0, 0)
         refused = await live.page("/", headers=[live.cookie]).response()
         assert refused.status == 429
 
@@ -1917,7 +2067,8 @@ class TestLimits:
         )
         await _idle()
         # The ``OPEN`` and two parts have room.
-        assert service.sample()["preview_bytes_in"] == 10_000
+        *_, waiting = service._sockets[live.agent_id]._streams.values()
+        assert waiting.data_sent == 10_000
         assert not upload.task.done()
 
         live.agent.reading.set()
@@ -1939,7 +2090,6 @@ class TestLimits:
         else:
             service = install(preview_global_daily_bytes=1000)
             await db.add_preview_usage([(other_user, DAY, 1000)])
-        await _reannounce(app, live, service)
 
         page = await _refused_before_the_agent(live, live.page("/", headers=[live.cookie]))
 
@@ -1957,8 +2107,7 @@ class TestLimits:
 
         with pytest.raises(PreviewResponseAborted):
             await page.response()
-        await _until(lambda: live.agent.resets(stream_id), "the reset")
-        assert live.agent.resets(stream_id) == [{"code": "cancelled"}]
+        assert await live.agent.closed() == 1008
         assert service.sample()["preview_budget_refusals"] == 1
 
     async def test_counted_bytes_are_stored_and_read_back_after_a_restart(
@@ -1975,9 +2124,13 @@ class TestLimits:
 
         await service.usage.flush()
 
-        assert await db.get_preview_bytes(live.user_id, DAY) == 3000
-        restarted = UsageMeter(db, user_daily_bytes=3000, global_daily_bytes=0)
+        carried = live.agent.bytes_in + live.agent.bytes_out
+        assert carried > 3000
+        assert await db.get_preview_bytes(live.user_id, DAY) == carried
+        restarted = UsageMeter(db, user_daily_bytes=carried, global_daily_bytes=0)
         assert await restarted.check(live.user_id) is True
+        restarted.set_limit(live.user_id, carried + 1)
+        assert await restarted.check(live.user_id) is False
 
     async def test_unfinished_websocket_messages_of_one_agent_share_one_buffer(
         self, app, live, service, monkeypatch
@@ -2039,7 +2192,7 @@ class TestLimits:
     async def test_a_stream_open_at_midnight_meets_the_new_days_budget(
         self, app, live, install, db, monkeypatch, kind
     ):
-        """The next chunk after 00:00 UTC reads the new day's stored count, so
+        """The next message after 00:00 UTC reads the new day's stored count, so
         a stream opened the day before cannot run on past a used-up budget."""
         next_day = "2026-12-16"
         day = {"now": DAY}
@@ -2069,8 +2222,7 @@ class TestLimits:
             await live.agent.body(stream_id, b"after")
             with pytest.raises(PreviewResponseAborted):
                 await page.response()
-        await _until(lambda: live.agent.resets(stream_id), "the reset")
-        assert live.agent.resets(stream_id) == [{"code": "cancelled"}]
+        assert await live.agent.closed() == 1008
         assert service.sample()["preview_budget_refusals"] == 1
 
     async def test_empty_fragments_hold_no_memory_and_the_message_completes(
@@ -2398,7 +2550,7 @@ class TestSlowAgent:
         assert grown < 4096, f"{grown} bytes held for a closed stream"
         assert [(kind, sid) for kind, sid, _ in await _read_again(live)] == [(RESET, stream_id)]
 
-    async def test_frames_for_a_stream_that_the_agent_was_not_sent_are_ignored(
+    async def test_a_frame_for_a_stream_that_the_agent_was_not_sent_is_a_violation(
         self, app, live, service
     ):
         """The next stream IDs are easy to guess."""
@@ -2407,21 +2559,17 @@ class TestSlowAgent:
         await _hold(live, service)
         guessed = live.page("/guessed", headers=[live.cookie])
         await _until(lambda: service.sample()["preview_streams"] == 3, "the waiting OPEN")
+        guessed_id = first_id + 2
+        assert guessed_id in service._sockets[live.agent_id]._streams
 
-        await live.agent.respond(first_id + 2, 200, (), b"too early")
-        live.agent.send_frame(RESET, first_id + 2, b'{"code": "connect_failed"}')
-        live.agent.send_frame(HEAD, first_id + 2, b"x" * socket_module.MAX_AGENT_MESSAGE)
-        await _idle()
-        assert not guessed.task.done()
+        await live.agent.respond(guessed_id, 200, (), b"too early")
 
-        live.agent.reading.set()
-        await live.agent.opened()
-        guessed_id, request = await live.agent.opened()
-        assert (guessed_id, request["target"]) == (first_id + 2, "/guessed")
-        await live.agent.respond(guessed_id, 200, (), b"in time")
-        assert (await guessed.response()).body == b"in time"
-        await live.agent.respond(first_id, 200, (), b"first")
-        assert (await page.response()).body == b"first"
+        assert await live.agent.closed() == 1008
+        assert service.sample()["preview_violations"] == 1
+        for request in (page, guessed):
+            await request.response()
+            assert request.status == 503
+            assert b"too early" not in request.body
 
 
 class TestStalledWriter:
@@ -2488,6 +2636,299 @@ class TestStalledWriter:
 
         assert live.agent.task.done() and not live.agent.task.cancelled()
         assert service.sample()["preview_sockets"] == 0
+
+
+# Daily bytes and blocked accounts ---------------------------------------------------
+
+
+async def _set_account(db, user_id: str, *, days_old: float, verified: bool) -> None:
+    created = datetime.now(timezone.utc) - timedelta(days=days_old)
+    await db.conn.execute(
+        "UPDATE users SET created_at = ?, email_verified = ? WHERE id = ?",
+        (created.isoformat(), int(verified), user_id),
+    )
+    await db.conn.commit()
+
+
+class TestDailyBytes:
+    async def test_every_message_of_the_socket_counts(
+        self, app, live, service, db, loop_time
+    ):
+        """Also what carries no page body: headers, refused upgrades, empty
+        messages, pings, and what the relay drops."""
+        note = "n" * 3000
+        counted = _used(service)
+        page = live.page("/", headers=[live.cookie, ("x-note", note)])
+        first_id, _ = await live.agent.opened()
+        await _idle()
+        assert _used(service) - counted > 3000
+
+        counted = _used(service)
+        await live.agent.respond(first_id, 200, (("x-note", note),))
+        await page.response()
+        await _idle()
+        assert _used(service) - counted > 3000
+
+        refused = _websocket(app, live, "/refused")
+        stream_id, _ = await live.agent.opened()
+        await live.agent.respond(stream_id, 403, (), b"r" * 2000)
+        await refused.ended()
+
+        browser, stream_id = await _upgraded(app, live, "/hmr")
+        browser.send_text("")
+        await live.agent.messages(1)
+        live.agent.send_frame(DATA, stream_id, bytes([WS_LAST]))
+        assert await browser.next() == {"type": "websocket.send", "bytes": b""}
+        browser.leave()
+        await browser.ended()
+
+        counted = _used(service)
+        for late in (
+            encode_frame(HEAD, first_id, b'{"status": 200, "headers": []}'),
+            encode_frame(DATA, first_id, b"late" * 1000),
+            encode_frame(DATA, first_id, b"x" * socket_module.MAX_AGENT_MESSAGE),
+            encode_frame(WINDOW, first_id, encode_window(1)),
+            encode_frame(END, first_id),
+            encode_frame(RESET, first_id, b'{"code": "cancelled"}'),
+        ):
+            live.agent.send_bytes(late)
+        await _idle()
+        assert _used(service) - counted > 4000 + socket_module.MAX_AGENT_MESSAGE
+
+        counted = _used(service)
+        await loop_time.advance(20)
+        live.agent.drain()
+        assert _used(service) - counted == len('{"type": "ping"}')
+
+        sample = service.sample()
+        assert sample["preview_bytes_in"] == live.agent.bytes_in
+        assert sample["preview_bytes_out"] == live.agent.bytes_out
+        assert sample["preview_violations"] == 0
+        await service.usage.flush()
+        assert await db.get_preview_bytes(live.user_id, DAY) == _used(service)
+        # The late frames did not end the socket.
+        _, after = await _served(live, live.page("/after", headers=[live.cookie]))
+        assert after.body == b"ok"
+
+    @pytest.mark.parametrize("why", ["blocked", "budget used up", "tunnel without preview"])
+    async def test_a_refused_dial_costs_the_relay_nothing(
+        self, app, service, registered_agent, viewer_user, db, more_live, other_user, why
+    ):
+        """An account that gets no socket must not use up the budget of all."""
+        agent_id, token = registered_agent
+        await _tunnel(app, agent_id, preview=why != "tunnel without preview")
+        stored = 0
+        if why == "blocked":
+            await db.set_preview_blocked(viewer_user["id"], True)
+        elif why == "budget used up":
+            stored = 2 * 1024**3
+            await db.add_preview_usage([(viewer_user["id"], DAY, stored)])
+
+        for _ in range(3):
+            code = await _refused_socket(app, agent_id, token)
+            assert code == (4012 if why == "tunnel without preview" else 1008)
+
+        assert (_used(service), service.sample()["preview_frames_in"]) == (0, 0)
+        await service.usage.flush()
+        assert await db.get_preview_bytes_total(DAY) == stored
+        other = await more_live(other_user)
+        _, page = await _served(other, other.page("/", headers=[other.cookie]))
+        assert page.body == b"ok"
+
+    async def test_bytes_count_for_the_owner_of_the_tunnel(
+        self, app, live, service, db, other_user
+    ):
+        await db.conn.execute(
+            "UPDATE agents SET owner_user_id = ? WHERE agent_id = ?", (other_user, live.agent_id)
+        )
+        await db.conn.commit()
+        live.agent.send_text(json.dumps({"type": "pong"}))
+        await _idle()
+        await service.usage.flush()
+
+        assert await db.get_preview_bytes(other_user, DAY) == 0
+        assert await db.get_preview_bytes(live.user_id, DAY) == _used(service)
+
+    async def test_an_upload_over_the_budget_gets_429(self, app, live, install):
+        service = install(preview_user_daily_bytes=50_000)
+        await _reannounce(app, live, service)
+        upload = live.page(
+            "/upload", method="POST",
+            headers=[live.cookie, ("content-length", "200000")], body=[b"x" * 200_000],
+        )
+
+        assert (await upload.response()).status == 429
+        assert pages.BUDGET[0].encode() in upload.body
+        assert await live.agent.closed() == 1008
+        assert service.sample()["preview_budget_refusals"] == 1
+
+    @pytest.mark.parametrize("scope", ["account", "relay"])
+    async def test_a_used_up_budget_closes_a_socket_that_only_gets_pings(
+        self, app, live, install, more_live, other_user, loop_time, scope
+    ):
+        """The bytes went to another computer of the account, or of the relay."""
+        limit = "preview_user_daily_bytes" if scope == "account" else "preview_global_daily_bytes"
+        service = install(**{limit: 100_000})
+        await _reannounce(app, live, service)
+        busy = await more_live(live.user_id if scope == "account" else other_user)
+        page = busy.page("/big.bin", headers=[busy.cookie])
+        stream_id, _ = await busy.agent.opened()
+        busy.agent.head(stream_id, 200)
+        await busy.agent.body(stream_id, b"x" * (2 * MAX_DATA))
+        with pytest.raises(PreviewResponseAborted):
+            await page.response()
+        assert await busy.agent.closed() == 1008
+        assert live.agent.pending() == []
+
+        await loop_time.advance(20)
+
+        assert await live.agent.closed() == 1008
+        await live.agent.ended()
+        assert service.sample()["preview_sockets"] == 0
+        assert (await live.page("/", headers=[live.cookie]).response()).status == 429
+
+    async def test_a_used_up_budget_refuses_sockets_until_the_next_day(
+        self, app, live, install, db, monkeypatch
+    ):
+        day = {"now": DAY}
+        monkeypatch.setattr(usage_module, "today", lambda: day["now"])
+        service = install(preview_user_daily_bytes=10_000)
+        await db.add_preview_usage([(live.user_id, DAY, 10_000)])
+
+        assert await _refused_socket(app, live.agent_id, live.token) == 1008
+        assert (await live.page("/", headers=[live.cookie]).response()).status == 429
+
+        day["now"] = "2026-12-16"
+        await _reannounce(app, live, service)
+        _, page = await _served(live, live.page("/", headers=[live.cookie]))
+        assert page.body == b"ok"
+
+    @pytest.mark.parametrize(
+        ("days_old", "verified", "overrides", "limit"),
+        [
+            (6.9, True, {}, 100_000),
+            (7.1, False, {}, 100_000),
+            (7.1, True, {}, 200_000),
+            (0, False, {"preview_new_account_days": 0}, 200_000),
+            (0, False, {"preview_new_account_daily_bytes": 0}, 200_000),
+            (0, True, {"preview_new_account_daily_bytes": 300_000}, 200_000),
+            (0, True, {"preview_user_daily_bytes": 0}, 100_000),
+        ],
+        ids=[
+            "young", "old and not verified", "old and verified", "no days", "no bytes",
+            "more than an old account", "no limit for an old account",
+        ],
+    )
+    async def test_a_new_account_has_a_budget_of_its_own(
+        self, app, live, install, db, days_old, verified, overrides, limit
+    ):
+        await _set_account(db, live.user_id, days_old=days_old, verified=verified)
+        service = install(**{
+            "preview_user_daily_bytes": 200_000,
+            "preview_new_account_daily_bytes": 100_000,
+            "preview_new_account_days": 7,
+            **overrides,
+        })
+        await _reannounce(app, live, service)
+        service.usage.add(live.user_id, limit - 20_000)
+        _, page = await _served(live, live.page("/", headers=[live.cookie]))
+        assert page.status == 200
+
+        service.usage.add(live.user_id, 20_000)
+
+        assert (await live.page("/", headers=[live.cookie]).response()).status == 429
+        live.agent.send_text(json.dumps({"type": "pong"}))
+        assert await live.agent.closed() == 1008
+        assert await _refused_socket(app, live.agent_id, live.token) == 1008
+
+    async def test_a_verified_email_gives_the_whole_budget_within_30_seconds(
+        self, app, live, install, db, clock
+    ):
+        await _set_account(db, live.user_id, days_old=30, verified=False)
+        service = install(
+            preview_user_daily_bytes=200_000, preview_new_account_daily_bytes=100_000
+        )
+        service.usage.add(live.user_id, 100_000)
+        assert (await live.page("/", headers=[live.cookie]).response()).status == 429
+
+        await _set_account(db, live.user_id, days_old=30, verified=True)
+        clock.advance(ACCESS_CACHE_SECONDS)
+
+        await _reannounce(app, live, service)
+        _, page = await _served(live, live.page("/", headers=[live.cookie]))
+        assert page.body == b"ok"
+
+
+class TestBlock:
+    async def test_a_block_ends_previews_at_once_and_an_unblock_brings_them_back(
+        self, app, client, live, service, more_live, other_user, dashboard_headers, monkeypatch
+    ):
+        other = await more_live(other_user)
+        browser, _ = await _upgraded(app, live, "/hmr")
+        waiting = live.page("/waiting", headers=[live.cookie])
+        await live.agent.opened()
+        path = f"/dashboard/users/{live.user_id}/preview-block"
+
+        blocked = await client.post(path, headers=dashboard_headers)
+
+        assert blocked.status_code == 200
+        assert f'hx-delete="{path}"' in blocked.text
+        assert await live.agent.closed() == 1008
+        assert await browser.closed() == 1008
+        assert (await waiting.response()).status == 403
+        refused = await live.page("/", headers=[live.cookie]).response()
+        assert (refused.status, REOPEN_TEXT in refused.body) == (403, True)
+        assert await _refused_socket(app, live.agent_id, live.token) == 1008
+        launch = await _launch(client, app, live)
+        assert (launch.status_code, launch.json()["detail"]["code"]) == (403, "preview_disabled")
+        _, page = await _served(other, other.page("/", headers=[other.cookie]))
+        assert page.body == b"ok"
+
+        unblocked = await client.request("DELETE", path, headers=dashboard_headers)
+
+        assert unblocked.status_code == 200
+        assert f'hx-post="{path}"' in unblocked.text
+        await browser.ended()
+        # The agent dials again only after its reconnect delay.
+        with monkeypatch.context() as patch:
+            patch.setattr(service_module, "LAUNCH_GRANT_WAIT_SECONDS", 0)
+            early = await _launch(client, app, live)
+        assert (early.status_code, early.json()["detail"]["code"]) == (409, "preview_connecting")
+        await _reannounce(app, live, service)
+        assert (await _launch(client, app, live)).status_code == 200
+        _, page = await _served(live, live.page("/", headers=[live.cookie]))
+        assert page.body == b"ok"
+
+    async def test_a_block_set_while_the_counts_load_leaves_no_open_socket(
+        self, app, client, service, registered_agent, viewer_user, db, dashboard_headers,
+        monkeypatch,
+    ):
+        """The first dial of a day waits for the stored counts, and the block
+        finds no socket to close then."""
+        agent_id, token = registered_agent
+        await _tunnel(app, agent_id)
+        load = db.get_preview_bytes_total
+        answers = []
+
+        async def slow_load(day: str) -> int:
+            total = await load(day)
+            answers.append(await client.post(
+                f"/dashboard/users/{viewer_user['id']}/preview-block", headers=dashboard_headers
+            ))
+            return total
+
+        monkeypatch.setattr(db, "get_preview_bytes_total", slow_load)
+
+        assert await _refused_socket(app, agent_id, token) == 1008
+        assert [answer.status_code for answer in answers] == [200]
+        assert service.sample()["preview_sockets"] == 0
+
+    async def test_a_block_outlives_a_restart(self, app, live, install, db):
+        await db.set_preview_blocked(live.user_id, True)
+        install()
+
+        assert await _refused_socket(app, live.agent_id, live.token) == 1008
+        assert (await live.page("/", headers=[live.cookie]).response()).status == 403
 
 
 # Memory that previews hold ----------------------------------------------------------
@@ -3351,13 +3792,16 @@ async def test_monitoring_sample_shows_the_preview_counters(app, live, service, 
     assert f"port {PORT}".encode() in refused.body
     assert after.pop("preview_held_bytes_peak") == after.pop("preview_held_bytes_account_peak") > 0
     assert {key: after[key] for key in after if key.startswith("preview_")} == {
-        "preview_bytes_in": 10,
-        "preview_bytes_out": 3,
+        "preview_bytes_in": live.agent.bytes_in,
+        "preview_bytes_out": live.agent.bytes_out,
+        # auth, grants, HEAD, DATA, END and RESET
+        "preview_frames_in": 6,
         "preview_streams_opened": 2,
         "preview_stream_resets": 1,
         "preview_budget_refusals": 0,
         "preview_header_refusals": 0,
         "preview_sockets_stalled": 0,
+        "preview_violations": 0,
         "preview_sockets": 1,
         "preview_streams": 0,
         "preview_upgrades": 0,
@@ -3441,12 +3885,17 @@ async def test_no_preview_path_query_header_or_body_reaches_a_log(app, live, cap
         assert (await browser.next())["type"] == "websocket.accept"
         browser.leave()
         await browser.ended()
+
+        live.agent.send_text("s3cr3t-answer")
+        assert await live.agent.closed() == 1008
+        await live.agent.ended()
     finally:
         shutdown_logging()
 
     out = capsys.readouterr().out
     assert "control-marker" in out, "the capture sees uvicorn's lines of other hosts"
     assert "preview.stream_reset" in out
+    assert "preview.socket_violation" in out
     for secret in secrets:
         assert secret not in out
 

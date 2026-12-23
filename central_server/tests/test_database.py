@@ -1016,6 +1016,33 @@ class TestPushColumnsMigration:
         await db.close()
 
 
+class TestPreviewBlockMigration:
+    async def test_v32_adds_the_block_to_an_existing_db(self, tmp_path):
+        db_path = str(tmp_path / "pre_v32.db")
+        db = Database(db_path)
+        await db.connect()
+        owner = await _create_test_user(db)
+        # Simulate a pre-v32 on-disk schema: drop the column and roll
+        # user_version back so reopening replays the v32 block.
+        await db.conn.execute("ALTER TABLE users DROP COLUMN preview_blocked_at")
+        await db.conn.execute("PRAGMA user_version = 31")
+        await db.conn.commit()
+        await db.close()
+
+        db = Database(db_path)
+        await db.connect()
+        cursor = await db.conn.execute("PRAGMA user_version")
+        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path)
+        assert (await db.get_user_by_id(owner))["preview_blocked_at"] is None
+        await db.set_preview_blocked(owner, True)
+        [listed] = await db.list_users_with_agents()
+        assert listed["preview_blocked_at"] is not None
+
+        await db.delete_user(owner)
+        assert await db.get_user_by_id(owner) is None
+        await db.close()
+
+
 class TestUserCRUD:
     async def test_duplicate_email_raises(self, db: Database):
         await db.create_user(email="dup@example.com")
@@ -2328,7 +2355,7 @@ class TestPreviewUsageMigration:
         db = Database(db_path)
         await db.connect()
         cursor = await db.conn.execute("PRAGMA user_version")
-        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path) == 31
+        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path)
         await db.add_preview_usage([(owner, "2026-12-14", 5), (owner, "2026-12-14", 7)])
         assert await db.get_preview_bytes(owner, "2026-12-14") == 12
         assert await db.get_cloud_voice_seconds(owner, "2026-12-14") == 30

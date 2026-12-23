@@ -1,0 +1,18 @@
+{# Swaps itself: the response of each request is this button for `u` again. #}
+{% if u.preview_blocked_at %}
+<button type="button"
+        class="btn btn-sm"
+        title="Previews blocked at {{ u.preview_blocked_at }}"
+        hx-delete="/dashboard/users/{{ u.id }}/preview-block"
+        hx-swap="outerHTML">
+    Unblock previews
+</button>
+{% else %}
+<button type="button"
+        class="btn btn-sm"
+        hx-post="/dashboard/users/{{ u.id }}/preview-block"
+        hx-swap="outerHTML"
+        hx-confirm="Block dev-server previews for {{ u.email }}? Open previews end at once.">
+    Block previews
+</button>
+{% endif %}

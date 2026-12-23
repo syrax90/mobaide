@@ -19,14 +19,22 @@ import secrets
 import time
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from ..auth.rate_limit import ResendRateLimiter
 from .cookie import PreviewPass, mint_pass, preview_cookie_name, read_pass, signing_key
 from .frames import MAX_STREAMS_PER_GRANT, RESET_GRANT_CLOSED, header_bytes
 from .memory import PreviewMemory
-from .socket import WS_CLOSE_REPLACED, WS_CLOSE_STRICT, WS_CLOSE_TUNNEL_GONE
-from .streams import FAIL_BUSY, Grant, RelayStream, StreamFailed
+from .socket import WS_CLOSE_POLICY, WS_CLOSE_REPLACED, WS_CLOSE_STRICT, WS_CLOSE_TUNNEL_GONE
+from .streams import (
+    FAIL_ACCESS_REVOKED,
+    FAIL_BUDGET,
+    FAIL_BUSY,
+    Grant,
+    RelayStream,
+    StreamFailed,
+)
 from .usage import UsageMeter
 
 if TYPE_CHECKING:
@@ -77,7 +85,8 @@ class PreviewError(Exception):
 
 class AccessDenied(Exception):
     """The request may not reach the agent. ``offline``: try again later;
-    ``closed``: the preview must be opened again from the app."""
+    ``budget``: try again tomorrow; ``closed``: the preview must be opened
+    again from the app."""
 
     def __init__(self, kind: str) -> None:
         super().__init__(kind)
@@ -146,6 +155,9 @@ class PreviewService:
             config.jwt_secret_key.encode("utf-8"), b"mobaide-preview-label-v1", hashlib.sha256
         ).digest()
         self._blocked = frozenset(config.preview_blocked_emails)
+        self._user_daily_bytes = config.preview_user_daily_bytes
+        self._new_account_daily_bytes = config.preview_new_account_daily_bytes
+        self._new_account_days = config.preview_new_account_days
         self.usage = UsageMeter(
             db,
             user_daily_bytes=config.preview_user_daily_bytes,
@@ -232,6 +244,16 @@ class PreviewService:
             socket.close(WS_CLOSE_STRICT, "strict_mode")
         self._drop_grants(agent_id)
         self._notify(agent_id)
+
+    def on_block_changed(self, user_id: str, *, blocked: bool) -> None:
+        """An admin blocked the account or lifted the block: it holds at once
+        for the next request, and a blocked account loses its preview sockets."""
+        self._account_cache = {k: v for k, v in self._account_cache.items() if k[0] != user_id}
+        if not blocked:
+            return
+        for socket in list(self._sockets.values()):
+            if socket.owner_user_id == user_id:
+                socket.close(WS_CLOSE_POLICY, "account_blocked", failure=FAIL_ACCESS_REVOKED)
 
 
     def set_grants(self, socket: "AgentPreviewSocket", raw: object) -> None:
@@ -328,8 +350,7 @@ class PreviewService:
             raise PreviewError(403, "forbidden", "This token is not valid for this agent.")
         if not await self._db.is_agent_owner(agent_id, payload.user_id):
             raise PreviewError(403, "forbidden", "This agent is not yours.")
-        user = await self._db.get_user_by_id(payload.user_id)
-        if user is None or self._is_blocked(user):
+        if not await self._account_allowed(payload.user_id):
             raise PreviewError(
                 403, "preview_disabled", "Previews are not available for this account."
             )
@@ -340,6 +361,15 @@ class PreviewService:
         grant = await self._wait_for_grant(agent_id, grant_id, LAUNCH_GRANT_WAIT_SECONDS)
         if grant is None:
             self._check_tunnel(agent_id)
+            socket = self._sockets.get(agent_id)
+            if socket is None or socket.closing:
+                # After a used-up budget or a block the agent can take a minute to
+                # dial again, and until then it cannot announce a new grant.
+                raise PreviewError(
+                    409,
+                    "preview_connecting",
+                    "The computer is still connecting its preview. Try again in a moment.",
+                )
             raise PreviewError(404, "grant_not_found", "This preview is not open.")
         if await self._launch_limiter.try_acquire(payload.user_id) is not None:
             raise PreviewError(
@@ -412,9 +442,36 @@ class PreviewService:
         return read_pass(self._key, value)
 
 
-    def _is_blocked(self, user: dict[str, Any]) -> bool:
-        email = str(user.get("email") or "").strip().lower()
-        return email in self._blocked
+    async def _account_allowed(self, user_id: str) -> bool:
+        """Whether the account exists and is not blocked. Also brings its daily
+        limit up to date, for the usage check that follows."""
+        user = await self._db.get_user_by_id(user_id)
+        if user is None:
+            return False
+        self.usage.set_limit(user_id, self._daily_limit(user))
+        email = str(user["email"] or "").strip().lower()
+        return user["preview_blocked_at"] is None and email not in self._blocked
+
+    def _daily_limit(self, user: dict[str, Any]) -> int:
+        """The daily bytes of the account; 0 means no limit. A new account never
+        gets more than an old one."""
+        if not self._new_account_days or not self._new_account_daily_bytes:
+            return self._user_daily_bytes
+        new_since = datetime.now(timezone.utc) - timedelta(days=self._new_account_days)
+        if user["email_verified"] and user["created_at"] <= new_since.isoformat():
+            return self._user_daily_bytes
+        if not self._user_daily_bytes:
+            return self._new_account_daily_bytes
+        return min(self._new_account_daily_bytes, self._user_daily_bytes)
+
+    async def owner_refusal(self, user_id: str) -> str | None:
+        """Why an agent of this account gets no preview socket now, or None."""
+        # Loads the counts. Nothing waits after the account check, so a block
+        # finds the socket of an agent that dials at the same time.
+        await self.usage.check(user_id)
+        if not await self._account_allowed(user_id):
+            return "account_blocked"
+        return "budget_exceeded" if self.usage.over(user_id) else None
 
     async def _account_ok(self, preview_pass: PreviewPass, *, fresh: bool = False) -> bool:
         """Owner, device and account checks, cached for up to 30 s; with
@@ -436,8 +493,7 @@ class PreviewService:
             valid_after = await self._db.device_tokens_valid_after(preview_pass.device_id)
             ok = valid_after is None or preview_pass.token_iat > valid_after
         if ok:
-            user = await self._db.get_user_by_id(preview_pass.user_id)
-            ok = user is not None and not self._is_blocked(user)
+            ok = await self._account_allowed(preview_pass.user_id)
         if len(self._account_cache) >= MAX_ACCESS_CACHE:
             self._account_cache = {
                 k: v for k, v in self._account_cache.items() if v[0] > now
@@ -454,6 +510,9 @@ class PreviewService:
             raise AccessDenied("closed")
         if not await self._account_ok(preview_pass, fresh=fresh):
             raise AccessDenied("closed")
+        # Before the socket: a used-up budget closes it.
+        if await self.usage.check(preview_pass.user_id):
+            raise AccessDenied("budget")
         conn = self._routing.get_agent(preview_pass.agent_id)
         if conn is None:
             raise AccessDenied("offline")
@@ -540,8 +599,10 @@ class PreviewService:
     def note_stream_opened(self) -> None:
         self._counters["streams_opened"] += 1
 
-    def note_reset(self) -> None:
+    def note_reset(self, code: str) -> None:
         self._counters["stream_resets"] += 1
+        if code == FAIL_BUDGET:
+            self.note_budget_refusal()
 
     def note_budget_refusal(self) -> None:
         self._counters["budget_refusals"] += 1
@@ -552,22 +613,33 @@ class PreviewService:
     def note_socket_stalled(self) -> None:
         self._counters["sockets_stalled"] += 1
 
-    def note_bytes(self, user_id: str, *, inbound: int = 0, outbound: int = 0) -> None:
-        """``inbound``: browser to computer; ``outbound``: computer to browser."""
-        self._counters["bytes_in"] += inbound
-        self._counters["bytes_out"] += outbound
-        self.usage.add(user_id, inbound + outbound)
+    def note_violation(self) -> None:
+        self._counters["violations"] += 1
+
+    def note_sent(self, user_id: str, size: int) -> None:
+        """A message to an agent of the account, *in* to the computer."""
+        self._counters["bytes_in"] += size
+        self.usage.add(user_id, size)
+
+    def note_received(self, user_id: str, size: int) -> None:
+        """A message from an agent of the account: its bytes go *out* of the
+        computer, and as a frame it comes *in* to the relay."""
+        self._counters["bytes_out"] += size
+        self._counters["frames_in"] += 1
+        self.usage.add(user_id, size)
 
     def sample(self) -> dict[str, int]:
         """The preview fields of the ``monitoring.sample`` line."""
         return {
             "preview_bytes_in": self._counters["bytes_in"],
             "preview_bytes_out": self._counters["bytes_out"],
+            "preview_frames_in": self._counters["frames_in"],
             "preview_streams_opened": self._counters["streams_opened"],
             "preview_stream_resets": self._counters["stream_resets"],
             "preview_budget_refusals": self._counters["budget_refusals"],
             "preview_header_refusals": self._counters["header_refusals"],
             "preview_sockets_stalled": self._counters["sockets_stalled"],
+            "preview_violations": self._counters["violations"],
             "preview_sockets": len(self._sockets),
             "preview_streams": sum(s.stream_count for s in self._sockets.values()),
             "preview_upgrades": self.memory.upgraded,

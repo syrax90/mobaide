@@ -17,6 +17,7 @@ from central_server.db.database import Database
 from central_server.manifest.release_files import ReleaseFileStore
 from central_server.manifest.store import ManifestStore
 from central_server.pairing.service import PairingService
+from central_server.preview import PreviewService
 from central_server.push import PushDispatcher
 from central_server.relay.routing import RoutingTable
 from central_server.session_mode_order.service import SessionModeOrderService
@@ -129,6 +130,10 @@ async def app(config, db):
     # Off (no CLOUD_VOICE_* config in tests); cloud voice tests build their
     # own with a fake speech service.
     application.state.cloud_voice_service = CloudVoiceService.from_config(
+        db, application.state.routing, config
+    )
+    # Off (no PREVIEW_* config in tests); preview tests build their own.
+    application.state.preview_service = PreviewService.from_config(
         db, application.state.routing, config
     )
     # Seed admin user (mirrors lifespan)
