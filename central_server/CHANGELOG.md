@@ -1,5 +1,12 @@
 # central_server Changelog
 
+## [0.2.48](https://github.com/syrax90/mobaide/compare/server-v0.2.47...server-v0.2.48) (2026-12-23)
+
+
+### Features
+
+* **server:** update the website for current features ([#1238](https://github.com/syrax90/mobaide/issues/1238)) ([6ac8186](https://github.com/syrax90/mobaide/commit/6ac8186ff98c3b835699ad82be161d7c856c47e5))
+
 ## [0.2.47](https://github.com/syrax90/mobaide/compare/server-v0.2.46...server-v0.2.47) (2026-12-22)
 
 
