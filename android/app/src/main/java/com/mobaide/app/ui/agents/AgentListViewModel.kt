@@ -2,6 +2,8 @@ package com.mobaide.app.ui.agents
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mobaide.app.BuildConfig
+import com.mobaide.app.data.auth.DevLoginHandoff
 import com.mobaide.app.data.auth.DeviceIdentityStore
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
@@ -310,6 +312,11 @@ class AgentListViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = true, error = null) }
             try {
                 agentRepository.refreshAgents()
+                if (BuildConfig.DEBUG) {
+                    // After a loaded list: a session that the server refuses
+                    // must not use the code up.
+                    DevLoginHandoff.takePairingCode()?.let { onCodeText(Result.success(it)) }
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(error = e.message ?: "Failed to load agents") }
             } finally {

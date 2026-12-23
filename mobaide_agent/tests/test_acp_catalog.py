@@ -30,8 +30,8 @@ from mobaide.acp.wire import (
     match_chat_session_route,
     match_chat_sessions_route,
 )
+from mobaide.agent import app as agent_app
 from mobaide.agent.app import create_app
-from mobaide.agent.install_paths import state_prefix
 from mobaide.agent.sessions.models import ChatStoredSessionsResponse
 from mobaide.core.models import SessionKind
 from tests.conftest import TEST_PASSWORD, TEST_USERNAME
@@ -1190,7 +1190,7 @@ class TestChatRest:
     async def test_the_voice_cleanup_work_folder_is_hidden_in_the_app(self, client, auth_headers):
         # Copilot keeps every cleanup run as a stored session of that folder;
         # the fake agent answers two rows for whatever folder is asked.
-        work = state_prefix(test_mode=True) / "voice-cleanup"
+        work = agent_app.state_prefix() / "voice-cleanup"
 
         listed = await client.get(f"/api/chat/copilot/sessions?cwd={work}", headers=auth_headers)
 

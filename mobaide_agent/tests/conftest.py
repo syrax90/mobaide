@@ -274,19 +274,20 @@ def _pin_model_enumeration(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _pin_voice_state_prefix(monkeypatch, tmp_path_factory):
-    """Pin the voice service's default root to a fresh temp dir for every test.
+def _pin_state_prefix(monkeypatch, tmp_path_factory):
+    """Pin the state folder of the app and of the voice service to a fresh temp
+    dir for every test.
 
-    A ``VoiceService`` built without ``voice_dir`` (an ``AgentConfig`` a test
-    builds itself, whose lifespan then runs ``voice.start()``) would otherwise
-    read the developer's real ``<prefix>/voice``.
+    ``create_app``, and a ``VoiceService`` built without ``voice_dir``, would
+    otherwise read and write the files of the agent that is installed on the
+    developer's computer.
     """
+    from mobaide.agent import app as agent_app
     from mobaide.voice import service as voice_service
 
-    monkeypatch.setattr(
-        voice_service, "state_prefix",
-        lambda *_a, **_kw: tmp_path_factory.mktemp("state"),
-    )
+    prefix = tmp_path_factory.mktemp("state")
+    for module in (agent_app, voice_service):
+        monkeypatch.setattr(module, "state_prefix", lambda *_a, **_kw: prefix)
     yield
 
 @pytest.fixture(autouse=True)

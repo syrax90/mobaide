@@ -1,6 +1,8 @@
 package com.mobaide.app.ui.agents
 
+import android.content.Intent
 import com.mobaide.app.data.auth.ConnectionStore
+import com.mobaide.app.data.auth.DevLoginHandoff
 import com.mobaide.app.data.auth.DeviceIdentityStore
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
@@ -30,6 +32,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -55,6 +58,9 @@ class AgentListViewModelQrPairingTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @After
+    fun tearDown() = DevLoginHandoff.discard()
 
     private fun agent(id: String, online: Boolean = true): AgentSummaryResponse =
         AgentSummaryResponse(
@@ -193,6 +199,32 @@ class AgentListViewModelQrPairingTest {
         val state = vm.uiState.value.qrPairing
         assertTrue("expected Confirming, got $state", state is QrPairingState.Confirming)
         assertEquals(payload, (state as QrPairingState.Confirming).payload)
+    }
+
+    @Test
+    fun aPairingCodeOfTheLaunchIntent_isTakenOnce_andOnlyAfterTheListLoaded() = runTest {
+        val payload = freshPayload()
+        val code = with(payload) { "$version|$relayUrl|$nonce|$trustKeyFp|$expUnix" }
+        val intent = mockk<Intent>(relaxed = true)
+        every { intent.getStringExtra(DevLoginHandoff.EXTRA_PAIRING_CODE) } returns code
+        DevLoginHandoff.offer(intent)
+        val fx = newFixture()
+        coEvery { fx.trustKeyPinning.verifyOrPin(any(), any()) } returns TrustKeyPinning.VerifyResult.Pinned
+        coEvery { fx.agentRepository.refreshAgents() } throws IOException("offline")
+
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        assertEquals(QrPairingState.Idle, vm.uiState.value.qrPairing)
+
+        coEvery { fx.agentRepository.refreshAgents() } just Runs
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals(QrPairingState.Confirming(payload), vm.uiState.value.qrPairing)
+
+        vm.dismissQrPairing()
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals(QrPairingState.Idle, vm.uiState.value.qrPairing)
     }
 
     @Test

@@ -13,8 +13,9 @@ Full reference: `docs/manual-e2e-testing.md`; the automated pytest harness (`tes
 
 ```bash
 # 1. one command, from any directory (main checkout or a worktree -- the stack runs THAT checkout's code).
-#    Boots + shows the Android emulator and the iOS simulator, installs, launches and signs in both
-#    debug apps, and opens the web client signed in. Run it detached; `status` exit 0 = READY.
+#    Boots + shows the Android emulator and the iOS simulator, installs, launches, signs in and enrols
+#    both debug apps, and opens the web client. On the first run the browser opens the pairing link:
+#    press "Secure this computer". Run it detached; `status` exit 0 = READY.
 ~/venvs/main/bin/python tests/e2e/manual_stack.py up --all &
 
 # 2. after app changes: rebuild + reinstall + relaunch (signed in) against the running stack

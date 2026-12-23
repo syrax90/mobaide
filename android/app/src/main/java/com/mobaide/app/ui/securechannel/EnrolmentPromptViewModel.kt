@@ -30,7 +30,7 @@ sealed interface PromptCodeEntry {
 }
 
 data class EnrolmentPromptUiState(
-    /** The computers of the open prompt, the same ones while it is open. Null: no prompt shows. */
+    /** The computers of the open prompt: no new one while it is open. Null: no prompt shows. */
     val prompt: List<PromptComputer>? = null,
     val codeEntry: PromptCodeEntry? = null,
     val enrol: EnrolDialogState = EnrolDialogState.Hidden,
@@ -92,15 +92,14 @@ class EnrolmentPromptViewModel @Inject constructor(
             prompt.value = null
             return
         }
-        prompt.value?.let { named ->
-            // A strict mode hint can come after the prompt opened: it moves its computer to the other group.
-            val current = gate.candidates.associateBy { it.agentId }
-            prompt.value = named.map { computer ->
-                current[computer.agentId]?.let { computer.copy(strict = it.strict) } ?: computer
-            }
-            return
+        // A strict mode hint can come after the prompt opened: it moves its computer to the other group.
+        // A computer that this device enrolled with in the meantime leaves the prompt.
+        val current = gate.candidates.associateBy { it.agentId }
+        val named = prompt.value.orEmpty().mapNotNull { computer ->
+            current[computer.agentId]?.let { computer.copy(strict = it.strict) }
         }
-        if (gate.busy) return
+        prompt.value = named.ifEmpty { null }
+        if (named.isNotEmpty() || gate.busy) return
         val open = gate.candidates.filter { it.agentId !in gate.answered }
         if (open.isNotEmpty()) prompt.value = open
     }

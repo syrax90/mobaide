@@ -99,6 +99,7 @@ export const COVERED_FIXTURES: readonly string[] = [
   'secure_channel/approval_ticket.json',
   'secure_channel/device_link.json',
   'secure_channel/handshake.json',
+  'secure_channel/low_order_keys.json',
   'secure_channel/noise_ik_public.json',
   'secure_channel/records.json',
   'voice/pcm16_chunks.json',

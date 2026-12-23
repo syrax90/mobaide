@@ -16,7 +16,7 @@ import {
   PAIRED_OTHER_DEVICES_LINE,
 } from '../../securechannel/encryptionCopy';
 import { enrolDevice, type EnrolResult } from '../../securechannel/enrol';
-import { holdAgentConnections } from '../../securechannel/runtime';
+import { holdAgentConnections, reloadAccountKeys } from '../../securechannel/runtime';
 import { useSelectedAgentStore } from '../../stores/selectedAgentStore';
 import { BrowsersRefusedSteps, SecureSteps } from '../agents/AgentEncryption';
 import { checkTrustPin, pinTrustKey } from '../../stores/trustPinStore';
@@ -217,6 +217,8 @@ export function Pair() {
         });
         return;
       }
+      // The next code then works with a new read of the keys.
+      if (result.kind === 'failed' && result.reason === 'keysUnreadable') void reloadAccountKeys();
       const message =
         result.kind === 'cancelled'
           ? ENROLMENT_KEY_KEPT_MESSAGE

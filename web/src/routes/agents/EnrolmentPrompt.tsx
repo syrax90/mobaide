@@ -80,8 +80,10 @@ export function EnrolmentPrompt() {
     () => (agents.data === undefined ? [] : enrolmentCandidates(agents.data, facts, askedIds)),
     [agents.data, facts, askedIds],
   );
-  // A prompt of another account is over; one that waits off a home screen shows again there.
-  const pending = prompt !== null && prompt.userId === userId ? prompt : null;
+  const named = prompt === null ? [] : regroupCandidates(prompt.candidates, candidates);
+  // A prompt of another account or with no computer left is over; one that waits off a home screen
+  // shows again there.
+  const pending = prompt !== null && prompt.userId === userId && named.length > 0 ? prompt : null;
   const shown = onHome ? pending : null;
   const ready =
     onHome &&
@@ -130,7 +132,6 @@ export function EnrolmentPrompt() {
     else if (next === 'code') void navigate(SECURE_PATH);
   };
 
-  const named = shown === null ? [] : regroupCandidates(shown.candidates, candidates);
   const notEncrypted = named.filter((candidate) => !candidate.strict);
   const refusing = named.filter((candidate) => candidate.strict);
 

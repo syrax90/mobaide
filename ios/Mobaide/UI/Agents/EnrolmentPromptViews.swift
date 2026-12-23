@@ -10,8 +10,8 @@ struct EnrolmentPromptHost: ViewModifier {
     var onFlow: () -> Void = {}
 
     /// SwiftUI ignores changes to an open alert, and shows no alert while
-    /// another one closes. So a mode change closes the alert and opens it
-    /// again with the new groups after a short wait.
+    /// another one closes. So a change of the computers or their modes closes
+    /// the alert and opens it again with the new text after a short wait.
     @State private var regrouping = false
 
     private var canOpen: Bool {
@@ -33,7 +33,9 @@ struct EnrolmentPromptHost: ViewModifier {
             }
             .onDisappear { prompt.withdraw(from: host) }
             .onChange(of: named) { old, new in
-                if !old.isEmpty, old.map(\.agentId) == new.map(\.agentId) {
+                if new.isEmpty {
+                    prompt.withdraw(from: host)
+                } else if !old.isEmpty {
                     regrouping = true
                 }
             }
@@ -51,10 +53,10 @@ struct EnrolmentPromptHost: ViewModifier {
                     set: { _ in }
                 ),
                 presenting: prompt.shown
-            ) { shown in
+            ) { _ in
                 Button(EnrolmentPromptCopy.approve) { choose(.approveFromPhone) }
                 Button(EnrolmentPromptCopy.code) {
-                    choose(.code(agentId: shown.candidates.count == 1 ? shown.candidates.first?.agentId : nil))
+                    choose(.code(agentId: named.count == 1 ? named.first?.agentId : nil))
                 }
                 Button(EnrolmentPromptCopy.notNow, role: .cancel) { prompt.close() }
             } message: { _ in

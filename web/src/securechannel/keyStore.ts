@@ -4,19 +4,22 @@
  * to each pin the approval ticket that this device still holds for that agent.
  *
  * The device private key is a non-extractable WebCrypto key in IndexedDB, so
- * script can use it but cannot copy it. A browser that clears site data loses
- * the key, and the device must be enrolled again.
+ * script can use it but cannot copy it. Where the browser cannot read such a
+ * key back, the store holds it encrypted with a non-extractable AES-GCM key. A
+ * browser that clears site data loses the key, and the device must be enrolled
+ * again.
  *
  * The store never replaces a key by itself. A read that fails rejects, and a
  * stored value that is not valid rejects with `KeyStoreError`: "cannot read" is
  * never "no key".
  */
 import { isValidAgentId } from '../protocol/ids';
-import { DH_LEN, generateKeyPair, type Bytes, type X25519KeyPair } from './noiseIk';
+import { DH_LEN, dh, generateKeyPair, type Bytes, type X25519KeyPair } from './noiseIk';
 
 const DB_NAME = 'mobaide-secure-channel';
 const DB_VERSION = 1;
 const STORE = 'keys';
+const X25519 = { name: 'X25519' } as const;
 
 function deviceKeyId(userId: string): IDBValidKey {
   return [userId, 'device'];
@@ -33,6 +36,9 @@ function ticketId(userId: string, agentId: string): IDBValidKey {
 function askedId(userId: string): IDBValidKey {
   return [userId, 'asked'];
 }
+
+/** Where a new key is tried before it is stored. No account has this key. */
+const TRIAL_ID: IDBValidKey = ['', 'trial'];
 
 /** PROTOCOL.md "Secure channel approval ticket": a ticket goes 30 days after it was stored. */
 export const APPROVAL_TICKET_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
@@ -64,17 +70,77 @@ function settled<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-function asKeyPair(value: unknown): X25519KeyPair | null {
+/** A private key in PKCS #8 form, encrypted with a key that script cannot export. */
+interface WrappedPrivateKey {
+  wrappingKey: CryptoKey;
+  iv: Bytes;
+  data: Bytes;
+}
+
+type StoredDeviceKey = X25519KeyPair | { publicKey: Bytes; wrapped: WrappedPrivateKey };
+
+function asStoredDeviceKey(value: unknown): StoredDeviceKey | null {
   if (value === undefined) return null;
-  const { privateKey, publicKey } = (value ?? {}) as Partial<X25519KeyPair>;
-  if (
-    privateKey === undefined ||
-    !(publicKey instanceof Uint8Array) ||
-    publicKey.length !== DH_LEN
-  ) {
+  const { privateKey, wrapped, publicKey } = (value ?? {}) as Partial<
+    X25519KeyPair & { wrapped: WrappedPrivateKey }
+  >;
+  if (publicKey instanceof Uint8Array && publicKey.length === DH_LEN) {
+    if (privateKey) return { privateKey, publicKey };
+    if (wrapped !== undefined) return { wrapped, publicKey };
+  }
+  throw new KeyStoreError('the stored device key is not valid');
+}
+
+/** Not inside a transaction: WebCrypto ends it. */
+async function openDeviceKey(stored: StoredDeviceKey): Promise<X25519KeyPair> {
+  if ('privateKey' in stored) return stored;
+  const { wrappingKey, iv, data } = stored.wrapped;
+  try {
+    const privateKey = await crypto.subtle.unwrapKey(
+      'pkcs8',
+      data,
+      wrappingKey,
+      { name: 'AES-GCM', iv },
+      X25519,
+      false,
+      ['deriveBits'],
+    );
+    return { privateKey, publicKey: stored.publicKey };
+  } catch {
     throw new KeyStoreError('the stored device key is not valid');
   }
-  return { privateKey, publicKey };
+}
+
+/**
+ * A new device key for a browser that cannot read an X25519 key back. The
+ * private key must be extractable to be wrapped, so script could copy it until
+ * this returns. That is why it is only the fallback.
+ */
+async function generateWrappedKey(): Promise<StoredDeviceKey> {
+  const pair = await crypto.subtle.generateKey(X25519, true, ['deriveBits']);
+  const wrappingKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+    'wrapKey',
+    'unwrapKey',
+  ]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.wrapKey('pkcs8', pair.privateKey, wrappingKey, {
+    name: 'AES-GCM',
+    iv,
+  });
+  return {
+    publicKey: new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)),
+    wrapped: { wrappingKey, iv, data: new Uint8Array(data) },
+  };
+}
+
+/** Whether a key pair works: both sides of a key agreement get one secret. */
+async function agrees(pair: X25519KeyPair): Promise<boolean> {
+  const peer = await generateKeyPair();
+  const [here, there] = await Promise.all([
+    dh(pair.privateKey, peer.publicKey),
+    dh(peer.privateKey, pair.publicKey),
+  ]);
+  return sameBytes(here, there);
 }
 
 function asPublicKey(value: unknown): Bytes | null {
@@ -140,24 +206,53 @@ export class SecureChannelKeyStore {
   }
 
   async deviceKey(userId: string): Promise<X25519KeyPair | null> {
-    return asKeyPair(await this.run('readonly', (store) => settled(store.get(deviceKeyId(userId)))));
+    const stored = asStoredDeviceKey(
+      await this.run('readonly', (store) => settled(store.get(deviceKeyId(userId)))),
+    );
+    return stored === null ? null : openDeviceKey(stored);
   }
 
   /**
    * The key is made outside the transaction, because an IndexedDB transaction
    * ends while WebCrypto works. The transaction then keeps the key that is
    * already stored, so two tabs that start together end with one key.
+   *
+   * Resolves only with a key that was read back from the store and works.
    */
   async getOrCreateDeviceKey(userId: string): Promise<X25519KeyPair> {
     const existing = await this.deviceKey(userId);
     if (existing !== null) return existing;
-    const fresh = await generateKeyPair();
-    return this.run('readwrite', async (store) => {
-      const stored = asKeyPair(await settled(store.get(deviceKeyId(userId))));
-      if (stored !== null) return stored;
-      await settled(store.put(fresh, deviceKeyId(userId)));
-      return fresh;
+    let fresh: StoredDeviceKey = await generateKeyPair();
+    // Safari reads an X25519 key back as null (WebKit bugs 312279 and 328001).
+    if (!(await this.canReadBack(fresh))) fresh = await generateWrappedKey();
+    await this.run('readwrite', async (store) => {
+      const stored = asStoredDeviceKey(await settled(store.get(deviceKeyId(userId))));
+      if (stored === null) await settled(store.put(fresh, deviceKeyId(userId)));
     });
+    const stored = await this.deviceKey(userId);
+    if (stored === null || !(await agrees(stored))) {
+      throw new KeyStoreError('the new device key cannot be read back');
+    }
+    return stored;
+  }
+
+  /**
+   * Whether this browser gives a stored key back in a form that works. The
+   * trial entry lives in one transaction only, so no other page meets it.
+   */
+  private async canReadBack(key: StoredDeviceKey): Promise<boolean> {
+    try {
+      const value: unknown = await this.run('readwrite', async (store) => {
+        await settled(store.put(key, TRIAL_ID));
+        const stored: unknown = await settled(store.get(TRIAL_ID));
+        await settled(store.delete(TRIAL_ID));
+        return stored;
+      });
+      const stored = asStoredDeviceKey(value);
+      return stored !== null && (await agrees(await openDeviceKey(stored)));
+    } catch {
+      return false;
+    }
   }
 
   async pinnedAgentKey(userId: string, agentId: string): Promise<Bytes | null> {
@@ -238,7 +333,7 @@ export class SecureChannelKeyStore {
     checkAgentId(agentId);
     checkPublicKey(publicKey);
     await this.run('readwrite', async (store) => {
-      const device = asKeyPair(await settled(store.get(deviceKeyId(userId))));
+      const device = asStoredDeviceKey(await settled(store.get(deviceKeyId(userId))));
       if (device === null || !sameBytes(device.publicKey, devicePublicKey)) {
         throw new KeyStoreError('the device key of this account is gone');
       }
@@ -306,7 +401,7 @@ export class SecureChannelKeyStore {
   ): Promise<void> {
     checkAgentId(agentId);
     await this.run('readwrite', async (store) => {
-      const device = asKeyPair(await settled(store.get(deviceKeyId(userId))));
+      const device = asStoredDeviceKey(await settled(store.get(deviceKeyId(userId))));
       if (device === null || !sameBytes(device.publicKey, devicePublicKey)) {
         throw new KeyStoreError('the device key of this account is gone');
       }
@@ -402,7 +497,7 @@ export class SecureChannelKeyStore {
   ): Promise<void> {
     agentIds.forEach(checkAgentId);
     await this.run('readwrite', async (store) => {
-      const device = asKeyPair(await settled(store.get(deviceKeyId(userId))));
+      const device = asStoredDeviceKey(await settled(store.get(deviceKeyId(userId))));
       if (device === null || !sameBytes(device.publicKey, devicePublicKey)) {
         throw new KeyStoreError('the device key of this account is gone');
       }

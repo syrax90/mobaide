@@ -268,6 +268,7 @@ export function AgentEncryptionDetails({
       </p>
       {state.kind === 'encrypted' && <p>{ENCRYPTION_COPY.encryptedDetail}</p>}
       {state.kind === 'keyChanged' && <p>{ENCRYPTION_COPY.keyChangedDetailWeb}</p>}
+      {state.kind === 'keysUnreadable' && <p>{ENCRYPTION_COPY.keysUnreadableDetailWeb}</p>}
       {state.kind === 'approvalPending' && <p>{approvalPendingDetail(state.approverName)}</p>}
       {state.kind === 'ticketUnread' && <p>{approvalNeedsUpdateDetail(state.approverName)}</p>}
       {state.kind === 'approvalRefused' && <p>{ENCRYPTION_COPY.approvalRefusedDetail}</p>}
@@ -389,6 +390,7 @@ export function useAgentBlock(agentId: string): AgentBlock | null {
     return {
       message,
       needsCode: false,
+      detail: ENCRYPTION_COPY.keysUnreadableDetailWeb,
       retry: () => {
         void reloadAccountKeys();
       },

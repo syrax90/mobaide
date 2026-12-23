@@ -14,7 +14,6 @@ Run from the repo root with both packages installed editable:
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import os
 import secrets
@@ -24,8 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Callable
 
@@ -36,12 +34,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from xprocess import ProcessStarter
 
 import mobaide
+from agent_pairing import b64, code_in, public_key_text, signed_manifest, write_installed_prefix
 from hostile_relay import TunnelTap
-from mobaide.agent._env_writer import env_path_for_prefix
-from mobaide.agent.updater import InstallLayout
-from mobaide.manifest_signing import canonical_json
+from mobaide.agent._env_writer import env_path_for_prefix, parse_env_file
 from mobaide.secure_channel.store import SecureSettings, secure_channel_dir
-from mock_mobile_client import MockDevice, MockMobileClient
+from mock_mobile_client import EnrolledApp, MockDevice, MockMobileClient
 
 # The headless client uses the `websockets` asyncio client, which hangs under the
 # Windows Proactor loop; force the Selector policy before any asyncio.run() in a test.
@@ -67,7 +64,6 @@ _INHERITED_AGENT_VARS = (
     "MOBAIDE_AGENT_TRUST_KEY",
     "MOBAIDE_AGENT_PAIRING_QR_VERSION",
 )
-_PAIRING_CODE_PREFIXES = ("MOBA1|", "MOBA2|")
 
 
 @dataclass(frozen=True)
@@ -79,58 +75,12 @@ class RelayTrust:
     push of a QR pairing.
     """
 
-    release_public_key: str
-    pairing_private_key: str
+    release_key: Ed25519PrivateKey
+    pairing_key: Ed25519PrivateKey
     release_token: str
-    signed_manifest: dict
 
-
-def _b64(raw: bytes) -> str:
-    return base64.b64encode(raw).decode("ascii")
-
-
-def _make_relay_trust() -> RelayTrust:
-    release_key = Ed25519PrivateKey.generate()
-    pairing_key = Ed25519PrivateKey.generate()
-    # The agent's own version: an agent takes trust data only from a manifest
-    # that is not older than itself, and installs only a newer one.
-    body = {
-        "version": mobaide.__version__,
-        "tarball_url": "https://e2e.invalid/agent.tar.gz",
-        "tarball_sha256": "0" * 64,
-        "wheel_url": "https://e2e.invalid/agent.whl",
-        "wheel_sha256": "0" * 64,
-        "released_at": datetime.now(timezone.utc).isoformat(),
-        "trust": {
-            "relay_pairing_public_keys": [
-                _b64(pairing_key.public_key().public_bytes_raw())
-            ],
-        },
-    }
-    return RelayTrust(
-        release_public_key=_b64(release_key.public_key().public_bytes_raw()),
-        pairing_private_key=_b64(pairing_key.private_bytes_raw()),
-        release_token=secrets.token_urlsafe(24),
-        signed_manifest={
-            "body": body,
-            "signature_b64": _b64(release_key.sign(canonical_json(body))),
-        },
-    )
-
-
-def _prepare_unpaired_prefix(prefix: Path, relay_ws_url: str, trust: RelayTrust) -> None:
-    """Lay out a prefix as the installer leaves it: the pinned release key and
-    an env file that names the relay but no agent identity yet."""
-    layout = InstallLayout(prefix=prefix)
-    layout.trust_dir.mkdir(parents=True, exist_ok=True)
-    layout.trust_public_key.write_text(
-        trust.release_public_key + "\n", encoding="utf-8", newline="\n"
-    )
-    env_file = env_path_for_prefix(prefix)
-    env_file.parent.mkdir(parents=True, exist_ok=True)
-    env_file.write_text(
-        f"RELAY_SERVER_URL={relay_ws_url}\n", encoding="utf-8", newline="\n"
-    )
+    def sign_manifest(self, version: str, **release: str) -> dict:
+        return signed_manifest(self.release_key, self.pairing_key, version, **release)
 
 
 def _agent_base_env() -> dict[str, str]:
@@ -140,24 +90,16 @@ def _agent_base_env() -> dict[str, str]:
     return env
 
 
-def _unpaired_agent_env(relay_ws_url: str, *, qr_version: int) -> dict[str, str]:
+def _unpaired_agent_env(relay_ws_url: str) -> dict[str, str]:
     return {
         "RELAY_SERVER_URL": relay_ws_url,
         # The loopback relay is plain ws/http, for the tunnel and for pairing.
         "MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH": "1",
-        "MOBAIDE_AGENT_PAIRING_QR_VERSION": str(qr_version),
-        # The agent prints its code under a QR; the code line must reach the
-        # log whatever the console code page of the runner is.
         "PYTHONIOENCODING": "utf-8",
     }
 
 
-def run_agent_cli(
-    prefix: Path,
-    *args: str,
-    timeout: float = 60.0,
-    extra_env: dict[str, str] | None = None,
-):
+def run_agent_cli(prefix: Path, *args: str, timeout: float = 60.0):
     """Run ``mobaide-agent <args> --prefix <prefix>`` as a person at the computer does."""
     env = _agent_base_env()
     env.update(
@@ -165,7 +107,6 @@ def run_agent_cli(
         PYTHONIOENCODING="utf-8",
         PYTHONUNBUFFERED="1",
     )
-    env.update(extra_env or {})
     return subprocess.run(
         [sys.executable, "-m", "mobaide", *args, "--prefix", str(prefix)],
         env=env,
@@ -180,11 +121,11 @@ def run_agent_cli(
 def enrolment_code(prefix: Path) -> str:
     """A fresh enrolment code of the paired agent in ``prefix`` (``devices add``)."""
     result = run_agent_cli(prefix, "devices", "add", "--no-wait")
-    codes = [line for line in result.stdout.splitlines() if line.startswith("MOBA2|")]
-    assert result.returncode == 0 and len(codes) == 1, (
+    code = code_in(result.stdout)
+    assert result.returncode == 0 and code, (
         f"devices add failed (exit {result.returncode}): {result.stderr}"
     )
-    return codes[0]
+    return code
 
 
 def _wait_for_log(
@@ -209,72 +150,59 @@ def _wait_for_log(
 _CODE_READY_NOTICE = "A pairing code is ready"
 
 
-def _latest_pairing_code(log_text: str) -> str | None:
-    for line in reversed(log_text.splitlines()):
-        if line.startswith(_PAIRING_CODE_PREFIXES):
-            return line.strip()
-    return None
-
-
-def _pairing_ready(log_text: str) -> str | None:
-    if _CODE_READY_NOTICE in log_text:
-        return _CODE_READY_NOTICE
-    return _latest_pairing_code(log_text)
-
-
-def _shown_pairing_code(prefix: Path, qr_version: int) -> str:
-    """The code that ``mobaide-agent show-qr`` shows at the computer.
-
-    A version 2 code holds a pairing secret, so the service log never has it:
-    only the interactive command prints it.
-    """
-    result = run_agent_cli(
-        prefix,
-        "show-qr",
-        "--require-pending",
-        extra_env={"MOBAIDE_AGENT_PAIRING_QR_VERSION": str(qr_version)},
-    )
-    codes = [
-        line.strip()
-        for line in result.stdout.splitlines()
-        if line.startswith(_PAIRING_CODE_PREFIXES)
-    ]
-    assert result.returncode == 0 and len(codes) == 1, (
-        f"show-qr failed (exit {result.returncode}): {result.stderr}"
-    )
-    return codes[0]
-
-
 def _pair_by_qr(
     client: MockMobileClient,
     log_path: Path,
     prefix: Path,
     device: MockDevice,
     name: str,
-    *,
-    qr_version: int,
-) -> tuple[str, str]:
-    """Claim the code that an unpaired agent shows; return (agent_id, code)."""
-    _wait_for_log(log_path, _pairing_ready, "pairing code")
-    code = _shown_pairing_code(prefix, qr_version)
-    assert code.startswith(f"MOBA{qr_version}|"), code[:6]
-    agent_id = client.claim_pairing_code(code, device, friendly_name=name)
-    client.wait_agent_online(agent_id)
-    return agent_id, code
+) -> EnrolledApp:
+    """Pair an unpaired agent as a user does, with one scan of its code.
+
+    The code holds a pairing secret, so the service log never has it: only
+    the interactive command prints it.
+    """
+    _wait_for_log(
+        log_path,
+        lambda text: _CODE_READY_NOTICE if _CODE_READY_NOTICE in text else None,
+        "pairing code",
+    )
+    result = run_agent_cli(prefix, "show-qr", "--require-pending")
+    code = code_in(result.stdout)
+    assert result.returncode == 0 and code, (
+        f"show-qr failed (exit {result.returncode}): {result.stderr}"
+    )
+    return client.pair(device, code, name)
 
 
 @dataclass
 class SpawnedAgent:
     """An extra agent subprocess a test owns outright (see ``spawn_agent``)."""
 
-    agent_id: str
-    agent_token: str
+    # The app of the device that paired the agent and is enrolled with it.
+    app: EnrolledApp
     prefix: Path
     log_path: Path
-    # The code that the agent showed, when a device paired it by QR.
-    pairing_code: str = ""
-    _boot: Callable[..., Path] | None = field(default=None, repr=False)
-    _stop: Callable[[], None] | None = field(default=None, repr=False)
+    # The environment of the process. A later start uses it again.
+    env: dict[str, str] = field(repr=False)
+    _boot: Callable[..., Path] = field(repr=False)
+    _stop: Callable[[], None] = field(repr=False)
+
+    @property
+    def agent_id(self) -> str:
+        return self.app.agent_id
+
+    def relay_token(self) -> str:
+        """The relay credential that the pairing wrote into the prefix."""
+        return parse_env_file(env_path_for_prefix(self.prefix))["RELAY_AGENT_TOKEN"]
+
+    def stop(self) -> None:
+        self._stop()
+        self.app.client.wait_agent_offline(self.agent_id)
+
+    def start(self) -> None:
+        self.log_path = self._boot()
+        self.app.client.wait_agent_online(self.agent_id)
 
     def log_text(self) -> str:
         return self.log_path.read_text(encoding="utf-8", errors="replace")
@@ -283,7 +211,6 @@ class SpawnedAgent:
         """Stop the process and start a new one on the same prefix; return
         once the new process has its relay tunnel. ``extra_env`` changes the
         environment of the new process and of later starts."""
-        assert self._boot is not None and self._stop is not None
         self._stop()
         self.log_path = self._boot(extra_env)
         _wait_for_log(
@@ -294,22 +221,44 @@ class SpawnedAgent:
 
 
 @dataclass
-class Harness:
-    """What the ``e2e_stack`` fixture hands to a test."""
+class Relay:
+    """A central server process with a logged-in owner."""
 
     server_base: str
     server_port: int
-    agent_id: str
     access_token: str
-    admin_token: str
     client: MockMobileClient
     tmp: Path
-    # The device that paired the stack agent by QR; enrolled with it.
-    device: MockDevice
-    agent_prefix: Path
     trust: RelayTrust
     # The relay's own log: the output of the server process.
-    server_log: Path | None = None
+    server_log: Path
+
+    def publish_manifest(self, signed_manifest: dict) -> None:
+        """Publish a signed release manifest, as the release scripts do."""
+        httpx.post(
+            f"{self.server_base}/api/internal/agent_manifest",
+            json=signed_manifest,
+            headers={"X-Release-Token": self.trust.release_token},
+            timeout=30,
+        ).raise_for_status()
+
+
+@dataclass
+class Harness(Relay):
+    """What the ``e2e_stack`` fixture hands to a test."""
+
+    admin_token: str
+    # The app of the device that paired the stack agent and is enrolled with it.
+    app: EnrolledApp
+    agent_prefix: Path
+
+    @property
+    def agent_id(self) -> str:
+        return self.app.agent_id
+
+    @property
+    def device(self) -> MockDevice:
+        return self.app.device
 
     def agent_cli(self, prefix: Path, *args: str):
         return run_agent_cli(prefix, *args)
@@ -414,33 +363,31 @@ def _agent_ready(port: int):
     return check
 
 
-@pytest.fixture(scope="session")
-def e2e_stack(request, xprocess):
-    """Session-scoped: real server + agent subprocesses + provisioned mobile client."""
+def _boot_relay(request, xprocess) -> Relay:
+    """Boot a central server and log an owner in. It stops when ``request`` ends."""
     tmp = Path(tempfile.mkdtemp(prefix="cla78-e2e-"))
     request.addfinalizer(lambda: shutil.rmtree(tmp, ignore_errors=True))
 
-    jwt_secret = secrets.token_urlsafe(32)
     server_port = _free_port()
-    agent_port = _free_port()
     server_name = f"cla78_server_{server_port}"
-    agent_name = f"cla78_agent_{agent_port}"
     server_dir = tmp / "server"
-    agent_dir = tmp / "agent"
     server_dir.mkdir(parents=True, exist_ok=True)
-    agent_dir.mkdir(parents=True, exist_ok=True)
 
-    # Register terminations up-front so a failed ensure() cannot orphan a process.
+    # Register the termination up-front so a failed ensure() cannot orphan a process.
     request.addfinalizer(lambda: _terminate(xprocess, server_name))
 
-    trust = _make_relay_trust()
+    trust = RelayTrust(
+        release_key=Ed25519PrivateKey.generate(),
+        pairing_key=Ed25519PrivateKey.generate(),
+        release_token=secrets.token_urlsafe(24),
+    )
     server_env = {
         **os.environ,
         "MOBAIDE_ENV": "test",
-        "JWT_SECRET_KEY": jwt_secret,
-        "MANIFEST_SIGNING_PUBLIC_KEY": trust.release_public_key,
+        "JWT_SECRET_KEY": secrets.token_urlsafe(32),
+        "MANIFEST_SIGNING_PUBLIC_KEY": public_key_text(trust.release_key),
         "MANIFEST_SIGNING_PRIVATE_KEY": "",
-        "RELAY_PAIRING_PRIVATE_KEY": trust.pairing_private_key,
+        "RELAY_PAIRING_PRIVATE_KEY": b64(trust.pairing_key.private_bytes_raw()),
         "RELEASE_AUTH_TOKEN": trust.release_token,
         "PUBLIC_BASE_URL": "",
         "EMAIL_VERIFICATION_REQUIRED": "false",
@@ -464,105 +411,73 @@ def e2e_stack(request, xprocess):
 
     client = MockMobileClient(f"http://127.0.0.1:{server_port}")
     request.addfinalizer(client.close)
-    access_token = client.register_and_login(E2E_EMAIL, E2E_PASSWORD)
-
-    # An unpaired agent learns the relay pairing key from the signed manifest,
-    # so the manifest is published, as a release does, before the agent boots.
-    httpx.post(
-        f"http://127.0.0.1:{server_port}/api/internal/agent_manifest",
-        json=trust.signed_manifest,
-        headers={"X-Release-Token": trust.release_token},
-        timeout=30,
-    ).raise_for_status()
-
-    relay_ws_url = f"ws://127.0.0.1:{server_port}"
-    _prepare_unpaired_prefix(agent_dir, relay_ws_url, trust)
-    request.addfinalizer(lambda: _terminate(xprocess, agent_name))
-    agent_env = {
-        **_agent_base_env(),
-        **_unpaired_agent_env(relay_ws_url, qr_version=2),
-        "MOBAIDE_ENV": "test",
-        "JWT_SECRET_KEY": jwt_secret,
-        "HOST": "127.0.0.1",
-        "PORT": str(agent_port),
-        "MOBAIDE_AGENT_ALLOW_INSECURE_WS": "1",
-        "MOBAIDE_AGENT_PREFIX": str(agent_dir),
-        # Voice against the generated fake model (no 670 MB download); an
-        # inherited MOBAIDE_VOICE_DIR must not point it at a real install.
-        "MOBAIDE_VOICE_FAKE": "1",
-        "MOBAIDE_VOICE_DIR": "",
-        "MOBAIDE_WORKTREES_DIR": str(agent_dir / "worktrees"),
-        "LOG_FORMAT": "console",
-        "LOG_LEVEL": "INFO",
-        "PYTHONUNBUFFERED": "1",
-    }
-    agent_starter = _make_starter(
-        args=[sys.executable, "-u", "-m", "mobaide"],
-        env=agent_env,
-        cwd=tmp,
-        ready=_agent_ready(agent_port),
+    relay = Relay(
+        server_base=f"http://127.0.0.1:{server_port}",
+        server_port=server_port,
+        access_token=client.register_and_login(E2E_EMAIL, E2E_PASSWORD),
+        client=client,
+        tmp=tmp,
+        trust=trust,
+        server_log=Path(server_log),
     )
-    _pid, agent_log = xprocess.ensure(agent_name, agent_starter)
+    # Published, as a release does, before an agent boots. It has the agent's
+    # own version, so an agent takes its trust data and installs nothing.
+    relay.publish_manifest(trust.sign_manifest(mobaide.__version__))
+    return relay
 
-    # The real QR flow: the device scans the code on the computer, claims the
-    # nonce at the relay, and enrols with the agent key and the one-time
-    # pairing secret that only the code carries.
-    device = MockDevice(name="e2e-paired-device")
-    agent_id, pairing_code = _pair_by_qr(
-        client, Path(agent_log), agent_dir, device, "e2e-agent", qr_version=2
+
+@pytest.fixture(scope="session")
+def e2e_stack(request, xprocess):
+    """Session-scoped: real server + agent subprocesses + provisioned mobile client."""
+    relay = _boot_relay(request, xprocess)
+    agent = _agent_spawner(request, xprocess, relay)(
+        "e2e-agent",
+        device=MockDevice(name="e2e-paired-device"),
+        # Voice against the generated fake model (no 670 MB download).
+        extra_env={"MOBAIDE_VOICE_FAKE": "1"},
     )
-    asyncio.run(client.enrol(device, pairing_code, agent_id=agent_id))
 
     # The correct cross-process gate: wait for the relay handshake, not bare HTTP 200.
     # agents_online is admin-gated, so poll with the seeded admin's token, not the
     # mobile-owner's (which the agent-ownership endpoints reject as admin anyway).
-    admin_token = client.login(E2E_ADMIN_EMAIL, E2E_ADMIN_PASSWORD)
-    client.wait_agents_online(1, timeout=45, token=admin_token)
+    admin_token = relay.client.login(E2E_ADMIN_EMAIL, E2E_ADMIN_PASSWORD)
+    relay.client.wait_agents_online(1, timeout=45, token=admin_token)
 
-    yield Harness(
-        server_base=f"http://127.0.0.1:{server_port}",
-        server_port=server_port,
-        agent_id=agent_id,
-        access_token=access_token,
+    return Harness(
+        **{f.name: getattr(relay, f.name) for f in fields(relay)},
         admin_token=admin_token,
-        client=client,
-        tmp=tmp,
-        device=device,
-        agent_prefix=agent_dir,
-        trust=trust,
-        server_log=Path(server_log),
+        app=agent.app,
+        agent_prefix=agent.prefix,
     )
 
 
-def _agent_spawner(request, xprocess, e2e_stack):
+def _agent_spawner(request, xprocess, relay: Relay):
     """The factory behind ``spawn_agent``. The agents stop when ``request`` ends."""
 
     def spawn(
         name: str,
         *,
+        device: MockDevice | None = None,
         extra_env: dict[str, str] | None = None,
-        claimed_by: MockDevice | None = None,
-        qr_version: int = 1,
+        mode: str | None = None,
     ) -> SpawnedAgent:
-        relay_ws_url = f"ws://127.0.0.1:{e2e_stack.server_port}"
-        prefix = e2e_stack.tmp / f"cla78_extra_agent_{secrets.token_hex(4)}"
+        relay_ws_url = f"ws://127.0.0.1:{relay.server_port}"
+        prefix = relay.tmp / f"cla78_agent_{secrets.token_hex(4)}"
         prefix.mkdir(parents=True, exist_ok=True)
-        agent_id = agent_token = ""
-        if claimed_by is None:
-            agent_id, agent_token = e2e_stack.client.create_agent(name)
-            identity = {
-                "RELAY_SERVER_URL": relay_ws_url,
-                "RELAY_AGENT_ID": agent_id,
-                "RELAY_AGENT_TOKEN": agent_token,
-            }
-        else:
-            _prepare_unpaired_prefix(prefix, relay_ws_url, e2e_stack.trust)
-            identity = _unpaired_agent_env(relay_ws_url, qr_version=qr_version)
+        write_installed_prefix(
+            prefix, relay_ws_url, public_key_text(relay.trust.release_key)
+        )
+        if mode is not None:
+            # Before the first start, so no test meets the agent in its default mode.
+            chosen = run_agent_cli(prefix, "mode", mode, "--yes")
+            assert chosen.returncode == 0, chosen.stderr
         env = {
             **_agent_base_env(),
-            **identity,
+            **_unpaired_agent_env(relay_ws_url),
             "MOBAIDE_ENV": "test",
             "MOBAIDE_WORKTREES_DIR": str(prefix / "worktrees"),
+            # An inherited value must not point the agent at a real voice install.
+            "MOBAIDE_VOICE_DIR": "",
             "JWT_SECRET_KEY": secrets.token_urlsafe(32),
             "HOST": "127.0.0.1",
             "MOBAIDE_AGENT_ALLOW_INSECURE_WS": "1",
@@ -579,12 +494,12 @@ def _agent_spawner(request, xprocess, e2e_stack):
             # can still be closing, and each process keeps its own log.
             env.update(overrides or {})
             agent_port = _free_port()
-            process_name = f"cla78_extra_agent_{agent_port}"
+            process_name = f"cla78_agent_{agent_port}"
             request.addfinalizer(lambda: _terminate(xprocess, process_name))
             starter = _make_starter(
                 args=[sys.executable, "-u", "-m", "mobaide"],
                 env={**env, "PORT": str(agent_port)},
-                cwd=e2e_stack.tmp,
+                cwd=relay.tmp,
                 ready=_agent_ready(agent_port),
             )
             _pid, log_path = xprocess.ensure(process_name, starter)
@@ -594,24 +509,13 @@ def _agent_spawner(request, xprocess, e2e_stack):
         def stop() -> None:
             _terminate(xprocess, running.pop())
 
-        agent = SpawnedAgent(
-            agent_id=agent_id,
-            agent_token=agent_token,
-            prefix=prefix,
-            log_path=boot(),
-            _boot=boot,
-            _stop=stop,
+        log_path = boot()
+        app = _pair_by_qr(
+            relay.client, log_path, prefix, device or MockDevice(name=f"{name}-owner"), name
         )
-        if claimed_by is not None:
-            agent.agent_id, agent.pairing_code = _pair_by_qr(
-                e2e_stack.client,
-                agent.log_path,
-                agent.prefix,
-                claimed_by,
-                name,
-                qr_version=qr_version,
-            )
-        return agent
+        return SpawnedAgent(
+            app=app, prefix=prefix, log_path=log_path, env=env, _boot=boot, _stop=stop
+        )
 
     return spawn
 
@@ -623,25 +527,55 @@ def spawn_agent(request, xprocess, e2e_stack):
     For tests that remove, restart or break their agent: the session-scoped
     ``e2e_stack`` agent is shared by every other test and must stay online.
 
-    With ``claimed_by`` the agent boots unpaired and that device pairs it by
-    QR; else the harness registers it over REST and hands it its credentials.
+    The agent boots unpaired, as after an install. ``device`` (a new one by
+    default) pairs it by QR and is enrolled with it; ``agent.app`` is its app.
     """
     return _agent_spawner(request, xprocess, e2e_stack)
 
 
+@pytest.fixture
+def update_relay(request, xprocess):
+    """A relay of its own, for a test that publishes a newer release: every
+    agent on the shared relay would install it."""
+    return _boot_relay(request, xprocess)
+
+
+@pytest.fixture
+def update_agent(request, xprocess, update_relay):
+    """An enrolled agent on ``update_relay``."""
+    return _agent_spawner(request, xprocess, update_relay)("e2e-update-agent")
+
+
+@pytest.fixture(scope="session")
+def compatible_agent(request, xprocess, e2e_stack):
+    """An agent that serves plaintext: ``mobaide-agent mode compatible``.
+
+    For the tests of apps from before the secure channel and of devices that
+    are not enrolled.
+    """
+    return _agent_spawner(request, xprocess, e2e_stack)(
+        "e2e-compatible-agent", mode="compatible"
+    )
+
+
 @dataclass
 class TappedAgent:
-    """An agent whose relay tunnel passes through a ``TunnelTap``, and the
-    device that paired it with a version 2 code and is enrolled with it."""
+    """An agent whose relay tunnel passes through a ``TunnelTap``."""
 
     agent: SpawnedAgent
     tap: TunnelTap
-    device: MockDevice
-    token: str
 
     @property
     def agent_id(self) -> str:
         return self.agent.agent_id
+
+    @property
+    def device(self) -> MockDevice:
+        return self.agent.app.device
+
+    @property
+    def token(self) -> str:
+        return self.agent.app.token
 
     def is_strict(self) -> bool:
         return SecureSettings(secure_channel_dir(self.agent.prefix)).strict_mode
@@ -673,17 +607,11 @@ def tapped_agent(request, xprocess, e2e_stack):
     """An agent of its own for the tests of one module, behind a
     ``TunnelTap``. It starts in compatible mode; a test that turns strict mode
     on turns it off again."""
-    client = e2e_stack.client
-    device = MockDevice(name="e2e-tapped-owner")
     agent = _agent_spawner(request, xprocess, e2e_stack)(
-        "e2e-tapped-agent", claimed_by=device, qr_version=2
-    )
-    token = client.mint_mobile_token(agent.agent_id, device=device)
-    asyncio.run(
-        client.enrol(device, agent.pairing_code, agent_id=agent.agent_id, mobile_token=token)
+        "e2e-tapped-agent", device=MockDevice(name="e2e-tapped-owner"), mode="compatible"
     )
     tap = TunnelTap(f"ws://127.0.0.1:{e2e_stack.server_port}").start()
     request.addfinalizer(tap.stop)
     agent.restart({"RELAY_SERVER_URL": tap.ws_base})
-    client.wait_agent_online(agent.agent_id)
-    return TappedAgent(agent=agent, tap=tap, device=device, token=token)
+    e2e_stack.client.wait_agent_online(agent.agent_id)
+    return TappedAgent(agent=agent, tap=tap)

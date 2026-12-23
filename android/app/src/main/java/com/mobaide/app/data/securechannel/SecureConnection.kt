@@ -190,6 +190,10 @@ class SecureConnection(
 
     private val receivedSincePing = AtomicLong()
 
+    /** When the last ping went out (before the first one: when the channel was made), on [nowMs]. */
+    @Volatile
+    private var lastPingAt = 0L
+
     @Volatile
     private var phase = Phase.NEW
     private var handshake: DeviceHandshake? = null
@@ -210,6 +214,9 @@ class SecureConnection(
                 .also { handshake = it }
                 .start(params.hello)
         } catch (e: IllegalArgumentException) {
+            end(SecureEnd.HandshakeFailed)
+            return
+        } catch (e: NoiseException) {
             end(SecureEnd.HandshakeFailed)
             return
         }
@@ -272,6 +279,7 @@ class SecureConnection(
         stepTimer?.cancel()
         if (ended.get()) return
         channel = secure
+        lastPingAt = nowMs()
         phase = Phase.AWAIT_OPEN_RESULT
         events.onHandshake()
         stepTimer = scope.launch {
@@ -279,13 +287,7 @@ class SecureConnection(
             end(SecureEnd.Timeout)
         }
         scope.launch { write(secure) }
-        scope.launch {
-            while (true) {
-                delay(timings.pingIntervalMs)
-                pingDue.trySend(Unit)
-            }
-        }
-        scope.launch { watchConfirmations(secure) }
+        scope.launch { watchLiveness(secure) }
         scope.launch { wake.collect { closeWhenUnconfirmed(secure) } }
     }
 
@@ -306,6 +308,7 @@ class SecureConnection(
         // Flow control, receiver rule: the sender of a long message waits for
         // confirmations, so they must not wait for the 30-second ping.
         if (receivedSincePing.addAndGet(record.size.toLong()) >= timings.ackStepBytes) pingDue.trySend(Unit)
+        pingWhenDue()
         if (message == null) return
         if (phase == Phase.OPEN) {
             events.onMessage(message)
@@ -316,7 +319,7 @@ class SecureConnection(
 
     private fun readOpenResult(message: ByteArray) {
         val result = try {
-            Json.parseToJsonElement(message.toString(Charsets.UTF_8)) as? JsonObject
+            Json.parseToJsonElement(message.decodeToString(throwOnInvalidSequence = true)) as? JsonObject
         } catch (e: Exception) {
             null
         }
@@ -389,6 +392,7 @@ class SecureConnection(
     // that arrives during the seal counts toward the next ping.
     private fun putPing(secure: SecureChannel) {
         receivedSincePing.set(0)
+        lastPingAt = nowMs()
         put(secure, secure.ping())
     }
 
@@ -423,11 +427,19 @@ class SecureConnection(
     // The tick itself can stop while the device sleeps. The check uses the
     // sleep-counting clock, so the first tick after a wake closes a
     // connection whose record waited too long, and [wake] makes that immediate.
-    private suspend fun watchConfirmations(secure: SecureChannel) {
+    private suspend fun watchLiveness(secure: SecureChannel) {
         while (true) {
             delay(timings.watchMs)
             closeWhenUnconfirmed(secure)
+            pingWhenDue()
         }
+    }
+
+    // A record can wake the sleeping device for less than one tick, again and
+    // again, so a received record asks too. Without that no ping goes out for
+    // minutes, and the agent closes with 4027.
+    private fun pingWhenDue() {
+        if (nowMs() - lastPingAt >= timings.pingIntervalMs) pingDue.trySend(Unit)
     }
 
     /** Ends the connection with 4027 when a record waited too long for its confirmation. True when it ended. */

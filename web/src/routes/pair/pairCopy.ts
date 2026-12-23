@@ -119,7 +119,7 @@ export function enrolFailureMessage(reason: EnrolFailure): string {
     case 'browserUnsupported':
       return `${ENCRYPTION_COPY.updateBrowser} It needs Chrome or Edge 133, Firefox 130, or Safari 17.`;
     case 'keysUnreadable':
-      return ENCRYPTION_COPY.keysUnreadable;
+      return `${ENCRYPTION_COPY.keysUnreadable} Use a new code. If that does not help, sign out and sign in again, then use a new code.`;
     case 'signedOut':
       return 'Sign in again, then use a new code.';
     case 'invalidAgent':

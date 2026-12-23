@@ -105,7 +105,9 @@ enum SecureRequestCodec {
     static func decodeResponse(_ text: String) -> (requestId: String, response: AgentChannelResponse)? {
         guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               let requestId = object["request_id"] as? String,
-              let status = (object["status"] as? NSNumber)?.intValue
+              // A cast to a number also takes a boolean.
+              let number = object["status"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let status = Int(exactly: number.doubleValue)
         else { return nil }
         var body = Data()
         if let value = object["body"] {

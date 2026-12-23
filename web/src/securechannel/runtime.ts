@@ -673,7 +673,7 @@ export async function reloadAccountKeys(): Promise<void> {
   const keys = loadAccountKeys(active, userId);
   account = { userId, keys };
   await keys;
-  if (account.keys === keys) announce(null);
+  if (account?.keys === keys) announce(null);
 }
 
 /**

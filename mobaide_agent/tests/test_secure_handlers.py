@@ -818,6 +818,25 @@ class TestStreams:
             "code": 4024,
         }
 
+    @pytest.mark.parametrize("message", [b"not json", b'["scan-1"]', b"\xff\xfe"])
+    async def test_an_auto_scan_message_that_is_not_a_json_object_closes_with_4021(
+        self, agent, mock_app_state, message
+    ):
+        manager = mock_app_state.autoscan_manager
+        manager.all_instances.return_value = []
+        manager.list_response.return_value = {"scans": []}
+        device = await agent.enrolled_device("c1", Purpose.AUTOSCAN)
+        await device.send(b'{"subscribe": ["scan-1"]}')
+        assert json.loads(await device.receive())["type"] == "snapshot"
+
+        await device.send(message)
+
+        assert await agent.tunnel.control() == {
+            "type": "secure_close",
+            "connection_id": "c1",
+            "code": 4021,
+        }
+
     async def test_a_slow_device_misses_no_output_while_its_backlog_is_below_the_byte_limit(
         self, agent, mock_session_manager, monkeypatch
     ):
