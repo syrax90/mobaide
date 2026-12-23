@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import gc
 import json
 import logging
 import time
@@ -26,6 +27,7 @@ import pytest
 from central_server import app as app_module
 from central_server import monitoring
 from central_server.logging_setup import configure_logging, shutdown_logging
+from central_server.preview import frames as frames_module
 from central_server.preview import host as host_module
 from central_server.preview import pages
 from central_server.preview import service as service_module
@@ -173,12 +175,22 @@ class AsgiSocket:
 
 
 class FakeAgent(AsgiSocket):
-    """The agent's end of ``/ws/agent-preview``."""
+    """The agent's end of ``/ws/agent-preview``. While ``reading`` is clear it
+    takes no message from its socket, and what it sends still arrives. With
+    ``holds_close`` a close waits for ``reading`` too."""
 
     def __init__(self, app) -> None:
-        super().__init__(app, "/ws/agent-preview")
+        self.reading = asyncio.Event()
+        self.reading.set()
+        self.holds_close = False
+        super().__init__(app, "/ws/agent-preview", send_gate=self.reading)
         self.frames: list[tuple[int, int, bytes]] = []
         self._credit: dict[int, int] = {}
+
+    async def _send(self, message: dict) -> None:
+        if self.holds_close and message["type"] == "websocket.close":
+            await self.reading.wait()
+        await super()._send(message)
 
     async def auth(self, agent_id: str, token: str) -> dict:
         """The relay's answer to the auth message: ``auth_ok`` or a close."""
@@ -361,6 +373,10 @@ class Page:
             if not message.get("more_body", False):
                 self.complete = True
                 self._left.set()
+
+    def leave(self) -> None:
+        """The browser closes the connection."""
+        self._left.set()
 
     async def response(self) -> "Page":
         await asyncio.wait_for(self.task, timeout=5)
@@ -546,14 +562,21 @@ async def _refused_before_the_agent(live: Live, page: Page) -> Page:
     return page
 
 
+def _websocket(
+    app, live: Live, path: str = "/hmr", *, headers=(), send_gate: asyncio.Event | None = None
+) -> AsgiSocket:
+    """A browser WebSocket to the live preview."""
+    return AsgiSocket(
+        app, path, headers=[("host", live.host), ("origin", live.origin), live.cookie, *headers],
+        send_gate=send_gate,
+    )
+
+
 async def _upgraded(
     app, live: Live, path: str, *, send_gate: asyncio.Event | None = None
 ) -> tuple[AsgiSocket, int]:
     """A browser WebSocket on the live preview that the dev server accepted."""
-    browser = AsgiSocket(
-        app, path, headers=[("host", live.host), ("origin", live.origin), live.cookie],
-        send_gate=send_gate,
-    )
+    browser = _websocket(app, live, path, send_gate=send_gate)
     stream_id, _ = await live.agent.opened()
     live.agent.head(stream_id, 101)
     assert (await browser.next())["type"] == "websocket.accept"
@@ -791,8 +814,7 @@ class TestGrants:
         other_agent, other_token = await db.register_agent("other-pc", other_user)
         _tunnel(app, other_agent)
         other = await _connect(app, other_agent, other_token)
-        other.grants(
-            ("ok", OTHER_LABEL, 3000),
+        invalid = [
             ("upper", "C" * 26, 3000),
             ("short", "c" * 25, 3000),
             ("port-zero", "d" * 26, 0),
@@ -801,17 +823,26 @@ class TestGrants:
             ("bad id!", "g" * 26, 3000),
             ("label-newline", "h" * 26 + "\n", 3000),
             ("id-newline\n", "i" * 26, 3000),
-        )
-        ok = service.host_label(other_agent, OTHER_LABEL)
-        await _until(lambda: service.grant_for_label(ok) is not None, "the grant")
+        ]
+        # Two lists: the relay reads the first 8 entries of each.
+        for good, part in ((OTHER_LABEL, invalid[:4]), ("z" * 26, invalid[4:])):
+            other.grants(*part, ("ok", good, 3000))
+            ok = service.host_label(other_agent, good)
+            await _until(lambda: service.grant_for_label(ok) is not None, "the grant")
 
-        assert service.grant_for_label(ok).grant_id == "ok"
-        for label in (
-            "C" * 26, "c" * 25, "d" * 26, "e" * 26, "f" * 26, "g" * 26, "h" * 26 + "\n", "i" * 26,
-        ):
-            assert service.grant_for_label(service.host_label(other_agent, label)) is None
+            assert service.grant_for_label(ok).grant_id == "ok"
+            for _, label, _ in part:
+                assert service.grant_for_label(service.host_label(other_agent, label)) is None
         other.leave()
         await other.ended()
+
+    async def test_the_first_eight_grants_of_a_longer_list_count(self, app, live, service):
+        labels = [letter * 26 for letter in "cdefghijkl"]
+        live.agent.grants(*((f"grant-{label[0]}", label, PORT) for label in labels))
+        hosts = [service.host_label(live.agent_id, label) for label in labels]
+        await _until(lambda: service.grant_for_label(hosts[0]) is not None, "the new list")
+
+        assert [service.grant_for_label(host) is not None for host in hosts] == [True] * 8 + [False] * 2
 
     async def test_a_preview_host_belongs_to_one_agent(
         self, app, live, service, install, db, other_user
@@ -1342,6 +1373,39 @@ class TestForwarding:
         assert await browser.closed() == 1000
         await browser.ended()
 
+    @pytest.mark.parametrize("kind", ["page", "websocket"])
+    async def test_a_request_left_during_the_checks_never_reaches_the_agent(
+        self, app, live, service, monkeypatch, kind
+    ):
+        monkeypatch.setattr(service_module, "MAX_STREAMS_PER_GRANT", 1)
+        browser = (
+            _websocket(app, live, "/left") if kind == "websocket"
+            else live.page("/left", headers=[live.cookie])
+        )
+        browser.leave()
+
+        await asyncio.wait_for(browser.task, timeout=5)
+        await _idle()
+
+        assert live.agent.drain() == []
+        assert service.sample()["preview_streams"] == 0
+        # The grant's only stream is free.
+        request, after = await _served(live, live.page("/after", headers=[live.cookie]))
+        assert (request["target"], after.body) == ("/after", b"ok")
+
+    async def test_a_websocket_left_before_the_answer_of_the_dev_server_ends_its_stream(
+        self, app, live, service
+    ):
+        browser = _websocket(app, live)
+        await live.agent.opened()
+        browser.leave()
+
+        await asyncio.wait_for(browser.task, timeout=5)
+        await _idle()
+        live.agent.drain()
+        assert [kind for kind, _, _ in live.agent.frames] == [OPEN, RESET]
+        assert service.sample()["preview_streams"] == 0
+
     async def test_a_dev_server_refusal_of_an_upgrade_reaches_the_browser(self, app, live):
         browser = AsgiSocket(
             app, "/hmr", headers=[("host", live.host), ("origin", live.origin), live.cookie]
@@ -1546,6 +1610,57 @@ class TestResponseHeads:
         assert b"x-dev" not in dict(start["headers"])
         assert live.agent.resets(stream_id) == [{"code": "bad_request"}]
 
+    @pytest.mark.parametrize("upgrade", [False, True], ids=["page", "websocket"])
+    @pytest.mark.parametrize("too_large", ["257 headers", "headers over 256 KiB", "message over 1 MiB"])
+    async def test_a_too_large_head_ends_its_stream_with_the_502_page(
+        self, app, live, too_large, upgrade
+    ):
+        browser = _websocket(app, live) if upgrade else live.page("/", headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        status = 101 if upgrade else 200
+        if too_large == "257 headers":
+            live.agent.head(stream_id, status, [("x-a", "1")] * 257)
+        elif too_large == "headers over 256 KiB":
+            live.agent.head(stream_id, status, [("x-a", "v" * (128 * 1024 - 3))] * 2 + [("x", "")])
+        else:
+            live.agent.send_frame(HEAD, stream_id, b" " * (1024 * 1024 - 4))
+
+        if upgrade:
+            refused = await browser.next()
+            assert (refused["type"], refused["status"]) == ("websocket.http.response.start", 502)
+            await browser.ended()
+        else:
+            await browser.response()
+            assert browser.status == 502
+            assert pages.UPSTREAM_ERROR[0].encode() in browser.body
+        await _until(lambda: live.agent.resets(stream_id), "the reset")
+        assert live.agent.resets(stream_id) == [{"code": "bad_request"}]
+        # Only that stream ended.
+        _, after = await _served(live, live.page("/after", headers=[live.cookie]))
+        assert after.body == b"ok"
+
+    async def test_a_message_over_the_limit_drops_a_running_response(self, app, live):
+        page = live.page("/", headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        live.agent.head(stream_id, 200)
+        await live.agent.body(stream_id, b"start")
+        live.agent.send_frame(DATA, stream_id, b"x" * (1024 * 1024))
+
+        with pytest.raises(PreviewResponseAborted):
+            await page.response()
+        await _until(lambda: live.agent.resets(stream_id), "the reset")
+        assert page.body == b"start"
+        assert live.agent.resets(stream_id) == [{"code": "bad_request"}]
+
+    async def test_a_head_at_the_limits_is_good(self, app, live):
+        many = [("x-a", "1")] * 254 + [("x-b", "v" * (128 * 1024 - 3))]
+        size = sum(len(name) + len(value) for name, value in many)
+        headers = [*many, ("x-c", "v" * (256 * 1024 - size - 3))]
+        _, page = await _served(live, live.page("/", headers=[live.cookie]), headers=headers)
+
+        assert (page.status, page.body) == (200, b"ok")
+        assert page.headers[:256] == headers
+
     async def test_a_tab_and_an_18_digit_length_are_good(self, app, live):
         page = live.page("/", method="HEAD", headers=[live.cookie])
         stream_id, _ = await live.agent.opened()
@@ -1588,6 +1703,11 @@ class TestLimits:
         held = [(await live.agent.opened())[0] for _ in pages]
         waiting = live.page("/m/last.js", headers=[live.cookie])
         await _idle()
+        monkeypatch.setattr(service_module, "STREAM_SLOT_WAIT_SECONDS", 0)
+        busy = live.page("/m/busy.js", headers=[live.cookie])
+        await busy.response()
+        assert busy.status == 503
+        await _idle()
         assert [f for f in live.agent.drain() if f[0] == OPEN] == []
 
         await live.agent.respond(held[0], 200, (), b"0")
@@ -1596,16 +1716,33 @@ class TestLimits:
         await live.agent.respond(last_id, 200, (), b"last")
         assert (await waiting.response()).body == b"last"
 
-        monkeypatch.setattr(service_module, "STREAM_SLOT_WAIT_SECONDS", 0)
-        busy = live.page("/m/busy.js", headers=[live.cookie])
-        await busy.response()
-        assert busy.status == 503
-        await _idle()
-        assert [f for f in live.agent.drain() if f[0] == OPEN] == []
-
         for stream_id in held[1:]:
             await live.agent.respond(stream_id, 200, (), b"x")
         assert [(await p.response()).status for p in pages] == [200] * len(pages)
+
+    @pytest.mark.parametrize("limit", ["count", "bytes"])
+    async def test_request_headers_over_the_limit_get_431(self, app, live, service, limit):
+        """The cookie without the preview cookie is one header of the ``OPEN``."""
+        cookie = len("cookie") + len("theme=dark; other=1")
+        if limit == "count":
+            good, over = [("x-a", "1")] * 255, [("x-a", "1")] * 256
+        else:
+            good = [("x-a", "v" * (256 * 1024 - cookie - 3))]
+            over = [("x-a", good[0][1] + "v")]
+
+        page = await _refused_before_the_agent(live, live.page("/", headers=[live.cookie, *over]))
+        browser = _websocket(app, live, headers=over)
+        refused = await browser.next()
+        await browser.ended()
+        await _refused_before_the_agent(live, page)
+
+        assert page.status == 431
+        assert pages.HEADERS_TOO_LARGE[0].encode() in page.body
+        assert (refused["type"], refused["status"]) == ("websocket.http.response.start", 431)
+        assert service.sample()["preview_header_refusals"] == 2
+        request, served = await _served(live, live.page("/", headers=[live.cookie, *good]))
+        assert served.status == 200
+        assert [tuple(h) for h in request["headers"] if h[0] == "x-a"] == good
 
     async def test_a_request_body_over_the_limit_is_refused(self, app, live, monkeypatch):
         monkeypatch.setattr(host_module, "MAX_REQUEST_BODY", 100_000)
@@ -1643,7 +1780,7 @@ class TestLimits:
         assert service.sample()["preview_stream_resets"] == 1
 
     async def test_a_full_agent_buffer_resets_only_that_stream(self, app, live, monkeypatch):
-        monkeypatch.setattr(socket_module, "MAX_QUEUED_DATA_BYTES", 1000)
+        monkeypatch.setattr(socket_module, "MAX_QUEUED_BYTES", 1000)
         upload = live.page(
             "/upload", method="POST",
             headers=[live.cookie, ("content-length", "5000")], body=[b"x" * 5000],
@@ -1875,6 +2012,343 @@ class TestLimits:
         await browser.ended()
 
 
+# An agent that reads slowly -------------------------------------------------------
+
+
+async def _hold(live: Live, service: PreviewService) -> Page:
+    """Stop the agent's reads. The ``OPEN`` of the returned page is the frame
+    that is on its way, so the relay's writer is busy and later frames wait."""
+    before = service.sample()["preview_streams"]
+    live.agent.reading.clear()
+    page = live.page("/on-its-way", headers=[live.cookie])
+    await _until(lambda: service.sample()["preview_streams"] == before + 1, "the held stream")
+    await _idle()
+    return page
+
+
+async def _read_again(live: Live) -> list[tuple[int, int, bytes]]:
+    """Let the agent read; the frames that waited, without those of ``_hold``."""
+    live.agent.reading.set()
+    await _idle()
+    first, *waited = live.agent.drain()
+    assert orjson.loads(first[2])["target"] == "/on-its-way"
+    return [frame for frame in waited if frame[1] != first[1]]
+
+
+class TestSlowAgent:
+    """An agent that stops reading its socket: what waits for it is bounded,
+    and a correct agent that reads again loses nothing."""
+
+    async def test_many_data_frames_give_one_window_with_the_whole_credit(
+        self, app, live, service
+    ):
+        page = live.page("/events", headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        await _idle()
+        live.agent.drain()
+        await _hold(live, service)
+
+        live.agent.head(stream_id, 200)
+        for _ in range(3000):
+            live.agent.send_frame(DATA, stream_id, b"x")
+        await _until(lambda: page.body == b"x" * 3000, "the whole body")
+
+        assert [(kind, sid, decode_window(payload)) for kind, sid, payload in await _read_again(live)] == [
+            (WINDOW, stream_id, 3000)
+        ]
+
+    async def test_credit_comes_back_only_with_the_window_frame(self, app, live, service):
+        """The agent may not use credit that still waits for it, so the sum
+        that waits stays under one window."""
+        page = live.page("/events", headers=[live.cookie])
+        stream_id, _ = await live.agent.opened()
+        await _idle()
+        live.agent.drain()
+        await _hold(live, service)
+        live.agent.head(stream_id, 200)
+        for _ in range(INITIAL_WINDOW // MAX_DATA):
+            live.agent.send_frame(DATA, stream_id, b"x" * MAX_DATA)
+        await _until(lambda: len(page.body) == INITIAL_WINDOW, "the whole window")
+
+        live.agent.send_frame(DATA, stream_id, b"x")
+
+        with pytest.raises(PreviewResponseAborted):
+            await page.response()
+        assert [(kind, sid, orjson.loads(payload)) for kind, sid, payload in await _read_again(live)] == [
+            (RESET, stream_id, {"code": "flow_control"})
+        ]
+
+    async def test_any_number_of_requests_waits_within_the_bound(
+        self, app, live, service, monkeypatch
+    ):
+        """Each round fills the queue, the requests without room get 503, and
+        the others leave. Nothing of a round may stay: the next one has the
+        same room, and the agent gets none of it."""
+        await _served(live, live.page("/", headers=[live.cookie]))
+        await _idle()
+        live.agent.drain()
+        await _hold(live, service)
+        monkeypatch.setattr(socket_module, "MAX_QUEUED_BYTES", 100_000)
+        monkeypatch.setattr(service_module, "STREAM_SLOT_WAIT_SECONDS", 0)
+
+        had_room = []
+        for _ in range(10):
+            requests = [
+                live.page("/", headers=[live.cookie, ("x-big", "x" * 10_000)]) for _ in range(30)
+            ]
+            await _idle()
+            waiting = [page for page in requests if not page.task.done()]
+            had_room.append(len(waiting))
+            assert {page.status for page in requests if page.task.done()} == {503}
+            for page in waiting:
+                page.leave()
+                await page.response()
+
+        assert had_room == [9] * 10
+        assert await _read_again(live) == []
+        assert service.sample()["preview_streams"] == 1
+
+    async def test_an_open_waits_for_room_and_goes_out_in_order(
+        self, app, live, service, monkeypatch
+    ):
+        monkeypatch.setattr(socket_module, "MAX_QUEUED_BYTES", 25_000)
+        await _hold(live, service)
+        requests = [
+            live.page(f"/{n}", headers=[live.cookie, ("x-big", "x" * 10_000)]) for n in range(6)
+        ]
+        await _idle()
+        # Two have room, and the others have no stream yet.
+        assert service.sample()["preview_streams"] == 1 + 2
+        assert not any(page.task.done() for page in requests)
+
+        opens = await _read_again(live)
+
+        assert [kind for kind, _, _ in opens if kind != END] == [OPEN] * 6
+        opens = [frame for frame in opens if frame[0] == OPEN]
+        ids = [stream_id for _, stream_id, _ in opens]
+        assert ids == sorted(set(ids))
+        assert {orjson.loads(payload)["target"] for _, _, payload in opens} == {
+            f"/{n}" for n in range(6)
+        }
+        for stream_id in ids:
+            await live.agent.respond(stream_id, 200, (), b"ok")
+        assert [(await page.response()).status for page in requests] == [200] * 6
+
+    async def test_a_request_that_gets_no_room_in_time_is_busy_and_the_socket_stays(
+        self, app, live, service, monkeypatch
+    ):
+        # The held page has one of the two streams, so a refused request that
+        # kept its stream would leave none for the last page.
+        monkeypatch.setattr(service_module, "MAX_STREAMS_PER_GRANT", 2)
+        await _hold(live, service)
+        monkeypatch.setattr(socket_module, "MAX_QUEUED_BYTES", 1000)
+        monkeypatch.setattr(service_module, "STREAM_SLOT_WAIT_SECONDS", 0)
+        big = ("x-big", "x" * 1000)
+
+        page = await live.page("/big", headers=[live.cookie, big]).response()
+        browser = _websocket(app, live, headers=[big])
+        refused = await browser.next()
+        await browser.ended()
+
+        assert (page.status, refused["type"], refused["status"]) == (
+            503, "websocket.http.response.start", 503,
+        )
+        assert b"Preview busy" in page.body
+        assert await _read_again(live) == []
+        _, after = await _served(live, live.page("/after", headers=[live.cookie]))
+        assert after.body == b"ok"
+        assert live.agent.close_code is None
+
+    @pytest.mark.parametrize("kind", ["page", "upload", "websocket"])
+    async def test_a_request_left_before_its_open_was_sent_puts_no_frame_on_the_wire(
+        self, app, live, service, kind
+    ):
+        await _hold(live, service)
+        if kind == "websocket":
+            browser = _websocket(app, live)
+        elif kind == "upload":
+            browser = live.page(
+                "/upload", method="POST",
+                headers=[live.cookie, ("content-length", "100000")], body=[b"x" * 50_000] * 2,
+            )
+        else:
+            browser = live.page("/left", headers=[live.cookie])
+        await _until(lambda: service.sample()["preview_streams"] == 2, "the waiting OPEN")
+        await _idle()
+
+        browser.leave()
+        await _until(browser.task.done, "the end of the request")
+
+        assert service.sample()["preview_streams"] == 1
+        assert await _read_again(live) == []
+        _, after = await _served(live, live.page("/after", headers=[live.cookie]))
+        assert after.body == b"ok"
+
+    @pytest.mark.parametrize("wait", ["room", "slot"])
+    @pytest.mark.parametrize("kind", ["page", "websocket"])
+    async def test_a_browser_that_leaves_while_it_waits_gives_its_place_up(
+        self, app, live, service, monkeypatch, wait, kind
+    ):
+        if wait == "slot":
+            monkeypatch.setattr(service_module, "MAX_STREAMS_PER_GRANT", 1)
+        first = await _hold(live, service)
+        if wait == "room":
+            monkeypatch.setattr(socket_module, "MAX_QUEUED_BYTES", 0)
+        browser = (
+            _websocket(app, live, "/left") if kind == "websocket"
+            else live.page("/left", headers=[live.cookie])
+        )
+        await _idle()
+        assert not browser.task.done()
+
+        browser.leave()
+        await _until(browser.task.done, "the end of the request")
+        later = live.page("/later", headers=[live.cookie])
+        await _idle()
+        monkeypatch.setattr(socket_module, "MAX_QUEUED_BYTES", 10_000)
+        live.agent.reading.set()
+
+        first_id, _ = await live.agent.opened()
+        await live.agent.respond(first_id, 200, (), b"first")
+        request, page = await _served(live, later)
+        assert (await first.response()).body == b"first"
+        assert (request["target"], page.body) == ("/later", b"ok")
+
+    async def test_a_reset_replaces_all_that_waits_for_its_stream(self, app, live, service):
+        browser, stream_id = await _upgraded(app, live, "/hmr")
+        await _hold(live, service)
+        for _ in range(3):
+            browser.send_bytes(b"x" * 1000)
+            live.agent.send_frame(DATA, stream_id, bytes([WS_LAST]) + b"y")
+            await browser.next()
+        await _idle()
+
+        live.agent.send_frame(DATA, stream_id, b"")
+        assert await browser.closed() == 1011
+        await browser.ended()
+
+        assert [(kind, sid, orjson.loads(payload)) for kind, sid, payload in await _read_again(live)] == [
+            (RESET, stream_id, {"code": "bad_request"})
+        ]
+
+    async def test_a_closed_stream_that_waits_for_its_reset_keeps_no_unread_bytes(
+        self, app, live, service
+    ):
+        browser, stream_id = await _upgraded(app, live, "/slow", send_gate=asyncio.Event())
+        await _hold(live, service)
+        frames_file = tracemalloc.Filter(True, frames_module.__file__)
+        tracemalloc.start()
+        try:
+            before = tracemalloc.take_snapshot().filter_traces([frames_file])
+            for _ in range(4):
+                live.agent.send_frame(DATA, stream_id, bytes([WS_LAST]) + b"x" * 60_000)
+            await _idle()
+            browser.leave()
+            await browser.ended()
+            # The socket's reader holds the last message until the next one.
+            live.agent.send_text(json.dumps({"type": "pong"}))
+            await _idle()
+            gc.collect()
+            after = tracemalloc.take_snapshot().filter_traces([frames_file])
+        finally:
+            tracemalloc.stop()
+
+        grown = sum(stat.size_diff for stat in after.compare_to(before, "filename"))
+        assert grown < 4096, f"{grown} bytes held for a closed stream"
+        assert [(kind, sid) for kind, sid, _ in await _read_again(live)] == [(RESET, stream_id)]
+
+    async def test_frames_for_a_stream_that_the_agent_was_not_sent_are_ignored(
+        self, app, live, service
+    ):
+        """The next stream IDs are easy to guess."""
+        page = live.page("/first", headers=[live.cookie])
+        first_id, _ = await live.agent.opened()
+        await _hold(live, service)
+        guessed = live.page("/guessed", headers=[live.cookie])
+        await _until(lambda: service.sample()["preview_streams"] == 3, "the waiting OPEN")
+
+        await live.agent.respond(first_id + 2, 200, (), b"too early")
+        live.agent.send_frame(RESET, first_id + 2, b'{"code": "connect_failed"}')
+        live.agent.send_frame(HEAD, first_id + 2, b"x" * socket_module.MAX_AGENT_MESSAGE)
+        await _idle()
+        assert not guessed.task.done()
+
+        live.agent.reading.set()
+        await live.agent.opened()
+        guessed_id, request = await live.agent.opened()
+        assert (guessed_id, request["target"]) == (first_id + 2, "/guessed")
+        await live.agent.respond(guessed_id, 200, (), b"in time")
+        assert (await guessed.response()).body == b"in time"
+        await live.agent.respond(first_id, 200, (), b"first")
+        assert (await page.response()).body == b"first"
+
+
+class TestStalledWriter:
+    @pytest.fixture
+    async def clocked(self, app, live, service, monkeypatch) -> tuple[Live, Clock]:
+        """The live agent on a socket whose liveness clock the test moves."""
+        clock = Clock()
+        monkeypatch.setattr(socket_module, "time", clock)
+        monkeypatch.setattr(socket_module, "_WATCH_STEP", 0)
+        await _reannounce(app, live, service)
+        return live, clock
+
+    async def _pass_time(self, live: Live, clock: Clock, seconds: float) -> None:
+        """The agent keeps sending, so it is never silent."""
+        live.agent.send_text(json.dumps({"type": "pong"}))
+        await _idle()
+        clock.advance(seconds)
+        await _idle()
+
+    async def test_a_writer_without_progress_for_ninety_seconds_closes_the_socket(
+        self, clocked, service
+    ):
+        live, clock = clocked
+        page = await _hold(live, service)
+
+        await self._pass_time(live, clock, socket_module.SILENCE_TIMEOUT - 1)
+        assert not live.agent.task.done()
+        await self._pass_time(live, clock, 2)
+
+        assert await live.agent.closed() == 1011
+        await live.agent.ended()
+        assert (await page.response()).status == 503
+        sample = service.sample()
+        assert (sample["preview_sockets_stalled"], sample["preview_sockets"]) == (1, 0)
+
+    async def test_an_agent_that_takes_a_frame_in_time_keeps_its_socket(self, clocked, service):
+        live, clock = clocked
+        await _hold(live, service)
+        for _ in range(4):
+            await self._pass_time(live, clock, socket_module.SILENCE_TIMEOUT - 1)
+            live.agent.reading.set()
+            await _idle()
+            await _hold(live, service)
+        # A writer with nothing to send is not stalled.
+        live.agent.reading.set()
+        await _idle()
+        await self._pass_time(live, clock, socket_module.SILENCE_TIMEOUT - 1)
+        await self._pass_time(live, clock, socket_module.SILENCE_TIMEOUT - 1)
+
+        assert not live.agent.task.done()
+        assert service.sample()["preview_sockets_stalled"] == 0
+
+    async def test_the_socket_ends_although_its_close_cannot_go_out(
+        self, clocked, service, monkeypatch
+    ):
+        """uvicorn holds a close back while its write buffer is full."""
+        live, clock = clocked
+        monkeypatch.setattr(socket_module, "CLOSE_TIMEOUT", 0)
+        live.agent.holds_close = True
+        await _hold(live, service)
+
+        await self._pass_time(live, clock, socket_module.SILENCE_TIMEOUT + 1)
+        await live.agent.ended()
+
+        assert live.agent.task.done() and not live.agent.task.cancelled()
+        assert service.sample()["preview_sockets"] == 0
+
+
 # Metrics and logs -----------------------------------------------------------------
 
 
@@ -1915,6 +2389,8 @@ async def test_monitoring_sample_shows_the_preview_counters(app, live, service, 
         "preview_streams_opened": 2,
         "preview_stream_resets": 1,
         "preview_budget_refusals": 0,
+        "preview_header_refusals": 0,
+        "preview_sockets_stalled": 0,
         "preview_sockets": 1,
         "preview_streams": 0,
     }

@@ -1084,7 +1084,7 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
   | 4011 | A newer preview socket of the same agent replaced this one. |
   | 4012 | No live tunnel that offers ``preview``, or that tunnel closed or was replaced. |
   | 4013 | The tunnel turned on strict mode. |
-  | 1011 | 90 s with no frame from the agent. |
+  | 1011 | 90 s with no frame from the agent, or 90 s in which one frame of the relay did not go out because the agent does not read. Such an agent may see the connection end without this code. |
 
 * ``POST /api/preview/agents/{agent_id}/grants/{grant_id}/launch`` with ``{"path": str | null}`` → ``{"url", "expires_in": 60}``: a one-time launch link for the owner's device. Auth: the mobile token of the owner, and its ``agent_id`` must be the one in the path. ``path`` is in origin form: one leading ``/``, printable ASCII, no space, ``#`` or ``\``, at most 2048 characters; ``null`` opens ``/``.
 
@@ -1108,27 +1108,31 @@ The agent part, the relay part (preview hosts, launch, limits) and the Android, 
   * Cross-site requests: all preview labels are one site, so ``SameSite=Lax`` does not keep the cookie off a request from another preview. With ``Sec-Fetch-Site: cross-site`` or ``same-site``, only a ``GET`` top-level navigation (``Sec-Fetch-Mode: navigate``, ``Sec-Fetch-Dest: document``) passes. Without ``Sec-Fetch-Site``, an ``Origin`` other than the preview origin is refused. A WebSocket upgrade needs an ``Origin`` equal to the preview origin: the agent rewrites ``Origin`` for the dev server, so the dev server's own check cannot do this. Browsers send ``Sec-Fetch-*`` only to secure origins, so over plain HTTP (``PREVIEW_INSECURE_HTTP``), and in browsers without fetch metadata, a simple ``GET`` from another preview with no ``Origin`` reaches the dev server; its answer stays opaque to the other page.
   * Before an ``OPEN`` the relay removes its own cookie, ``X-Forwarded-*``, ``Forwarded``, ``X-Real-IP``, ``CF-*``, ``CDN-Loop``, ``True-Client-IP`` and hop-by-hop headers, and sends ``target`` in origin form. A request body without ``Content-Length`` (HTTP/2 allows it) gets ``Transfer-Encoding: chunked`` in ``headers``, because the agent reads a body only when one of the two is present.
   * Responses: the relay drops hop-by-hop headers, ``Date`` and ``Server`` (uvicorn sets its own), and a ``Set-Cookie`` with the preview cookie's name. It removes the ``Domain`` attribute of every other ``Set-Cookie``: all preview hosts are one site, so a ``Domain`` cookie would reach the user's other previews. It sets ``Cache-Control: private, no-store``, ``Referrer-Policy: no-referrer`` and ``X-Robots-Tag: noindex``. It adds no CORS headers and no CSP: the page is the dev server's. It also drops ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control`` and ``Surrogate-Control``, which a CDN reads in place of ``Cache-Control``.
-  * The relay does not trust the ``HEAD`` of an agent. It resets the stream with ``bad_request`` (the 502 page) when a header name or the subprotocol is not an HTTP token, a header value holds a control character other than tab, or ``Content-Length`` is there more than once or is not 1 to 18 ASCII digits. This holds for an upgrade too.
+  * The relay does not trust the ``HEAD`` of an agent. It resets the stream with ``bad_request`` (the 502 page) when a header name or the subprotocol is not an HTTP token, a header value holds a control character other than tab, ``Content-Length`` is there more than once or is not 1 to 18 ASCII digits, or the headers are over the limit below. This holds for an upgrade too.
   * Where a response ends. The proxy in front of the relay uses one connection for the previews of many users. Bytes after the end of a response, or a response that stays open, would reach another user's request. So the relay completes a response where HTTP ends it:
     * ``204``, ``304`` and each answer to a ``HEAD`` request: when the ``HEAD`` frame arrives. The relay removes ``Content-Length`` from a ``204`` and a ``304`` and keeps it on an answer to a ``HEAD`` request.
     * A response with ``Content-Length``: after that many bytes.
     * Every other response: at ``END``.
 
     The agent sends ``END`` in each case. After a complete response the relay waits 10 s for it, then resets the stream with ``cancelled``. ``DATA`` in place of that ``END`` never reaches the browser and resets the stream with ``cancelled`` too. A ``DATA`` frame that itself goes over ``Content-Length`` resets the stream with ``bad_request`` and drops the browser's connection. An accepted upgrade (``101``) stays open; the relay only removes ``Content-Length`` from it.
-  * Pages of the relay: 502 when nothing answers on the port (``connect_failed``) or the dev server failed; 503 when the agent's preview socket is down or a grant had no free stream for 30 s; 413 for a request body over 10 MiB; 429 when today's bytes are used up. A refused WebSocket upgrade gets its HTTP status with no body, also when the dev server refused it.
+  * Pages of the relay: 502 when nothing answers on the port (``connect_failed``) or the dev server failed; 503 when the agent's preview socket is down, or when a request got no free stream or no room in the queue to the agent within 30 s; 413 for a request body over 10 MiB; 431 for request headers over the limit below; 429 when today's bytes are used up. A refused WebSocket upgrade gets its HTTP status with no body, also when the dev server refused it.
 
 **Relay limits.**
 
+* 8 grants for each agent, as on the agent. The relay takes the first 8 entries of a longer list.
 * 32 streams for each grant, as on the agent. A further request waits up to 30 s for a free stream, then gets 503.
+* 256 headers and 256 KiB of header names and values, in each direction, as on the agent. The relay counts the headers that it would send in ``OPEN``. A larger request gets 431 and no ``OPEN`` is sent. A larger ``HEAD`` resets the stream with ``bad_request``.
+* 1 MiB for each message of the agent. A larger binary message resets the stream that it names with ``bad_request``.
 * 10 MiB of request body. 50 MiB of response body: past it the relay resets the stream and drops the browser's connection.
-* 8 MiB of ``DATA`` queued for one agent. When it is full, only the stream that hit it is reset.
+* 8 MiB of ``OPEN`` and ``DATA`` frames queued for one agent, with 64 bytes added for each frame. When it is full, a ``DATA`` frame resets only its own stream. An ``OPEN`` waits for room, inside the 30 s above, then the request gets 503.
+* The other frames are not queued. For each stream the relay keeps the sum of the credit to return, one ``END`` and one ``RESET``, and it makes the frames when the socket is free. So many ``DATA`` frames can give one ``WINDOW``. A ``RESET`` replaces all that waits for its stream. When the ``OPEN`` waits too, neither is sent, so the agent can see a gap in the stream IDs.
 * 32 MiB of unfinished WebSocket messages from the dev servers of one agent, over all its upgraded streams. The stream that goes over it is closed with 1009.
 * 8192 ``DATA`` frames of one stream waiting for the browser; one more resets the stream with ``flow_control``. An empty ``DATA`` is dropped, and on an upgraded stream (no flag byte) it resets the stream with ``bad_request``.
 * The byte budgets also apply to a stream that stays open past 00:00 UTC.
 * Bytes for each UTC day (``DATA`` payloads, both directions): ``PREVIEW_USER_DAILY_BYTES`` for each account (2 GiB) and ``PREVIEW_GLOBAL_DAILY_BYTES`` for the relay (50 GiB); 0 means no limit. The relay checks them when a request starts and while bytes flow. The counts go to the ``preview_usage`` table every 60 s and at shutdown, and are kept 35 days.
 * uvicorn pings the browser's WebSocket every 20 s, so an idle HMR socket stays open behind proxies.
 
-**Relay logs and metrics.** No preview path, query, header or body reaches a log: only agent IDs, grant IDs, counters and error codes. ``monitoring.sample`` adds ``preview_bytes_in``, ``preview_bytes_out``, ``preview_streams_opened``, ``preview_stream_resets`` and ``preview_budget_refusals`` (totals since start), and ``preview_sockets`` and ``preview_streams`` (now).
+**Relay logs and metrics.** No preview path, query, header or body reaches a log: only agent IDs, grant IDs, counters and error codes. ``monitoring.sample`` adds ``preview_bytes_in``, ``preview_bytes_out``, ``preview_streams_opened``, ``preview_stream_resets``, ``preview_budget_refusals``, ``preview_header_refusals`` and ``preview_sockets_stalled`` (totals since start), and ``preview_sockets`` and ``preview_streams`` (now). ``preview_header_refusals`` counts the requests that got 431, and ``preview_sockets_stalled`` the preview sockets that closed because the agent did not read.
 
 ### Delta 2026-12-21: Claude Code Mode in chat
 

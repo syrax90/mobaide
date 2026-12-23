@@ -25,7 +25,7 @@ from ..auth.rate_limit import ResendRateLimiter
 from .cookie import PreviewPass, mint_pass, preview_cookie_name, read_pass, signing_key
 from .frames import MAX_STREAMS_PER_GRANT, RESET_GRANT_CLOSED
 from .socket import WS_CLOSE_REPLACED, WS_CLOSE_STRICT, WS_CLOSE_TUNNEL_GONE
-from .streams import Grant, StreamFailed
+from .streams import FAIL_BUSY, Grant, RelayStream, StreamFailed
 from .usage import UsageMeter
 
 if TYPE_CHECKING:
@@ -39,8 +39,8 @@ logger = logging.getLogger(__name__)
 
 LABEL_RE = re.compile(r"[a-z2-7]{26}")
 _GRANT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
-# The agent keeps at most 8; a longer list is cut here.
-MAX_GRANTS_PER_AGENT = 16
+# The agent keeps no more; a longer list is cut here.
+MAX_GRANTS_PER_AGENT = 8
 LAUNCH_CODE_SECONDS = 60
 LAUNCH_GRANT_WAIT_SECONDS = 5.0
 LAUNCHES_PER_MINUTE = 10
@@ -461,22 +461,34 @@ class PreviewService:
         return Access(grant, socket)
 
 
-    async def acquire_slot(self, grant: Grant) -> bool:
-        """One of the grant's 32 streams; waits up to 30 s for a free one."""
+    async def open_stream(
+        self, access: Access, user_id: str, request: dict[str, Any]
+    ) -> RelayStream:
+        """Open a stream in one of the grant's 32 slots, which the caller gives
+        back with ``release_slot``. Waits up to 30 s for the slot and for room
+        in the queue to the agent, then raises StreamFailed."""
+        try:
+            async with asyncio.timeout(STREAM_SLOT_WAIT_SECONDS):
+                await self._acquire_slot(access.grant)
+                try:
+                    return await access.socket.open_stream(access.grant, user_id, request)
+                except BaseException:
+                    self.release_slot(access.grant)
+                    raise
+        except TimeoutError:
+            raise StreamFailed(FAIL_BUSY) from None
+
+    async def _acquire_slot(self, grant: Grant) -> None:
         key = (grant.agent_id, grant.grant_id)
         slots = self._slots.get(key)
         if slots is None:
             slots = self._slots[key] = _Slots(MAX_STREAMS_PER_GRANT)
         slots.in_use += 1
         try:
-            await asyncio.wait_for(slots.semaphore.acquire(), STREAM_SLOT_WAIT_SECONDS)
-        except TimeoutError:
-            slots.in_use -= 1
-            return False
+            await slots.semaphore.acquire()
         except BaseException:
             slots.in_use -= 1
             raise
-        return True
 
     def release_slot(self, grant: Grant) -> None:
         slots = self._slots.get((grant.agent_id, grant.grant_id))
@@ -502,6 +514,12 @@ class PreviewService:
     def note_budget_refusal(self) -> None:
         self._counters["budget_refusals"] += 1
 
+    def note_header_refusal(self) -> None:
+        self._counters["header_refusals"] += 1
+
+    def note_socket_stalled(self) -> None:
+        self._counters["sockets_stalled"] += 1
+
     def note_bytes(self, user_id: str, *, inbound: int = 0, outbound: int = 0) -> None:
         """``inbound``: browser to computer; ``outbound``: computer to browser."""
         self._counters["bytes_in"] += inbound
@@ -516,6 +534,8 @@ class PreviewService:
             "preview_streams_opened": self._counters["streams_opened"],
             "preview_stream_resets": self._counters["stream_resets"],
             "preview_budget_refusals": self._counters["budget_refusals"],
+            "preview_header_refusals": self._counters["header_refusals"],
+            "preview_sockets_stalled": self._counters["sockets_stalled"],
             "preview_sockets": len(self._sockets),
             "preview_streams": sum(s.stream_count for s in self._sockets.values()),
         }

@@ -85,6 +85,14 @@ BUSY = (
     "Preview busy",
     ("Too many requests to this preview at once. Try again in a moment.",),
 )
+HEADERS_TOO_LARGE = (
+    "Request headers too large",
+    (
+        "The browser sent more request headers than a preview can pass on.",
+        "If this page stores many cookies, clear them for this address. "
+        "Then open the preview again from Mobaide.",
+    ),
+)
 TOO_LARGE = ("Request too large", ("A preview request can carry at most 10 MiB.",))
 CROSS_SITE = (
     "Request refused",

@@ -24,7 +24,8 @@ import asyncio
 import contextlib
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+from collections import deque
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -41,18 +42,22 @@ from .cookie import (
 )
 from .frames import (
     MAX_DATA,
+    MAX_HEADER_BYTES,
+    MAX_HEADERS,
     RESET_BAD_REQUEST,
     RESET_CONNECT_FAILED,
     RESET_GRANT_CLOSED,
     RESET_TOO_MANY_STREAMS,
     WS_LAST,
     WS_TEXT,
+    header_bytes,
 )
 from .service import ACCESS_CACHE_SECONDS, LABEL_RE, AccessDenied
 from .streams import (
     FAIL_ACCESS_REVOKED,
     FAIL_BUDGET,
     FAIL_BUFFER_FULL,
+    FAIL_BUSY,
     FAIL_CLIENT_GONE,
     FAIL_SOCKET_CLOSED,
     FAIL_TOO_LARGE,
@@ -61,7 +66,7 @@ from .streams import (
 )
 
 if TYPE_CHECKING:
-    from .service import PreviewService
+    from .service import Access, PreviewService
     from .socket import AgentPreviewSocket
     from .streams import Grant, Head
 
@@ -161,6 +166,29 @@ def preview_label(host: str, domain_host: str) -> str | None:
         return None
     label = hostname[: -len(suffix)]
     return label if LABEL_RE.fullmatch(label) else ""
+
+
+class _Browser:
+    """The ``receive`` of one request. It can also wait for the browser to leave
+    before the request has its stream, and then keeps the messages it read."""
+
+    def __init__(self, receive: Receive) -> None:
+        self._receive = receive
+        self._early: deque[Message] = deque()
+        self._gone = False
+
+    async def receive(self) -> Message:
+        return self._early.popleft() if self._early else await self._receive()
+
+    async def left(self) -> None:
+        while not self._gone:
+            message = await self._receive()
+            self._early.append(message)
+            if message["type"] in ("http.disconnect", "websocket.disconnect"):
+                self._gone = True
+            elif message["type"] != "http.request" or message.get("more_body", False):
+                # Reading on would keep a body or messages of any size here.
+                await asyncio.Event().wait()
 
 
 class PreviewHostMiddleware:
@@ -504,7 +532,7 @@ def _failure_page(code: str, grant: "Grant") -> tuple[int, tuple[str, tuple[str,
         return 403, pages.REOPEN
     if code == RESET_CONNECT_FAILED:
         return 502, pages.not_answering(grant.port)
-    if code in (RESET_TOO_MANY_STREAMS, FAIL_BUFFER_FULL):
+    if code in (RESET_TOO_MANY_STREAMS, FAIL_BUFFER_FULL, FAIL_BUSY):
         return 503, pages.BUSY
     if code == FAIL_TOO_LARGE:
         return 413, pages.TOO_LARGE
@@ -522,7 +550,7 @@ async def _admit(
     service: "PreviewService",
     label: str,
     headers: dict[str, list[str]],
-) -> tuple[Any, PreviewPass] | None:
+) -> tuple[Access, PreviewPass] | None:
     """Cookie, origin, access and budget checks. Returns the access and the
     preview pass, or None after a refusal was sent."""
     preview_pass = service.read_cookie(read_cookie(headers.get("cookie", []), service.cookie_name))
@@ -552,6 +580,56 @@ async def _admit(
     return access, preview_pass
 
 
+async def _open_stream(
+    scope: Scope,
+    browser: _Browser,
+    send: Send,
+    service: "PreviewService",
+    access: "Access",
+    user_id: str,
+    headers: dict[str, list[str]],
+) -> RelayStream | None:
+    """The stream of this request; the caller gives its slot back. Returns None
+    after a refusal was sent, or when the browser left before the stream was open."""
+    target = _target(scope)
+    if target is None:
+        await _refuse(scope, browser.receive, send, 400, pages.BAD_TARGET)
+        return None
+    forwarded = _forward_headers(headers)
+    if len(forwarded) > MAX_HEADERS or header_bytes(forwarded) > MAX_HEADER_BYTES:
+        service.note_header_refusal()
+        await _refuse(scope, browser.receive, send, 431, pages.HEADERS_TOO_LARGE)
+        return None
+    leaving = asyncio.create_task(browser.left())
+    # One turn for a browser that left during the checks: no ``OPEN`` then.
+    await asyncio.sleep(0)
+    if leaving.done():
+        return None
+    websocket = scope["type"] == "websocket"
+    opening = asyncio.create_task(service.open_stream(
+        access,
+        user_id,
+        {
+            "grant_id": access.grant.grant_id,
+            "method": "GET" if websocket else scope["method"],
+            "target": target,
+            "headers": forwarded,
+            "upgrade": websocket,
+        },
+    ))
+    try:
+        await asyncio.wait({opening, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        return opening.result() if opening.done() else None
+    except StreamFailed as exc:
+        status, page = _failure_page(exc.code, access.grant)
+    finally:
+        opening.cancel()
+        leaving.cancel()
+        await asyncio.gather(opening, leaving, return_exceptions=True)
+    await _refuse(scope, browser.receive, send, status, page)
+    return None
+
+
 async def _serve_http(
     scope: Scope, receive: Receive, send: Send, service: "PreviewService", label: str
 ) -> None:
@@ -561,44 +639,25 @@ async def _serve_http(
         return
     access, preview_pass = admitted
     user_id = preview_pass.user_id
-    target = _target(scope)
-    if target is None:
-        await _send_body(send, 400, pages.render(pages.BAD_TARGET))
-        return
     length = _first(headers, "content-length")
     if length is not None and length.strip().isdigit() and int(length) > MAX_REQUEST_BODY:
         await _send_body(send, 413, pages.render(pages.TOO_LARGE))
         return
-    grant = access.grant
-    if not await service.acquire_slot(grant):
-        await _send_body(send, 503, pages.render(pages.BUSY))
+    browser = _Browser(receive)
+    stream = await _open_stream(scope, browser, send, service, access, user_id, headers)
+    if stream is None:
         return
     try:
-        try:
-            stream = access.socket.open_stream(
-                grant,
-                user_id,
-                {
-                    "grant_id": grant.grant_id,
-                    "method": scope["method"],
-                    "target": target,
-                    "headers": _forward_headers(headers),
-                    "upgrade": False,
-                },
-            )
-        except StreamFailed:
-            await _send_body(send, 503, pages.render(pages.OFFLINE))
-            return
         watch = asyncio.create_task(_watch_access(service, preview_pass, label, stream))
         try:
             await _relay_http(
-                send, receive, stream, service, user_id, scope["method"], _has_body(headers)
+                send, browser.receive, stream, service, user_id, scope["method"], _has_body(headers)
             )
         finally:
             watch.cancel()
             await asyncio.gather(watch, return_exceptions=True)
     finally:
-        service.release_slot(grant)
+        service.release_slot(access.grant)
 
 
 async def _relay_http(
@@ -618,6 +677,9 @@ async def _relay_http(
     response, and until the response is complete here, uvicorn holds back the
     next request on that connection.
     """
+    if not has_body:
+        # Not in the pump: a fast response cancels it before its first step.
+        stream.send_end()
     pump = asyncio.create_task(_pump_request(stream, receive, service, user_id, has_body))
     started = False
     try:
@@ -743,7 +805,7 @@ async def _pump_request(
                     return
                 if not message.get("more_body", False):
                     break
-        stream.send_end()
+            stream.send_end()
         while True:
             message = await receive()
             if message["type"] == "http.disconnect":
@@ -765,33 +827,14 @@ async def _serve_websocket(
         return
     access, preview_pass = admitted
     user_id = preview_pass.user_id
-    target = _target(scope)
-    if target is None:
-        await _refuse(scope, receive, send, 400, pages.BAD_TARGET)
-        return
-    grant = access.grant
-    if not await service.acquire_slot(grant):
-        await _refuse(scope, receive, send, 503, pages.BUSY)
+    browser = _Browser(receive)
+    stream = await _open_stream(scope, browser, send, service, access, user_id, headers)
+    if stream is None:
         return
     try:
-        try:
-            stream = access.socket.open_stream(
-                grant,
-                user_id,
-                {
-                    "grant_id": grant.grant_id,
-                    "method": "GET",
-                    "target": target,
-                    "headers": _forward_headers(headers),
-                    "upgrade": True,
-                },
-            )
-        except StreamFailed:
-            await _refuse(scope, receive, send, 503, pages.OFFLINE)
-            return
         watch = asyncio.create_task(_watch_access(service, preview_pass, label, stream))
         try:
-            await _relay_websocket(scope, receive, send, stream, access.socket, service, user_id)
+            await _relay_websocket(scope, browser, send, stream, access.socket, service, user_id)
         finally:
             watch.cancel()
             await asyncio.gather(watch, return_exceptions=True)
@@ -801,24 +844,34 @@ async def _serve_websocket(
                 stream.fail(FAIL_CLIENT_GONE)
             stream.close()
     finally:
-        service.release_slot(grant)
+        service.release_slot(access.grant)
+
+
+async def _fail_when_left(browser: _Browser, stream: RelayStream) -> None:
+    await browser.left()
+    stream.fail(FAIL_CLIENT_GONE)
 
 
 async def _relay_websocket(
     scope: Scope,
-    receive: Receive,
+    browser: _Browser,
     send: Send,
     stream: RelayStream,
     socket: "AgentPreviewSocket",
     service: "PreviewService",
     user_id: str,
 ) -> None:
+    leaving = asyncio.create_task(_fail_when_left(browser, stream))
     try:
         _, head = await stream.next_event()
     except StreamFailed as exc:
-        status, page = _failure_page(exc.code, stream.grant)
-        await _refuse(scope, receive, send, status, page)
+        if exc.code != FAIL_CLIENT_GONE:
+            status, page = _failure_page(exc.code, stream.grant)
+            await _refuse(scope, browser.receive, send, status, page)
         return
+    finally:
+        leaving.cancel()
+        await asyncio.gather(leaving, return_exceptions=True)
     if head.status != 101:
         await _refused_upgrade(scope, send, head)
         return
@@ -828,7 +881,7 @@ async def _relay_websocket(
         "headers": _response_headers(head, upgrade=True),
     })
     tasks = {
-        asyncio.create_task(_browser_to_agent(receive, stream, service, user_id)),
+        asyncio.create_task(_browser_to_agent(browser.receive, stream, service, user_id)),
         asyncio.create_task(_agent_to_browser(send, stream, socket, service, user_id)),
     }
     try:

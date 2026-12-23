@@ -335,7 +335,7 @@ The relay emits a `monitoring.sample` structured log line every 60 s (`MONITORIN
 - routing gauges (`agents_online`, `mobile_sockets`, `user_sockets`, `users_connected`, `attached_sessions`, `agent_queue_depth_max`/`_total`)
 - cumulative per-site send-queue drop counters (`queue_drops`, `queue_drops_total`). `agent_to_mobile` counts every frame the relay could not queue for a mobile socket. `stream_desync_close` counts the `session_io` sockets the relay closed with 4013 because of such a drop; each one also logs one `relay.stream_desync` WARN line. A steady rise in `stream_desync_close` means reconnect replays are looping (see PROTOCOL.md, close code 4013).
 - `secure_closes`: secure connections that ended with a code from 4020 to 4027, keyed `{code}|{platform}`
-- dev-server previews: `preview_bytes_in`, `preview_bytes_out`, `preview_streams_opened`, `preview_stream_resets`, `preview_budget_refusals` (totals since start) and `preview_sockets`, `preview_streams` (now). All are 0 while previews are off.
+- dev-server previews: `preview_bytes_in`, `preview_bytes_out`, `preview_streams_opened`, `preview_stream_resets`, `preview_budget_refusals`, `preview_header_refusals`, `preview_sockets_stalled` (totals since start) and `preview_sockets`, `preview_streams` (now). `preview_header_refusals` counts requests that got 431, and `preview_sockets_stalled` preview sockets that closed because the agent did not read. All are 0 while previews are off.
 
 The table `secure_channel_daily` holds the secure connections that opened and the ends by close code, for each device and UTC day. The relay writes it once a minute and deletes rows after 35 days. To print the numbers of gate G2, run the read-only report from your machine:
 
@@ -754,7 +754,9 @@ The WebSocket idle limit of Cloudflare (about 100 s) does not close HMR sockets:
 
 #### Limits, data and logs
 
-- Each grant has at most 32 streams; a request body is at most 10 MiB and a response body at most 50 MiB.
+- Each agent has at most 8 grants, and each grant at most 32 streams; a request body is at most 10 MiB and a response body at most 50 MiB.
+- Request headers are at most 256 headers and 256 KiB; a larger request gets 431. A proxy in front of the relay can have a lower limit and refuse the request first. The same limit holds for the response headers of the dev server, with the 502 page.
+- At most 8 MiB of frames wait in the relay for one agent. A new request then waits up to 30 s for room and gets 503. An agent that takes no frame for 90 s loses its preview socket (close code 1011) and dials again.
 - Caddy uses one pool of connections to the relay for all previews. So the relay checks each response head from an agent, sends no body bytes where HTTP allows none (`204`, `304`, the answer to a `HEAD` request), and ends each response at its `Content-Length`. A head that fails the checks gives the 502 page. The rules are in PROTOCOL.md, "Dev-server preview".
 - The table `preview_usage` holds bytes per account and UTC day. The relay writes it every 60 s and at shutdown, and deletes rows after 35 days.
 - No preview path, query, header or body reaches a log: only agent IDs, grant IDs, counters and error codes. uvicorn's own lines about preview requests are dropped too.

@@ -22,6 +22,7 @@ from ..ws_origin import enforce_ws_origin
 from .frames import (
     DATA,
     END,
+    FRAME_HEADER_SIZE,
     HEAD,
     OPEN,
     RESET,
@@ -31,7 +32,7 @@ from .frames import (
     decode_window,
     encode_frame,
 )
-from .streams import FAIL_SOCKET_CLOSED, Grant, RelayStream, StreamFailed
+from .streams import FAIL_SOCKET_CLOSED, Grant, RelayStream, StreamFailed, queue_size
 
 if TYPE_CHECKING:
     from .service import PreviewService
@@ -43,11 +44,15 @@ router = APIRouter()
 AUTH_TIMEOUT = 10.0
 SILENCE_TIMEOUT = 90.0
 _WATCH_STEP = 5.0
-# DATA bytes waiting to go to one agent. Credit bounds each stream to one
-# window; this bounds the sum, so many streams cannot pile up without limit.
-MAX_QUEUED_DATA_BYTES = 8 * 1024 * 1024
+# OPEN and DATA frames waiting to go to one agent. Credit bounds the DATA of each
+# stream to one window; this bounds the sum. The other frames need no limit:
+# each stream holds at most one of a kind.
+MAX_QUEUED_BYTES = 8 * 1024 * 1024
 # The largest frame an agent sends is a HEAD with its headers.
 MAX_AGENT_MESSAGE = 1024 * 1024
+# uvicorn sends a close only when its write buffer has room, which an agent
+# that does not read never gives.
+CLOSE_TIMEOUT = 5.0
 WS_CLOSE_AUTH_FAILED = 4001
 WS_CLOSE_REPLACED = 4011
 # No live tunnel that offers previews, or that tunnel closed or was replaced.
@@ -71,8 +76,15 @@ class AgentPreviewSocket:
         self._websocket = websocket
         self._service = service
         self._ping_interval = max(1.0, ping_interval)
-        self._out: asyncio.Queue[tuple[bytes | str, int]] = asyncio.Queue()
-        self._queued_data = 0
+        # Streams with frames for the agent, each once, in the order of their
+        # turns. A new stream goes last, so ``OPEN`` frames leave in ID order.
+        self._ready: dict[RelayStream, None] = {}
+        self._ping_due = False
+        self._wake = asyncio.Event()
+        self._sending_since: float | None = None
+        self._queued = 0
+        self._room = asyncio.Event()
+        self._opening = asyncio.Lock()
         # Unfinished WebSocket messages of this agent's upgraded streams
         # (preview/host.py caps the sum).
         self.ws_buffered = 0
@@ -91,21 +103,31 @@ class AgentPreviewSocket:
     def closing(self) -> bool:
         return self._stop.is_set()
 
-    def open_stream(
+    async def open_stream(
         self, grant: Grant, user_id: str, request: dict[str, Any]
     ) -> RelayStream:
-        """Register a stream and queue its ``OPEN``."""
-        if self._stop.is_set():
-            raise StreamFailed(FAIL_SOCKET_CLOSED)
-        stream_id = self._next_id
-        self._next_id += 1
-        stream = RelayStream(
-            stream_id, grant, user_id, self, upgrade=bool(request.get("upgrade"))
-        )
-        self._streams[stream_id] = stream
-        self.enqueue_control(encode_frame(OPEN, stream_id, orjson.dumps(request)))
-        self._service.note_stream_opened()
-        return stream
+        """Register a stream and queue its ``OPEN``, once the queue has room."""
+        # The lock keeps the order, and only its holder has the frame encoded.
+        async with self._opening:
+            frame = encode_frame(OPEN, self._next_id, orjson.dumps(request))
+            while not self._stop.is_set() and not self.reserve(queue_size(frame)):
+                self._room.clear()
+                await self._room.wait()
+            if self._stop.is_set():
+                raise StreamFailed(FAIL_SOCKET_CLOSED)
+            stream = RelayStream(
+                self._next_id,
+                grant,
+                user_id,
+                self,
+                open_frame=frame,
+                upgrade=bool(request.get("upgrade")),
+            )
+            self._next_id += 1
+            self._streams[stream.id] = stream
+            self.schedule(stream)
+            self._service.note_stream_opened()
+            return stream
 
     def forget(self, stream: RelayStream) -> None:
         if self._streams.get(stream.id) is stream:
@@ -114,17 +136,25 @@ class AgentPreviewSocket:
     def streams_of(self, grant_ids: set[str]) -> list[RelayStream]:
         return [s for s in self._streams.values() if s.grant.grant_id in grant_ids]
 
-    def enqueue_control(self, frame: bytes | str) -> None:
-        if not self._stop.is_set():
-            self._out.put_nowait((frame, 0))
+    def schedule(self, stream: RelayStream) -> None:
+        """Give the stream a turn at the writer, or take it out when nothing of
+        it waits any more."""
+        if stream.has_frames:
+            self._ready.setdefault(stream)
+            self._wake.set()
+        else:
+            self._ready.pop(stream, None)
 
-    def enqueue_data(self, frame: bytes) -> bool:
-        """Queue a ``DATA`` frame; False when the agent's buffer is full."""
-        if self._stop.is_set() or self._queued_data + len(frame) > MAX_QUEUED_DATA_BYTES:
+    def reserve(self, size: int) -> bool:
+        """Count an ``OPEN`` or ``DATA`` frame; False when there is no room."""
+        if self._stop.is_set() or self._queued + size > MAX_QUEUED_BYTES:
             return False
-        self._queued_data += len(frame)
-        self._out.put_nowait((frame, len(frame)))
+        self._queued += size
         return True
+
+    def release(self, size: int) -> None:
+        self._queued -= size
+        self._room.set()
 
     def close(self, code: int = 1000, reason: str = "") -> None:
         if self._stop.is_set():
@@ -132,6 +162,7 @@ class AgentPreviewSocket:
         self._close_code = code
         self._close_reason = reason
         self._stop.set()
+        self._room.set()
 
     async def run(self) -> None:
         tasks = {
@@ -145,6 +176,7 @@ class AgentPreviewSocket:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
             self._stop.set()
+            self._room.set()
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -162,8 +194,7 @@ class AgentPreviewSocket:
                 self._last_seen = time.monotonic()
                 data = message.get("bytes")
                 if data is not None:
-                    if len(data) <= MAX_AGENT_MESSAGE:
-                        self._on_frame(data)
+                    self._on_frame(data)
                     continue
                 text = message.get("text")
                 if text is not None and len(text) <= MAX_AGENT_MESSAGE:
@@ -174,27 +205,51 @@ class AgentPreviewSocket:
     async def _writer(self) -> None:
         try:
             while True:
-                frame, data_bytes = await self._out.get()
-                if isinstance(frame, str):
-                    await self._websocket.send_text(frame)
+                if self._ping_due:
+                    self._ping_due = False
+                    await self._send(_PING)
+                elif self._ready:
+                    stream = next(iter(self._ready))
+                    del self._ready[stream]
+                    frames, size = stream.take_frames()
+                    self.schedule(stream)
+                    for frame in frames:
+                        await self._send(frame)
+                    self.release(size)
                 else:
-                    await self._websocket.send_bytes(frame)
-                if data_bytes:
-                    self._queued_data -= data_bytes
+                    self._wake.clear()
+                    await self._wake.wait()
         except (WebSocketDisconnect, RuntimeError):
             return
+
+    async def _send(self, frame: bytes | str) -> None:
+        self._sending_since = time.monotonic()
+        if isinstance(frame, str):
+            await self._websocket.send_text(frame)
+        else:
+            await self._websocket.send_bytes(frame)
+        self._sending_since = None
 
     async def _pinger(self) -> None:
         while True:
             await asyncio.sleep(self._ping_interval)
-            self.enqueue_control(_PING)
+            self._ping_due = True
+            self._wake.set()
 
     async def _watchdog(self) -> None:
         while True:
             await asyncio.sleep(_WATCH_STEP)
-            if time.monotonic() - self._last_seen > SILENCE_TIMEOUT:
+            now = time.monotonic()
+            if now - self._last_seen > SILENCE_TIMEOUT:
                 logger.warning("preview.socket_silent agent_id=%s", self.agent_id)
                 self.close(1011, "read_timeout")
+                return
+            # An agent that sends but does not read passes the check above. A
+            # correct one is never here: it must read each ping to answer it.
+            if self._sending_since is not None and now - self._sending_since > SILENCE_TIMEOUT:
+                logger.warning("preview.socket_stalled agent_id=%s", self.agent_id)
+                self._service.note_socket_stalled()
+                self.close(1011, "write_timeout")
                 return
 
     def _on_text(self, text: str) -> None:
@@ -206,13 +261,19 @@ class AgentPreviewSocket:
             self._service.set_grants(self, message.get("grants"))
 
     def _on_frame(self, data: bytes) -> None:
+        too_large = len(data) > MAX_AGENT_MESSAGE
         try:
-            frame_type, stream_id, payload = decode_frame(data)
+            frame_type, stream_id, payload = decode_frame(
+                data[:FRAME_HEADER_SIZE] if too_large else data
+            )
         except ValueError:
             return
         stream = self._streams.get(stream_id)
-        if stream is None or frame_type == OPEN:
-            # Late frames of a stream that ended here; only the relay opens.
+        if stream is None or not stream.opened:
+            # Late frames of a stream that ended here, or an ID the agent guessed.
+            return
+        if too_large:
+            stream.fail(RESET_BAD_REQUEST)
             return
         try:
             if frame_type == HEAD:
@@ -291,6 +352,6 @@ async def agent_preview(websocket: WebSocket) -> None:
 async def _safe_close(websocket: WebSocket, code: int, reason: str) -> None:
     try:
         if websocket.client_state != WebSocketState.DISCONNECTED:
-            await websocket.close(code=code, reason=reason)
+            await asyncio.wait_for(websocket.close(code=code, reason=reason), CLOSE_TIMEOUT)
     except Exception:
         pass

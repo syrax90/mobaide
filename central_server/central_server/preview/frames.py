@@ -7,6 +7,7 @@ streams. See PROTOCOL.md, "Dev-server preview".
 from __future__ import annotations
 
 import struct
+from collections.abc import Iterable, Sequence
 
 OPEN = 0x01
 HEAD = 0x02
@@ -18,6 +19,9 @@ RESET = 0x06
 MAX_DATA = 65536
 INITIAL_WINDOW = 262144
 MAX_STREAMS_PER_GRANT = 32
+# Headers of an ``OPEN`` or a ``HEAD``; the bytes are those of names and values.
+MAX_HEADERS = 256
+MAX_HEADER_BYTES = 256 * 1024
 
 # Flag byte at the start of each ``DATA`` payload of an upgraded stream.
 WS_TEXT = 0x01
@@ -33,6 +37,7 @@ RESET_CANCELLED = "cancelled"
 
 _HEADER = struct.Struct(">BI")
 _WINDOW = struct.Struct(">I")
+FRAME_HEADER_SIZE = _HEADER.size
 
 
 def encode_frame(frame_type: int, stream_id: int, payload: bytes = b"") -> bytes:
@@ -44,6 +49,10 @@ def decode_frame(data: bytes) -> tuple[int, int, bytes]:
         raise ValueError("preview frame shorter than its header")
     frame_type, stream_id = _HEADER.unpack_from(data)
     return frame_type, stream_id, data[_HEADER.size:]
+
+
+def header_bytes(headers: Iterable[Sequence[str]]) -> int:
+    return sum(len(name) + len(value) for name, value in headers)
 
 
 def encode_window(credit: int) -> bytes:
