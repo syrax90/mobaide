@@ -1,9 +1,6 @@
 """Helpers for rendering, parsing, and atomically writing the agent ``.env``.
 
-Used by the install-time ``init-env`` verb (`mobaide.agent.config`) and the
-end-user ``mobaide-agent pair`` verb (`mobaide.__main__`). Both flows need
-the same template-walk + atomic-write semantics; keeping them here avoids
-divergent line-handling logic between the two entry points.
+Every writer shares the same template-walk and atomic-write semantics.
 """
 from __future__ import annotations
 

@@ -1,10 +1,8 @@
 """QR rendering, payload encoding/decoding, and pending-pairing persistence.
 
-Used by the ``mobaide-agent pair-qr`` / ``show-qr`` / ``re-pair`` /
-``pair`` CLI verbs and the agent app's pairing monitor. The trust-key
-fingerprint algorithm here MUST stay in lockstep with the central
-server's ``central_server.pairing.qr_signer.compute_trust_key_fp`` and
-the Android client's ``TrustKeyPinning`` — the three are independently
+The trust-key fingerprint algorithm here MUST stay in lockstep with the
+central server's ``central_server.pairing.qr_signer.compute_trust_key_fp``
+and the Android client's ``TrustKeyPinning`` — the three are independently
 implemented but produce identical hex strings for the same Ed25519 key.
 """
 from __future__ import annotations
@@ -14,10 +12,9 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import sys
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .install_paths import read_trust_public_key
@@ -25,10 +22,10 @@ from .install_paths import read_trust_public_key
 
 @dataclass(frozen=True)
 class ParsedQrPayload:
-    """In-memory form of a ``MOBA1|...`` QR text. Used only for tests.
+    """In-memory form of a ``MOBA1|...`` text.
 
-    The agent never parses its own QRs (it renders), but symmetry with
-    the mobile parser keeps both implementations honest.
+    The relay answers a pairing request with this text. The agent never shows
+    it: ``pairing_display_payload`` makes the ``MOBA2|...`` text from it.
     """
 
     version: str
@@ -78,14 +75,6 @@ def read_pinned_trust_key_fp(layout) -> str | None:
         return None
 
 
-def encode_qr_payload(
-    relay_url: str, nonce: str, trust_key_fp: str, exp_unix: int
-) -> str:
-    """Build the canonical ``MOBA1|...`` QR text."""
-    return f"MOBA1|{relay_url}|{nonce}|{trust_key_fp}|{exp_unix}"
-
-
-PAIRING_QR_VERSION_ENV = "MOBAIDE_AGENT_PAIRING_QR_VERSION"
 ENROLMENT_QR_TTL_SECONDS = 600
 _HEX_32_BYTES = re.compile(r"\A[0-9a-f]{64}\Z")
 _AGENT_ID = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
@@ -131,42 +120,18 @@ def encode_qr_payload_v2(
     )
 
 
-def pairing_qr_version(prefix: Path | None = None) -> int:
-    """The version of the pairing QR this computer shows: 2 unless the setting says 1.
-
-    A version 2 code also enrols the device on the secure channel. The setting
-    ``1`` brings back the version 1 code for an app from before the secure
-    channel, which cannot read version 2. The process environment wins over
-    the agent's env file.
-    """
-    raw = os.environ.get(PAIRING_QR_VERSION_ENV, "").strip()
-    if not raw and prefix is not None:
-        from ._env_writer import env_path_for_prefix, parse_env_file
-
-        try:
-            raw = parse_env_file(env_path_for_prefix(prefix)).get(
-                PAIRING_QR_VERSION_ENV, ""
-            ).strip()
-        except OSError:
-            raw = ""
-    return 1 if raw == "1" else 2
+class PairingKeysUnusable(Exception):
+    """This computer cannot read or write its secure channel files."""
 
 
-def pairing_display_payload(
-    payload: str, *, prefix: Path, secure_dir: Path | None = None
-) -> str:
+def pairing_display_payload(payload: str, *, secure_dir: Path | None = None) -> str:
     """The text that a pairing QR on this computer shows for ``payload``.
 
-    The relay's version 1 text plus the agent key and a new one-time pairing
-    secret per call, or the relay's text alone with the version 1 setting.
-    When the key store cannot be used the version 1 text is shown, so pairing
-    works without the secure channel and nothing here raises.
+    The relay's text plus the agent key and a new one-time pairing secret per
+    call. Raises :class:`PairingKeysUnusable` when there is no usable key: the
+    relay's text alone would pair the computer with the account but enrol no
+    device, and strict mode would then refuse the device that scanned it.
     """
-    if pairing_qr_version(prefix) != 2:
-        return payload
-    parsed = parse_qr_payload(payload)
-    if parsed is None:
-        return payload
     from mobaide.agent.install_paths import state_prefix
     from mobaide.secure_channel.store import (
         SecureStoreError,
@@ -175,16 +140,21 @@ def pairing_display_payload(
         secure_channel_dir,
     )
 
+    parsed = parse_qr_payload(payload)
+    if parsed is None:
+        raise PairingKeysUnusable("The pairing code of the relay is malformed.")
     directory = secure_dir or secure_channel_dir(state_prefix())
     try:
         agent_key = load_or_create_agent_key(directory)
         secret = new_pairing_secret(directory, expires_at_unix=parsed.exp_unix)
+    except PermissionError:
+        raise
     except (SecureStoreError, OSError) as exc:
-        sys.stderr.write(
-            f"[mobaide-agent] Secure channel keys are not usable ({exc}); "
-            "showing a pairing code without them.\n"
-        )
-        return payload
+        raise PairingKeysUnusable(
+            f"The secure channel keys of this computer are not usable ({exc}), "
+            "so no device could be enrolled. To make a new key, run "
+            "'mobaide-agent key replace', then try again."
+        ) from exc
     return encode_qr_payload_v2(
         relay_url=parsed.relay_url,
         nonce=parsed.nonce,
@@ -221,7 +191,7 @@ def pairing_web_origin() -> str:
 
 
 def format_pairing_link(payload: str) -> str:
-    """Build the browser pairing link for a ``MOBA1|...`` or ``MOBA2|...`` payload.
+    """Build the browser pairing link for a ``MOBA2|...`` payload.
 
     The payload rides in the fragment, base64url-encoded without padding: a
     raw ``|`` is not a legal URL character and terminal linkifiers stop at it,
@@ -255,6 +225,16 @@ def _stream_can_encode(out, text: str) -> bool:
     return True
 
 
+_PASTE_HINT = (
+    "[mobaide-agent] If a phone cannot scan the code, copy the link and paste "
+    "it into the app.\n"
+)
+
+_BROWSERS_REFUSED_HINT = (
+    "[mobaide-agent] Browsers are refused on this computer: only the Android "
+    "and iOS apps can use this code.\n"
+)
+
 _UPDATE_APP_HINT = (
     "[mobaide-agent] If the app says this is not a Mobaide pairing code, "
     "update the app.\n"
@@ -266,7 +246,7 @@ _UNPRINTABLE_HINT = (
 )
 
 
-def write_pairing_hints(payload: str, *, stream=None) -> None:
+def write_pairing_hints(payload: str, *, browsers_refused: bool = False, stream=None) -> None:
     """Print the pasteable payload and the browser link under a rendered QR.
 
     Two hard constraints, both learned from this module's existing failure
@@ -297,9 +277,11 @@ def write_pairing_hints(payload: str, *, stream=None) -> None:
         out.write(f"{payload}\n")
         out.write("[mobaide-agent] Or open this link in a browser:\n")
         out.write(f"{link}\n")
-    if payload.startswith("MOBA2|"):
-        # An app from before proto-v8 reads only MOBA1 and says so in these words.
-        out.write(_UPDATE_APP_HINT)
+        out.write(_PASTE_HINT)
+    if browsers_refused:
+        out.write(_BROWSERS_REFUSED_HINT)
+    # An app from before proto-v8 reads only MOBA1 and says so in these words.
+    out.write(_UPDATE_APP_HINT)
     out.flush()
 
 
@@ -531,150 +513,6 @@ def load_pending_pairing(layout) -> PendingPairing | None:
 def clear_pending_pairing(layout) -> None:
     """Remove the pending-pairing file. Idempotent."""
     target = pending_pairing_path(layout)
-    try:
-        target.unlink()
-    except OSError:
-        pass
-
-
-@dataclass(frozen=True)
-class PendingDeviceCode:
-    """Local state for one device-code redemption attempt.
-
-    Written twice: once with ``pending=None`` before the redeem request, so
-    a retry re-presents the same ``redeemer_id`` rather than looking like a
-    second machine racing the code, and again with the nonce the moment the
-    response lands — *before* the operator is prompted, because that prompt
-    blocks on human input and a Ctrl-C there would otherwise strand a code
-    the relay has already spent.
-
-    ``confirmed`` is what keeps that early write safe: a resumed run that
-    has not been confirmed is prompted again, so persisting sooner never
-    turns into skipping the agent-side approval.
-    """
-
-    redeemer_id: str
-    code_fp: str
-    pending: PendingPairing | None = None
-    account_hint: str | None = None
-    confirmed: bool = False
-
-
-def new_redeemer_id() -> str:
-    """Random identity for one device-code redemption attempt."""
-    return secrets.token_urlsafe(12)
-
-
-def pending_device_code_path(layout) -> Path:
-    """Path of the device-code pairing state.
-
-    Deliberately a different file from ``pending_pairing.json``. On a fresh
-    install the agent service is already running its own QR pairing cycle,
-    and a ``pair <code>`` invocation that shared the file would overwrite
-    the nonce that cycle is waiting on.
-    """
-    return Path(layout.prefix) / "run" / "pending_device_code.json"
-
-
-# The relay's device-code alphabet, duplicated here for the same reason
-# ``compute_trust_key_fp`` is: the agent cannot import from
-# ``central_server``. Must stay in lockstep with
-# ``central_server.pairing.device_code.CODE_ALPHABET``.
-DEVICE_CODE_ALPHABET = frozenset("BCDFGHJKLMNPQRSTVWXZ")
-
-
-def canonical_device_code(code: str) -> str:
-    """Fold a typed code to the form the relay hashes.
-
-    The relay upper-cases and drops everything outside its alphabet, so
-    ``wdjb-mjht`` and ``WDJB MJHT`` name the same code. The local record has
-    to agree exactly — filtering more loosely (say, on ``isalnum``) keeps
-    characters the relay discards, so a stray digit makes a resume look like
-    a *different* code: the record is dropped, the fresh redeem is refused
-    as already-used, and the error path then deletes the very
-    ``redeemer_id`` and nonce that could have completed the pairing.
-    """
-    return "".join(ch for ch in code.upper() if ch in DEVICE_CODE_ALPHABET)
-
-
-def device_code_fingerprint(code: str) -> str:
-    """Digest identifying which code a pending record belongs to.
-
-    Stored instead of the code itself so a resume can tell "continue the
-    request I started" from "the operator typed a different code", without
-    leaving a live pairing code at rest on the agent host.
-    """
-    return hashlib.sha256(
-        canonical_device_code(code).encode("utf-8")
-    ).hexdigest()
-
-
-def save_pending_device_code(layout, record: PendingDeviceCode) -> None:
-    """Persist device-code redemption state."""
-    from ._env_writer import atomic_write, restrict_perms
-
-    target = pending_device_code_path(layout)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    body = {
-        "redeemer_id": record.redeemer_id,
-        "code_fp": record.code_fp,
-        "account_hint": record.account_hint,
-        "confirmed": record.confirmed,
-        "pending": asdict(record.pending) if record.pending is not None else None,
-    }
-    atomic_write(target, json.dumps(body, indent=2) + "\n")
-    restrict_perms(target)
-
-
-def load_pending_device_code(layout, code_fp: str) -> PendingDeviceCode | None:
-    """Read state for ``code_fp``, or ``None`` when it belongs elsewhere.
-
-    Returns ``None`` when the stored record names a *different* code, so a
-    later ``mobaide-agent pair OTHERCODE`` starts a fresh redemption instead
-    of silently waiting out the earlier request's nonce.
-
-    ``pending`` comes back ``None`` when the record predates a successful
-    redeem *or* its nonce has since expired — the caller then knows the id
-    is still worth resending but the nonce is not worth dialling.
-    """
-    target = pending_device_code_path(layout)
-    try:
-        text = target.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    try:
-        data = json.loads(text)
-        redeemer_id = data["redeemer_id"]
-        raw_pending = data.get("pending")
-    except (json.JSONDecodeError, TypeError, KeyError):
-        return None
-    if not isinstance(redeemer_id, str) or not redeemer_id:
-        return None
-    if data.get("code_fp") != code_fp:
-        return None
-    account_hint = data.get("account_hint")
-    confirmed = data.get("confirmed") is True
-    base = PendingDeviceCode(
-        redeemer_id=redeemer_id,
-        code_fp=code_fp,
-        account_hint=account_hint if isinstance(account_hint, str) else None,
-        confirmed=confirmed,
-    )
-    if not isinstance(raw_pending, dict):
-        return base
-    try:
-        pending = PendingPairing(**raw_pending)
-    except TypeError:
-        return base
-    parsed = parse_qr_payload(pending.qr_payload)
-    if parsed is None or parsed.exp_unix <= int(time.time()):
-        return base
-    return replace(base, pending=pending)
-
-
-def clear_pending_device_code(layout) -> None:
-    """Remove the device-code pairing file. Idempotent."""
-    target = pending_device_code_path(layout)
     try:
         target.unlink()
     except OSError:

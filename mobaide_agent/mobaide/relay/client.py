@@ -154,14 +154,6 @@ from mobaide.linear.sources import AutoScanSourceError
 from mobaide.agent.autoscan.stream import run_autoscan_stream
 from mobaide.agent.codex.models import CodexLoginRequest
 from mobaide.agent.sessions.models import (
-    AntigravityOptionsModel,
-    OpenCodeOptionsModel,
-    ClaudeOptionsModel,
-    CodexOptionsModel,
-    CopilotOptionsModel,
-    CursorOptionsModel,
-    JunieOptionsModel,
-    PiOptionsModel,
     ChatRespondRequest,
     CreateSessionRequest,
 )
@@ -200,7 +192,6 @@ from mobaide.acp.agents import ChatAgentUnavailableError, build_chat_capabilitie
 from mobaide.acp.wire import (
     FRAME_CHAT,
     chat_request_error,
-    is_valid_chat_resume_id,
     FRAME_CHAT_COMMAND,
     LEGACY_CLIENT_NOTICE,
     is_chat_session,
@@ -470,10 +461,10 @@ class ProtocolIncompatibleError(ConnectionError):
         self.manifest_url_hint = manifest_url_hint
 
 
-class AgentUninstallRequested(ConnectionError):
+class AgentUnlinked(ConnectionError):
     """Raised when the relay answers the auth handshake with
-    ``agent_uninstall``: this agent was removed from its account and asked
-    to uninstall itself while it was offline."""
+    ``agent_uninstall``: this agent was removed from its account while it
+    was offline."""
 
 
 class RelayReadTimeout(ConnectionError):
@@ -493,9 +484,13 @@ class _TunnelConnection(ClientConnection):
         super().data_received(data)
 
 
-# Control-frame type for the relay's uninstall order; the relay sends it on
-# the live tunnel and as its reply to a removed agent's auth.
-AGENT_UNINSTALL_TYPE = "agent_uninstall"
+# Control-frame type of the relay's unlink order; the relay sends it on the
+# live tunnel and as its reply to a removed agent's auth. Its name is from
+# before proto-v9, when it made the agent uninstall itself: the relay must not
+# be able to delete anything on this computer.
+AGENT_UNLINK_TYPE = "agent_uninstall"
+# How long the answer to an uninstall order may take to reach the device.
+UNINSTALL_ANSWER_WAIT_SECONDS = 5.0
 
 # The control messages that strict mode still takes from the relay: they run
 # no request and return no session content.
@@ -507,14 +502,12 @@ _STRICT_ALLOWED_CONTROL_TYPES = frozenset({
     "close_autoscan",
     "mobile_session_detach",
     "agent_manifest_update",
-    AGENT_UNINSTALL_TYPE,
+    AGENT_UNLINK_TYPE,
 })
 # The plaintext requests that answer the relay with a refusal of their own.
 # A type in neither set is dropped in strict mode before any handler, so a
 # message type that a later change adds is refused until it is listed here.
 _STRICT_ANSWERED_CONTROL_TYPES = frozenset({
-    "create_session",
-    "stop_session",
     "proxy_request",
     "open_autoscan",
     "mobile_session_attach",
@@ -731,7 +724,8 @@ class RelayClient:
     - Reconnect with exponential backoff on disconnection
     - Bridge local session I/O through the tunnel (both directions)
     - Forward session-list updates and EventBus events through the tunnel
-    - Handle control messages (ping, create_session, stop_session)
+    - Handle control messages of the relay
+    - Leave the relay for good when it unlinks this agent
     """
 
     def __init__(
@@ -817,8 +811,7 @@ class RelayClient:
         # the updater: staging a release must not stop the tunnel reader.
         self._update_proxy_tasks: set[asyncio.Task] = set()
         self._manifest_tasks: set[asyncio.Task] = set()
-        # In-flight session creates (``POST /api/sessions`` and the legacy
-        # ``create_session`` control message).
+        # In-flight session creates (``POST /api/sessions``).
         self._session_create_tasks: set[asyncio.Task] = set()
         # Not cancelled in stop(): a stop cancelled after it removed its
         # session would leave the child running, out of the manager's reach.
@@ -837,10 +830,13 @@ class RelayClient:
         # takes priority. Exceptions are logged and never propagated
         # back into the reconnect loop.
         self._on_protocol_incompatible: Any | None = None
-        # Fired once when the relay orders this agent to uninstall itself.
-        # Wiring it is also what advertises the ``uninstall`` capability.
-        self._on_uninstall_requested: Any | None = None
-        self._uninstall_task: asyncio.Task | None = None
+        # The two ways to leave the relay for good. Wiring the uninstall
+        # callback advertises ``uninstall_order``. Only the first one runs: an
+        # unlink during a removal must not write files into the folder that the
+        # removal deletes.
+        self._on_unlinked: Any | None = None
+        self._on_uninstall_ordered: Any | None = None
+        self._leave_task: asyncio.Task | None = None
         self._unknown_control_type_total = 0
         self._unknown_session_input_total = 0
         self._unknown_session_notified: set[str] = set()
@@ -863,7 +859,8 @@ class RelayClient:
         self._plaintext_sessions: dict[str, int] = {}
         self._plaintext_list_tasks: set[asyncio.Task] = set()
         # Secure channel connections (proto-v8). ``None`` when this agent has
-        # no usable key store: it then speaks only the plaintext paths.
+        # no usable key store: only the plaintext paths are left then, and
+        # strict mode refuses them.
         self._secure: SecureConnections | None = None
         self._request_ids = RequestIdMemory()
         # Request-channel requests that started. Each one runs to its end
@@ -871,8 +868,8 @@ class RelayClient:
         # half-run request with a claimed ID would answer a repeat with a
         # false "it ran". Only stop() cancels them.
         self._secure_request_tasks: set[asyncio.Task] = set()
-        # The mode is read also when the key store is unusable: strict mode
-        # then refuses everything, which is the safe side.
+        # The mode is read also when the key store is unusable: strict mode,
+        # the default, then refuses everything, which is the safe side.
         self._secure_settings = (
             secure_channel.settings if secure_channel is not None else secure_settings
         )
@@ -987,8 +984,8 @@ class RelayClient:
                             cb_exc,
                         )
                 proto_incompatible = True
-            except AgentUninstallRequested:
-                self._request_uninstall()
+            except AgentUnlinked:
+                self._handle_unlink()
             except Exception as exc:
                 logger.warning("relay.connection_failed: %s", exc)
 
@@ -1097,32 +1094,60 @@ class RelayClient:
         """
         self._on_protocol_incompatible = callback
 
+    def set_unlinked_callback(self, callback: Any) -> None:
+        """Register the async no-argument callback run when the relay unlinks
+        this agent. The callback stops this client."""
+        self._on_unlinked = callback
+
     def set_uninstall_callback(self, callback: Any) -> None:
-        """Register the async no-argument callback run when the relay orders
-        this agent to uninstall itself, and advertise the ``uninstall``
-        capability in the auth handshake from then on."""
-        self._on_uninstall_requested = callback
+        """Register the async no-argument callback that removes this agent from
+        the computer, and advertise the ``uninstall_order`` capability in the
+        auth handshake from then on."""
+        self._on_uninstall_ordered = callback
 
-    def _request_uninstall(self) -> None:
-        """Stop reconnecting for good and run the uninstall callback once.
+    @property
+    def can_uninstall(self) -> bool:
+        """Whether an enrolled phone can order this agent to uninstall itself."""
+        return self._on_uninstall_ordered is not None
 
-        The callback runs as its own task so the tunnel teardown that
-        follows the order cannot cancel it half-way.
-        """
+    def _handle_unlink(self) -> None:
+        """The relay removed this agent from its account: never dial it again."""
         self._stopping = True
-        if self._uninstall_task is not None:
+        if self._leave_task is not None:
             return
-        logger.warning("relay.uninstall_requested agent_id=%s", self._config.agent_id)
-        if self._on_uninstall_requested is None:
+        logger.warning("relay.unlinked agent_id=%s", self._config.agent_id)
+        if self._on_unlinked is not None:
+            self._leave("agent-unlink", self._on_unlinked)
+
+    def start_uninstall(self, answer_delivered: Callable[[], Awaitable[None]]) -> None:
+        """Remove this agent from the computer, for an order that was accepted.
+
+        ``answer_delivered`` returns once the answer reached the device, or
+        after its own time limit. The device removes the agent from the account
+        only after that answer.
+        """
+        callback = self._on_uninstall_ordered
+        if self._leave_task is not None or callback is None:
             return
+
+        async def _remove() -> None:
+            await answer_delivered()
+            self._stopping = True
+            await callback()
+
+        self._leave("agent-uninstall", _remove)
+
+    def _leave(self, name: str, run: Callable[[], Awaitable[None]]) -> None:
+        """Run ``run`` as its own task, so the end of the tunnel that follows
+        cannot cancel it half-way."""
 
         async def _run() -> None:
             try:
-                await self._on_uninstall_requested()
-            except Exception as exc:
-                logger.warning("relay.uninstall_callback_failed: %s", exc)
+                await run()
+            except Exception:
+                logger.exception("relay.leave_failed task=%s", name)
 
-        self._uninstall_task = asyncio.create_task(_run(), name="agent-uninstall")
+        self._leave_task = asyncio.create_task(_run(), name=name)
 
     @property
     def latest_manifest(self) -> dict[str, object] | None:
@@ -1152,8 +1177,8 @@ class RelayClient:
             raise ProtocolIncompatibleError(
                 reason, manifest_url_hint=manifest_url_hint,
             )
-        if msg_type == AGENT_UNINSTALL_TYPE:
-            raise AgentUninstallRequested("Relay removed this agent")
+        if msg_type == AGENT_UNLINK_TYPE:
+            raise AgentUnlinked("Relay removed this agent")
         if msg_type != "auth_ok":
             raise ConnectionError(f"Relay auth failed: {resp}")
         relay_capabilities = resp.get("capabilities")
@@ -1239,12 +1264,12 @@ class RelayClient:
 
     def _handshake_capabilities(self) -> dict[str, bool]:
         capabilities: dict[str, bool] = {"custom_agent_types": True}
-        if self._on_uninstall_requested:
-            capabilities["uninstall"] = True
         if self._secure is not None:
             capabilities["secure_channel"] = True
             capabilities["device_orders"] = True
             capabilities["approval_tickets"] = True
+            if self.can_uninstall:
+                capabilities["uninstall_order"] = True
         self._strict = self._read_strict_mode()
         if self._strict:
             capabilities["strict_mode"] = True
@@ -1252,8 +1277,8 @@ class RelayClient:
 
     def _read_strict_mode(self) -> bool:
         settings = self._secure_settings
-        if not isinstance(settings, SecureSettings):
-            return False
+        if settings is None:
+            return True
         try:
             return settings.strict_mode
         except Exception:
@@ -1444,26 +1469,6 @@ class RelayClient:
         if msg_type == "ping":
             await self._send_heartbeat(ws)
 
-        elif msg_type == "create_session":
-            if self._strict_refuses(msg_type):
-                await self._send_control_live({
-                    "type": "session_create_failed",
-                    "session_id": ctrl.get("session_id", ""),
-                    "error": SECURE_CHANNEL_REQUIRED,
-                }, ws)
-            else:
-                self._spawn_legacy_session_create(ctrl, ws)
-
-        elif msg_type == "stop_session":
-            if self._strict_refuses(msg_type):
-                await self._send_control_live({
-                    "type": "session_stop_failed",
-                    "session_id": ctrl.get("session_id", ""),
-                    "error": SECURE_CHANNEL_REQUIRED,
-                }, ws)
-            else:
-                await self._handle_stop_session(ctrl, ws)
-
         elif msg_type == "proxy_request":
             # Only the request channel sets a reply target; the relay cannot.
             ctrl.pop("_reply", None)
@@ -1526,8 +1531,8 @@ class RelayClient:
             self._latest_manifest = manifest
             self._spawn_manifest_update(manifest)
 
-        elif msg_type == AGENT_UNINSTALL_TYPE:
-            self._request_uninstall()
+        elif msg_type == AGENT_UNLINK_TYPE:
+            self._handle_unlink()
 
         else:
             self._unknown_control_type_total += 1
@@ -1889,409 +1894,6 @@ class RelayClient:
         if task is not None and not task.done():
             task.cancel()
 
-    async def _handle_create_session(
-        self, ctrl: dict, ws: ClientConnection
-    ) -> None:
-        """Handle a create_session control message from the relay."""
-        session_id = ctrl.get("session_id") or uuid.uuid4().hex[:12]
-
-        claude_options = None
-        raw_options = ctrl.get("claude_options")
-        if raw_options is not None:
-            try:
-                claude_options = ClaudeOptionsModel.model_validate(
-                    raw_options
-                ).to_options()
-            except ValidationError as exc:
-                logger.warning(
-                    "relay.create_session_invalid_claude_options session_id=%s: %s",
-                    session_id, exc,
-                )
-                resp = {
-                    "type": "session_create_failed",
-                    "session_id": session_id,
-                    "error": f"Invalid claude_options: {exc}",
-                }
-                await self._send_control_live(resp, ws)
-                return
-
-        codex_options = None
-        raw_codex_options = ctrl.get("codex_options")
-        if raw_codex_options is not None:
-            try:
-                codex_options = CodexOptionsModel.model_validate(
-                    raw_codex_options
-                ).to_options()
-            except ValidationError as exc:
-                logger.warning(
-                    "relay.create_session_invalid_codex_options session_id=%s: %s",
-                    session_id, exc,
-                )
-                resp = {
-                    "type": "session_create_failed",
-                    "session_id": session_id,
-                    "error": f"Invalid codex_options: {exc}",
-                }
-                await self._send_control_live(resp, ws)
-                return
-
-        antigravity_options = None
-        raw_antigravity_options = ctrl.get("antigravity_options")
-        if raw_antigravity_options is not None:
-            try:
-                antigravity_options = AntigravityOptionsModel.model_validate(
-                    raw_antigravity_options
-                ).to_options()
-            except ValidationError as exc:
-                logger.warning(
-                    "relay.create_session_invalid_antigravity_options session_id=%s: %s",
-                    session_id, exc,
-                )
-                resp = {
-                    "type": "session_create_failed",
-                    "session_id": session_id,
-                    "error": f"Invalid antigravity_options: {exc}",
-                }
-                await self._send_control_live(resp, ws)
-                return
-
-        opencode_options = None
-        raw_opencode_options = ctrl.get("opencode_options")
-        if raw_opencode_options is not None:
-            try:
-                opencode_options = OpenCodeOptionsModel.model_validate(
-                    raw_opencode_options
-                ).to_options()
-            except ValidationError as exc:
-                logger.warning(
-                    "relay.create_session_invalid_opencode_options session_id=%s: %s",
-                    session_id, exc,
-                )
-                resp = {
-                    "type": "session_create_failed",
-                    "session_id": session_id,
-                    "error": f"Invalid opencode_options: {exc}",
-                }
-                await self._send_control_live(resp, ws)
-                return
-
-        copilot_options = None
-        raw_copilot_options = ctrl.get("copilot_options")
-        if raw_copilot_options is not None:
-            try:
-                copilot_options = CopilotOptionsModel.model_validate(
-                    raw_copilot_options
-                ).to_options()
-            except ValidationError as exc:
-                logger.warning(
-                    "relay.create_session_invalid_copilot_options session_id=%s: %s",
-                    session_id, exc,
-                )
-                resp = {
-                    "type": "session_create_failed",
-                    "session_id": session_id,
-                    "error": f"Invalid copilot_options: {exc}",
-                }
-                await self._send_control_live(resp, ws)
-                return
-
-        cursor_options = None
-        raw_cursor_options = ctrl.get("cursor_options")
-        if raw_cursor_options is not None:
-            try:
-                cursor_options = CursorOptionsModel.model_validate(
-                    raw_cursor_options
-                ).to_options()
-            except ValidationError as exc:
-                logger.warning(
-                    "relay.create_session_invalid_cursor_options session_id=%s: %s",
-                    session_id, exc,
-                )
-                resp = {
-                    "type": "session_create_failed",
-                    "session_id": session_id,
-                    "error": f"Invalid cursor_options: {exc}",
-                }
-                await self._send_control_live(resp, ws)
-                return
-
-        junie_options = None
-        raw_junie_options = ctrl.get("junie_options")
-        if raw_junie_options is not None:
-            try:
-                junie_options = JunieOptionsModel.model_validate(
-                    raw_junie_options
-                ).to_options()
-            except ValidationError as exc:
-                logger.warning(
-                    "relay.create_session_invalid_junie_options session_id=%s: %s",
-                    session_id, exc,
-                )
-                resp = {
-                    "type": "session_create_failed",
-                    "session_id": session_id,
-                    "error": f"Invalid junie_options: {exc}",
-                }
-                await self._send_control_live(resp, ws)
-                return
-
-        pi_options = None
-        raw_pi_options = ctrl.get("pi_options")
-        if raw_pi_options is not None:
-            try:
-                pi_options = PiOptionsModel.model_validate(
-                    raw_pi_options
-                ).to_options()
-            except ValidationError as exc:
-                logger.warning(
-                    "relay.create_session_invalid_pi_options session_id=%s: %s",
-                    session_id, exc,
-                )
-                resp = {
-                    "type": "session_create_failed",
-                    "session_id": session_id,
-                    "error": f"Invalid pi_options: {exc}",
-                }
-                await self._send_control_live(resp, ws)
-                return
-
-        try:
-            custom_command, custom_label = resolve_custom_launch(
-                getattr(self._app_state, "custom_agent_types", None),
-                ctrl.get("cli"),
-                ctrl.get("resolved_command"),
-                ctrl.get("resolved_name"),
-            )
-        except CustomTypeNotFound:
-            await self._send_control_live({
-                "type": "session_create_failed",
-                "session_id": session_id,
-                "error": CUSTOM_TYPE_NOT_FOUND,
-            }, ws)
-            return
-
-        ctrl_cwd = ctrl.get("cwd")
-        ctrl_workspace_name = ctrl.get("project_name")
-        if ctrl_workspace_name is None and ctrl_cwd is not None:
-            err = _validate_adhoc_cwd_or_error(ctrl_cwd)
-            if err is not None:
-                logger.warning(
-                    "relay.create_session_adhoc_path_invalid session_id=%s error=%s",
-                    session_id, err,
-                )
-                resp = {
-                    "type": "session_create_failed",
-                    "session_id": session_id,
-                    "error": err,
-                }
-                await self._send_control_live(resp, ws)
-                return
-        try:
-            (
-                kind,
-                spawn_command,
-                spawn_env,
-                claude_options,
-                codex_options,
-                antigravity_options,
-                opencode_options,
-                copilot_options,
-                cursor_options,
-                junie_options,
-                pi_options,
-            ) = resolve_spawn_args(
-                ctrl.get("cli"),
-                claude_options,
-                codex_options,
-                antigravity_options,
-                ctrl.get("command"),
-                ctrl.get("env"),
-                resolve_default_shell(),
-                resolved_command=custom_command,
-                opencode_options=opencode_options,
-                copilot_options=copilot_options,
-                cursor_options=cursor_options,
-                junie_options=junie_options,
-                pi_options=pi_options,
-            )
-        except CustomCommandUnresolvedError as exc:
-            logger.warning(
-                "relay.create_session_custom_unresolved session_id=%s error=%s",
-                session_id, exc,
-            )
-            resp = {
-                "type": "session_create_failed",
-                "session_id": session_id,
-                "error": str(exc),
-            }
-            await self._send_control_live(resp, ws)
-            return
-        raw_resume = ctrl.get("chat_resume_id")
-        chat_resume_id = raw_resume if isinstance(raw_resume, str) else None
-        chat_error = chat_request_error(
-            ctrl.get("ui"), kind, chat_resume_id, self._session_manager
-        ) or (
-            "Invalid chat_resume_id"
-            if chat_resume_id is not None and not is_valid_chat_resume_id(chat_resume_id)
-            else None
-        )
-        if chat_error is not None:
-            resp = {
-                "type": "session_create_failed",
-                "session_id": session_id,
-                "error": chat_error,
-            }
-            await self._send_control_live(resp, ws)
-            return
-        config = SessionConfig(
-            session_id=session_id,
-            command=spawn_command,
-            cwd=ctrl_cwd,
-            env=spawn_env,
-            rows=ctrl.get("rows", 24),
-            cols=ctrl.get("cols", 80),
-            project_name=ctrl_workspace_name,
-            claude_options=claude_options,
-            codex_options=codex_options,
-            antigravity_options=antigravity_options,
-            opencode_options=opencode_options,
-            copilot_options=copilot_options,
-            cursor_options=cursor_options,
-            junie_options=junie_options,
-            pi_options=pi_options,
-            worktree=bool(ctrl.get("worktree", False)),
-            branch_name=ctrl.get("branch_name"),
-            base_branch=ctrl.get("base_branch"),
-            kind=kind,
-            kind_label=custom_label if isinstance(kind, str) else None,
-            ui="chat" if ctrl.get("ui") == "chat" else "terminal",
-            chat_resume_id=chat_resume_id,
-        )
-        try:
-            session = await self._session_manager.create_session(config)
-            # Bridge is auto-created via _watch_session_changes, but ensure
-            # it's bridged immediately.
-            self._bridge_on_live_tunnel(session, ws)
-            resp = {
-                "type": "session_created",
-                "session_id": session.session_id,
-                "pid": session.pid,
-            }
-        except CliBinaryNotFoundError as exc:
-            logger.warning(
-                "relay.create_session_cli_missing session_id=%s cli=%s",
-                session_id, exc.cli_name,
-            )
-            resp = {
-                "type": "session_create_failed",
-                "session_id": session_id,
-                "error": f"{exc.cli_name.capitalize()} CLI not found: {exc}",
-                # Back-compat: ``claude_cli_missing`` for Claude; ``codex_cli_missing``
-                # for Codex. Lets the mobile client surface a CLI-specific hint.
-                f"{exc.cli_name}_cli_missing": True,
-                "searched_paths": list(exc.searched_paths),
-            }
-        except ChatAgentUnavailableError as exc:
-            logger.warning(
-                "relay.create_session_chat_unavailable session_id=%s kind=%s",
-                session_id, exc.kind,
-            )
-            resp = {
-                "type": "session_create_failed",
-                "session_id": session_id,
-                "error": str(exc),
-                "chat_unavailable": True,
-            }
-        except CliAuthRequiredError as exc:
-            logger.warning(
-                "relay.create_session_auth_required session_id=%s cli=%s",
-                session_id, exc.cli_name,
-            )
-            resp = {
-                "type": "session_create_failed",
-                "session_id": session_id,
-                "error": str(exc),
-                # Parallel to ``<cli>_cli_missing``: CLI present but not signed
-                # in. Lets the mobile client surface a login prompt.
-                f"{exc.cli_name}_auth_required": True,
-            }
-        except FileNotFoundError as exc:
-            # Mirror the HTTP router: interpolate ``exc.filename`` as a plain
-            # string rather than ``str(exc)``, which would embed
-            # ``repr(filename)`` and produce ``D:\\\\ML\\\\...`` on the wire
-            # once the relay frame is JSON-encoded.
-            missing = exc.filename or "workspace path"
-            logger.warning(
-                "relay.create_session_path_missing session_id=%s path=%s",
-                session_id, missing,
-            )
-            resp = {
-                "type": "session_create_failed",
-                "session_id": session_id,
-                "error": f"Workspace path not found: {missing}",
-            }
-        except WorktreeCreationError as exc:
-            logger.warning(
-                "relay.create_session_worktree_failed session_id=%s: %s",
-                session_id, exc.stderr,
-            )
-            resp = {
-                "type": "session_create_failed",
-                "session_id": session_id,
-                "error": (
-                    f"Could not create worktree on branch {exc.branch}: "
-                    f"{exc.stderr}"
-                ),
-            }
-        except OSError as exc:
-            strerror = exc.strerror or "cannot launch session"
-            filename = exc.filename or ""
-            error = f"{strerror}: {filename}" if filename else strerror
-            logger.warning(
-                "relay.create_session_oserror session_id=%s error=%s",
-                session_id, error,
-            )
-            resp = {
-                "type": "session_create_failed",
-                "session_id": session_id,
-                "error": error,
-            }
-        except Exception as exc:
-            logger.warning(
-                "relay.create_session_failed session_id=%s: %s",
-                session_id,
-                exc,
-            )
-            resp = {
-                "type": "session_create_failed",
-                "session_id": session_id,
-                "error": str(exc),
-            }
-        await self._send_control_live(resp, ws)
-
-    async def _handle_stop_session(
-        self, ctrl: dict, ws: ClientConnection
-    ) -> None:
-        """Handle a stop_session control message from the relay."""
-        session_id = ctrl.get("session_id", "")
-        force = ctrl.get("force", False)
-        try:
-            await self._session_manager.stop_session(session_id, force=force)
-            resp = {"type": "session_stopped", "session_id": session_id}
-        except KeyError:
-            resp = {
-                "type": "session_stop_failed",
-                "session_id": session_id,
-                "error": "Session not found",
-            }
-        except Exception as exc:
-            resp = {
-                "type": "session_stop_failed",
-                "session_id": session_id,
-                "error": str(exc),
-            }
-        await ws.send(encode(CH_CONTROL, "", json.dumps(resp).encode()))
-
     async def _dispatch_autoscan_github(
         self,
         method: str,
@@ -2445,9 +2047,9 @@ class RelayClient:
                 },
             }
         except FileNotFoundError as exc:
-            # Same rationale as ``_handle_create_session``: mobile clients
-            # proxying ``POST /api/sessions`` through the central server
-            # otherwise re-hit the 4-backslash symptom via ``str(exc)``.
+            # Mirror the HTTP router: ``str(exc)`` would embed
+            # ``repr(filename)``, and a Windows path would then reach the
+            # client with four backslashes for each one.
             missing = exc.filename or "workspace path"
             logger.warning(
                 "relay.proxy_request_path_missing path=%s missing=%s",
@@ -3493,19 +3095,6 @@ class RelayClient:
         await self._send_proxy_result(
             ctrl, {"status": resp.get("status", 200), "body": resp.get("body")},
         )
-
-    def _spawn_legacy_session_create(self, ctrl: dict, ws: ClientConnection) -> None:
-        if len(self._session_create_tasks) >= MAX_SESSION_CREATE_TASKS:
-            coro = self._send_control_live({
-                "type": "session_create_failed",
-                "session_id": ctrl.get("session_id", ""),
-                "error": "Too many sessions are starting. Try again in a moment.",
-            }, ws)
-        else:
-            coro = self._handle_create_session(ctrl, ws)
-        task = asyncio.create_task(coro, name="relay-legacy-session-create")
-        self._session_create_tasks.add(task)
-        task.add_done_callback(self._session_create_tasks.discard)
 
     async def _send_control_live(self, msg: dict, ws: ClientConnection) -> None:
         target = self._ws if self._ws is not None else ws

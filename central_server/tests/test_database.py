@@ -2098,7 +2098,7 @@ class TestAgentUninstallRequests:
         assert await db.record_uninstall_request(agent_id) is True
         await db.delete_agent(agent_id)
 
-        assert await db.match_uninstall_request(agent_id, raw_token) is True
+        assert await db.match_uninstall_request(agent_id, raw_token, 8) is True
 
     async def test_wrong_token_does_not_match(self, db: Database):
         owner = await _create_test_user(db)
@@ -2106,7 +2106,7 @@ class TestAgentUninstallRequests:
         await db.record_uninstall_request(agent_id)
         await db.delete_agent(agent_id)
 
-        assert await db.match_uninstall_request(agent_id, "not-the-token") is False
+        assert await db.match_uninstall_request(agent_id, "not-the-token", 8) is False
 
     async def test_token_does_not_match_another_agent_id(self, db: Database):
         owner = await _create_test_user(db)
@@ -2114,14 +2114,14 @@ class TestAgentUninstallRequests:
         other_id, _ = await db.register_agent("other", owner)
         await db.record_uninstall_request(agent_id)
 
-        assert await db.match_uninstall_request(other_id, raw_token) is False
+        assert await db.match_uninstall_request(other_id, raw_token, 8) is False
 
     async def test_no_request_without_a_record(self, db: Database):
         owner = await _create_test_user(db)
         agent_id, raw_token = await db.register_agent("test", owner)
         await db.delete_agent(agent_id)
 
-        assert await db.match_uninstall_request(agent_id, raw_token) is False
+        assert await db.match_uninstall_request(agent_id, raw_token, 8) is False
 
     async def test_request_keys_on_the_token_current_at_removal(
         self, db: Database
@@ -2132,8 +2132,8 @@ class TestAgentUninstallRequests:
         await db.record_uninstall_request(agent_id)
         await db.delete_agent(agent_id)
 
-        assert await db.match_uninstall_request(agent_id, new_token) is True
-        assert await db.match_uninstall_request(agent_id, old_token) is False
+        assert await db.match_uninstall_request(agent_id, new_token, 8) is True
+        assert await db.match_uninstall_request(agent_id, old_token, 8) is False
 
     async def test_expired_request_does_not_match(self, db: Database):
         owner = await _create_test_user(db)
@@ -2141,7 +2141,43 @@ class TestAgentUninstallRequests:
         await db.record_uninstall_request(agent_id, ttl=timedelta(seconds=-1))
         await db.delete_agent(agent_id)
 
-        assert await db.match_uninstall_request(agent_id, raw_token) is False
+        assert await db.match_uninstall_request(agent_id, raw_token, 8) is False
+
+    async def test_a_request_for_an_unlink_reaches_only_an_agent_that_unlinks(
+        self, db: Database
+    ):
+        owner = await _create_test_user(db)
+        agent_id, raw_token = await db.register_agent("test", owner)
+        await db.update_agent_handshake_info(agent_id, "1.0.0", 9)
+
+        assert await db.record_uninstall_request(agent_id, min_protocol_version=9) is True
+        await db.delete_agent(agent_id)
+
+        # The agent went back to an older release while it was offline: there
+        # the same message would delete the install.
+        assert await db.match_uninstall_request(agent_id, raw_token, 8) is False
+        assert await db.match_uninstall_request(agent_id, raw_token, 9) is True
+
+    @pytest.mark.parametrize("last_version", [8, None], ids=["v8", "never connected"])
+    async def test_an_unlink_waits_for_an_agent_that_updates_after_its_removal(
+        self, db: Database, last_version
+    ):
+        owner = await _create_test_user(db)
+        agent_id, raw_token = await db.register_agent("test", owner)
+        if last_version is not None:
+            await db.update_agent_handshake_info(agent_id, "1.0.0", last_version)
+
+        assert await db.record_uninstall_request(agent_id, min_protocol_version=9) is True
+        await db.delete_agent(agent_id)
+
+        assert await db.match_uninstall_request(agent_id, raw_token, 8) is False
+        assert await db.match_uninstall_request(agent_id, raw_token, 9) is True
+
+    async def test_an_unknown_agent_records_nothing(self, db: Database):
+        assert await db.record_uninstall_request("no-such-agent") is False
+
+        cursor = await db.conn.execute("SELECT COUNT(*) FROM agent_uninstall_requests")
+        assert (await cursor.fetchone())[0] == 0
 
     async def test_cleanup_expired_removes_only_expired_requests(
         self, db: Database
@@ -2159,7 +2195,7 @@ class TestAgentUninstallRequests:
             "SELECT agent_id FROM agent_uninstall_requests"
         )
         assert [r[0] for r in await cursor.fetchall()] == [live_id]
-        assert await db.match_uninstall_request(live_id, live_token) is True
+        assert await db.match_uninstall_request(live_id, live_token, 8) is True
 
 
 class TestAgentUninstallMigration:
@@ -2186,14 +2222,14 @@ class TestAgentUninstallMigration:
         assert (await db.get_agent(agent_id))["supports_uninstall"] == 0
         assert await db.record_uninstall_request(agent_id) is True
         await db.delete_agent(agent_id)
-        assert await db.match_uninstall_request(agent_id, raw_token) is True
+        assert await db.match_uninstall_request(agent_id, raw_token, 8) is True
         await db.close()
 
         db = Database(db_path)
         await db.connect()
         cursor = await db.conn.execute("PRAGMA user_version")
         assert (await cursor.fetchone())[0] == await _schema_head(tmp_path)
-        assert await db.match_uninstall_request(agent_id, raw_token) is True
+        assert await db.match_uninstall_request(agent_id, raw_token, 8) is True
         await db.close()
 
 
@@ -2308,6 +2344,45 @@ class TestAgentStrictModeMigration:
         # A touch without a mode, as the heartbeat writes it, keeps the mode.
         await db.touch_agent_last_seen(agent_id, seen + timedelta(minutes=1))
         assert (await db.get_agent(agent_id))["strict_mode"] == 1
+        await db.close()
+
+
+class TestAgentUninstallOrderMigration:
+    async def test_v31_adds_the_columns_and_keeps_agents_and_requests(self, tmp_path):
+        db_path = str(tmp_path / "pre_v31.db")
+        db = Database(db_path)
+        await db.connect()
+        owner = await _create_test_user(db)
+        agent_id, raw_token = await db.register_agent("legacy", owner)
+        await db.update_agent_handshake_info(
+            agent_id, "0.9.0", 8, supports_device_orders=True, strict_mode=True
+        )
+        removed_id, removed_token = await db.register_agent("removed", owner)
+        await db.record_uninstall_request(removed_id)
+        await db.delete_agent(removed_id)
+        # Simulate a v30 on-disk schema: drop the new columns and roll
+        # user_version back so reopening replays the v31 block.
+        await db.conn.execute("ALTER TABLE agents DROP COLUMN supports_uninstall_order")
+        await db.conn.execute(
+            "ALTER TABLE agent_uninstall_requests DROP COLUMN min_protocol_version"
+        )
+        await db.conn.execute("PRAGMA user_version = 30")
+        await db.conn.commit()
+        await db.close()
+
+        db = Database(db_path)
+        await db.connect()
+        cursor = await db.conn.execute("PRAGMA user_version")
+        assert (await cursor.fetchone())[0] == await _schema_head(tmp_path)
+        agent = await db.get_agent(agent_id)
+        assert (
+            agent["name"], agent["agent_version"], agent["supports_device_orders"],
+            agent["strict_mode"], agent["supports_uninstall_order"],
+        ) == ("legacy", "0.9.0", 1, 1, 0)
+        assert await db.verify_agent_token(agent_id, raw_token) is True
+        # A request from before the update is one that the owner asked for, so
+        # the v8 agent it was made for still collects it.
+        assert await db.match_uninstall_request(removed_id, removed_token, 8) is True
         await db.close()
 
 

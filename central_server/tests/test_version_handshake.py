@@ -12,10 +12,6 @@ from central_server import __version__
 from central_server.app import create_app
 from central_server.config import CentralServerConfig
 from central_server.manifest.store import ManifestStore, canonical_json
-from central_server.relay.envelope import (
-    MIN_CLIENT_PROTOCOL_VERSION,
-    SUPPORTED_PROTOCOL_VERSIONS,
-)
 from tests.conftest import TEST_JWT_SECRET
 
 
@@ -42,8 +38,9 @@ async def test_get_version_without_manifest(client) -> None:
     body = response.json()
     assert body["name"] == "central_server"
     assert body["server_version"] == __version__
-    assert body["protocol_versions"] == list(SUPPORTED_PROTOCOL_VERSIONS)
-    assert body["min_client_version"] == MIN_CLIENT_PROTOCOL_VERSION
+    # The apps show their update screen below the minimum, so both are pinned.
+    assert body["protocol_versions"] == [8, 9]
+    assert body["min_client_version"] == 8
     assert body["latest_agent_version"] is None
     # proto-v2: the signed manifest body is delivered inline to the agent
     # over the relay WebSocket; it is not echoed back through ``/api/version``.

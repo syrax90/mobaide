@@ -219,8 +219,12 @@ def test_chat_session_over_the_relay(spawn_agent, tmp_path):
     assert [r["session_id"] for r in page["sessions"]] == ["external-1111"]
 
 
-async def _fail_a_turn(app: EnrolledApp, session_id: str) -> dict:
-    async with websockets.connect(app.client.user_events_url(), open_timeout=15) as events:
+async def _fail_a_turn(app: EnrolledApp, session_id: str) -> tuple[dict, dict]:
+    """The alert on the account socket of the owner, and the full alert."""
+    async with (
+        websockets.connect(app.client.user_events_url(), open_timeout=15) as account,
+        await app.events() as events,
+    ):
         async with await app.attach(session_id) as io:
             chat = ChatSocket(io)
             await io.read_replay()
@@ -229,7 +233,8 @@ async def _fail_a_turn(app: EnrolledApp, session_id: str) -> dict:
 
             sent = await chat.command("prompt", text="please fail")
             assert sent["ok"] is True
-            return (await app.client.attention_until(events, session_id))[-1]
+            notice = (await app.client.attention_until(account, session_id))[-1]
+            return notice, await app.full_alert(events, session_id, "turn_failed")
 
 
 def test_failed_chat_turn_alerts_the_owner(spawn_agent, tmp_path):
@@ -242,11 +247,12 @@ def test_failed_chat_turn_alerts_the_owner(spawn_agent, tmp_path):
     }
     session_id = asyncio.run(app.create_session(chat_body))
 
-    alert = asyncio.run(_fail_a_turn(app, session_id))
+    notice, alert = asyncio.run(_fail_a_turn(app, session_id))
 
-    assert alert["reason"] == "turn_failed"
+    assert notice == {
+        "session_id": session_id, "reason": "turn_failed", "agent_id": app.agent_id,
+    }
     assert alert["kind"] == "claude"
-    assert alert["agent_id"] == app.agent_id
 
 
 def test_chat_is_refused_for_a_kind_without_a_chat_agent(e2e_stack, tmp_path):

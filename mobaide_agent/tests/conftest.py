@@ -16,6 +16,8 @@ from mobaide.core.pty_backend import FakePtyBackend
 from mobaide.agent.app import create_app
 from mobaide.agent.config import AgentConfig
 from mobaide.relay.config import RelayConfig
+from mobaide.secure_channel.state import load_secure_channel_state
+from mobaide.secure_channel.store import SecureSettings
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -299,7 +301,6 @@ def _pin_secure_channel_state(monkeypatch, tmp_path_factory):
     instead. Tests of the store pass their own folder.
     """
     from mobaide.agent import app as agent_app
-    from mobaide.secure_channel.state import load_secure_channel_state
 
     monkeypatch.setattr(
         agent_app, "load_secure_channel_state",
@@ -547,6 +548,22 @@ def relay_config() -> RelayConfig:
         RELAY_RECONNECT_BASE=0.01,
         RELAY_RECONNECT_MAX=0.05,
     )
+
+
+@pytest.fixture
+def compatible_settings(tmp_path_factory) -> SecureSettings:
+    """The settings of a computer that is in compatible mode. Only there does
+    a relay client serve plaintext requests of the relay."""
+    settings = SecureSettings(tmp_path_factory.mktemp("compatible"))
+    settings.set_strict_mode(False)
+    return settings
+
+
+@pytest.fixture
+def compatible_mode(tmp_path) -> None:
+    """``mobaide-agent mode compatible`` in the prefix ``tmp_path``, before a
+    later fixture of the test starts the agent there."""
+    load_secure_channel_state(tmp_path).settings.set_strict_mode(False)
 
 
 @pytest.fixture

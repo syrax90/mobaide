@@ -1,10 +1,10 @@
 """Device management orders (PROTOCOL.md, "Secure channel device management").
 
-An enrolled device lists, adds and removes the devices of this agent, and
-changes the browser setting and the mode, with calls that exist only on the request
-channel. The relay cannot make a record of that channel, so it cannot send an
-order; the plaintext proxy path and the local HTTP port do not have these
-paths at all.
+An enrolled device lists, adds and removes the devices of this agent, changes
+the browser setting, turns strict mode on, and uninstalls the agent, with calls
+that exist only on the request channel. The relay cannot make a record of that
+channel, so it cannot send an order; the plaintext proxy path and the local
+HTTP port do not have these paths at all.
 """
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ SECURE_API_PREFIX = "/api/secure/"
 DEVICES_PATH = "/api/secure/devices"
 REMOVE_PATH = "/api/secure/devices/remove"
 SETTINGS_PATH = "/api/secure/settings"
+UNINSTALL_PATH = "/api/secure/uninstall"
 
 # A client keeps a queued order for 30 days. A clock a day ahead still works.
 MAX_ORDER_AGE_SECONDS = 30 * 24 * 3600
@@ -58,8 +59,15 @@ def run_order(
     method: str,
     path: str,
     body: Any,
+    *,
+    can_uninstall: bool = False,
 ) -> tuple[int, Any]:
-    """Run one order for the device of ``caller``. Returns (status, body)."""
+    """Run one order for the device of ``caller``. Returns (status, body).
+
+    An accepted uninstall order removes nothing here: the caller sends the
+    answer first and starts the removal after it. ``can_uninstall`` is false
+    for an agent that has no install to remove.
+    """
     try:
         if path == DEVICES_PATH:
             if method == "GET":
@@ -72,6 +80,9 @@ def run_order(
         elif path == SETTINGS_PATH:
             if method == "PUT":
                 return _change_settings(connections, caller, body)
+        elif path == UNINSTALL_PATH:
+            if method == "POST":
+                return _uninstall(connections, caller, can_uninstall)
         else:
             return 404, {"detail": "Not Found"}
     except SecureStoreError as exc:
@@ -212,18 +223,17 @@ def _change_settings(
     if not changes or not all(isinstance(value, bool) for value in changes.values()):
         return 400, {"detail": "invalid_settings"}
     settings = connections.settings
-    # The relay operator serves the web client's code. A weaker mode would
-    # outlive the browser setting, so a browser can only make it stricter.
-    if (
-        changes.get("strict_mode") is False
-        and settings.strict_mode
-        and _caller_is_browser(connections, caller)
-    ):
-        return 403, {"detail": "browsers_cannot_weaken"}
+    # Only the command at the computer turns strict mode off. An order writes
+    # the mode only to turn it on, so none can store compatible mode, also when
+    # the mode changes at the computer in the same moment.
+    if changes.get("strict_mode") is False and settings.strict_mode:
+        if _caller_is_browser(connections, caller):
+            return 403, {"detail": "browsers_cannot_weaken"}
+        return 403, {"detail": "strict_mode_off_only_at_computer"}
     if "refuse_browsers" in changes:
         settings.set_refuse_browsers(changes["refuse_browsers"])
-    if "strict_mode" in changes:
-        settings.set_strict_mode(changes["strict_mode"])
+    if changes.get("strict_mode"):
+        settings.set_strict_mode(True)
     for key, value in changes.items():
         audit_event(
             "secure_channel.settings_changed",
@@ -237,4 +247,29 @@ def _change_settings(
     }
 
 
-__all__ = ["SECURE_API_PREFIX", "is_secure_api_path", "order_in_window", "run_order"]
+def _uninstall(
+    connections: "SecureConnections", caller: "SecureConnection", can_uninstall: bool
+) -> tuple[int, Any]:
+    # The relay operator serves the web client's code, so a browser must not
+    # be able to delete the agent.
+    if _caller_is_browser(connections, caller):
+        return 403, {"detail": "browsers_cannot_uninstall"}
+    if not can_uninstall:
+        return 409, {"detail": "not_installed"}
+    logger.warning("secure.uninstall_ordered by=%s", caller.device_label)
+    audit_event(
+        "secure_channel.uninstall_ordered",
+        actor=_actor(caller),
+        target=caller.device_name,
+        platform=caller.platform,
+    )
+    return 200, {"uninstalling": True}
+
+
+__all__ = [
+    "SECURE_API_PREFIX",
+    "UNINSTALL_PATH",
+    "is_secure_api_path",
+    "order_in_window",
+    "run_order",
+]

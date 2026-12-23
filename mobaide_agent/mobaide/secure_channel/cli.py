@@ -97,9 +97,9 @@ def add_parsers(sub) -> None:
     mode = sub.add_parser(
         "mode",
         help=(
-            "Show or change the mode: 'strict' accepts only encrypted "
-            "connections from enrolled devices; 'compatible' also accepts "
-            "connections that are not encrypted."
+            "Show or change the mode: 'strict' (the default) accepts only "
+            "encrypted connections from enrolled devices; 'compatible' also "
+            "accepts connections that are not encrypted."
         ),
     )
     mode.add_argument(
@@ -195,19 +195,51 @@ def _describe(record: DeviceRecord, names: dict[str, str] | None = None) -> str:
     )
 
 
+def _no_device_text(args: argparse.Namespace, strict_mode: bool) -> str | None:
+    """Why no device can use the secure channel of this computer now, and what
+    to do about it. None when a device can."""
+    if _is_unpaired(args):
+        return (
+            "This computer is not paired with a Mobaide account, so no device "
+            "can connect to it.\n"
+            "Run 'mobaide-agent show-qr' and scan the code with the Mobaide app."
+        )
+    if not _device_list_is_empty(directory_for(args)):
+        return None
+    if strict_mode:
+        meaning = (
+            "No device can connect to this computer: no device is enrolled, and "
+            "strict mode accepts only enrolled devices."
+        )
+    else:
+        meaning = "No device is enrolled for the secure channel."
+    return (
+        f"{meaning}\n"
+        "Run 'mobaide-agent devices add' and scan the code with the Mobaide app."
+    )
+
+
+def _device_list_is_empty(directory: Path) -> bool:
+    try:
+        return not DeviceList(directory).all()
+    except SecureStoreError:
+        return False
+
+
 def _devices_list(args: argparse.Namespace) -> int:
     records = _sorted_devices(directory_for(args))
+    settings = SecureSettings(directory_for(args))
+    no_device = _no_device_text(args, settings.strict_mode)
     if not records:
-        _out(
-            "[mobaide-agent] No device is enrolled for the secure channel.\n"
-            "Run 'mobaide-agent devices add' and scan the code with the Mobaide app."
-        )
+        _out(f"[mobaide-agent] {no_device}")
         return EXIT_OK
     names = {r.device_key: r.name for r in records}
     _out("[mobaide-agent] Devices enrolled for the secure channel:")
     for number, record in enumerate(records, start=1):
         _out(f"  {number}. {_describe(record, names)}")
-    if SecureSettings(directory_for(args)).refuse_browsers:
+    if no_device:
+        _out(no_device)
+    if settings.refuse_browsers:
         _out("Browsers are refused. Run 'mobaide-agent devices browsers allow' to allow them.")
     return EXIT_OK
 
@@ -275,6 +307,8 @@ def _mode(args: argparse.Namespace) -> int:
             "it requests. Devices that are not enrolled, and apps from before "
             "the secure channel, cannot reach it."
         )
+        if no_device := _no_device_text(args, strict_mode=True):
+            _out(no_device)
         _out("Run 'mobaide-agent mode compatible' to also accept connections that are not encrypted.")
         if settings.refuse_browsers:
             _out("Browsers are refused. Run 'mobaide-agent devices browsers allow' to allow them.")
@@ -290,6 +324,8 @@ def _mode(args: argparse.Namespace) -> int:
             "connections that are not encrypted. The Mobaide server can read "
             "them and can send this computer its own requests."
         )
+        if _is_unpaired(args):
+            _out(_no_device_text(args, strict_mode=False))
         _out("Run 'mobaide-agent mode strict' to accept only encrypted connections.")
     if args.choice is not None:
         _out("[mobaide-agent] The running agent applies the change within a few seconds.")
@@ -360,7 +396,10 @@ def _devices_remove(args: argparse.Namespace) -> int:
         f"[mobaide-agent] Removed {record.name}. The running agent closes its "
         "connections within a few seconds."
     )
-    if not SecureSettings(directory).strict_mode:
+    if SecureSettings(directory).strict_mode:
+        if no_device := _no_device_text(args, strict_mode=True):
+            _out(no_device)
+    else:
         _out(
             "This computer still accepts connections that are not encrypted. To "
             "block the device fully, also remove it from your Mobaide account, "
@@ -378,6 +417,21 @@ def _relay_settings(args: argparse.Namespace) -> tuple[Path, dict[str, str]] | N
     if not env_file.exists():
         return None
     return prefix, parse_env_file(env_file)
+
+
+def _has_credentials(env_kv: dict[str, str]) -> bool:
+    return all(
+        env_kv.get(name, "").strip() for name in ("RELAY_AGENT_ID", "RELAY_AGENT_TOKEN")
+    )
+
+
+def _is_unpaired(args: argparse.Namespace) -> bool:
+    """The agent has an env file, and it holds no relay credentials."""
+    try:
+        settings = _relay_settings(args)
+    except OSError:
+        return False
+    return settings is not None and not _has_credentials(settings[1])
 
 
 def _https_base(relay_server_url: str) -> str:
@@ -401,15 +455,14 @@ def _devices_add(args: argparse.Namespace) -> int:
     from mobaide.agent.updater import InstallLayout
 
     settings = _relay_settings(args)
-    agent_id = settings[1].get("RELAY_AGENT_ID", "").strip() if settings else ""
-    has_token = bool(settings and settings[1].get("RELAY_AGENT_TOKEN", "").strip())
-    if settings is None or not agent_id or not has_token:
+    if settings is None or not _has_credentials(settings[1]):
         sys.stderr.write(
             "mobaide-agent devices add: this computer is not paired yet. "
             "Run 'mobaide-agent show-qr' and pair it first.\n"
         )
         return EXIT_NOT_PAIRED
     prefix, env_kv = settings
+    agent_id = env_kv["RELAY_AGENT_ID"].strip()
     trust_key_fp = read_pinned_trust_key_fp(InstallLayout(prefix=prefix)) or ""
     if not trust_key_fp:
         sys.stderr.write(
@@ -438,17 +491,12 @@ def _devices_add(args: argparse.Namespace) -> int:
         "signed in to the account that owns this computer:"
     )
     render_qr_to_terminal(payload)
-    write_pairing_hints(payload)
+    write_pairing_hints(payload, browsers_refused=SecureSettings(directory).refuse_browsers)
     _out(
         "[mobaide-agent] The code works once and for "
         f"{ENROLMENT_QR_TTL_SECONDS // 60} minutes. Do not share it: it lets "
         "its holder use this computer."
     )
-    if SecureSettings(directory).refuse_browsers:
-        _out(
-            "[mobaide-agent] Browsers are refused on this computer: only the "
-            "Android and iOS apps can use this code."
-        )
     if args.no_wait:
         return EXIT_OK
 
@@ -493,9 +541,14 @@ def _key_show(args: argparse.Namespace) -> int:
 
 def _key_replace(args: argparse.Namespace, restart_service) -> int:
     directory = directory_for(args)
-    count = len(DeviceList(directory).all())
+    try:
+        devices = f"{len(DeviceList(directory).all())} enrolled device(s)"
+    except SecureStoreError:
+        # The new key comes with an empty list, so this command also repairs a
+        # damaged one.
+        devices = "every enrolled device"
     question = (
-        f"Replace the secure channel key and remove {count} enrolled device(s)? "
+        f"Replace the secure channel key and remove {devices}? "
         "Each device must pair with this computer again."
     )
     if not _confirm(question, args.yes):

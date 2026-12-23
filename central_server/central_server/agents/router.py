@@ -93,8 +93,10 @@ async def delete_agent(
     uninstall: bool = Query(
         False,
         description=(
-            "Also make the agent uninstall itself from its host: at once "
-            "when online, otherwise on its next connect within 30 days."
+            "Only for an agent of protocol version 8: also make the agent "
+            "uninstall itself from its host, at once when online, otherwise "
+            "on its next connect within 30 days. A newer agent only leaves "
+            "the account, with or without this option."
         ),
     ),
     user: UserTokenPayload = Depends(get_non_admin_api_user),

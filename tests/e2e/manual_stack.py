@@ -206,7 +206,6 @@ SANITIZED_ENV_VARS = (
     "MOBAIDE_VOICE_FAKE",
     "MOBAIDE_VOICE_DIR",
     "MOBAIDE_WORKTREES_DIR",
-    "MOBAIDE_AGENT_PAIRING_QR_VERSION",
     "MOBAIDE_AGENT_TRUST_KEY",
     "MOBAIDE_AGENT_ALLOW_INSECURE_TRUST_KEY_FETCH",
     "MOBAIDE_AGENT_PAIR_WEB_ORIGIN",
@@ -1052,8 +1051,6 @@ def build_agent_env(
     env["MOBAIDE_VOICE_DIR"] = ""
     # The default is the real ~/.mobaide/worktrees.
     env["MOBAIDE_WORKTREES_DIR"] = str(agent_dir / "worktrees")
-    if getattr(args, "pairing_qr_v1", False):
-        env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] = "1"
     return env
 
 
@@ -1182,8 +1179,6 @@ def agent_cli(prefix: Path, *cli_args: str, runtime: dict | None = None) -> dict
     runtime = runtime or {}
     env = base_child_env()
     env["MOBAIDE_AGENT_PREFIX"] = str(prefix)
-    if runtime.get("pairing_qr_version"):
-        env["MOBAIDE_AGENT_PAIRING_QR_VERSION"] = str(runtime["pairing_qr_version"])
     if runtime.get("web_port"):
         # The printed link then opens this stack's web client.
         env["MOBAIDE_AGENT_PAIR_WEB_ORIGIN"] = f"http://localhost:{runtime['web_port']}"
@@ -3433,9 +3428,6 @@ def cmd_up(args: argparse.Namespace) -> int:
         die("--unpaired cannot run with --wsl; run them one after the other")
     if args.unpaired and args.smoke:
         die("--smoke needs a paired agent; drop --unpaired")
-    if args.pairing_qr_v1 and not args.unpaired:
-        die("--pairing-qr-v1 needs --unpaired: a version 1 code enrols no device, "
-            "and the stack enrols its own")
     deps = load_deps(auto_install=True, reinstall=args.reinstall)
     report_checkout_code()
 
@@ -3647,8 +3639,6 @@ def cmd_up(args: argparse.Namespace) -> int:
                              keep_identity=reused)
         if args.unpaired:
             state["runtime"]["unpaired_prefix"] = str(agent_dir)
-            if args.pairing_qr_v1:
-                state["runtime"]["pairing_qr_version"] = 1
         save()
 
         agent_port = free_loopback_port()
@@ -4225,10 +4215,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="boot a new unpaired agent, as after an install, so an "
                          "app pairs it by QR: run `show-qr` from another shell "
                          "to see its code. A plain `up` uses the stack agent again")
-    up.add_argument("--pairing-qr-v1", action="store_true",
-                    help="with --unpaired: the agent shows version 1 pairing codes "
-                         "(MOBA1), as for an app from before the secure channel: sets "
-                         "MOBAIDE_AGENT_PAIRING_QR_VERSION=1 for it")
     up.add_argument("--fake-voice", action="store_true",
                     help="run voice input with MOBAIDE_VOICE_FAKE=1: a tiny "
                          "generated model and a deterministic transcript, so "

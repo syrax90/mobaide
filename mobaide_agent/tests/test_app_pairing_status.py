@@ -252,6 +252,9 @@ class TestStartRelayInProcess:
             def set_manifest_update_callback(self, cb):
                 self._manifest_cb = cb
 
+            def set_unlinked_callback(self, _cb):
+                pass
+
         # Patch RelayClient inside the helper's late import so the test
         # never actually opens a network socket. Use the
         # ``mobaide.relay.client`` attribute path because the helper
@@ -317,6 +320,9 @@ class TestStartRelayInProcess:
             def set_manifest_update_callback(self, _cb):
                 pass
 
+            def set_unlinked_callback(self, _cb):
+                pass
+
         from mobaide.relay import client as _relay_client_mod
         monkeypatch.setattr(_relay_client_mod, "RelayClient", _FakeRelayClient)
         monkeypatch.setattr(
@@ -366,6 +372,9 @@ class TestStartRelayInProcess:
                 pass
 
             def set_manifest_update_callback(self, _cb):
+                pass
+
+            def set_unlinked_callback(self, _cb):
                 pass
 
         from mobaide.relay import client as _relay_client_mod

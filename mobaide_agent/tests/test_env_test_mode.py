@@ -42,6 +42,9 @@ def _clean_test_mode_env(monkeypatch):
         "MOBAIDE_AGENT_ALLOW_INSECURE_WS",
     ):
         monkeypatch.delenv(var, raising=False)
+    # The real probe writes a file into the OS-wide install folder, which can
+    # hold the agent that is installed on the developer's computer.
+    monkeypatch.setattr(install_paths, "_is_writable_dir", lambda _path: False)
 
 
 def _shell_config(session_id: str = "echo-1") -> SessionConfig:

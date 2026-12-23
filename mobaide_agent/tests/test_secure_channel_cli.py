@@ -1,4 +1,5 @@
-"""The secure channel commands at the computer (``mobaide-agent devices``, ``key``)."""
+"""The secure channel commands at the computer (``mobaide-agent devices``,
+``key``, ``mode``)."""
 from __future__ import annotations
 
 import base64
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from mobaide.__main__ import _build_parser, main
+from mobaide.agent._env_writer import blank_relay_credentials
 from mobaide.agent.pairing_qr import ENROLMENT_QR_TTL_SECONDS, parse_qr_payload_v2
 from mobaide.secure_channel import cli, store
 from mobaide.secure_channel.cli import directory_for, run
@@ -147,6 +149,15 @@ class TestKeyReplace:
         assert _device_keys(tmp_path) == {device_key}
         assert restarted == []
 
+    def test_a_replace_also_repairs_a_damaged_device_list(self, tmp_path):
+        directory = secure_channel_dir(tmp_path)
+        load_or_create_agent_key(directory)
+        (directory / "devices.json").write_text("{not json", encoding="utf-8")
+
+        assert _run(tmp_path, "key", "replace", "--yes") == 0
+
+        assert _device_keys(tmp_path) == set()
+
 
 def _pair(prefix: Path) -> bytes:
     """Make ``prefix`` the install of a paired computer. Returns its trust key."""
@@ -228,6 +239,15 @@ class TestDevicesAdd:
         assert clock.slept >= ENROLMENT_QR_TTL_SECONDS
         assert _device_keys(tmp_path) == {device_key}
 
+    @pytest.mark.parametrize("refused", [True, False])
+    def test_the_code_says_when_no_browser_can_use_it(self, tmp_path, capsys, refused):
+        _pair(tmp_path)
+        SecureSettings(secure_channel_dir(tmp_path)).set_refuse_browsers(refused)
+
+        assert _run(tmp_path, "devices", "add", "--no-wait") == 0
+
+        assert capsys.readouterr().out.count("Browsers are refused") == int(refused)
+
     def test_a_computer_that_is_not_paired_shows_no_code(self, tmp_path, capsys):
         assert _run(tmp_path, "devices", "add", "--no-wait") == 3
 
@@ -277,13 +297,25 @@ def _refuses_browsers(prefix: Path) -> bool:
 
 
 class TestMode:
-    def test_the_command_turns_strict_mode_on_and_off(self, tmp_path):
+    def test_the_command_turns_strict_mode_off_and_on(self, tmp_path):
+        assert _run(tmp_path, "mode", "compatible") == 0
+        assert _strict(tmp_path) is False
+
         with pytest.raises(SystemExit) as on:
             main(["mode", "strict", "--yes", "--prefix", str(tmp_path)])
         assert (on.value.code, _strict(tmp_path)) == (0, True)
 
-        assert _run(tmp_path, "mode", "compatible") == 0
-        assert _strict(tmp_path) is False
+    def test_a_computer_with_no_chosen_mode_is_strict_and_strict_asks_nothing(
+        self, tmp_path, not_a_terminal, capsys
+    ):
+        assert _run(tmp_path, "mode") == 0
+        assert "Strict mode" in capsys.readouterr().out
+
+        assert _run(tmp_path, "mode", "strict") == 0
+
+        assert _strict(tmp_path) is True
+        # Browsers stay allowed: the user did not turn the mode on.
+        assert _refuses_browsers(tmp_path) is False
 
     @pytest.mark.parametrize(
         "damaged",
@@ -328,6 +360,8 @@ class TestMode:
         self, tmp_path, not_a_terminal
     ):
         # Strict mode with no enrolled device locks every device out.
+        _run(tmp_path, "mode", "compatible")
+
         assert _run(tmp_path, "mode", "strict") == 2
 
         assert _strict(tmp_path) is False
@@ -335,6 +369,7 @@ class TestMode:
     def test_strict_mode_with_an_enrolled_device_needs_no_confirmation(
         self, tmp_path, not_a_terminal
     ):
+        _run(tmp_path, "mode", "compatible")
         _enrol(tmp_path, "Phone")
 
         assert _run(tmp_path, "mode", "strict") == 0
@@ -355,6 +390,7 @@ class TestMode:
     def test_turning_strict_mode_on_also_refuses_browsers_unless_the_user_says_no(
         self, tmp_path, monkeypatch, flags, terminal, answer, refused, asked
     ):
+        _run(tmp_path, "mode", "compatible")
         _enrol(tmp_path, "Phone")
         DeviceList(secure_channel_dir(tmp_path)).enrol(
             device_key=KeyPair.generate().public_key.hex(),
@@ -376,6 +412,7 @@ class TestMode:
     def test_strict_mode_asks_nothing_about_browsers_that_are_refused_already(
         self, tmp_path, monkeypatch
     ):
+        _run(tmp_path, "mode", "compatible")
         _enrol(tmp_path, "Phone")
         SecureSettings(secure_channel_dir(tmp_path)).set_refuse_browsers(True)
         questions: list[str] = []
@@ -385,3 +422,92 @@ class TestMode:
         assert _run(tmp_path, "mode", "strict") == 0
 
         assert (_strict(tmp_path), _refuses_browsers(tmp_path), questions) == (True, True, [])
+
+
+class TestNoEnrolledDevice:
+    """A person at the computer learns that no device can connect, and how to
+    change it."""
+
+    _TEXT = "No device can connect to this computer"
+
+    @pytest.mark.parametrize(
+        "argv", [["mode"], ["mode", "strict"], ["devices"]], ids=["mode", "mode strict", "devices"]
+    )
+    @pytest.mark.parametrize("paired", [True, False], ids=["paired", "a checkout"])
+    def test_a_strict_computer_names_the_command_that_enrols_one(
+        self, tmp_path, capsys, argv, paired
+    ):
+        if paired:
+            _pair(tmp_path)
+
+        assert _run(tmp_path, *argv) == 0
+
+        out = capsys.readouterr().out
+        assert self._TEXT in out
+        assert "mobaide-agent devices add" in out
+
+    def test_removing_the_last_device_says_so_and_removing_another_does_not(
+        self, tmp_path, capsys
+    ):
+        _pair(tmp_path)
+        phone, browser = _enrol(tmp_path, "Phone"), _enrol(tmp_path, "Browser")
+
+        _run(tmp_path, "devices", "remove", browser[:12], "--yes")
+        after_one = capsys.readouterr().out
+        _run(tmp_path, "devices", "remove", phone[:12], "--yes")
+        after_both = capsys.readouterr().out
+
+        assert self._TEXT not in after_one
+        assert self._TEXT in after_both
+        assert "mobaide-agent devices add" in after_both
+
+    @pytest.mark.parametrize("argv", [["mode"], ["devices"]], ids=["mode", "devices"])
+    def test_a_compatible_computer_does_not_say_that_none_can_connect(
+        self, tmp_path, capsys, argv
+    ):
+        _run(tmp_path, "mode", "compatible")
+        capsys.readouterr()
+
+        assert _run(tmp_path, *argv) == 0
+
+        assert self._TEXT not in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("argv", "enrolled"),
+        [
+            (["mode"], 0),
+            (["devices"], 0),
+            # Removed from the account: the list stays.
+            (["mode"], 2),
+            (["devices"], 2),
+            (["devices", "remove", "1", "--yes"], 2),
+        ],
+    )
+    def test_a_computer_without_an_account_names_the_command_that_pairs_it(
+        self, tmp_path, capsys, argv, enrolled
+    ):
+        """There `devices add` only sends the user on to `show-qr`."""
+        _pair(tmp_path)
+        blank_relay_credentials(tmp_path / "mobaide_agent" / ".env", clear_agent_id=True)
+        for number in range(enrolled):
+            _enrol(tmp_path, f"Phone {number}")
+
+        assert _run(tmp_path, *argv) == 0
+
+        out = capsys.readouterr().out
+        assert "not paired with a Mobaide account" in out
+        assert "mobaide-agent show-qr" in out
+        assert "mobaide-agent devices add" not in out
+        if argv == ["devices"] and enrolled:
+            assert "Phone 0" in out
+
+    def test_compatible_mode_names_it_too(self, tmp_path, capsys):
+        _pair(tmp_path)
+        blank_relay_credentials(tmp_path / "mobaide_agent" / ".env", clear_agent_id=True)
+
+        assert _run(tmp_path, "mode", "compatible") == 0
+
+        out = capsys.readouterr().out
+        assert "Compatible mode" in out
+        assert "mobaide-agent show-qr" in out
+        assert "mobaide-agent devices add" not in out

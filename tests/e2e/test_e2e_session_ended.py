@@ -3,8 +3,9 @@
 Codex and Antigravity terminal sessions have no hook that says the CLI
 ended. When their process exits on its own (the user quits the CLI, or it
 crashes), the agent raises the ``ended`` attention with ``exit_reason``
-``process_exited``, and the server relays it to the owner's user-events
-socket. A plain shell that exits and a session the user stops stay silent.
+``process_exited``. The server relays the bare alert to the owner's user-events
+socket; an enrolled device reads all of it in its secure events connection. A
+plain shell that exits and a session the user stops stay silent.
 
 The agent runs with a real PTY (ConPTY on Windows), so the exit is found the
 way it is in the field: by the PTY reader at EOF or by the liveness poller.
@@ -155,20 +156,25 @@ async def _ended(events, session_id: str, *, timeout: float = 30.0) -> tuple[dic
 def test_cli_exit_raises_one_ended_alert(cli_app, tmp_path, cli, line, label):
     client = cli_app.client
 
-    async def scenario() -> tuple[dict, list[dict], list[dict]]:
-        async with websockets.connect(client.user_events_url(), open_timeout=15) as events:
+    async def scenario() -> tuple[dict, dict, list[dict], list[dict]]:
+        async with (
+            websockets.connect(client.user_events_url(), open_timeout=15) as account,
+            await cli_app.events() as events,
+        ):
             session_id = await _create_cli(cli_app, cli, tmp_path)
             await _type_line(cli_app, session_id, line)
-            alert, before = await _ended(events, session_id)
-            later = await _attention_after(events, _DUPLICATE_WINDOW_SECONDS)
-            return alert, before, [a for a in later if a.get("session_id") == session_id]
+            notice, before = await _ended(account, session_id)
+            alert = await cli_app.full_alert(events, session_id, "ended")
+            later = await _attention_after(account, _DUPLICATE_WINDOW_SECONDS)
+            return notice, alert, before, [a for a in later if a.get("session_id") == session_id]
 
-    alert, before, later = asyncio.run(scenario())
+    notice, alert, before, later = asyncio.run(scenario())
 
-    assert alert["reason"] == "ended", label
+    assert notice == {
+        "session_id": alert["session_id"], "reason": "ended", "agent_id": cli_app.agent_id,
+    }, label
     assert alert["exit_reason"] == "process_exited"
     assert alert["kind"] == cli
-    assert alert["agent_id"] == cli_app.agent_id
     assert [a for a in before if a.get("reason") == "ended"] == []
     # The reader and the liveness poller both see the exit: one alert only.
     assert [a for a in later if a.get("reason") == "ended"] == []
@@ -196,8 +202,7 @@ def test_shell_exit_and_user_stop_stay_silent(cli_app, tmp_path):
             # Then a CLI exits: its alert comes after any the others raised.
             last_id = await _create_cli(cli_app, "antigravity", tmp_path)
             await _type_line(cli_app, last_id, b"quit")
-            alert, before = await _ended(events, last_id)
-            assert alert["exit_reason"] == "process_exited"
+            _alert, before = await _ended(events, last_id)
             return before
 
     before = asyncio.run(scenario())

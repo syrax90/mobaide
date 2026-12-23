@@ -38,6 +38,7 @@ from mobaide.secure_channel.channel import (
 )
 from mobaide.secure_channel.connections import PURPOSE_NAMES
 from mobaide.secure_channel.noise import KeyPair
+from mobaide.secure_channel.orders import UNINSTALL_PATH
 from mobaide.secure_channel.state import load_secure_channel_state
 from mobaide.secure_channel.store import (
     AGENT_KEY_FILE,
@@ -310,7 +311,7 @@ class TestTunnelAuth:
         sent = json.loads(ws.send.call_args[0][0])
         assert sent["capabilities"] == {
             "secure_channel": True, "device_orders": True, "approval_tickets": True,
-            "custom_agent_types": True,
+            "custom_agent_types": True, "strict_mode": True,
         }
 
     async def test_an_agent_without_a_key_store_does_not_and_refuses_a_connection(
@@ -331,7 +332,9 @@ class TestTunnelAuth:
         await client._handle_control(json.dumps(notice).encode(), tunnel)
         await client._handle_binary(encode(CH_SECURE, "c1", b"message 1"), tunnel)
 
-        assert json.loads(ws.send.call_args[0][0])["capabilities"] == {"custom_agent_types": True}
+        assert json.loads(ws.send.call_args[0][0])["capabilities"] == {
+            "custom_agent_types": True, "strict_mode": True,
+        }
         assert await tunnel.control() == {
             "type": "secure_close",
             "connection_id": "c1",
@@ -503,6 +506,7 @@ class TestRequestChannel:
             "POST /api/sessions", 201, "Pixel 8",
         )
 
+    @pytest.mark.usefixtures("compatible_mode")
     async def test_a_reply_target_from_the_relay_is_never_used(
         self, agent, mock_session_manager
     ):
@@ -521,6 +525,7 @@ class TestRequestChannel:
             "proxy_response", "r1", 200,
         )
 
+    @pytest.mark.usefixtures("compatible_mode")
     async def test_a_response_that_waits_for_a_slow_device_does_not_hold_up_the_tunnel_reader(
         self, agent, mock_session_manager, monkeypatch
     ):
@@ -971,10 +976,14 @@ class TestOrders:
         assert len(DeviceList(agent.state.directory).all()) == 2
         assert await newcomer.open() == {"ok": True}
 
+    @pytest.mark.usefixtures("compatible_mode")
     @pytest.mark.parametrize(
         ("method", "path"),
-        [("GET", _DEVICES), ("POST", _DEVICES), ("POST", _REMOVE), ("PUT", _SETTINGS)],
-        ids=["list", "add", "remove", "settings"],
+        [
+            ("GET", _DEVICES), ("POST", _DEVICES), ("POST", _REMOVE), ("PUT", _SETTINGS),
+            ("POST", UNINSTALL_PATH),
+        ],
+        ids=["list", "add", "remove", "settings", "uninstall"],
     )
     async def test_the_relay_cannot_send_an_order_on_the_plaintext_path(
         self, agent, method, path
@@ -985,7 +994,14 @@ class TestOrders:
             _DEVICES: _add_order(stranger),
             _REMOVE: {"device_key": enrolled.key.public_key.hex()},
             _SETTINGS: {"refuse_browsers": True},
+            UNINSTALL_PATH: {},
         }
+        removals: list[str] = []
+
+        async def remove_agent() -> None:
+            removals.append("removed")
+
+        agent.client.set_uninstall_callback(remove_agent)
         notice = {
             "type": "proxy_request",
             "request_id": "p1",
@@ -1003,6 +1019,7 @@ class TestOrders:
         assert response["body"] == {"detail": "Not Found"}
         assert DeviceList(agent.state.directory).keys() == {enrolled.key.public_key.hex()}
         assert agent.state.settings.refuse_browsers is False
+        assert (removals, agent.client._leave_task) == ([], None)
 
     async def test_a_remove_order_by_device_id_removes_every_key_of_that_device_and_closes_it(
         self, agent
@@ -1054,7 +1071,7 @@ class TestOrders:
             {"request_id": "r3", "method": "GET", "path": "/api/sessions"}
         ).encode())
 
-        assert (changed["status"], changed["body"]) == (200, {"refuse_browsers": True, "strict_mode": False})
+        assert (changed["status"], changed["body"]) == (200, {"refuse_browsers": True, "strict_mode": True})
         assert (added["status"], added["body"]) == (403, {"detail": "browsers_refused"})
         assert await agent.tunnel.control() == {
             "type": "secure_close",

@@ -19,7 +19,7 @@ from mobaide.agent.pairing_qr import clear_pending_pairing
 from mobaide.agent.updater import InstallLayout
 from mobaide.manifest_signing import canonical_json
 
-_CODE_PREFIXES = ("MOBA1|", "MOBA2|")
+_CODE_PREFIX = "MOBA2|"
 
 
 def b64(raw: bytes) -> str:
@@ -86,5 +86,5 @@ def paired_agent_id(env_text: str) -> str | None:
 
 def code_in(output: str) -> str | None:
     """The code line that ``show-qr`` or ``devices add`` printed."""
-    codes = [line.strip() for line in output.splitlines() if line.startswith(_CODE_PREFIXES)]
+    codes = [line.strip() for line in output.splitlines() if line.startswith(_CODE_PREFIX)]
     return codes[0] if len(codes) == 1 else None

@@ -140,19 +140,25 @@ class TestDeleteAgentUninstall:
 
         assert resp.status_code == 204
         assert await app.state.db.get_agent(agent_id) is None
-        assert await app.state.db.match_uninstall_request(agent_id, raw_token) is True
+        assert await app.state.db.match_uninstall_request(agent_id, raw_token, 8) is True
 
-    async def test_without_query_no_request_is_recorded(
+    async def test_without_query_only_a_v9_agent_gets_a_request(
         self, client, app, api_auth_headers, registered_agent
     ):
         agent_id, raw_token = registered_agent
+        await app.state.db.update_agent_handshake_info(agent_id, "1.0.0", 9)
 
         resp = await client.delete(
             f"/api/agents/{agent_id}", headers=api_auth_headers
         )
 
         assert resp.status_code == 204
-        assert await app.state.db.match_uninstall_request(agent_id, raw_token) is False
+        # It would delete itself from its host after a rollback to v8.
+        matches = [
+            await app.state.db.match_uninstall_request(agent_id, raw_token, version)
+            for version in (8, 9)
+        ]
+        assert matches == [False, True]
 
 
 class TestListAgentsSupportsUninstall:

@@ -62,7 +62,6 @@ _INHERITED_AGENT_VARS = (
     "RELAY_AGENT_ID",
     "RELAY_AGENT_TOKEN",
     "MOBAIDE_AGENT_TRUST_KEY",
-    "MOBAIDE_AGENT_PAIRING_QR_VERSION",
 )
 
 
@@ -207,12 +206,16 @@ class SpawnedAgent:
     def log_text(self) -> str:
         return self.log_path.read_text(encoding="utf-8", errors="replace")
 
-    def restart(self, extra_env: dict[str, str] | None = None) -> None:
+    def relaunch(self, extra_env: dict[str, str] | None = None) -> None:
         """Stop the process and start a new one on the same prefix; return
-        once the new process has its relay tunnel. ``extra_env`` changes the
-        environment of the new process and of later starts."""
+        once its local API answers. ``extra_env`` changes the environment of
+        the new process and of later starts."""
         self._stop()
         self.log_path = self._boot(extra_env)
+
+    def restart(self, extra_env: dict[str, str] | None = None) -> None:
+        """``relaunch``, and wait until the new process has its relay tunnel."""
+        self.relaunch(extra_env)
         _wait_for_log(
             self.log_path,
             lambda text: "relay.authenticated" if "relay.authenticated" in text else None,

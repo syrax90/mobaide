@@ -1106,6 +1106,9 @@ write_agent_env() {
     info "Writing prepared agent .env via init-env"
     "$release_dir/venv/bin/python" -m mobaide.agent.config init-env \
         --prefix "$MOBAIDE_AGENT_PREFIX"
+    # An agent that was removed from its account waits for a person at the
+    # computer before it pairs again (mobaide.agent.unlink).
+    rm -f -- "$MOBAIDE_AGENT_PREFIX/run/unlinked"
 }
 
 # Parse a KEY=VALUE line from ``<prefix>/mobaide_agent/.env``.
@@ -1438,8 +1441,9 @@ EOF
     fi
 }
 
-# Root half of the remote uninstall. The agent runs unprivileged under
-# NoNewPrivileges, so when the relay orders it to uninstall it can only drop
+# Root half of the uninstall. The agent and the mobaide-agent command run
+# unprivileged, so on the order of an enrolled phone or of
+# `mobaide-agent uninstall` they can only drop
 # <prefix>/run/uninstall-requested; this .path unit sees the marker and runs
 # a root-owned script that stops and unregisters the service and deletes the
 # install. The script lives outside the user-owned prefix so the run-as user
@@ -1453,7 +1457,7 @@ install_systemd_uninstall_helper() {
     canon="$(readlink -f -- "$MOBAIDE_AGENT_PREFIX" 2>/dev/null || true)"
     case "$canon" in
         ""|/|*"'"*|*" "*)
-            warn "Skipping the remote-uninstall helper: unsupported prefix '$MOBAIDE_AGENT_PREFIX'"
+            warn "Skipping the uninstall helper: unsupported prefix '$MOBAIDE_AGENT_PREFIX'"
             return 0
             ;;
     esac
@@ -1491,7 +1495,7 @@ EOF
     chmod 0755 "$script"
     cat > "$svc_unit" <<EOF
 [Unit]
-Description=Mobaide Agent remote uninstall
+Description=Mobaide Agent uninstall
 
 [Service]
 Type=oneshot
@@ -1499,7 +1503,7 @@ ExecStart=$script
 EOF
     cat > "$path_unit" <<EOF
 [Unit]
-Description=Watch for a Mobaide Agent remote-uninstall request
+Description=Watch for a Mobaide Agent uninstall request
 
 [Path]
 PathExists=$marker
@@ -1800,12 +1804,35 @@ print_completion() {
         echo "  Status:  systemctl status mobaide-agent"
         echo "  Logs:    journalctl -u mobaide-agent -f"
     else
-        echo "  Logs:    tail -f $MOBAIDE_AGENT_PREFIX/agent.err.log"
+        echo "  Logs:    tail -f $MOBAIDE_AGENT_PREFIX/agent.out.log"
     fi
     echo
     echo "  Re-render QR:  $CLI_CMD show-qr"
+    echo "  Add a device:  $CLI_CMD devices add"
     echo "  Re-pair:       $CLI_CMD re-pair"
+    echo "  Uninstall:     $CLI_CMD uninstall"
     echo "============================================"
+}
+
+warn_no_enrolled_device() {
+    # A paired agent in strict mode with no enrolled device, as an update from
+    # a version without the secure channel leaves it. The agent reports it, so
+    # the rule lives in one place. Same role as Write-NoEnrolledDevice in
+    # install.ps1.
+    local health_json="$1"
+    printf '%s' "$health_json" | "$PYTHON" -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    data = {}
+sys.exit(0 if data.get("no_device_can_connect") else 1)
+' || return 0
+    echo
+    warn "No device can connect to this computer: no phone or browser is enrolled."
+    warn "Run: $CLI_CMD devices add"
+    warn "Then scan the code with the Mobaide app. If it cannot scan, copy the link"
+    warn "and paste it into the app."
 }
 
 main() {
@@ -1863,6 +1890,7 @@ main() {
     show_pairing_qr_from_service "$health_json" 60
 
     print_completion
+    warn_no_enrolled_device "$health_json"
 }
 
 main "$@"

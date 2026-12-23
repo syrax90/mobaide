@@ -13,7 +13,7 @@ It is opt-in per agent. Nothing is recorded or downloaded until the user chooses
 
 Most of this document describes on-computer voice. The dictation rules (audio format, buffering, retries, interruptions, insertion) are the same for both engines.
 
-Removing the agent with **Also uninstall Mobaide from this computer** stops voice and deletes the model and runtime too (docs/deployment.md, *Uninstalling the agent*).
+An uninstall of the agent stops voice and deletes the model and runtime too (docs/deployment.md, *Uninstalling the agent*).
 
 References:
 
