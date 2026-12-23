@@ -4,6 +4,7 @@ from __future__ import annotations
 import uvicorn
 
 from central_server.app import create_app
+from central_server.ws_protocol import RelayWebSocketProtocol
 
 
 def main() -> None:
@@ -32,7 +33,9 @@ def main() -> None:
         # resolves to on current uvicorn (the "websockets" legacy impl is
         # deprecated and rides websockets.legacy, which is removal-tracked);
         # uvicorn[standard] guarantees the websockets package is installed.
-        ws="websockets-sansio",
+        # The class adds a limit of fragments, and what the preview hosts need
+        # to know about a connection.
+        ws=RelayWebSocketProtocol,
         # permessage-deflate keeps a zlib context per connection (~64 KiB at
         # default window bits vs ~14 KiB without). Relay payloads are small
         # PTY chunks and JSON envelopes, so compression buys little; the

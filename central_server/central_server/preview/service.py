@@ -23,7 +23,8 @@ from typing import TYPE_CHECKING, Any
 
 from ..auth.rate_limit import ResendRateLimiter
 from .cookie import PreviewPass, mint_pass, preview_cookie_name, read_pass, signing_key
-from .frames import MAX_STREAMS_PER_GRANT, RESET_GRANT_CLOSED
+from .frames import MAX_STREAMS_PER_GRANT, RESET_GRANT_CLOSED, header_bytes
+from .memory import PreviewMemory
 from .socket import WS_CLOSE_REPLACED, WS_CLOSE_STRICT, WS_CLOSE_TUNNEL_GONE
 from .streams import FAIL_BUSY, Grant, RelayStream, StreamFailed
 from .usage import UsageMeter
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     from ..config import CentralServerConfig
     from ..db.database import Database
     from ..relay.routing import RoutingTable
+    from .memory import Account
     from .socket import AgentPreviewSocket
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,10 @@ ACCESS_CACHE_SECONDS = 30.0
 ACCESS_FRESH_SECONDS = 5.0
 MAX_ACCESS_CACHE = 10_000
 STREAM_SLOT_WAIT_SECONDS = 30.0
+# Requests of one account that wait for their stream: their header bytes, with
+# an overhead for each. No browser has this many requests open at once.
+MAX_WAITING_BYTES_PER_ACCOUNT = 8 * 1024 * 1024
+_WAITING_OVERHEAD = 4096
 FLUSH_INTERVAL_SECONDS = 60.0
 
 
@@ -144,6 +150,11 @@ class PreviewService:
             db,
             user_daily_bytes=config.preview_user_daily_bytes,
             global_daily_bytes=config.preview_global_daily_bytes,
+        )
+        self.memory = PreviewMemory(
+            account_mark=config.preview_held_bytes_per_account,
+            total_mark=config.preview_held_bytes_total,
+            upgrades_per_account=config.preview_upgrades_per_account,
         )
         self._sockets: dict[str, AgentPreviewSocket] = {}
         self._grants: dict[str, dict[str, Grant]] = {}
@@ -462,21 +473,42 @@ class PreviewService:
 
 
     async def open_stream(
-        self, access: Access, user_id: str, request: dict[str, Any]
+        self, access: Access, account: "Account", request: dict[str, Any]
     ) -> RelayStream:
         """Open a stream in one of the grant's 32 slots, which the caller gives
-        back with ``release_slot``. Waits up to 30 s for the slot and for room
-        in the queue to the agent, then raises StreamFailed."""
+        back with ``release_slot``; an upgrade also takes one of the account's
+        places (``Account.give_upgrade``). Waits up to 30 s for both and for
+        room in the queue to the agent, then raises StreamFailed."""
+        size = header_bytes(request["headers"]) + _WAITING_OVERHEAD
+        if account.waiting + size > MAX_WAITING_BYTES_PER_ACCOUNT:
+            raise StreamFailed(FAIL_BUSY)
+        account.waiting += size
         try:
             async with asyncio.timeout(STREAM_SLOT_WAIT_SECONDS):
-                await self._acquire_slot(access.grant)
+                # The place first: a WebSocket that waits for one must not take
+                # a slot from the pages.
+                if not request["upgrade"]:
+                    return await self._open_in_slot(access, account, request)
+                await account.take_upgrade()
                 try:
-                    return await access.socket.open_stream(access.grant, user_id, request)
+                    return await self._open_in_slot(access, account, request)
                 except BaseException:
-                    self.release_slot(access.grant)
+                    account.give_upgrade()
                     raise
         except TimeoutError:
             raise StreamFailed(FAIL_BUSY) from None
+        finally:
+            account.waiting -= size
+
+    async def _open_in_slot(
+        self, access: Access, account: "Account", request: dict[str, Any]
+    ) -> RelayStream:
+        await self._acquire_slot(access.grant)
+        try:
+            return await access.socket.open_stream(access.grant, account, request)
+        except BaseException:
+            self.release_slot(access.grant)
+            raise
 
     async def _acquire_slot(self, grant: Grant) -> None:
         key = (grant.agent_id, grant.grant_id)
@@ -538,6 +570,13 @@ class PreviewService:
             "preview_sockets_stalled": self._counters["sockets_stalled"],
             "preview_sockets": len(self._sockets),
             "preview_streams": sum(s.stream_count for s in self._sockets.values()),
+            "preview_upgrades": self.memory.upgraded,
+            "preview_upgrade_waits": self.memory.upgrade_waits,
+            "preview_held_bytes": self.memory.held,
+            "preview_held_bytes_peak": self.memory.held_peak,
+            "preview_held_bytes_account_peak": self.memory.account_peak,
+            "preview_account_waits": self.memory.account_waits,
+            "preview_relay_full_resets": self.memory.relay_full_resets,
         }
 
 
@@ -560,6 +599,7 @@ class PreviewService:
             self._flush_task.cancel()
             await asyncio.gather(self._flush_task, return_exceptions=True)
             self._flush_task = None
+        self.memory.close()
         for socket in list(self._sockets.values()):
             socket.close(1001, "shutdown")
         self._sockets.clear()

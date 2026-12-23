@@ -18,6 +18,7 @@ dependencies = [
     # key __main__.py pins) applies write flow control. Below it send_bytes
     # never parks, MobileClient.send_queue never fills, and a stalled peer's
     # session_io stream piles up in the transport instead of closing with 4013.
+    # ws_protocol.py builds on that class.
     "uvicorn[standard]>=0.52.1",
     "PyJWT",
     # <1: Database._consume_code_token relies on the private
