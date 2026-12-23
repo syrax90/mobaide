@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -42,28 +44,30 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,11 +80,12 @@ import com.mobaide.app.data.chat.ChatCardValue
 import com.mobaide.app.data.chat.ChatCardViewState
 import com.mobaide.app.ui.chat.copyWithFeedback
 import com.mobaide.app.ui.chat.markdown.MarkdownText
-import com.mobaide.app.ui.common.keepsKeyboardOnTap
+import com.mobaide.app.ui.chat.markdown.ScrollingTable
 import com.mobaide.app.ui.common.pixel.PixelButton
+import com.mobaide.app.ui.common.pixel.PixelButtonStyle
 import com.mobaide.app.ui.common.pixel.PixelOptionRow
+import com.mobaide.app.ui.common.pixel.PixelProgressBar
 import com.mobaide.app.ui.common.pixel.PixelTextButton
-import com.mobaide.app.ui.common.pixel.PixelTextFieldDefaults
 import com.mobaide.app.ui.common.pixel.hardShadow
 import com.mobaide.app.ui.common.pixel.pixelFrame
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -90,11 +95,13 @@ import kotlinx.serialization.json.Json
 const val CHAT_CARD_TAG = "chat_card"
 const val CHAT_CARD_TEXT_TOGGLE_TAG = "chat_card_text_toggle"
 const val CHAT_CARD_COPY_TAG = "chat_card_copy"
+const val CHAT_CARD_TABLE_TAG = "chat_card_table"
 
 /** What a card hands back to its screen, each with the id of the card's item. */
 @Immutable
 class ChatCardActions(
     val onValue: (itemId: String, path: String, value: ChatCardValue) -> Unit,
+    val onTab: (itemId: String, tabsId: String, childId: String) -> Unit,
     val onShowText: (itemId: String, show: Boolean) -> Unit,
     val onPress: (itemId: String, buttonId: String) -> Unit,
 )
@@ -167,7 +174,7 @@ fun ChatRichCard(
 }
 
 /** What every block of one card shares. */
-private class CardScope(
+internal class CardScope(
     val itemId: String,
     val card: ChatCard,
     val state: ChatCardViewState,
@@ -177,6 +184,8 @@ private class CardScope(
     fun value(path: String): ChatCardValue? = state.values[path] ?: card.startValue(path)
 
     fun set(path: String, value: ChatCardValue) = actions.onValue(itemId, path, value)
+
+    fun showTab(tabsId: String, childId: String) = actions.onTab(itemId, tabsId, childId)
 
     fun press(buttonId: String) = actions.onPress(itemId, buttonId)
 }
@@ -331,6 +340,7 @@ private fun CardBlockView(node: ChatCardNode, scope: CardScope, modifier: Modifi
         }
         is ChatCardBlock.Button -> PixelButton(
             onClick = { scope.press(block.id) },
+            style = if (block.primary) PixelButtonStyle.Primary else PixelButtonStyle.Ghost,
             enabled = !scope.locked,
             modifier = modifier,
         ) {
@@ -350,84 +360,112 @@ private fun CardBlockView(node: ChatCardNode, scope: CardScope, modifier: Modifi
         }
         is ChatCardBlock.TextField -> CardTextField(block, scope, modifier)
         is ChatCardBlock.ChoicePicker -> CardChoices(block, scope, modifier)
-    }
-}
-
-@Composable
-private fun CardTextField(block: ChatCardBlock.TextField, scope: CardScope, modifier: Modifier) {
-    // Typing lands here first: a hoisted value that comes back a frame later would lose keys.
-    var text by remember(scope.itemId, block.path) {
-        mutableStateOf((scope.value(block.path) as? ChatCardValue.Text)?.text.orEmpty())
-    }
-    val name = block.accessibility?.let { spokenText(it, block.label) } ?: block.label
-    // The label above the field, as in the chat's forms: an agent's label can take more than one line.
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = block.label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-        OutlinedTextField(
-            value = text,
-            onValueChange = {
-                text = it
-                scope.set(block.path, ChatCardValue.Text(it))
-            },
-            enabled = !scope.locked,
-            singleLine = true,
-            colors = PixelTextFieldDefaults.colors(),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            modifier = Modifier
+        is ChatCardBlock.Slider -> CardSlider(block, scope, modifier)
+        is ChatCardBlock.DateTimeInput -> CardDateTime(block, scope, modifier)
+        is ChatCardBlock.Tabs -> CardTabs(node, block, scope, modifier)
+        is ChatCardBlock.Progress -> Column(
+            modifier = modifier
                 .fillMaxWidth()
-                .then(if (scope.locked) Modifier else Modifier.keepsKeyboardOnTap())
-                .semantics { contentDescription = name },
-        )
-    }
-}
-
-@Composable
-private fun CardChoices(block: ChatCardBlock.ChoicePicker, scope: CardScope, modifier: Modifier) {
-    val chosen = (scope.value(block.path) as? ChatCardValue.Choices)?.values.orEmpty()
-    Column(modifier = modifier.fillMaxWidth().selectableGroup()) {
-        Text(
-            text = block.label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier
-                .padding(bottom = 2.dp)
-                .spoken(block.accessibility, block.label),
-        )
-        block.options.forEach { option ->
-            val selected = option.value in chosen
-            PixelOptionRow(
-                label = option.label,
-                selected = selected,
-                multi = block.multiple,
-                enabled = !scope.locked,
-                onClick = {
-                    val next = when {
-                        !block.multiple -> listOf(option.value)
-                        selected -> chosen - option.value
-                        else -> chosen + option.value
-                    }
-                    scope.set(block.path, ChatCardValue.Choices(next))
+                .clearAndSetSemantics {
+                    contentDescription = spokenName(block.accessibility, block.label)
+                    stateDescription = "${block.percent}%"
+                    progressBarRangeInfo = ProgressBarRangeInfo(block.percent / 100f, 0f..1f)
                 },
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            CardFigureLabel(label = block.label, figure = "${block.percent}%")
+            PixelProgressBar(
+                progress = block.percent / 100f,
+                modifier = Modifier.pixelFrame(MaterialTheme.colorScheme.outline).padding(2.dp),
+                color = if (block.tone == ChatCardTone.Neutral) MaterialTheme.colorScheme.primary else toneRing(block.tone),
             )
         }
+        is ChatCardBlock.Table -> CardTable(block, modifier)
     }
+}
+
+/** The segmented control's look in the card's own font. The strip wraps: tab titles are free text and must stay readable. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CardTabs(node: ChatCardNode, block: ChatCardBlock.Tabs, scope: CardScope, modifier: Modifier = Modifier) {
+    val shown = node.children.firstOrNull { it.block.id == scope.state.shownTabs[block.id] } ?: node.children.firstOrNull()
+    // Every child was left out.
+    if (shown == null) return
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(
+            modifier = Modifier.selectableGroup().cardGroup(block.accessibility),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            node.children.forEach { child ->
+                val selected = child === shown
+                Text(
+                    text = block.tabs.first { it.child == child.block.id }.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .background(if (selected) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent)
+                        .pixelFrame(if (selected) MaterialTheme.pixel.brand2 else MaterialTheme.colorScheme.outline)
+                        .selectable(selected = selected, role = Role.Tab) { scope.showTab(block.id, child.block.id) }
+                        .heightIn(min = 48.dp)
+                        .wrapContentHeight()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+        }
+        key(shown.block.id) { CardBlockView(shown, scope) }
+    }
+}
+
+@Composable
+private fun CardTable(block: ChatCardBlock.Table, modifier: Modifier = Modifier) {
+    val line = MaterialTheme.colorScheme.outlineVariant
+    val headerFill = MaterialTheme.pixel.surface2
+    ScrollingTable(columns = block.columns.size, modifier = modifier.testTag(CHAT_CARD_TABLE_TAG).cardGroup(block.accessibility)) {
+        block.columns.forEach { header ->
+            CardCell(
+                text = header,
+                weight = FontWeight.SemiBold,
+                modifier = Modifier.background(headerFill).semantics { heading() },
+            )
+        }
+        block.rows.forEach { row ->
+            row.forEachIndexed { column, cell ->
+                CardCell(
+                    text = cell,
+                    weight = FontWeight.Normal,
+                    modifier = Modifier
+                        .drawBehind { drawLine(line, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx()) }
+                        // TalkBack knows no table here, so each cell names its column.
+                        .clearAndSetSemantics { contentDescription = "${block.columns[column]}: ${cell.ifBlank { "empty" }}" },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardCell(text: String, weight: FontWeight, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = weight,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+    )
 }
 
 /**
  * An @accessibility label replaces the visible text for TalkBack, and a
  * description follows it; [visible] is what TalkBack reads without a label.
  */
-private fun Modifier.spoken(spoken: ChatCardAccessibility?, visible: String, heading: Boolean = false): Modifier =
+internal fun Modifier.spoken(spoken: ChatCardAccessibility?, visible: String, heading: Boolean = false): Modifier =
     if (spoken == null) {
         this
     } else {
         clearAndSetSemantics {
-            contentDescription = spokenText(spoken, visible)
+            contentDescription = spokenName(spoken, visible)
             if (heading) heading()
         }
     }
@@ -438,8 +476,8 @@ private fun Modifier.cardGroup(spoken: ChatCardAccessibility?): Modifier {
     return semantics { contentDescription = listOfNotNull(label, spoken.description).joinToString(". ") }
 }
 
-private fun spokenText(spoken: ChatCardAccessibility, visible: String): String =
-    listOfNotNull(spoken.label ?: visible, spoken.description).joinToString(". ")
+internal fun spokenName(spoken: ChatCardAccessibility?, visible: String): String =
+    listOfNotNull(spoken?.label ?: visible, spoken?.description).joinToString(". ")
 
 /** Below the chat's own headings, in the normal font. */
 @Composable
@@ -495,7 +533,7 @@ private const val PREVIEW_CARD = """{
   "catalogId": "mobaide.com:cards.v1",
   "title": "Release check",
   "components": [
-    {"id": "root", "component": "Column", "children": ["head", "summary", "stats", "box", "rule", "fails", "next", "notify", "note", "go"]},
+    {"id": "root", "component": "Column", "children": ["head", "summary", "stats", "box", "rule", "fails", "next", "notify", "note", "level", "when", "tabs", "go"]},
     {"id": "head", "component": "Heading", "text": "Release check", "level": 1},
     {"id": "summary", "component": "Text", "text": "The build is **green**, but two tests fail.", "variant": "body"},
     {"id": "stats", "component": "Row", "children": ["passed", "failed"]},
@@ -514,9 +552,14 @@ private const val PREVIEW_CARD = """{
      "value": {"@path": "/next"}},
     {"id": "notify", "component": "CheckBox", "label": "Tell the team", "value": {"@path": "/notify"}},
     {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}},
-    {"id": "go", "component": "Button", "label": "Continue"}
+    {"id": "level", "component": "Slider", "label": "Share of users", "max": 100, "steps": 20, "value": {"@path": "/level"}},
+    {"id": "when", "component": "DateTimeInput", "label": "Start", "enableDate": true, "enableTime": true, "value": {"@path": "/when"}},
+    {"id": "tabs", "component": "Tabs", "tabs": [{"title": "Numbers", "child": "table"}, {"title": "Progress", "child": "done"}]},
+    {"id": "table", "component": "Table", "columns": ["Region", "Users", "Errors"], "rows": [["Europe", "1200", "3"], ["Asia", "800", ""]]},
+    {"id": "done", "component": "Progress", "label": "Rolled out", "percent": 40, "tone": "ok"},
+    {"id": "go", "component": "Button", "label": "Continue", "variant": "primary"}
   ],
-  "dataModel": {"next": ["fix"], "notify": true}
+  "dataModel": {"next": ["fix"], "notify": true, "level": 25, "when": "2026-12-22T14:30"}
 }"""
 
 @Preview(name = "Card light", showBackground = true)
@@ -532,7 +575,7 @@ private fun ChatRichCardPreview() {
                 text = "Release check: 128 tests passed, 2 failed.",
                 state = ChatCardViewState.EMPTY,
                 enabled = true,
-                actions = ChatCardActions(onValue = { _, _, _ -> }, onShowText = { _, _ -> }, onPress = { _, _ -> }),
+                actions = ChatCardActions(onValue = { _, _, _ -> }, onTab = { _, _, _ -> }, onShowText = { _, _ -> }, onPress = { _, _ -> }),
             )
             ChatRichCard(
                 itemId = "toolu_c2",
@@ -540,7 +583,7 @@ private fun ChatRichCardPreview() {
                 text = "Release check: 128 tests passed, 2 failed.",
                 state = ChatCardViewState(showsText = true),
                 enabled = true,
-                actions = ChatCardActions(onValue = { _, _, _ -> }, onShowText = { _, _ -> }, onPress = { _, _ -> }),
+                actions = ChatCardActions(onValue = { _, _, _ -> }, onTab = { _, _, _ -> }, onShowText = { _, _ -> }, onPress = { _, _ -> }),
             )
         }
     }

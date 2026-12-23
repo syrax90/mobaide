@@ -16,7 +16,7 @@ import site
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args, get_origin
 
 import pytest
 
@@ -29,12 +29,14 @@ pytestmark = pytest.mark.timeout(60)
 
 URL = "https://example.com"
 
-# One card that uses each of the 14 blocks.
+# One card that uses each of the 19 blocks.
 EVERY_BLOCK: list[dict[str, Any]] = [
     {
         "id": "root",
         "component": "Column",
-        "children": ["head", "figures", "frame", "items", "line", "pick", "again", "branch", "send"],
+        "children": [
+            "head", "figures", "frame", "items", "line", "pick", "again", "branch", "workers", "start", "views", "send",
+        ],
     },
     {"id": "head", "component": "Heading", "text": "Test run"},
     {"id": "figures", "component": "Row", "children": ["mark", "passed", "state"]},
@@ -55,6 +57,26 @@ EVERY_BLOCK: list[dict[str, Any]] = [
     },
     {"id": "again", "component": "CheckBox", "label": "Run the tests again", "value": {"@path": "/again"}},
     {"id": "branch", "component": "TextField", "label": "Branch name", "value": {"@path": "/branch"}},
+    {"id": "workers", "component": "Slider", "label": "Workers", "max": 16, "value": {"@path": "/workers"}},
+    {
+        "id": "start",
+        "component": "DateTimeInput",
+        "label": "Start",
+        "enableDate": True,
+        "value": {"@path": "/start"},
+    },
+    {
+        "id": "views",
+        "component": "Tabs",
+        "tabs": [{"title": "Results", "child": "results"}, {"title": "Coverage", "child": "covered"}],
+    },
+    {
+        "id": "results",
+        "component": "Table",
+        "columns": ["Suite", "Failed"],
+        "rows": [["Unit", "0"], ["End to end", ""]],
+    },
+    {"id": "covered", "component": "Progress", "label": "Covered lines", "percent": 80},
     {"id": "send", "component": "Button", "label": "Continue"},
 ]
 # What the checker writes out when the card leaves a field to its default.
@@ -63,7 +85,12 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "Text": {"variant": "body"},
     "Stat": {"tone": "neutral"},
     "Tag": {"tone": "neutral"},
-    "ChoicePicker": {"variant": "mutuallyExclusive"},
+    "Button": {"variant": "default"},
+    "ChoicePicker": {"variant": "mutuallyExclusive", "displayStyle": "checkbox", "filterable": False},
+    "TextField": {"variant": "shortText"},
+    "Slider": {"min": 0},
+    "DateTimeInput": {"enableTime": False},
+    "Progress": {"tone": "neutral"},
 }
 REQUIRED_FIELDS = [
     (block["id"], field)
@@ -134,10 +161,36 @@ def _picker(**fields: Any) -> dict[str, Any]:
     return {**picker, **fields}
 
 
+def _slider(start_value: Any = None, **fields: Any) -> dict[str, Any]:
+    """A card with one Slider, a Button and, when given, the start value of the Slider."""
+    slider = {"id": "size", "component": "Slider", "label": "Size", "value": {"@path": "/size"}, **fields}
+    return _under_root(slider, _button("go"), data_model=None if start_value is None else {"size": start_value})
+
+
+def _tabs(*children: dict[str, Any]) -> dict[str, Any]:
+    """A card whose Tabs holds each of ``children`` in a tab of its own."""
+    tabs = [{"title": f"Tab {index}", "child": child["id"]} for index, child in enumerate(children)]
+    root = {"id": "root", "component": "Column", "children": ["tabs", "go"]}
+    return _call([root, {"id": "tabs", "component": "Tabs", "tabs": tabs}, *children, _button("go")])
+
+
+def _table(columns: int, rows: int, first_cell: str = "x") -> dict[str, Any]:
+    return _under_root(
+        {
+            "id": "table",
+            "component": "Table",
+            "columns": [f"Column {index}" for index in range(columns)],
+            "rows": [[first_cell, *["x"] * (columns - 1)] for _ in range(rows)],
+        }
+    )
+
+
 class TestBlocks:
     def test_a_card_with_every_block_passes_with_its_defaults_written_out(self):
         assert {block["component"] for block in EVERY_BLOCK} == set(cat.BLOCKS)
-        start_values = {"next": ["ship"], "again": True, "branch": "main"}
+        start_values = {
+            "next": ["ship"], "again": True, "branch": "main", "workers": 4, "start": "2026-12-24",
+        }
 
         check = check_show_card(_call(data_model=start_values))
 
@@ -201,6 +254,25 @@ class TestBlocks:
             ("frame", {"child": ["note"]}),
             ("items", {"children": "first"}),
             ("line", {"@accessibility": {"label": "Line", "role": "separator"}}),
+            ("send", {"variant": "borderless"}),
+            ("send", {"borderless": True}),
+            ("branch", {"variant": "obscured"}),
+            ("branch", {"obscured": True}),
+            ("branch", {"placeholder": "Two\nlines"}),
+            ("pick", {"displayStyle": "radio"}),
+            ("workers", {"max": 16.0}),
+            ("workers", {"min": 16}),
+            ("workers", {"steps": 5}),
+            ("workers", {"steps": 0}),
+            ("workers", {"max": 101}),
+            ("start", {"enableDate": False}),
+            ("start", {"min": "2026-01-01"}),
+            ("covered", {"percent": 101}),
+            ("covered", {"percent": 99.5}),
+            ("results", {"rows": [["Unit", "0"], ["End to end"]]}),
+            ("results", {"rows": [["Unit", "0", "1"]]}),
+            ("results", {"rows": [["Unit", "Two\nlines"]]}),
+            ("results", {"columns": ["Suite", " "]}),
         ],
         ids=[
             "level-4",
@@ -226,12 +298,42 @@ class TestBlocks:
             "child-as-a-list",
             "children-as-text",
             "screen-reader-role",
+            "borderless-variant",
+            "borderless",
+            "obscured-variant",
+            "obscured",
+            "placeholder-of-two-lines",
+            "picker-style",
+            "slider-end-with-a-fraction",
+            "slider-without-a-range",
+            "slider-steps-that-do-not-divide",
+            "slider-without-parts",
+            "slider-over-100-wide-without-steps",
+            "neither-date-nor-time",
+            "date-with-a-first-day",
+            "percent-over-100",
+            "percent-with-a-fraction",
+            "row-with-a-cell-too-few",
+            "row-with-a-cell-too-many",
+            "cell-of-two-lines",
+            "blank-header",
         ],
     )
     def test_a_value_outside_the_catalog_is_refused(self, block_id, fields):
         errors = _rejected(_call(_changed(block_id, **fields)))
 
         assert {reason.split(":")[0] for reason in errors} == {block_id}
+
+    def test_only_one_button_can_be_primary(self):
+        main, other = [{**_button(name, name), "variant": "primary"} for name in ("main", "other")]
+
+        assert check_show_card(_under_root(main, _button("go"))).errors == ()
+        assert '"main"' in _one_reason(_under_root(main, _button("go"), other), "other")
+
+    def test_a_whole_number_with_a_fraction_gets_the_form_it_must_have(self):
+        """Models like to write 5.0, and JSON has one type for both."""
+        for arguments in (_slider(max=5.0), _slider(5.0, max=5)):
+            assert "like 5 (not 5.0" in _one_reason(arguments, "size")
 
     def test_an_unknown_block_is_refused_with_the_blocks_that_exist(self):
         reason = _one_reason(_under_root({"id": "where", "component": "Map"}), "where")
@@ -278,9 +380,9 @@ def _all_text(characters: int) -> dict[str, Any]:
     )
 
 
-def _text_field(start_value_length: int) -> dict[str, Any]:
-    field = {"id": "field", "component": "TextField", "label": "Name", "value": {"@path": "/name"}}
-    return _under_root(field, _button("go"), data_model={"name": "x" * start_value_length})
+def _text_field(start_value: str, **fields: Any) -> dict[str, Any]:
+    field = {"id": "field", "component": "TextField", "label": "Name", "value": {"@path": "/name"}, **fields}
+    return _under_root(field, _button("go"), data_model={"name": start_value})
 
 
 def _long_option(length: int) -> dict[str, Any]:
@@ -321,7 +423,27 @@ LIMITS = [
     ("title", 80, lambda n: _under_root(_divider("line"), title="x" * n), "title"),
     ("text-version", 4000, lambda n: _under_root(_divider("line"), text="x" * n), "text"),
     ("options", 12, lambda n: _under_root(_picker(options=_options(n)), _button("go")), "pick"),
-    ("field-value", 500, _text_field, "field"),
+    (
+        "filterable-options",
+        30,
+        lambda n: _under_root(_picker(options=_options(n), filterable=True), _button("go")),
+        "pick",
+    ),
+    ("field-value", 500, lambda n: _text_field("x" * n), "field"),
+    ("long-field-value", 2000, lambda n: _text_field("x\n" * (n // 2) + "x" * (n % 2), variant="longText"), "field"),
+    ("placeholder", 120, lambda n: _text_field("", placeholder="x" * n), "field"),
+    ("slider-steps", 100, lambda n: _slider(max=n * 3, steps=n), "size"),
+    ("slider-end", 1_000_000_000, lambda n: _slider(min=n - 10, max=n), "size"),
+    ("tabs", 6, lambda n: _tabs(*[_divider(f"d{i}") for i in range(n)]), "tabs"),
+    (
+        "tab-title",
+        40,
+        lambda n: _call(_changed("views", tabs=[{"title": "x" * n, "child": "results"}, {"title": "B", "child": "covered"}])),
+        "views",
+    ),
+    ("columns", 5, lambda n: _table(n, 1), "table"),
+    ("rows", 15, lambda n: _table(2, n), "table"),
+    ("cell", 80, lambda n: _table(2, 1, "x" * n), "table"),
 ]
 
 
@@ -345,6 +467,9 @@ class TestLimits:
             (_under_root(_divider("line"), title="Two\nlines"), "title"),
             (_call([{"id": "root", "component": "Column", "children": []}]), "root"),
             (_under_root(_picker(options=_options(1)), _button("go")), "pick"),
+            (_tabs(_divider("only")), "tabs"),
+            (_table(1, 1), "table"),
+            (_table(2, 0), "table"),
             (_call([]), "card"),
         ],
         ids=[
@@ -354,6 +479,9 @@ class TestLimits:
             "title-of-two-lines",
             "no-children",
             "one-option",
+            "one-tab",
+            "one-column",
+            "no-rows",
             "no-components",
         ],
     )
@@ -401,6 +529,11 @@ def _root_with(*children: str) -> dict[str, Any]:
     return {"id": "root", "component": "Column", "children": list(children)}
 
 
+def _two_tabs(first: str, second: str, block_id: str = "views") -> dict[str, Any]:
+    tabs = [{"title": "One", "child": first}, {"title": "Two", "child": second}]
+    return {"id": block_id, "component": "Tabs", "tabs": tabs}
+
+
 class TestTree:
     @pytest.mark.parametrize(
         ("components", "where"),
@@ -424,6 +557,8 @@ class TestTree:
                 "a",
             ),
             ([_root_with("a"), {"id": "a", "component": "Card", "child": "root"}], "root"),
+            ([_root_with("views"), _two_tabs("a", "b"), _divider("a")], "views"),
+            ([_root_with("views"), _two_tabs("a", "a"), _divider("a")], "a"),
         ],
         ids=[
             "id-used-twice",
@@ -437,6 +572,8 @@ class TestTree:
             "child-named-twice",
             "two-parents",
             "root-is-a-child",
+            "tab-child-does-not-exist",
+            "two-tabs-of-one-child",
         ],
     )
     def test_a_card_that_is_not_one_tree_under_the_root_is_refused(self, components, where):
@@ -463,13 +600,33 @@ class TestTree:
                 ],
                 {"a", "b", "c"},
             ),
+            (
+                [
+                    _two_tabs("b", "c", block_id="a"),
+                    {"id": "b", "component": "Card", "child": "a"},
+                    _divider("c"),
+                ],
+                {"a", "b", "c"},
+            ),
         ],
-        ids=["itself", "two", "three"],
+        ids=["itself", "two", "three", "through-a-tab"],
     )
     def test_a_cycle_is_refused(self, loop, members):
         errors = _rejected(_call([_root_with("line"), _divider("line"), *loop]))
 
         assert {reason.split(":")[0] for reason in errors} == members
+
+    @pytest.mark.parametrize("block_id", ["pick", "again", "branch", "workers", "start", "views"])
+    def test_no_input_and_no_tabs_can_be_under_a_tabs(self, block_id):
+        """At any depth: a tap would send a value from a tab the user does not see."""
+        [block] = [block for block in EVERY_BLOCK if block["id"] == block_id]
+        inside = [block for block in EVERY_BLOCK if block_id == "views" and block["id"] in ("results", "covered")]
+        arguments = _tabs({"id": "box", "component": "Card", "child": block_id}, _divider("line"))
+        arguments["card"]["components"] += [block, *inside]
+
+        reason = _one_reason(arguments, block_id)
+
+        assert '"tabs"' in reason
 
 
 class TestUnsafeContent:
@@ -524,6 +681,31 @@ class TestUnsafeContent:
         assert "URL" in reason
 
     @pytest.mark.parametrize(
+        "value",
+        [f"See {URL}", "Cancel\u202eteleD", {"@call": "formatString", "args": {}}],
+        ids=["url", "hidden-character", "function-call"],
+    )
+    @pytest.mark.parametrize(
+        ("block_id", "fields"),
+        [
+            ("workers", lambda value: {"label": value}),
+            ("start", lambda value: {"label": value}),
+            ("covered", lambda value: {"label": value}),
+            ("branch", lambda value: {"placeholder": value}),
+            ("views", lambda value: {"tabs": [{"title": value, "child": "results"}, {"title": "B", "child": "covered"}]}),
+            ("results", lambda value: {"columns": ["Suite", value]}),
+            ("results", lambda value: {"rows": [["Unit", value]]}),
+        ],
+        ids=["Slider", "DateTimeInput", "Progress", "placeholder", "tab-title", "header", "cell"],
+    )
+    def test_the_newer_text_fields_take_plain_text_only(self, block_id, fields, value):
+        _one_reason(_call(_changed(block_id, **fields(value))), block_id)
+
+    def test_the_lines_of_a_long_text_are_checked_too(self):
+        assert "URL" in _one_reason(_text_field(f"First line\n{URL}", variant="longText"), "field")
+        _one_reason(_text_field("First line\nCancel\u202eteleD", variant="longText"), "field")
+
+    @pytest.mark.parametrize(
         "text",
         [
             "https://example.com/a?b=c",
@@ -545,6 +727,8 @@ class TestUnsafeContent:
             "\u8a73\u7d30\u306fhttps://example.com",
             "see_www.example.com",
             "9www.example.com",
+            "\u0131www.example.com",
+            "http\u017f://example.com",
             "_mailto:someone@example.com",
             "0javascript:alert(1)",
         ],
@@ -654,6 +838,10 @@ class TestInputs:
             ({"next": ["fix", "ship"]}, "pick"),
             ({"next": ["fix", "fix"]}, "pick"),
             ({"next": [1]}, "pick"),
+            ({"workers": "4"}, "workers"),
+            ({"workers": True}, "workers"),
+            ({"workers": 17}, "workers"),
+            ({"start": 20261224}, "start"),
             ({"other": True}, "dataModel"),
             ({"/again": True}, "dataModel"),
             (["again"], "dataModel"),
@@ -670,6 +858,10 @@ class TestInputs:
             "picker-two-of-one-choice",
             "picker-option-twice",
             "picker-number",
+            "slider-text",
+            "slider-flag",
+            "slider-out-of-range",
+            "date-as-a-number",
             "no-such-input",
             "path-instead-of-name",
             "list",
@@ -678,6 +870,50 @@ class TestInputs:
     )
     def test_a_start_value_that_does_not_fit_its_input_is_refused(self, data_model, where):
         _one_reason(_call(data_model=data_model), where)
+
+    def test_a_slider_starts_at_one_of_its_stops(self):
+        """``steps`` is the number of parts, as in A2UI: here the stops are -10, 0, 10, 20 and 30."""
+        for stop in (-10, 0, 30):
+            assert check_show_card(_slider(stop, min=-10, max=30, steps=4)).errors == ()
+
+        for number in (5, -20, 40):
+            assert "not a stop" in _one_reason(_slider(number, min=-10, max=30, steps=4), "size")
+
+    @pytest.mark.parametrize(
+        ("flags", "good", "bad"),
+        [
+            (
+                {"enableDate": True},
+                ["2028-02-29", "0001-01-01"],
+                ["2027-02-29", "2027-2-9", "09.02.2027", "2027-02-09T10:00", "0000-01-01", "2027-02-09\n", ""],
+            ),
+            ({"enableTime": True}, ["00:00", "23:59"], ["24:00", "7:05", "07:60", "07:05:00", "2027-02-09", ""]),
+            (
+                {"enableDate": True, "enableTime": True},
+                ["2027-12-31T23:59"],
+                ["2027-12-31 23:59", "2027-12-31", "23:59", "2027-12-31T23:59Z", "2027-11-31T23:59", ""],
+            ),
+        ],
+        ids=["date", "time", "date-and-time"],
+    )
+    def test_a_date_or_time_starts_in_the_one_form_of_its_flags(self, flags, good, bad):
+        """Every client reads and sends this form, so none may see another one."""
+
+        def call(value: str) -> dict[str, Any]:
+            block = {"id": "when", "component": "DateTimeInput", "label": "When", "value": {"@path": "/when"}, **flags}
+            return _under_root(block, _button("go"), data_model={"when": value})
+
+        for value in good:
+            assert check_show_card(call(value)).errors == (), value
+        for value in bad:
+            _one_reason(call(value), "when")
+
+    def test_a_number_field_starts_with_a_decimal_number(self):
+        for value in ("0", "-2.50", "1000000"):
+            assert check_show_card(_text_field(value, variant="number")).errors == (), value
+
+        for value in ("", "2,5", "1e3", " 5", "5.", ".5", "+5", "\u0663", "5\n", "ten"):
+            _one_reason(_text_field(value, variant="number"), "field")
 
     def test_a_picker_of_many_takes_several_start_values(self):
         components = _changed("pick", variant="multipleSelection")
@@ -801,16 +1037,17 @@ class TestGuide:
     def test_the_description_fits_the_cap_of_a_tool_that_loads_at_the_start(self):
         assert len(guide.DESCRIPTION) <= 4096
 
-    def test_the_description_names_every_block_field_and_fixed_value(self):
-        """The description is the model's only guide to the catalog."""
+    def test_the_guide_names_every_block_field_and_fixed_value(self):
+        """The model has no other guide to the catalog: the description names
+        the blocks and their fields, the schema the fixed values of a field."""
+        properties = _component_schema()["properties"]
         for block in cat.BLOCKS:
             assert re.search(rf"\b{block}\b", guide.DESCRIPTION), block
             for field in models.block_fields(block):
                 assert f'"{field}"' in guide.DESCRIPTION, (block, field)
-        for value in (*cat.ICONS, "body", "caption", "mutuallyExclusive", "multipleSelection"):
-            assert re.search(rf"\b{value}\b", guide.DESCRIPTION), value
-        for tone in cat.TONES:
-            assert f'"{tone}"' in guide.DESCRIPTION
+            for field, info in models.BLOCK_MODELS[block].model_fields.items():
+                if get_origin(info.annotation) is Literal:
+                    assert set(get_args(info.annotation)) <= set(properties[field]["enum"]), (block, field)
 
     def test_the_example_card_of_the_guide_passes_the_checker(self):
         call = {"title": "Test run", "text": "128 passed.", "card": guide.EXAMPLE_CARD}
@@ -821,10 +1058,11 @@ class TestGuide:
 
     def test_the_input_schema_is_one_that_claude_and_codex_both_take(self):
         """Flat, with one plain type for each node, and no property name the
-        Anthropic API refuses (``@path``, ``@accessibility``)."""
+        Anthropic API refuses (``@path``, ``@accessibility``). Codex removes
+        every description from a schema of 5,000 bytes or more."""
         schema = guide.input_schema()
 
-        assert len(json.dumps(schema)) <= 10 * 1024
+        assert len(json.dumps(schema, separators=(",", ":"), ensure_ascii=False).encode()) < 5000
         assert schema["type"] == "object"
         assert sorted(schema["required"]) == ["card", "text", "title"]
         for node in _schema_nodes(schema):
@@ -852,6 +1090,7 @@ class TestGuide:
             *[("head", "level", level) for level in properties["level"]["enum"]],
             *[("state", "tone", tone) for tone in properties["tone"]["enum"]],
             *[("mark", "name", name) for name in properties["name"]["enum"]],
+            *[("pick", "displayStyle", style) for style in properties["displayStyle"]["enum"]],
         ]
 
         for block_id, field, value in offered:
@@ -859,7 +1098,7 @@ class TestGuide:
         for variant in properties["variant"]["enum"]:
             assert any(
                 check_show_card(_call(_changed(block_id, variant=variant))).ok
-                for block_id in ("note", "pick")
+                for block_id in ("note", "pick", "send", "branch")
             ), variant
 
 

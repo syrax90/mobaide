@@ -441,6 +441,7 @@ fun ChatScreen(
                     val cardActions = remember(viewModel) {
                         ChatCardActions(
                             onValue = viewModel::setCardValue,
+                            onTab = viewModel::showCardTab,
                             onShowText = viewModel::showCardText,
                             onPress = { itemId, buttonId ->
                                 if (viewModel.sendCardAction(itemId, buttonId)) {

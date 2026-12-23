@@ -289,6 +289,7 @@ private struct MarkdownTableView: View {
                     }
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             .pixelRing(colors.surface2)
         }
     }
@@ -299,12 +300,7 @@ private struct MarkdownTableView: View {
             .font(header ? .footnote.weight(.semibold) : .footnote)
             .foregroundStyle(colors.text)
             .multilineTextAlignment(Self.textAlignment(alignment))
-            .frame(maxWidth: 280, alignment: Self.frameAlignment(alignment))
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: Self.frameAlignment(alignment))
-            .background(header ? colors.surface : Color.clear)
-            .overlay(Rectangle().stroke(colors.surface2, lineWidth: 1))
+            .chatTableCell(header: header, alignment: Self.frameAlignment(alignment), colors: colors)
             .textSelection(.enabled)
     }
 
@@ -322,6 +318,37 @@ private struct MarkdownTableView: View {
         case .center: return .center
         case .trailing: return .trailing
         }
+    }
+}
+
+/// One text, as wide as its longest line up to 280 points; a longer line
+/// wraps. A frame with a maximum width would keep the height of one line.
+private struct ChatTableCellLayout: Layout {
+    private static let maxWidth: CGFloat = 280
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let text = subviews.first else { return .zero }
+        return text.sizeThatFits(fitting(text))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let text = subviews.first else { return }
+        text.place(at: bounds.origin, proposal: fitting(text))
+    }
+
+    private func fitting(_ text: LayoutSubview) -> ProposedViewSize {
+        ProposedViewSize(width: min(ceil(text.sizeThatFits(.unspecified).width), Self.maxWidth), height: nil)
+    }
+}
+
+extension View {
+    /// A cell of a chat table's Grid: it wraps at its widest and fills its row and column.
+    func chatTableCell(header: Bool, alignment: Alignment, colors: MobaideColorScheme) -> some View {
+        ChatTableCellLayout { self }
+            .padding(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+            .background(header ? colors.surface : Color.clear)
+            .overlay(Rectangle().stroke(colors.surface2, lineWidth: 1))
     }
 }
 

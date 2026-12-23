@@ -1,12 +1,22 @@
-import { memo, useId, useMemo, useState, type ReactNode } from 'react';
+import { memo, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { ChatResult } from '../../../chat/chatModel';
 import type { ToolItem } from '../../../chat/chatWire';
 import {
   actionMessage,
+  dateTimeValue,
+  fieldLimit,
+  sliderStep,
+  sliderValue,
   type CardBlock,
   type CardInput,
   type CardNode,
+  type ChoicePickerBlock,
+  type DateTimeBlock,
   type RichCard,
+  type SliderBlock,
+  type TableBlock,
+  type TabsBlock,
+  type TextFieldBlock,
 } from '../../../chat/cards/cardModel';
 import { useToastStore } from '../../../stores/toastStore';
 import { copyText } from '../copyText';
@@ -21,6 +31,9 @@ interface CardScope {
   /** Each input's value by path name: what the user changed, else the start value. */
   valueOf: (path: string) => unknown;
   setValue: (path: string, value: unknown) => void;
+  /** The id of the block that a Tabs shows, once the user has picked one. */
+  shownTab: (tabsId: string) => string | undefined;
+  showTab: (tabsId: string, childId: string) => void;
   /** A tap was sent, or there is nothing to send it with. */
   locked: boolean;
   onPress: (buttonId: string) => void;
@@ -81,6 +94,269 @@ function ChildNodes({ nodes, scope }: { nodes: readonly CardNode[]; scope: CardS
 function groupProps(block: CardBlock) {
   const label = a11yOf(block)?.label;
   return label === undefined ? {} : { role: 'group', 'aria-label': label };
+}
+
+function FieldView({ block, scope }: { block: TextFieldBlock; scope: CardScope }) {
+  const value = scope.valueOf(block.value);
+  const shared = {
+    className: 'field-input',
+    value: typeof value === 'string' ? value : '',
+    placeholder: block.placeholder,
+    maxLength: fieldLimit(block),
+    disabled: scope.locked,
+    'aria-label': a11yOf(block)?.label,
+    'aria-describedby': descriptionId(scope, block),
+  };
+  return (
+    <>
+      <label className="card-field">
+        <span className="card-field-label">{block.label}</span>
+        {block.variant === 'longText' ? (
+          <textarea
+            {...shared}
+            rows={4}
+            onChange={(event) => {
+              scope.setValue(block.value, event.target.value);
+            }}
+          />
+        ) : (
+          <input
+            {...shared}
+            type="text"
+            // Not `type="number"`: it drops what it cannot read, and the text is sent as typed.
+            inputMode={block.variant === 'number' ? 'decimal' : undefined}
+            onChange={(event) => {
+              scope.setValue(block.value, event.target.value);
+            }}
+          />
+        )}
+      </label>
+      <Description scope={scope} block={block} />
+    </>
+  );
+}
+
+function SliderView({ block, scope }: { block: SliderBlock; scope: CardScope }) {
+  const value = sliderValue(block, scope.valueOf(block.value));
+  const pressedAt = useRef(value);
+  return (
+    <>
+      <label className="card-field">
+        <span className="card-field-label card-figure-row">
+          <span>{block.label}</span>
+          <span className="card-figure">{value}</span>
+        </span>
+        <input
+          type="range"
+          className="card-slider"
+          min={block.min}
+          max={block.max}
+          step={sliderStep(block)}
+          value={value}
+          disabled={scope.locked}
+          // The label above also holds the number, which a slider says itself.
+          aria-label={a11yOf(block)?.label ?? block.label}
+          aria-describedby={descriptionId(scope, block)}
+          onPointerDown={() => {
+            pressedAt.current = value;
+          }}
+          // A touch sets the value at once; the browser cancels it when it turns out to be a scroll.
+          onPointerCancel={() => {
+            scope.setValue(block.value, pressedAt.current);
+          }}
+          onChange={(event) => {
+            scope.setValue(block.value, event.target.valueAsNumber);
+          }}
+        />
+      </label>
+      <Description scope={scope} block={block} />
+    </>
+  );
+}
+
+function DateTimeView({ block, scope }: { block: DateTimeBlock; scope: CardScope }) {
+  const type = !block.enableTime ? 'date' : block.enableDate ? 'datetime-local' : 'time';
+  // It keeps the year to four digits while the user types.
+  const max = { date: '9999-12-31', 'datetime-local': '9999-12-31T23:59', time: undefined }[type];
+  return (
+    <>
+      <label className="card-field">
+        <span className="card-field-label">{block.label}</span>
+        <input
+          type={type}
+          className="field-input card-date-time"
+          max={max}
+          value={dateTimeValue(block, scope.valueOf(block.value))}
+          disabled={scope.locked}
+          aria-label={a11yOf(block)?.label}
+          aria-describedby={descriptionId(scope, block)}
+          onChange={(event) => {
+            scope.setValue(block.value, event.target.value);
+          }}
+        />
+      </label>
+      <Description scope={scope} block={block} />
+    </>
+  );
+}
+
+function ChoicesView({ block, scope }: { block: ChoicePickerBlock; scope: CardScope }) {
+  const [filter, setFilter] = useState('');
+  const raw = scope.valueOf(block.value);
+  const chosen: readonly unknown[] = Array.isArray(raw) ? raw : [];
+  const single = block.variant === 'mutuallyExclusive';
+  const chips = block.displayStyle === 'chips';
+  const wanted = block.filterable ? filter.trim().toLowerCase() : '';
+  const options = block.options.filter((option) => option.label.toLowerCase().includes(wanted));
+  return (
+    // A fieldset is a plain group: a radio group has to say so.
+    <fieldset
+      className="card-choices"
+      role={single ? 'radiogroup' : undefined}
+      aria-label={a11yOf(block)?.label}
+      aria-describedby={descriptionId(scope, block)}
+    >
+      <legend className="card-field-label">{block.label}</legend>
+      {block.filterable && (
+        <input
+          type="search"
+          className="field-input card-filter"
+          placeholder="Search"
+          aria-label={`Search in ${block.label}`}
+          value={filter}
+          onChange={(event) => {
+            setFilter(event.target.value);
+          }}
+        />
+      )}
+      <div className={chips ? 'chip-row card-chips' : 'card-options'}>
+        {options.map((option) => (
+          <label key={option.value} className={chips ? 'chip' : 'card-check'}>
+            <input
+              type={single ? 'radio' : 'checkbox'}
+              name={single ? `${scope.idPrefix}-${block.value}` : undefined}
+              checked={chosen.includes(option.value)}
+              disabled={scope.locked}
+              onChange={(event) => {
+                if (single) {
+                  scope.setValue(block.value, [option.value]);
+                  return;
+                }
+                const rest = chosen.filter((value) => value !== option.value);
+                scope.setValue(block.value, event.target.checked ? [...rest, option.value] : rest);
+              }}
+            />
+            <span>{option.label}</span>
+          </label>
+        ))}
+      </div>
+      {block.filterable && (
+        <p className="card-no-match" role="status">
+          {options.length === 0 ? 'No option matches.' : ''}
+        </p>
+      )}
+      <Description scope={scope} block={block} />
+    </fieldset>
+  );
+}
+
+/** The WAI-ARIA tabs pattern: one tab in the Tab order, and the arrow keys move and select. */
+function TabsView({ node, block, scope }: { node: CardNode; block: TabsBlock; scope: CardScope }) {
+  const shown = node.children.find((child) => child.block.id === scope.shownTab(block.id)) ?? node.children[0];
+  // Every child was left out.
+  if (shown === undefined) return null;
+  const tabId = (child: CardNode) => `${scope.idPrefix}-${block.id}-tab-${child.block.id}`;
+  const panelId = `${scope.idPrefix}-${block.id}-panel`;
+  const count = node.children.length;
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const at = node.children.indexOf(shown);
+    const targets: Partial<Record<string, number>> = {
+      ArrowLeft: (at - 1 + count) % count,
+      ArrowRight: (at + 1) % count,
+      Home: 0,
+      End: count - 1,
+    };
+    const next = targets[event.key];
+    const child = next === undefined ? undefined : node.children[next];
+    if (next === undefined || child === undefined) return;
+    event.preventDefault();
+    scope.showTab(block.id, child.block.id);
+    event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus();
+  };
+  return (
+    <div className="card-tabs">
+      <div
+        className="card-tab-strip"
+        role="tablist"
+        aria-label={a11yOf(block)?.label}
+        aria-describedby={descriptionId(scope, block)}
+        onKeyDown={onKeyDown}
+      >
+        {node.children.map((child) => {
+          const selected = child === shown;
+          return (
+            <button
+              key={child.block.id}
+              type="button"
+              role="tab"
+              id={tabId(child)}
+              className="card-tab"
+              aria-selected={selected}
+              aria-controls={selected ? panelId : undefined}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => {
+                scope.showTab(block.id, child.block.id);
+              }}
+            >
+              {block.tabs.find((tab) => tab.child === child.block.id)?.title}
+            </button>
+          );
+        })}
+      </div>
+      <div className="card-tab-panel" role="tabpanel" id={panelId} aria-labelledby={tabId(shown)} tabIndex={0}>
+        <BlockView key={shown.block.id} node={shown} scope={scope} />
+      </div>
+      <Description scope={scope} block={block} />
+    </div>
+  );
+}
+
+function TableView({ block, scope }: { block: TableBlock; scope: CardScope }) {
+  return (
+    <>
+      {/* Focusable, so that the arrow keys can scroll a table wider than the card. */}
+      <div
+        className="card-table-wrap"
+        role="region"
+        aria-label={a11yOf(block)?.label ?? 'Table'}
+        aria-describedby={descriptionId(scope, block)}
+        tabIndex={0}
+      >
+        <table className="card-table">
+          <thead>
+            <tr>
+              {block.columns.map((header, column) => (
+                <th key={column} scope="col">
+                  {header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {block.rows.map((row, index) => (
+              <tr key={index}>
+                {row.map((cell, column) => (
+                  <td key={column}>{cell}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Description scope={scope} block={block} />
+    </>
+  );
 }
 
 function BlockView({ node, scope }: { node: CardNode; scope: CardScope }) {
@@ -178,7 +454,7 @@ function BlockView({ node, scope }: { node: CardNode; scope: CardScope }) {
         <>
           <button
             type="button"
-            className="button card-button"
+            className={`button card-button${block.variant === 'primary' ? ' button-primary' : ''}`}
             disabled={scope.locked}
             aria-label={a11y?.label}
             aria-describedby={descriptionId(scope, block)}
@@ -211,64 +487,40 @@ function BlockView({ node, scope }: { node: CardNode; scope: CardScope }) {
           <Description scope={scope} block={block} />
         </>
       );
-    case 'TextField': {
-      const value = scope.valueOf(block.value);
+    case 'TextField':
+      return <FieldView block={block} scope={scope} />;
+    case 'ChoicePicker':
+      return <ChoicesView block={block} scope={scope} />;
+    case 'Slider':
+      return <SliderView block={block} scope={scope} />;
+    case 'DateTimeInput':
+      return <DateTimeView block={block} scope={scope} />;
+    case 'Tabs':
+      return <TabsView node={node} block={block} scope={scope} />;
+    case 'Progress':
       return (
-        <>
-          <label className="card-field">
-            <span className="card-field-label">{block.label}</span>
-            <input
-              type="text"
-              className="field-input"
-              value={typeof value === 'string' ? value : ''}
-              disabled={scope.locked}
-              aria-label={a11y?.label}
-              aria-describedby={descriptionId(scope, block)}
-              onChange={(event) => {
-                scope.setValue(block.value, event.target.value);
-              }}
-            />
-          </label>
+        <div className={`card-progress card-tone-${block.tone}`}>
+          {/* The bar below says both. */}
+          <span className="card-figure-row" aria-hidden="true">
+            <span>{block.label}</span>
+            <span className="card-figure">{block.percent}%</span>
+          </span>
+          <span
+            className="card-progress-bar"
+            role="progressbar"
+            aria-label={a11y?.label ?? block.label}
+            aria-describedby={descriptionId(scope, block)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={block.percent}
+          >
+            <span className="card-progress-fill" style={{ width: `${String(block.percent)}%` }} />
+          </span>
           <Description scope={scope} block={block} />
-        </>
+        </div>
       );
-    }
-    case 'ChoicePicker': {
-      const raw = scope.valueOf(block.value);
-      const chosen: readonly unknown[] = Array.isArray(raw) ? raw : [];
-      const single = block.variant === 'mutuallyExclusive';
-      return (
-        // A fieldset is a plain group: a radio group has to say so.
-        <fieldset
-          className="card-choices"
-          role={single ? 'radiogroup' : undefined}
-          aria-label={a11y?.label}
-          aria-describedby={descriptionId(scope, block)}
-        >
-          <legend className="card-field-label">{block.label}</legend>
-          {block.options.map((option) => (
-            <label key={option.value} className="card-check">
-              <input
-                type={single ? 'radio' : 'checkbox'}
-                name={single ? `${scope.idPrefix}-${block.value}` : undefined}
-                checked={chosen.includes(option.value)}
-                disabled={scope.locked}
-                onChange={(event) => {
-                  if (single) {
-                    scope.setValue(block.value, [option.value]);
-                    return;
-                  }
-                  const rest = chosen.filter((value) => value !== option.value);
-                  scope.setValue(block.value, event.target.checked ? [...rest, option.value] : rest);
-                }}
-              />
-              <span>{option.label}</span>
-            </label>
-          ))}
-          <Description scope={scope} block={block} />
-        </fieldset>
-      );
-    }
+    case 'Table':
+      return <TableView block={block} scope={scope} />;
   }
 }
 
@@ -310,6 +562,7 @@ export const RichCardView = memo(function RichCardView({
   const titleId = `${idPrefix}-title`;
   const [asText, setAsText] = useState(false);
   const [changed, setChanged] = useState<Readonly<Record<string, unknown>>>({});
+  const [tabs, setTabs] = useState<ReadonlyMap<string, string>>(new Map());
   const [sent, setSent] = useState(false);
   /** The queue id of a tap that was queued: removing it from the queue undoes the tap. */
   const [queueId, setQueueId] = useState<string | null>(null);
@@ -331,6 +584,10 @@ export const RichCardView = memo(function RichCardView({
     valueOf: (path) => (Object.hasOwn(changed, path) ? changed[path] : starts.get(path)),
     setValue: (path, value) => {
       setChanged((current) => ({ ...current, [path]: value }));
+    },
+    shownTab: (tabsId) => tabs.get(tabsId),
+    showTab: (tabsId, childId) => {
+      setTabs((current) => new Map(current).set(tabsId, childId));
     },
     locked,
     onPress: (buttonId) => {

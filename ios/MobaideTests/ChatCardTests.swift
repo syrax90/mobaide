@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Mobaide
 
@@ -52,15 +53,43 @@ final class ChatCardTests: XCTestCase {
         goldenIds.filter { !ids.contains($0) }
     }
 
-    /// A fresh copy of the `events_card` golden card: every block of the catalog.
-    private func goldenCard() throws -> RawCard {
+    /// A fresh copy of the `events_card` golden card: the first 14 blocks of the catalog.
+    private func goldenCard(_ name: String = "events_card") throws -> RawCard {
         let file = try FixtureLoader.load(ChatFramesFile.self, path: "frames/chat_frames.json")
-        let frame = try XCTUnwrap(file.server.first { $0.name == "events_card" }?.frame)
-        let card = try XCTUnwrap(frame["events"]?.arrayValue?.compactMap { $0["item"]?["card"] }.first)
+        let frame = try XCTUnwrap(file.server.first { $0.name == name }?.frame)
+        return try rawCard(XCTUnwrap(frame["events"]?.arrayValue?.compactMap { $0["item"]?["card"] }.first))
+    }
+
+    private func rawCard(_ card: JSONValue) throws -> RawCard {
         var fields = try XCTUnwrap(card.objectValue)
         let components = try XCTUnwrap(fields.removeValue(forKey: "components")?.arrayValue)
         return RawCard(fields: fields, components: components.compactMap(\.objectValue))
     }
+
+    /// The golden card with the other five blocks and every option of a block, with one change.
+    private func newerCard(_ update: (inout RawCard) throws -> Void = { _ in }) throws -> RawCard {
+        var card = try goldenCard("events_card_more_blocks")
+        try update(&card)
+        return card
+    }
+
+    private struct ActionCards: Decodable {
+        let cases: [ActionCard]
+
+        struct ActionCard: Decodable {
+            let name: String
+            let card: JSONValue
+        }
+    }
+
+    private let newerIds = [
+        "root", "ready", "compare", "plans", "canary", "canary_text", "canary_ready", "blue_green",
+        "blue_green_text", "blue_green_go", "share", "start", "regions", "budget", "notes", "go",
+    ]
+    private let newerLines = [
+        "Start the rollout", "Share of users in %: 25", "Start: 2027-01-15T09:30", "Regions: US East, Frankfurt",
+        "Notes: Watch the error rate. Stop at 1%.",
+    ]
 
     /// `depth` levels: the root, then Cards one inside the other, then a Divider.
     private func nested(_ depth: Int) throws -> RawCard {
@@ -155,6 +184,17 @@ final class ChatCardTests: XCTestCase {
                     ["id": .string($0), "component": "Text", "text": .string(String(repeating: "a", count: 2000))]
                 })
             }),
+            // Its text is exactly at the limit, in each field of the newer blocks: one character more is over.
+            ("one character over the limit of a card with text in every newer field", try {
+                let file = try FixtureLoader.load(ActionCards.self, path: "cards/actions.json")
+                let fullest = try XCTUnwrap(file.cases.first { $0.name == "text_at_the_limit_of_8000" }?.card)
+                var card = try rawCard(fullest)
+                card.change("send") { button in button["label"] = "Send!" }
+                return card.json
+            }()),
+            ("a second primary button", try newerCard { card in
+                card.change("blue_green_go") { button in button["variant"] = "primary" }
+            }.json),
         ]
 
         for (name, card) in cases {
@@ -231,6 +271,167 @@ final class ChatCardTests: XCTestCase {
             XCTAssertEqual(card.map { Set($0.blocks.keys) }, Set(drawn), name)
             XCTAssertEqual(card?.actionMessage(buttonId: "go", values: [:]), message, name)
         }
+    }
+
+    func testABadNewerBlockIsLeftOutAndTheRestOfTheCardIsDrawn() throws {
+        func ids(without out: String...) -> [String] { newerIds.filter { !out.contains($0) } }
+        func lines(without label: String) -> [String] { newerLines.filter { !$0.hasPrefix("\(label):") } }
+        let tabsIds = Array(newerIds[3..<10])
+        let cases: [(String, (inout RawCard) throws -> Void, [String], [String])] = [
+            ("the golden card", { _ in }, newerIds, newerLines),
+            ("a slider whose steps do not divide its range", { card in
+                card.change("share") { slider in slider["steps"] = 7 }
+            }, ids(without: "share"), lines(without: "Share of users in %")),
+            ("a slider over 100 wide without steps", { card in
+                card.change("share") { slider in
+                    slider["max"] = 101
+                    slider["steps"] = nil
+                }
+            }, ids(without: "share"), lines(without: "Share of users in %")),
+            ("a slider with an end that is no whole number", { card in
+                card.change("share") { slider in slider["min"] = 0.5 }
+            }, ids(without: "share"), lines(without: "Share of users in %")),
+            ("an input for neither a date nor a time", { card in
+                card.change("start") { input in
+                    input["enableDate"] = false
+                    input["enableTime"] = false
+                }
+            }, ids(without: "start"), lines(without: "Start")),
+            ("more than 12 options without a search field", { card in
+                card.change("regions") { picker in picker["filterable"] = false }
+            }, ids(without: "regions"), lines(without: "Regions")),
+            ("a progress over 100", { card in
+                card.change("ready") { bar in bar["percent"] = 101 }
+            }, ids(without: "ready"), newerLines),
+            ("a table row with a cell too few", { card in
+                card.change("compare") { table in table["rows"] = [["Canary", "2 days", "Low", ""], ["Blue-green"]] }
+            }, ids(without: "compare"), newerLines),
+            ("a table with a blank header", { card in
+                card.change("compare") { table in table["columns"] = ["Plan", " ", "Risk", "Rollback"] }
+            }, ids(without: "compare"), newerLines),
+            ("a Tabs with one tab, with the blocks under it", { card in
+                card.change("plans") { tabs in tabs["tabs"] = [["title": "Canary", "child": "canary"]] }
+            }, newerIds.filter { !tabsIds.contains($0) }, newerLines),
+            ("a tab whose block is left out", { card in
+                card.change("canary") { column in column["children"] = [] }
+            }, ids(without: "canary", "canary_text", "canary_ready"), newerLines),
+            // A tap would send a value the user does not see.
+            ("an input and a Tabs under a tab, at any depth", { card in
+                card.change("canary") { column in column["children"] = ["canary_text", "canary_ready", "box", "inner"] }
+                card.components += [
+                    ["id": "box", "component": "Card", "child": "ask"],
+                    ["id": "ask", "component": "CheckBox", "label": "Hidden", "value": ["@path": "/ask"]],
+                    ["id": "inner", "component": "Tabs",
+                     "tabs": [["title": "A", "child": "line"], ["title": "B", "child": "line2"]]],
+                    ["id": "line", "component": "Divider"],
+                    ["id": "line2", "component": "Divider"],
+                ]
+            }, newerIds[..<7] + ["box"] + newerIds[7...], newerLines),
+        ]
+
+        for (name, update, drawn, lines) in cases {
+            let card = ChatCard(json: try newerCard(update).json)
+
+            XCTAssertEqual(drawnIds(card), drawn, name)
+            XCTAssertEqual(card?.actionMessage(buttonId: "go", values: [:]), lines.joined(separator: "\n"), name)
+        }
+    }
+
+    func testEveryNewerTextFieldTakesOnlyOneLineOfPlainText() throws {
+        let tabsIds = Array(newerIds[3..<10])
+        for text: JSONValue in ["See https://example.com", "Cancel \u{202E}teleD", "Two\nlines"] {
+            let fields: [(String, String, (inout [String: JSONValue]) -> Void, [String])] = [
+                ("Slider label", "share", { $0["label"] = text }, ["share"]),
+                ("DateTimeInput label", "start", { $0["label"] = text }, ["start"]),
+                ("Progress label", "ready", { $0["label"] = text }, ["ready"]),
+                ("header", "compare", { $0["columns"] = ["Plan", text, "Risk", "Rollback"] }, ["compare"]),
+                ("cell", "compare", { $0["rows"] = [["Canary", "2 days", "Low", text]] }, ["compare"]),
+                ("tab title", "plans", {
+                    $0["tabs"] = [["title": "Canary", "child": "canary"], ["title": text, "child": "blue_green"]]
+                }, tabsIds),
+            ]
+            for (name, id, update, out) in fields {
+                let card = ChatCard(json: try newerCard { $0.change(id, update) }.json)
+                XCTAssertEqual(drawnIds(card), newerIds.filter { !out.contains($0) }, "\(name): \(text)")
+            }
+            // A hint is not worth the field: only the hint goes.
+            let card = try XCTUnwrap(ChatCard(json: newerCard { $0.change("budget") { $0["placeholder"] = text } }.json))
+            XCTAssertEqual(drawnIds(card), newerIds)
+            guard case .textField(let budget)? = card.blocks["budget"]?.kind else { return XCTFail("budget is no field") }
+            XCTAssertNil(budget.placeholder)
+            XCTAssertEqual(budget.variant, .number)
+        }
+    }
+
+    func testTheNewerInputsStartOnlyFromValuesTheyCanHold() throws {
+        let cases: [(String, JSONValue, [ChatCardValue])] = [
+            (
+                "values that fit",
+                ["share": 100, "start": "2028-02-29T00:00", "budget": "-2.50", "notes": "One\ntwo"],
+                [.number(100), .text("2028-02-29T00:00"), .choices([]), .text("-2.50"), .text("One\ntwo")]
+            ),
+            (
+                "a number between two stops, a day that does not exist, no decimal number and a URL",
+                ["share": 27, "start": "2027-02-29T09:30", "budget": "2,5", "notes": "One\nhttps://example.com"],
+                [.number(0), .text(""), .choices([]), .text(""), .text("")]
+            ),
+            (
+                "a number past the end, a date with no time, a number that is no text",
+                ["share": 105, "start": "2027-01-15", "budget": 5, "notes": .string(String(repeating: "x", count: 2001))],
+                [.number(0), .text(""), .choices([]), .text(""), .text("")]
+            ),
+        ]
+
+        for (name, dataModel, starts) in cases {
+            let card = ChatCard(json: try newerCard { $0.fields["dataModel"] = dataModel }.json)
+            XCTAssertEqual(card?.inputs.map(\.start), starts, name)
+        }
+    }
+
+    /// The date picker works on a Date. The text it gives back must be the text
+    /// it got, also for an hour that a clock change skips in the device's zone.
+    func testTheDatePickerKeepsTheWallClockTime() {
+        let cases: [(date: Bool, time: Bool, text: String)] = [
+            (true, false, "2028-02-29"),
+            (false, true, "00:05"),
+            (true, true, "2027-03-14T02:30"),
+            (true, true, "2027-03-28T02:30"),
+            (true, true, "0099-12-31T23:59"),
+        ]
+        for (hasDate, hasTime, text) in cases {
+            let input = ChatCardDateTimeInput(label: "Start", hasDate: hasDate, hasTime: hasTime, path: "start")
+            XCTAssertEqual(ChatCardWallClock.date(text, input).map { ChatCardWallClock.text($0, input) }, text)
+        }
+    }
+
+    @MainActor
+    func testALongTableCellWrapsAndItsRowGrows() throws {
+        func height(ofTableWith text: String) throws -> CGFloat {
+            let table: JSONValue = [
+                "id": "root", "component": "Table", "columns": ["Suite", "Result"],
+                "rows": .array([.array([.string(text), "ok"])]),
+            ]
+            let json = try newerCard { $0.components = [table.objectValue ?? [:]] }.json
+            let view = ChatCardView(
+                itemId: "toolu_1", card: try XCTUnwrap(ChatCard(json: json)), text: "", state: ChatCardState(),
+                enabled: true, onPress: { _ in }
+            )
+            return UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: 390, height: 2_000)).height
+        }
+
+        // 80 characters, the most a cell can have, need more than the 280 points of a line.
+        let long = try height(ofTableWith: String(repeating: "eight ch ", count: 8) + "eight ch")
+
+        XCTAssertGreaterThan(long, try height(ofTableWith: "short") + 10)
+    }
+
+    func testAFilterShowsTheOptionsWithThatTextInTheLabelInAnyCase() throws {
+        let card = try XCTUnwrap(ChatCard(json: newerCard().json))
+        guard case .choicePicker(let picker)? = card.blocks["regions"]?.kind else { return XCTFail("regions is no picker") }
+
+        XCTAssertEqual(picker.options(matching: " TO ").map(\.label), ["Stockholm", "Tokyo", "Cape Town"])
+        XCTAssertEqual(picker.options(matching: "mars"), [])
+        XCTAssertEqual(picker.options(matching: " ").count, 14)
     }
 
     func testTheFirstOfTwoComponentsWithOneIdIsKeptAndARootNeedsNoChildrenOfItsOwn() throws {

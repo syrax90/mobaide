@@ -1006,18 +1006,28 @@ A2UI v1.0 shape: `components` is a flat list; each component has `id` (a UAX #31
 | `Card` | `child`: one id |
 | `Divider` | — |
 | `Icon` | `name`: one of `add`, `arrowForward`, `attachFile`, `check`, `close`, `delete`, `download`, `edit`, `error`, `folder`, `help`, `info`, `lock`, `play`, `refresh`, `search`, `settings`, `star`, `stop`, `warning` |
-| `Button` | `label` (one line). No action: every button sends the action message below. |
-| `ChoicePicker` | `label`, `variant`: `mutuallyExclusive` \| `multipleSelection` (`mutuallyExclusive`), `options`: 2–12 `{label, value}`, `value`: a binding. Start value: a list of option values. |
+| `Button` | `label` (one line), `variant`: `default` \| `primary` (`default`). No action: every button sends the action message below. |
+| `ChoicePicker` | `label`, `variant`: `mutuallyExclusive` \| `multipleSelection` (`mutuallyExclusive`), `displayStyle`: `checkbox` \| `chips` (`checkbox`), `filterable` (`false`): a search field above the options, `options`: 2–12 `{label, value}`, or 2–30 when `filterable`, `value`: a binding. Start value: a list of option values. |
 | `CheckBox` | `label`, `value`: a binding. Start value: `true` \| `false`. |
-| `TextField` | `label`, `value`: a binding (one line). Start value: a string, ≤ 500 characters. |
+| `TextField` | `label`, `variant`: `shortText` \| `longText` (many lines) \| `number` (a numeric keyboard) (`shortText`), `placeholder` (one line, optional: a hint, never a value and never sent), `value`: a binding. Start value: a string on one line, ≤ 500 characters; for `longText` ≤ 2,000 characters with line breaks allowed; for `number` a decimal number such as `"2.5"`. |
+| `Slider` | `label`, `min` (0), `max`, `steps` (optional), `value`: a binding. Whole numbers from −1,000,000,000 to 1,000,000,000, `min` < `max`. `steps` is the number of equal parts, 1–100, and divides `max` − `min` evenly: the stops are `min`, `min` + (`max` − `min`) / `steps`, … `max`. Without it each whole number is a stop, and the range is at most 100 wide. Start value: a whole number that is a stop. |
+| `DateTimeInput` | `label`, `enableDate` (`false`), `enableTime` (`false`), at least one of them `true`, `value`: a binding. Start value: a string in the form the flags name: `YYYY-MM-DD`, `HH:mm` or `YYYY-MM-DDTHH:mm`, with a real date. Local wall-clock time, no time zone. |
 | `Stat` | `text` (the figure, ≤ 40 characters), `label`, `tone` (`neutral`) |
 | `Tag` | `text` (≤ 40 characters), `tone`: `neutral` \| `ok` \| `warn` \| `bad` (`neutral`) |
+| `Progress` | `label`, `percent`: a whole number 0–100, `tone` (`neutral`) |
+| `Tabs` | `tabs`: 2–6 `{title, child}` (`title` one line, ≤ 40 characters; `child` one id). One tab is drawn at a time, the first one at the start. No input and no `Tabs` under it, at any depth. |
+| `Table` | `columns`: 2–5 header texts, `rows`: 1–15 lists of cell texts, each with one cell per column. Plain text on one line, ≤ 80 characters; a cell can be empty, a header cannot. |
 
 * The agent sends every default filled in. Labels are one line of at most 120 characters, a card title at most 80, the text version at most 4,000.
-* Limits of a card: at most 60 components, 4 buttons and 8,000 characters of text in all; a card with inputs has a Button. No string holds a URL, a control character or a hidden character (bidi overrides and the like), so a card has no links: they go in the answer.
+* The inputs are `ChoicePicker`, `CheckBox`, `TextField`, `Slider` and `DateTimeInput`. Each has its own path.
+* Limits of a card: at most 60 components, 4 buttons, one of them `primary`, and 8,000 characters of text in all: texts, labels, option labels, tab titles, headers, cells, placeholders, `@accessibility` texts and the string start values. A card with inputs has a Button. No string holds a URL, a control character or a hidden character (bidi overrides and the like), so a card has no links: they go in the answer.
 * The tool input is at most 32 KB as compact JSON, and so is `card` on the wire.
 * **Clients** ignore every key they do not know, in `card`, a component, an option or `@accessibility`: a newer agent can add one. A card whose `version` is not `1.0` or whose `catalogId` is another, or that has a component of a type the client does not know, is not drawn: the client shows the item as a normal tool row with its text version. Markdown in `Text` is drawn as in agent messages, without links or images.
-* Inputs are local to the client's view. They are not sent until a Button is tapped, not synced to other clients and not stored.
+* Clients check each component again with the rules above. A component that fails them is left out with the blocks under it, and so is an input or a `Tabs` under a `Tabs`; a tab whose `child` is left out goes too. A fixed value that the client does not know (`variant`, `displayStyle`, `tone`, `level`) takes the default, a bad `placeholder` or `@accessibility` text is dropped, and a bad start value counts as none.
+* Inputs are local to the client's view. They are not sent until a Button is tapped, not synced to other clients and not stored. The same holds for the selected tab and the filter text of a `filterable` picker. The filter matches a part of an option label in any case; an option it hides stays chosen.
+* Clients cap what the user types: 2,000 characters for `longText`, 500 for the other fields. They do not check that a `number` field holds a number.
+* A `Table` that is wider than the card scrolls sideways in a region of its own.
+* Differences from the A2UI basic catalog: `Heading`, `Stat`, `Tag`, `Progress` and `Table` are Mobaide's own blocks; `Slider` values are whole numbers; `DateTimeInput` has no `min` / `max`; every input needs a `label`; `Tabs` has 2–6 tabs; there is no `@checks`, no `weight`, no `obscured` field and no `borderless` Button.
 
 #### Action message rule
 
@@ -1027,9 +1037,11 @@ A tap on a Button sends one `prompt` command (never `respond`), so it queues whi
 * then one line per input of the card, in tree order (depth first from `root`, children in order), as `<label>: <value>`:
   * `CheckBox`: `Yes` or `No`;
   * `ChoicePicker`: the labels of the chosen options in the order of `options`, joined by `, `, or `None`;
-  * `TextField`: the text with each line break made a space, then trimmed; no line when it is empty.
-* An input the user did not change has its start value from `dataModel`, else the empty value (`false`, none, empty).
-* Only labels and visible text: never ids, option values or paths.
+  * `TextField` of any variant: the text with each line break made a space, then trimmed; no line when it is empty;
+  * `Slider`: the whole number, without separators;
+  * `DateTimeInput`: the value in the fixed form of its flags; no line when it is unset.
+* An input the user did not change has its start value from `dataModel`, else the empty value (`false`, none, empty, `min` for a `Slider`, unset for a `DateTimeInput`).
+* Only labels and visible text: never ids, option values or paths. No input can be under `Tabs`, so a tap never sends a value from a tab that is not drawn.
 * The text is cut to its first 4,000 Unicode code points.
 
 After a tap, the client disables the buttons of that card in its own view. It does not send or store that state.
@@ -1040,7 +1052,7 @@ A client that knows no `card` field shows the item as a tool row: the title of t
 
 #### Fixtures
 
-`tests/protocol_fixtures/frames/chat_frames.json`: `events_card` (a card with all 14 blocks and the state key), `events_card_unknown_fields` (keys a client must ignore), `events_card_failed` (a refused call: no `card`), `snapshot_card_replayed` (a card in a reloaded chat with `rich_answers: false`). `tests/protocol_fixtures/cards/actions.json`: cards, the user's values and the tapped Button → the action message. The fake agent's `card` scenario (`MOBAIDE_ENV=test`) makes a valid call with all 14 blocks, a call the tool refuses, and a form call whose input comes partial first; `card permission` asks for the form's call first.
+`tests/protocol_fixtures/frames/chat_frames.json`: `events_card` (a card with the first 14 blocks and the state key; it names none of the later options, so they take their defaults), `events_card_more_blocks` (the other five blocks and every option), `events_card_unknown_fields` (keys a client must ignore), `events_card_failed` (a refused call: no `card`), `snapshot_card_replayed` (a card in a reloaded chat with `rich_answers: false`). `tests/protocol_fixtures/cards/actions.json`: cards, the user's values and the tapped Button → the action message. The fake agent's `card` scenario (`MOBAIDE_ENV=test`) makes the calls of those two cards, a call the tool refuses, and a form call whose input comes partial first; `card permission` asks for the form's call first.
 
 ## proto-v7 (superseded by proto-v8)
 

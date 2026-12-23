@@ -1,12 +1,13 @@
-"""Pydantic models of the 14 blocks of the Mobaide card catalog.
+"""Pydantic models of the 19 blocks of the Mobaide card catalog.
 
 The shape is A2UI v1.0: a component is a flat object with ``id``,
 ``component`` and its own fields, names its children by id, binds an input
 to the data model with ``{"@path": "/name"}`` and carries
-``@accessibility``. Eleven blocks keep the names of the A2UI basic catalog;
-Heading, Stat and Tag are Mobaide's own. Against the basic catalog, a Button
-has a ``label`` and no action (every button sends), every input has a label
-and a bound value, and no field takes a function call.
+``@accessibility``. Fourteen blocks keep the names of the A2UI basic catalog;
+Heading, Stat, Tag, Progress and Table are Mobaide's own. Against the basic
+catalog, a Button has a ``label`` and no action (every button sends), every
+input has a label and a bound value, a Slider holds whole numbers, a
+DateTimeInput has no ``min`` and ``max``, and no field takes a function call.
 
 The models check one component alone. What needs the whole card (the tree,
 the data model, the totals) is in :mod:`.checker`.
@@ -14,9 +15,9 @@ the data model, the totals) is in :mod:`.checker`.
 from __future__ import annotations
 
 import unicodedata
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from . import catalog as cat
@@ -41,10 +42,14 @@ def _visible(value: str) -> str:
     return value
 
 
-def _one_line(value: str) -> str:
+def _no_line_break(value: str) -> str:
     if "\n" in value or "\r" in value:
         raise PydanticCustomError("multiline", "must be one line")
-    return _visible(value)
+    return value
+
+
+def _one_line(value: str) -> str:
+    return _visible(_no_line_break(value))
 
 
 def _path(value: str) -> str:
@@ -68,6 +73,9 @@ Label = Annotated[str, Field(max_length=cat.MAX_LABEL), AfterValidator(_one_line
 ShortText = Annotated[str, Field(max_length=cat.MAX_SHORT_TEXT), AfterValidator(_one_line)]
 Markdown = Annotated[str, Field(max_length=cat.MAX_TEXT_BLOCK), AfterValidator(_visible)]
 Children = Annotated[list[str], Field(min_length=1, max_length=cat.MAX_CHILDREN)]
+Header = Annotated[str, Field(max_length=cat.MAX_CELL), AfterValidator(_one_line)]
+Cell = Annotated[str, Field(max_length=cat.MAX_CELL), AfterValidator(_no_line_break)]
+SliderNumber = Annotated[int, Field(ge=-cat.MAX_SLIDER_NUMBER, le=cat.MAX_SLIDER_NUMBER)]
 
 
 class _Strict(BaseModel):
@@ -144,14 +152,29 @@ class Icon(_Block):
 class Button(_Block):
     component: Literal["Button"]
     label: Label
+    variant: cat.ButtonVariant = "default"
 
 
 class ChoicePicker(_Block):
     component: Literal["ChoicePicker"]
     label: Label
     variant: cat.ChoiceVariant = "mutuallyExclusive"
-    options: Annotated[list[Option], Field(min_length=cat.MIN_OPTIONS, max_length=cat.MAX_OPTIONS)]
+    displayStyle: cat.ChoiceStyle = "checkbox"
+    filterable: bool = False
+    options: Annotated[
+        list[Option], Field(min_length=cat.MIN_OPTIONS, max_length=cat.MAX_FILTERABLE_OPTIONS)
+    ]
     value: PathRef
+
+    @model_validator(mode="after")
+    def _many_options_need_a_filter(self) -> Self:
+        if len(self.options) > cat.MAX_OPTIONS and not self.filterable:
+            raise PydanticCustomError(
+                "options_filter",
+                '"options" has more than {limit} items. A longer list needs "filterable": true',
+                {"limit": cat.MAX_OPTIONS},
+            )
+        return self
 
 
 class CheckBox(_Block):
@@ -163,7 +186,71 @@ class CheckBox(_Block):
 class TextField(_Block):
     component: Literal["TextField"]
     label: Label
+    variant: cat.FieldVariant = "shortText"
+    # A hint in the empty field. Never a value and never sent.
+    placeholder: Label | None = None
     value: PathRef
+
+
+class Slider(_Block):
+    component: Literal["Slider"]
+    label: Label
+    min: SliderNumber = 0
+    max: SliderNumber
+    # The number of equal parts between the ends, as in A2UI: one less than
+    # the number of stops. Without it every whole number is a stop.
+    steps: Annotated[int, Field(ge=1, le=cat.MAX_STEPS)] | None = None
+    value: PathRef
+
+    @model_validator(mode="after")
+    def _stops_are_whole_numbers(self) -> Self:
+        width = self.max - self.min
+        if width <= 0:
+            raise PydanticCustomError("slider_ends", '"max" must be greater than "min"')
+        if self.steps is None and width > cat.MAX_STEPS:
+            raise PydanticCustomError(
+                "slider_wide",
+                'a range wider than {limit} needs "steps", the number of equal parts',
+                {"limit": cat.MAX_STEPS},
+            )
+        if self.steps is not None and width % self.steps:
+            raise PydanticCustomError(
+                "slider_steps",
+                '"steps" must divide "max" - "min" evenly: {width} / {steps} is not a whole number',
+                {"width": width, "steps": self.steps},
+            )
+        return self
+
+    @property
+    def step(self) -> int:
+        """The distance between two stops."""
+        return 1 if self.steps is None else (self.max - self.min) // self.steps
+
+
+class DateTimeInput(_Block):
+    component: Literal["DateTimeInput"]
+    label: Label
+    enableDate: bool = False
+    enableTime: bool = False
+    value: PathRef
+
+    @model_validator(mode="after")
+    def _has_a_part(self) -> Self:
+        if not self.enableDate and not self.enableTime:
+            raise PydanticCustomError(
+                "date_time_parts", 'needs "enableDate": true, "enableTime": true or both'
+            )
+        return self
+
+
+class Tab(_Strict):
+    title: ShortText
+    child: str
+
+
+class Tabs(_Block):
+    component: Literal["Tabs"]
+    tabs: Annotated[list[Tab], Field(min_length=cat.MIN_TABS, max_length=cat.MAX_TABS)]
 
 
 class Stat(_Block):
@@ -181,6 +268,31 @@ class Tag(_Block):
     tone: cat.Tone = "neutral"
 
 
+class Progress(_Block):
+    component: Literal["Progress"]
+    label: Label
+    # Not ``value``, for the reason given at Stat.
+    percent: Annotated[int, Field(ge=0, le=100)]
+    tone: cat.Tone = "neutral"
+
+
+class Table(_Block):
+    component: Literal["Table"]
+    columns: Annotated[list[Header], Field(min_length=cat.MIN_COLUMNS, max_length=cat.MAX_COLUMNS)]
+    rows: Annotated[list[list[Cell]], Field(min_length=1, max_length=cat.MAX_ROWS)]
+
+    @model_validator(mode="after")
+    def _one_cell_per_column(self) -> Self:
+        for index, row in enumerate(self.rows):
+            if len(row) != len(self.columns):
+                raise PydanticCustomError(
+                    "table_row",
+                    '"rows[{index}]" has {cells} cells, but the table has {columns} columns',
+                    {"index": index, "cells": len(row), "columns": len(self.columns)},
+                )
+        return self
+
+
 Block = (
     Text
     | Heading
@@ -196,8 +308,13 @@ Block = (
     | TextField
     | Stat
     | Tag
+    | Slider
+    | DateTimeInput
+    | Tabs
+    | Progress
+    | Table
 )
-Input = ChoicePicker | CheckBox | TextField
+Input = ChoicePicker | CheckBox | TextField | Slider | DateTimeInput
 
 BLOCK_MODELS: dict[str, type[_Block]] = {
     "Text": Text,
@@ -214,6 +331,11 @@ BLOCK_MODELS: dict[str, type[_Block]] = {
     "TextField": TextField,
     "Stat": Stat,
     "Tag": Tag,
+    "Slider": Slider,
+    "DateTimeInput": DateTimeInput,
+    "Tabs": Tabs,
+    "Progress": Progress,
+    "Table": Table,
 }
 
 
@@ -230,4 +352,6 @@ def children_of(block: _Block) -> tuple[str, ...]:
         return tuple(block.children)
     if isinstance(block, Card):
         return (block.child,)
+    if isinstance(block, Tabs):
+        return tuple(tab.child for tab in block.tabs)
     return ()

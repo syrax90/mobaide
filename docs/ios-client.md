@@ -762,8 +762,8 @@ the agent's limits, as `web/src/chat/cards/cardModel.ts` does. A card that
 fails a card-level check, or that names an unknown block type, decodes to nil:
 `ChatToolCall.card` stays nil and the row is a normal tool row with the text
 version. A block that fails its own check is left out, with the blocks under
-it. A missing child, a second parent, a cycle and a level past 8 leave out only
-that child. The decoder is pure and `Sendable`, because a large frame decodes
+it. So is an input or a Tabs under a Tabs. A missing child, a second parent, a
+cycle and a level past 8 leave out only that child. The decoder is pure and `Sendable`, because a large frame decodes
 off the main actor.
 
 **Drawing.** `UI/Chat/Cards/ChatCardView.swift` draws the tree as text only:
@@ -771,8 +771,17 @@ Markdown through `ChatMarkdownView` with `links: false` (links and images are
 plain text), no `Icon.svgPath`. Icons are SF Symbols from a fixed map of the 20
 names; an unknown name draws nothing. Card text uses system text styles, so it
 follows Dynamic Type. "Show as text" shows the text version with a Copy button.
-The card's TextField is a UIKit field (`ChatCardTextField`): the timeline's
-tap hides the keyboard, and it skips the tap that began in a card field.
+The card's TextField is a UIKit field (`ChatCardTextField`, and
+`ChatCardTextArea` for `longText`): the timeline's tap hides the keyboard, and
+it skips the tap that began in a card field (`ChatCardTouch`). A number field
+uses the numbers-and-punctuation keyboard, because the number pads have no minus
+sign and no Done key. A DateTimeInput is a button that opens a `DatePicker` in a
+sheet; only Done changes the value, and a set one has a clear button. A compact
+`DatePicker` in the row does not work: the timeline's long press gesture keeps
+its calendar from opening. The timeline presents the sheet (`ChatCardPickerHost`),
+because a row that scrolls away would close it. `ChatCardWallClock` reads and
+writes the value in UTC: in the device's own zone, an hour that a clock change
+skips would move.
 
 **A tap.** `ChatCard.actionMessage` builds the message (the golden cases are
 `tests/protocol_fixtures/cards/actions.json`).

@@ -2,8 +2,9 @@ import Foundation
 
 /// A rich-answer card decoded into the tree the card view draws. A card-level
 /// failure gives no card (the row shows the text version), a bad component is
-/// left out with its subtree, and a bad child reference (missing, second
-/// parent, cycle, too deep) leaves out only that child.
+/// left out with its subtree, and so is an input or a Tabs under a Tabs; a bad
+/// child reference (missing, second parent, cycle, too deep) leaves out only
+/// that child.
 struct ChatCard: Equatable, Sendable {
     static let version = "1.0"
     static let catalogId = "mobaide.com:cards.v1"
@@ -15,15 +16,26 @@ struct ChatCard: Equatable, Sendable {
     static let maxComponents = 60
     static let maxChildren = 20
     static let maxButtons = 4
+    static let maxPrimaryButtons = 1
     static let maxTitle = 80
     static let maxLabel = 120
-    /// The text of a Tag and of a Stat.
+    /// The text of a Tag and of a Stat, and the title of a tab.
     static let maxShortText = 40
     static let maxTextBlock = 2000
     static let maxTotalText = 8000
     static let minOptions = 2
     static let maxOptions = 12
+    static let maxFilterableOptions = 30
     static let maxFieldValue = 500
+    static let maxLongFieldValue = 2000
+    /// The stops of a Slider after the first one.
+    static let maxSteps = 100
+    static let maxSliderNumber = 1_000_000_000
+    static let tabCount = 2...6
+    static let columnCount = 2...5
+    static let rowCount = 1...15
+    /// Of a header and of a cell of a Table.
+    static let maxCell = 80
     /// Of a component id, a path name and an option value, in UTF-16 units.
     static let maxName = 64
     /// Of the message a tap sends, in code points.
@@ -45,7 +57,7 @@ struct ChatCard: Equatable, Sendable {
     /// "Action message rule"). An input that values does not name keeps its
     /// start value. Nil when no drawn Button has that id.
     func actionMessage(buttonId: String, values: [String: ChatCardValue]) -> String? {
-        guard case .button(let label)? = blocks[buttonId]?.kind else { return nil }
+        guard case .button(let label, _)? = blocks[buttonId]?.kind else { return nil }
         var lines = [label]
         for input in inputs {
             if let shown = input.shown(values[input.path] ?? input.start) {
@@ -84,8 +96,74 @@ struct ChatCardOption: Equatable, Sendable, Identifiable {
 struct ChatCardChoicePicker: Equatable, Sendable {
     let label: String
     let multiple: Bool
+    let chips: Bool
+    let filterable: Bool
     let options: [ChatCardOption]
     let path: String
+
+    /// The options whose label holds filter, in any case.
+    func options(matching filter: String) -> [ChatCardOption] {
+        let wanted = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard filterable, !wanted.isEmpty else { return options }
+        return options.filter { $0.label.range(of: wanted, options: .caseInsensitive) != nil }
+    }
+}
+
+struct ChatCardTextInput: Equatable, Sendable {
+    enum Variant: String, Equatable, Sendable {
+        case shortText, longText, number
+    }
+
+    let label: String
+    let variant: Variant
+    /// A hint in the empty field: never a value, never sent.
+    let placeholder: String?
+    let path: String
+
+    /// Characters the user can type.
+    var limit: Int { variant == .longText ? ChatCard.maxLongFieldValue : ChatCard.maxFieldValue }
+}
+
+struct ChatCardSlider: Equatable, Sendable {
+    let label: String
+    let min: Int
+    let max: Int
+    /// The number of equal parts between the ends; nil makes every whole number a stop.
+    let steps: Int?
+    let path: String
+
+    /// The distance between two stops.
+    var step: Int { steps.map { (max - min) / $0 } ?? 1 }
+
+    /// value when it is a stop, else the lowest one.
+    func stop(_ value: Int?) -> Int {
+        guard let value, (min...max).contains(value), (value - min).isMultiple(of: step) else { return min }
+        return value
+    }
+}
+
+struct ChatCardDateTimeInput: Equatable, Sendable {
+    let label: String
+    let hasDate: Bool
+    let hasTime: Bool
+    let path: String
+
+    /// text when it is in the one form of the flags and names a real date.
+    func valid(_ text: String) -> String? {
+        let parts = text.split(separator: "T", omittingEmptySubsequences: false)
+        let valid: Bool
+        switch (hasDate, hasTime) {
+        case (true, true): valid = parts.count == 2 && ChatCardText.isDate(parts[0]) && ChatCardText.isTime(parts[1])
+        case (true, false): valid = ChatCardText.isDate(text[...])
+        default: valid = ChatCardText.isTime(text[...])
+        }
+        return valid ? text : nil
+    }
+}
+
+struct ChatCardTab: Equatable, Sendable {
+    let title: String
+    let child: String
 }
 
 struct ChatCardBlock: Equatable, Sendable {
@@ -99,12 +177,18 @@ struct ChatCardBlock: Equatable, Sendable {
         case divider
         /// Any name: one the client has no symbol for draws nothing. svgPath is never read.
         case icon(name: String)
-        case button(label: String)
+        case button(label: String, primary: Bool)
         case choicePicker(ChatCardChoicePicker)
         case checkBox(label: String, path: String)
-        case textField(label: String, path: String)
+        case textField(ChatCardTextInput)
         case stat(text: String, label: String, tone: ChatCardTone)
         case tag(text: String, tone: ChatCardTone)
+        case slider(ChatCardSlider)
+        case dateTime(ChatCardDateTimeInput)
+        case tabs([ChatCardTab])
+        case progress(label: String, percent: Int, tone: ChatCardTone)
+        /// Every row has one cell per column.
+        case table(columns: [String], rows: [[String]])
     }
 
     let id: String
@@ -115,26 +199,37 @@ struct ChatCardBlock: Equatable, Sendable {
         switch kind {
         case .row(let children), .column(let children), .list(let children): return children
         case .card(let child): return [child]
+        case .tabs(let tabs): return tabs.map(\.child)
         default: return []
         }
+    }
+
+    var isTabs: Bool {
+        if case .tabs = kind { return true }
+        return false
     }
 
     /// The path an input is bound to; nil for a block that is no input.
     var inputPath: String? {
         switch kind {
-        case .checkBox(_, let path), .textField(_, let path): return path
+        case .checkBox(_, let path): return path
+        case .textField(let field): return field.path
         case .choicePicker(let picker): return picker.path
+        case .slider(let slider): return slider.path
+        case .dateTime(let input): return input.path
         default: return nil
         }
     }
 }
 
-/// What the user set on one input: a CheckBox flag, a TextField's text, or
-/// the chosen option values of a ChoicePicker.
+/// What the user set on one input: a CheckBox flag, a TextField's text, the
+/// chosen option values of a ChoicePicker, the number of a Slider, or the date
+/// and time of a DateTimeInput as text, empty while it is unset.
 enum ChatCardValue: Equatable, Sendable {
     case flag(Bool)
     case text(String)
     case choices([String])
+    case number(Int)
 }
 
 struct ChatCardInput: Equatable, Sendable {
@@ -142,6 +237,8 @@ struct ChatCardInput: Equatable, Sendable {
         case checkBox
         case textField
         case choice(ChatCardChoicePicker)
+        case slider(ChatCardSlider)
+        case dateTime(ChatCardDateTimeInput)
     }
 
     let path: String
@@ -164,6 +261,12 @@ struct ChatCardInput: Equatable, Sendable {
             if case .choices(let values) = value { chosen = Set(values) } else { chosen = [] }
             let labels = picker.options.filter { chosen.contains($0.value) }.map(\.label)
             return labels.isEmpty ? "None" : labels.joined(separator: ", ")
+        case .slider(let slider):
+            guard case .number(let number) = value else { return String(slider.min) }
+            return String(slider.stop(number))
+        case .dateTime(let input):
+            guard case .text(let text) = value else { return nil }
+            return input.valid(text)
         }
     }
 }
@@ -193,6 +296,7 @@ extension ChatCard {
     private static let blockNames: Set<String> = [
         "Text", "Heading", "Row", "Column", "List", "Card", "Divider", "Icon",
         "Button", "ChoicePicker", "CheckBox", "TextField", "Stat", "Tag",
+        "Slider", "DateTimeInput", "Tabs", "Progress", "Table",
     ]
 
     /// Nil when the card must not be drawn: the item then shows its text version.
@@ -208,6 +312,7 @@ extension ChatCard {
 
         var parsed: [String: ChatCardBlock] = [:]
         var buttons = 0
+        var primaryButtons = 0
         var textSize = 0
         for entry in components {
             if case .object(let fields) = entry, case .string(let name)? = fields["component"],
@@ -216,7 +321,10 @@ extension ChatCard {
             }
             guard let block = ChatCardBlock(json: entry), parsed[block.id] == nil else { continue }
             parsed[block.id] = block
-            if case .button = block.kind { buttons += 1 }
+            if case .button(_, let primary) = block.kind {
+                buttons += 1
+                if primary { primaryButtons += 1 }
+            }
             textSize += block.textSize
         }
         let dataModel: [String: JSONValue]
@@ -224,31 +332,34 @@ extension ChatCard {
         for case .string(let value) in dataModel.values {
             textSize += value.unicodeScalars.count
         }
-        guard buttons <= Self.maxButtons, textSize <= Self.maxTotalText,
+        guard buttons <= Self.maxButtons, primaryButtons <= Self.maxPrimaryButtons, textSize <= Self.maxTotalText,
               let rootBlock = parsed[Self.rootId]
         else { return nil }
 
         var drawn: [String: ChatCardBlock] = [:]
         var inputs: [ChatCardInput] = []
         var paths: Set<String> = []
-        func build(_ block: ChatCardBlock, depth: Int) -> ChatCardNode {
+        func build(_ block: ChatCardBlock, depth: Int, inTabs: Bool) -> ChatCardNode {
             drawn[block.id] = block
             if let input = ChatCardInput(block: block, dataModel: dataModel) {
                 paths.insert(input.path)
                 inputs.append(input)
             }
             var nodes: [ChatCardNode] = []
+            let underTabs = inTabs || block.isTabs
             if depth < Self.maxDepth {
                 for id in block.childIds {
                     // Unknown or already drawn: a missing child, a second parent or a cycle.
                     guard let child = parsed[id], drawn[id] == nil else { continue }
                     if let path = child.inputPath, paths.contains(path) { continue }
-                    nodes.append(build(child, depth: depth + 1))
+                    // A tap sends what the user sees, and only one tab is seen at a time.
+                    if underTabs, child.inputPath != nil || child.isTabs { continue }
+                    nodes.append(build(child, depth: depth + 1, inTabs: underTabs))
                 }
             }
             return ChatCardNode(block: block, children: nodes)
         }
-        let root = build(rootBlock, depth: 1)
+        let root = build(rootBlock, depth: 1, inTabs: false)
         // A root whose every child was left out would draw an empty frame.
         if root.children.isEmpty, !rootBlock.childIds.isEmpty { return nil }
         self.init(title: title, root: root, inputs: inputs, blocks: drawn)
@@ -264,6 +375,7 @@ private extension ChatCardBlock {
               case .string(let component)? = fields["component"]
         else { return nil }
         let label = { ChatCardText.shown(fields["label"], max: ChatCard.maxLabel, oneLine: true) }
+        let plainLabel = { ChatCardText.plain(fields["label"], max: ChatCard.maxLabel) }
         let children = { ChatCardText.children(fields["children"]) }
         let kind: Kind
         switch component {
@@ -296,14 +408,16 @@ private extension ChatCardBlock {
             kind = .icon(name: name)
         case "Button":
             guard let text = label() else { return nil }
-            kind = .button(label: text)
+            kind = .button(label: text, primary: fields["variant"] == .string("primary"))
         case "ChoicePicker":
             guard let text = label(), let path = ChatCardText.binding(fields["value"]),
-                  let options = Self.options(fields["options"])
+                  let options = Self.options(fields["options"], filterable: fields["filterable"] == .bool(true))
             else { return nil }
             kind = .choicePicker(ChatCardChoicePicker(
                 label: text,
                 multiple: fields["variant"] == .string("multipleSelection"),
+                chips: fields["displayStyle"] == .string("chips"),
+                filterable: fields["filterable"] == .bool(true),
                 options: options,
                 path: path
             ))
@@ -312,7 +426,14 @@ private extension ChatCardBlock {
             kind = .checkBox(label: text, path: path)
         case "TextField":
             guard let text = label(), let path = ChatCardText.binding(fields["value"]) else { return nil }
-            kind = .textField(label: text, path: path)
+            var variant = ChatCardTextInput.Variant.shortText
+            if case .string(let raw)? = fields["variant"] { variant = .init(rawValue: raw) ?? .shortText }
+            kind = .textField(ChatCardTextInput(
+                label: text,
+                variant: variant,
+                placeholder: ChatCardText.plain(fields["placeholder"], max: ChatCard.maxLabel),
+                path: path
+            ))
         case "Stat":
             guard let figure = ChatCardText.shown(fields["text"], max: ChatCard.maxShortText, oneLine: true),
                   let text = label()
@@ -323,6 +444,32 @@ private extension ChatCardBlock {
                 return nil
             }
             kind = .tag(text: text, tone: Self.tone(fields["tone"]))
+        case "Slider":
+            guard let text = plainLabel(), let slider = Self.slider(fields, label: text) else { return nil }
+            kind = .slider(slider)
+        case "DateTimeInput":
+            let hasDate = fields["enableDate"] == .bool(true)
+            let hasTime = fields["enableTime"] == .bool(true)
+            guard let text = plainLabel(), let path = ChatCardText.binding(fields["value"]), hasDate || hasTime else {
+                return nil
+            }
+            kind = .dateTime(ChatCardDateTimeInput(label: text, hasDate: hasDate, hasTime: hasTime, path: path))
+        case "Tabs":
+            guard let tabs = Self.tabs(fields["tabs"]) else { return nil }
+            kind = .tabs(tabs)
+        case "Progress":
+            guard let text = plainLabel(), let percent = ChatCardText.whole(fields["percent"]),
+                  (0...100).contains(percent)
+            else { return nil }
+            kind = .progress(label: text, percent: percent, tone: Self.tone(fields["tone"]))
+        case "Table":
+            guard let columns = ChatCardText.cells(fields["columns"], blank: false),
+                  ChatCard.columnCount.contains(columns.count),
+                  case .array(let entries)? = fields["rows"], ChatCard.rowCount.contains(entries.count)
+            else { return nil }
+            let rows = entries.compactMap { ChatCardText.cells($0, blank: true) }
+            guard rows.count == entries.count, rows.allSatisfy({ $0.count == columns.count }) else { return nil }
+            kind = .table(columns: columns, rows: rows)
         default:
             return nil
         }
@@ -339,14 +486,38 @@ private extension ChatCardBlock {
     }
 
     static func level(_ value: JSONValue?) -> Int {
-        let level: Int?
-        switch value {
-        case .int(let number)?: level = number
-        case .double(let number)?: level = number.rounded() == number ? Int(exactly: number) : nil
-        default: level = nil
-        }
-        guard let level, (1...3).contains(level) else { return 2 }
+        guard let level = ChatCardText.whole(value), (1...3).contains(level) else { return 2 }
         return level
+    }
+
+    /// The stops must be whole numbers: steps divides the range evenly.
+    static func slider(_ fields: [String: JSONValue], label: String) -> ChatCardSlider? {
+        let ends = -ChatCard.maxSliderNumber...ChatCard.maxSliderNumber
+        guard let path = ChatCardText.binding(fields["value"]),
+              let min = fields["min"] == nil ? 0 : ChatCardText.whole(fields["min"]), ends.contains(min),
+              let max = ChatCardText.whole(fields["max"]), ends.contains(max), min < max
+        else { return nil }
+        guard fields["steps"] != nil else {
+            guard max - min <= ChatCard.maxSteps else { return nil }
+            return ChatCardSlider(label: label, min: min, max: max, steps: nil, path: path)
+        }
+        guard let steps = ChatCardText.whole(fields["steps"]), (1...ChatCard.maxSteps).contains(steps),
+              (max - min).isMultiple(of: steps)
+        else { return nil }
+        return ChatCardSlider(label: label, min: min, max: max, steps: steps, path: path)
+    }
+
+    static func tabs(_ value: JSONValue?) -> [ChatCardTab]? {
+        guard case .array(let entries)? = value, ChatCard.tabCount.contains(entries.count) else { return nil }
+        var tabs: [ChatCardTab] = []
+        for entry in entries {
+            guard case .object(let fields) = entry,
+                  let title = ChatCardText.plain(fields["title"], max: ChatCard.maxShortText),
+                  let child = ChatCardText.name(fields["child"])
+            else { return nil }
+            tabs.append(ChatCardTab(title: title, child: child))
+        }
+        return tabs
     }
 
     static func tone(_ value: JSONValue?) -> ChatCardTone {
@@ -355,10 +526,11 @@ private extension ChatCardBlock {
     }
 
     /// Option values and labels must each be unique.
-    static func options(_ value: JSONValue?) -> [ChatCardOption]? {
-        guard case .array(let entries)? = value,
-              (ChatCard.minOptions...ChatCard.maxOptions).contains(entries.count)
-        else { return nil }
+    static func options(_ value: JSONValue?, filterable: Bool) -> [ChatCardOption]? {
+        let most = filterable ? ChatCard.maxFilterableOptions : ChatCard.maxOptions
+        guard case .array(let entries)? = value, (ChatCard.minOptions...most).contains(entries.count) else {
+            return nil
+        }
         var options: [ChatCardOption] = []
         for entry in entries {
             guard case .object(let fields) = entry,
@@ -380,7 +552,12 @@ private extension ChatCardBlock {
         switch kind {
         case .text(let text, _), .heading(let text, _), .tag(let text, _): size = count(text)
         case .stat(let text, let label, _): size = count(text) + count(label)
-        case .button(let label), .checkBox(let label, _), .textField(let label, _): size = count(label)
+        case .button(let label, _), .checkBox(let label, _), .progress(let label, _, _): size = count(label)
+        case .textField(let field): size = count(field.label) + count(field.placeholder)
+        case .slider(let slider): size = count(slider.label)
+        case .dateTime(let input): size = count(input.label)
+        case .tabs(let tabs): size = tabs.reduce(0) { $0 + count($1.title) }
+        case .table(let columns, let rows): size = (columns + rows.joined()).reduce(0) { $0 + count($1) }
         case .choicePicker(let picker): size = count(picker.label) + picker.options.reduce(0) { $0 + count($1.label) }
         default: size = 0
         }
@@ -394,13 +571,25 @@ private extension ChatCardInput {
         switch block.kind {
         case .checkBox(let label, let path):
             self.init(path: path, label: label, kind: .checkBox, start: .flag(dataModel[path] == .bool(true)))
-        case .textField(let label, let path):
+        case .textField(let field):
             var start = ""
-            if case .string(let text)? = dataModel[path], text.unicodeScalars.count <= ChatCard.maxFieldValue,
-               ChatCardText.isSafe(text) {
-                start = ChatCardText.oneLine(text)
+            if case .string(let text)? = dataModel[field.path], text.unicodeScalars.count <= field.limit,
+               ChatCardText.isSafe(text), !ChatCardText.hasURL(text),
+               field.variant != .number || ChatCardText.isDecimal(text) {
+                start = field.variant == .longText ? text : ChatCardText.oneLine(text)
             }
-            self.init(path: path, label: label, kind: .textField, start: .text(start))
+            self.init(path: field.path, label: field.label, kind: .textField, start: .text(start))
+        case .slider(let slider):
+            self.init(
+                path: slider.path,
+                label: slider.label,
+                kind: .slider(slider),
+                start: .number(slider.stop(ChatCardText.whole(dataModel[slider.path])))
+            )
+        case .dateTime(let input):
+            var start = ""
+            if case .string(let text)? = dataModel[input.path] { start = input.valid(text) ?? "" }
+            self.init(path: input.path, label: input.label, kind: .dateTime(input), start: .text(start))
         case .choicePicker(let picker):
             var chosen: [String] = []
             if case .array(let values)? = dataModel[picker.path] {
@@ -423,17 +612,40 @@ private extension ChatCardInput {
 
 /// The string checks of the PC agent's card checker.
 enum ChatCardText {
-    /// Visible text of at most max code points, not blank, with none of the
-    /// unsafe characters; oneLine also refuses line breaks.
-    static func shown(_ value: JSONValue?, max: Int, oneLine: Bool) -> String? {
+    /// Text of at most max code points with none of the unsafe characters, not
+    /// blank unless blank allows it; oneLine also refuses line breaks.
+    static func shown(_ value: JSONValue?, max: Int, oneLine: Bool, blank: Bool = false) -> String? {
         // The unit bound first: it keeps the count below cheap on any input.
         guard case .string(let text)? = value, text.utf16.count <= max * 2,
               text.unicodeScalars.count <= max,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              blank || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               isSafe(text),
               !oneLine || !text.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\r" })
         else { return nil }
         return text
+    }
+
+    /// One line without a URL, as the checker asks of every text. The blocks of
+    /// the first catalog do not use it: they draw a URL as plain text.
+    static func plain(_ value: JSONValue?, max: Int, blank: Bool = false) -> String? {
+        guard let text = shown(value, max: max, oneLine: true, blank: blank), !hasURL(text) else { return nil }
+        return text
+    }
+
+    /// The headers or one row of a Table.
+    static func cells(_ value: JSONValue?, blank: Bool) -> [String]? {
+        guard case .array(let entries)? = value, entries.count <= ChatCard.columnCount.upperBound else { return nil }
+        let cells = entries.compactMap { plain($0, max: ChatCard.maxCell, blank: blank) }
+        return cells.count == entries.count ? cells : nil
+    }
+
+    /// A whole number, written with or without a zero fraction.
+    static func whole(_ value: JSONValue?) -> Int? {
+        switch value {
+        case .int(let number)?: return number
+        case .double(let number)?: return Int(exactly: number)
+        default: return nil
+        }
     }
 
     /// A component id, a path name or an option value: 1 to 64 UTF-16 units.
@@ -475,11 +687,55 @@ enum ChatCardText {
         }
     }
 
+    /// What the checker takes for a URL, once the invisible format marks are out of the text.
+    static func hasURL(_ text: String) -> Bool {
+        let visible = String(String.UnicodeScalarView(text.unicodeScalars.filter {
+            $0.properties.generalCategory != .format
+        }))
+        return matches(visible, urlPattern, options: [.regularExpression, .caseInsensitive])
+    }
+
+    private static let urlPattern = #"[a-z][a-z0-9+.\-]{1,31}://"#
+        + #"|(?<![a-z])(?:www\.[a-z0-9\-]|(?:mailto|javascript|vbscript):\S|data:[a-z]+/[a-z0-9.+\-]+[;,])"#
+
+    private static func matches(_ text: String, _ pattern: String, options: String.CompareOptions) -> Bool {
+        text.range(of: pattern, options: options) != nil
+    }
+
+    static func isDecimal(_ text: String) -> Bool {
+        matches(text, #"\A-?[0-9]+(?:\.[0-9]+)?\z"#, options: .regularExpression)
+    }
+
+    /// HH:mm
+    static func isTime(_ text: Substring) -> Bool {
+        matches(String(text), #"\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z"#, options: .regularExpression)
+    }
+
+    /// YYYY-MM-DD, and a day that the month has.
+    static func isDate(_ text: Substring) -> Bool {
+        guard matches(String(text), #"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z"#, options: .regularExpression) else {
+            return false
+        }
+        let parts = text.split(separator: "-").compactMap { Int($0) }
+        let (year, month, day) = (parts[0], parts[1], parts[2])
+        guard year >= 1, (1...12).contains(month) else { return false }
+        let leap = year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        return (1...days[month - 1]).contains(day)
+    }
+
     /// Each line break (CRLF, CR or LF) made a space.
     static func oneLine(_ text: String) -> String {
         text.replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
+    }
+
+    /// How much of inserted a field of at most limit code points takes when it
+    /// replaces range of text.
+    static func room(for inserted: String, replacing range: NSRange, in text: String, limit: Int) -> String {
+        let removed = Range(range, in: text).map { text[$0].unicodeScalars.count } ?? 0
+        return prefix(inserted, codePoints: max(limit - text.unicodeScalars.count + removed, 0))
     }
 
     static func prefix(_ text: String, codePoints: Int) -> String {

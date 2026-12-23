@@ -3732,7 +3732,9 @@ _ALLOWED = '{"result": {"outcome": {"optionId": "allow", "outcome": "selected"}}
 
 
 def _fixture_tool(case: str) -> dict[str, Any]:
-    """The tool item of a ``chat_frames.json`` server case, without its id."""
+    """The tool item of a ``chat_frames.json`` server case, without its id. Its
+    card is as the check sends it: an older card lacks the defaults of later
+    options (``test_card_fixtures.py``)."""
     frames = orjson.loads((_FIXTURES / "frames" / "chat_frames.json").read_bytes())
     [frame] = [entry["frame"] for entry in frames["server"] if entry["name"] == case]
     if frame["t"] == "snapshot":
@@ -3740,6 +3742,12 @@ def _fixture_tool(case: str) -> dict[str, Any]:
     else:
         items = [ev["item"] for ev in frame["events"] if ev["type"] == "item"]
     [item] = [item for item in items if item["type"] == "tool"]
+    if "card" in item:
+        card = item["card"]
+        body = {"components": card["components"], "dataModel": card["dataModel"]}
+        checked = check_show_card({"title": card["title"], "text": "The card as text.", "card": body}).card
+        assert checked is not None
+        item["card"] = {**card, **checked}
     return _without_id(item)
 
 
@@ -3835,6 +3843,7 @@ class TestCardCalls:
         assert "awaiting_permission" not in m.attention
         tools = {item["title"]: item for item in m.of_type("tool")}
         assert _without_id(tools["Release check"]) == _fixture_tool("events_card")
+        assert _without_id(tools["Rollout plan"]) == _fixture_tool("events_card_more_blocks")
         assert _without_id(tools["Office map"]) == _fixture_tool("events_card_failed")
         assert _without_id(tools["Pick a planet"]) == _fixture_tool("snapshot_card_replayed")
         for item in tools.values():

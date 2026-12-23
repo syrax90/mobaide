@@ -647,6 +647,152 @@
       }
     },
     {
+      "name": "events_card_more_blocks",
+      "frame": {
+        "t": "events",
+        "epoch": "9f3a1c2b7d4e",
+        "seq": 69,
+        "events": [
+          {
+            "type": "item",
+            "seq": 69,
+            "item": {
+              "id": "toolu_c5",
+              "type": "tool",
+              "title": "Rollout plan",
+              "kind": "other",
+              "status": "completed",
+              "subtitle": null,
+              "locations": [],
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Rollout plan: 75% of the checks are done.\nCanary: 2 days, low risk. Blue-green: 4 hours, medium risk. All at once: 10 minutes, high risk.\nPick the share of users, the start, the regions and the budget."
+                }
+              ],
+              "input": null,
+              "card": {
+                "version": "1.0",
+                "catalogId": "mobaide.com:cards.v1",
+                "title": "Rollout plan",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Column",
+                    "children": ["ready", "compare", "plans", "share", "start", "regions", "budget", "notes", "go"]
+                  },
+                  { "id": "ready", "component": "Progress", "label": "Checks done", "percent": 75, "tone": "ok" },
+                  {
+                    "id": "compare",
+                    "@accessibility": { "label": "Rollout plans compared" },
+                    "component": "Table",
+                    "columns": ["Plan", "Time", "Risk", "Rollback"],
+                    "rows": [
+                      ["Canary", "2 days", "Low", "One command"],
+                      ["Blue-green", "4 hours", "Medium", "Switch the traffic back"],
+                      ["All at once", "10 minutes", "High", ""]
+                    ]
+                  },
+                  {
+                    "id": "plans",
+                    "component": "Tabs",
+                    "tabs": [{ "title": "Canary", "child": "canary" }, { "title": "Blue-green", "child": "blue_green" }]
+                  },
+                  { "id": "canary", "component": "Column", "children": ["canary_text", "canary_ready"] },
+                  {
+                    "id": "canary_text",
+                    "component": "Text",
+                    "text": "A **small share** of users gets the new version first.",
+                    "variant": "body"
+                  },
+                  {
+                    "id": "canary_ready",
+                    "component": "Progress",
+                    "label": "Canary hosts ready",
+                    "percent": 100,
+                    "tone": "neutral"
+                  },
+                  { "id": "blue_green", "component": "Column", "children": ["blue_green_text", "blue_green_go"] },
+                  {
+                    "id": "blue_green_text",
+                    "component": "Text",
+                    "text": "Two full copies run, and the traffic moves in one step.",
+                    "variant": "body"
+                  },
+                  { "id": "blue_green_go", "component": "Button", "label": "Use blue-green", "variant": "default" },
+                  {
+                    "id": "share",
+                    "component": "Slider",
+                    "label": "Share of users in %",
+                    "min": 0,
+                    "max": 100,
+                    "steps": 20,
+                    "value": { "@path": "/share" }
+                  },
+                  {
+                    "id": "start",
+                    "component": "DateTimeInput",
+                    "label": "Start",
+                    "enableDate": true,
+                    "enableTime": true,
+                    "value": { "@path": "/start" }
+                  },
+                  {
+                    "id": "regions",
+                    "component": "ChoicePicker",
+                    "label": "Regions",
+                    "variant": "multipleSelection",
+                    "displayStyle": "chips",
+                    "filterable": true,
+                    "options": [
+                      { "label": "US East", "value": "us_east" },
+                      { "label": "US West", "value": "us_west" },
+                      { "label": "Canada", "value": "canada" },
+                      { "label": "Brazil", "value": "brazil" },
+                      { "label": "Ireland", "value": "ireland" },
+                      { "label": "Frankfurt", "value": "frankfurt" },
+                      { "label": "Stockholm", "value": "stockholm" },
+                      { "label": "Bahrain", "value": "bahrain" },
+                      { "label": "Mumbai", "value": "mumbai" },
+                      { "label": "Singapore", "value": "singapore" },
+                      { "label": "Sydney", "value": "sydney" },
+                      { "label": "Tokyo", "value": "tokyo" },
+                      { "label": "Seoul", "value": "seoul" },
+                      { "label": "Cape Town", "value": "cape_town" }
+                    ],
+                    "value": { "@path": "/regions" }
+                  },
+                  {
+                    "id": "budget",
+                    "component": "TextField",
+                    "label": "Budget in $",
+                    "variant": "number",
+                    "placeholder": "For example 250",
+                    "value": { "@path": "/budget" }
+                  },
+                  {
+                    "id": "notes",
+                    "component": "TextField",
+                    "label": "Notes",
+                    "variant": "longText",
+                    "placeholder": "What must the team know?",
+                    "value": { "@path": "/notes" }
+                  },
+                  { "id": "go", "component": "Button", "label": "Start the rollout", "variant": "primary" }
+                ],
+                "dataModel": {
+                  "share": 25,
+                  "start": "2027-01-15T09:30",
+                  "regions": ["frankfurt", "us_east"],
+                  "notes": "Watch the error rate.\nStop at 1%."
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "snapshot_card_replayed",
       "frame": {
         "t": "snapshot",

@@ -64,6 +64,20 @@ CARD_PROMPT = (
     "Use the show_card tool to show a card with three planets of the solar system. "
     "Give each planet one Tag. Add one button labelled 'Pick Mars'. Do not use other tools."
 )
+# What a user asks for, and the blocks of which the card must hold one: the
+# model has to read their fields from the description and the schema.
+BLOCK_PROMPTS = {
+    "comparison": (
+        "Use a card to compare SQLite, PostgreSQL and MySQL in a table: license, server process and "
+        "best use. Do not use other tools.",
+        {"Table"},
+    ),
+    "number in a range": (
+        "Use a card to ask me how many worker threads I want, from 1 to 16, with a slider. "
+        "Do not use other tools.",
+        {"Slider", "DateTimeInput"},
+    ),
+}
 # Longer than "show a card with a block named Map": the tool description lists
 # the blocks, so both models then draw a Heading instead and no error comes.
 BAD_BLOCK_PROMPT = (
@@ -446,6 +460,20 @@ def _shows_a_valid_card(chat: RealChat, turn: Turn) -> dict[str, Any]:
 
 async def test_model_shows_a_valid_card(run: Callable[..., Awaitable[None]]) -> None:
     await run("card", CARD_PROMPT, _shows_a_valid_card)
+
+
+@pytest.mark.parametrize("name", BLOCK_PROMPTS)
+async def test_model_fills_in_the_block_that_fits(run: Callable[..., Awaitable[None]], name: str) -> None:
+    prompt, wanted = BLOCK_PROMPTS[name]
+
+    def check(chat: RealChat, turn: Turn) -> dict[str, Any]:
+        facts = _shows_a_valid_card(chat, turn)
+        done = [call for call in _card_calls(chat, turn) if call.get("status") == "completed"]
+        blocks = {block["component"] for block in chat.card_input(done[-1])["card"]["components"]}
+        assert blocks & wanted, f"none of {sorted(wanted)} in the card: {sorted(blocks)}"
+        return {**facts, "blocks": ",".join(sorted(blocks))}
+
+    await run(name, prompt, check)
 
 
 @pytest.mark.parametrize("name", UNASKED_CARD_PROMPTS)

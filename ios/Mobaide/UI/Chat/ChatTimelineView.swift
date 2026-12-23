@@ -132,7 +132,7 @@ struct ChatTimelineView: View, Equatable {
             .simultaneousGesture(TapGesture().onEnded {
                 if press.heldLong {
                     press.heldLong = false
-                } else if !ChatCardUITextField.takeTouch() {
+                } else if !ChatCardTouch.take() {
                     ChatKeyboard.hide()
                 }
             })
@@ -144,7 +144,7 @@ struct ChatTimelineView: View, Equatable {
             .modifier(UserScrollPhase(
                 onStart: {
                     tracker.setDriving(true)
-                    ChatCardUITextField.clearTouch()
+                    ChatCardTouch.clear()
                 },
                 onEnd: { flung in userScrollEnded(flung: flung) }
             ))
@@ -152,6 +152,8 @@ struct ChatTimelineView: View, Equatable {
                 if following, !tracker.userDriven { scrollToBottom(proxy) }
             }
             .onChange(of: model.itemsVersion) { _, _ in
+                // Each key press scrolls back to the field: following a growing answer would fight it.
+                if following, ChatCardTouch.isEditing { following = false }
                 if following {
                     if !tracker.userDriven { scrollToBottom(proxy) }
                 } else if !unseen {
@@ -163,6 +165,7 @@ struct ChatTimelineView: View, Equatable {
                 if loaded { landAtBottom(proxy) }
             }
             .onAppear { landAtBottom(proxy) }
+            .modifier(ChatCardPickerPresenter())
             .overlay(alignment: .bottomTrailing) {
                 if !following {
                     jumpButton(proxy)

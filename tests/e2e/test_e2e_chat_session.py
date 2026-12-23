@@ -21,6 +21,7 @@ from urllib.parse import quote
 import pytest
 import websockets
 
+from mobaide.acp.cards.checker import check_show_card
 from mobaide.acp.wire import FRAME_CHAT, FRAME_CHAT_COMMAND, LEGACY_CLIENT_NOTICE
 from mobaide.agent.ws.session_io import FRAME_OUTPUT, FRAME_REPLAY_END
 
@@ -259,11 +260,19 @@ def test_chat_session_over_the_relay(e2e_stack, spawn_agent, tmp_path):
 
 
 def _fixture_tool(case: str) -> dict:
-    """The tool item of a ``chat_frames.json`` server case, without its id."""
+    """The tool item of a ``chat_frames.json`` server case, without its id. Its
+    card is as the check sends it: an older card lacks the defaults of later
+    options."""
     path = Path(__file__).resolve().parents[1] / "protocol_fixtures" / "frames" / "chat_frames.json"
     [frame] = [e["frame"] for e in json.loads(path.read_text(encoding="utf-8"))["server"] if e["name"] == case]
     items = frame["items"] if frame["t"] == "snapshot" else [ev["item"] for ev in frame["events"] if ev["type"] == "item"]
     [item] = [item for item in items if item["type"] == "tool"]
+    if "card" in item:
+        card = item["card"]
+        body = {"components": card["components"], "dataModel": card["dataModel"]}
+        checked = check_show_card({"title": card["title"], "text": "The card as text.", "card": body}).card
+        assert checked is not None
+        item["card"] = {**card, **checked}
     return {key: value for key, value in item.items() if key != "id"}
 
 
@@ -320,6 +329,7 @@ def test_card_answers_over_the_relay(e2e_stack, spawn_agent, tmp_path):
     tools = {item["title"]: item for item in chat.items.values() if item["type"] == "tool"}
     assert {title: {k: v for k, v in item.items() if k != "id"} for title, item in tools.items()} == {
         "Release check": _fixture_tool("events_card"),
+        "Rollout plan": _fixture_tool("events_card_more_blocks"),
         "Office map": _fixture_tool("events_card_failed"),
         "Pick a planet": _fixture_tool("snapshot_card_replayed"),
     }

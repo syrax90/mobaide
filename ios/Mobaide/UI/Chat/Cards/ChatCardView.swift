@@ -224,14 +224,14 @@ struct ChatCardBlockView: View {
                     .foregroundStyle(colors.textMuted)
                     .chatCardIconSpoken(spoken)
             }
-        case .button(let label):
+        case .button(let label, let primary):
             Button {
                 scope.onPress(block.id)
             } label: {
                 Text(label)
                     .font(.body.weight(.medium))
             }
-            .buttonStyle(.pixel)
+            .buttonStyle(PixelButtonStyle(variant: primary ? .primary : .ghost))
             .disabled(scope.locked)
             .chatCardSpoken(spoken)
         case .checkBox(let label, let path):
@@ -246,10 +246,34 @@ struct ChatCardBlockView: View {
             .frame(minHeight: 44)
             .disabled(scope.locked)
             .chatCardSpoken(spoken)
-        case .textField(let label, let path):
-            ChatCardField(label: label, path: path, spoken: spoken, scope: scope)
+        case .textField(let field):
+            ChatCardField(field: field, spoken: spoken, scope: scope)
         case .choicePicker(let picker):
             ChatCardChoices(picker: picker, spoken: spoken, scope: scope)
+        case .slider(let slider):
+            ChatCardSliderView(slider: slider, spoken: spoken, scope: scope)
+        case .dateTime(let input):
+            ChatCardDateTimeView(input: input, spoken: spoken, scope: scope)
+        case .tabs(let tabs):
+            ChatCardTabsView(node: node, tabs: tabs, scope: scope)
+        case .progress(let label, let percent, let tone):
+            VStack(alignment: .leading, spacing: 6) {
+                ChatCardFigureLabel(label: label, figure: "\(percent)%", muted: false)
+                PixelProgressBar(
+                    percent: percent,
+                    tint: tone == .neutral ? nil : Self.toneRing(tone, colors)
+                )
+                .padding(PixelMetrics.ring)
+                .pixelRing(colors.gray)
+            }
+            .frame(minWidth: 180, maxWidth: .infinity)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spoken?.label ?? label)
+            .accessibilityValue("\(percent)%")
+            .accessibilityHint(spoken?.description ?? "")
+        case .table(let columns, let rows):
+            ChatCardTable(columns: columns, rows: rows)
+                .chatCardGroup(spoken)
         }
     }
 
@@ -288,9 +312,40 @@ struct ChatCardBlockView: View {
     }
 }
 
-private struct ChatCardField: View {
+/// The visible label above an input. The input itself carries the name.
+struct ChatCardFieldLabel: View {
+    let text: String
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        Text(text)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(colors.text)
+    }
+}
+
+/// A label with its figure at the end of the line.
+private struct ChatCardFigureLabel: View {
     let label: String
-    let path: String
+    let figure: String
+    let muted: Bool
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            ChatCardFieldLabel(text: label)
+            Spacer(minLength: 0)
+            Text(figure)
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(muted ? colors.textMuted : colors.text)
+        }
+    }
+}
+
+private struct ChatCardField: View {
+    let field: ChatCardTextInput
     let spoken: ChatCardAccessibility?
     let scope: ChatCardScope
 
@@ -299,28 +354,190 @@ private struct ChatCardField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(colors.text)
+            ChatCardFieldLabel(text: field.label)
                 .accessibilityHidden(true)
+            input
+                .pixelField(isFocused: focused)
+                .frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder
+    private var input: some View {
+        let text = Binding(
+            get: {
+                if case .text(let text)? = scope.value(field.path) { return text }
+                return ""
+            },
+            set: { scope.set(field.path, .text($0)) }
+        )
+        let config = ChatCardFieldConfig(
+            label: spoken?.label ?? field.label,
+            hint: spoken?.description,
+            placeholder: field.placeholder,
+            limit: field.limit,
+            enabled: !scope.locked,
+            textColor: UIColor(scope.locked ? colors.gray : colors.text),
+            placeholderColor: UIColor(colors.gray)
+        )
+        if field.variant == .longText {
+            ZStack(alignment: .topLeading) {
+                ChatCardTextArea(text: text, focused: $focused, config: config)
+                if text.wrappedValue.isEmpty, let placeholder = field.placeholder {
+                    Text(placeholder)
+                        .font(.body)
+                        .foregroundStyle(colors.gray)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+        } else {
             ChatCardTextField(
-                text: Binding(
-                    get: {
-                        if case .text(let text)? = scope.value(path) { return text }
-                        return ""
-                    },
-                    set: { scope.set(path, .text($0)) }
-                ),
+                text: text,
                 focused: $focused,
-                label: spoken?.label ?? label,
-                hint: spoken?.description,
-                enabled: !scope.locked,
-                textColor: UIColor(scope.locked ? colors.gray : colors.text)
+                config: config,
+                // Digits first, and unlike the number pads it has a minus sign and a Done key.
+                keyboard: field.variant == .number ? .numbersAndPunctuation : .default,
+                corrects: field.variant != .number
             )
             .frame(minHeight: 24)
-            .pixelField(isFocused: focused)
-            .frame(minHeight: 44)
         }
+    }
+}
+
+private struct ChatCardSliderView: View {
+    let slider: ChatCardSlider
+    let spoken: ChatCardAccessibility?
+    let scope: ChatCardScope
+
+    @Environment(\.mobaideColors) private var colors
+
+    private var value: Int {
+        if case .number(let number)? = scope.value(slider.path) { return slider.stop(number) }
+        return slider.min
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ChatCardFigureLabel(label: slider.label, figure: String(value), muted: scope.locked)
+                .accessibilityHidden(true)
+            Slider(
+                value: Binding(
+                    get: { Double(value) },
+                    set: { scope.set(slider.path, .number(nearestStop($0))) }
+                ),
+                in: Double(slider.min)...Double(slider.max),
+                step: Double(slider.step)
+            )
+            .tint(colors.accent)
+            .frame(minHeight: 44)
+            .disabled(scope.locked)
+            .accessibilityLabel(spoken?.label ?? slider.label)
+            // The default value is a share of the range in percent.
+            .accessibilityValue(String(value))
+            .accessibilityHint(spoken?.description ?? "")
+            .accessibilityIdentifier("chat-card-slider")
+        }
+        .frame(minWidth: 200, maxWidth: .infinity)
+    }
+
+    private func nearestStop(_ position: Double) -> Int {
+        let stops = ((position - Double(slider.min)) / Double(slider.step)).rounded()
+        return slider.stop(slider.min + Int(stops) * slider.step)
+    }
+}
+
+/// The segmented control's look in the card's own font. The strip wraps: tab
+/// titles are free text and must stay readable.
+private struct ChatCardTabsView: View {
+    let node: ChatCardNode
+    let tabs: [ChatCardTab]
+    let scope: ChatCardScope
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        let shown = node.children.first { $0.id == scope.state.shownTabs[node.id] } ?? node.children.first
+        VStack(alignment: .leading, spacing: 10) {
+            ChipFlowLayout(horizontalSpacing: 2, verticalSpacing: 2) {
+                ForEach(node.children) { child in
+                    tab(child, selected: child.id == shown?.id)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isTabBar)
+            .accessibilityLabel(node.block.accessibility?.label ?? "")
+            .accessibilityHint(node.block.accessibility?.description ?? "")
+            if let shown {
+                ChatCardBlockView(node: shown, scope: scope)
+                    .id(shown.id)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func tab(_ child: ChatCardNode, selected: Bool) -> some View {
+        Button {
+            scope.state.shownTabs[node.id] = child.id
+        } label: {
+            Text(tabs.first { $0.child == child.id }?.title ?? "")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(selected ? colors.text : colors.textMuted)
+                .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                .frame(minWidth: 44, minHeight: 44)
+                .background(selected ? colors.surface : Color.clear)
+                .pixelRing(selected ? MobaideColorScheme.brand2 : colors.gray)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .transaction { $0.animation = nil }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("chat-card-tab")
+    }
+}
+
+/// Plain cells, unlike a Markdown table. A table wider than the card scrolls
+/// sideways inside it.
+private struct ChatCardTable: View {
+    let columns: [String]
+    let rows: [[String]]
+
+    @Environment(\.mobaideColors) private var colors
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(columns.indices, id: \.self) { column in
+                        cell(columns[column], header: true, spoken: columns[column])
+                    }
+                }
+                ForEach(rows.indices, id: \.self) { row in
+                    GridRow {
+                        ForEach(columns.indices, id: \.self) { column in
+                            let text = rows[row][column]
+                            // VoiceOver knows no table here, so each cell names its column.
+                            cell(text, header: false, spoken: "\(columns[column]): \(text.isEmpty ? "empty" : text)")
+                        }
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .pixelRing(colors.surface2)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .accessibilityIdentifier("chat-card-table")
+    }
+
+    private func cell(_ text: String, header: Bool, spoken: String) -> some View {
+        Text(text)
+            .font(header ? .footnote.weight(.semibold) : .footnote)
+            .foregroundStyle(colors.text)
+            .chatTableCell(header: header, alignment: .topLeading, colors: colors)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spoken)
+            .accessibilityAddTraits(header ? .isHeader : [])
     }
 }
 
@@ -330,6 +547,9 @@ private struct ChatCardChoices: View {
     let scope: ChatCardScope
 
     @Environment(\.mobaideColors) private var colors
+    @State private var filtering = false
+
+    private var filter: String { scope.state.filters[picker.path] ?? "" }
 
     private var chosen: [String] {
         if case .choices(let values)? = scope.value(picker.path) { return values }
@@ -343,23 +563,75 @@ private struct ChatCardChoices: View {
                 .foregroundStyle(colors.text)
                 .padding(.bottom, 2)
                 .chatCardSpoken(ChatCardAccessibility(label: spoken?.label, description: nil))
-            ForEach(picker.options) { option in
-                optionRow(option)
+            if picker.filterable { filterField }
+            let options = picker.options(matching: filter)
+            if options.isEmpty {
+                Text("No option matches.")
+                    .font(.body)
+                    .foregroundStyle(colors.textMuted)
+                    .frame(minHeight: 44)
+            } else if picker.chips {
+                ChipFlowLayout(horizontalSpacing: 6, verticalSpacing: 0) {
+                    ForEach(options) { chip($0) }
+                }
+            } else {
+                ForEach(options) { optionRow($0) }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityHint(spoken?.description ?? "")
+        .onChange(of: picker.options(matching: filter).isEmpty) { _, empty in
+            if empty { AccessibilityNotification.Announcement("No option matches.").post() }
+        }
+    }
+
+    private var filterField: some View {
+        ChatCardTextField(
+            text: Binding(get: { filter }, set: { scope.state.filters[picker.path] = $0 }),
+            focused: $filtering,
+            config: ChatCardFieldConfig(
+                label: "Search in \(picker.label)",
+                hint: nil,
+                placeholder: "Search",
+                limit: ChatCard.maxLabel,
+                enabled: true,
+                textColor: UIColor(colors.text),
+                placeholderColor: UIColor(colors.gray)
+            ),
+            corrects: false
+        )
+        .frame(minHeight: 24)
+        .pixelField(isFocused: filtering)
+        .padding(.vertical, 4)
+    }
+
+    private func pick(_ option: ChatCardOption) {
+        guard picker.multiple else { return scope.set(picker.path, .choices([option.value])) }
+        let rest = chosen.filter { $0 != option.value }
+        scope.set(picker.path, .choices(rest.count == chosen.count ? rest + [option.value] : rest))
+    }
+
+    private func chip(_ option: ChatCardOption) -> some View {
+        let selected = chosen.contains(option.value)
+        return Button {
+            pick(option)
+        } label: {
+            PixelChip(selected ? "\(option.label)  ✓" : option.label, .verbatim(checked: selected))
+                .opacity(scope.locked ? 0.55 : 1)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .transaction { $0.animation = nil }
+        .disabled(scope.locked)
+        .accessibilityLabel(option.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func optionRow(_ option: ChatCardOption) -> some View {
         let selected = chosen.contains(option.value)
         return Button {
-            if picker.multiple {
-                let rest = chosen.filter { $0 != option.value }
-                scope.set(picker.path, .choices(selected ? rest : rest + [option.value]))
-            } else {
-                scope.set(picker.path, .choices([option.value]))
-            }
+            pick(option)
         } label: {
             HStack(spacing: 12) {
                 Group {

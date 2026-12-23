@@ -510,7 +510,7 @@ describe('rich-answer card frames', () => {
     return item;
   };
 
-  it('decodes a card with every block of the catalog, its inputs in tree order', () => {
+  it('decodes a card with the first 14 blocks of the catalog, its inputs in tree order', () => {
     const card = toolOf(decodeServer('events_card')).card;
 
     expect(card?.title).toBe('Release check');
@@ -536,6 +536,35 @@ describe('rich-answer card frames', () => {
       ['choice', 'next', ['fix']],
       ['checkbox', 'notify', true],
       ['text', 'note', ''],
+    ]);
+  });
+
+  it('decodes a card with the newer blocks and options, its inputs in tree order', () => {
+    const card = toolOf(decodeServer('events_card_more_blocks')).card;
+
+    expect(new Set([...(card?.blocks.values() ?? [])].map((block) => block.component))).toEqual(
+      new Set([
+        'Column',
+        'Text',
+        'Progress',
+        'Table',
+        'Tabs',
+        'Slider',
+        'DateTimeInput',
+        'ChoicePicker',
+        'TextField',
+        'Button',
+      ]),
+    );
+    expect(card?.blocks.get('regions')).toMatchObject({ displayStyle: 'chips', filterable: true });
+    expect(card?.blocks.get('budget')).toMatchObject({ variant: 'number', placeholder: 'For example 250' });
+    expect(card?.blocks.get('go')).toMatchObject({ variant: 'primary' });
+    expect(card?.inputs.map((input) => [input.kind, input.path, input.start])).toEqual([
+      ['slider', 'share', 25],
+      ['dateTime', 'start', '2027-01-15T09:30'],
+      ['choice', 'regions', ['frankfurt', 'us_east']],
+      ['text', 'budget', ''],
+      ['text', 'notes', 'Watch the error rate.\nStop at 1%.'],
     ]);
   });
 

@@ -29,6 +29,8 @@ struct PixelLoadingBlock: View {
 struct PixelProgressBar: View {
     var percent: Int?
     var height: CGFloat = 6
+    /// The fill; nil is the accent.
+    var tint: Color?
 
     @Environment(\.mobaideColors) private var colors
 
@@ -39,7 +41,7 @@ struct PixelProgressBar: View {
                 ZStack(alignment: .leading) {
                     Rectangle().fill(colors.surface2)
                     Rectangle()
-                        .fill(colors.accent)
+                        .fill(tint ?? colors.accent)
                         .frame(width: geometry.size.width * CGFloat(clamped) / 100)
                 }
             }
