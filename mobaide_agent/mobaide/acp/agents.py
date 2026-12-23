@@ -67,6 +67,7 @@ from .trust import (
     PiFolderTrust,
     WorkspaceTrust,
     antigravity_settings_path,
+    chat_folder_trust,
     claude_config_path,
     codex_config_path,
     copilot_config_path,
@@ -1028,7 +1029,10 @@ class ClaudeChatSpec(_AdapterSpec):
             trust=(
                 None
                 if self.uses_fake_agent()
-                else ClaudeFolderTrust(spec.cwd, config_path=claude_config_path(env))
+                else chat_folder_trust(
+                    spec.cwd,
+                    lambda folder: ClaudeFolderTrust(folder, config_path=claude_config_path(env)),
+                )
             ),
             ensure_argv=ensure,
             sign_in=claude_sign_in_methods(
@@ -1348,8 +1352,11 @@ class AntigravityChatSpec(_ChatSpecBase):
             trust=(
                 None
                 if fake
-                else AntigravityFolderTrust(
-                    spec.cwd, settings_path=antigravity_settings_path(self._app_data_dir)
+                else chat_folder_trust(
+                    spec.cwd,
+                    lambda folder: AntigravityFolderTrust(
+                        folder, settings_path=antigravity_settings_path(self._app_data_dir)
+                    ),
                 )
             ),
             # ACP takes absolute paths; ``--add-dir`` read them from the cwd.
@@ -1520,7 +1527,14 @@ class CopilotChatSpec(_ChatSpecBase):
             initial_prompt=options.initial_prompt or None,
             initial_config=copilot_config_intents(options),
             process_cwd=os.path.expanduser("~"),
-            trust=None if fake else CopilotFolderTrust(cwd, config_path=copilot_config_path(env)),
+            trust=(
+                None
+                if fake
+                else chat_folder_trust(
+                    cwd,
+                    lambda folder: CopilotFolderTrust(folder, config_path=copilot_config_path(env)),
+                )
+            ),
             sign_in=copilot_sign_in_methods(
                 None if fake else self._copilot_bin(), env, fake=fake
             ),
@@ -1601,7 +1615,14 @@ class CursorChatSpec(_ChatSpecBase):
             cwd=cwd,
             initial_prompt=options.initial_prompt or None,
             process_cwd=cwd,
-            trust=None if fake else CursorFolderTrust(cwd, projects_dir=cursor_projects_dir(env)),
+            trust=(
+                None
+                if fake
+                else chat_folder_trust(
+                    cwd,
+                    lambda folder: CursorFolderTrust(folder, projects_dir=cursor_projects_dir(env)),
+                )
+            ),
             sign_in=cursor_sign_in_methods(
                 None if fake else self._cursor_bin(), env, fake=fake
             ),
@@ -1689,8 +1710,11 @@ class JunieChatSpec(_ChatSpecBase):
             trust=(
                 None
                 if fake
-                else JunieFolderTrust(
-                    cwd, junie_dir=junie_home(env), record_path=self._trust_record
+                else chat_folder_trust(
+                    cwd,
+                    lambda folder: JunieFolderTrust(
+                        folder, junie_dir=junie_home(env), record_path=self._trust_record
+                    ),
                 )
             ),
             sign_in_hint=JUNIE_SIGN_IN_HINT,
@@ -1783,7 +1807,13 @@ class PiChatSpec(_ChatSpecBase):
             cwd=cwd,
             initial_prompt=options.initial_prompt or None,
             process_cwd=os.path.expanduser("~"),
-            trust=None if fake else PiFolderTrust(cwd, agent_dir=pi_agent_dir(env)),
+            trust=(
+                None
+                if fake
+                else chat_folder_trust(
+                    cwd, lambda folder: PiFolderTrust(folder, agent_dir=pi_agent_dir(env))
+                )
+            ),
             sign_in=pi_sign_in_methods(None if fake else self._pi_bin(), env, fake=fake),
             sign_in_prompt=PI_SIGN_IN_PROMPT,
         )

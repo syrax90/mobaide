@@ -76,6 +76,7 @@ from mobaide.core.opencode_launcher import OpenCodeBinaryNotFoundError, OpenCode
 from mobaide.core.pi_launcher import PiBinaryNotFoundError, PiOptions
 from mobaide.core.workspaces_config import WorkspaceConfig
 from tests.conftest import skip_if_not_linux
+from tests.git_repo_support import init_repo, requires_git, run_git_sync
 from tests.test_acp_install import fake_npm
 
 
@@ -2779,3 +2780,64 @@ class TestChatFirstMessage:
         )
 
         assert plan.initial_prompt == "Fix issue #7"
+
+
+@requires_git
+class TestChatInANewWorktree:
+    @pytest.mark.parametrize("kind", ["claude", "antigravity", "copilot", "cursor", "junie", "pi"])
+    async def test_trust_in_the_workspace_covers_its_new_worktree(self, bin_dir, tmp_path, kind):
+        """Every agent whose chat asks for folder trust asks once per
+        repository, not again for each worktree."""
+        state = tmp_path / "state"
+        state.mkdir()
+        spec, options = {
+            "claude": lambda: (
+                ClaudeChatSpec(
+                    FakeLauncher(env={"CLAUDE_CONFIG_DIR": str(state)}), command_override="adapter"
+                ),
+                ClaudeOptions(),
+            ),
+            "antigravity": lambda: (
+                AntigravityChatSpec(
+                    FakeAgyLauncher(), command_override="agy acp", app_data_dir=state
+                ),
+                AntigravityOptions(),
+            ),
+            "copilot": lambda: (
+                CopilotChatSpec(FakeCopilotLauncher(env={"COPILOT_HOME": str(state)})),
+                CopilotOptions(),
+            ),
+            "cursor": lambda: (
+                CursorChatSpec(FakeCursorLauncher(env={"CURSOR_DATA_DIR": str(state)})),
+                CursorOptions(),
+            ),
+            "junie": lambda: (
+                JunieChatSpec(
+                    FakeJunieLauncher(env={"JUNIE_HOME": str(state)}),
+                    trust_record=state / "junie-trusted-folders.json",
+                ),
+                JunieOptions(),
+            ),
+            "pi": lambda: (
+                PiChatSpec(FakePiLauncher(env={"PI_CODING_AGENT_DIR": str(state)})),
+                PiOptions(),
+            ),
+        }[kind]()
+        workspace = tmp_path / "work" / "app"
+        init_repo(str(workspace))
+        # Pi asks only about a folder with files it would load.
+        (workspace / ".pi").mkdir()
+        (workspace / ".pi" / "settings.json").write_text("{}", encoding="utf-8")
+        run_git_sync(str(workspace), "add", "-A")
+        run_git_sync(str(workspace), "commit", "-q", "-m", "pi")
+        worktree = tmp_path / "worktrees" / "app" / "fix"
+        run_git_sync(str(workspace), "worktree", "add", "-q", "-b", "fix", str(worktree))
+
+        async def trust_of(folder: Path):
+            plan = await spec.prepare(AdHocLaunch(cwd=str(folder)), options)
+            assert plan.trust is not None
+            return plan.trust
+
+        assert (await trust_of(worktree)).is_trusted() is False
+        assert (await trust_of(workspace)).grant() is True
+        assert (await trust_of(worktree)).is_trusted() is True
