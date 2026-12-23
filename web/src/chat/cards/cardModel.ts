@@ -348,6 +348,39 @@ export function fieldLimit(block: TextFieldBlock): number {
   return block.variant === 'longText' ? MAX_LONG_FIELD_VALUE : MAX_FIELD_VALUE;
 }
 
+/**
+ * `next`, an edit of `old`, cut to `limit` code points: what was put in loses
+ * its end, the text around it stays. `caret` is an offset into `next`; the
+ * returned one is the same place in the cut text.
+ */
+export function fitFieldText(
+  old: string,
+  next: string,
+  caret: number,
+  limit: number,
+): { text: string; caret: number } {
+  const from = [...old];
+  const to = [...next];
+  const over = to.length - limit;
+  if (over <= 0) return { text: next, caret };
+  let head = 0;
+  while (head < from.length && from[head] === to[head]) head += 1;
+  let tail = 0;
+  while (tail < from.length && from.at(-1 - tail) === to.at(-1 - tail)) tail += 1;
+  // Among equal characters the edit fits in several places: take the one that ends at the caret.
+  const at = codePoints(next.slice(0, caret));
+  const start = Math.min(head, Math.max(at - (to.length - from.length), from.length - tail));
+  const end = to.length - Math.min(tail, from.length - start);
+  const cut = end - over;
+  const before = to.slice(0, cut);
+  const after = to.slice(end);
+  const kept = [...before, ...after];
+  return {
+    text: kept.join(''),
+    caret: kept.slice(0, Math.min(at, cut) + Math.max(at - end, 0)).join('').length,
+  };
+}
+
 /** The distance between two stops of a Slider. */
 export function sliderStep({ min, max, steps }: SliderBlock): number {
   return steps === undefined ? 1 : (max - min) / steps;

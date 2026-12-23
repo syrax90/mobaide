@@ -432,6 +432,90 @@ describe('RichCardView — taps', () => {
   });
 });
 
+describe('RichCardView — the limit of a field', () => {
+  /** A card with one field, limited to 500 characters as code points. */
+  const renderField = (start: string): { field: HTMLInputElement; press: () => string[] } => {
+    const fake = new FakeSend();
+    renderItem(
+      cardTool(
+        [
+          { id: 'root', component: 'Column', children: ['note', 'go'] },
+          { id: 'note', component: 'TextField', label: 'Note', value: { '@path': '/note' } },
+          { id: 'go', component: 'Button', label: 'Send' },
+        ],
+        '',
+        { note: start },
+      ),
+      fake.send,
+    );
+    return {
+      field: screen.getByRole('textbox', { name: 'Note' }),
+      press: () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+        return fake.sent;
+      },
+    };
+  };
+
+  it('counts an emoji as one character, from a long start value up to the limit', () => {
+    const { field, press } = renderField('😀'.repeat(260));
+
+    fireEvent.change(field, { target: { value: `${'😀'.repeat(260)}!` } });
+    expect(field).toHaveValue(`${'😀'.repeat(260)}!`);
+    fireEvent.change(field, { target: { value: '😀'.repeat(501) } });
+
+    expect(field).toHaveValue('😀'.repeat(500));
+    expect(press()).toEqual([`Send\nNote: ${'😀'.repeat(500)}`]);
+  });
+
+  it('cuts the end of a paste, not the text after it, and leaves the caret between the two', () => {
+    const { field } = renderField('a'.repeat(299) + 'z'.repeat(199));
+
+    // The caret as the browser puts it: after the pasted text.
+    fireEvent.change(field, {
+      target: { value: `${'a'.repeat(299)}😀🎉🚀${'z'.repeat(199)}`, selectionEnd: 299 + 6 },
+    });
+
+    expect(field).toHaveValue(`${'a'.repeat(299)}😀🎉${'z'.repeat(199)}`);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([299 + 4, 299 + 4]);
+  });
+
+  it('keeps the caret in place when a full field of equal characters takes no more', () => {
+    const { field } = renderField('a'.repeat(500));
+
+    fireEvent.change(field, { target: { value: 'a'.repeat(501), selectionEnd: 251 } });
+
+    expect(field).toHaveValue('a'.repeat(500));
+    expect([field.selectionStart, field.selectionEnd]).toEqual([250, 250]);
+  });
+
+  it('leaves the word of an input method alone until its composition ends', () => {
+    const { field, press } = renderField('a'.repeat(499));
+
+    fireEvent.compositionStart(field);
+    fireEvent.input(field, { target: { value: `${'a'.repeat(499)}にほ` }, isComposing: true });
+    expect(field).toHaveValue(`${'a'.repeat(499)}にほ`);
+    fireEvent.compositionEnd(field);
+
+    expect(field).toHaveValue(`${'a'.repeat(499)}に`);
+    expect(press()).toEqual([`Send\nNote: ${'a'.repeat(499)}に`]);
+  });
+
+  it.each([0, 100])('cuts only the composed word after a tap elsewhere in the field, at %i, ends it', (tapped) => {
+    const old = 'a'.repeat(249) + 'z'.repeat(249);
+    const { field } = renderField(old);
+
+    fireEvent.compositionStart(field);
+    fireEvent.input(field, { target: { value: `${old}hello` }, isComposing: true });
+    // The tap moves the caret first; the composition ends after it.
+    field.setSelectionRange(tapped, tapped);
+    fireEvent.compositionEnd(field);
+
+    expect(field).toHaveValue(`${old}he`);
+    expect(field.selectionEnd).toBe(tapped);
+  });
+});
+
 describe('RichCardView — a queued tap', () => {
   function renderQueued(fake: FakeSend, removed: ReadonlySet<string>) {
     const item = fixtureTool('events_card');

@@ -1,10 +1,21 @@
-import { memo, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  memo,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CompositionEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import type { ChatResult } from '../../../chat/chatModel';
 import type { ToolItem } from '../../../chat/chatWire';
 import {
   actionMessage,
   dateTimeValue,
   fieldLimit,
+  fitFieldText,
   sliderStep,
   sliderValue,
   type CardBlock,
@@ -97,13 +108,39 @@ function groupProps(block: CardBlock) {
 }
 
 function FieldView({ block, scope }: { block: TextFieldBlock; scope: CardScope }) {
-  const value = scope.valueOf(block.value);
+  const raw = scope.valueOf(block.value);
+  const value = typeof raw === 'string' ? raw : '';
+  /** The text before the word that an input method composes now. */
+  const composedFrom = useRef<string | null>(null);
+  // Not `maxLength`: it counts UTF-16 units, and the card limits count code points.
+  const takeEdit = (field: HTMLInputElement | HTMLTextAreaElement, old: string) => {
+    const typed = field.value;
+    const fitted = fitFieldText(old, typed, field.selectionEnd ?? typed.length, fieldLimit(block));
+    if (fitted.text !== typed) {
+      // Set here, because React would move the caret to the end.
+      field.value = fitted.text;
+      field.setSelectionRange(fitted.caret, fitted.caret);
+    }
+    scope.setValue(block.value, fitted.text);
+  };
   const shared = {
     className: 'field-input',
-    value: typeof value === 'string' ? value : '',
+    value,
     placeholder: block.placeholder,
-    maxLength: fieldLimit(block),
     disabled: scope.locked,
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      // A cut inside a composition would break its word, so the end of it cuts.
+      if (composedFrom.current === null) takeEdit(event.target, value);
+      else scope.setValue(block.value, event.target.value);
+    },
+    onCompositionStart: () => {
+      composedFrom.current = value;
+    },
+    onCompositionEnd: (event: CompositionEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const old = composedFrom.current ?? value;
+      composedFrom.current = null;
+      takeEdit(event.currentTarget, old);
+    },
     'aria-label': a11yOf(block)?.label,
     'aria-describedby': descriptionId(scope, block),
   };
@@ -112,22 +149,13 @@ function FieldView({ block, scope }: { block: TextFieldBlock; scope: CardScope }
       <label className="card-field">
         <span className="card-field-label">{block.label}</span>
         {block.variant === 'longText' ? (
-          <textarea
-            {...shared}
-            rows={4}
-            onChange={(event) => {
-              scope.setValue(block.value, event.target.value);
-            }}
-          />
+          <textarea {...shared} rows={4} />
         ) : (
           <input
             {...shared}
             type="text"
             // Not `type="number"`: it drops what it cannot read, and the text is sent as typed.
             inputMode={block.variant === 'number' ? 'decimal' : undefined}
-            onChange={(event) => {
-              scope.setValue(block.value, event.target.value);
-            }}
           />
         )}
       </label>
