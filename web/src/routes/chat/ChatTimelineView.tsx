@@ -27,6 +27,8 @@ interface ChatTimelineViewProps {
   /** Offers **Fork from here** on the answers marked `fork_point`; undefined offers none. */
   onFork?: (itemId: string) => void;
   forkDisabled?: boolean;
+  /** The screen shows the access notice, so a chat that is not loaded shows no wait. */
+  accessBlocked?: boolean;
   /** Floats over the timeline: the connection pill. */
   children?: ReactNode;
 }
@@ -37,6 +39,7 @@ export function ChatTimelineView({
   onRestart,
   onFork,
   forkDisabled = false,
+  accessBlocked = false,
   children,
 }: ChatTimelineViewProps) {
   const items = useStore(model.store, (state) => state.timeline.items);
@@ -172,7 +175,10 @@ export function ChatTimelineView({
   }
 
   let body;
-  if (!loaded || (starting && items.length === 0)) {
+  if (accessBlocked && (!loaded || (starting && items.length === 0))) {
+    // Nothing loads without access: the notice above says why.
+    body = null;
+  } else if (!loaded || (starting && items.length === 0)) {
     body = (
       <div className="chat-placeholder">
         <p className="state-loading" role="status">

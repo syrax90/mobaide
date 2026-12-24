@@ -215,6 +215,28 @@ def replace_agent_key(directory: Path) -> KeyPair:
         return key
 
 
+def forget_devices(directory: Path) -> None:
+    """Remove every device and every open pairing code, for an agent that gets a
+    new agent ID.
+
+    The agent key stays, so each device leaves a removal record, as after a
+    single removal: an approval from before cannot enrol it again.
+    """
+    with _locked(directory):
+        try:
+            records, removals = _device_file(directory)
+        except SecureStoreError as exc:
+            if isinstance(exc.__cause__, OSError):
+                raise
+            records, removals = {}, []
+        removals.extend(
+            RemovalRecord(removed_at=_removal_time(None, record), device_key=key)
+            for key, record in records.items()
+        )
+        _write_devices(directory, [], _kept_removals(removals, int(time.time())))
+        _write_private(directory / PAIRING_SECRETS_FILE, {"secrets": []})
+
+
 @dataclass(frozen=True)
 class DeviceRecord:
     """One enrolled device (PROTOCOL.md, "Secure channel device list")."""

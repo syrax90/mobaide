@@ -150,6 +150,7 @@ export const DEVICE_LIST_COPY = {
   strictOnBrowserLosesAccess: 'This browser loses access too.',
   strictOnNoPhone:
     'No phone is enrolled on this computer. With browsers refused, no device can reach it until you run mobaide-agent devices add on the computer.',
+  strictOnPreviewsStop: 'Previews of dev servers stop working for this computer.',
   strictOnNoOthers: 'Every device of your account is on this list.',
   strictOnDevicesLoading: 'Loading the devices of your account…',
   strictOnDevicesFailed: 'Could not read the devices of your account.',

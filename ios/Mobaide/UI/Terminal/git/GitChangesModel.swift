@@ -352,6 +352,18 @@ final class GitChangesModel {
         capabilities = info.gitCapabilities
     }
 
+    /// This device lost access to the computer: also a sheet that a menu item
+    /// asked for must not open when the access returns.
+    func closeSheets() {
+        openCommitOnAppear = false
+        openSyncOnAppear = false
+        openRebaseOnAppear = false
+        commitSheet = nil
+        syncSheet = nil
+        dismissFollowUp()
+        rebaseSheet = nil
+    }
+
     /// The terminal menu's Commit…, once.
     func consumeOpenCommit() {
         guard openCommitOnAppear else { return }

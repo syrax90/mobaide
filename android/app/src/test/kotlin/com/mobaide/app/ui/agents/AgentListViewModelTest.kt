@@ -187,8 +187,6 @@ class AgentListViewModelTest {
         assertFalse(vm.uiState.value.isLoading)
     }
 
-    // ---- QR scan ---------------------------------------------------------------
-
     @Test
     fun onScanResult_clearsIsScannerLaunching_onSuccess() = runTest {
         val fx = newFixture()
@@ -262,8 +260,6 @@ class AgentListViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
-
-    // ---- Removal ---------------------------------------------------------------
 
     private fun Fixture.answerTheUninstallOrder(answer: suspend () -> SecureResponse) =
         coEvery { secureOrders.call(PINNED, "POST", "/api/secure/uninstall") } coAnswers { answer() }

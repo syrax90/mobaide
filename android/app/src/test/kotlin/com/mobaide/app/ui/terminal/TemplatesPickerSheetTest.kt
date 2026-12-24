@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
  * Assertion-only by design: Robolectric's input dispatcher does not deliver
  * Compose-test synthetic clicks into the ModalBottomSheet popup window, but
  * finding and asserting nodes across the popup boundary works (see
- * `AgentListScreenTest` / `AgentCredentialsContentTest` in `ui/agents`).
+ * `AgentListScreenTest` in `ui/agents`).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])

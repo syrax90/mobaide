@@ -110,14 +110,14 @@ def test_a_removed_agent_keeps_its_files_and_waits_until_a_person_pairs_it_again
     agent = spawn_agent("e2e-unlink", extra_env=_FAST_RECONNECT_ENV)
     env_file = env_path_for_prefix(agent.prefix)
     device_list = agent.prefix / "secure_channel" / "devices.json"
-    files, devices = _files(agent.prefix), device_list.read_bytes()
+    files = _files(agent.prefix)
 
     client.delete_agent(agent.agent_id, uninstall=True)
     after_removal = _log_of_an_idle_agent(agent)
     agent.relaunch()
     after_restart = _log_of_an_idle_agent(agent)
     restarted_log = agent.log_text()
-    files_while_idle, devices_while_idle = _files(agent.prefix), device_list.read_bytes()
+    files_while_idle = _files(agent.prefix)
     identity_while_idle = paired_agent_id(env_file.read_text(encoding="utf-8"))
 
     # `mobaide-agent show-qr` ends the wait; the agent then publishes its code.
@@ -134,12 +134,12 @@ def test_a_removed_agent_keeps_its_files_and_waits_until_a_person_pairs_it_again
     assert "A pairing code is ready" not in after_removal + after_restart
     assert "relay.authenticated" not in restarted_log
     assert files <= files_while_idle
-    assert devices_while_idle == devices
     assert identity_while_idle is None
     assert _agent_summary(client, agent.agent_id) is None
     # Paired again through the link alone, as at a computer that no camera sees.
     assert version.status == 200
-    assert device.key.public_key.hex() in device_list.read_text(encoding="utf-8")
+    listed = json.loads(device_list.read_text(encoding="utf-8"))["devices"]
+    assert [d["device_key"] for d in listed] == [device.key.public_key.hex()]
 
 
 _UNLINKED = ([{"type": "agent_uninstall"}], 4001, "Agent removed")

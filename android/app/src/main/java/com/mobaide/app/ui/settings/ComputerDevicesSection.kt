@@ -54,6 +54,8 @@ fun ComputerDevicesSection(
     onConfirmStrictMode: () -> Unit,
     onDismissStrictMode: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The computer can open previews, so strict mode takes something away. */
+    previewsOffered: Boolean = false,
 ) {
     // While the computer still takes plaintext, a removal and the browser switch stop only the encrypted way in.
     val strict = (state.content as? ComputerDevicesContent.Loaded)?.strictMode == true
@@ -154,6 +156,7 @@ fun ComputerDevicesSection(
     state.strictConfirm?.let { confirm ->
         StrictModeDialog(
             confirm = confirm,
+            previewsOffered = previewsOffered,
             onRefuseBrowsersChange = onStrictRefuseBrowsersChange,
             onConfirm = onConfirmStrictMode,
             onDismiss = onDismissStrictMode,
@@ -164,6 +167,7 @@ fun ComputerDevicesSection(
 @Composable
 private fun StrictModeDialog(
     confirm: StrictModeConfirm,
+    previewsOffered: Boolean,
     onRefuseBrowsersChange: (Boolean) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -202,6 +206,7 @@ private fun StrictModeDialog(
                     }
                 }
                 Text(DeviceApprovalCopy.STRICT_OLD_APPS)
+                if (previewsOffered) Text(DeviceApprovalCopy.STRICT_PREVIEWS_STOP)
                 Text(DeviceApprovalCopy.STRICT_OFF_AT_COMPUTER)
                 if (confirm is StrictModeConfirm.Ready) {
                     confirm.refuseBrowsers?.let { refuse ->
@@ -382,5 +387,6 @@ private fun PreviewSection(state: ComputerDevicesUiState) {
         onStrictRefuseBrowsersChange = {},
         onConfirmStrictMode = {},
         onDismissStrictMode = {},
+        previewsOffered = true,
     )
 }

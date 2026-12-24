@@ -105,12 +105,16 @@ struct ChatScreen: View {
     // MARK: - Body
 
     var body: some View {
+        // The block lookup comes last: it reads the keychain.
+        let accessBlocked = !model.isLive && !model.sessionClosed
+            && container.connectedAgentSecureBlock?.hasSessionNotice == true
         ZStack(alignment: .top) {
             VStack(spacing: 0) {
                 ChatTimelineView(
                     model: model,
                     agentLabel: model.state.agent?.displayName ?? kindLabel,
                     focusView: focusView,
+                    accessBlocked: accessBlocked,
                     onFork: { forkRequest = ChatForkRequest(itemId: $0) }
                 )
                     .equatable()
@@ -120,13 +124,10 @@ struct ChatScreen: View {
                 // the request card gives way next (see `dock`).
                 dock.layoutPriority(1)
             }
-            if !model.isLive && !model.sessionClosed {
-                // As on the terminal: the full notice in place of the chip.
-                if container.connectedAgentSecureBlock?.hasSessionNotice == true {
-                    SecureChannelBlockBanner(container: container, only: { $0.hasSessionNotice })
-                } else {
-                    ChatOverlayChip(text: container.reconnectingText())
-                }
+            if accessBlocked {
+                SecureChannelBlockBanner(container: container)
+            } else if !model.isLive && !model.sessionClosed {
+                ChatOverlayChip(text: container.reconnectingText())
             }
             SideDrawer(isOpen: $drawerOpen, dragTranslation: drawerDrag, swipeToClose: !panel.showReorder) {
                 SessionsPanel(

@@ -2,8 +2,8 @@
 
 The relay sends ``agent_uninstall`` after the owner removed this agent from
 their account. Nobody but an enrolled phone or a person at the computer may
-delete the agent, so that message only unlinks it: the relay credentials go,
-every file stays, and the agent waits.
+delete the agent, so that message only unlinks it: the relay credentials and
+the enrolled devices go, every other file stays, and the agent waits.
 
 It must not pair again on its own. An agent without credentials normally asks
 the relay for a pairing code at each start, and the relay could answer its own
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+from ..secure_channel.store import forget_devices, secure_channel_dir
 from ._env_writer import blank_relay_credentials, env_path_for_prefix, parse_env_file
 from .pairing_qr import clear_pending_pairing
 from .updater import InstallLayout
@@ -41,7 +42,8 @@ def allow_pairing(prefix: Path) -> None:
 
 
 def erase_link(prefix: Path, agent_id: str) -> bool:
-    """Mark ``prefix`` as unlinked and erase the credentials of ``agent_id``.
+    """Mark ``prefix`` as unlinked, and erase the credentials of ``agent_id``
+    and the enrolled devices.
 
     False, with nothing written, when there is no env file or it holds the
     credentials of another agent. A ``re-pair`` whose restart failed leaves
@@ -52,11 +54,12 @@ def erase_link(prefix: Path, agent_id: str) -> bool:
         return False
     if parse_env_file(env_file).get("RELAY_AGENT_ID", "").strip() not in ("", agent_id):
         return False
-    # The marker first: after a crash between the two the agent dials the relay
-    # once more and gets the same answer.
+    # The credentials last: after a crash or an error before that, the agent
+    # dials the relay once more and gets the same answer.
     marker = prefix / UNLINKED_MARKER
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
+    forget_devices(secure_channel_dir(prefix))
     blank_relay_credentials(env_file, clear_agent_id=True)
     clear_pending_pairing(InstallLayout(prefix=prefix))
     return True

@@ -35,6 +35,7 @@ import {
 } from '../../securechannel/encryptionCopy';
 import { isBlockingEncryption, useAgentEncryption } from '../../securechannel/encryptionState';
 import { AgentEncryptionDetails, useApprovalDialog } from './AgentEncryption';
+import { usePreviewsSettingCapability } from './useKeepAwake';
 
 /** The agent answered the setting itself: not a `5xx`, and not no answer. */
 function reachedAgent(error: unknown): boolean {
@@ -176,6 +177,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
     meta: { silent: true },
   });
 
+  const hasPreviews = usePreviewsSettingCapability(agent.agentId).data === true;
   // Only while this computer allows browsers.
   const offerRefuseBrowsers = list.data?.refuseBrowsers === false;
   // With no phone on the list and browsers refused, no device reaches the computer.
@@ -448,6 +450,7 @@ export function AgentDevicesDialog({ agent, onClose }: { agent: Agent; onClose: 
         >
           <h2 id={`${titleId}-strict`}>{DEVICE_LIST_COPY.strictOnTitle}</h2>
           <p>{strictOnBody(agent.name)}</p>
+          {hasPreviews && <p>{DEVICE_LIST_COPY.strictOnPreviewsStop}</p>}
           {accountDevices.isPending ? (
             <p className="page-note state-loading" role="status">
               {DEVICE_LIST_COPY.strictOnDevicesLoading}

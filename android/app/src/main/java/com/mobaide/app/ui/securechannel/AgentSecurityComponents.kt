@@ -551,12 +551,10 @@ fun SecureChannelNotice(
 fun SecureChannelNoticeSection(
     modifier: Modifier = Modifier,
     onGetApproval: (() -> Unit)? = null,
-    /** The states that this place shows; the others show nothing here. */
-    shows: (AgentSecurityState) -> Boolean = { true },
     viewModel: AgentSecurityViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val security = uiState.security?.takeIf(shows)
+    val security = uiState.security
     AgentSecurityHost(
         uiState = uiState,
         canScan = security?.isBlocking == true,

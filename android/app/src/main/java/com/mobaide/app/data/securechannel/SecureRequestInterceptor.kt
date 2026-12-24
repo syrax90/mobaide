@@ -61,13 +61,9 @@ internal sealed interface AgentRoute {
 
 /**
  * Answers the agent API calls from the agent's request channel, so that none
- * of them reaches the network as an HTTP request: `/proxy/{agent_id}/api/…` is
- * only the internal address of a call. When the secure channel cannot open
- * (this device is not enrolled, the keys cannot be read, no valid account, a
- * route that does not parse), the answer is 503 with a text for the user.
- *
- * It sits after the interceptor that adds the agent token: the token of the
- * call opens the request channel, and a 401 from here makes that interceptor
+ * of them reaches the network as an HTTP request. When the channel cannot
+ * open, the answer is 503 with a text for the user. It sits after the
+ * interceptor that adds the agent token: a 401 from here makes that one
  * refresh the token and call again.
  */
 class SecureRequestInterceptor(

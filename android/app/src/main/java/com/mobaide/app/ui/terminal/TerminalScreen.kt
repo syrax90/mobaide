@@ -37,9 +37,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberDrawerState
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
 import com.mobaide.app.ui.securechannel.OnAccessRestored
-import com.mobaide.app.ui.securechannel.reconnectingText
-import com.mobaide.app.ui.securechannel.sessionNoticeShows
 import com.mobaide.app.ui.theme.pixel
 import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
@@ -685,12 +684,12 @@ private fun JumpToBottomFab(
 }
 
 @Composable
-private fun ConnectionOverlay(state: ConnectionState, notice: @Composable () -> Unit = {}) {
+internal fun ConnectionOverlay(state: ConnectionState, notice: @Composable () -> Unit = {}) {
     // Composed while live too: the dialogs of an enrolment that the notice
     // started must outlive the reconnect that the new pin starts. The notice
     // draws nothing then, and the pill is not drawn.
     val label = when (state) {
-        ConnectionState.Reconnecting -> reconnectingText()
+        ConnectionState.Reconnecting -> "Reconnecting…"
         ConnectionState.ReplayingBuffer -> "Replaying buffer\u2026"
         // Rarely on screen: returning to the terminal resumes the stream in the
         // same pass that recomposes this. It exists so the state is honest for
@@ -708,7 +707,7 @@ private fun ConnectionOverlay(state: ConnectionState, notice: @Composable () -> 
     ) {
         // Floats over the always-dark terminal grid, so it hardcodes the dark
         // tokens instead of following the app theme.
-        if (label != null && !sessionNoticeShows()) {
+        if (label != null && LocalSecureChannelBlock.current == null) {
             Box(
                 modifier = Modifier
                     .background(PxDarkSurface)

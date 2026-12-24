@@ -10,7 +10,15 @@ import {
   type RenderResult,
 } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 'react-router';
+import {
+  MemoryRouter,
+  Route,
+  RouterProvider,
+  Routes,
+  createMemoryRouter,
+  useNavigate,
+  type NavigateFunction,
+} from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PromptTemplate } from '../../api/templateRepository';
 import { recordingClipboard, refusingClipboard } from '../../test/clipboardStub';
@@ -255,16 +263,13 @@ const toastMessage = (): string | undefined =>
   useToastStore.getState().toasts[0]?.message;
 
 function renderTerminal({ strict = false }: { strict?: boolean } = {}): RenderResult {
+  const router = createMemoryRouter(
+    [{ path: '/agents/:agentId/sessions/:sessionId', element: <TerminalScreen /> }],
+    { initialEntries: ['/agents/a1/sessions/s1'] },
+  );
   const subject = (
     <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={['/agents/a1/sessions/s1']}>
-        <Routes>
-          <Route
-            path="/agents/:agentId/sessions/:sessionId"
-            element={<TerminalScreen />}
-          />
-        </Routes>
-      </MemoryRouter>
+      <RouterProvider router={router} />
     </QueryClientProvider>
   );
   return render(strict ? <StrictMode>{subject}</StrictMode> : subject);
@@ -1247,9 +1252,9 @@ describe('TerminalScreen sessions panel', () => {
   });
 });
 
-describe('TerminalScreen of a computer that this browser is not enrolled with', () => {
+describe('TerminalScreen of a computer that this browser has no access to', () => {
   afterEach(() => {
-    useSecureChannelStore.setState({ keys: 'loading', pinned: new Map() });
+    useSecureChannelStore.setState(useSecureChannelStore.getInitialState(), true);
   });
 
   it('shows the two ways in, the approval first, in place of the connection chip', async () => {
@@ -1264,6 +1269,23 @@ describe('TerminalScreen of a computer that this browser is not enrolled with', 
     const secure = within(notice).getByRole('link', { name: 'Secure this computer' });
     expect(approve.compareDocumentPosition(secure)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(screen.queryByText('Reconnecting…')).toBeNull();
+  });
+
+  it('shows the ways in too when the computer removes this browser under an open session', async () => {
+    useSecureChannelStore.setState({ keys: 'ready', pinned: new Map([['a1', 'fingerprint']]) });
+    acquireTerminal('a1', 's1');
+    renderTerminal();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    act(() => {
+      useSecureChannelStore.setState({ notEnrolled: new Set(['a1']) });
+    });
+
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent('This device was removed from this computer.');
+    expect(notice).toHaveTextContent('mobaide-agent devices add');
+    expect(within(notice).getByRole('button', { name: 'Approve from another device' })).toBeEnabled();
+    expect(within(notice).getByRole('link', { name: 'Secure this computer' })).toBeInTheDocument();
   });
 
   it('keeps the approval dialog open when the approval pins the computer', async () => {

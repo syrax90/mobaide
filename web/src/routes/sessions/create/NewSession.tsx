@@ -224,10 +224,16 @@ export function NewSession() {
     enabled: resolvedAgentId !== '',
     ...wsBackedQueryOptions,
   });
-  // The secure channel refused the call: a Retry cannot help, the reason can.
   const block = useAgentBlock(resolvedAgentId);
   // Outside the block notice: an approval pins the computer and the notice goes.
   const approval = useApprovalDialog();
+  const blocked = block !== null;
+  // The notice says why a launch failed. The picker is modal and would hide it.
+  useEffect(() => {
+    if (!blocked) return;
+    setError(null);
+    setResumeOpen(false);
+  }, [blocked, error]);
 
   // Fetched with the first step, so the mode step already has it; the user
   // channel keeps it fresh after that (`session_mode_order.updated`).
@@ -988,17 +994,17 @@ export function NewSession() {
         ))}
       </ol>
 
-      {workspaces.isPending ? (
+      {block !== null ? (
+        // In place of the step: a blocked computer starts no session. The
+        // choices made so far stay in `state` and in the URL.
+        <AgentBlockNotice block={block} onApproveFromOtherDevice={approval.open} />
+      ) : workspaces.isPending ? (
         <p className="page-note state-loading">Loading workspaces…</p>
       ) : workspaces.isError ? (
-        block !== null ? (
-          <AgentBlockNotice block={block} onApproveFromOtherDevice={approval.open} />
-        ) : (
-          <ErrorState
-            message="Failed to load workspaces."
-            onRetry={() => void workspaces.refetch()}
-          />
-        )
+        <ErrorState
+          message="Failed to load workspaces."
+          onRetry={() => void workspaces.refetch()}
+        />
       ) : location.step === 'workspace' ? (
         <WorkspaceStep
           agentId={resolvedAgentId}

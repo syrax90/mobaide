@@ -619,10 +619,8 @@ private struct TerminalScreenContent: View {
         case .live:
             EmptyView()
         case .reconnecting:
-            // A computer that this device has no access to gets the full
-            // notice in place of the chip, whose text is its first line.
             if let appContainer, appContainer.connectedAgentSecureBlock?.hasSessionNotice == true {
-                SecureChannelBlockBanner(container: appContainer, only: { $0.hasSessionNotice })
+                SecureChannelBlockBanner(container: appContainer)
             } else {
                 overlayChip(appContainer?.reconnectingText() ?? "Reconnecting…")
             }

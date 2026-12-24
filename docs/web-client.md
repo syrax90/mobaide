@@ -675,7 +675,7 @@ keeps its agent ID, then opens `/pair`.
 
 ### Secure channel
 
-Every agent connection and agent API call goes through the secure channel. A browser without a pinned key for a computer is not enrolled there: it opens nothing, and each screen that needs the computer shows the two ways in (an approval from a phone, or `mobaide-agent devices add`). `/proxy/{agentId}` is only the internal base address of the typed client. PROTOCOL.md "proto-v9" and "proto-v8" are the contract.
+Every agent connection and agent API call goes through the secure channel. A browser without a pinned key for a computer is not enrolled there: it opens nothing, and each screen that needs the computer, also an open session and the New session wizard, shows the two ways in (an approval from a phone, or `mobaide-agent devices add`). A removed browser and every other blocked state get the same notice with their reason; only a waiting approval keeps its short line. `/proxy/{agentId}` is only the internal base address of the typed client. PROTOCOL.md "proto-v9" and "proto-v8" are the contract.
 
 | Module | Role |
 |---|---|
@@ -1037,7 +1037,8 @@ With `capabilities.git.conflicts` a conflict row opens `GitConflictPane.tsx` in
 the diff pane's place: a whole-file `<textarea wrap="off">` editor naming the two
 sides by label and role (never "ours"/"theirs"), a conflicts-left counter with
 Next conflict, Apply & mark resolved (Ctrl/⌘+Enter) and Save draft, and an
-unsaved-edits guard on every way out (`useUnloadGuard` covers tab close). A file
+unsaved-edits guard on every way out: the router's `useBlocker` asks once for a
+link, the top navigation and browser Back, and `useUnloadGuard` covers tab close. A file
 resolved this way lists in a *Resolved* section with a confirmed *Restore
 conflict…*. `queryKeys.sessionGitConflict` deliberately sits outside the
 `session-git` prefix so neither `git.changed` nor the reconnect sweep re-reads

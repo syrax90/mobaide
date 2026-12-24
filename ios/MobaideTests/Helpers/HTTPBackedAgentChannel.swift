@@ -4,8 +4,7 @@ import Foundation
 /// The request channel of an agent for tests that script the agent's answers
 /// with `StubURLProtocol`: each call that `AgentAPI` puts on the channel becomes
 /// one HTTP request with the same method, path, query and body, and the access
-/// token as its Bearer. The app itself sends no agent call over HTTP;
-/// `AgentAPISecureRouteTests` covers that.
+/// token as its Bearer.
 struct HTTPBackedAgentChannel: AgentRequestSecuring {
     let client: HTTPClient
     /// Calls to this agent go to `{relay}{path}`, with no `/proxy/{agent_id}`.

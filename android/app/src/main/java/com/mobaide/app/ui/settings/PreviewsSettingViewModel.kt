@@ -26,6 +26,8 @@ data class PreviewsSettingUiState(
     /** The value being saved: the box shows it until the agent answers. */
     val saving: Boolean? = null,
     val saveFailed: Boolean = false,
+    /** The agent list says that the computer is in strict mode: previews are off whatever [allowed] is. */
+    val strict: Boolean = false,
 )
 
 /**
@@ -45,24 +47,25 @@ class PreviewsSettingViewModel @Inject constructor(
     private val saveFailed = MutableStateFlow(false)
     private var probe: Job? = null
 
-    private val agentName = agentRepository.observeAgents().map { agents ->
-        agents.firstOrNull { it.agent_id == agentKey }?.name ?: DEFAULT_AGENT_NAME
+    private val agent = agentRepository.observeAgents().map { agents ->
+        agents.firstOrNull { it.agent_id == agentKey }
     }
 
     val uiState: StateFlow<PreviewsSettingUiState> = combine(
         supported,
         repository.settings,
-        agentName,
+        agent,
         saving,
         saveFailed,
-    ) { isSupported, settings, name, pending, failed ->
+    ) { isSupported, settings, computer, pending, failed ->
         val previews = settings?.previews
         PreviewsSettingUiState(
-            agentName = name,
+            agentName = computer?.name ?: DEFAULT_AGENT_NAME,
             visible = isSupported && previews != null,
             allowed = previews?.allowed == true,
             saving = pending,
             saveFailed = failed,
+            strict = computer?.strict_mode == true,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PreviewsSettingUiState())
 

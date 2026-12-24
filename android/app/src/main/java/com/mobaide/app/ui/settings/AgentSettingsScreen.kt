@@ -149,6 +149,7 @@ fun AgentSettingsScreen(
                     onStrictRefuseBrowsersChange = devicesViewModel::setStrictRefuseBrowsers,
                     onConfirmStrictMode = devicesViewModel::confirmStrictMode,
                     onDismissStrictMode = devicesViewModel::dismissStrictMode,
+                    previewsOffered = previewsState.visible,
                 )
                 HorizontalDivider(thickness = 2.dp)
             }

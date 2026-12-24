@@ -462,6 +462,25 @@ class GitConflictViewModelTest {
     }
 
     @Test
+    fun aLateFirstLoad_doesNotReplaceTheDraft_onceARetryFilledTheEditor() = runTest {
+        val first = CompletableDeferred<GitConflictResponse>()
+        val repo = mockk<GitRepository>(relaxed = true)
+        coEvery { repo.sessionConflict("s1", path) } coAnswers { first.await() } andThen conflict()
+        val vm = newViewModel(repo)
+        vm.retry()
+        runCurrent()
+        type(vm, "mine\n")
+
+        first.complete(conflict())
+        runCurrent()
+        vm.retry()
+        runCurrent()
+
+        assertEquals("mine\n", vm.editor.text.toString())
+        assertTrue(ready(vm).dirty)
+    }
+
+    @Test
     fun aFileResolvedBeforeItCouldBeRead_closesWithTheReason() = runTest {
         val repo = mockk<GitRepository>(relaxed = true)
         coEvery { repo.sessionConflict("s1", path) } throws

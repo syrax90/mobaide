@@ -200,8 +200,6 @@ class CreateSessionViewModelTest {
             SavedStateHandle(mapOf(CreateSessionViewModel.ARG_WORKSPACE to deepWorkspace)),
         )
 
-    // ---- A workspace list that cannot load ----------------------------------
-
     @Test
     fun aListThatThisDeviceMayNotRead_showsNoError_becauseTheNoticeSaysWhy() = runTest {
         val fx = newFixture(initialWorkspaces = emptyList())

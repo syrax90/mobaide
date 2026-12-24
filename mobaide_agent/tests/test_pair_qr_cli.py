@@ -45,6 +45,7 @@ from mobaide.agent.unlink import erase_link, is_unlinked
 from mobaide.agent.updater import InstallLayout
 from mobaide.secure_channel.store import (
     AGENT_KEY_FILE,
+    DeviceList,
     SecureSettings,
     consume_pairing_secret,
     load_agent_key,
@@ -859,6 +860,26 @@ class TestRunRePair:
                 assert line == "RELAY_AGENT_TOKEN="
         # Relay URL is preserved — only the agent identity is dropped.
         assert "RELAY_SERVER_URL=wss://relay.test" in env_text
+
+    @pytest.mark.parametrize(("fresh", "kept"), [(False, 1), (True, 0)])
+    def test_only_a_new_agent_identity_drops_the_enrolled_devices(
+        self, tmp_path, fresh, kept
+    ):
+        _seed_env(
+            tmp_path,
+            RELAY_SERVER_URL="wss://relay.test",
+            RELAY_AGENT_ID="prior-agent",
+            RELAY_AGENT_TOKEN="prior-token",
+        )
+        devices = DeviceList(secure_channel_dir(tmp_path))
+        devices.enrol(
+            device_key="ab" * 32, name="Pixel 9", platform="android",
+            device_id="0f8fad5b-d9cb-469f-a165-70867728950e",
+        )
+
+        assert _run_re_pair(_ns(prefix=str(tmp_path), no_restart=True, fresh=fresh)) == 0
+
+        assert len(devices.all()) == kept
 
     def test_clears_pending_pairing_file(self, tmp_path):
         # Any cached pending nonce is dropped — the next show-qr must

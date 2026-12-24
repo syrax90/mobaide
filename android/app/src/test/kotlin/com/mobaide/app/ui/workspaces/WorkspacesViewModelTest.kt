@@ -1179,8 +1179,6 @@ class WorkspacesViewModelTest {
         assertEquals(listOf("alpha"), f.vm.uiState.value.workspaces.map { it.name })
     }
 
-    // --- a list that cannot load ---
-
     @Test
     fun aListThatThisDeviceMayNotRead_postsNoMessage_becauseTheNoticeSaysWhy() = runTest {
         val f = newFixture(

@@ -279,8 +279,8 @@ export function AgentEncryptionDetails({
 }
 
 /**
- * Above the sessions of a computer: why this browser cannot reach it and what
- * to do, in place of the connection error that the list would show. An
+ * Above the sessions or the git changes of a computer: why this browser cannot
+ * reach it and what to do, in place of the connection error of the list. An
  * encrypted computer shows nothing here.
  */
 export function AgentSecurityNotice({ agent }: { agent: EncryptionSubject }) {
@@ -308,7 +308,7 @@ function SecurityNoticeBody({
 
 export interface AgentBlock {
   message: string;
-  /** The next step is a new code from `mobaide-agent devices add`. */
+  /** The next step is an approval or a new code from `mobaide-agent devices add`. */
   needsCode: boolean;
   /** A line under the message. */
   detail?: string;
@@ -316,21 +316,16 @@ export interface AgentBlock {
   browsersRefused?: boolean;
   /** This browser is not enrolled with the computer: show the two ways in. */
   notEnrolled?: boolean;
-  /** Nothing of the computer can show: an open session gets the whole notice, not only a line. */
-  noAccess?: boolean;
-  /** The computer refused the approval: offer a new approval next to the code. */
-  approvalRefused?: boolean;
+  /** The computer does not list this browser: show the steps of a new code. */
+  codeSteps?: boolean;
   /** This device holds an approval and brings it itself: a wait, not an error. */
   waiting?: boolean;
   /** Present when trying again can help without a step at the computer. */
   retry?: () => void;
 }
 
-/**
- * The blocking state of a computer, for a screen that shows a connection
- * error of it. `null` when the secure channel does not block the connection.
- */
-export function useAgentBlock(agentId: string): AgentBlock | null {
+/** The encryption subject of a computer that a screen knows only by its ID. */
+export function useEncryptionSubject(agentId: string): EncryptionSubject {
   // The shared list. A screen that was opened by its address has none yet.
   const agents = useQuery({
     queryKey: queryKeys.agents(),
@@ -338,13 +333,21 @@ export function useAgentBlock(agentId: string): AgentBlock | null {
     ...wsBackedQueryOptions,
   });
   const row = agents.data?.find((agent) => agent.agentId === agentId);
-  const state = useAgentEncryption({
+  return {
     agentId,
     // A handshake fails only when the agent's tunnel is up, so an unknown
     // state counts as online.
     online: row?.online ?? true,
     agentProtocolVersion: row?.agentProtocolVersion ?? null,
-  });
+  };
+}
+
+/**
+ * The blocking state of a computer, for a screen that shows a connection
+ * error of it. `null` when the secure channel does not block the connection.
+ */
+export function useAgentBlock(agentId: string): AgentBlock | null {
+  const state = useAgentEncryption(useEncryptionSubject(agentId));
   if (!isBlockingEncryption(state)) return null;
   const message = encryptionLine(state) ?? '';
   if (state.kind === 'keysUnreadable') {
@@ -359,9 +362,8 @@ export function useAgentBlock(agentId: string): AgentBlock | null {
   }
   if (state.kind === 'browsersRefused') return { message, needsCode: false, browsersRefused: true };
   if (state.kind === 'notEnrolled') {
-    return { message, needsCode: true, notEnrolled: true, noAccess: true };
+    return { message, needsCode: true, notEnrolled: true };
   }
-  if (state.kind === 'updateComputer') return { message, needsCode: false, noAccess: true };
   if (state.kind === 'approvalPending') {
     return { message, needsCode: true, detail: approvalPendingDetail(state.approverName) };
   }
@@ -370,14 +372,21 @@ export function useAgentBlock(agentId: string): AgentBlock | null {
     return { message, needsCode: true, detail: approvalNeedsUpdateDetail(state.approverName) };
   }
   if (state.kind === 'approvalRefused') {
-    return {
-      message,
-      needsCode: true,
-      detail: ENCRYPTION_COPY.approvalRefusedDetail,
-      approvalRefused: true,
-    };
+    return { message, needsCode: true, detail: ENCRYPTION_COPY.approvalRefusedDetail };
+  }
+  if (state.kind === 'removed' || state.kind === 'otherAccount') {
+    return { message, needsCode: true, codeSteps: true };
   }
   return { message, needsCode: needsSecureAction(state) };
+}
+
+/**
+ * The notice of an open session whose connection is down: every state that
+ * waits for the user. A held approval connects by itself, so it stays a line
+ * over the session.
+ */
+export function openSessionBlock(block: AgentBlock | null): AgentBlock | null {
+  return block?.waiting === true ? null : block;
 }
 
 /**
@@ -406,22 +415,15 @@ export function AgentBlockNotice({
       {block.detail !== undefined && <p>{block.detail}</p>}
       {block.browsersRefused === true && <BrowsersRefusedSteps />}
       {block.notEnrolled === true && <NotEnrolledSteps />}
-      {block.notEnrolled === true || block.approvalRefused === true ? (
+      {block.codeSteps === true && <SecureSteps />}
+      {block.needsCode && (
         <div className="button-row">
           <ApproveFromOtherDeviceButton
             primary={block.notEnrolled === true}
             onClick={onApproveFromOtherDevice}
           />
-          <Link className="button" to={SECURE_PATH}>
-            {ENCRYPTION_COPY.secureAction}
-          </Link>
+          <SecureAction />
         </div>
-      ) : (
-        block.needsCode && (
-          <Link className="button" to={SECURE_PATH}>
-            {ENCRYPTION_COPY.secureAction}
-          </Link>
-        )
       )}
       {retry !== undefined && (
         <button type="button" className="button" onClick={retry}>

@@ -38,9 +38,13 @@ enum SecureChannelState: Equatable, Sendable {
         return true
     }
 
-    /// A session screen shows the full notice for these states: the computer
-    /// cannot serve this device. The other blocks keep the chip alone.
-    var hasSessionNotice: Bool { self == .notEnrolled || self == .updateComputer }
+    /// An open session shows the full notice, with the ways in, in place of the
+    /// chip. An approval on its way connects by itself, so its line on the chip
+    /// is enough.
+    var hasSessionNotice: Bool {
+        if case .approvalCarried = self { return false }
+        return isBlocking
+    }
 
     /// The user can fix this state with a code from `mobaide-agent devices add`.
     var offersEnrolment: Bool {
@@ -237,6 +241,9 @@ final class SecureChannelStatus {
     /// Set while a flow that gives this device access is open over the screen
     /// that asked for it (`SecureAccessHost`).
     private(set) var accessRequest: AccessRequest?
+    /// A full-screen cover runs these flows itself: no screen below it can open
+    /// a sheet over it.
+    var coverHostsAccess = false
 
     enum AccessRequest: Equatable {
         /// "Approve from another device": this device's approval code.

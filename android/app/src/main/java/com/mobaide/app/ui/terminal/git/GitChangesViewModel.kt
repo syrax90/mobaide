@@ -301,6 +301,12 @@ class GitChangesViewModel @Inject constructor(
         loadCapabilities()
     }
 
+    /** Asks again for what the computer refused during a block; an open commit sheet keeps its text. */
+    fun onAccessRestored() {
+        refresh()
+        if (_commitSheet.value?.context is CommitContextState.Failed) loadCommitContext()
+    }
+
     fun onEntryClick(entry: GitStatusEntry) {
         val ready = uiState.value as? GitChangesUiState.Ready
         if (ready != null && ready.inSelectionMode) {
@@ -409,6 +415,10 @@ class GitChangesViewModel @Inject constructor(
 
     fun openCommit() {
         _commitSheet.value = CommitSheetState()
+        loadCommitContext()
+    }
+
+    private fun loadCommitContext() {
         viewModelScope.launch {
             val context = try {
                 val response = gitRepository.sessionCommitContext(sessionId)

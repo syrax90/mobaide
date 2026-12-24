@@ -27,6 +27,7 @@ import com.mobaide.app.ui.theme.MobaideTheme
 
 const val PREVIEWS_SETTING_CHECKBOX_TAG = "previews_setting_checkbox"
 const val PREVIEWS_SETTING_ERROR_TAG = "previews_setting_error"
+const val PREVIEWS_SETTING_STRICT_TAG = "previews_setting_strict"
 
 /** "Allow previews": a checkbox row, the whole row one target. Web `AgentSettingsDialog` mirrors it. */
 @Composable
@@ -67,17 +68,23 @@ fun PreviewsSettingSection(
                 )
             }
         }
+        if (state.strict) Note(PreviewCopy.STRICT, PREVIEWS_SETTING_STRICT_TAG)
         if (state.saveFailed) {
-            Text(
-                text = PreviewCopy.allowSaveFailed(state.agentName),
-                modifier = Modifier
-                    .semantics { liveRegion = LiveRegionMode.Polite }
-                    .testTag(PREVIEWS_SETTING_ERROR_TAG),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
+            Note(PreviewCopy.allowSaveFailed(state.agentName), PREVIEWS_SETTING_ERROR_TAG, error = true)
         }
     }
+}
+
+@Composable
+private fun Note(text: String, tag: String, error: Boolean = false) {
+    Text(
+        text = text,
+        modifier = Modifier
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .testTag(tag),
+        style = MaterialTheme.typography.bodySmall,
+        color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 private val previewState = PreviewsSettingUiState(agentName = "MacBook", visible = true, allowed = true)
@@ -92,6 +99,6 @@ private fun PreviewsSettingSectionPreviewLight() {
 @Composable
 private fun PreviewsSettingSectionPreviewDark() {
     MobaideTheme(darkTheme = true) {
-        PreviewsSettingSection(previewState.copy(saveFailed = true), onAllowedChange = {})
+        PreviewsSettingSection(previewState.copy(strict = true, saveFailed = true), onAllowedChange = {})
     }
 }

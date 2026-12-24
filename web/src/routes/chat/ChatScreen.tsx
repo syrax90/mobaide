@@ -22,7 +22,12 @@ import { sessionDialogLabel, sessionKindLabel, worktreeInUse } from '../sessions
 import { terminalPath } from '../sessions/terminalPath';
 import { StopSessionDialog } from '../sessions/StopSessionDialog';
 import { useStopSession } from '../sessions/useStopSession';
-import { AgentBlockNotice, useAgentBlock, useApprovalDialog } from '../agents/AgentEncryption';
+import {
+  AgentBlockNotice,
+  openSessionBlock,
+  useAgentBlock,
+  useApprovalDialog,
+} from '../agents/AgentEncryption';
 import { ConnectionOverlay } from '../terminal/ConnectionOverlay';
 import { useSessionGitMenu } from '../terminal/git/useSessionGitMenu';
 import { useSessionGone } from '../terminal/useSessionGone';
@@ -443,7 +448,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
 
   // A computer that this browser has no access to gets the full notice, as
   // above the session list, instead of the chip.
-  const accessBlock = !closed && !live && block?.noAccess === true ? block : null;
+  const accessBlock = !closed && !live ? openSessionBlock(block) : null;
   const overlay =
     closed || live || accessBlock !== null
       ? null
@@ -527,6 +532,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             onRestart={restart}
             onFork={state.fork.at_answer && !closed ? requestFork : undefined}
             forkDisabled={!canFork}
+            accessBlocked={accessBlock !== null}
           >
             <ConnectionOverlay
               message={overlay}

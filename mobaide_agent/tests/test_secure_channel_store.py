@@ -24,6 +24,7 @@ from mobaide.secure_channel.store import (
     SecureStoreError,
     consume_pairing_secret,
     device_json,
+    forget_devices,
     load_agent_key,
     load_or_create_agent_key,
     new_pairing_secret,
@@ -208,6 +209,27 @@ class TestDeviceList:
         _enrol(devices, first, name="Again")
 
         assert devices.keys() == {first, second}
+
+    def test_a_forgotten_device_needs_a_new_approval_or_a_new_code(self, tmp_path):
+        now = int(time.time())
+        approved, removed_before, paired = _device_key(), _device_key(), _device_key()
+        devices = DeviceList(tmp_path)
+        # The clock of the approving device is ahead of the computer.
+        _approve(devices, approved, now + 300)
+        _enrol(devices, paired)
+        _approve(devices, removed_before, now)
+        devices.remove(removed_before)
+
+        forget_devices(tmp_path)
+
+        assert devices.all() == []
+        for device_key, ordered_at in (
+            (approved, now + 300), (removed_before, now), (paired, now),
+        ):
+            with pytest.raises(DeviceRemovedLater):
+                _approve(devices, device_key, ordered_at)
+        assert _approve(devices, approved, now + 301)[1] is True
+        assert _enrol(devices, paired).device_key == paired
 
     def test_the_time_of_an_approval_stays_in_the_file_and_out_of_the_device_list_api(
         self, tmp_path

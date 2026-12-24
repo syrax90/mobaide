@@ -1,9 +1,10 @@
 """An agent that the relay removed from its account (``mobaide.agent.unlink``
-and its wiring in ``app.py``): it erases its credentials, keeps every file and
-stays idle, also after a restart, until a person at the computer pairs it."""
+and its wiring in ``app.py``): it erases its credentials and its device list,
+keeps every other file and stays idle, also after a restart, until a person at the computer pairs it."""
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +28,12 @@ from mobaide.agent.pairing_ws import PairingClaim
 from mobaide.agent.updater import InstallLayout
 from mobaide.core.models import SessionConfig
 from mobaide.relay.config import RelayConfig
+from mobaide.secure_channel.store import (
+    DeviceList,
+    consume_pairing_secret,
+    new_pairing_secret,
+    secure_channel_dir,
+)
 
 _RELAY_URL = "wss://relay.example.com"
 _WAIT = 5.0
@@ -56,6 +63,20 @@ def _credentials(prefix: Path) -> tuple[str, str]:
 
 
 class TestEraseLink:
+    def test_the_enrolled_devices_and_their_open_codes_go(self, prefix):
+        directory = secure_channel_dir(prefix)
+        devices = DeviceList(directory)
+        devices.enrol(
+            device_key="ab" * 32, name="Pixel 9", platform="android",
+            device_id="0f8fad5b-d9cb-469f-a165-70867728950e",
+        )
+        secret = new_pairing_secret(directory, expires_at_unix=int(time.time()) + 600)
+
+        unlink.erase_link(prefix, "agent-1")
+
+        assert devices.all() == []
+        assert consume_pairing_secret(directory, secret.hex()) is False
+
     def test_only_the_credentials_and_the_pending_pairing_go(self, prefix):
         pending = pending_pairing_path(InstallLayout(prefix=prefix))
         pending.parent.mkdir(parents=True)
@@ -227,6 +248,22 @@ class TestUnlinkedAgent:
             ("agent-1", "token-1"), ("agent-2", "token-2"),
         ]
         assert relay_clients[1].config.server_url == _RELAY_URL
+
+    async def test_the_next_account_gets_no_preview_of_the_last_one(
+        self, prefix, relay_clients, monitors
+    ):
+        dev_server = await asyncio.start_server(lambda _r, w: w.close(), "127.0.0.1", 0)
+        app = _app(prefix)
+        async with dev_server, app.router.lifespan_context(app):
+            app.state.secure_channel.settings.set_strict_mode(False)
+            previews = app.state.previews
+            previews.set_relay_supported(True)
+            await previews.create(dev_server.sockets[0].getsockname()[1], None)
+
+            await relay_clients[0].unlinked()
+            previews.set_relay_supported(True)
+
+            assert previews.relay_grants() == []
 
     async def test_it_stays_idle_after_a_restart(
         self, prefix, relay_clients, monitors, capsys

@@ -376,6 +376,8 @@ final class GitScreenModel {
                 ))
                 return
             }
+            // nil: the sheet closed when this device lost access.
+            guard newBranch != nil else { return }
             newBranch = NewBranchSheetState(
                 error: GitItemDisplay.createBranchErrorCopy(SessionGitError.map(error), name: trimmed)
             )

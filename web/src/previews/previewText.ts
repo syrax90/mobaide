@@ -18,7 +18,7 @@ export const PREVIEW_TEXT = {
   stop: 'Stop',
   note: 'Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them.',
   outdated: 'Update Mobaide on the computer to use previews.',
-  strict: 'Previews are off while this computer is in strict mode.',
+  strict: 'Previews are off while Encrypted devices only is on for this computer.',
   off: 'Previews are turned off for this computer.',
   offAction: 'Agent settings',
   relayUnsupported: 'This server does not offer previews.',

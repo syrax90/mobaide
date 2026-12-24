@@ -125,7 +125,7 @@ private struct GitContent: View {
             .onChange(of: model.hasDeletableItems) { _, newValue in
                 if !newValue { editMode = .inactive }
             }
-            .secureChannelGate(container, title: "Git")
+            .secureChannelGate(container, title: "Git", closeSheets: { model.newBranch = nil })
     }
 
     private var busyAlerts: BusyAlerts {

@@ -22,7 +22,7 @@ object PreviewCopy {
     const val NOTE =
         "Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them."
     const val OUTDATED = "Update Mobaide on the computer to use previews."
-    const val STRICT = "Previews are off while this computer is in strict mode."
+    const val STRICT = "Previews are off while Encrypted devices only is on for this computer."
     const val OFF = "Previews are turned off for this computer."
     const val OFF_ACTION = "Agent settings"
     const val RELAY_UNSUPPORTED = "This server does not offer previews."

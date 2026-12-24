@@ -11,6 +11,8 @@ struct ChatTimelineView: View, Equatable {
     let model: ChatSessionModel
     let agentLabel: String
     var focusView = false
+    /// The access notice of the screen stands in for the placeholder.
+    var accessBlocked = false
     /// Offers **Fork from here** on the answers marked `fork_point`.
     var onFork: ((String) -> Void)?
 
@@ -19,6 +21,7 @@ struct ChatTimelineView: View, Equatable {
     /// recompute the timeline on every drawer drag frame.
     nonisolated static func == (lhs: ChatTimelineView, rhs: ChatTimelineView) -> Bool {
         lhs.model === rhs.model && lhs.agentLabel == rhs.agentLabel && lhs.focusView == rhs.focusView
+            && lhs.accessBlocked == rhs.accessBlocked
     }
 
     @Environment(\.mobaideColors) private var colors
@@ -37,7 +40,7 @@ struct ChatTimelineView: View, Equatable {
                         .frame(maxWidth: .infinity)
                         .chatTimelineRow()
                 }
-                if model.items.isEmpty {
+                if model.items.isEmpty, !accessBlocked {
                     placeholder
                         .chatTimelineRow()
                 }

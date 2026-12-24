@@ -188,6 +188,7 @@ enum SecureDevicesCopy {
     static let unnamedDevice = "Unnamed device"
     /// A device can turn strict mode on, but not off.
     static let strictOffAtComputer = "Only the computer can turn it off: run mobaide-agent mode compatible there."
+    static let strictPreviewsStop = "Previews of dev servers stop working for this computer."
     static let turnOn = "Turn on"
     static let turnOnKeepBrowsers = "Turn on, keep browsers"
     static let checkingDevices = "Checking the devices of your account…"

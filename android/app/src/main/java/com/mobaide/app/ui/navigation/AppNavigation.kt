@@ -51,9 +51,8 @@ import com.mobaide.app.ui.sessions.SessionListScreen
 import com.mobaide.app.ui.securechannel.EnrolmentPromptHost
 import com.mobaide.app.ui.securechannel.GetApprovalScreen
 import com.mobaide.app.ui.securechannel.LocalEnrolmentPromptBlockers
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
 import com.mobaide.app.ui.securechannel.SecureChannelNoticeSection
-import com.mobaide.app.ui.securechannel.hasSessionNotice
-import com.mobaide.app.ui.securechannel.sessionNoticeShows
 import com.mobaide.app.ui.settings.AgentSettingsScreen
 import com.mobaide.app.ui.settings.SettingsScreen
 import com.mobaide.app.ui.support.SupportScreen
@@ -438,12 +437,8 @@ fun AppNavigation(
             val openAgentSettings: () -> Unit = {
                 navController.navigate(Routes.AGENT_SETTINGS) { launchSingleTop = true }
             }
-            // A session screen shows the full notice only for a computer that cannot serve this device.
             val accessNotice: @Composable () -> Unit = {
-                SecureChannelNoticeSection(
-                    onGetApproval = openGetApproval,
-                    shows = { it.hasSessionNotice },
-                )
+                SecureChannelNoticeSection(onGetApproval = openGetApproval)
             }
             when (screenKind) {
                 SessionScreenKind.Chat -> ChatScreen(
@@ -511,6 +506,7 @@ fun AppNavigation(
                 onResultMessageShown = {
                     entry.savedStateHandle[Routes.RESULT_GIT_CONFLICT_MESSAGE] = null
                 },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -541,6 +537,7 @@ fun AppNavigation(
                         ),
                     )
                 },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -556,6 +553,7 @@ fun AppNavigation(
             GitDiffScreen(
                 viewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -670,7 +668,7 @@ private fun NavBackStackEntry.isStopHandOff(): Boolean =
 /** Shown for the moment a cold-started session route needs to learn which screen it is. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionRouteLoading(onBack: () -> Unit, notice: @Composable () -> Unit = {}) {
+private fun SessionRouteLoading(onBack: () -> Unit, notice: @Composable () -> Unit) {
     PixelScaffold(
         topBar = {
             PixelTopBar(
@@ -685,8 +683,8 @@ private fun SessionRouteLoading(onBack: () -> Unit, notice: @Composable () -> Un
     ) { padding ->
         Column(modifier = Modifier.padding(padding)) {
             notice()
-            // The computer never opens the session for this device: no endless spinner.
-            if (!sessionNoticeShows()) LoadingIndicator()
+            // A blocked computer opens no session: no endless spinner.
+            if (LocalSecureChannelBlock.current == null) LoadingIndicator()
         }
     }
 }

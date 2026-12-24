@@ -112,9 +112,9 @@ import com.mobaide.app.ui.terminal.FullScreenInputSheet
 import com.mobaide.app.ui.terminal.SaveTemplateDialog
 import com.mobaide.app.ui.terminal.TemplatesPickerSheet
 import com.mobaide.app.ui.terminal.TerminalOverflowMenu
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
 import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.securechannel.reconnectingText
-import com.mobaide.app.ui.securechannel.sessionNoticeShows
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
@@ -461,10 +461,12 @@ fun ChatScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     val agentName = ui.state.agent?.title ?: header.kindLabel
                     val status = ui.status
+                    val waiting = !ui.loaded ||
+                        ui.items.isEmpty() && (status == ChatStatus.STARTING || status == ChatStatus.LOADING)
                     Box(modifier = Modifier.fillMaxSize().dismissKeyboardOnTap()) {
                         when {
                             // A device without access loads nothing: the notice says why.
-                            !ui.loaded && sessionNoticeShows() -> Unit
+                            waiting && LocalSecureChannelBlock.current != null -> Unit
                             !ui.loaded -> ChatLoadingState("Opening the session…")
                             ui.items.isEmpty() && status == ChatStatus.STARTING ->
                                 ChatLoadingState(if (agentName.isBlank()) "Starting…" else "Starting $agentName…")
@@ -964,9 +966,9 @@ private fun ChatStartError(
     }
 }
 
-/** Same pill as the terminal's: it floats over the timeline and keeps its place, with [notice] under it. */
+/** Same pill as the terminal's: it floats over the timeline and keeps its place. [notice] replaces it. */
 @Composable
-private fun ReconnectingBanner(pill: Boolean, notice: @Composable () -> Unit) {
+internal fun ReconnectingBanner(pill: Boolean, notice: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -974,7 +976,7 @@ private fun ReconnectingBanner(pill: Boolean, notice: @Composable () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (pill && !sessionNoticeShows()) {
+        if (pill && LocalSecureChannelBlock.current == null) {
             Box(
                 modifier = Modifier
                     .background(PxDarkSurface)
@@ -982,7 +984,7 @@ private fun ReconnectingBanner(pill: Boolean, notice: @Composable () -> Unit) {
                     .padding(horizontal = 16.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = reconnectingText().chromeCaps(),
+                    text = "Reconnecting…".chromeCaps(),
                     color = PxDarkText,
                     style = MaterialTheme.typography.labelMedium,
                 )

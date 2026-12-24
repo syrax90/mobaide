@@ -632,16 +632,7 @@ class WebSocketManager(
         }
     }
 
-    /**
-     * An agent WebSocket path as the secure connection that replaces it.
-     *
-     * | Agent Path               | Purpose         |
-     * |--------------------------|-----------------|
-     * | `ws/session/{sid}`       | `session_io`    |
-     * | `ws/events`              | `events`        |
-     * | `ws/sessions`            | `sessions_list` |
-     * | `ws/autoscan`            | `autoscan`      |
-     */
+    /** An agent WebSocket path as the secure connection that replaces it. */
     private class AgentSocketRoute(val purpose: Purpose, val sessionId: String = "") {
         companion object {
             fun of(path: String): AgentSocketRoute = when {

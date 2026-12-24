@@ -252,19 +252,19 @@ Direct cross-account transfer via QR is not permitted; the claim returns HTTP 40
    mobaide-agent show-qr
    ```
 
-   The relay told the agent that it was removed, so the agent erased its credentials and waits for this command ([Unlinked agents](#unlinked-agents)). If the command says "Already paired", the agent did not get that message, for example because it is from before protocol version 9. Then run `mobaide-agent re-pair --fresh`. It blanks BOTH `RELAY_AGENT_ID` and `RELAY_AGENT_TOKEN` in `.env` (plain `re-pair` keeps the id) and restarts the supervisor. The id **must** be cleared: after step 1 the relay no longer has this agent, so the old id would make the claim fail with HTTP 404 "Re-pair target agent does not exist".
+   The relay told the agent that it was removed, so the agent erased its credentials and waits for this command ([Unlinked agents](#unlinked-agents)). If the command says "Already paired", the agent did not get that message, for example because it is from before protocol version 9. Then run `mobaide-agent re-pair --fresh`. It blanks BOTH `RELAY_AGENT_ID` and `RELAY_AGENT_TOKEN` in `.env`, empties the list of enrolled devices (plain `re-pair` keeps the id and the list), and restarts the supervisor. The id **must** be cleared: after step 1 the relay no longer has this agent, so the old id would make the claim fail with HTTP 404 "Re-pair target agent does not exist".
 
 3. Scan the QR from the new account's mobile app. No agent ID is carried in the initiate request, so the server registers a fresh agent row under the new owner.
 
 ### Unlinked agents
 
-An agent of protocol version 9 that was removed from its account is **unlinked**. It ended its sessions, erased its relay credentials, and stays idle, also after a restart. It does not ask the relay for a pairing code by itself: the marker `<prefix>/run/unlinked` stops it. Every file stays, also the workspace list and the settings.
+An agent of protocol version 9 that was removed from its account is **unlinked**. It ended its sessions and previews, erased its relay credentials and its list of enrolled devices, and stays idle, also after a restart. It does not ask the relay for a pairing code by itself: the marker `<prefix>/run/unlinked` stops it. Every other file stays, also the workspace list and the settings.
 
 To pair it again, run `mobaide-agent show-qr` on that computer. `pair-qr`, `re-pair` and a new run of the installer also end this state. To remove the agent, run `mobaide-agent uninstall`. The rules are in [PROTOCOL.md, "Unlink and uninstall"](../PROTOCOL.md#unlink-and-uninstall).
 
 ### Re-pair after the agent was removed or the relay was redeployed
 
-If pairing fails with **HTTP 404** `Re-pair target agent does not exist on this relay` (agent removed, or relay database redeployed), plain `re-pair` keeps the dead id and 404s forever. Recover with a true first-pair, which also clears the id and cached pending nonce, then rescan the QR:
+If pairing fails with **HTTP 404** `Re-pair target agent does not exist on this relay` (agent removed, or relay database redeployed), plain `re-pair` keeps the dead id and 404s forever. Recover with a true first-pair, which also clears the id, the list of enrolled devices and the cached pending nonce. Then rescan the QR on each device:
 
 ```bash
 mobaide-agent re-pair --fresh

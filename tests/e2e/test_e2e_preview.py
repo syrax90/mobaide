@@ -7,7 +7,7 @@ same-origin POST) and sends the preview cookie with each request. No DNS name
 resolves a preview host: the test connects to 127.0.0.1 and sends the preview
 ``Host`` itself.
 
-The first two tests run by default, with small Python servers as the dev
+The first three tests run by default, with small Python servers as the dev
 server. The others are opt-in:
 
 - ``MOBAIDE_E2E_PREVIEW=1``: Vite and Next.js dev servers, installed from npm
@@ -246,6 +246,13 @@ def echo_server() -> Iterator[SimpleNamespace]:
         server.shutdown()
 
 
+def _wait_until(condition: Callable[[], bool], what: str, *, timeout: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, f"waited {timeout}s for {what}"
+        time.sleep(0.1)
+
+
 async def _next_message(ws, wanted: Callable[[dict], bool], *, timeout: float) -> dict:
     async def loop() -> dict:
         while True:
@@ -338,6 +345,42 @@ def test_answers_without_a_body_arrive_complete(preview_stack, dev_server):
         assert head.headers["content-length"] == "25"
 
         assert tab.get("/hello").text == "hello from the dev server"
+
+
+def test_a_new_install_serves_previews_only_while_it_is_in_compatible_mode(
+    new_install_preview_stack, dev_server
+):
+    """A person at the computer turns previews on with the mode. Strict mode
+    ends an open page at once, also when no app asks the agent for anything."""
+    stack = new_install_preview_stack
+    open_preview = ("POST", "/api/previews", {"port": dev_server.port})
+
+    def listed_strict() -> bool:
+        (agent,) = [
+            a for a in stack.client.list_agents() if a["agent_id"] == stack.app.agent_id
+        ]
+        return agent["strict_mode"]
+
+    def set_mode(mode: str, *options: str) -> None:
+        result = stack.agent_cli("mode", mode, "--yes", *options)
+        assert result.returncode == 0, result.stderr
+        _wait_until(lambda: listed_strict() is (mode == "strict"), f"the relay to see {mode} mode")
+
+    at_first = stack.app.call(*open_preview)
+    listed_at_first = listed_strict()
+    set_mode("compatible")
+    with _tab(stack, dev_server.port) as tab:
+        page = tab.get("/hello")
+        set_mode("strict", "--keep-browsers")
+        ended = tab.get("/hello")
+        again = stack.app.call(*open_preview)
+
+    assert (at_first.status, at_first.body["detail"]["code"]) == (403, "strict_mode")
+    assert listed_at_first is True
+    assert page.text == "hello from the dev server"
+    assert ended.status_code == 403
+    assert (again.status, again.body["detail"]["code"]) == (403, "strict_mode")
+    assert [request["target"] for request in dev_server.seen] == ["/hello"]
 
 
 # Opt-in: real dev servers from npm --------------------------------------------

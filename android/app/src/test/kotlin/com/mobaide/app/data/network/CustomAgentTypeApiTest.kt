@@ -20,12 +20,8 @@ import org.junit.Test
 
 /**
  * Wire-contract tests for the custom-agent-type endpoints of the connected
- * computer ([RestApi], `/api/custom-agent-types`): URL + HTTP method
- * construction (including the non-standard PATCH) and request-body shape —
- * notably that the PATCH encoder drops null-defaulted fields, since
- * `{"name": null}` and `{}` are server-side 422s.
- *
- * Follows the OkHttpClient/Call/Response MockK pattern of [RestApiTest].
+ * computer. The PATCH encoder must drop null-defaulted fields: `{"name": null}`
+ * and `{}` are server-side 422s.
  */
 class CustomAgentTypeApiTest {
 

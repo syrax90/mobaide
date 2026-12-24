@@ -1,17 +1,24 @@
 package com.mobaide.app.ui.securechannel
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.securechannel.SecureChannelSnapshot
 import com.mobaide.app.data.securechannel.stateOf
+import com.mobaide.app.ui.chat.ReconnectingBanner
+import com.mobaide.app.ui.terminal.ConnectionOverlay
+import com.mobaide.app.ui.terminal.ConnectionState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -104,5 +111,47 @@ class AgentSecurityComponentsTest {
         block = null
         composeRule.waitForIdle()
         assertEquals(listOf("load"), actions)
+    }
+
+    @Test
+    fun anOpenSession_showsTheNoticeInPlaceOfItsChip_forEveryStateThatBlocks() {
+        val pinned = SecureChannelSnapshot(ready = true, pins = mapOf("agent-1" to "aaaa bbbb"))
+        val blocks = listOf(
+            SecureChannelSnapshot(ready = true),
+            SecureChannelSnapshot(ready = true, keysUnreadable = true),
+            SecureChannelSnapshot(ready = true, otherAccount = setOf("agent-1")),
+            pinned.copy(removed = setOf("agent-1")),
+            pinned.copy(removed = setOf("agent-1"), approvalPending = mapOf("agent-1" to "Pixel 8")),
+            pinned.copy(approvalTickets = mapOf("agent-1" to "Pixel 8")),
+            pinned.copy(keyChanged = setOf("agent-1")),
+        ).map { it.stateOf("agent-1", agentProtocolVersion = 9) }
+        var block by mutableStateOf<AgentSecurityState?>(null)
+        var chat by mutableStateOf(false)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalSecureChannelBlock provides block) {
+                val notice = @Composable { SecureChannelNotice(state = block, onSecure = {}, onRetryKeys = {}) }
+                if (chat) {
+                    ReconnectingBanner(pill = true, notice = notice)
+                } else {
+                    ConnectionOverlay(state = ConnectionState.Reconnecting, notice = notice)
+                }
+            }
+        }
+        val chip = hasText("Reconnecting…", ignoreCase = true)
+
+        for (screen in listOf(false, true)) {
+            chat = screen
+            block = null
+            composeRule.waitForIdle()
+            composeRule.onNode(chip).assertExists()
+
+            for (state in blocks) {
+                block = state
+                composeRule.waitForIdle()
+                composeRule.onNodeWithTag("secure_channel_notice").assertExists()
+                composeRule.onNode(chip).assertDoesNotExist()
+                composeRule.onAllNodesWithText(SecureChannelCopy.line(state), ignoreCase = true).assertCountEquals(1)
+            }
+        }
     }
 }

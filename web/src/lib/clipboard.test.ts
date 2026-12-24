@@ -21,7 +21,7 @@ describe('writeClipboardText', () => {
   it('swallows the refusal Safari and Firefox give a gesture-less write', async () => {
     // Both callers need this: an unhandled rejection would surface inside
     // xterm's parser promise chain for the OSC 52 path, and as an uncaught
-    // error in a click handler for the agent-credentials copy buttons.
+    // error in a click handler for the copy buttons.
     writeText.mockRejectedValue(new Error('NotAllowedError'));
 
     await expect(writeClipboardText('hello')).resolves.toBe(false);

@@ -428,8 +428,8 @@ async def _stop_https_poll(app: FastAPI) -> None:
 async def _leave_account(
     app: FastAPI, relay_cfg: RelayConfig, prefix: Path | None
 ) -> None:
-    """The relay unlinked this agent: end the sessions, erase the relay
-    credentials, close the tunnel, and stay idle.
+    """The relay unlinked this agent: end the sessions and the previews, erase
+    the relay credentials, close the tunnel, and stay idle.
 
     ``prefix`` is ``None`` for a source run, which erases nothing. It stays
     idle until it stops, and the relay unlinks it again at its next start.
@@ -444,6 +444,8 @@ async def _leave_account(
     relay_client, app.state.relay_client = app.state.relay_client, None
     if relay_client is not None:
         await relay_client.stop()
+    # Closes every grant: the next tunnel can belong to another account.
+    app.state.previews.set_relay_supported(False)
     await _stop_https_poll(app)
     updater, app.state.updater = app.state.updater, None
     if updater is not None:

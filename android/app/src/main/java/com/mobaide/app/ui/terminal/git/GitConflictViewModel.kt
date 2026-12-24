@@ -14,6 +14,7 @@ import com.mobaide.app.notifications.ForegroundSessionTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,9 +56,10 @@ class GitConflictViewModel @Inject constructor(
 
     private var baseText = ""
     private var token: String? = null
+    private var firstLoad: Job? = null
 
     init {
-        load(LoadMode.Seed)
+        retry()
         viewModelScope.launch {
             snapshotFlow { editor.text }
                 .debounce(SCAN_DEBOUNCE_MS)
@@ -69,13 +71,26 @@ class GitConflictViewModel @Inject constructor(
 
     fun releaseWatch() = foregroundSessionTracker.releaseWatch(sessionId)
 
-    fun retry() = load(LoadMode.Seed)
+    /**
+     * Load the file while none is open; an open one keeps its draft. A load
+     * still on its way ends here: its late answer would replace what the user
+     * typed after this one filled the editor.
+     */
+    fun retry() {
+        if (_uiState.value is GitConflictUiState.Ready) return
+        firstLoad?.cancel()
+        firstLoad = load(LoadMode.Seed)
+    }
 
     /** Drop the draft for the file as it is now. */
-    fun reloadFile() = load(LoadMode.Seed)
+    fun reloadFile() {
+        load(LoadMode.Seed)
+    }
 
     /** Keep the draft and adopt the file's new token: the next Apply overwrites the other change. */
-    fun keepMyEdits() = load(LoadMode.TokenWithWarning)
+    fun keepMyEdits() {
+        load(LoadMode.TokenWithWarning)
+    }
 
     fun apply() = save(markResolved = true)
 
@@ -146,7 +161,7 @@ class GitConflictViewModel @Inject constructor(
         }
     }
 
-    private fun load(mode: LoadMode) {
+    private fun load(mode: LoadMode): Job =
         viewModelScope.launch {
             if (_uiState.value !is GitConflictUiState.Ready) _uiState.value = GitConflictUiState.Loading
             else updateReady { it.copy(busy = true) }
@@ -160,7 +175,6 @@ class GitConflictViewModel @Inject constructor(
                 updateReady { it.copy(busy = false) }
             }
         }
-    }
 
     private suspend fun onLoadFailed(e: Exception) {
         val notConflicted =

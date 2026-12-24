@@ -20,6 +20,8 @@ import type {
   SessionGitStatus,
   SessionGitSyncRequest,
 } from '../../../api/sessionGitRepository';
+import { createContext, useContext, type ReactNode } from 'react';
+import { RouterProvider, createMemoryRouter } from 'react-router';
 import type { AgentVersionInfo } from '../../../protocol/dto/agentVersion';
 
 /** One mutating request as the panel issued it. */
@@ -211,9 +213,25 @@ vi.mock('../../../api/agentCapabilities', () => ({
       : Promise.resolve(api.version),
 }));
 
+// The panel reads the computer's row for the access notice.
+vi.mock('../../../api/agentRepository', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../api/agentRepository')>()),
+  listAgents: () => Promise.resolve([]),
+}));
+
+// The approval flow itself is not under test here, only its place in the panel.
+vi.mock('../../pair/RequestApproval', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<typeof import('../../pair/RequestApproval')>()),
+    RequestApprovalDialog: () => createElement('dialog', { open: true, 'aria-label': 'Get approval' }),
+  };
+});
+
 const { toApiError } = await import('../../../api/errors');
 const { toSessionGitError } = await import('../../../api/sessionGitRepository');
 const { queryKeys } = await import('../../../lib/queryKeys');
+const { useSecureChannelStore } = await import('../../../securechannel/runtime');
 const { agentVersionSchema } = await import('../../../protocol/dto/agentVersion');
 const { applySessionGitJob } = await import('../../../realtime/sessionGitJobCache');
 const { JOB_RESULT_DISMISS_MS } = await import('./sessionGitDisplay');
@@ -277,18 +295,30 @@ const wireFailure = (httpStatus: number, detail: unknown): unknown =>
   toSessionGitError(toApiError(new Response(null, { status: httpStatus }), { detail }));
 
 let client: QueryClient;
+let router: ReturnType<typeof createMemoryRouter>;
 const onClose = vi.fn<() => void>();
+
+// The panel asks a data router before a draft is left, and that router fixes
+// its elements: the panel reaches its route through a context.
+const OnScreen = createContext<ReactNode>(null);
+const Screen = (): ReactNode => useContext(OnScreen);
 
 const panel = (sessionId = 's1', commitRequest = 0, syncRequest = 0, rebaseRequest = 0) => (
   <QueryClientProvider client={client}>
-    <GitChangesPanel
-      agentId="a1"
-      sessionId={sessionId}
-      commitRequest={commitRequest}
-      syncRequest={syncRequest}
-      rebaseRequest={rebaseRequest}
-      onClose={onClose}
-    />
+    <OnScreen
+      value={
+        <GitChangesPanel
+          agentId="a1"
+          sessionId={sessionId}
+          commitRequest={commitRequest}
+          syncRequest={syncRequest}
+          rebaseRequest={rebaseRequest}
+          onClose={onClose}
+        />
+      }
+    >
+      <RouterProvider router={router} />
+    </OnScreen>
   </QueryClientProvider>
 );
 
@@ -372,6 +402,14 @@ const releaseDiffs = async (): Promise<void> => {
 
 beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  router = createMemoryRouter(
+    [
+      { path: '/agents', element: <h1>Agents page</h1> },
+      { path: '/session', element: <Screen /> },
+      { path: '/pair', element: <h1>Pairing page</h1> },
+    ],
+    { initialEntries: ['/agents', '/session'] },
+  );
   api.status = undefined;
   api.diffs.length = 0;
   api.shape = undefined;
@@ -404,8 +442,41 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   client.clear();
+  useSecureChannelStore.setState(useSecureChannelStore.getInitialState(), true);
   onClose.mockClear();
   vi.useRealTimers();
+});
+
+describe('GitChangesPanel when the computer removes this browser', () => {
+  it('shows the access notice with both ways in, over what is loaded and in place of the errors', async () => {
+    useSecureChannelStore.setState({ keys: 'ready', pinned: new Map([['a1', 'fingerprint']]) });
+    api.status = status('e1', [entry()]);
+    api.shape = withHunk('modified');
+    renderPanel();
+    fireEvent.click(await screen.findByRole('button', { name: /app\.py/ }));
+    await screen.findByText('added line');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // The panel covers the notice of the screen, so it needs its own.
+    api.status = undefined;
+    act(() => {
+      useSecureChannelStore.setState({ notEnrolled: new Set(['a1']) });
+    });
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: queryKeys.sessionGitStatus('a1', 's1') });
+    });
+
+    const git = screen.getByRole('dialog', { name: 'Git changes' });
+    const notice = within(git).getByRole('alert');
+    expect(notice).toHaveTextContent('This device was removed from this computer.');
+    expect(within(notice).getByRole('link', { name: 'Secure this computer' })).toBeInTheDocument();
+    expect(screen.getByText('added line')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+
+    fireEvent.click(within(notice).getByRole('button', { name: 'Approve from another device' }));
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Get approval' }), { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });
 
 describe('GitChangesPanel selection across polls', () => {
@@ -1244,8 +1315,8 @@ describe('GitChangesPanel sync', () => {
 
     await waitFor(() => {
       expect(shownBanner()).toHaveTextContent('Pulling…');
+      expect(api.jobPolls).toEqual(['j5']);
     });
-    expect(api.jobPolls).toEqual(['j5']);
     expect(screen.getByRole('button', { name: 'Stage src/app.py' })).toBeDisabled();
   });
 
@@ -1748,6 +1819,56 @@ describe('GitChangesPanel conflict resolver', () => {
 
       expect(screen.getByRole('alertdialog', { name: 'Discard your edits?' })).toBeInTheDocument();
       expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a link of the page', '/agents'],
+      ['Back in the browser', -1],
+    ])('asks one time before %s leaves the screen, and leaves only on Discard', async (_name, to) => {
+      const leave = (): Promise<void> =>
+        act(async () => {
+          await (typeof to === 'number' ? router.navigate(to) : router.navigate(to));
+        });
+      await dirtyResolver();
+
+      await leave();
+      fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(editor().value).toBe('half done\n');
+
+      await leave();
+      fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+      expect(await screen.findByRole('heading', { name: 'Agents page' })).toBeInTheDocument();
+    });
+
+    it('keeps the draft while the computer blocks this browser, and asks before the way in leaves it', async () => {
+      const block = (blocked: boolean): void => {
+        act(() => {
+          useSecureChannelStore.setState({ notEnrolled: new Set(blocked ? ['a1'] : []) });
+        });
+      };
+      useSecureChannelStore.setState({ keys: 'ready', pinned: new Map([['a1', 'fingerprint']]) });
+      await dirtyResolver();
+      block(true);
+
+      fireEvent.click(screen.getByRole('link', { name: 'Secure this computer' }));
+
+      const confirm = screen.getByRole('alertdialog', { name: 'Discard your edits?' });
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Keep editing' }));
+      expect(editor().value).toBe('half done\n');
+      expect(editor()).not.toHaveAttribute('readonly');
+      expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+
+      block(false);
+      expect(screen.queryByRole('link', { name: 'Secure this computer' })).toBeNull();
+      expect(editor().value).toBe('half done\n');
+      expect(screen.getByRole('button', { name: 'Save draft' })).toBeEnabled();
+
+      block(true);
+      fireEvent.click(screen.getByRole('link', { name: 'Secure this computer' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+
+      expect(await screen.findByRole('heading', { name: 'Pairing page' })).toBeInTheDocument();
     });
 
     it('stays open, and says why, when the file leaves Conflicts underneath it', async () => {

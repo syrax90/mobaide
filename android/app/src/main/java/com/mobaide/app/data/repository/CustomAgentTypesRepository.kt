@@ -23,18 +23,10 @@ data class ComputerCustomTypes(
 )
 
 /**
- * The cache behind the create-session mode picker: the custom agent types of
- * the connected computer, and the account's order of the cards.
- *
- * [ComputerCustomTypesRepository] reads and changes the types, and puts them
- * here. A computer that keeps no list of its own has no custom types.
- *
- * The order names built-in modes and custom types by mode id. It comes from
- * `GET /api/session-mode-order` and the `session_mode_order.updated` push of
- * the central server. [observeModeOrder] is the order to show: a save in
- * flight shows its own order until the server confirms it. The user id is
- * captured before each of these calls, and the cache write is skipped when it
- * changed by the time the response lands.
+ * The custom agent types of the connected computer, and the account's order of
+ * the mode cards. [observeModeOrder] shows the order of a save in flight until
+ * the server confirms it. The user id is captured before each call, and the
+ * cache write is skipped when it changed by the time the response lands.
  */
 class CustomAgentTypesRepository(
     private val centralApi: CentralApi,

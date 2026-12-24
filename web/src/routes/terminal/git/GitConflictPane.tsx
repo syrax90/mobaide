@@ -50,6 +50,8 @@ interface GitConflictPaneProps {
   path: string;
   /** The status still lists the path under Conflicts. */
   conflicted: boolean;
+  /** The secure channel keeps this browser out: the panel says why, so no error shows. */
+  blocked: boolean;
   /** Another mutation or a fetch / pull / push job holds the repository. */
   busy: boolean;
   /** Stacked layout only: back to the file list. The panel guards unsaved edits. */
@@ -94,6 +96,7 @@ export function GitConflictPane({
   sessionId,
   path,
   conflicted,
+  blocked,
   busy,
   onBack,
   onViewDiff,
@@ -254,6 +257,15 @@ export function GitConflictPane({
     onDone({ tone: 'ok', text: resolvedNotice(path) });
   };
 
+  const reload = async (mode: Adopt): Promise<void> => {
+    adopt.current = mode;
+    const { isError } = await conflict.refetch();
+    if (!isError || adopt.current !== 'seed') return;
+    // Still armed, the next load would replace what is typed until then.
+    adopt.current = 'ignore';
+    setStale(true);
+  };
+
   const startOver = async (style: SessionGitConflictStyle): Promise<void> => {
     setStartOverOpen(false);
     setError(null);
@@ -268,13 +280,7 @@ export function GitConflictPane({
       fail(failure);
       return;
     }
-    adopt.current = 'seed';
-    void conflict.refetch();
-  };
-
-  const reload = (mode: Adopt): void => {
-    adopt.current = mode;
-    void conflict.refetch();
+    void reload('seed');
   };
 
   const jumpToNext = (): void => {
@@ -308,7 +314,7 @@ export function GitConflictPane({
 
   // An oversized body is refused by the agent, and past a few MiB it would
   // not fit the relay's tunnel frame at all, so it is never sent.
-  const sendable = editable && token !== null && !tooLarge && !working && !gone;
+  const sendable = editable && token !== null && !tooLarge && !working && !gone && !blocked;
   const canApply = sendable && !scan.hasMarkers;
   const canSaveDraft = sendable && dirty;
 
@@ -346,6 +352,7 @@ export function GitConflictPane({
   );
 
   if (loaded === null) {
+    if (blocked) return head(null);
     if (isTerminalSessionGitError(conflict.error) && isSessionGitError(conflict.error)) {
       const outdated = conflict.error.kind === 'agentOutdated';
       return (
@@ -407,7 +414,7 @@ export function GitConflictPane({
             items: choices.map((choice) => ({
               id: `take-${choice.side}`,
               label: `${choice.label}…`,
-              disabled: working,
+              disabled: working || blocked,
               onSelect: () => {
                 setPendingTake(choice);
               },
@@ -423,7 +430,7 @@ export function GitConflictPane({
               {
                 id: 'start-over',
                 label: `${START_OVER_LABEL}…`,
-                disabled: working,
+                disabled: working || blocked,
                 onSelect: () => {
                   setStartOverOpen(true);
                 },
@@ -457,9 +464,9 @@ export function GitConflictPane({
           <button
             type="button"
             className="button"
-            disabled={conflict.isFetching}
+            disabled={conflict.isFetching || blocked}
             onClick={() => {
-              reload('seed');
+              void reload('seed');
             }}
           >
             Reload file
@@ -467,9 +474,9 @@ export function GitConflictPane({
           <button
             type="button"
             className="button"
-            disabled={conflict.isFetching}
+            disabled={conflict.isFetching || blocked}
             onClick={() => {
-              reload('token-warn');
+              void reload('token-warn');
             }}
           >
             Keep my edits
@@ -558,7 +565,7 @@ export function GitConflictPane({
                   key={choice.side}
                   type="button"
                   className={choice.danger ? 'button button-danger' : 'button'}
-                  disabled={working || gone}
+                  disabled={working || gone || blocked}
                   onClick={() => {
                     setPendingTake(choice);
                   }}

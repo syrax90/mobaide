@@ -210,6 +210,7 @@ struct SecureDevicesSection: View {
 
     private func strictOnMessage(_ confirmation: SecureDevicesModel.StrictConfirmation) -> String {
         let message = SecureDevicesCopy.strictOnMessage(outsiders: confirmation.outsiders, computer: model.agentName)
+            + (container.agentSettingsRepository.offersPreviewsSetting ? " " + SecureDevicesCopy.strictPreviewsStop : "")
             + " " + SecureDevicesCopy.strictOffAtComputer
         guard confirmation.offersRefuseBrowsers else { return message }
         return message + " " + SecureDevicesCopy.strictOnBrowsers(enrolled: confirmation.browsersEnrolled)

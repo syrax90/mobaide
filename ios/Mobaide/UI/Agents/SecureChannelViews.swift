@@ -310,11 +310,9 @@ struct SecureChannelSection: View {
 /// secure channel state blocks it. Renders nothing in every other state.
 struct SecureChannelBlockBanner: View {
     let container: AppContainer
-    /// The blocking states that this place shows.
-    var only: (SecureChannelState) -> Bool = { _ in true }
 
     var body: some View {
-        if let state = container.connectedAgentSecureBlock, only(state) {
+        if let state = container.connectedAgentSecureBlock {
             Group {
                 // An approval on its way to the computer is a wait, not a fault.
                 if case .approvalCarried = state {
@@ -353,8 +351,17 @@ struct SecureChannelBlockBanner: View {
 private struct SecureChannelGate: ViewModifier {
     let container: AppContainer
     let title: String
+    let closeSheets: () -> Void
 
     func body(content: Content) -> some View {
+        gated(content)
+            .onChange(of: container.connectedAgentSecureBlock != nil, initial: true) { _, blocked in
+                if blocked { closeSheets() }
+            }
+    }
+
+    @ViewBuilder
+    private func gated(_ content: Content) -> some View {
         if container.connectedAgentSecureBlock != nil {
             ScrollView {
                 SecureChannelBlockBanner(container: container)
@@ -369,8 +376,16 @@ private struct SecureChannelGate: ViewModifier {
 }
 
 extension View {
-    func secureChannelGate(_ container: AppContainer, title: String) -> some View {
-        modifier(SecureChannelGate(container: container, title: title))
+    /// `closeSheets` clears the state of each sheet that the screen presents. The
+    /// gate takes the sheet down but not its state, so it would open again when
+    /// the access returns, and the pairing sheet that gave it could not close.
+    /// SwiftUI resets dialogs and alerts itself.
+    func secureChannelGate(
+        _ container: AppContainer,
+        title: String,
+        closeSheets: @escaping () -> Void = {}
+    ) -> some View {
+        modifier(SecureChannelGate(container: container, title: title, closeSheets: closeSheets))
     }
 }
 

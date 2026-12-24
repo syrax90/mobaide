@@ -634,16 +634,38 @@ class PreviewStack(Relay):
     test connects to 127.0.0.1 and sends ``Host`` itself."""
 
     app: EnrolledApp
+    agent_prefix: Path
+
+    def agent_cli(self, *args: str):
+        return run_agent_cli(self.agent_prefix, *args)
 
 
 @pytest.fixture(scope="module")
-def preview_stack(request, xprocess):
+def preview_relay(request, xprocess):
     """A relay of its own with previews on (plain HTTP, as ``manual_stack up
-    --preview``), so the shared ``e2e_stack`` relay keeps them off. Its agent is
-    in compatible mode: strict mode serves no previews."""
-    relay = _boot_relay(request, xprocess, previews=True)
-    agent = _agent_spawner(request, xprocess, relay)("e2e-preview-agent", mode="compatible")
+    --preview``), so the shared ``e2e_stack`` relay keeps them off."""
+    return _boot_relay(request, xprocess, previews=True)
+
+
+def _preview_stack(relay: Relay, agent: SpawnedAgent) -> PreviewStack:
     relay.client.wait_agent_online(agent.agent_id)
     return PreviewStack(
-        **{f.name: getattr(relay, f.name) for f in fields(relay)}, app=agent.app
+        **{f.name: getattr(relay, f.name) for f in fields(relay)},
+        app=agent.app,
+        agent_prefix=agent.prefix,
     )
+
+
+@pytest.fixture(scope="module")
+def preview_stack(request, xprocess, preview_relay):
+    """``preview_relay`` and an agent in compatible mode: strict mode serves no
+    previews."""
+    spawn = _agent_spawner(request, xprocess, preview_relay)
+    return _preview_stack(preview_relay, spawn("e2e-preview-agent", mode="compatible"))
+
+
+@pytest.fixture
+def new_install_preview_stack(request, xprocess, preview_relay):
+    """``preview_relay`` and an agent in the mode that an install leaves it in."""
+    spawn = _agent_spawner(request, xprocess, preview_relay)
+    return _preview_stack(preview_relay, spawn("e2e-preview-new-install"))

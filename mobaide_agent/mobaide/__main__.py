@@ -193,7 +193,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--fresh",
         action="store_true",
         help=(
-            "Forget RELAY_AGENT_ID too (not just the token) so the next claim "
+            "Forget RELAY_AGENT_ID and the enrolled devices too (not just the "
+            "token) so the next claim "
             "registers a brand-new agent instead of re-registering the old "
             "one. Use this when pairing fails with HTTP 404 'Re-pair target "
             "agent does not exist' — the old agent_id is gone server-side "
@@ -1021,8 +1022,9 @@ def _run_re_pair(args: argparse.Namespace) -> int:
       relay re-registers (rotates the token for) the *existing* agent row.
       Correct only when the agent still exists on the relay.
     * **--fresh (first-pair)** — blanks BOTH ``RELAY_AGENT_ID`` and
-      ``RELAY_AGENT_TOKEN`` so no ``current_agent_id`` is carried and the
-      relay registers a brand-new agent. Use this when the relay no longer
+      ``RELAY_AGENT_TOKEN`` and empties the device list, so no
+      ``current_agent_id`` is carried and the relay registers a brand-new
+      agent. Use this when the relay no longer
       has this agent: the claim 404s with "Re-pair target agent does not
       exist" because the id was removed from the account or the relay DB
       was redeployed. The default mode cannot recover from that — it keeps
@@ -1036,6 +1038,8 @@ def _run_re_pair(args: argparse.Namespace) -> int:
     Returns:
         0   .env rewritten; restart attempted (or skipped per --no-restart).
         2   .env missing.
+        8   the secure channel files are in use or cannot be read; nothing was
+            changed.
     """
     from mobaide.agent._env_writer import (
         blank_relay_credentials,
@@ -1045,6 +1049,7 @@ def _run_re_pair(args: argparse.Namespace) -> int:
     from mobaide.agent.pairing_qr import clear_pending_pairing
     from mobaide.agent.unlink import allow_pairing
     from mobaide.agent.updater import InstallLayout
+    from mobaide.secure_channel.store import SecureStoreError, forget_devices
 
     prefix = Path(args.prefix) if args.prefix else default_prefix()
     layout = InstallLayout(prefix=prefix)
@@ -1057,6 +1062,12 @@ def _run_re_pair(args: argparse.Namespace) -> int:
         return 2
 
     fresh = getattr(args, "fresh", False)
+    if fresh:
+        try:
+            forget_devices(_secure_channel_dir(args))
+        except SecureStoreError as exc:
+            sys.stderr.write(f"mobaide-agent re-pair: {exc}. Nothing was changed.\n")
+            return 8
     blank_relay_credentials(env_file, clear_agent_id=fresh)
     clear_pending_pairing(layout)
     allow_pairing(prefix)
@@ -1064,7 +1075,8 @@ def _run_re_pair(args: argparse.Namespace) -> int:
         sys.stdout.write(
             "[mobaide-agent] Blanked RELAY_AGENT_ID and RELAY_AGENT_TOKEN in "
             f"{env_file}; the next pairing claim first-pairs as a brand-new "
-            "agent.\n"
+            "agent. The list of enrolled devices is empty: each device scans a "
+            "code again.\n"
         )
     else:
         sys.stdout.write(

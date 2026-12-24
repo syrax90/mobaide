@@ -62,6 +62,23 @@ final class SecureChannelStatusTests: XCTestCase {
         }
     }
 
+    /// An open session once showed only a line for a removed device, with no
+    /// way back in. Only an approval that connects by itself is just a wait.
+    func testAnOpenSessionExplainsEveryBlockThatWaitsForTheUser() {
+        let blocks: [SecureChannelState] = [
+            .notEnrolled, .updateComputer, .securedByOtherAccount, .keysUnreadable,
+            .deviceRemoved(fingerprint: "f"), .keyChanged(fingerprint: "f"), .browsersRefused(fingerprint: "f"),
+            .approvalPending(fingerprint: "f", approvedBy: "Pixel"),
+            .approvalUnread(fingerprint: "f", approvedBy: "Pixel"),
+            .approvalRefused(fingerprint: "f", reason: .orderOutOfDate),
+        ]
+        for state in blocks {
+            XCTAssertTrue(state.hasSessionNotice, "\(state)")
+        }
+        XCTAssertFalse(SecureChannelState.approvalCarried(fingerprint: "f", approvedBy: "Pixel", online: true).hasSessionNotice)
+        XCTAssertFalse(SecureChannelState.encrypted(fingerprint: "f").hasSessionNotice)
+    }
+
     func testAPinOfAnotherAccountIsItsOwnState() throws {
         try pin("A1", for: "user-2")
         let status = makeStatus()

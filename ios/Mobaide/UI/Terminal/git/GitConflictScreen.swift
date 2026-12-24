@@ -26,6 +26,7 @@ struct GitConflictScreen: View {
             NavigationStack {
                 GitConflictContent(container: container, target: target, onClosed: onClosed)
             }
+            .modifier(SecureAccessHost(container: container, inCover: true))
         }
     }
 }
@@ -37,11 +38,13 @@ private struct GitConflictContent: View {
     @State private var pendingTake: TakeChoice?
     @State private var startOverPresented = false
     @State private var discardPresented = false
+    private let container: AppContainer
     private let onClosed: (String?) -> Void
 
     @Environment(\.mobaideColors) private var colors
 
     init(container: AppContainer, target: GitConflictTarget, onClosed: @escaping (String?) -> Void) {
+        self.container = container
         _model = State(initialValue: GitConflictModel(
             sessionId: target.sessionId,
             path: target.path,
@@ -52,10 +55,13 @@ private struct GitConflictContent: View {
 
     var body: some View {
         content
+            .task { await model.load() }
+            // Only the file gives way to the notice: Close stays, and it asks
+            // before a draft goes.
+            .secureChannelGate(container, title: model.fileName)
             .navigationTitle(model.fileName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
-            .task { await model.load() }
             .onChange(of: model.outcome) { _, outcome in
                 if let outcome { onClosed(outcome.message) }
             }
@@ -121,7 +127,7 @@ private struct GitConflictContent: View {
             Button("Close", action: close)
                 .accessibilityIdentifier("git-conflict-close")
         }
-        if let conflict = model.conflict {
+        if let conflict = model.conflict, container.connectedAgentSecureBlock == nil {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     // A conflict that cannot be edited shows its picks in the body instead.

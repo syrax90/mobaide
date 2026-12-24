@@ -72,7 +72,15 @@ private struct CreateSessionContent: View {
     }
 
     var body: some View {
-        wizard.secureChannelGate(container, title: "New Session")
+        wizard.secureChannelGate(container, title: "New Session", closeSheets: closeSheets)
+    }
+
+    private func closeSheets() {
+        workspaceSheet = nil
+        saveTemplateShown = false
+        baseBranchPickerShown = false
+        showContinueSession = false
+        model.typeEditorTarget = nil
     }
 
     private var wizard: some View {

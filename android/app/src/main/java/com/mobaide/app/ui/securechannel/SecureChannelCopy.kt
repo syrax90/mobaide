@@ -24,17 +24,6 @@ val LocalSecureChannelBlock = compositionLocalOf<AgentSecurityState?> { null }
 fun reconnectingText(fallback: String = "Reconnecting…"): String =
     LocalSecureChannelBlock.current?.let(SecureChannelCopy::line) ?: fallback
 
-/** A session screen shows the full notice for these states; the other blocks keep the chip alone. */
-val AgentSecurityState.hasSessionNotice: Boolean
-    get() = this is AgentSecurityState.NotEnrolled || this is AgentSecurityState.UpdateComputer
-
-/**
- * True while a session screen shows the full notice: the connected computer
- * cannot serve this device. No chip repeats its line then, and nothing loads.
- */
-@Composable
-fun sessionNoticeShows(): Boolean = LocalSecureChannelBlock.current?.hasSessionNotice == true
-
 /**
  * Runs [action] when the connected computer takes this device again after a
  * block that this screen saw, also when the approval came on another screen:
@@ -208,6 +197,7 @@ object DeviceApprovalCopy {
     const val STRICT_DEVICES_FAILED = "Could not read the devices of your account. A device that is not " +
         "on this list loses access to this computer until it is enrolled."
     const val STRICT_OLD_APPS = "Mobaide apps from before encryption cannot reach this computer."
+    const val STRICT_PREVIEWS_STOP = "Previews of dev servers stop working for this computer."
     const val STRICT_REFUSE_BROWSERS = "Also refuse browsers"
     const val STRICT_REFUSE_BROWSERS_HINT =
         "A browser runs code that the Mobaide server sends, so \"Encrypted devices only\" cannot protect it."

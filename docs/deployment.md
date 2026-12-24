@@ -1334,7 +1334,7 @@ A developer or source run, i.e. any interpreter outside `<prefix>/releases/`, ne
 
 #### Removing the agent from the account
 
-When you remove a computer from the account, the relay tells its agent. The agent ends its sessions, erases its relay credentials and stays idle, also after a restart. It keeps every file. An agent that was offline gets the message when it next connects with its old credentials, within 30 days.
+When you remove a computer from the account, the relay tells its agent. The agent ends its sessions and previews, erases its relay credentials and its list of enrolled devices, and stays idle, also after a restart. It keeps every other file. An agent that was offline gets the message when it next connects with its old credentials, within 30 days.
 
 To use the computer again, run `mobaide-agent show-qr` there, or run the installer again. Both start a new pairing.
 

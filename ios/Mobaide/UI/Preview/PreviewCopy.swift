@@ -16,7 +16,7 @@ enum PreviewCopy {
     static let note =
         "Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them."
     static let outdated = "Update Mobaide on the computer to use previews."
-    static let strict = "Previews are off while this computer is in strict mode."
+    static let strict = "Previews are off while Encrypted devices only is on for this computer."
     static let off = "Previews are turned off for this computer."
     static let offAction = "Agent settings"
     static let relayUnsupported = "This server does not offer previews."
