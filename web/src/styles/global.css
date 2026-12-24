@@ -6472,6 +6472,7 @@ body:has(dialog[open]) {
 
 .chat-request-kicker,
 .chat-request-actions,
+.chat-signin-error,
 .chat-request-body > * {
   flex: none;
 }
@@ -6588,6 +6589,8 @@ body:has(dialog[open]) {
 }
 
 .chat-signin-error {
+  max-height: 15vh;
+  overflow-y: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

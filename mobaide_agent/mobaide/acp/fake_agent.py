@@ -1879,10 +1879,18 @@ class _RpcError(Exception):
         self.data = data
 
 
-def fake_login(flavor: str, device: bool) -> int:
+def fake_login(flavor: str, device: bool, host_question: bool = False) -> int:
     """A login command shaped like the real ones: a sign-in page, then a
-    pasted code (or, with ``device``, a one-time code to enter there)."""
+    pasted code (or, with ``device``, a one-time code to enter there).
+    ``host_question`` asks a question before the page, as the real
+    ``pi auth login github-copilot`` does."""
     url = f"https://example.com/{flavor}/sign-in?state=fake"
+    if host_question:
+        sys.stdout.write("GitHub Enterprise URL/domain (blank for github.com) (company.ghe.com): ")
+        sys.stdout.flush()
+        if sys.stdin.readline() != "\n":
+            print("Failed to log in to GitHub Copilot: Invalid GitHub Enterprise URL/domain", flush=True)
+            return 1
     if device and flavor == "cursor":
         # The real ``cursor-agent login`` prints these lines and waits.
         print("Starting login process...\nAuthenticating with Cursor...\nWaiting for browser authentication...")
@@ -1936,7 +1944,7 @@ def main() -> None:
     if "--flavor" in sys.argv[1:-1]:
         flavor = sys.argv[sys.argv.index("--flavor") + 1]
     if sys.argv[1:2] == ["login"]:
-        sys.exit(fake_login(flavor, "--device" in sys.argv[2:]))
+        sys.exit(fake_login(flavor, "--device" in sys.argv[2:], "--host-question" in sys.argv[2:]))
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     agent = FakeAgent(loop, flavor)

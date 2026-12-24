@@ -5873,18 +5873,22 @@ class TestSignIn:
         await m.until(lambda: m.status == "ready" and self.SIGNED_IN in _notices(m))
         assert not signed_out.exists()
 
-    async def test_a_pi_sign_in_offers_two_accounts_and_reads_the_page_and_the_code(
-        self, open_chat, signed_out
+    @pytest.mark.parametrize("method", ["openai-codex", "github-copilot"])
+    async def test_a_pi_sign_in_offers_the_accounts_and_reads_the_page_and_the_code(
+        self, open_chat, signed_out, method
     ):
         """A Pi with no provider refuses ``session/new``. The card says what
-        the chat can sign in to; ``pi auth login openai-codex --no-browser``
-        prints the page and the code in one line."""
+        the chat can sign in to; ``pi auth login <provider> --no-browser``
+        prints the page and the code in one line. The Copilot login first asks
+        for a GitHub Enterprise domain, which the user never sees."""
         m = await open_chat(**self._pi())
         await m.until(lambda: m.status == "error" and _sign_in(m) is not None)
         assert m.state["error"] == self.NOT_SIGNED_IN
         assert [x["id"] for x in _sign_in(m)["methods"]] == [
             "openai-codex",
             "anthropic",
+            "github-copilot",
+            "radius",
             "openrouter-key",
             "google-key",
             "openai-key",
@@ -5892,7 +5896,7 @@ class TestSignIn:
         ]
         assert _sign_in(m)["text"] == PI_SIGN_IN_PROMPT
 
-        await m.command("sign_in", action="start", method="openai-codex")
+        await m.command("sign_in", action="start", method=method)
         await m.until(lambda: _sign_in(m)["url"] is not None)
         request = _sign_in(m)
         assert request["url"] == "https://example.com/pi/sign-in?state=fake"
