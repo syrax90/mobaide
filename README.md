@@ -23,6 +23,7 @@
   <a href="https://app.mobaide.com"><b>Open the web app</b></a> &nbsp;·&nbsp;
   <a href="https://mobaide.com/voice-input"><b>Voice input</b></a> &nbsp;·&nbsp;
   <a href="https://mobaide.com/auto-scan"><b>Auto Scan</b></a> &nbsp;·&nbsp;
+  <a href="https://mobaide.com/localhost-preview"><b>Localhost preview</b></a> &nbsp;·&nbsp;
   <a href="https://mobaide.com/#faq"><b>FAQ</b></a> &nbsp;·&nbsp;
   <a href="https://github.com/syrax90/mobaide-community/discussions"><b>Community</b></a>
 </p>
@@ -81,6 +82,7 @@ Requirements and details: [Get started](#get-started).
 - **Git from your phone.** Read diffs, stage, commit, fetch, pull, push, rebase, resolve conflicts and manage branches. Git runs on your machine, with the credentials it already has.
 - **Optional Git worktrees.** Start any session in its own worktree so parallel runs do not collide. Opt-in per launch, Git workspaces only.
 - **[Auto Scan](https://mobaide.com/auto-scan).** Label a GitHub issue, and the AI agent you pick starts on it in a new worktree of its own. It works with [Linear](https://linear.app) issues too.
+- **[Localhost preview](https://mobaide.com/localhost-preview).** Tap the `localhost` link of a dev server in the chat, and the page opens on your phone, with hot reload, on any network. It opens for your account only.
 - **Notifications.** Get an alert when a session needs your approval, finishes a turn or ends. A Cursor session sends the first two from the chat view only.
 - **Prompt templates and shortcuts.** Save prompts and reuse them in any session. Build custom key chords as buttons on the mobile control bar. Both sync across your devices.
 - **Set up once.** The agent installs as an OS service, restarts itself if it dies, and updates itself from signed releases.

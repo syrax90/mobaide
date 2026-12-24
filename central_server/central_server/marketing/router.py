@@ -61,6 +61,15 @@ async def auto_scan_page(request: Request) -> HTMLResponse:
 
 
 @router.api_route(
+    "/localhost-preview", methods=_PUBLIC_METHODS, response_class=HTMLResponse
+)
+async def localhost_preview_page(request: Request) -> HTMLResponse:
+    response = HTMLResponse(request.app.state.localhost_preview_html)
+    response.headers["Cache-Control"] = _CACHE_CONTROL
+    return response
+
+
+@router.api_route(
     "/agents/{slug}", methods=_PUBLIC_METHODS, response_class=HTMLResponse
 )
 async def agent_page(request: Request, slug: str) -> HTMLResponse:
