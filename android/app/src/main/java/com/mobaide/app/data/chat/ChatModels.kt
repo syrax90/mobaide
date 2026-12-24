@@ -73,6 +73,19 @@ data class ChatCost(val amount: Double, val currency: String)
 @Immutable
 data class ChatUsage(val used: Long, val size: Long, val cost: ChatCost?)
 
+/** How close a [ChatPlanMeter] is to its limit; an unknown value reads as [Ok]. */
+enum class ChatPlanLevel { Ok, Warning, Danger }
+
+/** One usage limit of the account's plan, such as the 5-hour limit. [percent] is 0-100, used. */
+@Immutable
+data class ChatPlanMeter(
+    val label: String,
+    val percent: Int,
+    val windowMinutes: Int,
+    val level: ChatPlanLevel,
+    val resetsAt: String?,
+)
+
 @Immutable
 data class ChatPlanEntry(val content: String, val status: String, val priority: String)
 
@@ -327,6 +340,8 @@ data class ChatState(
     val background: String? = null,
     val limitWait: ChatLimitWait? = null,
     val retry: ChatRetry? = null,
+    // Shortest window first; empty when the agent reports no plan limits.
+    val planUsage: List<ChatPlanMeter> = emptyList(),
     // The agent takes `new_conversation`; an older one leaves the key out.
     val newConversation: Boolean = false,
     // The prompts the agent predicts the user sends next, most likely first.
@@ -392,6 +407,7 @@ internal object ChatJson {
                 message = retry.str("message")?.takeIf { it.isNotBlank() },
             )
         },
+        planUsage = obj.obj("plan_usage")?.objects("meters").orEmpty().mapNotNull(::planMeter),
         newConversation = obj.bool("new_conversation") == true,
         promptSuggestions = obj.objects("prompt_suggestions").mapNotNull { suggestion ->
             suggestion.str("text")?.takeIf { it.isNotBlank() }
@@ -399,6 +415,23 @@ internal object ChatJson {
         forkChat = obj.obj("fork")?.bool("chat") == true,
         forkAtAnswer = obj.obj("fork")?.bool("at_answer") == true,
     )
+
+    private fun planMeter(meter: JsonObject): ChatPlanMeter? {
+        val label = meter.str("label") ?: return null
+        val percent = meter.long("percent") ?: return null
+        val windowMinutes = meter.long("window_minutes")?.takeIf { it > 0 } ?: return null
+        return ChatPlanMeter(
+            label = label,
+            percent = percent.coerceIn(0, 100).toInt(),
+            windowMinutes = windowMinutes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            level = when (meter.str("level")) {
+                "warning" -> ChatPlanLevel.Warning
+                "danger" -> ChatPlanLevel.Danger
+                else -> ChatPlanLevel.Ok
+            },
+            resetsAt = meter.str("resets_at"),
+        )
+    }
 
     private fun planEntry(entry: JsonObject): ChatPlanEntry? {
         val content = entry.str("content") ?: return null

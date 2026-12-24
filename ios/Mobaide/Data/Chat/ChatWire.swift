@@ -402,6 +402,41 @@ struct ChatUsage: Equatable, Sendable, Decodable {
     }
 }
 
+/// How close a `ChatPlanMeter` is to its limit; an unknown value reads as `ok`.
+enum ChatPlanLevel: String, Sendable {
+    case ok, warning, danger
+}
+
+/// One usage limit of the account's plan, such as the 5-hour limit.
+struct ChatPlanMeter: Equatable, Sendable, Decodable {
+    let label: String
+    /// 0-100, used.
+    let percent: Int
+    let windowMinutes: Int
+    let level: ChatPlanLevel
+    let resetsAt: String?
+
+    init(label: String, percent: Int, windowMinutes: Int, level: ChatPlanLevel, resetsAt: String?) {
+        self.label = label
+        self.percent = percent
+        self.windowMinutes = windowMinutes
+        self.level = level
+        self.resetsAt = resetsAt
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: ChatKey.self)
+        guard let label = c.string("label"), let percent = c.int("percent"),
+              let windowMinutes = c.int("window_minutes"), windowMinutes > 0
+        else { throw ChatSkipError() }
+        self.label = label
+        self.percent = min(max(percent, 0), 100)
+        self.windowMinutes = windowMinutes
+        level = c.string("level").flatMap(ChatPlanLevel.init(rawValue:)) ?? .ok
+        resetsAt = c.string("resets_at")
+    }
+}
+
 struct ChatPlanEntry: Equatable, Sendable, Decodable {
     let content: String
     let status: String
@@ -704,6 +739,7 @@ struct ChatStatePatch: Sendable, Decodable {
     var background: ChatBackgroundWork??
     var limitWait: ChatLimitWait??
     var retry: ChatRetry??
+    var planUsage: [ChatPlanMeter]?
     var newConversation: Bool?
     var promptSuggestions: [String]?
     var fork: ChatForkSupport?
@@ -741,6 +777,10 @@ struct ChatStatePatch: Sendable, Decodable {
         }
         limitWait = nullable(ChatLimitWait.self, "limit_wait")
         retry = nullable(ChatRetry.self, "retry")
+        if c.has("plan_usage") {
+            let usage = try? c.nestedContainer(keyedBy: ChatKey.self, forKey: "plan_usage")
+            planUsage = usage?.list(ChatPlanMeter.self, "meters") ?? []
+        }
         if c.has("new_conversation") { newConversation = c.bool("new_conversation") ?? false }
         if c.has("prompt_suggestions") {
             promptSuggestions = c.list(ChatPromptSuggestion.self, "prompt_suggestions")
@@ -777,6 +817,8 @@ struct ChatState: Equatable, Sendable {
     var limitWait: ChatLimitWait?
     /// The running turn waits to retry a failed model call.
     var retry: ChatRetry?
+    /// Shortest window first; empty when the agent reports no plan limits.
+    var planUsage: [ChatPlanMeter] = []
     /// The agent takes `new_conversation`; an older one leaves the key out.
     var newConversation = false
     /// The prompts the agent predicts the user sends next, most likely first.
@@ -804,6 +846,7 @@ struct ChatState: Equatable, Sendable {
         if let value = patch.background { background = value }
         if let value = patch.limitWait { limitWait = value }
         if let value = patch.retry { retry = value }
+        if let value = patch.planUsage { planUsage = value }
         if let value = patch.newConversation { newConversation = value }
         if let value = patch.promptSuggestions { promptSuggestions = value }
         if let value = patch.fork { fork = value }

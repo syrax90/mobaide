@@ -511,6 +511,49 @@ class ChatFramesFixtureTest {
     }
 
     @Test
+    fun planUsage_staysUntilAPatchClearsIt() {
+        val reducer = loaded().apply {
+            apply(batch())
+            for (name in listOf(
+                "events_remove",
+                "events_sign_in",
+                "events_background_cleared",
+                "events_limit_wait",
+                "events_limit_wait_cleared",
+                "events_subagent_running",
+                "events_subagent_done",
+                "events_prompt_suggestions",
+                "events_fork",
+                "events_retry",
+                "events_retry_cleared",
+            )) {
+                apply(server(name) as ChatFrame.Events)
+            }
+        }
+        assertEquals(emptyList<ChatPlanMeter>(), reducer.timeline!!.state.planUsage)
+
+        val reduction = reducer.apply(server("events_plan_usage") as ChatFrame.Events)
+
+        assertNull(reduction.sync)
+        val shown = reducer.timeline!!
+        assertEquals(65L, shown.seq)
+        assertEquals(
+            listOf(
+                ChatPlanMeter("5-hour limit", 91, 300, ChatPlanLevel.Warning, "2026-11-07T17:00:00+00:00"),
+                ChatPlanMeter("Weekly limit", 64, 10_080, ChatPlanLevel.Ok, "2026-11-10T09:00:00+00:00"),
+                ChatPlanMeter("Opus weekly", 0, 10_080, ChatPlanLevel.Ok, null),
+            ),
+            shown.state.planUsage,
+        )
+
+        reducer.apply(server("events_plan_usage_cleared") as ChatFrame.Events)
+
+        val cleared = reducer.timeline!!
+        assertEquals(66L, cleared.seq)
+        assertEquals(emptyList<ChatPlanMeter>(), cleared.state.planUsage)
+    }
+
+    @Test
     fun results_decode() {
         assertEquals(
             ChatFrame.Result(

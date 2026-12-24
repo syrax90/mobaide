@@ -14,7 +14,7 @@ questions (a card that does not hold the turn), extra folders
 session's options, Antigravity's "conversation already open" lock,
 Cursor's own requests (questions, a plan to accept or to start, tasks), and
 Claude Code's hooks in a Claude chat (work a turn leaves behind, turns the
-agent starts by itself).
+agent starts by itself), and the limits of the account's plan.
 
 ``TimelineMirror`` keeps what a chat client keeps, applied from the
 session's ``'a'`` frames the way the clients do it: a new epoch or a gap
@@ -8154,3 +8154,183 @@ class TestModelRetry:
         await m.until(lambda: _says(m, "Done") and m.state.get("retry") is None)
         assert wake_windows.elapse() == 1
         await m.until(lambda: m.status == "ready")
+
+
+# Advertises ``quota`` and pushes no update by itself. The used percent is 10,
+# and 10 more after each prompt. The file argv[1], when there, says how
+# ``quota/status`` answers: ``error``, ``malformed``, ``silent`` (never), or
+# ``race`` (an update of 90 right behind the answer). The prompt ``refuse``
+# fails its turn.
+QUOTA_AGENT = r"""
+import json, os, sys
+
+def send(*messages):
+    sys.stdout.write("".join(json.dumps({"jsonrpc": "2.0", **message}) + "\n" for message in messages))
+    sys.stdout.flush()
+
+def limits(used):
+    return {"pools": [{"poolId": "plan", "meters": [
+        {"meterId": "five_hour", "usedPercent": used, "window": "PT5H"}]}]}
+
+turns = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg or "method" not in msg:
+        continue
+    method, req = msg["method"], msg["id"]
+    if method == "initialize":
+        send({"id": req, "result": {"protocolVersion": 1, "agentCapabilities": {"quota": {}}}})
+    elif method == "session/new":
+        send({"id": req, "result": {"sessionId": "quota"}})
+    elif method == "session/prompt":
+        turns += 1
+        text = msg["params"]["prompt"][0]["text"]
+        if text == "refuse":
+            send({"id": req, "error": {"code": -32603, "message": "Internal error"}})
+            continue
+        send({"method": "session/update", "params": {"sessionId": "quota", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "echo " + text}}}},
+            {"id": req, "result": {"stopReason": "end_turn"}})
+    elif method == "quota/status":
+        mode = open(sys.argv[1]).read() if os.path.exists(sys.argv[1]) else ""
+        answer = {"id": req, "result": limits(10 + 10 * turns)}
+        if mode == "error":
+            send({"id": req, "error": {"code": -32000, "message": "Authentication required"}})
+        elif mode == "malformed":
+            send({"id": req, "result": {"pools": "none"}})
+        elif mode == "race":
+            send(answer, {"method": "quota/status_update", "params": limits(90)})
+        elif mode != "silent":
+            send(answer)
+    else:
+        send({"id": req, "error": {"code": -32601, "message": "Method not found"}})
+"""
+
+
+def _quota_agent(mode: Path) -> list[str]:
+    return [sys.executable, "-c", QUOTA_AGENT, str(mode)]
+
+
+def _used(m: TimelineMirror) -> list[int] | None:
+    """The used percent of each plan limit the chat shows."""
+    usage = m.state.get("plan_usage")
+    return None if usage is None else [meter["percent"] for meter in usage["meters"]]
+
+
+class TestPlanUsage:
+    """The limits of the account's plan (``plan_usage``), read beside the
+    session from an adapter that advertises ``quota``."""
+
+    async def test_the_limits_show_at_start_and_follow_the_agents_updates_until_they_are_gone(
+        self, open_chat
+    ):
+        m = await open_chat()
+        await m.until(lambda: _used(m) == [42, 64, 12])
+
+        await m.command("prompt", text="quota 92 70")
+        await m.until(lambda: m.status == "ready" and _used(m) == [92, 70, 12])
+
+        late = TimelineMirror(m.session)
+        await m.session.handle_command(b'{"op": "sync"}')
+        await late.until(lambda: late.epoch is not None)
+        assert late.state["plan_usage"] == m.state["plan_usage"]
+
+        await late.command("prompt", text="quota none")
+        await late.until(lambda: late.status == "ready" and _used(late) is None)
+        assert "plan_usage" in late.state
+
+    async def test_the_end_of_each_turn_reads_the_limits_again(self, open_chat, tmp_path):
+        """Claude Code pushes nothing for a turn that changes no status."""
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.until(lambda: _used(m) == [10])
+
+        await m.command("prompt", text="hi")
+        await m.until(lambda: _used(m) == [20])
+        # The turn that meets the limit is the one the user wants to see.
+        await m.command("prompt", text="refuse")
+        await m.until(lambda: _used(m) == [30])
+
+    async def test_a_turn_the_agent_starts_by_itself_reads_the_limits_again(
+        self, open_chat, gate_windows, monkeypatch
+    ):
+        m = await open_chat(hook_port=HOOK_PORT)
+        await m.until(lambda: _used(m) == [42, 64, 12])
+        sent = _record_requests(monkeypatch)
+        m.session.on_claude_hook(
+            HookKind.PROMPT_SUBMIT, {"prompt_id": "p1", "prompt": TASK_NOTIFICATION}
+        )
+        await m.until(lambda: m.status == "running")
+
+        m.session.on_claude_hook(HookKind.STOP, {"prompt_id": "p1"})
+        await m.until(lambda: m.status == "ready")
+        # A round trip: the request goes out from a task of its own.
+        await m.command("sign_in", action="cancel")
+
+        assert [method for method, _ in sent] == ["quota/status"]
+
+    async def test_an_update_right_behind_the_answer_is_not_overwritten_by_it(
+        self, open_chat, tmp_path
+    ):
+        (tmp_path / "mode").write_text("race")
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.until(lambda: _used(m) == [90])
+
+        for text in ("one", "two", "three"):
+            await m.command("prompt", text=text)
+            await m.until(_turn_done(m, f"echo {text}"))
+
+        assert _used(m) == [90]
+
+    async def test_a_chat_never_waits_for_the_limits(self, open_chat, tmp_path, monkeypatch):
+        monkeypatch.setattr(session_mod, "QUOTA_STATUS_TIMEOUT", 600.0)
+        (tmp_path / "mode").write_text("silent")
+
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.command("prompt", text="hi")
+        await m.until(_turn_done(m, "echo hi"))
+
+        assert "plan_usage" not in m.state
+
+    @pytest.mark.parametrize("mode", ["error", "malformed"])
+    async def test_a_failed_read_keeps_the_limits_shown(self, open_chat, tmp_path, mode):
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.until(lambda: _used(m) == [10])
+        (tmp_path / "mode").write_text(mode)
+
+        await m.command("prompt", text="hi")
+        await m.until(_turn_done(m, "echo hi"))
+        # The agent answered the read of the first turn before this prompt.
+        await m.command("prompt", text="again")
+        await m.until(_turn_done(m, "echo again"))
+
+        assert _used(m) == [10]
+
+    async def test_a_new_conversation_keeps_the_limits_until_its_process_reports(
+        self, open_chat, tmp_path
+    ):
+        m = await open_chat(argv=_quota_agent(tmp_path / "mode"))
+        await m.command("prompt", text="hi")
+        await m.until(lambda: _used(m) == [20])
+        old_epoch = m.epoch
+        (tmp_path / "mode").write_text("silent")
+
+        assert (await m.command("new_conversation"))["ok"] is True
+        await m.until(lambda: m.epoch != old_epoch and m.status == "ready")
+
+        assert m.texts("user") == []
+        assert _used(m) == [20]
+
+    async def test_an_adapter_without_the_capability_is_never_asked(self, open_chat, monkeypatch):
+        monkeypatch.setenv("MOBAIDE_FAKE_ACP_NO_QUOTA", "1")
+        sent = _record_requests(monkeypatch)
+        m = await open_chat()
+
+        m.session._on_notification(
+            "quota/status_update",
+            {"pools": [{"poolId": "plan", "meters": [{"usedPercent": 91, "window": "PT5H"}]}]},
+        )
+        await m.command("prompt", text="hello")
+        await m.until(_turn_done(m, "You said: hello"))
+
+        assert "quota/status" not in [method for method, _ in sent]
+        assert "plan_usage" not in m.state

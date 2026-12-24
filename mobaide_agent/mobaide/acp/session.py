@@ -106,6 +106,11 @@ STEER_TIMEOUT = 30.0
 STEER_METHOD = "_session/steering"
 # claude-agent-acp pushes the login it found; ``kind: "none"`` = signed out.
 AUTH_STATUS_METHOD = "_auth/status_update"
+# ACP "Quotas and limits" RFD (draft), for an agent that advertises ``quota``:
+# the account's usage limits, for the whole connection.
+QUOTA_STATUS_METHOD = "quota/status"
+QUOTA_STATUS_UPDATE_METHOD = "quota/status_update"
+QUOTA_STATUS_TIMEOUT = 10.0
 LOGIN_COMMAND = "login"
 # Agents have no ``/clear`` over ACP (claude-agent-acp hides it): unless the
 # agent lists its own, the chat starts a new conversation for it.
@@ -430,6 +435,8 @@ class ChatSession:
         self._auto_continues = 0
         # Releases the queued continue once the usage limit has reset.
         self._limit_task: asyncio.Task[None] | None = None
+        # Plan usage snapshots applied: a reply older than the last one is dropped.
+        self._plan_usage_updates = 0
         # The slash commands the agent itself lists.
         self._agent_commands: set[str] = set()
         self._timeline.state["commands"] = self._with_own_commands([])
@@ -955,6 +962,7 @@ class ChatSession:
             tl.patch_state(status="ready", urgent=True)
             if load_id and self._title is None:
                 self._run_aside(self._restore_title(conn, load_id))
+            self._refresh_plan_usage()
             if self._start_auth_failed:
                 # The start that needed the sign-in works now (signed in on the PC).
                 self._start_auth_failed = False
@@ -1155,6 +1163,41 @@ class ChatSession:
             if conn is self._conn and self._title is None and isinstance(title, str) and title.strip():
                 self._set_title(title)
             return
+
+    def _reports_plan_usage(self) -> bool:
+        return isinstance(self._agent_caps.get("quota"), dict)
+
+    def _refresh_plan_usage(self) -> None:
+        """Ask for the plan usage aside. The agent's own updates are not
+        enough: Claude Code sends one only when the status of a limit changes."""
+        if self._conn is not None and self._reports_plan_usage():
+            self._run_aside(self._read_plan_usage(self._conn))
+
+    async def _read_plan_usage(self, conn: AcpConnection) -> None:
+        updates_at_reply: int | None = None
+
+        def on_reply() -> None:
+            nonlocal updates_at_reply
+            updates_at_reply = self._plan_usage_updates
+
+        try:
+            snapshot = await conn.request(
+                QUOTA_STATUS_METHOD, {}, QUOTA_STATUS_TIMEOUT, on_reply=on_reply
+            )
+        except (AcpRpcError, AcpProcessError, TimeoutError, OSError):
+            return
+        # An update sent right after the reply is applied first, and is newer.
+        if conn is self._conn and updates_at_reply == self._plan_usage_updates:
+            self._show_plan_usage(snapshot)
+
+    def _show_plan_usage(self, snapshot: Any) -> None:
+        meters = nz.plan_usage(snapshot)
+        if meters is None:
+            return
+        self._plan_usage_updates += 1
+        # Without data the key stays out of the state.
+        if meters or self._timeline.state.get("plan_usage") is not None:
+            self._timeline.patch_state(plan_usage={"meters": meters} if meters else None)
 
     def _session_cap(self, name: str) -> bool:
         caps = self._agent_caps.get("sessionCapabilities")
@@ -1598,6 +1641,7 @@ class ChatSession:
             # A new conversation or a restart took over: its bootstrap sends
             # the queue, never this process.
             return
+        self._refresh_plan_usage()
         if stop_reason == "end_turn":
             self._mark_fork_point()
         alive = self._conn is not None and self._conn.alive
@@ -2713,6 +2757,10 @@ class ChatSession:
             elif isinstance(kind, str):
                 self._sign_in.withdraw()
             return
+        if method == QUOTA_STATUS_UPDATE_METHOD:
+            if self._reports_plan_usage():
+                self._show_plan_usage(params)
+            return
         if method == cx.UPDATE_TODOS and isinstance(params, dict):
             # Cursor documents it as a notification; today it is a request.
             self._timeline.patch_state(plan=self._todos.apply(params))
@@ -2871,6 +2919,7 @@ class ChatSession:
             self._disarm_cancel_watchdog()
             self._close_streaming_items()
             tl.patch_state(status="ready", turn_started_at=None, cancelling=False, urgent=True)
+            self._refresh_plan_usage()
             if self._resume_if_pending():
                 return
             if self._queue:
