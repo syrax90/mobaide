@@ -94,7 +94,7 @@ export function trustPinMismatchMessage(): string {
 }
 
 const NEW_ENROLMENT_CODE_HINT =
-  'On the computer, run `mobaide-agent devices add` to get a new code.';
+  'On the computer, run `mobaide-agent devices add` (on Windows, as administrator) to get a new code.';
 
 /**
  * The computer of an enrolment code is not in this account, and the relay of

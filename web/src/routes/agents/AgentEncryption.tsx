@@ -97,6 +97,8 @@ export function SecureSteps() {
     <ol className="encryption-steps">
       <li>
         {ENCRYPTION_COPY.secureStepRun} <code>{ENCRYPTION_COPY.secureCommand}</code>
+        <br />
+        {ENCRYPTION_COPY.secureStepWindows}
       </li>
       <li>{ENCRYPTION_COPY.secureStepPasteWeb}</li>
     </ol>

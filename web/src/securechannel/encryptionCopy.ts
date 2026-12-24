@@ -12,6 +12,8 @@ export const ENCRYPTION_COPY = {
   /** Step 1 of "Secure this computer", before the command. */
   secureStepRun: '1. On the computer, run:',
   secureCommand: 'mobaide-agent devices add',
+  /** Under the command. The agent's files on Windows need administrator rights. */
+  secureStepWindows: 'On Windows, run it in a terminal that you opened as administrator.',
   /**
    * Step 2 in a browser. The mobile clients say "2. Scan the code that it
    * shows.", but a browser has no camera for the code: it takes the text or the link.
@@ -22,10 +24,10 @@ export const ENCRYPTION_COPY = {
   otherAccount: 'This computer is secured by another account on this device.',
   keyChanged: "This computer's key changed.",
   keyChangedDetail:
-    'Pair again at the computer: run mobaide-agent devices add and scan the code.',
+    'Pair again at the computer: run mobaide-agent devices add (on Windows, as administrator) and scan the code.',
   /** The same step where nothing can scan: a browser takes the text or the link. */
   keyChangedDetailWeb:
-    'Pair again at the computer: run mobaide-agent devices add, then paste the code line here or open the link that the command prints.',
+    'Pair again at the computer: run mobaide-agent devices add (on Windows, as administrator), then paste the code line here or open the link that the command prints.',
   /**
    * An agent from before "Custom agent types on the agent" answers a custom
    * session create on the request channel with 400.
@@ -54,7 +56,7 @@ export const ENCRYPTION_COPY = {
   approvalNeedsUpdate: 'Update Mobaide on this computer.',
   /** Under the reason of a refused approval: the two ways in. */
   approvalRefusedDetail:
-    'Approve this browser again from a phone that this computer already accepts, or run mobaide-agent devices add on the computer, then paste the code line here or open its link.',
+    'Approve this browser again from a phone that this computer already accepts, or run mobaide-agent devices add on the computer (on Windows, as administrator), then paste the code line here or open its link.',
   approveFromOtherDevice: 'Approve from another device',
   /** The first option of "Secure this computer" in a browser. */
   approveThisBrowser: 'Approve this browser from your phone',
@@ -66,7 +68,7 @@ export const ENCRYPTION_COPY = {
   strictRequiredStepApprove:
     'Approve this browser from a phone that this computer already accepts.',
   strictRequiredStepCode:
-    'Or run mobaide-agent devices add on the computer, then paste the code line here or open its link.',
+    'Or run mobaide-agent devices add on the computer (on Windows, as administrator), then paste the code line here or open its link.',
   /** A browser that is not enrolled cannot know the browser setting of the computer. */
   strictRequiredBrowsersNote:
     'If this computer refuses browsers, first turn on Allow browsers from a phone, or run mobaide-agent devices browsers allow on the computer.',
@@ -95,12 +97,12 @@ export const APPROVAL_REFUSED_COPY: Readonly<Record<ApprovalRefusalReason, strin
 
 /** Under "Update Mobaide on this computer", while this device holds a ticket that the computer cannot read. */
 export function approvalNeedsUpdateDetail(approverName: string): string {
-  return `${approverName} approved this browser, but this computer runs a Mobaide that cannot read the approval. After the update, this browser connects by itself. Or run mobaide-agent devices add on the computer, then paste the code line here or open its link.`;
+  return `${approverName} approved this browser, but this computer runs a Mobaide that cannot read the approval. After the update, this browser connects by itself. Or run mobaide-agent devices add on the computer (on Windows, as administrator), then paste the code line here or open its link.`;
 }
 
 /** Under "Waiting for the approval to reach this computer". */
 export function approvalPendingDetail(approverName: string): string {
-  return `It arrives when ${approverName} next connects to this computer while the computer is online. Or run mobaide-agent devices add on the computer, then paste the code line here or open its link.`;
+  return `It arrives when ${approverName} next connects to this computer while the computer is online. Or run mobaide-agent devices add on the computer (on Windows, as administrator), then paste the code line here or open its link.`;
 }
 
 /** The device list of one computer (PROTOCOL.md "Secure channel device management"). */
@@ -124,7 +126,7 @@ export const DEVICE_LIST_COPY = {
     'When this is off, browsers cannot connect with encryption. To keep every browser out, also turn on Encrypted devices only.',
   /** A browser cannot send add orders (PROTOCOL.md "Secure channel device management"). */
   browserCannotApprove:
-    'A browser cannot approve new devices. Use a phone, or run mobaide-agent devices add on the computer.',
+    'A browser cannot approve new devices. Use a phone, or run mobaide-agent devices add on the computer (on Windows, as administrator).',
   browsersOffTitle: 'Turn off browsers?',
   browsersOffConfirm: 'Turn off',
   olderAgent: 'Update Mobaide on this computer to manage its devices here.',
@@ -146,7 +148,7 @@ export const DEVICE_LIST_COPY = {
   strictOnConfirmDisconnect: 'Turn on and disconnect this browser',
   strictOnBrowserLosesAccess: 'This browser loses access too.',
   strictOnNoPhone:
-    'No phone is enrolled on this computer. With browsers refused, no device can reach it until you run mobaide-agent devices add on the computer.',
+    'No phone is enrolled on this computer. With browsers refused, no device can reach it until you run mobaide-agent devices add on the computer (on Windows, as administrator).',
   strictOnNoOthers: 'Every device of your account is on this list.',
   strictOnDevicesLoading: 'Loading the devices of your account…',
   strictOnDevicesFailed: 'Could not read the devices of your account.',
@@ -307,7 +309,7 @@ export function notIncludedLine(computerName: string, approverName: string): str
 /** Before a sign-out while this account has a pinned computer: the sign-out deletes the keys. */
 export const SIGN_OUT_COPY = {
   title: 'Sign out?',
-  body: 'This browser loses its encrypted access to your computers. To get it back, approve this browser from a phone, or run mobaide-agent devices add on the computer and paste the code line.',
+  body: 'This browser loses its encrypted access to your computers. To get it back, approve this browser from a phone, or run mobaide-agent devices add on the computer (on Windows, as administrator) and paste the code line.',
   confirm: 'Sign out',
   cancel: 'Cancel',
   /** After the count of the orders that wait (PROTOCOL.md "Secure channel order queue", Sign-out). */
@@ -342,7 +344,7 @@ export const ENROLMENT_PROMPT_COPY = {
  * A browser cannot approve, so it names the code from the computer.
  */
 export const PAIRED_OTHER_DEVICES_LINE =
-  'Your other devices need a code for this computer. Run mobaide-agent devices add on the computer, then scan or paste the code on each device.';
+  'Your other devices need a code for this computer. Run mobaide-agent devices add on the computer (on Windows, as administrator), then scan or paste the code on each device.';
 
 /** The orders that wait in the queue of this browser (PROTOCOL.md "Secure channel order queue"). */
 export const WAITING_ORDERS_COPY = {

@@ -219,7 +219,8 @@ class AgentEventBusStartRaceTest {
         }
 
         verify(exactly = 1) { wsm.createConnection("ws/events") }
-        verify(exactly = 1) { conn.connect() }
+        // start() sets Connecting before it calls connect(), on another thread.
+        verify(timeout = 3_000, exactly = 1) { conn.connect() }
 
         bus.stop()
     }
