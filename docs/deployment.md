@@ -880,7 +880,7 @@ After the task starts, the script waits for the agent to report healthy and for 
 
 - `mobaide-agent show-qr`, `mobaide-agent re-pair` and the other maintenance verbs then work from any **new** terminal window. The elevated install window can use them right away.
 - The shim reads `<prefix>\current_version` on every call, so auto-updates and rollbacks never break it.
-- Verbs that change files under `%ProgramFiles%` (such as `re-pair`) need an elevated terminal, and the command says so when it hits that.
+- Verbs that change files under `%ProgramFiles%` (such as `re-pair` and `devices add`) need an elevated terminal, and the command says so when it hits that.
 
 > [!WARNING]
 > **Requires an interactive logon.** The task only runs while the installing user has an interactive session (the lock screen is fine; a full logoff stops the task). Headless / unattended Windows hosts (build agents, CI runners, Windows servers without a logged-in user) are out of scope for this installer — there is no service-account mode. Multi-user machines: each user re-runs the installer in their own session and gets their own task pinned to themselves (no shared agent state across local accounts).

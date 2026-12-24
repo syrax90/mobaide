@@ -68,7 +68,7 @@ def add_parsers(sub) -> None:
         "add",
         help=(
             "Show a QR code and a link. A signed-in Mobaide app that scans it "
-            "is enrolled for the secure channel."
+            "is enrolled for the secure channel. On Windows, run it as administrator."
         ),
     )
     _add_action_prefix(add)
@@ -208,6 +208,13 @@ def run(args: argparse.Namespace, *, restart_service=None) -> int:
         return EXIT_USAGE
 
 
+def _add_command() -> str:
+    """`devices add` as the texts name it. On Windows the agent's files are
+    under Program Files, so the command needs administrator rights."""
+    command = "'mobaide-agent devices add'"
+    return f"{command} (as administrator)" if sys.platform == "win32" else command
+
+
 def _out(text: str = "") -> None:
     sys.stdout.write(text + "\n")
 
@@ -233,7 +240,7 @@ def _devices_list(args: argparse.Namespace) -> int:
     if not records:
         _out(
             "[mobaide-agent] No device is enrolled for the secure channel.\n"
-            "Run 'mobaide-agent devices add' and scan the code with the Mobaide app."
+            f"Run {_add_command()} and scan the code with the Mobaide app."
         )
         return EXIT_OK
     names = {r.device_key: r.name for r in records}
@@ -282,7 +289,7 @@ def _mode(args: argparse.Namespace) -> int:
     if args.choice == "strict" and not settings.strict_mode:
         if not DeviceList(directory).all() and not _confirm(
             "No device is enrolled, so no device can reach this computer in "
-            "strict mode until one enrols with 'mobaide-agent devices add'. "
+            f"strict mode until one enrols with {_add_command()}. "
             "Turn strict mode on?",
             args.yes,
         ):
@@ -594,7 +601,7 @@ def _key_replace(args: argparse.Namespace, restart_service) -> int:
     _out(f"  {key_fingerprint(key.public_key)}")
     _out(
         "Each app now shows \"This computer's key changed\". Run "
-        "'mobaide-agent devices add' and scan the code on each device."
+        f"{_add_command()} and scan the code on each device."
     )
     if args.no_restart or restart_service is None:
         _out("[mobaide-agent] The running agent uses the new key within a few seconds.")
