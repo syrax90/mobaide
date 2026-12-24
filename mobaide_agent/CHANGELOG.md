@@ -1,5 +1,22 @@
 # mobaide_agent Changelog
 
+## [0.3.52](https://github.com/syrax90/mobaide/compare/agent-v0.3.51...agent-v0.3.52) (2026-12-24)
+
+
+### Features
+
+* **agent,server,android,ios,web:** allow dev-server previews on a strict computer with the user's consent ([#1252](https://github.com/syrax90/mobaide/issues/1252)) ([#1256](https://github.com/syrax90/mobaide/issues/1256)) ([ac435be](https://github.com/syrax90/mobaide/commit/ac435beb759badfd07a038545e676f979de737ca))
+* **agent,server,android,ios,web:** preview the computer's dev server through the relay ([#1041](https://github.com/syrax90/mobaide/issues/1041)) ([#1149](https://github.com/syrax90/mobaide/issues/1149)) ([c4f0f7e](https://github.com/syrax90/mobaide/commit/c4f0f7e9601dbf04b8a4a7e00ffccc61fc9eff03))
+
+
+### Bug Fixes
+
+* **agent,android,ios,web:** say that devices add needs administrator on Windows ([#1258](https://github.com/syrax90/mobaide/issues/1258)) ([830ee70](https://github.com/syrax90/mobaide/commit/830ee7070aed7b4cc368bf6f1e28d52a158989ff))
+* **agent:** do not ask to trust a new worktree of a trusted folder ([#1240](https://github.com/syrax90/mobaide/issues/1240)) ([b9859df](https://github.com/syrax90/mobaide/commit/b9859df8341a3f0bd29302d0b73ef8f7a2ac067b))
+* **agent:** do not hang when the settings folder is not writable on Windows ([#1257](https://github.com/syrax90/mobaide/issues/1257)) ([ba4412b](https://github.com/syrax90/mobaide/commit/ba4412b72881f5a87c8d9213f75ec378d15a9760))
+* **agent:** give coding agents the PATH of the user's login shell ([#1237](https://github.com/syrax90/mobaide/issues/1237)) ([a07727a](https://github.com/syrax90/mobaide/commit/a07727aef8bdae61d8febc4ca2daf34581481d82))
+* **agent:** give Pi time to shut down when a chat stops ([#1249](https://github.com/syrax90/mobaide/issues/1249)) ([468c4c5](https://github.com/syrax90/mobaide/commit/468c4c543ed0cf16bdef78ccc8de30b5874d635e))
+
 ## [0.3.51](https://github.com/syrax90/mobaide/compare/agent-v0.3.50...agent-v0.3.51) (2026-12-22)
 
 
