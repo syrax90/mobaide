@@ -21,8 +21,12 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -93,7 +97,7 @@ fun PixelBottomSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        modifier = modifier.pixelFrame(MaterialTheme.pixel.surface2),
+        modifier = modifier.sheetFrame(MaterialTheme.pixel.surface2, sheetState),
         sheetState = sheetState,
         sheetMaxWidth = sheetMaxWidth,
         shape = RectangleShape,
@@ -104,6 +108,21 @@ fun PixelBottomSheet(
         contentWindowInsets = contentWindowInsets,
         properties = properties,
         content = content,
+    )
+}
+
+/** [pixelFrame] of a sheet: M3 moves the sheet to its offset inside this modifier, so the frame moves too. */
+@OptIn(ExperimentalMaterial3Api::class)
+private fun Modifier.sheetFrame(color: Color, sheetState: SheetState, width: Dp = 2.dp): Modifier = drawWithContent {
+    drawContent()
+    // No offset before the first layout.
+    val top = runCatching { sheetState.requireOffset() }.getOrNull() ?: return@drawWithContent
+    val stroke = width.toPx()
+    drawRect(
+        color = color,
+        topLeft = Offset(stroke / 2, top + stroke / 2),
+        size = Size(size.width - stroke, size.height - stroke),
+        style = Stroke(stroke),
     )
 }
 

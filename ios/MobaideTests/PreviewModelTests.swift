@@ -200,6 +200,28 @@ final class PreviewModelTests: XCTestCase {
         XCTAssertFalse(model.secureFirst)
     }
 
+    func testARefusedStopNamesThePortUnlessThePreviewIsClosedAlready() async throws {
+        let model = makeModel(PreviewTestStack())
+        StubURLProtocol.enqueue(status: 200, body: relayYes)
+        StubURLProtocol.enqueue(status: 200, body: agentYes)
+        await model.refresh()
+        model.sheetOpen = true
+        let cases: [(status: Int, code: String, text: String?)] = [
+            (500, "internal", PreviewCopy.stopFailed(5173)),
+            (404, "grant_not_found", nil),
+        ]
+
+        for (status, code, text) in cases {
+            StubURLProtocol.enqueue(status: status, body: #"{"detail":{"code":"\#(code)","message":"No."}}"#)
+            StubURLProtocol.enqueue(status: 200, body: try list(enabled: true))
+            let asked = StubURLProtocol.requests.count
+            model.stop(PreviewTestStack.grant("g1", port: 5173))
+            await waitUntil { model.stoppingGrant == nil && StubURLProtocol.requests.count == asked + 2 }
+
+            XCTAssertEqual(model.error, text, code)
+        }
+    }
+
     func testAChatLinkOpensItsPathInSafariAndThePollWaitsMeanwhile() async throws {
         let model = makeModel(PreviewTestStack())
         let launch = "https://abc.preview.test/__mobaide/launch?code=c1"

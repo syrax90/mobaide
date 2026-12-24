@@ -1,16 +1,14 @@
 package com.mobaide.app.ui.settings
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -42,7 +40,7 @@ import com.mobaide.app.ui.voice.VoiceViewModel
 /**
  * The settings of the connected agent (web `AgentSettingsDialog` and
  * `VoiceSettingsDialog`), opened from the agent's Settings action in My
- * Agents: encryption, voice input, keep awake, previews and the Antigravity key.
+ * Agents: encryption, devices, previews, keep awake, voice input and the Antigravity key.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -66,6 +64,10 @@ fun AgentSettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(devicesViewModel) {
         devicesViewModel.messages.collect { snackbarHostState.showSnackbar(it) }
+    }
+    val encrypted = securityState.security is AgentSecurityState.Encrypted
+    LaunchedEffect(encrypted) {
+        if (encrypted) previewsSettingViewModel.onEncrypted()
     }
     // Voice input is drawn from the cached cloud status: read it again each
     // time this screen comes on screen (opened, returned to, app foregrounded).
@@ -104,7 +106,9 @@ fun AgentSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .padding(top = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             AgentSecurityHost(
                 uiState = securityState,
@@ -122,7 +126,6 @@ fun AgentSettingsScreen(
                         onSecure = onSecure,
                         onRetryKeys = securityViewModel::retryKeys,
                     )
-                    HorizontalDivider(thickness = 2.dp)
                 }
             }
 
@@ -142,8 +145,20 @@ fun AgentSettingsScreen(
                     computerName = agentName.takeUnless { it == DEFAULT_AGENT_NAME }.orEmpty(),
                     onConfirmStrictModeOff = devicesViewModel::confirmStrictModeOff,
                 )
-                HorizontalDivider(thickness = 2.dp)
             }
+
+            if (previewsState.visible) {
+                PreviewsSettingSection(
+                    state = previewsState,
+                    onAllowedChange = previewsSettingViewModel::setAllowed,
+                    onStop = previewsSettingViewModel::stop,
+                )
+            }
+
+            KeepAwakeSection(
+                state = keepAwakeState,
+                onKeepAwakeChange = keepAwakeViewModel::setKeepAwake,
+            )
 
             VoiceSettingsSection(
                 state = voiceState,
@@ -158,23 +173,7 @@ fun AgentSettingsScreen(
                 onRecheckCloud = voiceViewModel::recheckCloud,
             )
 
-            HorizontalDivider(thickness = 2.dp)
-
-            KeepAwakeSection(
-                state = keepAwakeState,
-                onKeepAwakeChange = keepAwakeViewModel::setKeepAwake,
-            )
-
-            if (previewsState.visible) {
-                HorizontalDivider(thickness = 2.dp)
-                PreviewsSettingSection(
-                    state = previewsState,
-                    onAllowedChange = previewsSettingViewModel::setAllowed,
-                )
-            }
-
             antigravityState.settings?.let { settings ->
-                HorizontalDivider(thickness = 2.dp)
                 AntigravityKeySection(
                     state = antigravityState,
                     settings = settings,
@@ -187,8 +186,6 @@ fun AgentSettingsScreen(
                     onUseForChange = antigravityKeyViewModel::setUseFor,
                 )
             }
-
-            Spacer(modifier = Modifier.height(24.dp))
         }
     }
     DeviceApprovalHost(approvalViewModel)

@@ -5,6 +5,7 @@ import { ApiError } from '../../api/errors';
 import { listDevices, platformLabel, type Device } from '../../api/deviceRepository';
 import { Modal } from '../../components/Modal';
 import { CheckboxField } from '../../components/form/CheckboxField';
+import { relayDateTime } from '../../lib/dateTime';
 import { queryKeys } from '../../lib/queryKeys';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import {
@@ -61,8 +62,7 @@ function removeNote(outcome: RemoveOutcome): { text: string; alert: boolean } | 
 
 function formatTime(value: string | null): string {
   if (value === null || value === '') return DEVICE_LIST_COPY.never;
-  const time = Date.parse(value);
-  return Number.isNaN(time) ? value : new Date(time).toLocaleString();
+  return relayDateTime(value);
 }
 
 function addedByText(device: SecureDevice, list: SecureDeviceList): string {

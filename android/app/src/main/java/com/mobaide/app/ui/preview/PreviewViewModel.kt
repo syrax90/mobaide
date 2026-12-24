@@ -260,7 +260,7 @@ class PreviewViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                local.update { it.copy(failure = failure(e, grant.port)) }
+                local.update { it.copy(failure = stopFailure(e, grant.port)) }
             } finally {
                 local.update { it.copy(stoppingGrant = null) }
             }
@@ -288,6 +288,13 @@ class PreviewViewModel @Inject constructor(
 
     private fun failure(error: Exception, port: Int) =
         Failure(PreviewCopy.errorText(error, port), PreviewCopy.isSecureChannelRequired(error))
+
+    private fun stopFailure(error: Exception, port: Int): Failure? =
+        if (PreviewCopy.isSecureChannelRequired(error)) {
+            failure(error, port)
+        } else {
+            PreviewCopy.stopErrorText(error, port)?.let { Failure(it, secureFirst = false) }
+        }
 
     private suspend fun loadList() {
         try {

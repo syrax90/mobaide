@@ -480,6 +480,21 @@ describe('PreviewDialog', () => {
     expect(screen.queryByRole('link', { name: ENCRYPTION_COPY.secureAction })).toBeNull();
   });
 
+  it.each([
+    ['a preview that is closed already', 'grant_not_found', null],
+    ['any other refusal', 'internal', PREVIEW_TEXT.stopFailed(3000)],
+  ])('shows for a Stop of %s: %s', async (_label, code, text) => {
+    fakes.stop = () =>
+      Promise.reject(toApiError(new Response(null, { status: 404 }), { detail: { code, message: 'No.' } }));
+    await mountScreen();
+    await openDialog();
+
+    fireEvent.click(screen.getByRole('button', { name: PREVIEW_TEXT.stopLabel(3000) }));
+    await advance(1);
+
+    expect(screen.queryByRole('alert')?.textContent ?? null).toBe(text);
+  });
+
   it('offers the launch link to click when the browser blocked the new tab', async () => {
     await mountScreen();
     await openDialog();

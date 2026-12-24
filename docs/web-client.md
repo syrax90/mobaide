@@ -1368,9 +1368,14 @@ the session's computer. Behaviour and texts are in docs/features.md,
   `PreviewAwareLink`. A plain left click on a matching link goes to
   `PreviewLinkContext`; any other click (middle click, a modifier key) keeps
   the browser's own behaviour.
-- **Allow previews.** A checkbox in `AgentSettingsDialog` after keep awake.
-  The "Agent settings" button of the switched-off state opens that dialog in
-  place.
+- **Agent settings.** `src/routes/agents/PreviewsSetting.tsx` is the
+  **Previews** section of `AgentSettingsDialog`: the "Allow previews" checkbox
+  and the open previews with **Stop**. It reads
+  `queryKeys.previews(agentId, null)` once and then follows
+  `previews.changed`; only a session's dialog polls, for its port hints. A
+  preview whose session is not in the synced session list shows "Session
+  closed". The "Agent settings" button of the switched-off state opens that
+  dialog in place.
 
 ## Desktop keyboard & shortcuts (WEB-06)
 

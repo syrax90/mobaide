@@ -36,7 +36,8 @@ export function usePreviewSupport(agentId: string) {
 /**
  * The agent's grants and the session's port hints. `previews.changed` keeps
  * the grants fresh (it needs the agent events channel, which the session
- * screens hold); the hints are polled while the dialog is open.
+ * screens and the agent settings hold); the hints are polled while the dialog
+ * is open. Without a session there are no hints, so nothing is polled.
  */
 export function usePreviews(agentId: string, sessionId: string | null, enabled: boolean) {
   const client = useQueryClient();
@@ -46,7 +47,9 @@ export function usePreviews(agentId: string, sessionId: string | null, enabled: 
     enabled,
     staleTime: 0,
     refetchInterval: (query) =>
-      query.state.data?.enabled === true ? CANDIDATES_POLL_MS : unreachablePoll(query.state),
+      query.state.data?.enabled === true && sessionId !== null
+        ? CANDIDATES_POLL_MS
+        : unreachablePoll(query.state),
     meta: { silent: true },
   });
 }

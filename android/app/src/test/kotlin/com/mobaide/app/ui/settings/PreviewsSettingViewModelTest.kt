@@ -4,10 +4,17 @@ import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.dto.AgentSettingsResponse
 import com.mobaide.app.data.network.dto.KeepAwakeStatus
+import com.mobaide.app.data.network.dto.PreviewGrant
+import com.mobaide.app.data.network.dto.PreviewsChangedPayload
+import com.mobaide.app.data.network.dto.PreviewsResponse
 import com.mobaide.app.data.network.dto.PreviewsSettings
+import com.mobaide.app.data.network.dto.SessionResponse
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSettingsRepository
+import com.mobaide.app.data.repository.PreviewRepository
+import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.testing.MainDispatcherRule
+import com.mobaide.app.ui.preview.PreviewCopy
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -26,7 +33,8 @@ import java.io.IOException
 /**
  * The "Allow previews" switch of [PreviewsSettingViewModel]: shown only for an
  * agent that has it and has sent its value; a save refused for the secure
- * channel rule says so, any other failure gets the generic error.
+ * channel rule says so, any other failure gets the generic error. And the open
+ * previews of the computer: which session opened each one, and Stop.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PreviewsSettingViewModelTest {
@@ -37,6 +45,15 @@ class PreviewsSettingViewModelTest {
     private val settings = MutableStateFlow<AgentSettingsResponse?>(null)
     private val repository = mockk<AgentSettingsRepository>().also { every { it.settings } returns settings }
 
+    /** [PreviewRepository.state]: what `previews.changed` last said. */
+    private val previews = MutableStateFlow<PreviewsChangedPayload?>(null)
+    private val previewRepository = mockk<PreviewRepository>().also {
+        every { it.state } returns previews
+        coEvery { it.list(null) } returns PreviewsResponse(enabled = true)
+    }
+    private val sessions = MutableStateFlow<List<SessionResponse>>(emptyList())
+    private val sessionsSynced = MutableStateFlow(false)
+
     private fun settings(previews: PreviewsSettings?) = AgentSettingsResponse(
         keep_awake = KeepAwakeStatus(enabled = false, state = KeepAwakeStatus.STATE_OFF),
         previews = previews,
@@ -45,10 +62,24 @@ class PreviewsSettingViewModelTest {
     private fun TestScope.viewModel(): PreviewsSettingViewModel {
         val agentRepository = mockk<AgentRepository> { every { observeAgents() } returns MutableStateFlow(emptyList()) }
         val tokenStore = mockk<TokenStore> { every { getAgentId() } returns "a1b2c3d4e5f6" }
-        val vm = PreviewsSettingViewModel(repository, agentRepository, tokenStore)
+        val sessionRepository = mockk<SessionRepository> {
+            every { observeSessionList() } returns sessions
+            every { observeSessionsSynced() } returns sessionsSynced
+        }
+        val vm = PreviewsSettingViewModel(repository, previewRepository, sessionRepository, agentRepository, tokenStore)
         backgroundScope.launch { vm.uiState.collect { } }
         return vm
     }
+
+    private fun previewsSwitchOn() {
+        coEvery { repository.previewsSettingSupported() } returns true
+        settings.value = settings(PreviewsSettings(allowed = true))
+    }
+
+    private fun open(vararg grants: PreviewGrant) = PreviewsChangedPayload(enabled = true, grants = grants.toList())
+
+    private val PreviewsSettingViewModel.rows: List<OpenPreviewRow>
+        get() = (uiState.value.open as OpenPreviewsContent.Open).rows
 
     @Test
     fun switch_showsOnlyWhenTheAgentHasIt_andHasSentItsValue() = runTest {
@@ -95,5 +126,142 @@ class PreviewsSettingViewModelTest {
             assertEquals("$failure", error, vm.uiState.value.saveError)
             assertNull(vm.uiState.value.saving)
         }
+    }
+
+    @Test
+    fun anOpenPreview_namesItsSession_andIsOfAClosedSessionOnlyOnceTheAgentSentItsList() = runTest {
+        previewsSwitchOn()
+        previews.value = open(OF_LIVE_SESSION, OF_CLOSED_SESSION)
+        // A list left over from before the reconnect.
+        sessions.value = emptyList()
+        val vm = viewModel()
+        runCurrent()
+        assertEquals(listOf(3000 to null, 5173 to null), vm.rows.map { it.port to it.session })
+
+        sessions.value = listOf(LIVE_SESSION)
+        sessionsSynced.value = true
+        runCurrent()
+
+        assertEquals(
+            listOf(3000 to LIVE_SESSION.title, 5173 to PreviewCopy.SESSION_CLOSED),
+            vm.rows.map { it.port to it.session },
+        )
+    }
+
+    @Test
+    fun stop_closesThePreviewOfAClosedSession_andKeepsTheOthers() = runTest {
+        previewsSwitchOn()
+        previews.value = open(OF_LIVE_SESSION, OF_CLOSED_SESSION)
+        sessions.value = listOf(LIVE_SESSION)
+        sessionsSynced.value = true
+        coEvery { previewRepository.stop(any()) } answers {
+            val id = firstArg<String>()
+            previews.value = open(*previews.value!!.grants.filter { it.id != id }.toTypedArray())
+        }
+        val vm = viewModel()
+        runCurrent()
+
+        vm.stop(vm.rows.single { it.session == PreviewCopy.SESSION_CLOSED })
+        runCurrent()
+
+        assertEquals(listOf(OF_LIVE_SESSION.id), vm.rows.map { it.id })
+        assertNull(vm.uiState.value.stoppingId)
+        assertNull(vm.uiState.value.stopError)
+    }
+
+    @Test
+    fun aRefusedStop_saysWhy_untilItsPreviewIsGone() = runTest {
+        previewsSwitchOn()
+        val vm = viewModel()
+        val cases = listOf(
+            ApiException(403, """{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}""") to
+                PreviewCopy.SECURE_FIRST_SETTING,
+            IOException("offline") to PreviewCopy.stopFailed(5173),
+            // Closed already, from another device or by its time limit.
+            ApiException(404, """{"detail":{"code":"grant_not_found","message":"This preview is already closed."}}""") to
+                null,
+        )
+
+        for ((failure, text) in cases) {
+            coEvery { previewRepository.stop(OF_CLOSED_SESSION.id) } throws failure
+            previews.value = open(OF_LIVE_SESSION, OF_CLOSED_SESSION)
+            runCurrent()
+            vm.stop(vm.rows.last())
+            runCurrent()
+            assertEquals("$failure", text, vm.uiState.value.stopError)
+            assertNull(vm.uiState.value.stoppingId)
+
+            // A Stop whose answer was lost still closed the preview.
+            previews.value = open(OF_LIVE_SESSION)
+            runCurrent()
+            assertNull("$failure", vm.uiState.value.stopError)
+        }
+    }
+
+    @Test
+    fun onceTheDeviceIsEncrypted_onlyTheSecureFirstErrorsGo() = runTest {
+        previewsSwitchOn()
+        previews.value = open(OF_LIVE_SESSION, OF_CLOSED_SESSION)
+        val vm = viewModel()
+        runCurrent()
+        fun refuseBoth(failure: Exception): Pair<PreviewsSaveError, String?> {
+            coEvery { repository.setPreviewsAllowed(false) } throws failure
+            coEvery { previewRepository.stop(OF_CLOSED_SESSION.id) } throws failure
+            vm.setAllowed(false)
+            vm.stop(vm.rows.last())
+            runCurrent()
+            return vm.uiState.value.saveError to vm.uiState.value.stopError
+        }
+
+        val unencrypted =
+            ApiException(403, """{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}""")
+        assertEquals(
+            PreviewsSaveError.SecureChannelRequired to PreviewCopy.SECURE_FIRST_SETTING,
+            refuseBoth(unencrypted),
+        )
+        vm.onEncrypted()
+        runCurrent()
+        assertEquals(PreviewsSaveError.None, vm.uiState.value.saveError)
+        assertNull(vm.uiState.value.stopError)
+
+        val failed = PreviewsSaveError.Failed to PreviewCopy.stopFailed(5173)
+        assertEquals(failed, refuseBoth(IOException("offline")))
+        vm.onEncrypted()
+        runCurrent()
+        assertEquals(failed, vm.uiState.value.saveError to vm.uiState.value.stopError)
+    }
+
+    @Test
+    fun aFailedRead_isUnreachable_untilTheListComes_andTheSwitchOffHidesIt() = runTest {
+        previewsSwitchOn()
+        coEvery { previewRepository.list(null) } throws IOException("offline")
+        val vm = viewModel()
+        runCurrent()
+        assertEquals(OpenPreviewsContent.Unreachable, vm.uiState.value.open)
+
+        previews.value = open(OF_CLOSED_SESSION)
+        runCurrent()
+        assertEquals(listOf(OF_CLOSED_SESSION.id), vm.rows.map { it.id })
+
+        previews.value = PreviewsChangedPayload(enabled = false, reason = PreviewsResponse.REASON_PREVIEWS_OFF)
+        runCurrent()
+        assertEquals(OpenPreviewsContent.Hidden, vm.uiState.value.open)
+    }
+
+    private companion object {
+        val LIVE_SESSION = SessionResponse(
+            session_id = "s-live",
+            state = "running",
+            created_at = "2026-12-15T09:00:00Z",
+            title = "Fix the header",
+        )
+        val OF_LIVE_SESSION = PreviewGrant(
+            id = "g-live",
+            port = 3000,
+            session_id = LIVE_SESSION.session_id,
+            created_at = "2026-12-15T10:00:00Z",
+            expires_at = "2026-12-15T12:00:00Z",
+        )
+        val OF_CLOSED_SESSION = OF_LIVE_SESSION.copy(id = "g-orphan", port = 5173, session_id = "s-closed")
     }
 }

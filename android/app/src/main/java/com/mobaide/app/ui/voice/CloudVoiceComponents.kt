@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -52,6 +54,8 @@ import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
 import com.mobaide.app.ui.common.pixel.PixelChip
 import com.mobaide.app.ui.common.pixel.PixelRadio
+import com.mobaide.app.ui.common.pixel.PixelRowControlSize
+import com.mobaide.app.ui.common.pixel.PixelSettingsLabel
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.pixelFrame
 import com.mobaide.app.ui.theme.MobaideTheme
@@ -418,7 +422,7 @@ fun VoiceEngineSetting(
     // An agent already on its own voice keeps the option, whatever its state now.
     val localDisabled = localBlocker != null && route != VoiceRoute.Local
     Column(modifier = modifier.testTag("voice_engine_setting")) {
-        Text("Speech recognition", style = MaterialTheme.typography.labelLarge)
+        PixelSettingsLabel("Speech recognition")
         Column(modifier = Modifier.selectableGroup()) {
             EngineRow(
                 name = CloudVoiceCopy.CLOUD_NAME,
@@ -460,10 +464,16 @@ private fun EngineRow(
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.heightIn(min = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PixelRadio(selected = selected, onClick = null, enabled = enabled)
+            PixelRadio(
+                selected = selected,
+                onClick = null,
+                modifier = Modifier.size(PixelRowControlSize),
+                enabled = enabled,
+            )
             Text(
                 text = name,
                 style = MaterialTheme.typography.bodyMedium,
@@ -486,8 +496,8 @@ private fun EngineRow(
     }
 }
 
-/** Under the option's name: past the radio's 48dp target and the 8dp gap. */
-private val ENGINE_NOTE_INSET = 56.dp
+/** Under the option's name: past the radio and the 10dp gap. */
+private val ENGINE_NOTE_INSET = PixelRowControlSize + 10.dp
 
 internal val previewCloudStatus = CloudVoiceStatus(
     state = CloudVoiceStatus.STATE_READY,

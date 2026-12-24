@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Android `AntigravityKeyCopy` and web `AgentSettingsDialog.tsx` hold the same text.
 enum AntigravityKeyCopy {
-    static let title = "Antigravity"
+    static let title = "Antigravity API key"
     static let description = "Use a Gemini API key instead of your Google login. "
         + "Every token is billed to the key's Google Cloud project."
     static let noKey = "No key saved"
@@ -21,7 +21,7 @@ enum AntigravityKeyCopy {
     static let removeText = "Antigravity uses your Google login everywhere again."
     static let remove = "Remove"
     static let useForHeader = "Use the key for"
-    static let useForDisabled = "Save a key to turn these on."
+    static let useForNone = "Choose at least one. Until then, Antigravity uses your Google login."
     static let terminalHint = "Commands in terminal sessions can read the key."
     static let autoScanHint = "In the terminal view, the commands Auto Scan runs can read the key."
 
@@ -39,8 +39,8 @@ enum AntigravityKeyCopy {
 }
 
 /// The Gemini API key for Antigravity (Android `AntigravityKeySection`):
-/// add, replace or remove the key, and the four switches that say where the
-/// agent uses it. Shown only while the agent offers it.
+/// add, replace or remove the key, and with a saved key the four switches that
+/// say where the agent uses it. Shown only while the agent offers it.
 struct AntigravityKeySection: View {
     let model: AntigravityKeyModel
 
@@ -55,7 +55,9 @@ struct AntigravityKeySection: View {
         if let status = model.status {
             Section {
                 keyRows(status)
-                useForRows(status)
+                if status.key_saved {
+                    useForRows
+                }
             } header: {
                 PixelSectionHeader(AntigravityKeyCopy.title)
             }
@@ -154,12 +156,13 @@ struct AntigravityKeySection: View {
         model.savingKey ? nil : model.error
     }
 
-    @ViewBuilder
-    private func useForRows(_ status: AntigravityKeyStatus) -> some View {
+    private var useForRows: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(AntigravityKeyCopy.useForHeader).font(.subheadline.weight(.semibold))
-            if !status.key_saved {
-                caption(AntigravityKeyCopy.useForDisabled)
+            Text(AntigravityKeyCopy.useForHeader)
+                .sectionHeading()
+                .accessibilityAddTraits(.isHeader)
+            if !AntigravityKeyModel.useForOrder.contains(where: model.isOn) {
+                caption(AntigravityKeyCopy.useForNone)
             }
             ForEach(AntigravityKeyModel.useForOrder, id: \.self) { useFor in
                 Toggle(isOn: binding(useFor)) {
@@ -172,7 +175,7 @@ struct AntigravityKeySection: View {
                         }
                     }
                 }
-                .disabled(!status.key_saved || model.busy)
+                .disabled(model.busy)
                 .accessibilityIdentifier("antigravity_use_for_\(useFor)")
             }
         }

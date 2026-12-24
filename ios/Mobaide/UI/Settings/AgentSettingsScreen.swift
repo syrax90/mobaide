@@ -2,8 +2,8 @@ import SwiftUI
 
 /// The settings of the connected agent (Android `AgentSettingsScreen`, web
 /// `AgentSettingsDialog` and `VoiceSettingsDialog`), opened from the agent's
-/// Settings action in My Agents: encryption, voice input, keep awake, previews
-/// and the Antigravity Gemini API key.
+/// Settings action in My Agents: encryption, devices, previews, keep awake,
+/// voice input and the Antigravity Gemini API key.
 struct AgentSettingsScreen: View {
     @Environment(\.appContainer) private var container
 
@@ -34,14 +34,15 @@ private struct AgentSettingsContent: View {
         List {
             SecureChannelSection(container: container)
             SecureDevicesSection(container: container)
-            VoiceSettingsSection(voice: voice)
-            KeepAwakeSection(model: keepAwake)
             PreviewsSettingSection(model: previews)
+            KeepAwakeSection(model: keepAwake)
+            VoiceSettingsSection(voice: voice)
             AntigravityKeySection(model: antigravity)
         }
         .pixelForm()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: previews.visible) { await previews.observe() }
     }
 
     private var title: String {

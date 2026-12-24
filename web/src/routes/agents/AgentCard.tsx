@@ -1,4 +1,5 @@
 import type { Agent } from '../../api/agentRepository';
+import { relayDateTime } from '../../lib/dateTime';
 import { DEVICE_LIST_COPY } from '../../securechannel/encryptionCopy';
 import { useSecureChannelStore } from '../../securechannel/runtime';
 import { AgentEncryptionRows } from './AgentEncryption';
@@ -119,11 +120,11 @@ export function AgentCard({
         </div>
         <div>
           <dt>Added</dt>
-          <dd>{agent.createdAt}</dd>
+          <dd>{relayDateTime(agent.createdAt)}</dd>
         </div>
         <div>
           <dt>Last seen</dt>
-          <dd>{agent.lastSeenAt ?? '—'}</dd>
+          <dd>{agent.lastSeenAt === null ? '—' : relayDateTime(agent.lastSeenAt)}</dd>
         </div>
         <AgentEncryptionRows agent={agent} />
       </dl>

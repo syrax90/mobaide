@@ -71,6 +71,12 @@ extension View {
         modifier(SectionHeadingModifier())
     }
 
+    /// Apply to a `Section` header of several views. A plain list pins it over
+    /// the rows of its section, so it needs its own fill to stay readable.
+    func pixelPinnedHeader() -> some View {
+        modifier(PixelPinnedHeaderModifier())
+    }
+
     /// 22pt Departure Mono in `accent`, mixed case — the web `h1`.
     func pageTitle() -> some View {
         modifier(PageTitleModifier())
@@ -199,6 +205,19 @@ struct PixelShadowShape: Shape {
     }
 }
 
+private struct PixelPinnedHeaderModifier: ViewModifier {
+    @Environment(\.mobaideColors) private var colors
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(colors.bg)
+            .listRowInsets(EdgeInsets())
+    }
+}
+
 /// The section heading recipe as a `Section` header view.
 struct PixelSectionHeader: View {
     let title: String
@@ -208,7 +227,9 @@ struct PixelSectionHeader: View {
     }
 
     var body: some View {
-        Text(title).sectionHeading()
+        Text(title)
+            .sectionHeading()
+            .pixelPinnedHeader()
     }
 }
 
