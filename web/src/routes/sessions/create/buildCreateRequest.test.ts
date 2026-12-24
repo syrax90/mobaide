@@ -10,6 +10,7 @@ import {
   buildCreateRequest,
   buildResumeRequest,
   buildStartScanRequest,
+  type BuildContext,
   type CreateSessionRequest,
 } from './buildCreateRequest';
 import {
@@ -87,7 +88,7 @@ const POPULATED: WizardState = {
     terminalUi: false,
   },
   opencode: { autoApprove: true, terminalUi: false, codeMode: true },
-  copilot: { allowAll: true, sandbox: true, terminalUi: false },
+  copilot: { allowAll: true, sandbox: true, fusionTier: 'high', terminalUi: false },
   cursor: { force: true, terminalUi: false },
   junie: { planMode: true, brave: true, terminalUi: false },
   pi: { terminalUi: false, codeMode: false },
@@ -762,33 +763,51 @@ describe('Copilot — chat view', () => {
   });
 });
 
-describe('Copilot — sandbox capability', () => {
-  it.each<[string, boolean | undefined, boolean]>([
-    ['the agent advertises it', true, true],
-    ['an agent without the capability', false, false],
-    ['the probe still out', undefined, false],
-  ])('sends sandbox only where %s', (_name, copilotSandbox, sent) => {
-    const request = buildCreateRequest({
-      state: POPULATED,
+describe('Copilot — sandbox and Fusion capabilities', () => {
+  const requests = (
+    supported: Pick<BuildContext, 'copilotSandbox' | 'copilotFusion'>,
+    state: WizardState = POPULATED,
+  ) => {
+    const context: BuildContext = {
+      state,
       mode: 'copilot',
       workspace: gitWorkspace,
-      copilotSandbox,
-    });
-    const resumed = buildResumeRequest(
-      { state: POPULATED, mode: 'copilot', workspace: gitWorkspace, copilotSandbox },
-      'copilot',
-      {
+      ...supported,
+    };
+    return [
+      buildCreateRequest(context),
+      buildResumeRequest(context, 'copilot', {
         session_id: 'external-1',
         cwd: gitWorkspace.path,
         title: 'Sandboxed run',
         updated_at: '2026-11-20T10:00:00Z',
         open_session_id: undefined,
         open_elsewhere: undefined,
-      },
-    );
+      }),
+    ];
+  };
 
-    expect(request?.copilot_options?.sandbox).toBe(sent);
-    expect(resumed.copilot_options?.sandbox).toBe(sent);
+  it.each<[string, boolean | undefined, boolean]>([
+    ['the agent advertises it', true, true],
+    ['an agent without the capability', false, false],
+    ['the probe still out', undefined, false],
+  ])('sends each option only where %s', (_name, supported, sent) => {
+    for (const request of requests({ copilotSandbox: supported })) {
+      expect(request?.copilot_options?.sandbox).toBe(sent);
+      expect(request?.copilot_options?.fusion_tier).toBeUndefined();
+    }
+    for (const request of requests({ copilotFusion: supported })) {
+      expect(request?.copilot_options?.sandbox).toBe(false);
+      expect(request?.copilot_options?.fusion_tier).toBe(sent ? 'high' : undefined);
+    }
+  });
+
+  it('leaves the tier out of the body when Copilot Fusion is Off', () => {
+    const off = { ...POPULATED, copilot: { ...POPULATED.copilot, fusionTier: null } };
+
+    for (const request of requests({ copilotFusion: true }, off)) {
+      expect(JSON.stringify(createSessionRequestSchema.parse(request))).not.toContain('fusion');
+    }
   });
 });
 
@@ -825,7 +844,7 @@ describe('Cursor — chat view', () => {
     const request = build('cursor', {
       ...POPULATED,
       cursor: { force: false, terminalUi: false },
-      copilot: { allowAll: true, sandbox: true, terminalUi: true },
+      copilot: { allowAll: true, sandbox: true, fusionTier: 'max', terminalUi: true },
     });
 
     expect(request.cursor_options?.force).toBe(false);

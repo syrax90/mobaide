@@ -69,7 +69,11 @@ from mobaide.core.claude_launcher import (
 from mobaide.core import cli_launcher, codex_auth
 from mobaide.core.cli_launcher import AdHocLaunch, LaunchSpec
 from mobaide.core.codex_launcher import CodexBinaryNotFoundError, CodexOptions
-from mobaide.core.copilot_launcher import CopilotBinaryNotFoundError, CopilotOptions
+from mobaide.core.copilot_launcher import (
+    CopilotBinaryNotFoundError,
+    CopilotLauncher,
+    CopilotOptions,
+)
 from mobaide.core.cursor_launcher import CursorBinaryNotFoundError, CursorOptions
 from mobaide.core.junie_launcher import JunieBinaryNotFoundError, JunieOptions
 from mobaide.core.opencode_launcher import OpenCodeBinaryNotFoundError, OpenCodeOptions
@@ -1515,6 +1519,43 @@ class TestCopilotPrepare:
         # The stored-session list runs without the flag.
         assert (await spec.catalog_plan()).argv == ["/opt/copilot/bin/copilot", "--acp"]
 
+    async def test_a_fusion_tier_adds_its_flags_only_to_the_chat_it_was_picked_for(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot-home"))
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 124))
+        spec = CopilotChatSpec(CopilotLauncher())
+        target = AdHocLaunch(cwd=str(tmp_path))
+
+        fusion = await spec.prepare(target, CopilotOptions(sandbox=True, fusion_tier="high"))
+        plain = await spec.prepare(target, CopilotOptions())
+
+        assert fusion.argv == [
+            "copilot", "--acp", "--sandbox", "--model", "fusion", "--fusion-tier", "high",
+        ]
+        assert plain.argv == ["copilot", "--acp"]
+        assert (await spec.catalog_plan()).argv == ["copilot", "--acp"]
+
+    async def test_a_fusion_tier_on_an_old_copilot_fails_before_the_worktree(
+        self, tmp_path, monkeypatch
+    ):
+        """The refused chat never starts, so nothing would clean up a worktree
+        made for it."""
+
+        class NoWorktrees:
+            async def create_worktree(self, *_args, **_kwargs):
+                raise AssertionError("made a worktree for a chat that never starts")
+
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 123))
+        (tmp_path / ".git").mkdir()
+        spec = CopilotChatSpec(CopilotLauncher(worktree_mgr=NoWorktrees()))
+
+        with pytest.raises(ValueError, match="1.0.124 or later. This PC has 1.0.123"):
+            await spec.prepare(
+                WorkspaceConfig(name="app", path=str(tmp_path)),
+                CopilotOptions(worktree=True, fusion_tier="standard"),
+            )
+
     async def test_only_a_chat_a_user_starts_auto_approves_read_only_commands(self, tmp_path):
         """An Auto Scan chat runs unattended on untrusted issue text, so
         Copilot must keep asking there before ``cat`` or ``env``."""
@@ -1545,13 +1586,18 @@ class TestCopilotPrepare:
             ),
         ],
     )
-    async def test_sandbox_never_reaches_a_fixed_command(self, tmp_path, make_spec):
+    async def test_launch_flags_never_reach_a_fixed_command(
+        self, tmp_path, monkeypatch, make_spec
+    ):
+        # The version of the installed Copilot says nothing about this command.
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 0))
         spec = make_spec()
         fixed = spec.command()
 
-        plan = await spec.prepare(AdHocLaunch(cwd=str(tmp_path)), CopilotOptions(sandbox=True))
+        plan = await spec.prepare(
+            AdHocLaunch(cwd=str(tmp_path)), CopilotOptions(sandbox=True, fusion_tier="high")
+        )
 
-        assert "--sandbox" not in plan.argv
         assert plan.argv == fixed
 
     async def test_catalog_plan_finds_the_node_next_to_an_npm_copilot(self, bin_dir):

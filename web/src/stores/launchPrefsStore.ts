@@ -23,6 +23,8 @@ import {
   CLAUDE_EFFORTS,
   CODEX_APPROVALS,
   CODEX_SANDBOXES,
+  COPILOT_FUSION_TIERS,
+  type CopilotFusionTier,
 } from '../protocol/dto/sessionCreate';
 
 type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
@@ -91,6 +93,8 @@ export interface OpenCodeLaunchPrefs {
 export interface CopilotLaunchPrefs {
   allowAll: boolean;
   sandbox: boolean;
+  /** `null` is Off; a blob from before it existed reads as Off. */
+  fusionTier: CopilotFusionTier | null;
   terminalUi: boolean;
 }
 
@@ -206,6 +210,7 @@ export const OPENCODE_PREFS_DEFAULTS: OpenCodeLaunchPrefs = {
 export const COPILOT_PREFS_DEFAULTS: CopilotLaunchPrefs = {
   allowAll: false,
   sandbox: false,
+  fusionTier: null,
   terminalUi: false,
 };
 
@@ -249,6 +254,11 @@ function memberOf<T extends string>(vocabulary: readonly T[]) {
 const isClaudeEffort = memberOf(CLAUDE_EFFORTS);
 const isCodexSandbox = memberOf(CODEX_SANDBOXES);
 const isCodexApproval = memberOf(CODEX_APPROVALS);
+const isCopilotFusionTier = memberOf(COPILOT_FUSION_TIERS);
+
+function isNullableCopilotFusionTier(value: unknown): value is CopilotFusionTier | null {
+  return value === null || isCopilotFusionTier(value);
+}
 
 /**
  * Any string validates, not just `CODEX_REASONING_EFFORTS`: the vocabulary is
@@ -412,9 +422,22 @@ function sanitizeCopilotPrefs(raw: unknown): CopilotLaunchPrefs | null {
   if (!isRecord(raw)) return null;
   const allowAll = field(raw, 'allowAll', COPILOT_PREFS_DEFAULTS.allowAll, isBoolean);
   const sandbox = field(raw, 'sandbox', COPILOT_PREFS_DEFAULTS.sandbox, isBoolean);
+  const fusionTier = field(
+    raw,
+    'fusionTier',
+    COPILOT_PREFS_DEFAULTS.fusionTier,
+    isNullableCopilotFusionTier,
+  );
   const terminalUi = field(raw, 'terminalUi', COPILOT_PREFS_DEFAULTS.terminalUi, isBoolean);
-  if (allowAll === undefined || sandbox === undefined || terminalUi === undefined) return null;
-  return { allowAll, sandbox, terminalUi };
+  if (
+    allowAll === undefined ||
+    sandbox === undefined ||
+    fusionTier === undefined ||
+    terminalUi === undefined
+  ) {
+    return null;
+  }
+  return { allowAll, sandbox, fusionTier, terminalUi };
 }
 
 function sanitizeCursorPrefs(raw: unknown): CursorLaunchPrefs | null {

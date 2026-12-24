@@ -2181,6 +2181,8 @@ export interface components {
             base_branch?: string | null;
             /** Branch Name */
             branch_name?: string | null;
+            /** Fusion Tier */
+            fusion_tier?: ("standard" | "high" | "max") | null;
             /**
              * Sandbox
              * @default false

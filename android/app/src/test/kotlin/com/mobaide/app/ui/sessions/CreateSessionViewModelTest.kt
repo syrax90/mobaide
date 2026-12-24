@@ -4178,6 +4178,7 @@ class CreateSessionViewModelTest {
             assertEquals(CreateSessionStep.CopilotConfig, vm.uiState.value.step)
             vm.setCopilotAllowAll(true)
             vm.setCopilotSandbox(true)
+            vm.setCopilotFusionTier("max")
             vm.toggleWorktree(true)
             vm.setBranchName("feature/x")
         }
@@ -4198,7 +4199,10 @@ class CreateSessionViewModelTest {
             request.worktree,
         )
         // The same choices are kept for the next Copilot launch, and no other agent's.
-        assertEquals(CopilotLaunchPrefs(allowAll = true, sandbox = true, terminalUi = false), saved)
+        assertEquals(
+            CopilotLaunchPrefs(allowAll = true, sandbox = true, fusionTier = "max", terminalUi = false),
+            saved,
+        )
         coVerify(exactly = 0) { fx.prefs.setLastUsedClaudeOptions(any()) }
         coVerify(exactly = 0) { fx.prefs.setLastUsedCodexOptions(any()) }
         coVerify(exactly = 0) { fx.prefs.setLastUsedAntigravityOptions(any()) }
@@ -4379,14 +4383,19 @@ class CreateSessionViewModelTest {
     }
 
     @Test
-    fun copilotSandbox_isSentOnlyWhereTheAgentAdvertisesIt() = runTest {
+    fun copilotSandboxAndFusion_areSentOnlyWhereTheAgentAdvertisesThem() = runTest {
         for (supported in listOf(true, false)) {
             val fx = newFixture()
             val copilotCaps =
-                if (supported) """{"available":true,"sandbox":true}""" else """{"available":true}"""
+                if (supported) {
+                    """{"available":true,"sandbox":true,"fusion_tier":true}"""
+                } else {
+                    """{"available":true}"""
+                }
             coEvery { fx.sessionRepo.getAgentVersion() } returns
                 chatVersion("{}", cli = """{"copilot":$copilotCaps}""")
-            coEvery { fx.prefs.getLastUsedCopilotOptions() } returns CopilotLaunchPrefs(sandbox = true)
+            coEvery { fx.prefs.getLastUsedCopilotOptions() } returns
+                CopilotLaunchPrefs(sandbox = true, fusionTier = "high")
             val vm = fx.buildVm()
             advanceUntilIdle()
             vm.refreshCliAvailability()
@@ -4400,9 +4409,16 @@ class CreateSessionViewModelTest {
             vm.resumeChatSession("copilot", ChatStoredSession(session_id = "external-4444", cwd = "/p/alpha"))
             advanceUntilIdle()
 
-            // An older agent would drop the field and run unsandboxed.
+            // An older agent would drop the fields and run unsandboxed, without Fusion.
             assertEquals("supported=$supported", supported, requestSlot.captured.copilot_options?.sandbox)
+            assertEquals(
+                "supported=$supported",
+                if (supported) "high" else null,
+                requestSlot.captured.copilot_options?.fusion_tier,
+            )
+            // The saved choices stay for an agent that knows them.
             assertTrue(vm.uiState.value.copilotSandbox)
+            assertEquals("high", vm.uiState.value.copilotFusionTier)
         }
     }
 

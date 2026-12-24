@@ -894,6 +894,7 @@ export function NewSession() {
       autoScanChat: chatSupport(capabilities.data, state.autoScanSetup.cli ?? 'claude'),
       codexAutoReview: cliFeature(capabilities.data, 'codex', 'auto_review'),
       copilotSandbox: cliFeature(capabilities.data, 'copilot', 'sandbox'),
+      copilotFusion: cliFeature(capabilities.data, 'copilot', 'fusion_tier'),
     };
     const request =
       location.mode === 'auto_scan'
@@ -959,6 +960,7 @@ export function NewSession() {
       chat: chatSupport(capabilities.data, kind),
       codexAutoReview: cliFeature(capabilities.data, 'codex', 'auto_review'),
       copilotSandbox: cliFeature(capabilities.data, 'copilot', 'sandbox'),
+      copilotFusion: cliFeature(capabilities.data, 'copilot', 'fusion_tier'),
     };
     pendingPrefs.current = launchPrefsFromState(state, kind);
     create.mutate(buildResumeRequest(context, kind, stored));

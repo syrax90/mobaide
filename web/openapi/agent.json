@@ -1562,6 +1562,22 @@
             ],
             "title": "Branch Name"
           },
+          "fusion_tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "standard",
+                  "high",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fusion Tier"
+          },
           "sandbox": {
             "default": false,
             "title": "Sandbox",

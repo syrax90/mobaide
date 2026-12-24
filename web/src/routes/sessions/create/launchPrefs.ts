@@ -118,6 +118,7 @@ export function applyLaunchPrefs(base: WizardState, prefs: LaunchPrefs): WizardS
         : {
             allowAll: prefs.copilot.allowAll,
             sandbox: prefs.copilot.sandbox,
+            fusionTier: prefs.copilot.fusionTier,
             terminalUi: prefs.copilot.terminalUi,
           },
     cursor:
@@ -221,6 +222,7 @@ export function launchPrefsFromState(
         prefs: {
           allowAll: state.copilot.allowAll,
           sandbox: state.copilot.sandbox,
+          fusionTier: state.copilot.fusionTier,
           terminalUi: state.copilot.terminalUi,
         },
       };

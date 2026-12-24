@@ -51,6 +51,7 @@ from mobaide.acp.agents import (
     PI_SIGN_IN_PROMPT,
     ChatLaunchPlan,
     ConfigIntent,
+    CopilotChatSpec,
     antigravity_sign_in_methods,
     claude_sign_in_methods,
     codex_sign_in_methods,
@@ -70,9 +71,12 @@ from mobaide.acp.wake import (
     COPILOT_USER_CLIENT_META,
     OPENCODE_CLIENT_META,
 )
+from mobaide.core import cli_launcher
 from mobaide.core.antigravity_auth import GEMINI_AUTH_METHOD, GEMINI_KEY_ENV, AcpKeyAuth
 from mobaide.core.attention_dedupe import SharedTurnDedupe, real_cwd
 from mobaide.core.attention_gate import AttentionGate, HookKind
+from mobaide.core.cli_launcher import AdHocLaunch
+from mobaide.core.copilot_launcher import CopilotLauncher, CopilotOptions
 from mobaide.core.hook_settings import chat_hook_settings
 from mobaide.core.models import SessionConfig, SessionKind, SessionState
 from mobaide.core.session_manager import SessionManager
@@ -3891,6 +3895,29 @@ class TestAntigravityModel:
         await m.until(lambda: {o["id"]: o["value"] for o in m.state["config"]} == values)
 
 
+# ``copilot --acp`` 1.0.129 on an account whose plan lacks the Copilot Fusion
+# tier: adds its options as one JSON line to argv[1] and refuses the session.
+COPILOT_TIER_REFUSING_AGENT = r"""
+import json, sys
+with open(sys.argv[1], "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[2:]) + "\n")
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg or "method" not in msg:
+        continue
+    answer = {"result": {"protocolVersion": 1, "agentCapabilities": {}}}
+    if msg["method"] == "session/new":
+        answer = {"error": {"code": -32603, "message": (
+            "Request session.create failed with message: session construction failed: "
+            'model resolution leaf failed: Auto preference "hydrafusion" is disabled: '
+            "This tier is not available for the user's Copilot plan.; "
+            "choose an enabled Auto preference or another model")}}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], **answer}) + "\n")
+    sys.stdout.flush()
+"""
+
+
 class TestCopilotChat:
     """A chat on ``copilot --acp``, against the fake agent's Copilot flavor."""
 
@@ -3915,6 +3942,33 @@ class TestCopilotChat:
         assert m.status == "ready"
         await m.until(lambda: bool(m.state.get("config")))
         assert self._config(m) == {"mode": self.AGENT_MODE, "allow_all": "off"}
+
+    async def test_a_fusion_tier_the_plan_lacks_says_what_to_do_and_a_restart_keeps_it(
+        self, open_chat, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot-home"))
+        monkeypatch.setattr(cli_launcher, "cli_version", lambda _bin, _env=None: (1, 0, 129))
+        launch = await CopilotChatSpec(CopilotLauncher()).prepare(
+            AdHocLaunch(cwd=str(tmp_path)), CopilotOptions(fusion_tier="high")
+        )
+        log = tmp_path / "argv.jsonl"
+
+        m = await open_chat(
+            argv=[
+                sys.executable, "-c", COPILOT_TIER_REFUSING_AGENT, str(log), *launch.argv[1:]
+            ],
+            error_text_hints=launch.error_text_hints,
+        )
+
+        assert m.status == "error"
+        [error] = m.texts("error")
+        assert "Copilot Fusion High" in error
+        assert "hydrafusion" not in error
+
+        assert (await m.command("restart"))["ok"] is True
+        await m.until(lambda: m.status == "error" and len(log.read_text().splitlines()) == 2)
+        flags = ["--acp", "--model", "fusion", "--fusion-tier", "high"]
+        assert [orjson.loads(line) for line in log.read_text().splitlines()] == [flags, flags]
 
     async def test_a_finished_command_shows_its_output_without_the_shell_line(self, open_chat):
         m = await open_chat(argv=fake_agent_argv("copilot"))
