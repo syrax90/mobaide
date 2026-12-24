@@ -10,9 +10,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+import secrets
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -155,10 +155,14 @@ def atomic_write(
     holds a lock others wait on only briefly.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_fd, tmp_name = tempfile.mkstemp(
-        prefix=path.name + ".",
-        suffix=".tmp",
-        dir=str(path.parent),
+    tmp_name = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
+    # Not ``tempfile.mkstemp``: on Windows it takes the refusal of a folder that
+    # this process cannot write to for a name in use, and tries 2 billion names.
+    tmp_fd = os.open(
+        tmp_name,
+        os.O_RDWR | os.O_CREAT | os.O_EXCL
+        | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0),
+        0o600,
     )
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8", newline="\n") as fh:
