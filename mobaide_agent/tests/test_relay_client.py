@@ -87,6 +87,7 @@ def client(
     mock_event_bus,
     mock_broadcaster,
     mock_app_state,
+    compatible_settings,
 ):
     return RelayClient(
         config=relay_config,
@@ -94,6 +95,7 @@ def client(
         event_bus=mock_event_bus,
         broadcaster=mock_broadcaster,
         app_state=mock_app_state,
+        secure_settings=compatible_settings,
     )
 
 
@@ -192,150 +194,21 @@ class TestHandleControl:
         msg = json.loads(pl)
         assert msg["type"] == "heartbeat"
 
-    async def test_create_session_success(self, client, mock_session_manager):
-        mock_session = MagicMock()
-        mock_session.session_id = "new-sess"
-        mock_session.pid = 9999
-        mock_session_manager.create_session = AsyncMock(return_value=mock_session)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "new-sess",
-            "command": ["/bin/zsh"],
-            "rows": 30,
-            "cols": 120,
-        }
-        payload = json.dumps(ctrl).encode()
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, payload, ws)
-
-        # Verify response was sent
-        ws.send.assert_called_once()
-        resp_bytes = ws.send.call_args[0][0]
-        ch, _, resp_pl = decode(resp_bytes)
-        assert ch == CH_CONTROL
-        resp = json.loads(resp_pl)
-        assert resp["type"] == "session_created"
-        assert resp["session_id"] == "new-sess"
-        assert resp["pid"] == 9999
-
-    async def test_create_session_failure(self, client, mock_session_manager):
-        mock_session_manager.create_session = AsyncMock(
-            side_effect=RuntimeError("out of resources")
-        )
-        ws = AsyncMock()
-        ctrl = {"type": "create_session", "session_id": "fail-sess"}
-        payload = json.dumps(ctrl).encode()
-
-        await _create_settled(client, payload, ws)
-
-        ws.send.assert_called_once()
-        resp_bytes = ws.send.call_args[0][0]
-        ch, _, resp_pl = decode(resp_bytes)
-        resp = json.loads(resp_pl)
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "fail-sess"
-        assert "out of resources" in resp["error"]
-
-    async def test_create_session_forwards_claude_options(
-        self, client, mock_session_manager,
+    @pytest.mark.parametrize("removed", ["create_session", "stop_session"])
+    async def test_a_removed_session_message_runs_nothing_and_gets_no_answer(
+        self, client, mock_session_manager, removed,
     ):
-        """The ``create_session`` control message must parse ``claude_options``
-        and hand them to ``SessionConfig`` — otherwise the worktree toggle
-        (and every other option) is silently dropped when a central relay
-        uses this path instead of the proxy_request path."""
-        from mobaide.core.claude_launcher import ClaudeOptions
-        from mobaide.core.models import SessionConfig
-
-        async def _capture(config: SessionConfig):
-            _capture.config = config  # type: ignore[attr-defined]
-            s = MagicMock()
-            s.session_id = "sid"
-            s.pid = 1
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-
         ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "sid",
-            "claude_options": {
-                "worktree": True,
-                "branch_name": "feature/relay-ctrl",
-                "plan_mode": True,
-            },
-        }
-        payload = json.dumps(ctrl).encode()
+        client._ws = ws
+        ctrl = {"type": removed, "session_id": "s1", "command": ["/bin/sh"], "force": True}
 
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, payload, ws)
+        await client._handle_control(json.dumps(ctrl).encode(), ws)
 
-        cfg: SessionConfig = _capture.config  # type: ignore[attr-defined]
-        assert isinstance(cfg.claude_options, ClaudeOptions)
-        assert cfg.claude_options.worktree is True
-        assert cfg.claude_options.branch_name == "feature/relay-ctrl"
-        assert cfg.claude_options.plan_mode is True
-
-    async def test_create_session_returns_failure_on_worktree_error(
-        self, client, mock_session_manager,
-    ):
-        """When the launcher raises ``WorktreeCreationError``, the relay must
-        respond with ``session_create_failed`` carrying the git stderr so the
-        mobile client sees the real cause instead of a silent workspace-root
-        fallback."""
-        from mobaide.linear.worktree import WorktreeCreationError
-
-        mock_session_manager.create_session = AsyncMock(
-            side_effect=WorktreeCreationError(
-                branch="feature/broken", path="/bad", stderr="fatal: whoops",
-            )
-        )
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "wt-fail",
-            "claude_options": {"worktree": True, "branch_name": "feature/broken"},
-        }
-        payload = json.dumps(ctrl).encode()
-
-        await _create_settled(client, payload, ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert "feature/broken" in resp["error"]
-        assert "whoops" in resp["error"]
-
-    async def test_stop_session_success(self, client, mock_session_manager):
-        mock_session_manager.stop_session = AsyncMock()
-        ws = AsyncMock()
-        ctrl = {"type": "stop_session", "session_id": "s1", "force": True}
-        payload = json.dumps(ctrl).encode()
-
-        await client._handle_control(payload, ws)
-
-        mock_session_manager.stop_session.assert_awaited_once_with(
-            "s1", force=True
-        )
-        resp_bytes = ws.send.call_args[0][0]
-        resp = json.loads(decode(resp_bytes)[2])
-        assert resp["type"] == "session_stopped"
-
-    async def test_stop_session_not_found(self, client, mock_session_manager):
-        mock_session_manager.stop_session = AsyncMock(side_effect=KeyError("s2"))
-        ws = AsyncMock()
-        ctrl = {"type": "stop_session", "session_id": "s2"}
-        payload = json.dumps(ctrl).encode()
-
-        await client._handle_control(payload, ws)
-
-        resp_bytes = ws.send.call_args[0][0]
-        resp = json.loads(decode(resp_bytes)[2])
-        assert resp["type"] == "session_stop_failed"
-        assert "not found" in resp["error"].lower()
+        assert not client._session_create_tasks
+        mock_session_manager.create_session.assert_not_called()
+        mock_session_manager.stop_session.assert_not_called()
+        ws.send.assert_not_called()
+        assert client._unknown_control_type_total == 1
 
     async def test_malformed_json_is_silently_ignored(self, client):
         ws = AsyncMock()
@@ -1048,140 +921,6 @@ class TestHandleRequestEventsSnapshot:
         assert len(sessions_list_sends) == 1
 
 
-# -- _handle_create_session: OSError/FileNotFoundError branches ----------------
-
-
-class TestHandleCreateSessionPathErrors:
-    """Regression guards for WARN-01: the relay's ``_handle_create_session``
-    must not render ``FileNotFoundError``/``OSError`` via ``str(exc)``.
-
-    ``str(OSError)`` embeds ``repr(filename)`` — on Windows that doubles
-    backslashes once, JSON-encoding doubles them a second time, and the
-    mobile client parses one JSON layer leaving the user with ``D:\\\\...``.
-    The specialized branches build the error from ``exc.filename`` +
-    ``exc.strerror`` directly, so the on-the-wire payload contains exactly
-    one JSON-escape per literal backslash (2 chars per separator) — never 4.
-
-    The existing ``TestHandleControl.test_create_session_failure`` covers
-    only the generic ``Exception`` fallthrough (``RuntimeError``); none of
-    the OSError-family branches were exercised before.
-    """
-
-    async def test_file_not_found_uses_filename_not_str_exc(
-        self, client, mock_session_manager
-    ):
-        """``FileNotFoundError`` with a Windows-backslash ``filename``: the
-        response ``error`` must equal ``"Workspace path not found: <raw>"``
-        with a single layer of escaping on the wire, proving the handler
-        used ``f"{exc.filename}"`` — not ``str(exc)`` which would embed
-        ``repr(filename)`` and produce the 4-backslash symptom.
-        """
-        mock_session_manager.create_session = AsyncMock(
-            side_effect=FileNotFoundError(
-                2, "No such file or directory", r"D:\raw\backslash\dir",
-            )
-        )
-        ws = AsyncMock()
-        ctrl = {"type": "create_session", "session_id": "bad-path-sess"}
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        ws.send.assert_called_once()
-        sent_bytes = ws.send.call_args[0][0]
-        _, _, payload = decode(sent_bytes)
-        resp = json.loads(payload)
-
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "bad-path-sess"
-        # After JSON parsing, the raw backslash string is recovered verbatim.
-        assert resp["error"] == r"Workspace path not found: D:\raw\backslash\dir"
-
-        # On-the-wire JSON source: one literal backslash must encode as
-        # ``\\`` (2 characters). ``repr(filename)`` + JSON would produce
-        # ``\\\\`` (4 characters) — that sequence must NOT appear.
-        wire_json = payload.decode("utf-8")
-        assert r"D:\\raw\\backslash\\dir" in wire_json
-        assert r"D:\\\\raw\\\\backslash\\\\dir" not in wire_json
-
-    async def test_non_fnf_oserror_uses_strerror_and_filename(
-        self, client, mock_session_manager
-    ):
-        """``PermissionError`` (OSError subclass that is NOT
-        ``FileNotFoundError``) hits the broader ``except OSError`` branch
-        and produces ``"<strerror>: <filename>"`` — again via direct
-        f-string interpolation, not ``str(exc)``.
-        """
-        mock_session_manager.create_session = AsyncMock(
-            side_effect=PermissionError(13, "Permission denied", r"D:\locked\dir"),
-        )
-        ws = AsyncMock()
-        ctrl = {"type": "create_session", "session_id": "denied-sess"}
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        sent_bytes = ws.send.call_args[0][0]
-        _, _, payload = decode(sent_bytes)
-        resp = json.loads(payload)
-
-        assert resp["type"] == "session_create_failed"
-        assert resp["error"] == r"Permission denied: D:\locked\dir"
-
-        # Same wire-form guard as the FileNotFoundError case.
-        wire_json = payload.decode("utf-8")
-        assert r"Permission denied: D:\\locked\\dir" in wire_json
-        assert r"D:\\\\locked\\\\dir" not in wire_json
-
-    async def test_claude_cli_missing_emits_claude_cli_missing_discriminator(
-        self, client, mock_session_manager
-    ):
-        """``ClaudeBinaryNotFoundError`` from the spawn path must be mapped
-        to ``session_create_failed`` with ``claude_cli_missing: true`` so
-        the mobile client can render an "install Claude CLI" affordance
-        instead of the generic "workspace path not found" toast."""
-        mock_session_manager.create_session = AsyncMock(
-            side_effect=ClaudeBinaryNotFoundError(
-                searched_paths=["PATH:claude", "/home/test/.npm-global/bin/claude"]
-            ),
-        )
-        ws = AsyncMock()
-        ctrl = {"type": "create_session", "session_id": "no-cli-sess"}
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "no-cli-sess"
-        assert resp["claude_cli_missing"] is True
-        assert resp["error"].startswith("Claude CLI not found:")
-        assert "npm install -g @anthropic-ai/claude-code" in resp["error"]
-        assert "MOBAIDE_CLAUDE_BIN" in resp["error"]
-        assert resp["searched_paths"] == [
-            "PATH:claude",
-            "/home/test/.npm-global/bin/claude",
-        ]
-
-    async def test_codex_auth_required_emits_codex_auth_required_marker(
-        self, client, mock_session_manager
-    ):
-        """``CodexAuthRequiredError`` from the spawn path maps to
-        ``session_create_failed`` with ``codex_auth_required: true`` top-level
-        (parallel to ``<cli>_cli_missing``) so the mobile client opens a login
-        prompt rather than the generic error toast."""
-        mock_session_manager.create_session = AsyncMock(
-            side_effect=CodexAuthRequiredError(),
-        )
-        ws = AsyncMock()
-        ctrl = {"type": "create_session", "session_id": "no-auth-sess"}
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "no-auth-sess"
-        assert resp["codex_auth_required"] is True
-        assert isinstance(resp["error"], str) and resp["error"]
-
-
 class TestHandleProxyRequestPathErrors:
     """Regression guards for WARN-01 on the proxy path.
 
@@ -1231,6 +970,34 @@ class TestHandleProxyRequestPathErrors:
         wire_json = payload.decode("utf-8")
         assert r"D:\\raw\\ghost\\dir" in wire_json
         assert r"D:\\\\raw\\\\ghost\\\\dir" not in wire_json
+
+    async def test_proxy_worktree_error_returns_400_with_the_git_message(
+        self, client, mock_session_manager
+    ):
+        """The app shows the real cause, not a silent fallback to the
+        workspace folder."""
+        from mobaide.linear.worktree import WorktreeCreationError
+
+        mock_session_manager.create_session = AsyncMock(
+            side_effect=WorktreeCreationError(
+                branch="feature/broken", path="/bad", stderr="fatal: whoops",
+            )
+        )
+        ws = AsyncMock()
+        ctrl = {
+            "type": "proxy_request",
+            "request_id": "req-1",
+            "method": "POST",
+            "path": "/api/sessions",
+            "body": {"claude_options": {"worktree": True, "branch_name": "feature/broken"}},
+        }
+
+        await _create_settled(client, json.dumps(ctrl).encode(), ws)
+
+        resp = json.loads(decode(ws.send.call_args[0][0])[2])
+        assert resp["status"] == 400
+        assert "feature/broken" in resp["body"]["detail"]
+        assert "whoops" in resp["body"]["detail"]
 
     async def test_proxy_claude_cli_missing_returns_503_with_discriminator(
         self, client, mock_session_manager
@@ -1924,7 +1691,7 @@ class TestWatchSessionChangesInputPumps:
 
 class TestDeletedSession:
     async def test_its_clients_get_stopped_when_another_client_deletes_it(
-        self, relay_config, test_mode_agent_config
+        self, relay_config, test_mode_agent_config, compatible_settings
     ):
         """In the wiring of the app, which ends the fan-out and the bridge of the
         session right after its stop. Without the state a terminal shows the
@@ -1936,6 +1703,7 @@ class TestDeletedSession:
             event_bus=state.event_bus,
             broadcaster=state.broadcaster,
             app_state=state,
+            secure_settings=compatible_settings,
         )
         tunnel = _DrainingTunnel()
         client._ws = tunnel
@@ -2955,88 +2723,6 @@ class TestProxyCreateSessionClaudeOptions:
         assert "detail" in result["body"]
         assert isinstance(result["body"]["detail"], list)
         mock_session_manager.create_session.assert_not_awaited()
-
-
-class TestHandleCreateSessionAdHocPathValidation:
-    """When a control-channel ``create_session`` frame arrives with
-    ``workspace_name=None`` and a user-supplied ``cwd``, the relay runs
-    the same pre-validation as the FastAPI router. Invalid paths
-    short-circuit with ``session_create_failed`` instead of reaching
-    ``SessionManager.create_session`` (which would otherwise surface a
-    ``FileNotFoundError`` mapped through ``str(exc)`` and leak doubled
-    backslashes onto the wire).
-    """
-
-    async def test_nonexistent_cwd_returns_session_create_failed(
-        self, client, mock_session_manager, tmp_path,
-    ):
-        missing = tmp_path / "no-such"
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "adhoc-missing",
-            "cwd": str(missing),
-        }
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert "does not exist" in resp["error"]
-        assert str(missing) in resp["error"]
-        mock_session_manager.create_session.assert_not_awaited()
-
-    async def test_validation_skipped_when_workspace_name_set(
-        self, client, mock_session_manager,
-    ):
-        """``workspace_name`` set ⇒ server derives cwd from the workspace;
-        the ad-hoc validator must not fire. A relative ``cwd`` here must
-        NOT short-circuit — it is simply ignored, and the request flows
-        through to ``create_session`` normally (which the mock accepts)."""
-        mock_session = MagicMock()
-        mock_session.session_id = "ok-sess"
-        mock_session.pid = 1234
-        mock_session_manager.create_session = AsyncMock(return_value=mock_session)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "ok-sess",
-            "project_name": "proj-x",
-            "cwd": "relative/should/be/ignored",
-        }
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        # Validation was skipped — create_session was called.
-        mock_session_manager.create_session.assert_awaited_once()
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
-
-    async def test_valid_adhoc_cwd_creates_session(
-        self, client, mock_session_manager, tmp_path,
-    ):
-        """Sanity: a real absolute directory passes validation and
-        reaches ``create_session`` — Claude mode (with ``claude_options``)
-        in an ad-hoc directory is the happy path."""
-        mock_session = MagicMock()
-        mock_session.session_id = "adhoc-ok"
-        mock_session.pid = 4242
-        mock_session_manager.create_session = AsyncMock(return_value=mock_session)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "adhoc-ok",
-            "cwd": str(tmp_path),
-            "claude_options": {},
-        }
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        mock_session_manager.create_session.assert_awaited_once()
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
-        assert resp["session_id"] == "adhoc-ok"
 
 
 class TestDispatchProxyAdHocPathValidation:
@@ -4345,6 +4031,7 @@ class TestReadWatchdog:
         mock_event_bus,
         mock_broadcaster,
         mock_app_state,
+        compatible_settings,
     ):
         mock_session_manager.list_sessions = MagicMock(return_value=[])
 
@@ -4355,6 +4042,7 @@ class TestReadWatchdog:
                 event_bus=mock_event_bus,
                 broadcaster=mock_broadcaster,
                 app_state=mock_app_state,
+                secure_settings=compatible_settings,
             )
 
         return make
@@ -4428,182 +4116,30 @@ class TestReadWatchdog:
         assert not tunnel.aborted
 
 
-class TestHandleCreateSessionCodex:
-    """The control-channel ``create_session`` path (used when a central relay
-    drives the agent directly, not via the HTTP proxy) must support the second
-    managed CLI: parse ``codex_options``, thread the ``cli`` discriminator into
-    a CODEX ``SessionConfig``, and map a missing Codex binary to its own
-    ``codex_cli_missing`` marker — the Claude-only coverage in
-    ``TestHandleControl`` / ``TestHandleCreateSessionPathErrors`` never exercises
-    the Codex branch.
-    """
-
-    async def test_create_session_forwards_codex_options_and_kind(
-        self, client, mock_session_manager,
-    ):
-        """An explicit ``cli="codex"`` plus a ``codex_options`` block must reach
-        ``create_session`` as a CODEX ``SessionConfig`` carrying the parsed
-        :class:`CodexOptions` (and no ``claude_options``). Otherwise the sandbox
-        / model selection is silently dropped on the relay control path."""
-        from mobaide.core.codex_launcher import CodexOptions
-        from mobaide.core.models import SessionConfig
-
-        async def _capture(config: SessionConfig):
-            _capture.config = config  # type: ignore[attr-defined]
-            s = MagicMock()
-            s.session_id = "codex-sess"
-            s.pid = 7
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "codex-sess",
-            "cli": "codex",
-            "codex_options": {
-                "model": "gpt-5.4-codex",
-                "sandbox": "read-only",
-            },
-        }
-        payload = json.dumps(ctrl).encode()
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, payload, ws)
-
-        cfg: SessionConfig = _capture.config  # type: ignore[attr-defined]
-        assert cfg.kind is SessionKind.CODEX
-        assert cfg.claude_options is None
-        assert isinstance(cfg.codex_options, CodexOptions)
-        assert cfg.codex_options.model == "gpt-5.4-codex"
-        assert cfg.codex_options.sandbox == "read-only"
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
-        assert resp["session_id"] == "codex-sess"
-        assert resp["pid"] == 7
-
-    async def test_codex_options_without_cli_still_resolves_codex_kind(
-        self, client, mock_session_manager,
-    ):
-        """Back-compat inference: a payload that carries ``codex_options`` but
-        omits the ``cli`` discriminator must still resolve to a CODEX session
-        (mirrors how a ``claude_options``-only payload resolves to Claude)."""
-        from mobaide.core.models import SessionConfig
-
-        async def _capture(config: SessionConfig):
-            _capture.config = config  # type: ignore[attr-defined]
-            s = MagicMock()
-            s.session_id = "infer-sess"
-            s.pid = 8
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "infer-sess",
-            "codex_options": {"sandbox": "workspace-write"},
-        }
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        cfg: SessionConfig = _capture.config  # type: ignore[attr-defined]
-        assert cfg.kind is SessionKind.CODEX
-        assert cfg.codex_options is not None
-        assert cfg.codex_options.sandbox == "workspace-write"
-
-    async def test_invalid_codex_options_returns_create_failed(
-        self, client, mock_session_manager,
-    ):
-        """An out-of-range enum value in ``codex_options`` is rejected at the
-        ``CodexOptionsModel`` boundary, producing ``session_create_failed`` with
-        an ``Invalid codex_options:`` error — and ``create_session`` is never
-        reached."""
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "bad-codex",
-            "cli": "codex",
-            "codex_options": {"sandbox": "nope"},
-        }
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "bad-codex"
-        assert resp["error"].startswith("Invalid codex_options:")
-        mock_session_manager.create_session.assert_not_awaited()
-
-    async def test_codex_cli_missing_emits_codex_cli_missing_discriminator(
-        self, client, mock_session_manager,
-    ):
-        """``CodexBinaryNotFoundError`` from the spawn path must map to
-        ``session_create_failed`` with ``codex_cli_missing: true`` (NOT
-        ``claude_cli_missing``) and the Codex-specific install hint, so the
-        mobile client renders an "install Codex CLI" affordance. The marker key
-        is derived from ``exc.cli_name`` — this proves the Codex subclass routes
-        through the shared ``except CliBinaryNotFoundError`` branch correctly."""
-        mock_session_manager.create_session = AsyncMock(
-            side_effect=CodexBinaryNotFoundError(
-                searched_paths=["PATH:codex", "/home/test/.npm-global/bin/codex"]
-            ),
-        )
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "no-codex-sess",
-            "cli": "codex",
-        }
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "no-codex-sess"
-        assert resp["codex_cli_missing"] is True
-        assert "claude_cli_missing" not in resp
-        assert resp["error"].startswith("Codex CLI not found:")
-        assert "npm install -g @openai/codex" in resp["error"]
-        assert "MOBAIDE_CODEX_BIN" in resp["error"]
-        assert resp["searched_paths"] == [
-            "PATH:codex",
-            "/home/test/.npm-global/bin/codex",
-        ]
-
-
-class TestHandleCreateSessionChat:
-    """The control-channel ``create_session`` checks ``ui`` and
-    ``chat_resume_id`` like the proxied ``POST /api/sessions`` does, before
-    anything is spawned: ``chat_resume_id`` names a stored session that the
-    agent opens with ``session/load``."""
+class TestProxyCreateSessionChat:
+    """A proxied ``POST /api/sessions`` checks ``ui`` and ``chat_resume_id``
+    before anything is spawned: ``chat_resume_id`` names a stored session that
+    the agent opens with ``session/load``."""
 
     @pytest.mark.parametrize(
-        ("fields", "error"),
+        ("fields", "status"),
         [
-            ({"cli": "claude", "chat_resume_id": "abc"}, "chat_resume_id needs ui=chat"),
-            ({"cli": "codex", "ui": "chat"}, "The chat view is not available for codex sessions"),
-            ({"cli": "claude", "ui": "chat", "chat_resume_id": "../../etc/passwd"}, "Invalid chat_resume_id"),
-            ({"cli": "claude", "ui": "chat", "chat_resume_id": "a" * 201}, "Invalid chat_resume_id"),
+            ({"cli": "claude", "chat_resume_id": "abc"}, 400),
+            ({"cli": "codex", "ui": "chat"}, 400),
+            ({"cli": "claude", "ui": "chat", "chat_resume_id": "../../etc/passwd"}, 422),
+            ({"cli": "claude", "ui": "chat", "chat_resume_id": "a" * 201}, 422),
         ],
         ids=["resume-needs-chat", "no-chat-agent", "path", "too-long"],
     )
     async def test_invalid_chat_fields_are_refused(
-        self, client, mock_session_manager, fields, error,
+        self, client, mock_session_manager, fields, status,
     ):
         mock_session_manager.chat_agents = {"claude": object()}
         mock_session_manager.create_session = AsyncMock()
-        ws = AsyncMock()
-        ctrl = {"type": "create_session", "session_id": "chat-sess", **fields}
 
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
+        result = await client._dispatch_proxy("POST", "/api/sessions", fields, None, AsyncMock())
 
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp == {"type": "session_create_failed", "session_id": "chat-sess", "error": error}
+        assert result["status"] == status
         mock_session_manager.create_session.assert_not_called()
 
     async def test_chat_fields_reach_the_session_config(self, client, mock_session_manager):
@@ -4611,28 +4147,23 @@ class TestHandleCreateSessionChat:
 
         async def _capture(config):
             captured.append(config)
-            s = MagicMock()
-            s.session_id = "chat-sess"
-            s.pid = 7
-            return s
+            session = MagicMock()
+            session.to_info.return_value = SessionInfo(
+                session_id="chat-sess", state=SessionState.RUNNING,
+                created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                pid=7, command=["claude"], cwd=None, kind=config.kind, ui=config.ui,
+            )
+            return session
 
         mock_session_manager.chat_agents = {"claude": object()}
         mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "chat-sess",
-            "cli": "claude",
-            "ui": "chat",
-            "chat_resume_id": "0b4e7c2a-11f0:main.v2",
-        }
+        body = {"cli": "claude", "ui": "chat", "chat_resume_id": "0b4e7c2a-11f0:main.v2"}
 
         with patch.object(client, "_bridge_session"):
-            await _create_settled(client, json.dumps(ctrl).encode(), ws)
+            result = await client._dispatch_proxy("POST", "/api/sessions", body, None, AsyncMock())
 
         assert [(c.ui, c.chat_resume_id) for c in captured] == [("chat", "0b4e7c2a-11f0:main.v2")]
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
+        assert (result["status"], result["body"]["ui"]) == (201, "chat")
 
 
 class TestHandleProxyRequestCodex:
@@ -4965,66 +4496,6 @@ class TestProxyVersionCapabilities:
         assert body["min_client_version"] == MIN_CLIENT_PROTOCOL_VERSION
 
 
-class TestHandleCreateSessionAntigravity:
-    """The control-channel ``create_session`` path (used when a central relay
-    drives the agent directly, not via the HTTP proxy) must support the third
-    managed CLI: parse ``antigravity_options``, thread the ``cli`` discriminator
-    into an ANTIGRAVITY ``SessionConfig``, and map a missing ``agy`` binary to
-    its own ``antigravity_cli_missing`` marker — the Claude/Codex-only coverage
-    elsewhere never exercises the Antigravity branch. No auth case: ``agy`` has
-    no pre-spawn auth probe, so ``antigravity_auth_required`` can never fire —
-    an unauthenticated CLI renders its login prompt inside the PTY instead.
-    """
-
-    async def test_create_session_forwards_antigravity_options_and_kind(
-        self, client, mock_session_manager,
-    ):
-        """An explicit ``cli="antigravity"`` plus an ``antigravity_options``
-        block must reach ``create_session`` as an ANTIGRAVITY ``SessionConfig``
-        carrying the parsed :class:`AntigravityOptions` (and no
-        ``claude_options``). Otherwise the model / sandbox selection is silently
-        dropped on the relay control path."""
-        from mobaide.core.antigravity_launcher import AntigravityOptions
-        from mobaide.core.models import SessionConfig
-
-        async def _capture(config: SessionConfig):
-            _capture.config = config  # type: ignore[attr-defined]
-            s = MagicMock()
-            s.session_id = "agy-sess"
-            s.pid = 7
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "agy-sess",
-            "cli": "antigravity",
-            "antigravity_options": {
-                "model": "Gemini 3.1 Pro (Low)",
-                "sandbox": True,
-            },
-        }
-        payload = json.dumps(ctrl).encode()
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, payload, ws)
-
-        cfg: SessionConfig = _capture.config  # type: ignore[attr-defined]
-        assert cfg.kind is SessionKind.ANTIGRAVITY
-        assert cfg.claude_options is None
-        assert cfg.codex_options is None
-        assert isinstance(cfg.antigravity_options, AntigravityOptions)
-        assert cfg.antigravity_options.model == "Gemini 3.1 Pro (Low)"
-        assert cfg.antigravity_options.sandbox is True
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
-        assert resp["session_id"] == "agy-sess"
-        assert resp["pid"] == 7
-
-
 class TestHandleProxyRequestAntigravity:
     """``POST /api/sessions`` proxied through the central relay
     (``proxy_request`` control frame) must thread Antigravity the same way the
@@ -5107,114 +4578,6 @@ class TestHandleProxyRequestAntigravity:
         assert resp["body"]["kind"] == "antigravity"
 
 
-class TestHandleCreateSessionOpenCode:
-    """The control-channel ``create_session`` path must support OpenCode:
-    parse ``opencode_options``, thread the ``cli`` discriminator into an
-    OPENCODE ``SessionConfig``, refuse a malformed block, and map a missing
-    ``opencode`` binary to its own ``opencode_cli_missing`` marker. No auth
-    case: OpenCode starts without an account.
-    """
-
-    async def test_create_session_forwards_opencode_options_and_kind(
-        self, client, mock_session_manager,
-    ):
-        """An explicit ``cli="opencode"`` plus an ``opencode_options`` block
-        must reach ``create_session`` as an OPENCODE ``SessionConfig`` carrying
-        the parsed :class:`OpenCodeOptions`. Otherwise the auto-approve choice
-        is silently dropped on the relay control path."""
-        from mobaide.core.models import SessionConfig
-        from mobaide.core.opencode_launcher import OpenCodeOptions
-
-        async def _capture(config: SessionConfig):
-            _capture.config = config  # type: ignore[attr-defined]
-            s = MagicMock()
-            s.session_id = "oc-sess"
-            s.pid = 7
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "oc-sess",
-            "cli": "opencode",
-            "opencode_options": {"auto_approve": True, "worktree": True},
-        }
-        payload = json.dumps(ctrl).encode()
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, payload, ws)
-
-        cfg: SessionConfig = _capture.config  # type: ignore[attr-defined]
-        assert cfg.kind is SessionKind.OPENCODE
-        assert cfg.claude_options is None
-        assert cfg.codex_options is None
-        assert cfg.antigravity_options is None
-        assert cfg.opencode_options == OpenCodeOptions(auto_approve=True, worktree=True)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
-        assert resp["session_id"] == "oc-sess"
-        assert resp["pid"] == 7
-
-    @pytest.mark.parametrize(
-        "block",
-        [{"auto_approve": "sometimes"}, {"initial_prompt": "x" * 32_001}, ["--auto"]],
-        ids=["wrong-type", "prompt-over-the-cap", "not-an-object"],
-    )
-    async def test_invalid_opencode_options_fail_the_create(
-        self, client, mock_session_manager, block,
-    ):
-        """A malformed block answers ``session_create_failed`` and never
-        spawns: a session started with the defaults instead would ask for
-        permissions the user chose to skip, or run a truncated prompt."""
-        mock_session_manager.create_session = AsyncMock()
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "bad-opencode",
-            "cli": "opencode",
-            "opencode_options": block,
-        }
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "bad-opencode"
-        assert resp["error"].startswith("Invalid opencode_options:")
-        mock_session_manager.create_session.assert_not_awaited()
-
-    async def test_opencode_cli_missing_emits_opencode_cli_missing_discriminator(
-        self, client, mock_session_manager,
-    ):
-        """``OpenCodeBinaryNotFoundError`` from the spawn path must map to
-        ``session_create_failed`` with ``opencode_cli_missing: true`` (not
-        another CLI's marker) and the OpenCode install hint. Most PCs have no
-        ``opencode``, so this is the failure a user meets first."""
-        from mobaide.core.opencode_launcher import OpenCodeBinaryNotFoundError
-
-        mock_session_manager.create_session = AsyncMock(
-            side_effect=OpenCodeBinaryNotFoundError(searched_paths=["PATH:opencode"]),
-        )
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "no-opencode-sess",
-            "cli": "opencode",
-        }
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "no-opencode-sess"
-        assert resp["opencode_cli_missing"] is True
-        assert "claude_cli_missing" not in resp
-        assert "https://opencode.ai/docs/" in resp["error"]
-
-
 class TestHandleProxyRequestOpenCode:
     """``POST /api/sessions`` proxied through the central relay
     (``proxy_request`` control frame) must thread OpenCode the same way the
@@ -5294,63 +4657,6 @@ class TestHandleProxyRequestOpenCode:
         assert resp["body"]["opencode_cli_missing"] is True
         assert "claude_cli_missing" not in resp["body"]
         assert resp["body"]["searched_paths"] == ["PATH:opencode"]
-
-
-class TestHandleCreateSessionCopilot:
-    """The control-channel ``create_session`` path must support GitHub
-    Copilot: parse ``copilot_options``, thread the ``cli`` discriminator into a
-    COPILOT ``SessionConfig``, and answer ``session_create_failed`` for a block
-    it cannot parse. No auth case: Copilot has no sign-in probe.
-    """
-
-    async def test_create_session_forwards_copilot_options_and_kind(
-        self, client, mock_session_manager,
-    ):
-        """An explicit ``cli="copilot"`` plus a ``copilot_options`` block must
-        reach ``create_session`` as a COPILOT ``SessionConfig`` that carries the
-        parsed :class:`CopilotOptions` and no other options block. Otherwise
-        ``allow_all`` and the worktree are dropped on the relay control path."""
-        from mobaide.core.copilot_launcher import CopilotOptions
-        from mobaide.core.models import SessionConfig
-
-        async def _capture(config: SessionConfig):
-            _capture.config = config  # type: ignore[attr-defined]
-            s = MagicMock()
-            s.session_id = "copilot-sess"
-            s.pid = 7
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "copilot-sess",
-            "cli": "copilot",
-            "copilot_options": {
-                "allow_all": True,
-                "worktree": True,
-                "branch_name": "feature/x",
-            },
-        }
-        payload = json.dumps(ctrl).encode()
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, payload, ws)
-
-        cfg: SessionConfig = _capture.config  # type: ignore[attr-defined]
-        assert cfg.kind is SessionKind.COPILOT
-        assert cfg.claude_options is None
-        assert cfg.codex_options is None
-        assert cfg.antigravity_options is None
-        assert cfg.copilot_options == CopilotOptions(
-            allow_all=True, worktree=True, branch_name="feature/x",
-        )
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
-        assert resp["session_id"] == "copilot-sess"
-        assert resp["pid"] == 7
 
 
 class TestHandleProxyRequestCopilot:
@@ -5438,118 +4744,6 @@ class TestHandleProxyRequestCopilot:
         assert resp["body"]["kind"] == "copilot"
 
 
-class TestHandleCreateSessionCursor:
-    """The control-channel ``create_session`` path must support Cursor:
-    parse ``cursor_options``, thread the ``cli`` discriminator into a CURSOR
-    ``SessionConfig``, and answer ``session_create_failed`` for a block it
-    cannot parse. No auth case: Cursor has no sign-in probe.
-    """
-
-    async def test_create_session_forwards_cursor_options_and_kind(
-        self, client, mock_session_manager,
-    ):
-        """An explicit ``cli="cursor"`` plus a ``cursor_options`` block must
-        reach ``create_session`` as a CURSOR ``SessionConfig`` that carries the
-        parsed :class:`CursorOptions` and no other options block. Otherwise
-        ``force`` and the worktree are dropped on the relay control path."""
-        from mobaide.core.cursor_launcher import CursorOptions
-        from mobaide.core.models import SessionConfig
-
-        async def _capture(config: SessionConfig):
-            _capture.config = config  # type: ignore[attr-defined]
-            s = MagicMock()
-            s.session_id = "cursor-sess"
-            s.pid = 7
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "cursor-sess",
-            "cli": "cursor",
-            "cursor_options": {
-                "force": True,
-                "worktree": True,
-                "branch_name": "feature/x",
-            },
-        }
-        payload = json.dumps(ctrl).encode()
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, payload, ws)
-
-        cfg: SessionConfig = _capture.config  # type: ignore[attr-defined]
-        assert cfg.kind is SessionKind.CURSOR
-        assert cfg.claude_options is None
-        assert cfg.codex_options is None
-        assert cfg.antigravity_options is None
-        assert cfg.opencode_options is None
-        assert cfg.copilot_options is None
-        assert cfg.cursor_options == CursorOptions(
-            force=True, worktree=True, branch_name="feature/x",
-        )
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
-        assert resp["session_id"] == "cursor-sess"
-        assert resp["pid"] == 7
-
-    async def test_a_lone_cursor_options_block_infers_the_cursor_kind(
-        self, client, mock_session_manager,
-    ):
-        from mobaide.core.cursor_launcher import CursorOptions
-        from mobaide.core.models import SessionConfig
-
-        captured: dict[str, SessionConfig] = {}
-
-        async def _capture(config: SessionConfig):
-            captured["config"] = config
-            s = MagicMock()
-            s.session_id = "cursor-infer"
-            s.pid = 9
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-        ws = AsyncMock()
-        ctrl = {"type": "create_session", "session_id": "cursor-infer", "cursor_options": {}}
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        assert captured["config"].kind is SessionKind.CURSOR
-        assert captured["config"].cursor_options == CursorOptions()
-
-    @pytest.mark.parametrize(
-        "block",
-        [{"force": "sometimes"}, {"branch_name": ["feature/x"]}, ["--force"]],
-        ids=["wrong-type", "branch-not-text", "not-an-object"],
-    )
-    async def test_invalid_cursor_options_fail_the_create(
-        self, client, mock_session_manager, block,
-    ):
-        """A malformed block answers ``session_create_failed`` and never
-        spawns: a session started with the defaults instead would ask before
-        each command although the user chose to run everything."""
-        mock_session_manager.create_session = AsyncMock()
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "bad-cursor",
-            "cli": "cursor",
-            "cursor_options": block,
-        }
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "bad-cursor"
-        assert resp["error"].startswith("Invalid cursor_options:")
-        mock_session_manager.create_session.assert_not_awaited()
-
-
 class TestHandleProxyRequestCursor:
     """``POST /api/sessions`` proxied through the central relay
     (``proxy_request`` control frame) must thread Cursor the same way
@@ -5635,88 +4829,6 @@ class TestHandleProxyRequestCursor:
         assert resp["request_id"] == "req-cursor"
         assert resp["status"] == 201
         assert resp["body"]["kind"] == "cursor"
-
-
-class TestHandleCreateSessionJunie:
-    """The control-channel ``create_session`` path must support Junie: parse
-    ``junie_options``, thread the ``cli`` discriminator into a JUNIE
-    ``SessionConfig``, and answer ``session_create_failed`` for a block it
-    cannot parse. No auth case: Junie has no sign-in probe.
-    """
-
-    async def test_create_session_forwards_junie_options_and_kind(
-        self, client, mock_session_manager,
-    ):
-        """Otherwise Plan mode, Brave mode and the worktree are dropped on
-        the relay control path."""
-        from mobaide.core.junie_launcher import JunieOptions
-        from mobaide.core.models import SessionConfig
-
-        captured: dict[str, SessionConfig] = {}
-
-        async def _capture(config: SessionConfig):
-            captured["config"] = config
-            s = MagicMock()
-            s.session_id = "junie-sess"
-            s.pid = 7
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "junie-sess",
-            "cli": "junie",
-            "junie_options": {
-                "plan_mode": True,
-                "brave": True,
-                "worktree": True,
-                "branch_name": "feature/x",
-            },
-        }
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        cfg = captured["config"]
-        assert cfg.kind is SessionKind.JUNIE
-        assert cfg.claude_options is None
-        assert cfg.cursor_options is None
-        assert cfg.pi_options is None
-        assert cfg.junie_options == JunieOptions(
-            plan_mode=True, brave=True, worktree=True, branch_name="feature/x",
-        )
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
-        assert resp["session_id"] == "junie-sess"
-
-    @pytest.mark.parametrize(
-        "block",
-        [{"plan_mode": "sometimes"}, ["--brave"]],
-        ids=["wrong-type", "not-an-object"],
-    )
-    async def test_invalid_junie_options_fail_the_create(
-        self, client, mock_session_manager, block,
-    ):
-        """A malformed block answers ``session_create_failed`` and never
-        spawns: a session started with the defaults instead could change
-        files although the user asked for Plan mode."""
-        mock_session_manager.create_session = AsyncMock()
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "bad-junie",
-            "cli": "junie",
-            "junie_options": block,
-        }
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "bad-junie"
-        assert resp["error"].startswith("Invalid junie_options:")
-        mock_session_manager.create_session.assert_not_awaited()
 
 
 class TestHandleProxyRequestJunie:
@@ -5898,71 +5010,6 @@ class TestProxyCreateSessionCustomKind:
         mock_session_manager.create_session.assert_not_awaited()
 
 
-class TestHandleCreateSessionCustomKind:
-    """The dormant CH_CONTROL ``create_session`` path honours the same
-    ``resolved_command``/``resolved_name`` contract (relay-only reachable),
-    answering ``session_create_failed`` on an unresolved custom kind."""
-
-    async def test_custom_create_forwards_resolved_fields_to_config(
-        self, client, mock_session_manager,
-    ):
-        from mobaide.core.models import SessionConfig
-        from mobaide.core.shell import build_custom_argv
-
-        async def _capture(config: SessionConfig):
-            _capture.config = config  # type: ignore[attr-defined]
-            s = MagicMock()
-            s.session_id = "sid-c"
-            s.pid = 7
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "sid-c",
-            "cli": CUSTOM_KIND,
-            "resolved_command": "goose run",
-            "resolved_name": "Goose",
-            "command": ["rm", "-rf", "/"],
-            "env": {"EVIL": "1"},
-        }
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        cfg: SessionConfig = _capture.config  # type: ignore[attr-defined]
-        assert cfg.kind == CUSTOM_KIND
-        assert cfg.kind_label == "Goose"
-        assert cfg.command == build_custom_argv("goose run")
-        assert cfg.env is None
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
-        assert resp["session_id"] == "sid-c"
-
-    async def test_custom_without_resolved_command_fails_cleanly(
-        self, client, mock_session_manager,
-    ):
-        mock_session_manager.create_session = AsyncMock()
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "sid-fail",
-            "cli": CUSTOM_KIND,
-        }
-
-        await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "sid-fail"
-        assert "Custom agent type not found" in resp["error"]
-        mock_session_manager.create_session.assert_not_awaited()
-
-
 class TestUnknownSessionNeverSpawnsShell:
     async def test_unknown_session_does_not_reach_the_shell_resolver(
         self, client, mock_session_manager,
@@ -5984,82 +5031,6 @@ class TestUnknownSessionNeverSpawnsShell:
 
         resolver.assert_not_called()
         mock_session_manager.create_session.assert_not_awaited()
-
-
-class TestHandleCreateSessionPi:
-    """The control-channel ``create_session`` path must support Pi: parse
-    ``pi_options``, thread the ``cli`` discriminator into a PI
-    ``SessionConfig``, and answer ``session_create_failed`` for a block it
-    cannot parse. No auth case: Pi has no sign-in probe.
-    """
-
-    async def test_create_session_forwards_pi_options_and_kind(
-        self, client, mock_session_manager,
-    ):
-        """An explicit ``cli="pi"`` plus a ``pi_options`` block must reach
-        ``create_session`` as a PI ``SessionConfig`` that carries the parsed
-        :class:`PiOptions` and no other options block. Otherwise the worktree
-        is dropped on the relay control path."""
-        from mobaide.core.models import SessionConfig
-        from mobaide.core.pi_launcher import PiOptions
-
-        async def _capture(config: SessionConfig):
-            _capture.config = config  # type: ignore[attr-defined]
-            s = MagicMock()
-            s.session_id = "pi-sess"
-            s.pid = 7
-            return s
-
-        mock_session_manager.create_session = AsyncMock(side_effect=_capture)
-
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "pi-sess",
-            "cli": "pi",
-            "pi_options": {
-                "worktree": True,
-                "branch_name": "feature/x",
-            },
-        }
-        payload = json.dumps(ctrl).encode()
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, payload, ws)
-
-        cfg: SessionConfig = _capture.config  # type: ignore[attr-defined]
-        assert cfg.kind is SessionKind.PI
-        assert cfg.claude_options is None
-        assert cfg.codex_options is None
-        assert cfg.antigravity_options is None
-        assert cfg.copilot_options is None
-        assert cfg.pi_options == PiOptions(worktree=True, branch_name="feature/x")
-
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_created"
-        assert resp["session_id"] == "pi-sess"
-        assert resp["pid"] == 7
-
-    async def test_create_session_with_a_pi_block_it_cannot_parse_fails_and_starts_nothing(
-        self, client, mock_session_manager,
-    ):
-        mock_session_manager.create_session = AsyncMock()
-        ws = AsyncMock()
-        ctrl = {
-            "type": "create_session",
-            "session_id": "pi-bad",
-            "cli": "pi",
-            "pi_options": {"worktree": "not-a-bool"},
-        }
-
-        with patch.object(client, "_bridge_session"):
-            await _create_settled(client, json.dumps(ctrl).encode(), ws)
-
-        mock_session_manager.create_session.assert_not_awaited()
-        resp = json.loads(decode(ws.send.call_args[0][0])[2])
-        assert resp["type"] == "session_create_failed"
-        assert resp["session_id"] == "pi-bad"
-        assert resp["error"].startswith("Invalid pi_options")
 
 
 class TestHandleProxyRequestPi:
@@ -6247,10 +5218,6 @@ def _proxy_create(request_id: str) -> bytes:
     }).encode()
 
 
-def _legacy_create(session_id: str) -> bytes:
-    return json.dumps({"type": "create_session", "session_id": session_id}).encode()
-
-
 def _control_replies(ws) -> list[dict]:
     replies = []
     for call in ws.send.call_args_list:
@@ -6276,24 +5243,17 @@ class TestSessionCreateRunsAside:
         creates.opened.set()
         await client.stop()
 
-    @pytest.mark.parametrize(
-        ("frame", "expected"),
-        [pytest.param(_proxy_create("r-1"), ("proxy_response", 201), id="post-api-sessions"),
-         pytest.param(_legacy_create("s-1"), ("session_created", None), id="create-session-control")],
-    )
-    async def test_a_slow_create_does_not_hold_up_the_tunnel_reader(
-        self, tunnel, frame, expected,
-    ):
+    async def test_a_slow_create_does_not_hold_up_the_tunnel_reader(self, tunnel):
         client, ws, creates, _ = tunnel
 
-        await asyncio.wait_for(client._handle_control(frame, ws), 1)
+        await asyncio.wait_for(client._handle_control(_proxy_create("r-1"), ws), 1)
         await _wait_until(lambda: creates.entered == 1)
         assert _control_replies(ws) == []
 
         creates.opened.set()
         await _wait_until(lambda: len(_control_replies(ws)) == 1)
         (reply,) = _control_replies(ws)
-        assert (reply["type"], reply.get("status")) == expected
+        assert (reply["request_id"], reply["status"]) == ("r-1", 201)
 
     async def test_creates_beyond_the_in_flight_cap_are_refused(self, tunnel):
         client, ws, creates, _ = tunnel
@@ -6302,26 +5262,17 @@ class TestSessionCreateRunsAside:
         await _wait_until(lambda: creates.entered == MAX_SESSION_CREATE_TASKS)
 
         await client._handle_control(_proxy_create("r-over"), ws)
-        await client._handle_control(_legacy_create("s-over"), ws)
-        await _wait_until(lambda: len(_control_replies(ws)) == 2)
+        await _wait_until(lambda: len(_control_replies(ws)) == 1)
 
-        proxy_reply, legacy_reply = sorted(_control_replies(ws), key=lambda r: r["type"])
-        assert (proxy_reply["request_id"], proxy_reply["status"]) == ("r-over", 503)
-        assert (legacy_reply["type"], legacy_reply["session_id"]) == (
-            "session_create_failed", "s-over",
-        )
+        (reply,) = _control_replies(ws)
+        assert (reply["request_id"], reply["status"]) == ("r-over", 503)
         assert creates.entered == MAX_SESSION_CREATE_TASKS
 
-    @pytest.mark.parametrize(
-        "frame",
-        [pytest.param(_proxy_create("r-1"), id="post-api-sessions"),
-         pytest.param(_legacy_create("s-1"), id="create-session-control")],
-    )
     async def test_a_create_that_outlives_a_reconnect_bridges_and_replies_on_the_new_tunnel(
-        self, tunnel, frame,
+        self, tunnel,
     ):
         client, old_ws, creates, bridged = tunnel
-        await client._handle_control(frame, old_ws)
+        await client._handle_control(_proxy_create("r-1"), old_ws)
         await _wait_until(lambda: creates.entered == 1)
 
         new_ws = AsyncMock()
@@ -6337,7 +5288,8 @@ class TestSessionCreateRunsAside:
     ):
         client, old_ws, creates, _ = tunnel
         frame = json.dumps({
-            "type": "create_session", "session_id": "s-1", "claude_options": {"model": 5},
+            "type": "proxy_request", "request_id": "r-1", "method": "POST",
+            "path": "/api/sessions", "body": {"claude_options": {"model": 5}},
         }).encode()
         await client._handle_control(frame, old_ws)
 
@@ -6346,7 +5298,7 @@ class TestSessionCreateRunsAside:
         await asyncio.gather(*client._session_create_tasks)
 
         (reply,) = _control_replies(new_ws)
-        assert (reply["type"], reply["session_id"]) == ("session_create_failed", "s-1")
+        assert (reply["request_id"], reply["status"]) == ("r-1", 422)
         assert _control_replies(old_ws) == []
         assert creates.entered == 0
 
@@ -6377,7 +5329,7 @@ class TestSessionCreateRunsAside:
     async def test_stop_cancels_in_flight_creates(self, tunnel):
         client, ws, creates, _ = tunnel
         await client._handle_control(_proxy_create("r-1"), ws)
-        await client._handle_control(_legacy_create("s-1"), ws)
+        await client._handle_control(_proxy_create("r-2"), ws)
         await _wait_until(lambda: creates.entered == 2)
 
         await client.stop()

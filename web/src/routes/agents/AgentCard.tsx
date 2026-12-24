@@ -1,4 +1,5 @@
 import type { Agent } from '../../api/agentRepository';
+import { relayDateTime } from '../../lib/dateTime';
 import { DEVICE_LIST_COPY } from '../../securechannel/encryptionCopy';
 import { useSecureChannelStore } from '../../securechannel/runtime';
 import { AgentEncryptionRows } from './AgentEncryption';
@@ -6,12 +7,14 @@ import { AgentEncryptionRows } from './AgentEncryption';
 interface AgentCardProps {
   agent: Agent;
   busy: boolean;
-  onReregister: (agent: Agent) => void;
+  onPairAgain: (agent: Agent) => void;
   onDelete: (agent: Agent) => void;
   onVoice: (agent: Agent) => void;
   onSettings: (agent: Agent) => void;
   /** The device list of an encrypted computer. */
   onDevices?: (agent: Agent) => void;
+  /** Lets this browser in at a computer that it is not enrolled with. */
+  onApproveFromOtherDevice: () => void;
 }
 
 /**
@@ -19,19 +22,20 @@ interface AgentCardProps {
  *
  * Android shows the agent id in monospace and iOS does not; web keeps it,
  * because a browser user pairing several hosts is the first person who can see
- * more than one agent at a time and the id is what the `.env` on each host
- * carries. The agent version is web-only for the same reason — mobile's
- * `AgentSummaryResponse` decodes it but neither client renders it, and it is
- * the fastest way to spot the host that missed an auto-update.
+ * more than one agent at a time and the id is what each host carries. The agent
+ * version is web-only for the same reason — mobile's `AgentSummaryResponse`
+ * decodes it but neither client renders it, and it is the fastest way to spot
+ * the host that missed an auto-update.
  */
 export function AgentCard({
   agent,
   busy,
-  onReregister,
+  onPairAgain,
   onDelete,
   onVoice,
   onSettings,
   onDevices,
+  onApproveFromOtherDevice,
 }: AgentCardProps) {
   // Only a computer that this account pinned has a device list for this
   // device. Offline too: the dialog then says so.
@@ -91,10 +95,10 @@ export function AgentCard({
             className="button"
             disabled={busy}
             onClick={() => {
-              onReregister(agent);
+              onPairAgain(agent);
             }}
           >
-            Re-register
+            Pair again
           </button>
           <button
             type="button"
@@ -119,13 +123,13 @@ export function AgentCard({
         </div>
         <div>
           <dt>Added</dt>
-          <dd>{agent.createdAt}</dd>
+          <dd>{relayDateTime(agent.createdAt)}</dd>
         </div>
         <div>
           <dt>Last seen</dt>
-          <dd>{agent.lastSeenAt ?? '—'}</dd>
+          <dd>{agent.lastSeenAt === null ? '—' : relayDateTime(agent.lastSeenAt)}</dd>
         </div>
-        <AgentEncryptionRows agent={agent} />
+        <AgentEncryptionRows agent={agent} onApproveFromOtherDevice={onApproveFromOtherDevice} />
       </dl>
     </li>
   );

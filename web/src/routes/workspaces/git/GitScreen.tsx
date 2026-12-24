@@ -25,6 +25,7 @@ import { useToastStore } from '../../../stores/toastStore';
 import { ErrorState } from '../../../components/ErrorState';
 import { Modal } from '../../../components/Modal';
 import { UndoBar } from '../../../components/UndoBar';
+import { AgentBlockNotice, useAgentBlock, useApprovalDialog } from '../../agents/AgentEncryption';
 import { useSessionGitCapabilities } from '../../terminal/git/useSessionGit';
 import { GitFolderRow, GitItemRow } from './GitItemRow';
 import { GitNewBranchDialog } from './GitNewBranchDialog';
@@ -119,6 +120,8 @@ export function GitScreen() {
   machineRef.current = machine;
 
   useAgentEvents(agentId);
+  const block = useAgentBlock(agentId);
+  const approval = useApprovalDialog();
 
   // The same probe the terminal uses: it is per agent, not per session.
   const capabilities =
@@ -412,13 +415,17 @@ export function GitScreen() {
         </div>
       )}
 
+      {approval.dialog}
+
       {deleteProgress !== null && (
         <p className="page-note state-loading" role="status">
           {deleteProgressMessage(deleteProgress)}
         </p>
       )}
 
-      {items.isPending ? (
+      {block !== null ? (
+        <AgentBlockNotice block={block} onApproveFromOtherDevice={approval.open} />
+      ) : items.isPending ? (
         <p className="page-note state-loading">Loading git items…</p>
       ) : items.isError ? (
         <ErrorState

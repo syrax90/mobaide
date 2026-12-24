@@ -63,6 +63,7 @@ vi.mock('../../../api/sessionGitRepository', async (importOriginal) => {
 
 const { toApiError } = await import('../../../api/errors');
 const { toSessionGitError } = await import('../../../api/sessionGitRepository');
+const { refreshOnAgentEventsConnect } = await import('../../../realtime/queryBridge');
 const { GitConflictPane } = await import('./GitConflictPane');
 
 const CONFLICTED = 'a\n<<<<<<< HEAD\nmain\n=======\ntopic\n>>>>>>> fedcba9 (Fix the login redirect)\nz\n';
@@ -104,6 +105,7 @@ const pane = (over: { conflicted?: boolean; busy?: boolean } = {}) => (
       sessionId="s1"
       path="src/login.py"
       conflicted={over.conflicted ?? true}
+      blocked={false}
       busy={over.busy ?? false}
       onBack={onBack}
       onViewDiff={onViewDiff}
@@ -470,6 +472,29 @@ describe('GitConflictPane when the file moved on', () => {
     });
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('Applying will overwrite the other change.')).toBeNull();
+  });
+
+  it('keeps what is typed after a Reload file that the secure channel refused, once the file loads again', async () => {
+    const strip = await refusedApply();
+    api.file = wireFailure(503, 'This device was removed from this computer.');
+    fireEvent.click(within(strip).getByRole('button', { name: 'Reload file' }));
+    await waitFor(() => {
+      expect(api.readCount).toBe(2);
+      expect(editor()).not.toHaveAttribute('readonly');
+    });
+    type('mine, continued\n');
+
+    api.file = conflict({ content: 'theirs now\n', token: 't2', markers: 0 });
+    act(() => {
+      refreshOnAgentEventsConnect(client, 'a1');
+    });
+
+    await waitFor(() => {
+      expect(api.readCount).toBe(3);
+      expect(editor()).not.toHaveAttribute('readonly');
+    });
+    expect(editor().value).toBe('mine, continued\n');
+    expect(screen.getByRole('button', { name: 'Reload file' })).toBeEnabled();
   });
 
   it('keeps the text on Keep my edits, warns, and applies over the newer file', async () => {

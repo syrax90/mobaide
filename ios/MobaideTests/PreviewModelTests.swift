@@ -3,8 +3,8 @@ import XCTest
 
 /// `PreviewModel`: which state the Preview sheet shows for each answer of
 /// the relay, the agent and its previews list; when the menu and the chat-link
-/// choice are offered; Retry; and that a bad port, a closed sheet or an open
-/// Safari view asks the agent nothing.
+/// choice are offered; Retry; and that a bad port, a closed sheet, an open
+/// Safari view or a device without access asks the agent nothing.
 @MainActor
 final class PreviewModelTests: XCTestCase {
     @MainActor private final class Flag {
@@ -22,8 +22,14 @@ final class PreviewModelTests: XCTestCase {
         StubURLProtocol.reset()
     }
 
-    private func makeModel(_ stack: PreviewTestStack, strict: Flag = Flag()) -> PreviewModel {
-        PreviewModel(repository: stack.repository, agentId: PreviewTestStack.agentId, sessionId: "s1") { strict.value }
+    private func makeModel(_ stack: PreviewTestStack, strict: Flag = Flag(), blocked: Flag = Flag()) -> PreviewModel {
+        PreviewModel(
+            repository: stack.repository,
+            agentId: PreviewTestStack.agentId,
+            sessionId: "s1",
+            agentStrict: { strict.value },
+            accessBlocked: { blocked.value }
+        )
     }
 
     private func list(
@@ -171,33 +177,35 @@ final class PreviewModelTests: XCTestCase {
         XCTAssertNil(model.portError)
     }
 
-    func testSecureFirstFollowsTheLastRefusal() async throws {
-        let model = makeModel(PreviewTestStack())
-        let unencrypted = #"{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}"#
+    func testADeviceWithoutAccessAsksNothingAndPreviewsLoadWhenItGetsAccess() async throws {
+        let blocked = Flag()
+        blocked.value = true
+        let model = makeModel(PreviewTestStack(), blocked: blocked)
+        let link = URL(string: "http://localhost:5173/")!
+
+        await model.refresh()
+
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+        XCTAssertFalse(model.menuVisible)
+        XCTAssertFalse(model.handle(link), "the link opens as any other link")
+
+        blocked.value = false
         StubURLProtocol.enqueue(status: 200, body: relayYes)
         StubURLProtocol.enqueue(status: 200, body: agentYes)
         await model.refresh()
-        model.sheetOpen = true
 
-        StubURLProtocol.enqueue(status: 403, body: unencrypted)
-        model.openTypedPort("5173")
-        await waitUntil { model.error != nil }
-        XCTAssertTrue(model.secureFirst)
+        XCTAssertTrue(model.menuVisible)
+        XCTAssertTrue(model.handle(link))
 
-        StubURLProtocol.enqueue(status: 409, body: #"{"detail":{"code":"no_listener","message":"Nothing on 5173."}}"#)
-        model.openTypedPort("5173")
-        await waitUntil { model.error != nil && model.openingPort == nil }
-        XCTAssertEqual(model.error, "Nothing listens on port 5173.")
-        XCTAssertFalse(model.secureFirst)
+        // The device loses its access while the choice for the link is open.
+        blocked.value = true
+        StubURLProtocol.enqueue(status: 503, body: SecureRequestChannel.blockedBody(.notEnrolled))
+        model.openLinkPreview()
+        await waitUntil { model.openingPort == nil }
 
-        StubURLProtocol.enqueue(status: 403, body: unencrypted)
-        StubURLProtocol.enqueue(status: 200, body: try list(enabled: true))
-        model.stop(PreviewTestStack.grant("g1", port: 5173))
-        await waitUntil { model.stoppingGrant == nil && model.candidates != nil }
-        XCTAssertTrue(model.secureFirst)
-
-        model.closeSheet()
-        XCTAssertFalse(model.secureFirst)
+        XCTAssertNil(model.error, "the notice of the screen says why")
+        XCTAssertNil(model.link)
+        XCTAssertFalse(model.menuVisible)
     }
 
     func testAChatLinkOpensItsPathInSafariAndThePollWaitsMeanwhile() async throws {

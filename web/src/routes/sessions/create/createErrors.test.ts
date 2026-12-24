@@ -24,17 +24,6 @@ describe('hasErrorMarker', () => {
     ).toBe(true);
   });
 
-  it('ignores a nested marker when only the top level counts', () => {
-    const options = { topLevelOnly: true };
-
-    expect(
-      hasErrorMarker({ agent_update_required: true }, 'agent_update_required', options),
-    ).toBe(true);
-    expect(
-      hasErrorMarker({ detail: { agent_update_required: true } }, 'agent_update_required', options),
-    ).toBe(false);
-  });
-
   it('requires the marker to be an own key set to true', () => {
     // `constructor` resolves to an inherited function on any plain object, which
     // a bare index would read as truthy.
@@ -73,23 +62,6 @@ describe('classifyCreateError', () => {
     expect(failure.kind).toBe('codexAuthRequired');
   });
 
-  it('only trusts a top-level agent_update_required', () => {
-    const top = classifyCreateError(
-      apiError(426, { agent_update_required: true, detail: 'old agent' }),
-      CUSTOM_CLI,
-    );
-    const nested = classifyCreateError(
-      apiError(426, { detail: { agent_update_required: true } }),
-      CUSTOM_CLI,
-    );
-
-    expect(top).toEqual({
-      kind: 'agentUpdateRequired',
-      message: 'Update your agent to launch custom agent types',
-    });
-    expect(nested.kind).toBe('generic');
-  });
-
   it('blames the agent type only on the exact 404 detail for a custom launch', () => {
     expect(
       classifyCreateError(apiError(404, { detail: 'Custom agent type not found' }), CUSTOM_CLI),
@@ -116,29 +88,25 @@ describe('classifyCreateError', () => {
     expect(failure.kind).toBe('generic');
   });
 
-  it('names the contract limit only for the 400 of an agent that cannot start custom types itself', () => {
+  it('asks for an update only for the 400 of an agent that keeps no custom types itself', () => {
     // The detail of an agent from before custom agent types on the agent.
     const refused = apiError(400, {
       detail: 'Custom agent types can only be launched through the relay',
     });
-    const encrypted = { encrypted: true };
 
-    expect(classifyCreateError(refused, CUSTOM_CLI, encrypted)).toEqual({
-      kind: 'customTypeOnEncrypted',
-      message: 'Update Mobaide on this computer to start custom agent types.',
+    expect(classifyCreateError(refused, CUSTOM_CLI)).toEqual({
+      kind: 'customTypesNeedUpdate',
+      message: 'Update Mobaide on this computer to use custom agent types.',
     });
     // A newer agent gives its own reason, also before the capability probe answered.
     expect(
-      classifyCreateError(apiError(400, { detail: 'Command is not allowed' }), CUSTOM_CLI, encrypted),
+      classifyCreateError(apiError(400, { detail: 'Command is not allowed' }), CUSTOM_CLI),
     ).toEqual({ kind: 'generic', message: 'Failed to create session: Command is not allowed' });
-    // Not encrypted, another status, or a built-in type: the usual message.
-    expect(classifyCreateError(refused, CUSTOM_CLI).kind).toBe('generic');
-    expect(classifyCreateError(refused, CUSTOM_CLI, { encrypted: false }).kind).toBe('generic');
+    // Another status, or a built-in type: the usual message.
     expect(
-      classifyCreateError(apiError(404, { detail: 'Custom agent type not found' }), CUSTOM_CLI, encrypted)
-        .kind,
+      classifyCreateError(apiError(404, { detail: 'Custom agent type not found' }), CUSTOM_CLI).kind,
     ).toBe('customTypeDeleted');
-    expect(classifyCreateError(refused, { cli: 'claude' }, encrypted).kind).toBe('generic');
+    expect(classifyCreateError(refused, { cli: 'claude' }).kind).toBe('generic');
   });
 
   it('reads a 422 validation array rather than printing the status', () => {

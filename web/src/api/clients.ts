@@ -245,12 +245,10 @@ function agentFetch(agentId: string, request: Request): Promise<Response> {
 }
 
 /**
- * Agent-axis client: the relay's `/proxy/{agentId}/...` catch-all strips the
- * prefix and forwards the remaining path over the tunnel, so agent-schema
- * paths resolve beneath it. The catch-all is untyped in the central-server
- * schema — the agent schema is the source of truth for the proxied surface.
- * This axis requires the per-agent `mobile_access` JWT, not the user JWT
- * (the relay's `get_mobile_user` guard rejects any other token type).
+ * Agent-axis client. `/proxy/{agentId}/…` is only the address of a call inside
+ * this client: the transport checks it and sends the path under it on the
+ * request channel of the secure channel. The connection takes the per-agent
+ * `mobile_access` JWT, not the user JWT.
  */
 export function createAgentClient(agentId: string) {
   const client = createClient<AgentPaths>({

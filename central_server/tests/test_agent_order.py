@@ -34,6 +34,7 @@ SUMMARY_KEYS = {
     "supports_device_orders",
     "supports_approval_tickets",
     "strict_mode",
+    "supports_uninstall_order",
 }
 
 # Resolved from this file, never the CWD.

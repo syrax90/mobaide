@@ -1,16 +1,39 @@
 import Foundation
 import Observation
 
-/// One-time agent credentials shown after add / re-register (Android
-/// `AgentCredentialsSheet` inputs). The token is displayed once.
-struct AgentCredentials: Identifiable, Equatable {
+/// The question before an agent is removed from the account.
+struct AgentRemoval: Identifiable, Equatable {
     let agentId: String
-    let token: String
-    let title: String
-    var id: String { agentId + "|" + title }
+    let agentName: String
+    /// This device can order the computer to uninstall Mobaide first.
+    var canUninstall: Bool
+    /// The computer has not answered the uninstall order yet, or the account
+    /// removal runs.
+    var working = false
+    /// Why the computer did not take the uninstall order: nothing was removed.
+    var error: String?
+    var id: String { agentId }
+
+    /// The question as the sheet shows it now: a computer that went offline
+    /// takes no order, so the sheet offers the account removal alone. A
+    /// removal that runs keeps what was asked.
+    func against(_ agents: [AgentSummaryResponse]) -> AgentRemoval {
+        guard !working, !agents.contains(where: { $0.agent_id == agentId && $0.online }) else { return self }
+        var offline = self
+        offline.canUninstall = false
+        return offline
+    }
 }
 
-/// Agents list + QR-pairing + connect/add/re-register/delete state (Android
+/// What the pairing sheet shows before its scanner.
+enum PairingIntro: Equatable {
+    /// "Secure this computer". nil: no computer is named.
+    case secure(AgentSummaryResponse?)
+    /// "Pair again": the command that makes a new code at the computer.
+    case pairAgain(AgentSummaryResponse)
+}
+
+/// Agents list + QR-pairing + connect/remove state (Android
 /// `AgentListViewModel`). The list is push-driven via `AgentRepository`
 /// (REST refreshes + `agent.status_changed`); pairing runs the
 /// `QrPairingState` machine and a ≤60 s watcher polling the same cache, so
@@ -28,9 +51,6 @@ final class AgentListModel {
     /// computes `online` from its live routing table, so the poll is
     /// authoritative.
     static let defensiveRefetchSeconds = 5
-    static let deviceCodePollIntervalSeconds = 2
-    /// The `detail.error` discriminator on the relay's account-trust-pin refusal.
-    static let trustPinMismatchCode = "trust_key_pin_mismatch"
 
     private(set) var agents: [AgentSummaryResponse] = []
     private(set) var connectedAgentId: String?
@@ -41,32 +61,15 @@ final class AgentListModel {
     /// `qrPairing` advances (avoids a dismiss-then-present sheet glitch).
     var pairingSheetPresented = false
 
-    var deviceCodePairing: DeviceCodePairingState = .idle
-    /// Separate presentation flag from `pairingSheetPresented`: the two flows
-    /// can never be active at once, but the device-code sheet hands off to the
-    /// QR sheet for the shared waiting-for-online tail, and one flag cannot
-    /// express that swap.
-    var deviceCodeSheetPresented = false
-    var deviceCodePollTask: Task<Void, Never>?
-    var deviceCodeMintTask: Task<Void, Never>?
-
-    var showAddInput = false
-    var addName = ""
-    private(set) var isAddBusy = false
-
-    var reregisterConfirm: AgentSummaryResponse?
-    private(set) var isReRegisterBusy = false
-
-    var deleteConfirm: AgentSummaryResponse?
-    var credentials: AgentCredentials?
+    /// The remove dialog; nil while it is closed.
+    private(set) var removal: AgentRemoval?
     var showInstallSheet = false
 
     var message: String?
 
-    /// The computer whose "Secure this computer" steps the pairing sheet shows
-    /// before its scanner.
-    private(set) var secureIntro: AgentSummaryResponse?
-    private(set) var secureIntroGeneral = false
+    private(set) var intro: PairingIntro?
+    /// The user asked for the paste box, so it takes the focus.
+    private(set) var pasteFirst = false
 
     /// The pairing sheet shows the approval of another device: a scanned or
     /// pasted approval code.
@@ -104,6 +107,9 @@ final class AgentListModel {
     private let router: Router
     private let secureEnrolment: SecureEnrolment?
     private let secureChannelStatus: SecureChannelStatus?
+    /// Sends the uninstall order on the computer's secure channel. It throws
+    /// unless the computer takes the order.
+    private let orderUninstall: (@Sendable (_ agentId: String) async throws -> Void)?
     private let makeDeviceApproval: (@MainActor () -> DeviceApprovalModel)?
     private let makeDeviceLink: (@MainActor () -> DeviceLinkModel)?
     /// `GET /api/devices` of the account, for the pairing result.
@@ -122,6 +128,7 @@ final class AgentListModel {
         router: Router,
         secureEnrolment: SecureEnrolment? = nil,
         secureChannelStatus: SecureChannelStatus? = nil,
+        orderUninstall: (@Sendable (_ agentId: String) async throws -> Void)? = nil,
         makeDeviceApproval: (@MainActor () -> DeviceApprovalModel)? = nil,
         makeDeviceLink: (@MainActor () -> DeviceLinkModel)? = nil,
         listAccountDevices: (@Sendable () async throws -> [DeviceResponse])? = nil,
@@ -132,6 +139,7 @@ final class AgentListModel {
     ) {
         self.secureEnrolment = secureEnrolment
         self.secureChannelStatus = secureChannelStatus
+        self.orderUninstall = orderUninstall
         self.makeDeviceApproval = makeDeviceApproval
         self.makeDeviceLink = makeDeviceLink
         self.listAccountDevices = listAccountDevices
@@ -149,10 +157,30 @@ final class AgentListModel {
         self.agents = agentRepository.currentAgents
     }
 
+    convenience init(container: AppContainer) {
+        self.init(
+            agentRepository: container.agentRepository,
+            authRepository: container.authRepository,
+            trustKeyPinning: container.trustKeyPinning,
+            deviceIdentityStore: container.deviceIdentityStore,
+            tokenStore: container.tokenStore,
+            router: container.router,
+            secureEnrolment: container.secureEnrolment,
+            secureChannelStatus: container.secureChannelStatus,
+            orderUninstall: { [orders = container.secureDeviceOrders] agentId in
+                try await orders.uninstall(agentId: agentId)
+            },
+            makeDeviceApproval: { [container] in container.makeDeviceApprovalModel() },
+            makeDeviceLink: { [container] in container.makeDeviceLinkModel() },
+            listAccountDevices: { [deviceRepository = container.deviceRepository] in
+                try await deviceRepository.listDevices()
+            },
+            autoResumeClaim: container.autoResumeClaim
+        )
+    }
+
     isolated deinit {
         watcherTask?.cancel()
-        deviceCodePollTask?.cancel()
-        deviceCodeMintTask?.cancel()
         otherDevicesTask?.cancel()
     }
 
@@ -224,88 +252,65 @@ final class AgentListModel {
         }
     }
 
-    // MARK: - Add agent (manual, secondary)
+    // MARK: - Remove
 
-    func startAdd() {
-        addName = ""
-        showAddInput = true
+    func startRemove(_ agent: AgentSummaryResponse) {
+        var enrolled = false
+        if case .encrypted = secureChannelStatus?.state(of: agent) { enrolled = true }
+        removal = AgentRemoval(
+            agentId: agent.agent_id,
+            agentName: agent.name,
+            canUninstall: orderUninstall != nil && agent.online && agent.supports_uninstall_order && enrolled
+        )
     }
 
-    func submitAdd() {
-        let name = addName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-        showAddInput = false
-        isAddBusy = true
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.isAddBusy = false }
-            do {
-                let created = try await self.agentRepository.createAgent(name: name)
-                self.credentials = AgentCredentials(
-                    agentId: created.agent_id,
-                    token: created.token,
-                    title: "Agent Created"
-                )
-            } catch {
-                self.message = "Failed to create agent: \(ErrorText.message(for: error))"
+    func dismissRemove() {
+        guard removal?.working != true else { return }
+        removal = nil
+    }
+
+    /// Removes the agent from the account. With `uninstall` the computer gets
+    /// the order to uninstall Mobaide first, on its secure channel: when it
+    /// does not take the order, nothing is removed.
+    func confirmRemove(uninstall: Bool) {
+        guard let asked = removal, !asked.working else { return }
+        let ordersUninstall = uninstall && asked.canUninstall
+        removal?.canUninstall = ordersUninstall
+        removal?.working = true
+        removal?.error = nil
+        // Holds the model: a computer that took the order must leave the account too.
+        Task {
+            if ordersUninstall {
+                do {
+                    try await orderUninstall?(asked.agentId)
+                } catch {
+                    removal?.working = false
+                    removal?.error = AgentRemovalCopy.uninstallFailed(asked.agentName, error: error)
+                    return
+                }
             }
+            await removeFromAccount(asked, uninstalling: ordersUninstall)
         }
     }
 
-    // MARK: - Re-register
-
-    func startReRegister(_ agent: AgentSummaryResponse) {
-        reregisterConfirm = agent
-    }
-
-    func confirmReRegister() {
-        guard let agent = reregisterConfirm else { return }
-        reregisterConfirm = nil
-        isReRegisterBusy = true
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.isReRegisterBusy = false }
-            do {
-                let response = try await self.agentRepository.reregisterAgent(agentId: agent.agent_id)
-                self.credentials = AgentCredentials(
-                    agentId: response.agent_id,
-                    token: response.token,
-                    title: "New Credentials"
-                )
-            } catch {
-                self.message = "Failed to re-register agent: \(ErrorText.message(for: error))"
+    private func removeFromAccount(_ asked: AgentRemoval, uninstalling: Bool) async {
+        defer { removal = nil }
+        do {
+            syncConnectedAgent()
+            if asked.agentId == connectedAgentId {
+                await authRepository.disconnectAgent()
+                connectedAgentId = nil
             }
-        }
-    }
-
-    // MARK: - Delete
-
-    func startDelete(_ agent: AgentSummaryResponse) {
-        deleteConfirm = agent
-    }
-
-    func confirmDelete(uninstall: Bool = false) {
-        guard let agent = deleteConfirm else { return }
-        deleteConfirm = nil
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                self.syncConnectedAgent()
-                if agent.agent_id == self.connectedAgentId {
-                    await self.authRepository.disconnectAgent()
-                    self.connectedAgentId = nil
-                }
-                try await self.agentRepository.deleteAgent(agentId: agent.agent_id, uninstall: uninstall)
-                // Drop any saved relay profile for the now-deleted agent.
-                self.authRepository.removeRelayProfile(agentId: agent.agent_id)
-                if uninstall {
-                    self.message = agent.online
-                        ? "“\(agent.name)” is uninstalling itself."
-                        : "“\(agent.name)” will uninstall itself when it next comes online."
-                }
-            } catch {
-                self.message = "Failed to delete agent: \(ErrorText.message(for: error))"
+            try await agentRepository.deleteAgent(agentId: asked.agentId)
+            // Drop any saved relay profile for the now-deleted agent.
+            authRepository.removeRelayProfile(agentId: asked.agentId)
+            if uninstalling {
+                message = AgentRemovalCopy.uninstalling(asked.agentName)
             }
+        } catch {
+            message = uninstalling
+                ? AgentRemovalCopy.stillInAccount(asked.agentName)
+                : "Failed to remove agent: \(ErrorText.message(for: error))"
         }
     }
 
@@ -316,27 +321,36 @@ final class AgentListModel {
         pairingSheetPresented = true
     }
 
-    /// "Secure this computer": the steps first, then the same scanner.
-    func startSecure(_ agent: AgentSummaryResponse) {
-        resetPairing()
-        secureIntro = agent
-        pairingSheetPresented = true
+    /// The scanner sheet with the focus in its paste box.
+    func startPaste() {
+        startScan()
+        pasteFirst = true
     }
 
-    func startSecureSteps() {
+    /// "Secure this computer": the steps first, then the same scanner. nil:
+    /// the steps name no computer.
+    func startSecure(_ agent: AgentSummaryResponse?) {
+        startIntro(.secure(agent))
+    }
+
+    /// "Pair again": the command of the computer first, then the same scanner.
+    func startPairAgain(_ agent: AgentSummaryResponse) {
+        startIntro(.pairAgain(agent))
+    }
+
+    private func startIntro(_ intro: PairingIntro) {
         resetPairing()
-        secureIntroGeneral = true
+        self.intro = intro
         pairingSheetPresented = true
     }
 
     func continueToScanner() {
-        secureIntro = nil
-        secureIntroGeneral = false
+        intro = nil
     }
 
     var canApproveFromDevice: Bool { makeDeviceLink != nil }
 
-    /// "Approve from your phone" of the enrolment prompt: this device's
+    /// "Approve from another device" of the enrolment prompt: this device's
     /// approval code in the pairing sheet.
     func startApprovalFromPhone() {
         guard makeDeviceLink != nil else { return }
@@ -349,8 +363,8 @@ final class AgentListModel {
     /// same sheet, in place of the steps.
     func startDeviceLink() {
         guard let makeDeviceLink else { return }
-        secureIntro = nil
-        secureIntroGeneral = false
+        intro = nil
+        qrPairing = .idle
         let link = makeDeviceLink()
         deviceLink = link
         link.start()
@@ -507,7 +521,9 @@ final class AgentListModel {
                 self.pendingSecret = nil
                 self.qrPairing = pending.afterPairing
                     ? .notSecured(
-                        friendlyName: friendlyName, message: SecureChannelCopy.pairedNotEncrypted(failure.message)
+                        friendlyName: friendlyName,
+                        message: SecureChannelCopy.pairedNotEnrolled(failure.message),
+                        waysIn: true
                     )
                     : .error(failure.message)
             }
@@ -535,13 +551,27 @@ final class AgentListModel {
     }
 
     /// The computer is paired and online. With a version 2 code the device
-    /// enrols now, before it opens any other connection to the computer.
+    /// enrols now. A version 1 code enrols nothing: the computer is in the
+    /// account, and this device still needs one of the two ways in.
     private func pairedAndOnline(agentId: String, friendlyName: String) {
-        guard pendingSecret != nil else {
+        guard pendingSecret == nil else {
+            enrol(agentId: agentId, friendlyName: friendlyName, replacingPin: false)
+            return
+        }
+        let state = secureChannelStatus?.state(
+            agentId: agentId, protocolVersion: agentRepository.agent(id: agentId)?.agent_protocol_version
+        )
+        guard let state, state.isBlocking else {
             qrPairing = .success(agentId: agentId, friendlyName: friendlyName)
             return
         }
-        enrol(agentId: agentId, friendlyName: friendlyName, replacingPin: false)
+        qrPairing = .notSecured(
+            friendlyName: friendlyName,
+            message: SecureChannelCopy.pairedNotEnrolled(
+                state == .updateComputer ? SecureChannelCopy.updateComputer : SecureChannelCopy.pairedSecureNext
+            ),
+            waysIn: state != .updateComputer
+        )
     }
 
     func onScanCancelled() {
@@ -575,219 +605,6 @@ final class AgentListModel {
         }
     }
 
-    // MARK: - Device-code pairing (browser/phone mints, operator retypes)
-
-    /// Mint a pairing code and start watching for a machine to enter it.
-    func startDeviceCodePairing() {
-        guard case .idle = deviceCodePairing else { return }
-        deviceCodePairing = .minting
-        deviceCodeSheetPresented = true
-        // Retained and re-checked after the await: the minting sheet is
-        // interactively dismissible, so a swipe-down mid-mint would otherwise
-        // leave this task writing `.waitingForHost` over an `.idle` state and
-        // starting a poll with no UI.
-        deviceCodeMintTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let minted = try await self.agentRepository.mintDeviceCode()
-                guard case .minting = self.deviceCodePairing else {
-                    // The user backed out while the mint was in flight; release
-                    // the code instead of letting it age out.
-                    try? await self.agentRepository.cancelDeviceCode(
-                        requestId: minted.request_id
-                    )
-                    return
-                }
-                self.deviceCodePairing = .waitingForHost(
-                    requestId: minted.request_id,
-                    code: minted.code,
-                    command: minted.verification_command
-                )
-                self.startDeviceCodePoll(
-                    requestId: minted.request_id,
-                    expiresAt: minted.expires_at
-                )
-            } catch {
-                guard case .minting = self.deviceCodePairing else { return }
-                self.deviceCodePairing = .error(Self.deviceCodeMessage(for: error))
-            }
-        }
-    }
-
-    /// Poll until a machine redeems the code, or the code dies.
-    ///
-    /// Polled rather than pushed, unlike everything else this model reads:
-    /// a redemption is a step inside a handshake, not a change to any entity a
-    /// `*.changed` event describes. Runs until the request reaches a terminal
-    /// status or its deadline passes — deliberately *through* `.confirming`,
-    /// since the confirm window is the nonce's and an expiry that arrives
-    /// while the user is deciding has to reach the screen.
-    private func startDeviceCodePoll(requestId: String, expiresAt: String) {
-        deviceCodePollTask?.cancel()
-        // Bounded by the request's own deadline rather than `while true`: a
-        // client that loses connectivity with the sheet open would otherwise
-        // poll every two seconds for the life of the process.
-        // `CountdownView.parse` is the codebase's one reader of relay ISO
-        // timestamps (it handles both the fractional and plain forms Python's
-        // `isoformat()` can emit). A shape it cannot read yields nil, which
-        // leaves the loop unbounded — the same behaviour as before this bound
-        // existed, so an unparseable deadline degrades rather than breaks.
-        // Re-read on every poll because the deadline *moves*: before
-        // redemption it is the code's expiry, and once a machine redeems the
-        // relay swaps in the nonce's — a different, later clock. Pinning the
-        // mint value would declare a still-confirmable request expired.
-        var deadline = CountdownView.parse(expiresAt)
-        deviceCodePollTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                while deadline.map({ self.now() < $0 }) ?? true {
-                    try Task.checkCancellation()
-                    try await self.sleeper.sleep(for: .seconds(Self.deviceCodePollIntervalSeconds))
-                    // Polling continues through `.confirming`, deliberately:
-                    // the confirm window is the nonce's, so a user who sits on
-                    // the screen past it would otherwise be looking at a live
-                    // button whose only possible outcome is a 410.
-                    guard self.isDeviceCodePollable else { return }
-                    let status: DeviceCodeStatusResponse
-                    do {
-                        status = try await self.agentRepository.deviceCodeStatus(requestId: requestId)
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        // A dropped poll is not a failed pairing: the code is
-                        // still live server-side, so keep polling rather than
-                        // tearing down a request the user can still complete.
-                        continue
-                    }
-                    guard self.isDeviceCodePollable else { return }
-                    if let moved = CountdownView.parse(status.expires_at) {
-                        deadline = moved
-                    }
-                    switch status.status {
-                    case "redeemed":
-                        self.deviceCodePairing = .confirming(
-                            requestId: requestId,
-                            hostname: status.hostname ?? "an unnamed machine",
-                            os: status.os,
-                            repairAgentName: status.repair_agent_name,
-                            blockedReason: DeviceCodeBlockedReason(wire: status.blocked_reason)
-                        )
-                    case "expired", "canceled":
-                        self.deviceCodePairing = .error(self.deviceCodeExpiredMessage)
-                        return
-                    default:
-                        continue
-                    }
-                }
-                if self.isDeviceCodePollable {
-                    self.deviceCodePairing = .error(self.deviceCodeExpiredMessage)
-                }
-            } catch {
-                // Cancellation (dismiss / deinit) unwinds here.
-                self.watcherCancellationObserved = true
-            }
-        }
-    }
-
-    /// Whether the poll still has a phase to drive.
-    private var isDeviceCodePollable: Bool {
-        switch deviceCodePairing {
-        case .waitingForHost, .confirming: return true
-        default: return false
-        }
-    }
-
-    private var deviceCodeExpiredMessage: String {
-        if case .confirming = deviceCodePairing {
-            return "This pairing request expired before it was confirmed. Get a new code."
-        }
-        return "That code expired before any machine used it. Get a new one."
-    }
-
-    /// Approve the machine that entered the code.
-    func confirmDeviceCode() {
-        guard case .confirming(let requestId, _, _, _, let blocked) = deviceCodePairing else { return }
-        guard blocked == nil else { return }
-        deviceCodePollTask?.cancel()
-        deviceCodePollTask = nil
-        deviceCodePairing = .claiming(requestId: requestId)
-        Task { [weak self] in
-            guard let self else { return }
-            let request = DeviceCodeConfirmRequest(
-                mobile_device_id: self.deviceIdentityStore.getOrCreateDeviceId(),
-                mobile_device_name: self.deviceIdentityStore.getDeviceName(),
-                platform: "ios"
-            )
-            do {
-                let response = try await self.agentRepository.confirmDeviceCode(
-                    requestId: requestId,
-                    request: request
-                )
-                // Hand off to the shared tail: from here the two pairing
-                // directions are the same problem — the relay has the
-                // credentials and the agent still has to pick them up.
-                self.deviceCodePairing = .idle
-                self.deviceCodeSheetPresented = false
-                self.pairingSheetPresented = true
-                self.startWaitingForOnlineWatcher(
-                    agentId: response.agent_id,
-                    friendlyName: response.agent_friendly_name,
-                    wsDeliveredAtClaim: response.ws_delivered
-                )
-            } catch {
-                self.deviceCodePairing = .error(Self.deviceCodeMessage(for: error))
-            }
-        }
-    }
-
-    /// Abandon the pairing request.
-    ///
-    /// The cancel call is best-effort: it is a courtesy to the agent waiting on
-    /// its WebSocket, and a failure changes nothing the user can act on.
-    func dismissDeviceCodePairing() {
-        let requestId = deviceCodePairing.requestId
-        resetDeviceCodePairing()
-        deviceCodeSheetPresented = false
-        guard let requestId else { return }
-        Task { [agentRepository] in
-            try? await agentRepository.cancelDeviceCode(requestId: requestId)
-        }
-    }
-
-    /// Cancel the poll and reset to idle without touching sheet presentation
-    /// or the request at the relay.
-    func resetDeviceCodePairing() {
-        deviceCodeMintTask?.cancel()
-        deviceCodeMintTask = nil
-        deviceCodePollTask?.cancel()
-        deviceCodePollTask = nil
-        deviceCodePairing = .idle
-    }
-
-    /// Copy for the reversed direction's failures.
-    ///
-    /// Separate from the QR flow's messages because the remedies differ.
-    static func deviceCodeMessage(for error: Error) -> String {
-        guard let apiError = error as? APIError else {
-            return "Pairing failed: \(ErrorText.message(for: error))"
-        }
-        if apiError.errorBody.contains(trustPinMismatchCode) {
-            return "This relay's signing key is not the one this account first paired with. "
-                + "Pairing is refused. Compare the fingerprint on a machine you already paired "
-                + "(mobaide-agent show-trust-fp) and contact the relay operator if they differ."
-        }
-        switch apiError.code {
-        case 404: return "This pairing request no longer exists. Get a new code."
-        case 409: return DeviceCodeBlockedReason.ownedByOther.message
-        case 410: return "This pairing request expired or was already used. Get a new code."
-        case 429: return "Too many pairing attempts. Wait a moment and try again."
-        case 503:
-            return "Pairing is not configured on this relay — it is missing its manifest "
-                + "signing keys. Contact the relay operator."
-        default: return "Pairing failed: \(ErrorText.message(for: error))"
-        }
-    }
-
     /// Abandon the pairing UI (Confirming cancel / Waiting "Stop waiting" /
     /// WaitTimedOut close / Success OK / Error close). Does not undo an
     /// already-succeeded claim.
@@ -811,8 +628,8 @@ final class AgentListModel {
         otherDevicesTask?.cancel()
         otherDevicesTask = nil
         otherDevicesNeedApproval = false
-        secureIntro = nil
-        secureIntroGeneral = false
+        intro = nil
+        pasteFirst = false
         pendingSecret = nil
         qrPairing = .idle
         deviceApproval = nil
@@ -924,9 +741,10 @@ extension AgentListModel {
     static var devPairingCodeTaken = false
 
     /// Debug builds only: the simulator has no camera, so a launch argument
-    /// `-MobaideDevPairingCode <code>` takes the same path as a scan.
+    /// `-MobaideDevPairingCode <code>` takes the same path as a scan. Not after
+    /// a failed list: a session that the server refuses must not use the code up.
     func scanDevPairingCodeIfRequested(defaults: UserDefaults = .standard) {
-        guard !Self.devPairingCodeTaken,
+        guard !Self.devPairingCodeTaken, message == nil,
               let code = defaults.string(forKey: Self.devPairingCodeKey), !code.isEmpty
         else { return }
         Self.devPairingCodeTaken = true

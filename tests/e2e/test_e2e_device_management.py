@@ -43,21 +43,13 @@ OPEN_REFUSED = 4024
 DEVICES = "/api/secure/devices"
 REMOVE = "/api/secure/devices/remove"
 SETTINGS = "/api/secure/settings"
+UNINSTALL = "/api/secure/uninstall"
 
 
 def _listed(client, device, agent_id: str, token: str) -> dict:
     response = asyncio.run(client.secure_request(device, agent_id, token, "GET", DEVICES))
     assert response.status == 200, response
     return {record["device_key"]: record for record in response.body["devices"]}
-
-
-def _wait_offline(client, agent_id: str, timeout: float = 45.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not any(a["agent_id"] == agent_id and a.get("online") for a in client.list_agents()):
-            return
-        time.sleep(0.25)
-    raise TimeoutError(f"agent {agent_id} still online after {timeout}s")
 
 
 def _approve(client, agent_id: str, approver, approver_token: str, device):
@@ -150,7 +142,7 @@ def test_an_approved_browser_is_closed_and_refused_once_browsers_are_refused(e2e
 
     setting, close_code, refused = asyncio.run(refuse_browsers_while_open())
 
-    assert (setting.status, setting.body) == (200, {"refuse_browsers": True, "strict_mode": False})
+    assert (setting.status, setting.body) == (200, {"refuse_browsers": True, "strict_mode": True})
     assert close_code == OPEN_REFUSED
     assert (refused.error, refused.close_code) == ("browsers_refused", OPEN_REFUSED)
 
@@ -190,9 +182,10 @@ def test_a_sealed_value_that_the_relay_supplied_or_changed_is_refused_and_pins_n
     assert phone.pinned == {}
 
 
-def test_the_relay_cannot_add_a_device_or_change_the_setting(e2e_stack):
-    client, agent_id, approver = e2e_stack.client, e2e_stack.agent_id, e2e_stack.device
-    approver_token = client.mint_mobile_token(agent_id, device=approver)
+def test_the_relay_cannot_give_the_orders_of_a_device(e2e_stack, compatible_agent):
+    """In compatible mode, where the agent serves the relay's other requests."""
+    client, agent_id = e2e_stack.client, compatible_agent.agent_id
+    approver, approver_token = compatible_agent.app.device, compatible_agent.app.token
     stranger = MockDevice(name="e2e-relay-made-device", platform="web")
     stranger.pinned[agent_id] = approver.pinned[agent_id]
     # The relay can mint a token for any device of the account.
@@ -207,8 +200,9 @@ def test_the_relay_cannot_add_a_device_or_change_the_setting(e2e_stack):
     add = client.proxy_request(agent_id, token, "POST", DEVICES, order)
     setting = client.proxy_request(agent_id, token, "PUT", SETTINGS, {"refuse_browsers": True})
     listing = client.proxy_request(agent_id, token, "GET", DEVICES)
+    uninstall = client.proxy_request(agent_id, token, "POST", UNINSTALL)
 
-    assert [add.status_code, setting.status_code, listing.status_code] == [404, 404, 404]
+    assert [r.status_code for r in (add, setting, listing, uninstall)] == [404] * 4
     assert stranger.key.public_key.hex() not in _listed(client, approver, agent_id, approver_token)
     with pytest.raises(SecureOpenRefused) as refused:
         asyncio.run(client.secure_connect(stranger, agent_id, "requests", token))
@@ -227,17 +221,12 @@ def test_an_add_order_for_an_offline_agent_is_accepted_at_the_next_connection(
     e2e_stack, spawn_agent
 ):
     client = e2e_stack.client
-    approver = MockDevice(name="e2e-offline-approver")
-    agent = spawn_agent("e2e-offline-orders", claimed_by=approver)
-    approver_token = client.mint_mobile_token(agent.agent_id, device=approver)
-    asyncio.run(
-        client.enrol(approver, e2e_stack.enrolment_code(agent.prefix), mobile_token=approver_token)
-    )
+    agent = spawn_agent("e2e-offline-orders")
+    approver, approver_token = agent.app.device, agent.app.token
     phone = MockDevice(name="e2e-phone-for-offline", platform="android")
     phone_token = client.mint_mobile_token(agent.agent_id, device=phone)
 
-    agent._stop()
-    _wait_offline(client, agent.agent_id)
+    agent.stop()
     code = client.request_approval(phone)
     code_text = encode_approval_code(code)
     order = client.add_order(code_text)
@@ -255,8 +244,7 @@ def test_an_add_order_for_an_offline_agent_is_accepted_at_the_next_connection(
     ).status_code == 204
     linked = client.receive_approval(phone, code)
 
-    agent.log_path = agent._boot()
-    client.wait_agent_online(agent.agent_id)
+    agent.start()
     with pytest.raises(SecureOpenRefused) as before_the_order:
         asyncio.run(client.secure_connect(phone, agent.agent_id, "requests", phone_token))
     # The approving device's next connection sends the queue.
@@ -328,23 +316,17 @@ def test_a_ticket_enrols_the_new_device_at_a_computer_that_was_offline_at_the_ap
     does nothing more: it opens no connection and keeps no add order. The new
     device enrols by itself when the computer is back."""
     client = e2e_stack.client
-    approver = MockDevice(name="e2e-ticket-approver")
-    agent = spawn_agent("e2e-offline-ticket", claimed_by=approver)
-    approver_token = client.mint_mobile_token(agent.agent_id, device=approver)
-    asyncio.run(
-        client.enrol(approver, e2e_stack.enrolment_code(agent.prefix), mobile_token=approver_token)
-    )
+    agent = spawn_agent("e2e-offline-ticket")
+    approver = agent.app.device
     phone = MockDevice(name="e2e-phone-with-ticket", platform="ios")
     phone_token = client.mint_mobile_token(agent.agent_id, device=phone)
     # A phone makes a ticket only for an agent whose list entry has this flag.
     listed_agent = {a["agent_id"]: a for a in client.list_agents()}[agent.agent_id]
 
-    agent._stop()
-    _wait_offline(client, agent.agent_id)
+    agent.stop()
     linked = _approve_by_ticket(client, agent.agent_id, approver, phone)
     held = dict(phone.tickets)
-    agent.log_path = agent._boot()
-    client.wait_agent_online(agent.agent_id)
+    agent.start()
     sessions = asyncio.run(
         client.secure_request(phone, agent.agent_id, phone_token, "GET", "/api/sessions")
     )

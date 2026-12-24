@@ -18,6 +18,7 @@ import com.mobaide.app.data.securechannel.SecureOrders
 import com.mobaide.app.data.securechannel.SecureRequestChannels
 import com.mobaide.app.data.securechannel.SecureRequestInterceptor
 import com.mobaide.app.data.repository.AgentRepository
+import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -264,8 +265,8 @@ class PermissionActionReceiver : BroadcastReceiver() {
          * tells a secure channel refusal apart from a sign-out and an offline computer.
          */
         internal fun failureBody(code: Int, detail: String? = null): String = when {
-            code == 403 && detail == SecureRequestInterceptor.STRICT_MODE_DETAIL ->
-                "This computer accepts only encrypted devices. Tap to open."
+            code == 503 && detail == SecureRequestInterceptor.NOT_ENROLLED_DETAIL ->
+                "$detail ${SecureChannelCopy.NOT_ENROLLED_STEPS}"
             code == 503 && detail in BLOCKED_PIN_DETAILS -> "This device cannot use this computer now. Tap to open."
             code == 409 -> "The request was already answered. Tap to open."
             code == 404 -> "The chat session has ended. Tap to open."

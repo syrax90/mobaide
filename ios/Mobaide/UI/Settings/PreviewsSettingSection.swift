@@ -7,38 +7,45 @@ import SwiftUI
 @MainActor
 @Observable
 final class PreviewsSettingModel {
-    enum SaveError: Equatable { case failed, secureChannelRequired }
-
     /// The value being saved: the switch shows it until the agent answers.
     private(set) var saving: Bool?
-    private(set) var saveError: SaveError?
+    private(set) var saveFailed = false
+    /// The computer accepts only encrypted devices, so it opens no preview
+    /// whatever the switch says.
+    private(set) var strictMode = false
     let agentName: String
 
     @ObservationIgnored private let repository: AgentSettingsRepository
+    @ObservationIgnored private let agentRepository: AgentRepository
+    @ObservationIgnored private let agentId: String?
 
-    init(repository: AgentSettingsRepository, agentName: String) {
-        self.repository = repository
+    init(container: AppContainer, agentName: String) {
+        repository = container.agentSettingsRepository
+        agentRepository = container.agentRepository
+        agentId = container.tokenStore.getAgentId()
         self.agentName = agentName
     }
 
-    convenience init(container: AppContainer, agentName: String) {
-        self.init(repository: container.agentSettingsRepository, agentName: agentName)
-    }
-
-    /// The agent has the switch and has sent its value.
-    var visible: Bool { repository.previewsSettingOffered && repository.settings?.previews != nil }
+    var visible: Bool { repository.offersPreviewsSetting }
 
     var allowed: Bool { repository.settings?.previews?.allowed == true }
+
+    /// Follows the agent list for as long as the screen is visible.
+    func observeStrictMode() async {
+        for await agents in agentRepository.agents() {
+            strictMode = agents.first { $0.agent_id == agentId }?.strict_mode == true
+        }
+    }
 
     func setAllowed(_ on: Bool) {
         guard saving == nil else { return }
         saving = on
-        saveError = nil
+        saveFailed = false
         Task {
             do {
                 try await repository.setPreviewsAllowed(on)
             } catch {
-                saveError = PreviewCopy.isSecureFirst(error) ? .secureChannelRequired : .failed
+                saveFailed = true
             }
             saving = nil
         }
@@ -66,30 +73,28 @@ struct PreviewsSettingSection: View {
                     }
                     .disabled(model.saving != nil)
                     .accessibilityIdentifier("previews_setting_checkbox")
-                    if let error = errorText {
-                        Text(error)
+                    if let note {
+                        Text(note.text)
                             .font(.caption)
-                            .foregroundStyle(colors.danger)
-                            .accessibilityIdentifier("previews_setting_error")
+                            .foregroundStyle(note.error ? colors.danger : colors.textMuted)
+                            .accessibilityIdentifier("previews_setting_note")
                     }
                 }
                 .padding(.vertical, 4)
-                .onChange(of: errorText) { _, text in
+                .onChange(of: note?.text) { _, text in
                     if let text { AccessibilityNotification.Announcement(text).post() }
                 }
             } header: {
                 PixelSectionHeader(PreviewCopy.settingTitle)
             }
             .pixelFormSection()
+            .task { await model.observeStrictMode() }
         }
     }
 
-    private var errorText: String? {
-        switch model.saveError {
-        case .failed: PreviewCopy.allowSaveFailed(model.agentName)
-        case .secureChannelRequired: PreviewCopy.secureFirstSetting
-        case nil: nil
-        }
+    private var note: (text: String, error: Bool)? {
+        if model.saveFailed { return (PreviewCopy.allowSaveFailed(model.agentName), true) }
+        return model.strictMode ? (PreviewCopy.strict, false) : nil
     }
 
     private var binding: Binding<Bool> {

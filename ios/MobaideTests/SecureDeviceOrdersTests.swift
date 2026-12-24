@@ -9,8 +9,12 @@ private final class AnsweringAgent: @unchecked Sendable {
     private var statuses: [String: Int] = [:]
     private var seenIds: [String] = []
     private var settingsAnswer: [String: Bool] = [:]
+    private var uninstallStatus = 200
     private var seenSettings: [[String: Bool]] = []
+    private var seenCalls: [String] = []
 
+    /// Each call as `METHOD path`, in the order they came.
+    var calls: [String] { lock.withLock { seenCalls } }
     var seen: [String] { lock.withLock { seenIds } }
     /// The bodies of the settings orders, in the order they came.
     var settingsBodies: [[String: Bool]] { lock.withLock { seenSettings } }
@@ -24,14 +28,21 @@ private final class AnsweringAgent: @unchecked Sendable {
         lock.withLock { settingsAnswer = body }
     }
 
+    func answerUninstall(with status: Int) {
+        lock.withLock { uninstallStatus = status }
+    }
+
     func serve(_ socket: FakeWebSocketConnection, agentId: String) async throws {
         try await agent.serveRequests(on: socket, agentId: agentId) { request in
             let requestId = request["request_id"] as? String ?? ""
-            let settings = request["path"] as? String == SecureDeviceOrders.settingsPath
+            let path = request["path"] as? String ?? ""
+            let method = request["method"] as? String ?? ""
             let sentBody = request["body"] as? [String: Bool] ?? [:]
             let (status, body) = lock.withLock { () -> (Int, [String: Bool]) in
                 seenIds.append(requestId)
-                guard settings else { return (statuses[requestId] ?? 503, [:]) }
+                seenCalls.append("\(method) \(path)")
+                if path == SecureDeviceOrders.uninstallPath { return (uninstallStatus, [:]) }
+                guard path == SecureDeviceOrders.settingsPath else { return (statuses[requestId] ?? 503, [:]) }
                 seenSettings.append(sentBody)
                 return (200, settingsAnswer)
             }
@@ -133,11 +144,11 @@ final class SecureDeviceOrdersTests: XCTestCase {
         startAgent()
         answering.answerSettings(["strict_mode": true, "refuse_browsers": true])
 
-        let both = try await orders.setStrictMode(agentId: agentId, true, refuseBrowsers: true)
+        let both = try await orders.turnStrictModeOn(agentId: agentId, refuseBrowsers: true)
         answering.answerSettings(["strict_mode": true])
-        let alone = try await orders.setStrictMode(agentId: agentId, true)
+        let alone = try await orders.turnStrictModeOn(agentId: agentId)
         do {
-            _ = try await orders.setStrictMode(agentId: agentId, true, refuseBrowsers: true)
+            _ = try await orders.turnStrictModeOn(agentId: agentId, refuseBrowsers: true)
             XCTFail("an answer without the browser setting must not count as done")
         } catch {}
 
@@ -150,6 +161,38 @@ final class SecureDeviceOrdersTests: XCTestCase {
         XCTAssertEqual(both.refuseBrowsers, true)
         XCTAssertEqual(alone.strictMode, true)
         XCTAssertNil(alone.refuseBrowsers)
+    }
+
+    /// Only a `2xx` of the computer itself is a done uninstall. The order
+    /// never waits in the queue: it must not run later.
+    func testAnUninstallOrderIsDoneOnlyAfterA2xxAndIsNeverQueued() async throws {
+        startAgent()
+
+        try await orders.uninstall(agentId: agentId)
+        XCTAssertEqual(answering.calls, ["POST /api/secure/uninstall"])
+
+        for status in [404, 409, 500, 503] {
+            answering.answerUninstall(with: status)
+            do {
+                try await orders.uninstall(agentId: agentId)
+                XCTFail("\(status) must not count as done")
+            } catch {
+                XCTAssertEqual((error as? APIError)?.code, status)
+            }
+        }
+        XCTAssertEqual(answering.calls.count, 5, "one call for each order")
+        XCTAssertEqual(try queued(), [])
+    }
+
+    func testAnUninstallOrderToAComputerWithoutAPinSendsNothing() async throws {
+        do {
+            try await orders.uninstall(agentId: "A2")
+            XCTFail("an order without a pin must throw")
+        } catch {
+            XCTAssertEqual(error as? SecureDeviceOrders.CallError, .notSecured)
+        }
+        XCTAssertTrue(plain.connections.isEmpty)
+        XCTAssertEqual(try queued(), [])
     }
 
     func testAnEntryGoesAfter2xx400403404Or409AndStaysAfterAnyOtherAnswer() async throws {

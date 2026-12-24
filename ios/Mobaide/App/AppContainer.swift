@@ -116,7 +116,7 @@ final class AppContainer {
             initialState: initialState
         )
         // Every WebSocket and every API call to an agent goes through these
-        // two: for an agent with a pinned key they open only secure connections.
+        // two: they open only secure connections, to an agent with a pinned key.
         let secureChannelReporter = SecureChannelReporter()
         let secureTransports = SecureTransportFactory(
             keyring: secureChannelKeyring,
@@ -187,7 +187,8 @@ final class AppContainer {
             state: ConversionStateStore()
         )
 
-        let webSocketFactory = WebSocketCoreFactory.live(transportFactory: secureTransports)
+        let webSocketCores = WebSocketCores()
+        let webSocketFactory = WebSocketCoreFactory.live(transportFactory: secureTransports, cores: webSocketCores)
         let agentEventBus = AgentEventBus(
             webSocketFactory: webSocketFactory,
             sessionManager: sessionManager,
@@ -202,7 +203,7 @@ final class AppContainer {
             agentStatusApplier: agentRepository,
             templateSync: templatesRepository,
             shortcutSync: shortcutsRepository,
-            customTypeSync: customAgentTypesRepository,
+            modeOrderSync: customAgentTypesRepository,
             cloudVoiceSync: cloudVoiceRepository,
             conversion: agentPairedConversion
         )
@@ -266,9 +267,9 @@ final class AppContainer {
                 }
                 return try await mintAgentToken(userToken, agentId)
             },
-            client: agentAPI.client,
             secure: secureRequests,
             blockMessage: { [agentRepository] agentId in
+                guard secureChannelStatus.isReady else { return nil }
                 let state = secureChannelStatus.state(
                     agentId: agentId,
                     protocolVersion: agentRepository.agent(id: agentId)?.agent_protocol_version
@@ -408,6 +409,7 @@ final class AppContainer {
         )
         self.previewRepository = PreviewRepository(
             agentAPI: agentAPI,
+            relayAPI: PreviewRelayAPI(agent: agentAPI.agent, tokens: agentAPI.tokens),
             agentEventBus: agentEventBus,
             sessionManager: sessionManager
         )
@@ -472,7 +474,8 @@ final class AppContainer {
             send: { action in try await permissionAnswerSender.send(action) },
             presenter: notificationService,
             secureBlock: { [secureChannelStatus = self.secureChannelStatus, agentRepository, tokenStore] action in
-                guard let agentId = action.agentId ?? tokenStore.getAgentId() else { return nil }
+                guard secureChannelStatus.isReady, let agentId = action.agentId ?? tokenStore.getAgentId()
+                else { return nil }
                 let state = secureChannelStatus.state(
                     agentId: agentId, protocolVersion: agentRepository.agent(id: agentId)?.agent_protocol_version
                 )
@@ -527,9 +530,7 @@ final class AppContainer {
                 await otherAgentChannels.reconnectAll()
             }
         )
-        secureChannelStatus.onRetry = { [agentEventBus] in
-            Task { await agentEventBus.forceReconnect() }
-        }
+        secureChannelStatus.onAccess = { webSocketCores.retryNow(agentId: $0) }
         self.pushRegistrationCoordinator = PushRegistrationCoordinator(
             authStates: { sessionManager.authStates() },
             requestRegistration: {
@@ -616,51 +617,17 @@ final class AppContainer {
         // The device key of an account that signed in before this version.
         await sessionManager.prepareSecureChannelKeys()
         secureChannelStatus.start(reports: secureChannelReports, authStates: sessionManager.authStates())
-        Task { [sessionManager, secureRequests, secureDeviceOrders, secureTransports] in
+        Task { [sessionManager, secureRequests, secureDeviceOrders] in
             for await state in sessionManager.authStateChanges() where state == .unauthenticated {
-                secureTransports.strictMode.forgetAll()
                 await secureDeviceOrders.forgetTokens()
                 await secureRequests.closeAll()
             }
         }
         // An agent that the list shows online gets the orders that wait for it.
-        // The strict mode hints of the list reach the gate and the status.
-        Task { [
-            agentRepository, secureDeviceOrders, secureTransports, secureChannelStatus, enrolmentPrompt,
-            agentEventBus, tokenStore,
-        ] in
-            var hinted: Set<String> = []
+        Task { [agentRepository, secureDeviceOrders, enrolmentPrompt] in
             for await agents in agentRepository.agents() {
-                let strict = Set(agents.filter(\.strict_mode).map(\.agent_id))
-                secureTransports.strictMode.setStrictHints(strict)
-                secureChannelStatus.setStrictHints(strict)
                 enrolmentPrompt.update(agents: agents)
-                // The connected computer left strict mode: its events connection tries at once.
-                if let connected = tokenStore.getAgentId(), hinted.contains(connected), !strict.contains(connected) {
-                    await agentEventBus.forceReconnect()
-                }
-                hinted = strict
                 await secureDeviceOrders.flushOnline(agents)
-            }
-        }
-        // Until the list of the account answered once, a plaintext connection
-        // waits for its strict mode hints; a new account waits again.
-        Task { [agentRepository, secureTransports] in
-            for await read in agentRepository.listReads() where read {
-                let strict = Set(agentRepository.currentAgents.filter(\.strict_mode).map(\.agent_id))
-                secureTransports.strictMode.hintsRead(strict)
-            }
-        }
-        // Only a sign-in after a sign-out: the first state is the replayed one,
-        // and the gate's own timer already covers the cold start.
-        Task { [sessionManager, secureTransports] in
-            var previous: AuthState?
-            for await state in sessionManager.authStates() {
-                let nowSignedIn = state == .userOnly || state == .fullyConnected
-                if nowSignedIn, previous == .unauthenticated {
-                    secureTransports.strictMode.accountChanged()
-                }
-                previous = state
             }
         }
         // Launch-time version gate (pre-WebSocket, Android `onResume` parity):

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router';
 import { listAgents } from '../../api/agentRepository';
 import { listAutoScans, runAutoScanNow, stopAutoScan } from '../../api/autoscanRepository';
@@ -16,6 +16,7 @@ import { orderedPhases } from '../../autoscan/autoscanModel';
 import { useAutoScanDetail, useSecondTicker } from '../../autoscan/useAutoScanDetail';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { useAgentEvents } from '../../realtime';
+import { AgentBlockNotice, useAgentBlock, useApprovalDialog } from '../agents/AgentEncryption';
 import { AutoScanLogPane } from './AutoScanLogPane';
 import { scanFailureHandler } from './autoscanMutations';
 
@@ -38,14 +39,47 @@ export function AutoScanDetailScreen() {
     return <p className="auth-error">Unknown Auto Scan.</p>;
   }
   return (
-    <AutoScanDetail
-      key={`${agentId}:${workspaceName}:${String(run)}`}
-      agentId={agentId}
-      workspaceName={workspaceName}
-      onRestarted={() => {
-        setRun((n) => n + 1);
-      }}
-    />
+    <AutoScanAccess agentId={agentId} workspaceName={workspaceName}>
+      <AutoScanDetail
+        key={`${agentId}:${workspaceName}:${String(run)}`}
+        agentId={agentId}
+        workspaceName={workspaceName}
+        onRestarted={() => {
+          setRun((n) => n + 1);
+        }}
+      />
+    </AutoScanAccess>
+  );
+}
+
+/** The monitor, or why this browser cannot reach the computer. It outlives both for the approval. */
+function AutoScanAccess({
+  agentId,
+  workspaceName,
+  children,
+}: {
+  agentId: string;
+  workspaceName: string;
+  children: ReactNode;
+}) {
+  useAgentEvents(agentId);
+  const block = useAgentBlock(agentId);
+  const approval = useApprovalDialog();
+  return (
+    <>
+      {block === null ? (
+        children
+      ) : (
+        <section className="page autoscan-detail">
+          <header className="page-header">
+            <h1>{workspaceName}</h1>
+            <Link to="/">Sessions</Link>
+          </header>
+          <AgentBlockNotice block={block} onApproveFromOtherDevice={approval.open} />
+        </section>
+      )}
+      {approval.dialog}
+    </>
   );
 }
 

@@ -48,9 +48,11 @@ WS_CLOSE_AGENT_TRANSIENT_OFFLINE = 4012
 # relay closes the socket and the client's reconnect replays the ring.
 WS_CLOSE_STREAM_DESYNC = 4013
 
-# Control-frame type telling an agent to remove itself from its host. Sent
-# on the live tunnel and as the auth reply to a removed agent's credentials.
+# Control-frame type telling a removed agent to leave, on the live tunnel or as
+# its auth reply. An agent from UNLINK_MIN_PROTOCOL_VERSION on only unlinks; an
+# older one deletes itself from its host.
 AGENT_UNINSTALL_TYPE = "agent_uninstall"
+UNLINK_MIN_PROTOCOL_VERSION = 9
 
 
 # How long a disconnect waits for its frames: a peer that stopped reading holds
@@ -558,6 +560,32 @@ class RoutingTable:
             _close_all(mobiles, code, reason_code),
         )
         return 1 + len(mobiles)
+
+    async def disconnect_removed_agent(
+        self,
+        agent_id: str,
+        reason_code: str = "admin_revoked",
+        *,
+        min_protocol_version: int = UNLINK_MIN_PROTOCOL_VERSION,
+    ) -> int:
+        """``disconnect_agent`` for an agent that left its account for good.
+
+        Tells it so with ``agent_uninstall`` first, or it would dial on with
+        dead credentials. An agent whose live tunnel speaks a protocol below
+        ``min_protocol_version`` gets only the close.
+        """
+        conn = self._agents.get(agent_id)
+        if conn is None or (conn.protocol_version or 0) < min_protocol_version:
+            return await self.disconnect_agent(
+                agent_id, WS_CLOSE_ADMIN_REVOKED, reason_code
+            )
+        return await self.disconnect_agent(
+            agent_id,
+            WS_CLOSE_ADMIN_REVOKED,
+            reason_code,
+            agent_control={"type": AGENT_UNINSTALL_TYPE},
+            agent_reason_code="agent_uninstalled",
+        )
 
     @staticmethod
     async def _close_agent_socket(

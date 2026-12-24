@@ -27,26 +27,22 @@ const facts = (over: Partial<EncryptionFacts> = {}): EncryptionFacts => ({
 const pinned = new Map([['agent-1', FINGERPRINT]]);
 
 describe('agentEncryption', () => {
-  it('offers the secure channel only for a computer that can use it', () => {
-    expect(agentEncryption(agent(), facts())).toEqual({ kind: 'canSecure' });
-    expect(agentEncryption(agent({ agentProtocolVersion: 7 }), facts())).toEqual({
-      kind: 'updateComputer',
-    });
-    expect(agentEncryption(agent({ agentProtocolVersion: null }), facts())).toEqual({
-      kind: 'updateComputer',
-    });
+  it.each([
+    ['online', agent()],
+    ['offline', agent({ online: false })],
+    ['of a version that the relay does not know', agent({ agentProtocolVersion: null })],
+  ])('blocks a computer that this device has no pin for, %s', (_case, subject) => {
+    const state = agentEncryption(subject, facts());
+
+    expect(state).toEqual({ kind: 'notEnrolled' });
+    expect(isBlockingEncryption(state)).toBe(true);
   });
 
-  it('blocks an unpinned device of a strict computer, and a pin wins over that hint', () => {
-    const strictRequired = new Set(['agent-1']);
-    const state = agentEncryption(agent(), facts({ strictRequired }));
+  it('asks for an update only for a version that is known to be too old', () => {
+    const state = agentEncryption(agent({ agentProtocolVersion: 7 }), facts());
 
-    expect(state).toEqual({ kind: 'strictRequired' });
+    expect(state).toEqual({ kind: 'updateComputer' });
     expect(isBlockingEncryption(state)).toBe(true);
-    expect(agentEncryption(agent(), facts({ strictRequired, pinned }))).toEqual({
-      kind: 'encrypted',
-      fingerprint: FINGERPRINT,
-    });
   });
 
   it('shows a pinned computer as encrypted whatever version the relay reports', () => {
@@ -64,14 +60,14 @@ describe('agentEncryption', () => {
     expect(agentEncryption(agent(), facts({ keys: 'unreadable' }))).toEqual(state);
   });
 
-  it('blocks a pinned computer in a browser without X25519 and leaves the others on plaintext', () => {
+  it('blocks every computer in a browser without X25519, pinned or not', () => {
     const state = agentEncryption(agent(), facts({ keys: 'unsupported', pinned }));
 
     expect(state).toEqual({ kind: 'browserUnsupported', fingerprint: FINGERPRINT });
     expect(isBlockingEncryption(state)).toBe(true);
-    expect(agentEncryption(agent(), facts({ keys: 'unsupported' }))).toEqual({
-      kind: 'canSecure',
-    });
+    const unpinned = agentEncryption(agent(), facts({ keys: 'unsupported' }));
+    expect(unpinned).toEqual({ kind: 'browserUnsupported' });
+    expect(isBlockingEncryption(unpinned)).toBe(true);
   });
 
   it('blocks a computer that removed this device', () => {

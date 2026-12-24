@@ -214,6 +214,7 @@ async def agent(
 ):
     """A compatible-mode agent whose previews read its secure channel state."""
     state = load_secure_channel_state(tmp_path)
+    state.settings.set_strict_mode(False)
     previews = PreviewService(
         agent_port=AGENT_PORT,
         strict_mode=lambda: state.settings.strict_mode,

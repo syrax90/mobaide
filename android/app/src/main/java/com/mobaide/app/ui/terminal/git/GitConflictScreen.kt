@@ -60,6 +60,8 @@ import com.mobaide.app.ui.common.pixel.PixelScaffold
 import com.mobaide.app.ui.common.pixel.PixelSnackbarHost
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.PixelTopBar
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.theme.pixel
@@ -102,6 +104,7 @@ fun GitConflictScreen(
     onBack: () -> Unit,
     onClosed: (message: String?) -> Unit,
     onViewDiff: () -> Unit,
+    connectionNotice: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -109,6 +112,8 @@ fun GitConflictScreen(
     var pendingLeave by remember { mutableStateOf<(() -> Unit)?>(null) }
     val ready = state as? GitConflictUiState.Ready
     val dirty = ready?.dirty == true
+    val blocked = LocalSecureChannelBlock.current != null
+    OnAccessRestored(viewModel::retry)
 
     DisposableEffect(viewModel) {
         viewModel.holdWatch()
@@ -158,7 +163,7 @@ fun GitConflictScreen(
                     if (ready != null) {
                         ConflictMenu(
                             conflict = ready.conflict,
-                            enabled = !ready.busy && !ready.gone,
+                            enabled = !blocked && !ready.busy && !ready.gone,
                             onTake = { dialog = ConflictDialog.Take(it) },
                             onStartOver = { dialog = ConflictDialog.StartOver },
                             onViewDiff = onViewDiff,
@@ -168,6 +173,10 @@ fun GitConflictScreen(
             )
         },
     ) { padding ->
+        if (blocked) {
+            Box(modifier = Modifier.padding(padding)) { connectionNotice() }
+            return@PixelScaffold
+        }
         GitConflictContent(
             state = state,
             path = viewModel.path,

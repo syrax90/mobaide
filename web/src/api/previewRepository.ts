@@ -104,9 +104,8 @@ export async function setPreviewsAllowed(agentId: string, allowed: boolean): Pro
 }
 
 /**
- * The `code` of a preview refusal. The agent and the relay send
- * `{"detail": {"code", "message"}}`; a refusal that only carries a string
- * `detail` (the strict-mode answer of the secure channel layer) has none.
+ * The `code` of a preview refusal: the agent and the relay send
+ * `{"detail": {"code", "message"}}`.
  */
 export function previewErrorCode(error: unknown): string | null {
   if (!(error instanceof ApiError)) return null;
@@ -115,6 +114,5 @@ export function previewErrorCode(error: unknown): string | null {
     const code = (detail as { code?: unknown }).code;
     if (typeof code === 'string') return code;
   }
-  if (typeof detail === 'string' && /^[a-z_]+$/.test(detail)) return detail;
   return null;
 }

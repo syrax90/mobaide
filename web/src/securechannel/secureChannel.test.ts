@@ -72,6 +72,11 @@ interface HandshakeFile {
   device_names: { name: string; raw: string; clean: string }[];
 }
 
+interface LowOrderKeysFile {
+  handshake: string;
+  keys: { name: string; public_key_hex: string; message_2_hex: string }[];
+}
+
 interface StreamCase {
   name: string;
   ping?: boolean;
@@ -98,6 +103,7 @@ interface RecordsFile {
 
 const publicFile = readFixture<{ vectors: PublicVector[] }>('secure_channel/noise_ik_public.json');
 const handshakeFile = readFixture<HandshakeFile>('secure_channel/handshake.json');
+const lowOrderFile = readFixture<LowOrderKeysFile>('secure_channel/low_order_keys.json');
 const recordsFile = readFixture<RecordsFile>('secure_channel/records.json');
 
 const bytes = (hex: string): Bytes => new Uint8Array(hexToBytes(hex));
@@ -267,6 +273,23 @@ describe('secure channel handshake vectors', () => {
 
       await expect(device.finish(bytes(testCase.message_2_hex))).rejects.toBeInstanceOf(NoiseError);
       await expect(device.finish(bytes(base.message_2_hex))).rejects.toBeInstanceOf(NoiseError);
+    },
+  );
+
+  it.each(lowOrderFile.keys)(
+    'refuses the key $name, which gives the all-zero secret, in the answer and as the pinned key',
+    async (key) => {
+      const lowOrderBase = handshakeFile.handshakes.find(
+        (testCase) => testCase.name === lowOrderFile.handshake,
+      );
+      if (lowOrderBase === undefined) throw new Error('the base handshake is missing');
+
+      const device = await deviceFor(lowOrderBase);
+      await device.start(lowOrderBase.device_hello);
+      await expect(device.finish(bytes(key.message_2_hex))).rejects.toBeInstanceOf(NoiseError);
+
+      const pinned = await deviceFor(lowOrderBase, { agentPublicKeyHex: key.public_key_hex });
+      await expect(pinned.start(lowOrderBase.device_hello)).rejects.toBeInstanceOf(NoiseError);
     },
   );
 

@@ -49,6 +49,8 @@ struct AgentHarness {
     }
 
     func makeAgentListModel(
+        secureChannelStatus: SecureChannelStatus? = nil,
+        orderUninstall: (@Sendable (_ agentId: String) async throws -> Void)? = nil,
         sleeper: any Sleeper = ManualSleeper(),
         now: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1000) }
     ) -> AgentListModel {
@@ -59,6 +61,8 @@ struct AgentHarness {
             deviceIdentityStore: deviceIdentityStore,
             tokenStore: session.tokenStore,
             router: router,
+            secureChannelStatus: secureChannelStatus,
+            orderUninstall: orderUninstall,
             sleeper: sleeper,
             now: now
         )
@@ -101,6 +105,34 @@ func makeCustomAgentType(
         created_at: createdAt,
         updated_at: updatedAt
     )
+}
+
+extension CustomAgentTypesRepository {
+    /// Connected to the computer `agent-1`, whose API answers from `StubURLProtocol`.
+    convenience init(centralAPI: CentralAPI, userIdentityStore: UserIdentityStore) {
+        self.init(
+            centralAPI: centralAPI,
+            userIdentityStore: userIdentityStore,
+            agentAPI: AgentAPI(
+                baseURL: { "http://agent.example.com" },
+                tokens: FakeAgentTokens(),
+                client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+            ),
+            connectedAgentId: { "agent-1" }
+        )
+    }
+
+    /// The connected computer sends its own list, as in the first snapshot of
+    /// its events channel. Call it one time for each repository.
+    func receiveList(_ types: [CustomAgentTypeDto]) async {
+        let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
+        start(agentEvents: events, authStates: AsyncStream { $0.finish() })
+        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: types)))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !isAgentLocal || currentTypes != types, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+    }
 }
 
 extension XCTestCase {

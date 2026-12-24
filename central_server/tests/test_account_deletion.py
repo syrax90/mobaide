@@ -81,6 +81,7 @@ class _RoutingTracker:
         self.calls: list[tuple[str, str]] = []
         self.disconnect_user_calls = 0
         self.disconnect_agent_calls = 0
+        self.removed_agent_reasons: list[str] = []
 
     async def disconnect_user(self, user_id: str, code: int, reason: str) -> int:
         self.calls.append(("disconnect_user", user_id))
@@ -90,6 +91,11 @@ class _RoutingTracker:
     async def disconnect_agent(self, agent_id: str, code: int, reason: str) -> int:
         self.calls.append(("disconnect_agent", agent_id))
         self.disconnect_agent_calls += 1
+        return 0
+
+    async def disconnect_removed_agent(self, agent_id: str, reason: str) -> int:
+        self.calls.append(("disconnect_removed_agent", agent_id))
+        self.removed_agent_reasons.append(reason)
         return 0
 
 
@@ -248,6 +254,8 @@ class TestRequestAccountDeletion:
         assert {c[1] for c in agent_calls} == {agent_x_id, agent_y_id}
         last = routing_tracker.calls[-1]
         assert last[0] == "disconnect_user"
+        # The user can still cancel, so the agents must keep their link.
+        assert routing_tracker.removed_agent_reasons == []
 
     async def test_schedule_clears_push_tokens_on_every_device(
         self,
@@ -636,6 +644,29 @@ class TestRunDeletionSweep:
         assert row["completed_at"] is not None
         # Final-purge confirmation email dispatched (best-effort).
         assert fake_email.completed == ["purgeme@example.com"]
+
+    async def test_purge_unlinks_the_agents_before_the_user_goes(
+        self,
+        deletion_service: AuthService,
+        deletion_db: Database,
+        routing_tracker: _RoutingTracker,
+    ) -> None:
+        user = await _make_password_user(
+            deletion_db, deletion_service, "purge-agent@example.com", "pw",
+        )
+        agent_id, _ = await deletion_db.register_agent("agent", user["id"])
+        past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        await deletion_db.set_scheduled_deletion(
+            user["id"], scheduled_for=past, requested_at=past,
+        )
+
+        assert await deletion_service.run_deletion_sweep() == 1
+
+        assert routing_tracker.calls == [
+            ("disconnect_removed_agent", agent_id),
+            ("disconnect_user", user["id"]),
+        ]
+        assert routing_tracker.removed_agent_reasons == ["user_purged"]
 
     async def test_skips_users_whose_schedule_was_cancelled_between_scan_and_delete(
         self,

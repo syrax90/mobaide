@@ -29,6 +29,8 @@ class WebSocketManagerUserEventsUrlTest {
         sessionManager = mockk<SessionManager>(relaxed = true),
         userIdentityStore = userIdentityStore,
         userClient = mockk<OkHttpClient>(),
+        secureDialer = mockk(),
+        secureSockets = mockk(),
         centralServerUrl = centralServerUrl,
     )
 
@@ -100,6 +102,8 @@ class WebSocketManagerUserEventsUrlTest {
             sessionManager = mockk<SessionManager>(relaxed = true),
             userIdentityStore = userIdentityStore,
             userClient = userClient,
+            secureDialer = mockk(),
+            secureSockets = mockk(),
             centralServerUrl = "https://central.test",
         )
 

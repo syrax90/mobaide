@@ -33,11 +33,14 @@ private struct AgentSettingsContent: View {
     var body: some View {
         List {
             SecureChannelSection(container: container)
-            SecureDevicesSection(container: container)
-            VoiceSettingsSection(voice: voice)
-            KeepAwakeSection(model: keepAwake)
-            PreviewsSettingSection(model: previews)
-            AntigravityKeySection(model: antigravity)
+            // No setting of a computer can be read while this device has no access to it.
+            if container.connectedAgentSecureBlock == nil {
+                SecureDevicesSection(container: container)
+                VoiceSettingsSection(voice: voice)
+                KeepAwakeSection(model: keepAwake)
+                PreviewsSettingSection(model: previews)
+                AntigravityKeySection(model: antigravity)
+            }
         }
         .pixelForm()
         .navigationTitle(title)

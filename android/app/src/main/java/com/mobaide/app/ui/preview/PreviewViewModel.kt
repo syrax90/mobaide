@@ -67,8 +67,6 @@ data class PreviewUiState(
     val openingPort: Int? = null,
     val stoppingGrant: String? = null,
     val error: String? = null,
-    /** [error] is the computer's refusal of a device that is not encrypted: the way out is to secure this one. */
-    val secureFirst: Boolean = false,
     val portError: String? = null,
     val link: PendingPreviewLink? = null,
 )
@@ -84,14 +82,12 @@ sealed interface PreviewEvent {
 
 private enum class AgentSupport { Checking, Unreachable, No, Yes }
 
-private data class Failure(val text: String, val secureFirst: Boolean)
-
 /** The parts of [PreviewUiState] that only this screen holds. */
 private data class Local(
     val sheetOpen: Boolean = false,
     val openingPort: Int? = null,
     val stoppingGrant: String? = null,
-    val failure: Failure? = null,
+    val error: String? = null,
     val portError: String? = null,
     val link: PendingPreviewLink? = null,
     /** The port hints of the last answer; null before the first one. */
@@ -165,8 +161,7 @@ class PreviewViewModel @Inject constructor(
             },
             openingPort = l.openingPort,
             stoppingGrant = l.stoppingGrant,
-            error = l.failure?.text,
-            secureFirst = l.failure?.secureFirst == true,
+            error = l.error,
             portError = l.portError,
             link = l.link,
         )
@@ -195,13 +190,18 @@ class PreviewViewModel @Inject constructor(
 
     fun openSheet() {
         local.update {
-            it.copy(sheetOpen = true, failure = null, portError = null, candidates = null, listFailed = false)
+            it.copy(sheetOpen = true, error = null, portError = null, candidates = null, listFailed = false)
         }
         refresh()
     }
 
     fun closeSheet() {
-        local.update { it.copy(sheetOpen = false, failure = null, portError = null) }
+        local.update { it.copy(sheetOpen = false, error = null, portError = null) }
+    }
+
+    /** The computer refuses this device: nothing stays open that reads from it. */
+    fun onAccessLost() {
+        local.update { it.copy(sheetOpen = false, link = null, error = null, portError = null) }
     }
 
     /** The Retry of the unreachable state: the agent probe, then the list. */
@@ -235,7 +235,7 @@ class PreviewViewModel @Inject constructor(
      */
     fun open(port: Int, path: String?) {
         if (local.value.openingPort != null) return
-        local.update { it.copy(openingPort = port, failure = null, portError = null) }
+        local.update { it.copy(openingPort = port, error = null, portError = null) }
         viewModelScope.launch {
             try {
                 val url = repository.launchUrl(port, sessionId, path)
@@ -244,7 +244,7 @@ class PreviewViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                local.update { it.copy(failure = failure(e, port)) }
+                local.update { it.copy(error = PreviewCopy.errorText(e, port)) }
             } finally {
                 local.update { it.copy(openingPort = null) }
             }
@@ -253,14 +253,14 @@ class PreviewViewModel @Inject constructor(
 
     fun stop(grant: PreviewGrant) {
         if (local.value.stoppingGrant != null) return
-        local.update { it.copy(stoppingGrant = grant.id, failure = null) }
+        local.update { it.copy(stoppingGrant = grant.id, error = null) }
         viewModelScope.launch {
             try {
                 repository.stop(grant.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                local.update { it.copy(failure = failure(e, grant.port)) }
+                local.update { it.copy(error = PreviewCopy.errorText(e, grant.port)) }
             } finally {
                 local.update { it.copy(stoppingGrant = null) }
             }
@@ -272,7 +272,7 @@ class PreviewViewModel @Inject constructor(
     fun onLink(url: String): Boolean {
         if (!uiState.value.linksOffered) return false
         val link = PreviewLinks.match(url) ?: return false
-        local.update { it.copy(link = PendingPreviewLink(url, link), failure = null) }
+        local.update { it.copy(link = PendingPreviewLink(url, link), error = null) }
         return true
     }
 
@@ -283,11 +283,8 @@ class PreviewViewModel @Inject constructor(
 
     fun dismissLink() {
         if (local.value.openingPort != null) return
-        local.update { it.copy(link = null, failure = null) }
+        local.update { it.copy(link = null, error = null) }
     }
-
-    private fun failure(error: Exception, port: Int) =
-        Failure(PreviewCopy.errorText(error, port), PreviewCopy.isSecureChannelRequired(error))
 
     private suspend fun loadList() {
         try {

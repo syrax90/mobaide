@@ -68,7 +68,8 @@ enum TerminalTestSupport {
         kind: SessionKind = .claude,
         resolvedKind: SessionKind? = nil,
         initialStatus: String? = nil,
-        transportFactory: FakeWebSocketTransportFactory = FakeWebSocketTransportFactory(),
+        transportFactory: any WebSocketTransportFactory = FakeWebSocketTransportFactory(),
+        sleeper: any Sleeper = RecordingSleeper(),
         harness: SessionHarness = SessionHarness(userLoggedIn: true, agentConnected: true),
         preferencesStore: PreferencesStore? = nil,
         shortcutsRepository: ShortcutsRepository? = nil,
@@ -86,7 +87,7 @@ enum TerminalTestSupport {
             initialStatus: initialStatus,
             webSocketFactory: WebSocketCoreFactory.live(
                 transportFactory: transportFactory,
-                sleeper: RecordingSleeper()
+                sleeper: sleeper
             ),
             sessionManager: harness.sessionManager,
             tokenStore: harness.tokenStore,

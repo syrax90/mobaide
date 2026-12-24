@@ -3,13 +3,14 @@ import Observation
 
 /// `state` holds the grants, `enabled` and `reason`: `previews.changed` keeps it
 /// fresh, and leaving the connected state clears it. The grant calls are agent
-/// calls (the request channel on an enrolled device); the launch call is the relay's own.
+/// calls, on the request channel; the launch call is the relay's own.
 @MainActor
 @Observable
 final class PreviewRepository {
     private(set) var state: PreviewsChangedPayload?
 
     @ObservationIgnored private let agentAPI: AgentAPI
+    @ObservationIgnored private let relayAPI: PreviewRelayAPI
     @ObservationIgnored private let agentEventBus: AgentEventBus
     @ObservationIgnored private let sessionManager: SessionManager
     @ObservationIgnored private var subscriptions: [Task<Void, Never>] = []
@@ -20,8 +21,14 @@ final class PreviewRepository {
     /// Agents that offer previews. Only a yes is kept: an agent update can turn a no into a yes.
     @ObservationIgnored private var agentSupport: Set<String> = []
 
-    init(agentAPI: AgentAPI, agentEventBus: AgentEventBus, sessionManager: SessionManager) {
+    init(
+        agentAPI: AgentAPI,
+        relayAPI: PreviewRelayAPI,
+        agentEventBus: AgentEventBus,
+        sessionManager: SessionManager
+    ) {
         self.agentAPI = agentAPI
+        self.relayAPI = relayAPI
         self.agentEventBus = agentEventBus
         self.sessionManager = sessionManager
     }
@@ -49,16 +56,16 @@ final class PreviewRepository {
 
     /// `capabilities.preview` of the relay: the session menus offer Preview only then.
     func relaySupported() async throws -> Bool {
-        guard let relay = await agentAPI.agent?()?.relayServerURL else { return false }
+        guard let relay = await agentAPI.agent()?.relayServerURL else { return false }
         if let known = relaySupport[relay] { return known }
-        let supported = try await agentAPI.getRelayVersion().previewCapability
+        let supported = try await relayAPI.getVersion().previewCapability
         relaySupport[relay] = supported
         return supported
     }
 
     /// `capabilities.preview` of the connected agent.
     func agentSupported() async throws -> Bool {
-        guard let agentId = await agentAPI.agent?()?.agentId else { return false }
+        guard let agentId = await agentAPI.agent()?.agentId else { return false }
         if agentSupport.contains(agentId) { return true }
         let supported = try await agentAPI.getAgentVersion().previewCapability
         if supported { agentSupport.insert(agentId) }
@@ -81,7 +88,7 @@ final class PreviewRepository {
     /// once, for 60 s: never store or log it.
     func launchURL(port: Int, sessionId: String?, path: String?) async throws -> URL {
         let grant = try await agentAPI.createPreview(port: port, sessionId: sessionId)
-        let launch = try await agentAPI.launchPreview(grantId: grant.id, path: path)
+        let launch = try await relayAPI.launch(grantId: grant.id, path: path)
         guard let url = URL(string: launch.url), let scheme = url.scheme?.lowercased(),
               scheme == "https" || scheme == "http" else {
             throw APIError(code: -1, errorBody: "Unusable preview link")

@@ -32,6 +32,8 @@ interface GitDiffPaneProps {
   /** Stacked layout only: back to the file list. */
   onBack: () => void;
   capabilities: GitCapabilities;
+  /** The secure channel keeps this browser out: the panel says why, so no error shows. */
+  blocked: boolean;
   busy: boolean;
   /** Stage or unstage the shown file from the review; the panel re-targets the selection. */
   onAction: (action: RowAction, rows: readonly ChangesRow[]) => void;
@@ -47,6 +49,7 @@ export function GitDiffPane({
   onContextChange,
   onBack,
   capabilities,
+  blocked,
   busy,
   onAction,
   onResolve,
@@ -67,6 +70,7 @@ export function GitDiffPane({
       onContextChange={onContextChange}
       onBack={onBack}
       capabilities={capabilities}
+      blocked={blocked}
       busy={busy}
       onAction={onAction}
       onResolve={onResolve}
@@ -86,6 +90,7 @@ function GitDiffView({
   onContextChange,
   onBack,
   capabilities,
+  blocked,
   busy,
   onAction,
   onResolve,
@@ -173,15 +178,17 @@ function GitDiffView({
           )}
         </div>
       </div>
-      <DiffBody
-        path={entry.path}
-        diff={diff.data}
-        busy={diff.isPlaceholderData}
-        error={diff.error}
-        onRetry={() => {
-          void diff.refetch();
-        }}
-      />
+      {!(blocked && diff.data === undefined) && (
+        <DiffBody
+          path={entry.path}
+          diff={diff.data}
+          busy={diff.isPlaceholderData}
+          error={blocked ? null : diff.error}
+          onRetry={() => {
+            void diff.refetch();
+          }}
+        />
+      )}
     </>
   );
 }

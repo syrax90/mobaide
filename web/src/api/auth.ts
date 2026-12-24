@@ -13,7 +13,7 @@ let agentTokenPreparer: AgentTokenPreparer = () => Promise.resolve();
 /**
  * The two client axes authenticate differently (mirrors the Android split in
  * CentralAuthInterceptor vs AuthInterceptor): relay-axis routes take the
- * dashboard/user JWT, while `/proxy/{agentId}` routes require the per-agent
+ * dashboard/user JWT, while the connections to an agent require the per-agent
  * `mobile_access` JWT minted for that agent.
  *
  * `installAuthProviders` (src/auth/install.ts) wires both to the real session

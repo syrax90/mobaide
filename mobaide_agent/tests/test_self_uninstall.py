@@ -345,6 +345,8 @@ class TestInstallShHelper:
 
         assert words[:3] == ["rm", "-rf", "--one-file-system"]
         assert tuple(words[4:]) == PREFIX_ENTRIES
+        # What the agent leaves to the helper, the helper has to delete.
+        assert self_uninstall._EVERY_HELPER_DELETES <= set(words[4:])
 
     def test_cli_shim_path_and_marker_match_install_sh(self):
         """install.sh writes the shim the agent removes on macOS."""
@@ -421,31 +423,53 @@ class TestRemoveCliShim:
 
 
 class TestUninstallLinux:
-    def test_helper_unit_present_only_drops_the_marker(
+    def test_helper_unit_present_leaves_it_the_install_and_drops_the_marker(
         self, prefix, tmp_path, monkeypatch, commands
     ):
         helper = tmp_path / "mobaide-agent-uninstall.path"
         helper.write_text("", encoding="utf-8")
         monkeypatch.setattr(self_uninstall, "SYSTEMD_HELPER_PATH_UNIT", helper)
 
-        uninstall(prefix, platform="linux")
+        assert uninstall(prefix, platform="linux") is True
 
         assert (prefix / "run" / "uninstall-requested").is_file()
-        # The root helper deletes the install; the agent leaves it intact
-        # apart from disarming and the voice files, which a helper written
-        # by an older install.sh would not delete.
+        # What the helper of an older install.sh does not delete is gone; the
+        # agent still runs from the rest.
+        assert _remaining(prefix) == {
+            "releases", "trust", "mobaide_agent", "run", "state", "logs", "bin",
+            "current_version", ".boot_journal", "users.json", *_FOREIGN,
+        }
         assert (prefix / "releases" / "0.9.0").is_dir()
-        assert not (prefix / "voice").exists()
-        assert (prefix / "current_version").exists()
         assert parse_env_file(prefix / "mobaide_agent" / ".env")[
             "RELAY_AGENT_TOKEN"
         ] == ""
         assert commands == []
 
+    def test_the_marker_comes_after_the_agents_own_deletions(
+        self, prefix, tmp_path, monkeypatch, commands
+    ):
+        # The marker makes the helper stop this process.
+        helper = tmp_path / "mobaide-agent-uninstall.path"
+        helper.write_text("", encoding="utf-8")
+        monkeypatch.setattr(self_uninstall, "SYSTEMD_HELPER_PATH_UNIT", helper)
+        real_touch = Path.touch
+        left_at_the_marker: list[bool] = []
+
+        def touch(path: Path, *args, **kwargs) -> None:
+            if path.name == "uninstall-requested":
+                left_at_the_marker.append((prefix / "secure_channel").exists())
+            real_touch(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "touch", touch)
+
+        uninstall(prefix, platform="linux")
+
+        assert left_at_the_marker == [False]
+
     def test_fallback_stubs_the_launcher_and_removes_the_rest(
         self, prefix, no_systemd_helper, commands
     ):
-        uninstall(prefix, platform="linux")
+        assert uninstall(prefix, platform="linux") is False
 
         assert _remaining(prefix) == {"bin", *_FOREIGN}
         launcher = prefix / "bin" / "mobaide-agent-launcher.sh"
@@ -595,14 +619,21 @@ class TestUninstallMacos:
     def test_failed_file_removal_still_boots_out(
         self, prefix, home, monkeypatch, commands
     ):
-        def broken_remove(_prefix: Path, **_kwargs) -> None:
+        def broken(_prefix: Path, **_kwargs) -> None:
             raise RuntimeError("unexpected")
 
-        monkeypatch.setattr(self_uninstall, "remove_prefix_entries", broken_remove)
+        monkeypatch.setattr(self_uninstall, "remove_prefix_entries", broken)
 
-        uninstall(prefix, platform="darwin")
+        assert uninstall(prefix, platform="darwin") is False
 
         assert [c[:2] for c in commands] == [["launchctl", "bootout"]]
+
+    def test_an_entry_that_cannot_be_deleted_is_reported(
+        self, prefix, home, monkeypatch, commands
+    ):
+        monkeypatch.setattr(self_uninstall, "remove_prefix_entries", lambda *_a, **_k: None)
+
+        assert uninstall(prefix, platform="darwin") is False
 
     def test_removes_the_cli_shim_before_booting_out(
         self, prefix, home, cli_shim, monkeypatch
@@ -647,7 +678,7 @@ class TestUninstallWindows:
     def test_registers_runs_cleanup_task_then_deletes_agent_task(
         self, prefix, base_python, commands
     ):
-        uninstall(prefix, platform="win32")
+        assert uninstall(prefix, platform="win32") is True
 
         script = prefix / "uninstall_cleanup.py"
         assert script.is_file()
@@ -881,7 +912,7 @@ class TestUninstallWindows:
 
         monkeypatch.setattr(self_uninstall, "_run", fake_run)
 
-        uninstall(prefix, platform="win32")
+        assert uninstall(prefix, platform="win32") is False
 
         assert [c[1] for c in calls] == ["/Create", "/Delete"]
         assert calls[-1][3] == "MobaideAgent"
@@ -911,7 +942,7 @@ class TestUninstallWindows:
     ):
         monkeypatch.setattr(self_uninstall, "_base_pythonw", lambda: None)
 
-        uninstall(prefix, platform="win32")
+        assert uninstall(prefix, platform="win32") is False
 
         assert commands == [
             ["schtasks.exe", "/Delete", "/TN", "MobaideAgent", "/F"]

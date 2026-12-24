@@ -111,6 +111,7 @@ class CreateSessionViewModelTest {
         val workspacesFlow: MutableStateFlow<List<WorkspaceInfo>>,
         val customTypesRepo: CustomAgentTypesRepository,
         val customTypesFlow: MutableStateFlow<List<CustomAgentTypeDto>>,
+        val computerTypes: ComputerCustomTypesRepository,
         val restApi: RestApi,
         val gitRepo: GitRepository,
         val gitChanged: MutableSharedFlow<String>,
@@ -162,14 +163,12 @@ class CreateSessionViewModelTest {
         every { autoScanRepo.getAutoScanPrompt() } returns autoScanPrompt
         every { tokenStore.getAgentId() } returns agentId
 
-        // Strict mock on purpose: the init block must only observe + refresh;
-        // CRUD calls are stubbed per-test.
+        // Strict mock on purpose: the init block must only observe the types
+        // and refresh the order of the cards.
         val customTypesFlow = MutableStateFlow<List<CustomAgentTypeDto>>(emptyList())
         val customTypesRepo = mockk<CustomAgentTypesRepository>()
         every { customTypesRepo.observeTypes() } returns customTypesFlow
-        every { customTypesRepo.observeAccountTypes() } returns MutableStateFlow(emptyList())
         every { customTypesRepo.observeModeOrder() } returns MutableStateFlow(emptyList())
-        coEvery { customTypesRepo.refreshTypes() } just Runs
         coEvery { customTypesRepo.refreshModeOrder() } just Runs
 
         // Strict too: the custom-path folder suggestions reach the agent only
@@ -182,13 +181,13 @@ class CreateSessionViewModelTest {
 
         return Fixture(
             workspacesRepo, sessionRepo, autoScanRepo, prefs, tokenStore, workspacesFlow,
-            customTypesRepo, customTypesFlow, restApi, gitRepo, gitChanged,
+            customTypesRepo, customTypesFlow, noOwnTypes(), restApi, gitRepo, gitChanged,
         )
     }
 
     private fun Fixture.buildVm(
         customTypes: CustomAgentTypesRepository = customTypesRepo,
-        computerTypes: ComputerCustomTypesRepository = accountListOnly(),
+        computerTypes: ComputerCustomTypesRepository = this.computerTypes,
         deepWorkspace: String? = null,
     ): CreateSessionViewModel =
         CreateSessionViewModel(
@@ -200,6 +199,30 @@ class CreateSessionViewModelTest {
             noAgents(),
             SavedStateHandle(mapOf(CreateSessionViewModel.ARG_WORKSPACE to deepWorkspace)),
         )
+
+    @Test
+    fun aListThatThisDeviceMayNotRead_showsNoError_becauseTheNoticeSaysWhy() = runTest {
+        val fx = newFixture(initialWorkspaces = emptyList())
+        coEvery { fx.workspacesRepo.listWorkspaces() } throws
+            ApiException(503, """{"detail":"${SecureRequestInterceptor.NOT_ENROLLED_DETAIL}"}""")
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.error)
+        assertFalse(vm.uiState.value.isLoadingWorkspaces)
+        coVerify(exactly = 1) { fx.workspacesRepo.listWorkspaces() }
+    }
+
+    @Test
+    fun aListThatFailsForAnotherReason_showsTheReason() = runTest {
+        val fx = newFixture(initialWorkspaces = emptyList())
+        coEvery { fx.workspacesRepo.listWorkspaces() } throws ApiException(503, """{"detail":"Agent is offline"}""")
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        assertEquals("Failed to load workspaces: Agent is offline", vm.uiState.value.error)
+        assertFalse(vm.uiState.value.isLoadingWorkspaces)
+    }
 
     // ---- Wizard step flow --------------------------------------------------
 
@@ -2993,8 +3016,8 @@ class CreateSessionViewModelTest {
         )
 
         advanceUntilIdle()
-        coVerify(exactly = 0) { fx.customTypesRepo.createType(any(), any()) }
-        coVerify(exactly = 0) { fx.customTypesRepo.updateType(any(), any(), any()) }
+        coVerify(exactly = 0) { fx.computerTypes.create(any(), any()) }
+        coVerify(exactly = 0) { fx.computerTypes.update(any(), any(), any()) }
     }
 
     @Test
@@ -3007,13 +3030,13 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
         val name = "🚀".repeat(60)
         val command = "🚀".repeat(1000)
-        coEvery { fx.customTypesRepo.createType(name, command) } returns customType()
+        coEvery { fx.computerTypes.create(name, command) } returns customType()
 
         vm.openTypeEditor(null)
         vm.saveCustomAgentType(name, command)
         advanceUntilIdle()
 
-        coVerify(exactly = 1) { fx.customTypesRepo.createType(name, command) }
+        coVerify(exactly = 1) { fx.computerTypes.create(name, command) }
         assertEquals(TypeEditorState.Hidden, vm.uiState.value.typeEditor)
         assertNull(vm.uiState.value.typeEditorError)
     }
@@ -3023,13 +3046,13 @@ class CreateSessionViewModelTest {
         val fx = newFixture()
         val vm = fx.buildVm()
         advanceUntilIdle()
-        coEvery { fx.customTypesRepo.createType("Aider", "aider") } returns customType()
+        coEvery { fx.computerTypes.create("Aider", "aider") } returns customType()
 
         vm.openTypeEditor(null)
         vm.saveCustomAgentType("  Aider  ", "  aider  ")
         advanceUntilIdle()
 
-        coVerify(exactly = 1) { fx.customTypesRepo.createType("Aider", "aider") }
+        coVerify(exactly = 1) { fx.computerTypes.create("Aider", "aider") }
         assertEquals(TypeEditorState.Hidden, vm.uiState.value.typeEditor)
         assertNull(vm.uiState.value.typeEditorError)
         assertFalse(vm.uiState.value.typeEditorSaving)
@@ -3041,15 +3064,15 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         val target = customType(id = "t9")
-        coEvery { fx.customTypesRepo.updateType("t9", "New", "new-cmd") } returns
+        coEvery { fx.computerTypes.update("t9", "New", "new-cmd") } returns
             customType(id = "t9", name = "New", command = "new-cmd")
 
         vm.openTypeEditor(target)
         vm.saveCustomAgentType("New", "new-cmd")
         advanceUntilIdle()
 
-        coVerify(exactly = 1) { fx.customTypesRepo.updateType("t9", "New", "new-cmd") }
-        coVerify(exactly = 0) { fx.customTypesRepo.createType(any(), any()) }
+        coVerify(exactly = 1) { fx.computerTypes.update("t9", "New", "new-cmd") }
+        coVerify(exactly = 0) { fx.computerTypes.create(any(), any()) }
         assertEquals(TypeEditorState.Hidden, vm.uiState.value.typeEditor)
     }
 
@@ -3060,7 +3083,7 @@ class CreateSessionViewModelTest {
         val fx = newFixture()
         val vm = fx.buildVm()
         advanceUntilIdle()
-        coEvery { fx.customTypesRepo.createType(any(), any()) } throws
+        coEvery { fx.computerTypes.create(any(), any()) } throws
             ApiException(409, """{"detail":"Custom agent type limit reached (20)"}""")
 
         vm.openTypeEditor(null)
@@ -3084,7 +3107,7 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         val gate = CompletableDeferred<CustomAgentTypeDto>()
-        coEvery { fx.customTypesRepo.createType("Aider", "aider") } coAnswers { gate.await() }
+        coEvery { fx.computerTypes.create("Aider", "aider") } coAnswers { gate.await() }
 
         vm.openTypeEditor(null)
         vm.saveCustomAgentType("Aider", "aider")
@@ -3109,7 +3132,7 @@ class CreateSessionViewModelTest {
         val vm = fx.buildVm()
         advanceUntilIdle()
         val gate = CompletableDeferred<CustomAgentTypeDto>()
-        coEvery { fx.customTypesRepo.createType("Aider", "aider") } coAnswers { gate.await() }
+        coEvery { fx.computerTypes.create("Aider", "aider") } coAnswers { gate.await() }
 
         vm.openTypeEditor(null)
         vm.saveCustomAgentType("Aider", "aider")
@@ -3140,27 +3163,27 @@ class CreateSessionViewModelTest {
         val fx = newFixture()
         val vm = fx.buildVm()
         advanceUntilIdle()
-        coEvery { fx.customTypesRepo.deleteType("t1") } just Runs
+        coEvery { fx.computerTypes.delete("t1") } just Runs
 
         vm.requestDeleteType(customType(id = "t1"))
         vm.confirmDeleteType()
         advanceUntilIdle()
 
-        coVerify(exactly = 1) { fx.customTypesRepo.deleteType("t1") }
+        coVerify(exactly = 1) { fx.computerTypes.delete("t1") }
         assertNull(vm.uiState.value.deleteTypeTarget)
         assertFalse(vm.uiState.value.deleteTypeInFlight)
         assertNull(vm.uiState.value.error)
     }
 
     @Test
-    fun confirmDeleteType_403_treatedAsAlreadyGone_dismissesAndRefreshes() = runTest {
-        // 403 means the type is already gone elsewhere — success semantics
+    fun confirmDeleteType_404_treatedAsAlreadyGone_dismissesAndRefreshes() = runTest {
+        // 404 means the type is already gone on the computer — success semantics
         // plus a reconcile refresh, never an error banner.
         val fx = newFixture()
         val vm = fx.buildVm()
         advanceUntilIdle()
-        coEvery { fx.customTypesRepo.deleteType("t1") } throws
-            ApiException(403, """{"detail":"Not found"}""")
+        coEvery { fx.computerTypes.delete("t1") } throws
+            ApiException(404, """{"detail":"Not found"}""")
 
         vm.requestDeleteType(customType(id = "t1"))
         vm.confirmDeleteType()
@@ -3168,8 +3191,7 @@ class CreateSessionViewModelTest {
 
         assertNull(vm.uiState.value.deleteTypeTarget)
         assertNull(vm.uiState.value.error)
-        // Once from init's cold-start seed + once from the 403 reconcile.
-        coVerify(exactly = 2) { fx.customTypesRepo.refreshTypes() }
+        coVerify(exactly = 1) { fx.computerTypes.refresh() }
     }
 
     @Test
@@ -3177,7 +3199,7 @@ class CreateSessionViewModelTest {
         val fx = newFixture()
         val vm = fx.buildVm()
         advanceUntilIdle()
-        coEvery { fx.customTypesRepo.deleteType("t1") } throws
+        coEvery { fx.computerTypes.delete("t1") } throws
             ApiException(500, """{"detail":"boom"}""")
 
         vm.requestDeleteType(customType(id = "t1"))
@@ -3189,13 +3211,11 @@ class CreateSessionViewModelTest {
     }
 
     @Test
-    fun customAgentTypesLocal_computerListFails_keepsTheComputerScope_untilAProbeWithoutTheCapability() = runTest {
-        // The capability alone sets the computer's scope. With its list GET
-        // failing, the account list must not show, and no change may go to
-        // the account: an account delete also removes saved shortcuts.
+    fun customTypes_comeOnlyFromTheComputer_andAnAgentWithoutTheListNeedsAnUpdate() = runTest {
+        // The capability alone sets the computer's scope, also while its list
+        // GET fails. The strict relay API fails on any call for custom types.
         val fx = newFixture()
         val centralApi = mockk<CentralApi>()
-        coEvery { centralApi.listCustomAgentTypes(any()) } returns listOf(customType(id = "acct-1"))
         coEvery { centralApi.getSessionModeOrder(any()) } returns SessionModeOrderDto()
         val identity = mockk<UserIdentityStore> {
             every { getUserAccessToken() } returns "tok-user"
@@ -3215,9 +3235,14 @@ class CreateSessionViewModelTest {
         val created = customType(id = "pc-1", name = "Aider", command = "aider")
         coEvery { fx.restApi.createCustomAgentType("Aider", "aider") } returns created
         coEvery { fx.restApi.deleteCustomAgentType("pc-1") } just Runs
+        coEvery { fx.sessionRepo.getAgentVersion() } returns versionResponse()
         val vm = fx.buildVm(customTypes, computerTypes)
         advanceUntilIdle()
-        assertEquals(listOf("acct-1"), vm.uiState.value.customTypes.map { it.id })
+        vm.refreshCliAvailability()
+        advanceUntilIdle()
+        assertTrue("an agent without its own list", vm.uiState.value.customTypesNeedUpdate)
+        assertTrue(vm.uiState.value.customTypes.isEmpty())
+        coVerify(exactly = 0) { fx.restApi.listCustomAgentTypes() }
 
         coEvery { fx.sessionRepo.getAgentVersion() } returns VersionInfoResponse(
             name = "mobaide_agent",
@@ -3229,8 +3254,8 @@ class CreateSessionViewModelTest {
         vm.refreshCliAvailability()
         advanceUntilIdle()
 
-        assertTrue(vm.uiState.value.computerTypes)
-        assertTrue("the account list must not show for this computer", vm.uiState.value.customTypes.isEmpty())
+        assertFalse(vm.uiState.value.customTypesNeedUpdate)
+        assertTrue(vm.uiState.value.customTypes.isEmpty())
 
         vm.openTypeEditor(null)
         vm.saveCustomAgentType("Aider", "aider")
@@ -3245,40 +3270,17 @@ class CreateSessionViewModelTest {
         assertTrue(vm.uiState.value.customTypes.isEmpty())
 
         coVerify(exactly = 1) { fx.restApi.deleteCustomAgentType("pc-1") }
-        coVerify(exactly = 0) { centralApi.createCustomAgentType(any(), any(), any()) }
-        coVerify(exactly = 0) { centralApi.deleteCustomAgentType(any(), any()) }
 
-        // A rollback to an agent without the capability: the account list serves again.
+        // A rollback to an agent without the capability.
         coEvery { fx.sessionRepo.getAgentVersion() } returns versionResponse()
         vm.refreshCliAvailability()
         advanceUntilIdle()
 
-        assertFalse(vm.uiState.value.computerTypes)
-        assertEquals(listOf("acct-1"), vm.uiState.value.customTypes.map { it.id })
+        assertTrue(vm.uiState.value.customTypesNeedUpdate)
+        assertTrue(vm.uiState.value.customTypes.isEmpty())
     }
 
     // ---- Custom launch error mapping ----------------------------------------
-
-    @Test
-    fun submitCustomAgent_agentUpdateRequired409_setsUpdateAgentMessage() = runTest {
-        // Relay-side gate: the agent's live tunnel negotiated protocol < 7.
-        val fx = newFixture()
-        val vm = fx.buildVm()
-        advanceUntilIdle()
-        coEvery { fx.sessionRepo.createSession(any()) } throws
-            ApiException(409, """{"agent_update_required":true,"detail":"agent too old"}""")
-
-        vm.selectWorkspace("beta") // non-git -> submits immediately
-        vm.pickMode(CreateSessionMode.Custom("t1"))
-        vm.selectCustomAgentMode("t1")
-        advanceUntilIdle()
-
-        assertEquals(
-            "Update your agent to launch custom agent types",
-            vm.uiState.value.error,
-        )
-        assertFalse(vm.uiState.value.submitting)
-    }
 
     @Test
     fun submitCustomAgent_404_setsDeletedMessage_andRefreshesTypes() = runTest {
@@ -3296,14 +3298,13 @@ class CreateSessionViewModelTest {
         advanceUntilIdle()
 
         assertEquals("This agent type was deleted", vm.uiState.value.error)
-        // Once from init's cold-start seed + once from the 404 reconcile.
-        coVerify(exactly = 2) { fx.customTypesRepo.refreshTypes() }
+        coVerify(exactly = 1) { fx.computerTypes.refresh() }
     }
 
     @Test
-    fun submitCustomAgent_onAnEncryptedComputer_showsTheClearReason_andKeepsTheType() = runTest {
-        // On the secure channel the relay cannot hand over the launch command
-        // yet, so the create fails with 400 and this one detail.
+    fun submitCustomAgent_onAComputerWithoutItsOwnTypes_showsTheClearReason_andKeepsTheType() = runTest {
+        // An agent from before custom agent types on the computer: the create
+        // fails with 400 and this one detail.
         val fx = newFixture()
         val vm = fx.buildVm()
         advanceUntilIdle()
@@ -3316,7 +3317,7 @@ class CreateSessionViewModelTest {
         vm.selectCustomAgentMode("t1")
         advanceUntilIdle()
 
-        assertEquals("Update Mobaide on this computer to start custom agent types.", vm.uiState.value.error)
+        assertEquals("Update Mobaide on this computer to use custom agent types.", vm.uiState.value.error)
         assertFalse(vm.uiState.value.submitting)
         assertEquals(typesBefore, vm.uiState.value.customTypes)
     }
@@ -3340,8 +3341,8 @@ class CreateSessionViewModelTest {
         assertNotNull(vm.uiState.value.error)
         assertTrue(vm.uiState.value.error!!.startsWith("Failed to create session"))
         assertFalse(vm.uiState.value.submitting)
-        // Only init's cold-start seed — a workspace 404 must not reconcile types.
-        coVerify(exactly = 1) { fx.customTypesRepo.refreshTypes() }
+        // A workspace 404 must not reconcile types.
+        coVerify(exactly = 0) { fx.computerTypes.refresh() }
     }
 
     @Test
@@ -3361,8 +3362,8 @@ class CreateSessionViewModelTest {
 
         assertNotNull(vm.uiState.value.error)
         assertTrue(vm.uiState.value.error!!.startsWith("Failed to create session"))
-        // Only init's cold-start seed — no reconcile for non-custom launches.
-        coVerify(exactly = 1) { fx.customTypesRepo.refreshTypes() }
+        // No reconcile for non-custom launches.
+        coVerify(exactly = 0) { fx.computerTypes.refresh() }
     }
 
     @Test
@@ -5557,8 +5558,8 @@ class CreateSessionViewModelTest {
     }
 }
 
-/** A computer without its own custom agent types: the account list applies. */
-private fun accountListOnly(): ComputerCustomTypesRepository = mockk(relaxed = true) {
+/** A computer without its own custom agent types. */
+private fun noOwnTypes(): ComputerCustomTypesRepository = mockk(relaxed = true) {
     every { state } returns MutableStateFlow(null)
 }
 

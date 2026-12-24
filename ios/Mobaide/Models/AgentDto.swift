@@ -6,8 +6,9 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
     let online: Bool
     let created_at: String
     let last_seen_at: String?
-    /// The build that last connected can uninstall itself when removed.
-    let supports_uninstall: Bool
+    /// The build that last connected takes the uninstall order of an enrolled
+    /// phone on its secure channel.
+    let supports_uninstall_order: Bool
     /// The agent takes device orders (add and remove). False: it cannot read
     /// one, now or later, so none is sent or queued to it.
     let supports_device_orders: Bool
@@ -16,9 +17,9 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
     /// A hint from the relay: 8 or higher means that the computer can use the
     /// secure channel. It only selects the text that the app shows.
     let agent_protocol_version: Int?
-    /// A hint from the relay that the computer is in strict mode. A device with
-    /// no pin opens no plaintext connection to it; a pin wins over it.
-    let strict_mode: Bool
+    /// A hint from the relay that the computer is in strict mode, so its
+    /// previews are off. It selects no route to the computer.
+    let strict_mode: Bool?
 
     init(
         agent_id: String,
@@ -26,18 +27,18 @@ struct AgentSummaryResponse: Codable, Equatable, Sendable {
         online: Bool,
         created_at: String,
         last_seen_at: String?,
-        supports_uninstall: Bool = false,
+        supports_uninstall_order: Bool = false,
         supports_device_orders: Bool = false,
         supports_approval_tickets: Bool = false,
         agent_protocol_version: Int? = nil,
-        strict_mode: Bool = false
+        strict_mode: Bool? = nil
     ) {
         self.agent_id = agent_id
         self.name = name
         self.online = online
         self.created_at = created_at
         self.last_seen_at = last_seen_at
-        self.supports_uninstall = supports_uninstall
+        self.supports_uninstall_order = supports_uninstall_order
         self.supports_device_orders = supports_device_orders
         self.supports_approval_tickets = supports_approval_tickets
         self.agent_protocol_version = agent_protocol_version
@@ -53,24 +54,24 @@ extension AgentSummaryResponse {
         online = try container.decode(Bool.self, forKey: .online)
         created_at = try container.decode(String.self, forKey: .created_at)
         last_seen_at = try container.decodeIfPresent(String.self, forKey: .last_seen_at)
-        supports_uninstall = try container.decodeIfPresent(Bool.self, forKey: .supports_uninstall) ?? false
+        supports_uninstall_order = try container.decodeIfPresent(Bool.self, forKey: .supports_uninstall_order) ?? false
         supports_device_orders = try container.decodeIfPresent(Bool.self, forKey: .supports_device_orders) ?? false
         supports_approval_tickets =
             try container.decodeIfPresent(Bool.self, forKey: .supports_approval_tickets) ?? false
         agent_protocol_version = try container.decodeIfPresent(Int.self, forKey: .agent_protocol_version)
-        strict_mode = try container.decodeIfPresent(Bool.self, forKey: .strict_mode) ?? false
+        strict_mode = try container.decodeIfPresent(Bool.self, forKey: .strict_mode)
     }
 
     /// The same agent with a new online flag, protocol version and strict mode
     /// hint. Every other stored field is copied, so a status event drops no capability.
-    func with(online: Bool, agentProtocolVersion: Int?, strictMode: Bool) -> AgentSummaryResponse {
+    func with(online: Bool, agentProtocolVersion: Int?, strictMode: Bool?) -> AgentSummaryResponse {
         AgentSummaryResponse(
             agent_id: agent_id,
             name: name,
             online: online,
             created_at: created_at,
             last_seen_at: last_seen_at,
-            supports_uninstall: supports_uninstall,
+            supports_uninstall_order: supports_uninstall_order,
             supports_device_orders: supports_device_orders,
             supports_approval_tickets: supports_approval_tickets,
             agent_protocol_version: agentProtocolVersion,
@@ -87,23 +88,6 @@ struct AgentOrderRequest: Codable, Equatable, Sendable {
 /// `agent_order.updated`: every agent of the account in the user's new order.
 struct AgentOrderUpdatedPayload: Codable, Equatable, Sendable {
     let agent_ids: [String]
-}
-
-struct CreateAgentRequest: Codable, Equatable, Sendable {
-    let name: String
-}
-
-/// Carries the raw token returned once on agent creation.
-struct CreateAgentResponse: Codable, Equatable, Sendable {
-    let agent_id: String
-    let name: String
-    let token: String
-}
-
-/// Carries the new raw token issued after credential rotation.
-struct ReRegisterAgentResponse: Codable, Equatable, Sendable {
-    let agent_id: String
-    let token: String
 }
 
 struct MobileTokenResponse: Codable, Equatable, Sendable {

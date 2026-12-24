@@ -71,8 +71,7 @@ if (typeof HTMLDialogElement !== 'undefined') {
   }
 
   // jsdom implements neither matchMedia (used for the reduced-motion check)
-  // nor scrollIntoView (AgentCredentialsPanel scrolls itself into view on
-  // mount).
+  // nor scrollIntoView.
   if (typeof window.matchMedia !== 'function') {
     window.matchMedia = (query: string): MediaQueryList => ({
       matches: false,

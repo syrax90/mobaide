@@ -61,6 +61,7 @@ def client(
     mock_event_bus,
     mock_broadcaster,
     mock_app_state,
+    compatible_settings,
 ) -> RelayClient:
     return RelayClient(
         config=relay_config,
@@ -68,6 +69,7 @@ def client(
         event_bus=mock_event_bus,
         broadcaster=mock_broadcaster,
         app_state=mock_app_state,
+        secure_settings=compatible_settings,
     )
 
 
@@ -78,6 +80,7 @@ def client_no_mgr(
     mock_event_bus,
     mock_broadcaster,
     mock_app_state_no_mgr,
+    compatible_settings,
 ) -> RelayClient:
     return RelayClient(
         config=relay_config,
@@ -85,6 +88,7 @@ def client_no_mgr(
         event_bus=mock_event_bus,
         broadcaster=mock_broadcaster,
         app_state=mock_app_state_no_mgr,
+        secure_settings=compatible_settings,
     )
 
 
@@ -502,7 +506,7 @@ async def _wait_for(predicate, timeout: float = 5.0) -> None:
 class TestAutoscanProxyRunsAside:
     @pytest.fixture
     async def tunnel(self, tmp_path, monkeypatch, relay_config, mock_session_manager,
-                     mock_event_bus, mock_broadcaster, mock_app_state):
+                     mock_event_bus, mock_broadcaster, mock_app_state, compatible_settings):
         monkeypatch.setattr(github_setup, "install_command", lambda: None)
         gate = _Gate()
         folder = tmp_path / "alpha"
@@ -517,7 +521,7 @@ class TestAutoscanProxyRunsAside:
         monkeypatch.setattr(relay_module, "LinearApiClient", _slow_linear_client(gate))
         client = RelayClient(
             config=relay_config, session_manager=mock_session_manager, event_bus=mock_event_bus,
-            broadcaster=mock_broadcaster, app_state=mock_app_state,
+            broadcaster=mock_broadcaster, app_state=mock_app_state, secure_settings=compatible_settings,
         )
         ws = AsyncMock()
         client._ws = ws

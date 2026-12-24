@@ -15,6 +15,7 @@ import {
   voiceQueryFailed,
 } from '../../voice/useVoiceStatus';
 import { cloudVoiceOffered, voiceRoute } from '../../voice/voiceEngine';
+import { AgentEncryptionDetails, useAgentBlock, useApprovalDialog } from './AgentEncryption';
 
 interface VoiceSettingsDialogProps {
   agent: Agent;
@@ -41,12 +42,18 @@ export function VoiceSettingsDialog({ agent, onClose }: VoiceSettingsDialogProps
   const cloud = cloudQuery.data;
   const offered = cloudVoiceOffered(cloud);
   const route = voiceRoute(cloud, agent.agentId, status.data);
+  const block = useAgentBlock(agent.agentId);
+  // Outside the block notice: an approval pins the computer and the notice goes.
+  const approval = useApprovalDialog();
   let localBlockedBy: string | null;
-  if (capability.isPending && !probeFailed) localBlockedBy = `Checking ${agent.name}…`;
+  if (block !== null) localBlockedBy = block.message;
+  else if (capability.isPending && !probeFailed) localBlockedBy = `Checking ${agent.name}…`;
   else localBlockedBy = localBlocker(agent.name, supported, status.data, statusFailed, probeFailed);
 
   let local;
-  if (capability.isPending && !probeFailed) {
+  if (block !== null) {
+    local = <AgentEncryptionDetails agent={agent} onApproveFromOtherDevice={approval.open} />;
+  } else if (capability.isPending && !probeFailed) {
     local = (
       <p className="page-note" role="status">
         Checking {agent.name}…
@@ -112,6 +119,7 @@ export function VoiceSettingsDialog({ agent, onClose }: VoiceSettingsDialogProps
       ) : (
         local
       )}
+      {approval.dialog}
       <div className="button-row voice-dialog-footer">
         <button type="button" className="button" onClick={onClose}>
           Close

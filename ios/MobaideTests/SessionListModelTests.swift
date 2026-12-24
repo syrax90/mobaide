@@ -42,7 +42,7 @@ final class SessionListModelTests: XCTestCase {
         return (model, repo, bus, factory)
     }
 
-    private func makeRESTModel() -> SessionListModel {
+    private func makeRESTModel(typesRepo: CustomAgentTypesRepository? = nil) -> SessionListModel {
         let harness = SessionHarness(userLoggedIn: true, agentConnected: true)
         let bus = AgentEventBus(
             webSocketFactory: WebSocketCoreFactory.live(transportFactory: FakeWebSocketTransportFactory(), sleeper: RecordingSleeper()),
@@ -62,7 +62,7 @@ final class SessionListModelTests: XCTestCase {
             agentEventBus: bus,
             preferencesStore: isolatedPrefs(),
             autoScanRepository: autoScanRepo,
-            customAgentTypesRepository: makeTypesRepo(harness: harness)
+            customAgentTypesRepository: typesRepo ?? makeTypesRepo(harness: harness)
         )
     }
 
@@ -267,9 +267,11 @@ final class SessionListModelTests: XCTestCase {
         StubURLProtocol.reset()
         StubURLProtocol.enqueue(
             status: 200,
-            body: #"[{"id":"ab12cd34ef56","name":"Aider","command":"aider --model sonnet","created_at":"c","updated_at":"u"}]"#
+            body: #"{"types":[{"id":"ab12cd34ef56","name":"Aider","command":"aider --model sonnet","created_at":"c","updated_at":"u"}]}"#
         )
-        let model = makeRESTModel()
+        let typesRepo = makeTypesRepo(harness: SessionHarness(userLoggedIn: true, agentConnected: true))
+        await typesRepo.receiveList([])
+        let model = makeRESTModel(typesRepo: typesRepo)
         let observe = Task { await model.observeCustomTypes() }
         defer { observe.cancel() }
 

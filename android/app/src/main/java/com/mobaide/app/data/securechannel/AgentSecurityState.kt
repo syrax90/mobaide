@@ -5,11 +5,10 @@ const val SECURE_CHANNEL_MIN_AGENT_PROTOCOL = 8
 sealed interface AgentSecurityState {
     data class Encrypted(val fingerprint: String) : AgentSecurityState
 
-    data object NotEncrypted : AgentSecurityState
-
+    /** The computer runs an agent that is too old for the secure channel: this app cannot use it. */
     data object UpdateComputer : AgentSecurityState
 
-    /** An open result said `device_not_enrolled`. The pin stays, and nothing goes in plaintext. */
+    /** An open result said `device_not_enrolled`. The pin stays. */
     data class DeviceRemoved(val fingerprint: String) : AgentSecurityState
 
     /**
@@ -36,7 +35,7 @@ sealed interface AgentSecurityState {
     /** An open result said `approval_refused` with [reason]. The ticket is gone, and the pin stays. */
     data class ApprovalRefused(val fingerprint: String, val reason: String) : AgentSecurityState
 
-    /** An open result said `browsers_refused`. The pin stays, and nothing goes in plaintext. */
+    /** An open result said `browsers_refused`. The pin stays. */
     data class BrowsersRefused(val fingerprint: String) : AgentSecurityState
 
     /** The handshake failed three times in a row while the computer was online. The pin stays. */
@@ -46,27 +45,25 @@ sealed interface AgentSecurityState {
 
     /**
      * This account has no pinned key for the computer, but another account on
-     * this device has one. Nothing goes in plaintext: the user enrols this
-     * account at the computer.
+     * this device has one. The user enrols this account at the computer.
      */
     data object OtherAccount : AgentSecurityState
 
     /**
-     * No account on this device has a pinned key for the computer, and it
-     * refused a plaintext connection: it is in strict mode. The user enrols
-     * this device at the computer or gets the approval of an enrolled phone.
+     * No account on this device has a pinned key for the computer. The user
+     * gets the approval of an enrolled phone or enrols this device at the
+     * computer.
      */
-    data object StrictMode : AgentSecurityState
+    data object NotEnrolled : AgentSecurityState
 
+    /** No connection to the computer can work in this state. */
     val isBlocking: Boolean
-        get() = this is DeviceRemoved || this is ApprovalPending || this is BrowsersRefused ||
-            this is ApprovalCarried || this is ApprovalNeedsUpdate || this is ApprovalRefused ||
-            this is KeyChanged || this is KeysUnreadable || this is OtherAccount || this is StrictMode
+        get() = this !is Encrypted
 }
 
 /**
  * [agentProtocolVersion] and [online] come from the relay's agent list and are
- * hints: they select a text, and never a route.
+ * hints: they select a text, and never a route. An unknown version is not "too old".
  */
 fun SecureChannelSnapshot.stateOf(
     agentId: String,
@@ -92,8 +89,8 @@ fun SecureChannelSnapshot.stateOf(
         fingerprint != null && ticketOf != null -> AgentSecurityState.ApprovalCarried(fingerprint, ticketOf, online)
         fingerprint != null -> AgentSecurityState.Encrypted(fingerprint)
         agentId in otherAccount -> AgentSecurityState.OtherAccount
-        agentId in strictMode -> AgentSecurityState.StrictMode
-        (agentProtocolVersion ?: 0) >= SECURE_CHANNEL_MIN_AGENT_PROTOCOL -> AgentSecurityState.NotEncrypted
-        else -> AgentSecurityState.UpdateComputer
+        agentProtocolVersion != null && agentProtocolVersion < SECURE_CHANNEL_MIN_AGENT_PROTOCOL ->
+            AgentSecurityState.UpdateComputer
+        else -> AgentSecurityState.NotEnrolled
     }
 }

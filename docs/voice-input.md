@@ -13,7 +13,7 @@ It is opt-in per agent. Nothing is recorded or downloaded until the user chooses
 
 Most of this document describes on-computer voice. The dictation rules (audio format, buffering, retries, interruptions, insertion) are the same for both engines.
 
-Removing the agent with **Also uninstall Mobaide from this computer** stops voice and deletes the model and runtime too (docs/deployment.md, *Uninstalling the agent*).
+An uninstall of the agent stops voice and deletes the model and runtime too (docs/deployment.md, *Uninstalling the agent*).
 
 References:
 
@@ -41,9 +41,10 @@ The choice is stored on the central server (`PUT /api/voice/cloud/engines/{agent
 
 ### What the user sees
 
-- **Chooser** (first mic tap). Two radio cards. **Mobaide Cloud** is first, marked *Recommended* and preselected. **On this computer** shows the agent's real costs, or the reason it cannot be chosen. **Continue** saves the choice. With the computer chosen, it also starts the download. Nothing is recorded before the user confirms.
+- **Chooser** (first mic tap). Two radio cards. **Mobaide Cloud** is first, marked *Recommended* and preselected. **On this computer** shows the agent's real costs, or the reason it cannot be chosen. **Continue** saves the choice. With the computer chosen, it also starts the download. Nothing is recorded before the user confirms. A note under the cards says that Mobaide Cloud audio is not end-to-end encrypted, because Mobaide's speech service receives it, and that audio for voice on this computer is.
 - **Mic.** With Mobaide Cloud, the mic records when the state is `ready`. For `unavailable` and `limit_reached` it shows the warning glyph, and a tap opens a sheet that says why. The sheet has **Try again** and, when the agent has voice of its own, **Use this computer instead**.
 - **Settings.** The agent's Voice input settings start with **Speech recognition**: Mobaide Cloud or On this computer.
+  - The same encryption note stands under the two options.
   - Before a choice, nothing is selected and one line says "Choose one to turn on voice input for {agent}." The on-computer install panel is not shown there.
   - With Mobaide Cloud they show the per-recording limit, and today's use against the daily limit only when one is set. The on-computer controls stay available while the model is installed there.
   - A disabled **On this computer** says why under the option: the agent is still being checked, did not answer, or cannot run voice input.

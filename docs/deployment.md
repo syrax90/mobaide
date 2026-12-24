@@ -828,7 +828,7 @@ The mobile and web apps never talk to the agent directly; they always go through
 - Cursor CLI (optional managed agent; binary `cursor-agent`; install with `curl https://cursor.com/install -fsS | bash`, or `irm 'https://cursor.com/install?win32=true' | iex` in PowerShell on Windows). The agent looks for the binary in `MOBAIDE_CURSOR_BIN`, then on `PATH`, then in `~/.local/bin` (Windows: also `%LOCALAPPDATA%\cursor-agent\cursor-agent.exe` and `.cmd`). Windows installs auto-detect `cursor-agent` the same way and pin `MOBAIDE_CURSOR_BIN`. Sign in with `cursor-agent login` on the host, or from a chat session in the app. Chat sessions run `cursor-agent acp` (override with `MOBAIDE_ACP_CURSOR_COMMAND`), with no Node.js adapter.
 - Pi (optional managed agent; binary `pi`; installer and docs at https://pi.dev/docs/latest/quickstart). The agent looks for the binary in `MOBAIDE_PI_BIN`, then on `PATH`, then in `~/.pi/agent/bin` (Pi's own installer), then in the npm fallback folders. Windows installs auto-detect `pi` the same way and pin `MOBAIDE_PI_BIN`. Sign in from a chat session in the app (ChatGPT or Claude account), or on the PC with `/login` in Pi. Chat sessions run the agent's own bridge over `pi --mode rpc` (override with `MOBAIDE_ACP_PI_COMMAND`; the override must speak ACP), with no Node.js adapter. Pi runs its tools without asking.
 - **`PATH` in sessions (macOS and Linux).** The service has a fixed `PATH`, so the agent asks the user's login shell for its `PATH` (`<shell> -l -i -c …`) when it starts and before it starts a coding agent. A session waits at most 5 s for the answer. A slower shell may go on for up to 60 s, and its answer serves the sessions after that. Chat, terminal and Auto Scan sessions get those folders first and the service's own folders after them, so a coding agent finds the same tools as a terminal. A workspace's conda environment still comes first. Only `PATH` is taken, no other variable. The agent reads it again for new sessions (one read serves 30 s), so a new tool needs no agent restart. If the shell does not answer, sessions keep the last known `PATH` and the agent tries again after 5 minutes. For fish and other shells that are not POSIX, `/bin/sh` is asked. The agent finds the CLIs themselves as the lines above say.
-- A paired agent: `RELAY_AGENT_ID` + `RELAY_AGENT_TOKEN` issued by `central-server`. Pair from the Android app: **Settings → Agents → Pair new**, or via the admin REST API.
+- A paired agent: `RELAY_AGENT_ID` + `RELAY_AGENT_TOKEN` issued by `central-server`. Pairing writes them: run `mobaide-agent show-qr`, then scan the code with the app or open the link ([qr-pairing.md](qr-pairing.md)).
 
 ### Windows (conda — recommended for development)
 
@@ -950,7 +950,7 @@ Get-ScheduledTask     -TaskName MobaideAgent           # state (Ready / Running 
 Get-ScheduledTaskInfo -TaskName MobaideAgent           # LastRunTime, LastTaskResult, NextRunTime
 Start-ScheduledTask   -TaskName MobaideAgent
 Stop-ScheduledTask    -TaskName MobaideAgent
-Unregister-ScheduledTask -TaskName MobaideAgent -Confirm:$false   # uninstall the task
+Unregister-ScheduledTask -TaskName MobaideAgent -Confirm:$false   # remove only the task; "mobaide-agent uninstall" removes the agent
 
 # Task-Scheduler start/stop/failure events:
 #   Event Viewer -> Applications and Services Logs ->
@@ -964,7 +964,7 @@ Get-Content "$Prefix\logs\agent.err.log" -Tail 50
 Get-Content "$Prefix\logs\agent.out.log" -Tail 100
 ```
 
-A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. Re-run the installer to replace it; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
+A supervisor installed before the kill-on-close job leaves the launcher and agent running after `Stop-ScheduledTask`. Re-run the installer to replace it; it stops every process running from the prefix first. The `mobaide-agent` verbs that restart the agent (`re-pair`, `pair-qr --wait`) also stop such leftovers, but skip the restart when run from inside one of the agent's own terminal sessions.
 
 The task runs as the installing user (one task per user); no Group Managed Service Account / virtual account configuration is needed or supported.
 
@@ -1014,7 +1014,11 @@ The install script auto-generates `<prefix>/mobaide_agent/.env` with a random `J
 
 The install script starts the supervisor, waits for the agent to be healthy and for the service to write the pairing nonce file, then renders the pairing QR code for the operator to scan from the Mobaide mobile app.
 
-If the operator misses the QR, run `mobaide-agent show-qr` on the agent host to re-render the most-recent pending QR (or initiate a fresh one if the cached nonce expired). See [docs/qr-pairing.md](qr-pairing.md) for the full flow.
+If the operator misses the QR, run `mobaide-agent show-qr` on the agent host to re-render the most-recent pending QR (or initiate a fresh one if the cached nonce expired). It also prints a pairing link, for a computer whose screen no camera can see. See [docs/qr-pairing.md](qr-pairing.md) for the full flow.
+
+**Strict mode is the default.** The agent accepts only enrolled devices, over the end-to-end encrypted secure channel. The scan at the first pairing enrols the device. Other devices are approved from that phone, or enrol with `mobaide-agent devices add`. The mode is in `<prefix>/secure_channel/settings.json`. Only `mobaide-agent mode compatible` at the computer turns strict mode off. See [PROTOCOL.md, "Strict mode by default"](../PROTOCOL.md#strict-mode-by-default).
+
+**A paired computer with no enrolled device** accepts no device. This is the state after an update from an agent that never used the secure channel. The agent log, `mobaide-agent mode`, `mobaide-agent devices` and the installer say "No device can connect to this computer". Run `mobaide-agent devices add` and scan the code once with the Mobaide app.
 
 #### The mobaide-agent command
 
@@ -1029,7 +1033,7 @@ If the operator misses the QR, run `mobaide-agent show-qr` on the agent host to 
 
 #### Pairing-pending state and re-runs
 
-Until paired, the agent exposes `pairing_pending: true` on `/api/health`. Re-running the installer never clobbers paired credentials; pass `--force` to `python -m mobaide.agent.config init-env` to regenerate (which still preserves `RELAY_AGENT_ID`/`RELAY_AGENT_TOKEN`).
+Until paired, the agent exposes `pairing_pending: true` on `/api/health`. A paired agent that accepts no device, because none is enrolled, exposes `no_device_can_connect: true`. An agent that was removed from its account stays pairing-pending and shows no code until `mobaide-agent show-qr` or the installer runs (see [Removing the agent from the account](#removing-the-agent-from-the-account)). Re-running the installer never clobbers paired credentials; pass `--force` to `python -m mobaide.agent.config init-env` to regenerate (which still preserves `RELAY_AGENT_ID`/`RELAY_AGENT_TOKEN`).
 
 **From-source / developer install:** use `deploy/setup.sh` (sets up a flat venv from the local repo checkout). The script renders the systemd unit inline against the flat-venv layout (`/opt/mobaide/venv/...`), so this path does NOT require the versioned `releases/` layout that the end-user script uses.
 
@@ -1094,7 +1098,7 @@ The opt-in transcript cleanup (docs/voice-input.md) keeps its small prompt and s
 
 `MOBAIDE_VOICE_DIR` overrides the location. A relative path is anchored under the state prefix. The CLI reads it from the agent's environment or `.env`, and `--voice-dir` overrides both.
 
-Removing the agent with **Also uninstall Mobaide from this computer** deletes the voice files too (see *Uninstalling the agent*).
+An uninstall deletes the voice files too (see *Uninstalling the agent*). Removing the agent from the account keeps them.
 
 #### Voice downloads
 
@@ -1191,21 +1195,25 @@ The feature is on when the first three are set and `CLOUD_VOICE_ENABLED` is not 
 
 ### Threat model
 
-The agent runs with the developer's full UID privileges and has read/write access to `$HOME`. A compromise of the relay channel — i.e. a stolen `RELAY_AGENT_TOKEN` or a compromised central server — gains the same access the developer has interactively:
+The agent runs with the developer's full UID privileges and has read/write access to `$HOME`. So whoever can send it commands has the same access the developer has interactively:
 
 - their source trees, SSH keys, GPG keys, browser cookies, `~/.aws/credentials`, `~/.netrc`, `~/.gitconfig` (which may reference signing keys / tokens);
-- any process the user can spawn (the relay can request arbitrary `command` in `create_session` and injects `resolved_command` for custom agent types — same trust class);
+- any process the user can spawn;
 - any host the user can reach over SSH.
+
+**In strict mode (the default)** only an enrolled device can send commands, over the secure channel. A stolen `RELAY_AGENT_TOKEN` or a compromised central server gives no session, no file and no command. It can still keep the computer offline: it can close the tunnel, or [unlink the agent](#removing-the-agent-from-the-account), which deletes no file. An enrolled browser runs code that the server delivers, so refuse browsers (`mobaide-agent devices browsers refuse`) to rule that out as well.
+
+**In compatible mode** the agent also accepts connections that are not encrypted and trusts the relay for them. There, a compromise of the relay channel gains the full access above, also through a `command` in a session create and the `resolved_command` of custom agent types.
 
 #### Token handling and residual hardening
 
-Treat `RELAY_AGENT_TOKEN` as equivalent to the developer's interactive shell credential.
+Treat `RELAY_AGENT_TOKEN` as a secret. For an agent in compatible mode, it is equivalent to the developer's interactive shell credential.
 
 - Rotate it immediately on any suspected central-server compromise.
 - Revoke it via the admin API before decommissioning a host.
-- Rotate `JWT_SECRET_KEY` (in `<prefix>/agent.env`) on the same trigger. It signs the agent's local API tokens and is equivalent in trust to a stolen `RELAY_AGENT_TOKEN`.
+- Rotate `JWT_SECRET_KEY` (in `<prefix>/agent.env`) on the same trigger. It signs the agent's local API tokens, which give full access to the agent's port on `127.0.0.1`.
 
-The systemd unit retains `NoNewPrivileges=yes`, `ProtectSystem=strict` with explicit `ReadWritePaths=$HOME /opt/mobaide`, and `PrivateTmp=yes` for residual hardening. These protect against privilege escalation, not against a relay-token compromise.
+The systemd unit retains `NoNewPrivileges=yes`, `ProtectSystem=strict` with explicit `ReadWritePaths=$HOME /opt/mobaide`, and `PrivateTmp=yes` for residual hardening. These protect against privilege escalation, not against a device or a relay that the agent trusts.
 
 #### Trust model scope
 
@@ -1279,39 +1287,62 @@ sudo systemctl restart mobaide-agent
 
 ### Uninstalling the agent
 
-#### Remote uninstall from a client
+Two commands remove the agent from a computer. The server cannot do it: it can only take the agent out of the account.
 
-**Remotely, from a client.** When you remove an agent in the Android, iOS or web app, the **Also uninstall Mobaide from this computer** option is checked by default. iOS shows it as a **Delete & Uninstall** button.
+| You want to | Do this |
+|---|---|
+| Remove the agent, at the computer | `mobaide-agent uninstall` |
+| Remove the agent, from a phone | Remove it in the app with the uninstall option. The computer must be online and the phone enrolled. |
+| Only take the computer out of the account | Remove it in the app without the uninstall option |
 
-The option appears only when the agent's build reported that it can uninstall itself; see the self-uninstall entry in `PROTOCOL.md`. Here is what happens:
+#### Uninstall at the computer
 
-1. The relay sends the agent an `agent_uninstall` order. An online agent gets it at once. An offline agent gets it the next time it connects with its old credentials, within 30 days.
-2. The agent blanks `RELAY_AGENT_ID` / `RELAY_AGENT_TOKEN` in `<prefix>/mobaide_agent/.env`, so it can never reconnect, even if the rest fails.
-3. The agent removes itself.
-   - It deletes only the known install entries (`releases/`, `python/`, `trust/`, `mobaide_agent/`, `run/`, `state/`, `logs/`, `svc/`, `bin/`, `current_version`, logs, `users.json`, `projects.json`, `autoscan_templates.json`, `voice/`, …) and then the prefix itself if that left it empty.
+```bash
+mobaide-agent uninstall          # asks first; --yes skips the question
+```
+
+It works on Linux, macOS and Windows, without the relay and without a running agent. It refuses to run in a terminal session of the agent, because it would end with that session. On Windows, use an elevated PowerShell. On macOS, run it as the user that owns the install, without `sudo`. It does not touch the account: delete the computer in the app too.
+
+#### Uninstall from a phone
+
+An enrolled phone with an app of protocol version 9 sends the uninstall order on the secure channel ([PROTOCOL.md, "Unlink and uninstall"](../PROTOCOL.md#unlink-and-uninstall)). The agent answers first and then removes itself, and the app then removes the computer from the account. A failed order removes nothing. A browser cannot send this order. There is no order for an offline agent: remove it from the account and run `mobaide-agent uninstall` at the computer.
+
+An agent of protocol version 8 still uninstalls itself on an `agent_uninstall` message of the relay, which apps of version 8 send with the option **Also uninstall Mobaide from this computer**. An app of version 9 does not send it: remove such a computer from the account and run `mobaide-agent uninstall` there.
+
+#### What the removal does
+
+Both ways run the same steps:
+
+1. The agent blanks `RELAY_AGENT_ID` / `RELAY_AGENT_TOKEN` in `<prefix>/mobaide_agent/.env`, so it can never reconnect, even if the rest fails.
+2. The agent removes itself.
+   - It deletes only the known install entries (`releases/`, `python/`, `trust/`, `mobaide_agent/`, `run/`, `state/`, `logs/`, `svc/`, `bin/`, `current_version`, logs, `users.json`, `projects.json`, `autoscan_templates.json`, `secure_channel/`, `voice/`, …) and then the prefix itself if that left it empty.
    - It never runs a blanket `rm -rf` of a prefix that `MOBAIDE_AGENT_PREFIX` may have pointed somewhere shared.
    - First it stops voice input and deletes the voice model and runtime itself, on every OS. A voice dir moved by `MOBAIDE_VOICE_DIR` (or reached through a symlinked `voice/`) loses only what `mobaide-agent voice remove` deletes plus `settings.json` and `.lock`, and is then removed if it is left empty.
-   - **Linux:** the agent runs unprivileged, so it only drops `<prefix>/run/uninstall-requested`.
+   - **Linux:** the agent and the command run unprivileged, so they only drop `<prefix>/run/uninstall-requested`.
      - `install.sh` installs a root-owned `mobaide-agent-uninstall.path` unit that watches for that marker. It starts `mobaide-agent-uninstall.service`, which runs `/usr/local/libexec/mobaide-agent-uninstall`.
-     - That script disables and stops `mobaide-agent`, deletes the install and the `/usr/local/bin/mobaide-agent` command, removes all three units and finally itself.
-     - Installs made before this helper existed get a partial uninstall (everything is deleted except an `exit 0` stub at `bin/mobaide-agent-launcher.sh`). Finish by hand with `sudo systemctl disable mobaide-agent && sudo rm -f /etc/systemd/system/mobaide-agent.service && sudo rm -rf /opt/mobaide`, or re-run the installer first so a later remote uninstall is complete.
+     - That script disables and stops `mobaide-agent`, deletes the install and the `/usr/local/bin/mobaide-agent` command, removes all three units and finally itself. The command waits for it and says when it is done.
+     - An install made before this helper existed cannot be removed fully this way. `mobaide-agent uninstall` then changes nothing and prints the commands to run by hand. An order from a phone deletes everything except an `exit 0` stub at `bin/mobaide-agent-launcher.sh`; finish by hand with `sudo systemctl disable mobaide-agent && sudo rm -f /etc/systemd/system/mobaide-agent.service && sudo rm -rf /opt/mobaide`. Re-run the installer first to get the helper.
    - **macOS:** the agent deletes the install, `~/Library/LaunchAgents/com.mobaide.agent.plist` and the `/usr/local/bin/mobaide-agent` command, then runs `launchctl bootout gui/<uid>/com.mobaide.agent`, which stops it.
-     - `/usr/local/mobaide` itself stays behind (empty) when `/usr/local` is root-owned, and so does the command when `/usr/local/bin` is.
-     - Run, it says the agent is gone and to `sudo rm` it.
-   - **Windows:** the agent removes `<prefix>\bin` from the user's PATH and deletes the `MobaideAgent` Scheduled Task.
+     - `/usr/local/mobaide` itself stays behind (empty) when `/usr/local` is root-owned, and so does the command when `/usr/local/bin` is. `mobaide-agent uninstall` prints the `sudo` commands for both.
+     - Run after that, the leftover command says the agent is gone and to `sudo rm` it.
+   - **Windows:** the agent removes `<prefix>\bin` from the user's PATH and deletes the `MobaideAgent` Scheduled Task. `mobaide-agent uninstall` first stops the running agent.
      - It starts a one-shot `MobaideAgentCleanup` task, run by the agent's base Python interpreter, that retries deleting `%ProgramFiles%\MobaideAgent` until the agent's files unlock, then removes itself. When that interpreter is the agent's own Python under the install folder, a hidden `cmd.exe` deletes that folder a few seconds after the task has exited.
      - A Python the user installed, also an older winget or python.org Python 3.12 that an earlier installer added, is left alone.
-4. The agent exits 0.
+3. The agent exits 0.
 
-#### Offline agents and reinstalls
+A developer or source run, i.e. any interpreter outside `<prefix>/releases/`, never deletes or rewrites anything. `mobaide-agent uninstall` refuses there.
 
-An offline agent removed this way keeps its order for 30 days, and `install.sh` / `install.ps1` re-runs keep the existing `.env` credentials. So reinstalling on that host within the window uninstalls the fresh install the moment it connects, which is seconds after the installer restarts the service.
+#### Removing the agent from the account
 
-To reuse the machine, delete `<prefix>/mobaide_agent/.env` **before** reinstalling. The installer then writes a fresh one and starts a new pairing, and nothing matches the old order.
+When you remove a computer from the account, the relay tells its agent. The agent ends its sessions and previews, erases its relay credentials and its list of enrolled devices, and stays idle, also after a restart. It keeps every other file. An agent that was offline gets the message when it next connects with its old credentials, within 30 days.
 
-A developer or source run, i.e. any interpreter outside `<prefix>/releases/`, never deletes or rewrites anything. It only stops talking to the relay.
+To use the computer again, run `mobaide-agent show-qr` there, or run the installer again. Both start a new pairing.
 
-**By hand.** Remove the pieces the installer created:
+An agent of protocol version 8 does not know this state. After a removal without the uninstall option it keeps its dead credentials and stays offline until `mobaide-agent re-pair --fresh`. After a removal **with** that option while it was offline, it uninstalls itself at its next connect, also right after a new run of the installer. To reuse such a machine, delete `<prefix>/mobaide_agent/.env` **before** reinstalling.
+
+#### Uninstall by hand
+
+When the command cannot run, remove the pieces the installer created:
 
 ```bash
 # Linux

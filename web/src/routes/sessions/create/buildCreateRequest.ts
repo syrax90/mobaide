@@ -458,8 +458,8 @@ export function buildCreateRequest(context: BuildContext): CreateSessionRequest 
   // Terminal and custom agent types share plain-shell semantics: no options
   // block, worktree intent at the top level, and `command` omitted so the agent
   // picks the login shell (it discards client hints on this path regardless).
-  // A custom launch adds only the `cli` discriminator — the relay resolves the
-  // stored command server-side, so it never leaves the account's registry.
+  // A custom launch adds only the `cli` discriminator: the computer runs the
+  // command of its own list.
   return {
     ...base,
     cli: isCustomMode(mode) ? mode : undefined,

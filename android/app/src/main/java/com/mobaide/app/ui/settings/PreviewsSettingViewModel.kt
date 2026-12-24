@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.AgentSettingsRepository
-import com.mobaide.app.ui.preview.PreviewCopy
 import com.mobaide.app.ui.voice.DEFAULT_AGENT_NAME
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -19,8 +18,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-enum class PreviewsSaveError { None, Failed, SecureChannelRequired }
-
 data class PreviewsSettingUiState(
     val agentName: String = DEFAULT_AGENT_NAME,
     /** The agent has the switch (`capabilities.agent_settings.previews`) and has sent its value. */
@@ -28,7 +25,9 @@ data class PreviewsSettingUiState(
     val allowed: Boolean = false,
     /** The value being saved: the box shows it until the agent answers. */
     val saving: Boolean? = null,
-    val saveError: PreviewsSaveError = PreviewsSaveError.None,
+    val saveFailed: Boolean = false,
+    /** The agent list says that the computer is in strict mode: previews are off whatever [allowed] is. */
+    val strict: Boolean = false,
 )
 
 /**
@@ -45,27 +44,28 @@ class PreviewsSettingViewModel @Inject constructor(
     private val agentKey: String? = tokenStore.getAgentId()
     private val supported = MutableStateFlow(false)
     private val saving = MutableStateFlow<Boolean?>(null)
-    private val saveError = MutableStateFlow(PreviewsSaveError.None)
+    private val saveFailed = MutableStateFlow(false)
     private var probe: Job? = null
 
-    private val agentName = agentRepository.observeAgents().map { agents ->
-        agents.firstOrNull { it.agent_id == agentKey }?.name ?: DEFAULT_AGENT_NAME
+    private val agent = agentRepository.observeAgents().map { agents ->
+        agents.firstOrNull { it.agent_id == agentKey }
     }
 
     val uiState: StateFlow<PreviewsSettingUiState> = combine(
         supported,
         repository.settings,
-        agentName,
+        agent,
         saving,
-        saveError,
-    ) { isSupported, settings, name, pending, error ->
+        saveFailed,
+    ) { isSupported, settings, computer, pending, failed ->
         val previews = settings?.previews
         PreviewsSettingUiState(
-            agentName = name,
+            agentName = computer?.name ?: DEFAULT_AGENT_NAME,
             visible = isSupported && previews != null,
             allowed = previews?.allowed == true,
             saving = pending,
-            saveError = error,
+            saveFailed = failed,
+            strict = computer?.strict_mode == true,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PreviewsSettingUiState())
 
@@ -90,18 +90,14 @@ class PreviewsSettingViewModel @Inject constructor(
     fun setAllowed(allowed: Boolean) {
         if (saving.value != null) return
         saving.value = allowed
-        saveError.value = PreviewsSaveError.None
+        saveFailed.value = false
         viewModelScope.launch {
             try {
                 repository.setPreviewsAllowed(allowed)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                saveError.value = if (PreviewCopy.isSecureChannelRequired(e)) {
-                    PreviewsSaveError.SecureChannelRequired
-                } else {
-                    PreviewsSaveError.Failed
-                }
+            } catch (_: Exception) {
+                saveFailed.value = true
             } finally {
                 saving.value = null
             }

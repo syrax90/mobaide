@@ -116,8 +116,6 @@ describe('previewErrorCode', () => {
     expect(previewErrorCode(refusal({ detail: { code: 'no_listener', message: 'Nothing listens.' } }))).toBe(
       'no_listener',
     );
-    // The strict-mode answer of the secure channel layer carries only a string.
-    expect(previewErrorCode(refusal({ detail: 'secure_channel_required' }))).toBe('secure_channel_required');
     expect(previewErrorCode(refusal({ detail: 'Not allowed.' }))).toBeNull();
     expect(previewErrorCode(refusal({ detail: { message: 'No code.' } }))).toBeNull();
     expect(previewErrorCode(new TypeError('Failed to fetch'))).toBeNull();

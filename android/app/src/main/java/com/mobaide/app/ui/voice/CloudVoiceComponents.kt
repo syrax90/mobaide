@@ -178,7 +178,7 @@ private fun localCosts(status: VoiceStatusResponse, agentName: String): String =
                 "${VoiceStatusView.formatBytes(status.model.ram_bytes)} of memory while you dictate. ",
         )
     }
-    append("The audio travels through the Mobaide relay to $agentName and is never stored.")
+    append(CloudVoiceCopy.localAudioNote(agentName))
     if (status.host.recommendation == VoiceStatusResponse.RECOMMENDATION_LOW_RESOURCES) {
         append(" This computer may struggle with it.")
     }
@@ -380,10 +380,7 @@ fun CloudVoicePanel(
                 PanelNote("Recording: Up to ${VoiceRouting.formatAllowance(cloud.limits.max_seconds)} each")
             }
             Column {
-                PanelNote(
-                    "Recordings go to Mobaide’s speech service over an encrypted connection and are " +
-                        "not kept. The text is kept for a short time to prevent abuse.",
-                )
+                PanelNote(CloudVoiceCopy.CLOUD_RETENTION)
                 PrivacyPolicyLink()
             }
             ShowMicToggle(micHidden = micHidden, onShowMicChange = onShowMicChange)
@@ -439,6 +436,10 @@ fun VoiceEngineSetting(
                 note = localBlocker.takeIf { localDisabled },
             )
         }
+        PanelNote(
+            text = "${CloudVoiceCopy.CLOUD_ENCRYPTION_NOTE} ${CloudVoiceCopy.LOCAL_ENCRYPTION_NOTE}",
+            modifier = Modifier.testTag("voice_encryption_note"),
+        )
         saveError?.let { EngineSaveError(it) }
     }
 }

@@ -40,6 +40,7 @@ internal object ProtocolFixtureCoverage {
         "secure_channel/approval_ticket.json" to ApprovalTicketVectorTest::class.java.name,
         "secure_channel/device_link.json" to DeviceLinkVectorTest::class.java.name,
         "secure_channel/handshake.json" to SecureChannelVectorTest::class.java.name,
+        "secure_channel/low_order_keys.json" to SecureChannelVectorTest::class.java.name,
         "secure_channel/noise_ik_public.json" to SecureChannelVectorTest::class.java.name,
         "secure_channel/records.json" to SecureChannelVectorTest::class.java.name,
     )

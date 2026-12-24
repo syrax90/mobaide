@@ -93,6 +93,12 @@ class SecureChannelVectorTest {
     )
 
     @Serializable
+    private data class LowOrderKeysFile(val handshake: String, val keys: List<LowOrderKey>)
+
+    @Serializable
+    private data class LowOrderKey(val name: String, val public_key_hex: String, val message_2_hex: String)
+
+    @Serializable
     private data class RecordsFile(
         val limits: Map<String, Int>,
         val key_hex: String,
@@ -276,6 +282,22 @@ class SecureChannelVectorTest {
 
             assertThrows(case.name, NoiseException::class.java) { device.finish(case.message_2_hex.bytes()) }
             assertThrows(case.name, NoiseException::class.java) { device.finish(base.message_2_hex.bytes()) }
+        }
+    }
+
+    @Test
+    fun aKeyThatGivesTheAllZeroSecret_isRefusedInTheAnswer_andAsThePinnedKey() {
+        val file: LowOrderKeysFile = ProtocolFixtures.load("secure_channel/low_order_keys.json")
+        val base = handshakeFile.handshakes.single { it.name == file.handshake }
+        assertTrue(file.keys.isNotEmpty())
+
+        for (case in file.keys) {
+            val device = device(base)
+            device.start(base.hello())
+            assertThrows(case.name, NoiseException::class.java) { device.finish(case.message_2_hex.bytes()) }
+
+            val pinned = device(base, agentPublicKeyHex = case.public_key_hex)
+            assertThrows(case.name, NoiseException::class.java) { pinned.start(base.hello()) }
         }
     }
 

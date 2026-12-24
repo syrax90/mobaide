@@ -43,7 +43,6 @@ import com.mobaide.app.data.repository.SwitchDestination
 import com.mobaide.app.data.repository.VersionGateRepository
 import com.mobaide.app.data.review.ReviewPromptCoordinator
 import com.mobaide.app.data.securechannel.SecureChannelLifecycle
-import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureOrders
 import com.mobaide.app.data.securechannel.isValidAgentId
 import com.mobaide.app.data.securechannel.isValidSessionId
@@ -54,14 +53,9 @@ import com.mobaide.app.ui.review.InAppReviewManager
 import com.mobaide.app.ui.securechannel.EnrolmentPromptBlockers
 import com.mobaide.app.ui.securechannel.LocalEnrolmentPromptBlockers
 import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
-import com.mobaide.app.ui.securechannel.SecureChannelCopy
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.update.InAppUpdateManager
-import dagger.hilt.EntryPoint
-import dagger.hilt.InstallIn
 import dagger.hilt.android.AndroidEntryPoint
-import dagger.hilt.android.EntryPointAccessors
-import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -143,20 +137,7 @@ class MainActivity : ComponentActivity() {
             // permission, so a denial just means alerts stay silent (no crash).
         }
 
-    /** The manager before the field injection of [onCreate]. */
-    @EntryPoint
-    @InstallIn(SingletonComponent::class)
-    interface SecureChannelEntry {
-        fun secureChannelManager(): SecureChannelManager
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Before super.onCreate: its field injection makes the agent event bus,
-        // which opens its connection on another thread at once, so a plaintext
-        // try of this process must already wait for the agent list.
-        EntryPointAccessors.fromApplication(this, SecureChannelEntry::class.java)
-            .secureChannelManager()
-            .attachAgentListReads()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         secureChannelLifecycle.start()
@@ -274,7 +255,7 @@ class MainActivity : ComponentActivity() {
             val enrolmentPromptBlockers = remember { EnrolmentPromptBlockers() }
             MobaideTheme(darkTheme = darkTheme) {
                 CompositionLocalProvider(
-                    LocalSecureChannelBlock provides secureChannelBlock?.let(SecureChannelCopy::line),
+                    LocalSecureChannelBlock provides secureChannelBlock,
                     LocalEnrolmentPromptBlockers provides enrolmentPromptBlockers,
                 ) {
                     AppNotices(notices = chatForkWatcher.notices) {

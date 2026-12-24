@@ -45,8 +45,8 @@ object NetworkModule {
     ): OkHttpClient {
         return OkHttpClient.Builder()
             .addInterceptor(authInterceptor)
-            // After the token: it answers the agent API calls of a pinned
-            // agent from the request channel, with the token of the call.
+            // After the token: it answers the agent API calls from the
+            // request channel, with the token of the call.
             .addInterceptor(secureRequestInterceptor)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)

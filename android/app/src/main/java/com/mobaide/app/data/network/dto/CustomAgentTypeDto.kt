@@ -3,8 +3,8 @@ package com.mobaide.app.data.network.dto
 import kotlinx.serialization.Serializable
 
 /**
- * Account-scoped custom AI agent type (proto-v7). [id] is 12 lowercase hex
- * chars; the session-kind wire string for this type is `"custom_" + id`.
+ * Custom AI agent type of one computer. [id] is 12 lowercase hex chars; the
+ * session-kind wire string for this type is `"custom_" + id`.
  */
 @Serializable
 data class CustomAgentTypeDto(
@@ -23,7 +23,7 @@ data class CreateCustomAgentTypeRequest(
 
 /**
  * PATCH body: omitted fields stay unchanged server-side. The encoder must
- * drop null defaults (CentralApi's Json has `encodeDefaults = false`) —
+ * drop null defaults (RestApi's Json has `encodeDefaults = false`) —
  * `{"name": null}`, blank values, and `{}` are all rejected with 422; there
  * is no empty-string-clears form (unlike shortcut rename).
  */
@@ -41,12 +41,6 @@ data class UpdateCustomAgentTypeRequest(
 @Serializable
 data class CustomAgentTypesResponse(
     val types: List<CustomAgentTypeDto> = emptyList(),
-)
-
-/** Payload of `custom_type.deleted` — the key is `id`, not `type_id`. */
-@Serializable
-data class CustomTypeDeletedPayload(
-    val id: String,
 )
 
 /**

@@ -1,6 +1,10 @@
 package com.mobaide.app.ui.sessions
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -24,6 +28,9 @@ import com.mobaide.app.data.repository.CustomAgentTypesRepository
 import com.mobaide.app.data.repository.SessionRepository
 import com.mobaide.app.data.repository.WorkspacesRepository
 import com.mobaide.app.data.review.ReviewPromptCoordinator
+import com.mobaide.app.data.securechannel.AgentSecurityState
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.SecureChannelNotice
 import com.mobaide.app.ui.sessions.panel.STOP_SESSION_DIALOG_FORCE_TAG
 import com.mobaide.app.ui.sessions.panel.STOP_SESSION_DIALOG_STOP_TAG
 import com.mobaide.app.ui.sessions.panel.WorkspaceOrderSaves
@@ -50,6 +57,8 @@ class SessionListScreenTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private val stops = mutableListOf<Pair<String, Boolean>>()
+    private var versionProbes = 0
+    private var block by mutableStateOf<AgentSecurityState?>(null)
 
     private fun session(id: String, workspace: String, kind: SessionKind): SessionResponse =
         SessionResponse(
@@ -88,12 +97,11 @@ class SessionListScreenTest {
 
         val versionMonitor = mockk<AgentVersionMonitor>(relaxed = true)
         every { versionMonitor.outdated } returns MutableStateFlow<AgentVersionMonitor.Outdated?>(null)
-        coEvery { versionMonitor.probe() } returns true
+        coEvery { versionMonitor.probe() } answers { versionProbes++; true }
 
         val customTypesRepo = mockk<CustomAgentTypesRepository>()
         every { customTypesRepo.observeTypes() } returns
             MutableStateFlow<List<CustomAgentTypeDto>>(emptyList())
-        coEvery { customTypesRepo.refreshTypes() } just Runs
 
         return SessionListViewModel(
             sessionRepo, autoScanRepo, prefs, bus, versionMonitor,
@@ -121,12 +129,17 @@ class SessionListScreenTest {
         )
         composeRule.setContent {
             MobaideTheme(darkTheme = true) {
-                SessionListScreen(
-                    viewModel = vm,
-                    onSessionClick = {},
-                    onCreateClick = {},
-                    onSettingsClick = {},
-                )
+                CompositionLocalProvider(LocalSecureChannelBlock provides block) {
+                    SessionListScreen(
+                        viewModel = vm,
+                        onSessionClick = {},
+                        onCreateClick = {},
+                        onSettingsClick = {},
+                        connectionNotice = {
+                            SecureChannelNotice(block, onSecure = {}, onRetryKeys = {}, onGetApproval = {})
+                        },
+                    )
+                }
             }
         }
     }
@@ -171,6 +184,21 @@ class SessionListScreenTest {
 
         assertEquals(listOf("s2" to true), stops)
         composeRule.onNodeWithTag(STOP_SESSION_DIALOG_FORCE_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    fun anApprovalWhileTheListIsOpen_removesTheNotice_andReadsTheVersionAgain() {
+        block = AgentSecurityState.NotEnrolled
+        setScreen()
+        composeRule.onNodeWithTag("agent_security_get_approval").assertIsDisplayed()
+        composeRule.onNodeWithTag("agent_security_secure").assertIsDisplayed()
+        val whileBlocked = versionProbes
+
+        block = null
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("secure_channel_notice").assertDoesNotExist()
+        assertEquals(whileBlocked + 1, versionProbes)
     }
 
     @Test

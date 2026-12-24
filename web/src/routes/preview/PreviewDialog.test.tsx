@@ -12,8 +12,8 @@ import type {
   PreviewLaunchResponse,
   PreviewsResponse,
 } from '../../protocol/dto/previews';
-import { applyAgentEvent } from '../../realtime/queryBridge';
-import { ENCRYPTION_COPY } from '../../securechannel/encryptionCopy';
+import { applyAgentEvent, refreshOnAgentEventsConnect } from '../../realtime/queryBridge';
+import { BLOCKED_DETAIL } from '../../securechannel/refusals';
 import { useSecureChannelStore } from '../../securechannel/runtime';
 import { PreviewAwareLink } from './PreviewAwareLink';
 import { usePreviewEntry } from './usePreviewEntry';
@@ -96,7 +96,6 @@ const AGENT: Agent = {
   lastSeenAt: null,
   agentVersion: null,
   agentProtocolVersion: 8,
-  supportsUninstall: false,
   supportsDeviceOrders: false,
   strictMode: false,
 };
@@ -239,6 +238,43 @@ describe('the preview entry of a session screen', () => {
 
     expect(wentThrough).toBe(!offered);
     expect(screen.queryByRole('dialog', { name: PREVIEW_TEXT.linkTitle }) !== null).toBe(offered);
+  });
+
+  it('offers no preview while this browser has no access to the computer, and offers it by itself after that', async () => {
+    fakes.version = () =>
+      Promise.reject(
+        toApiError(new Response(null, { status: 503 }), { detail: BLOCKED_DETAIL.notEnrolled }),
+      );
+    useSecureChannelStore.setState({ keys: 'ready' });
+    await mountScreen();
+    const entry = () => screen.queryByRole('button', { name: PREVIEW_TEXT.menu });
+    expect(entry()).toBeNull();
+    expect(clickLink('local link')).toBe(true);
+
+    // The approval pins the computer, and its events channel opens.
+    fakes.version = () => Promise.resolve(WITH_PREVIEW);
+    act(() => {
+      useSecureChannelStore.setState({ pinned: new Map([['a1', 'fingerprint']]) });
+      refreshOnAgentEventsConnect(client, 'a1');
+    });
+    await advance(1);
+    expect(clickLink('local link')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await openDialog();
+    expect(screen.getByRole('button', { name: 'Open port 5173' })).toBeInTheDocument();
+
+    // The computer removed this browser: the notice of the screen takes over.
+    act(() => {
+      useSecureChannelStore.setState({ notEnrolled: new Set(['a1']) });
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(entry()).toBeNull();
+
+    act(() => {
+      useSecureChannelStore.setState({ notEnrolled: new Set() });
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(entry()).toBeInTheDocument();
   });
 
   it('leaves a link that is not a loopback dev server to the browser', async () => {
@@ -426,58 +462,22 @@ describe('PreviewDialog', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(shown);
   });
 
-  it.each([
-    [
-      'an Open',
-      async () => {
-        await openDialog();
-        fireEvent.click(screen.getByRole('button', { name: 'Open port 5173' }));
-      },
-    ],
-    [
-      'a Stop after a refused Open',
-      async () => {
-        await openDialog();
-        fireEvent.click(screen.getByRole('button', { name: 'Open port 5173' }));
-        await advance(1);
-        fireEvent.click(screen.getByRole('button', { name: 'Stop the preview of port 3000' }));
-      },
-    ],
-    [
-      'the preview of a chat link',
-      async () => {
-        clickLink('local link');
-        await advance(1);
-        fireEvent.click(screen.getByRole('button', { name: PREVIEW_TEXT.openPreview }));
-      },
-    ],
-  ])('offers to encrypt this device when the computer refuses %s, until it is enrolled', async (_label, refusedCall) => {
-    const refuse = () =>
+  it('shows one refusal at a time when a Stop fails after a failed Open', async () => {
+    const refuse = (code: string) => () =>
       Promise.reject(
-        toApiError(new Response(null, { status: 403 }), {
-          detail: { code: 'secure_channel_required', message: 'Use the secure channel.' },
-        }),
+        toApiError(new Response(null, { status: 409 }), { detail: { code, message: 'Refused.' } }),
       );
-    fakes.create = refuse;
-    fakes.stop = refuse;
-    useSecureChannelStore.setState({ keys: 'ready' });
+    fakes.create = refuse('no_listener');
+    fakes.stop = refuse('grant_not_found');
     await mountScreen();
-
-    await refusedCall();
+    await openDialog();
+    fireEvent.click(screen.getByRole('button', { name: 'Open port 5173' }));
     await advance(1);
 
-    // One refusal at a time.
-    expect(screen.getByRole('alert')).toHaveTextContent(PREVIEW_TEXT.secureFirst);
-    expect(screen.getByRole('link', { name: ENCRYPTION_COPY.secureAction })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: ENCRYPTION_COPY.approveFromOtherDevice })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop the preview of port 3000' }));
+    await advance(1);
 
-    act(() => {
-      useSecureChannelStore.setState({ pinned: new Map([['a1', 'fingerprint']]) });
-    });
-
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByText(PREVIEW_TEXT.secured)).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: ENCRYPTION_COPY.secureAction })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('That preview closed.');
   });
 
   it('offers the launch link to click when the browser blocked the new tab', async () => {

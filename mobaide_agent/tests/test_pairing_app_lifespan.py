@@ -43,7 +43,7 @@ import mobaide.agent.app as _agent_app
 from mobaide.agent.app import create_app
 from mobaide.agent.config import AgentConfig
 from mobaide.agent.pairing_ws import PairingClaim
-from mobaide.agent.updater import EXIT_RESTART_REQUESTED
+from mobaide.agent.updater import EXIT_RESTART_REQUESTED, InstallLayout
 from mobaide.relay.config import RelayConfig
 
 _TEST_JWT_SECRET = "test-secret-key-for-jwt-signing-do-not-use-in-prod"
@@ -80,7 +80,7 @@ def _make_claim(
 
 
 @pytest.fixture
-def captured_on_paired(monkeypatch):
+def captured_on_paired(monkeypatch, tmp_path):
     """Patch ``run_pairing_monitor`` to capture the ``on_paired`` arg.
 
     The lifespan does a deferred ``from mobaide.agent.pairing_monitor
@@ -112,8 +112,9 @@ def captured_on_paired(monkeypatch):
     def _stub_layout() -> Any:
         # ``default_layout`` reads the runtime prefix from disk; the
         # stubbed monitor never uses the layout, but production wiring
-        # passes whatever this returns through unchanged.
-        return object()
+        # looks for the unlinked marker in its prefix and passes the
+        # layout through unchanged.
+        return InstallLayout(prefix=tmp_path)
 
     import mobaide.agent.pairing_monitor as _pm
 
@@ -265,10 +266,12 @@ class TestPairingTaskDoneCallback:
     """
 
     @pytest.fixture
-    def _stub_layout(self, monkeypatch):
+    def _stub_layout(self, monkeypatch, tmp_path):
         import mobaide.agent.pairing_monitor as _pm
 
-        monkeypatch.setattr(_pm, "default_layout", lambda: object())
+        monkeypatch.setattr(
+            _pm, "default_layout", lambda: InstallLayout(prefix=tmp_path)
+        )
         return _pm
 
     @pytest.mark.asyncio

@@ -57,24 +57,30 @@ def headers(settings_app) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _relay(app_state, relay_config, session_manager, event_bus, broadcaster) -> RelayClient:
+def _relay(
+    app_state, relay_config, session_manager, event_bus, broadcaster, secure_settings
+) -> RelayClient:
     return RelayClient(
         config=relay_config,
         session_manager=session_manager,
         event_bus=event_bus,
         broadcaster=broadcaster,
         app_state=app_state,
+        secure_settings=secure_settings,
     )
 
 
 @pytest.fixture
 def relay(settings_app, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
-          mock_app_state):
+          mock_app_state, compatible_settings):
     mock_app_state.agent_settings = settings_app.state.agent_settings
     mock_app_state.voice = None
     mock_app_state.cli_launchers = {}
     mock_app_state.cli_models_warmup = None
-    return _relay(mock_app_state, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster)
+    return _relay(
+        mock_app_state, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
+        compatible_settings,
+    )
 
 
 async def _assert_parity(http, headers, relay, method, url, body=None):
@@ -278,14 +284,17 @@ class TestConnectSnapshots:
 
     async def test_relay_snapshot_publishes_agent_settings_changed(
         self, settings_app, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
-        mock_app_state,
+        mock_app_state, compatible_settings,
     ):
         service = settings_app.state.agent_settings
         await service.set_keep_awake(True)
         mock_app_state.agent_settings = service
         mock_app_state.voice = None
         mock_session_manager.list_sessions = MagicMock(return_value=[])
-        client = _relay(mock_app_state, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster)
+        client = _relay(
+            mock_app_state, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
+            compatible_settings,
+        )
 
         await client._handle_control(json.dumps({"type": "request_events_snapshot"}).encode(), AsyncMock())
 
@@ -328,11 +337,14 @@ async def _wait_for(predicate, timeout: float = 5.0) -> None:
 class TestRelaySettingsDispatchIsOffTheReader:
     @pytest.fixture
     async def tunnel(self, settings_app, backend, relay_config, mock_session_manager, mock_event_bus,
-                     mock_broadcaster, mock_app_state):
+                     mock_broadcaster, mock_app_state, compatible_settings):
         backend.gate = asyncio.Event()
         mock_app_state.agent_settings = settings_app.state.agent_settings
         mock_app_state.voice = None
-        client = _relay(mock_app_state, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster)
+        client = _relay(
+            mock_app_state, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
+            compatible_settings,
+        )
         ws = AsyncMock()
         client._ws = ws
         yield client, ws

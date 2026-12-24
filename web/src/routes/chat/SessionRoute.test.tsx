@@ -40,7 +40,6 @@ const agent = (agentId: string): Agent => ({
   lastSeenAt: null,
   agentVersion: null,
   agentProtocolVersion: 8,
-  supportsUninstall: false,
   supportsDeviceOrders: false,
   strictMode: false,
 });

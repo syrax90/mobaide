@@ -4,6 +4,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -12,8 +14,8 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 
 /**
- * Opens the realtime connections of a pinned agent. The listener sees the same
- * events as on a plaintext route: `onOpen` after the open result `ok`, then
+ * Opens the realtime connections of a pinned agent. The listener sees the
+ * events of a plain socket: `onOpen` after the open result `ok`, then
  * each decrypted message as text or as bytes, then one `onClosed` or
  * `onFailure`. So the reconnect logic above stays as it is, and each new
  * attempt runs a new handshake.
@@ -125,9 +127,18 @@ private class SecureWebSocket(
         if (finished.get()) return
         if (params.purpose == Purpose.SESSION_IO) {
             listener.onMessage(this, message.toByteString())
-        } else {
-            listener.onMessage(this, message.toString(Charsets.UTF_8))
+            return
         }
+        val text = try {
+            message.decodeToString(throwOnInvalidSequence = true).also {
+                // The parser takes a bare word as a value; no stream sends one.
+                require(Json.parseToJsonElement(it) !is JsonPrimitive)
+            }
+        } catch (e: Exception) {
+            connection.rejectMessage()
+            return
+        }
+        listener.onMessage(this, text)
     }
 
     override fun onEnd(end: SecureEnd) {

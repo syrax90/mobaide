@@ -22,7 +22,7 @@ object PreviewCopy {
     const val NOTE =
         "Preview pages pass the Mobaide relay without end-to-end encryption. Only your account can open them."
     const val OUTDATED = "Update Mobaide on the computer to use previews."
-    const val STRICT = "Previews are off while this computer is in strict mode."
+    const val STRICT = "Previews are off while Encrypted devices only is on for this computer."
     const val OFF = "Previews are turned off for this computer."
     const val OFF_ACTION = "Agent settings"
     const val RELAY_UNSUPPORTED = "This server does not offer previews."
@@ -48,24 +48,14 @@ object PreviewCopy {
 
     fun allowSaveFailed(agentName: String) = "Couldn’t save this setting on $agentName. Try again."
 
-    const val SECURE_FIRST_TITLE = "Secure this device first"
-    const val SECURE_FIRST =
-        "This computer already has a device with end-to-end encryption, so it opens previews only from " +
-            "encrypted devices. This device is not encrypted yet. Secure it once, then open the preview again."
-    const val SECURED = "This device is encrypted now. Open the preview again."
-    const val SECURE_FIRST_SETTING =
-        "This computer already has a device with end-to-end encryption, so only encrypted devices can " +
-            "change this setting. Choose “Secure this computer” on this screen, then try again."
-
     /** One short text for each refusal of the agent and the relay; the server's own message otherwise. */
     fun errorText(error: Throwable, port: Int?): String {
-        val detail = detailOf(error)
+        val detail = (error as? ApiException)?.let { extractDetail(it.errorBody) }
         return when (codeOf(detail)) {
             "no_listener" -> if (port == null) "Nothing listens on that port." else "Nothing listens on port $port."
             "port_is_agent" -> "That port belongs to the Mobaide agent itself."
             "port_out_of_range" -> PORT_OUT_OF_RANGE
             "too_many_grants" -> "8 previews are open on this computer. Stop one first."
-            "secure_channel_required" -> SECURE_FIRST
             "grant_not_found" -> "That preview closed. Open it again."
             "agent_offline" -> "The computer is offline."
             "preview_disabled" -> "Previews are off on this server."
@@ -79,12 +69,6 @@ object PreviewCopy {
                 ?: "Couldn’t open the preview. Try again."
         }
     }
-
-    /** True when [error] is the agent's `secure_channel_required` refusal. */
-    fun isSecureChannelRequired(error: Throwable): Boolean =
-        codeOf(detailOf(error)) == "secure_channel_required"
-
-    private fun detailOf(error: Throwable): Any? = (error as? ApiException)?.let { extractDetail(it.errorBody) }
 
     /** The `code` of a `{"detail": {"code", "message"}}` refusal, or a bare code as the detail. */
     private fun codeOf(detail: Any?): String? = when (detail) {

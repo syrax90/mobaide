@@ -23,16 +23,10 @@ class TestNonexistentAgentEndpoints:
 class TestRefreshAfterAgentDeleted:
     """Refresh token rotation when the agent has been deleted between issuance and refresh."""
 
-    async def test_refresh_after_agent_deleted(self, client, app, api_auth_headers):
-        # Create agent and get mobile tokens
-        create_resp = await client.post(
-            "/api/agents",
-            json={"name": "doomed-agent"},
-            headers=api_auth_headers,
-        )
-        agent_id = create_resp.json()["agent_id"]
-
-        # Get mobile tokens for the agent
+    async def test_refresh_after_agent_deleted(
+        self, client, app, api_auth_headers, registered_agent
+    ):
+        agent_id, _ = registered_agent
         token_resp = await client.post(
             f"/api/agents/{agent_id}/token",
             json={

@@ -93,8 +93,7 @@ final class OtherAgentChannels {
     @ObservationIgnored private let isAuthenticated: @Sendable () async -> Bool
     @ObservationIgnored private let relayServerURL: @Sendable () -> String
     @ObservationIgnored private let mintToken: @Sendable (_ agentId: String) async throws -> String
-    @ObservationIgnored private let client: HTTPClient
-    @ObservationIgnored private let secure: (any AgentRequestSecuring)?
+    @ObservationIgnored private let secure: any AgentRequestSecuring
     @ObservationIgnored private let blockMessageOf: @MainActor (_ agentId: String) -> String?
     @ObservationIgnored private let sleeper: any Sleeper
     @ObservationIgnored private let now: @Sendable () -> Date
@@ -117,8 +116,7 @@ final class OtherAgentChannels {
         isAuthenticated: @escaping @Sendable () async -> Bool,
         relayServerURL: @escaping @Sendable () -> String,
         mintToken: @escaping @Sendable (_ agentId: String) async throws -> String,
-        client: HTTPClient = HTTPClient(),
-        secure: (any AgentRequestSecuring)? = nil,
+        secure: any AgentRequestSecuring,
         blockMessage: @escaping @MainActor (_ agentId: String) -> String? = { _ in nil },
         sleeper: any Sleeper = ContinuousSleeper(),
         now: @escaping @Sendable () -> Date = { Date() }
@@ -128,7 +126,6 @@ final class OtherAgentChannels {
         self.isAuthenticated = isAuthenticated
         self.relayServerURL = relayServerURL
         self.mintToken = mintToken
-        self.client = client
         self.secure = secure
         self.blockMessageOf = blockMessage
         self.sleeper = sleeper
@@ -220,7 +217,6 @@ final class OtherAgentChannels {
         return AgentAPI(
             agent: { RelayRouting.AgentAddress(relayServerURL: relay, agentId: agentId) },
             tokens: ChannelTokens(channels: self, agentId: agentId),
-            client: client,
             secure: secure
         )
     }
@@ -310,8 +306,8 @@ final class OtherAgentChannels {
     }
 
     /// Re-read on every connect attempt, so an expiring token is minted again
-    /// before the socket needs it. The same address as the connected bus: the
-    /// transport factory picks the secure route from it, or opens nothing.
+    /// before the socket needs it. For an agent without access the transport
+    /// factory opens nothing, and the socket waits for the access.
     private func eventsURL(_ agentId: String, generation: Int) async -> String? {
         guard fullyConnected, channels[agentId]?.generation == generation else { return nil }
         let token: String
@@ -326,8 +322,7 @@ final class OtherAgentChannels {
         guard fullyConnected, channels[agentId]?.generation == generation else { return nil }
         return RelayRouting.agentWebSocketURLString(
             relayServerURL: relayServerURL(),
-            path: "ws/events",
-            agentId: agentId,
+            channel: .init(agentId: agentId, purpose: .events),
             token: token
         )
     }

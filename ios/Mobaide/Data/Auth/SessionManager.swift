@@ -241,7 +241,7 @@ actor SessionManager {
         let userId = userIdentityStore.getUserId()
         invalidateUserSession(.manual)
         // After the identity is gone, so no connection can read "no pinned
-        // key" for a signed-in account and pick a plaintext route.
+        // key" for a signed-in account.
         for account in Set([userId, rememberedUserId].compactMap { $0 }) {
             secureChannelKeys?.deleteAccount(userId: account)
         }

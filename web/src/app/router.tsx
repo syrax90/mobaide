@@ -9,7 +9,7 @@ import { VerifyEmail } from '../routes/auth/VerifyEmail';
 import { Agents } from '../routes/agents/Agents';
 import { AutoScanDetailScreen } from '../routes/autoscan/AutoScanDetailScreen';
 import { Pair } from '../routes/pair/Pair';
-import { PairHost } from '../routes/pair/PairHost';
+import { PAIR_PATH } from '../routes/pair/pairPaths';
 import { SettingsScreen } from '../routes/settings/SettingsScreen';
 import { WorkspacesScreen } from '../routes/workspaces/WorkspacesScreen';
 import { GitScreen } from '../routes/workspaces/git/GitScreen';
@@ -76,10 +76,8 @@ export const router = createBrowserRouter([
               { path: 'devices', element: <Devices /> },
               { path: 'settings', element: <SettingsScreen /> },
               { path: 'agents', element: <Agents /> },
-              // Guarded, unlike `/pair`: this direction has no payload in the
-              // URL to rescue before sign-in, and minting a code needs a
-              // session anyway.
-              { path: 'agents/pair', element: <PairHost /> },
+              // An old bookmark of "Add an agent".
+              { path: 'agents/pair', element: <Navigate to={PAIR_PATH} replace /> },
               { path: 'workspaces', element: <WorkspacesScreen /> },
               { path: 'projects', element: <LegacyWorkspacesRedirect /> },
               { path: 'templates', element: <TemplatesScreen /> },

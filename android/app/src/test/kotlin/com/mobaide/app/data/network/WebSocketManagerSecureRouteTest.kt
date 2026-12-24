@@ -29,15 +29,15 @@ import okhttp3.WebSocketListener
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
 /**
  * Where [WebSocketManager.createConnection] opens an agent socket: on the
- * secure route for a pinned agent, on the plaintext route only when no account
- * on this device has a pinned key for the agent, and nowhere in every other
- * case. "Nowhere" must never become the plaintext route.
+ * secure route for a pinned agent, and nowhere in every other case. The agent
+ * client itself never opens one.
  */
 class WebSocketManagerSecureRouteTest {
 
@@ -45,6 +45,7 @@ class WebSocketManagerSecureRouteTest {
     private val dialer = mockk<SecureDialer>()
     private val opener = mockk<SecureSocketOpener>()
     private val client = mockk<OkHttpClient>()
+    /** The sockets that the agent client opened itself, around [opener]. */
     private val plaintext = LinkedBlockingQueue<Request>()
     private val secure = LinkedBlockingQueue<Pair<Request, SecureConnectionParams>>()
     private val connections = CopyOnWriteArrayList<WebSocketConnection>()
@@ -109,7 +110,7 @@ class WebSocketManagerSecureRouteTest {
     )
 
     @Test
-    fun aPinnedAgent_opensOnTheSecureRoute_andNeverOnThePlaintextRoute() {
+    fun aPinnedAgent_opensOnTheSecureRoute_andNeverInPlaintext() {
         val pinned = params(Purpose.SESSION_IO, "s-1")
         every { dialer.paramsFor(AGENT, Purpose.SESSION_IO, "s-1") } returns pinned
 
@@ -125,21 +126,6 @@ class WebSocketManagerSecureRouteTest {
         assertEquals("t", request.url.queryParameter("token"))
         assertSame(pinned, used)
         assertTrue(plaintext.isEmpty())
-    }
-
-    @Test
-    fun anAgentThatNoAccountOnThisDevicePinned_opensOnThePlaintextRoute() {
-        every { dialer.paramsFor(AGENT, Purpose.EVENTS, "") } returns null
-
-        val connection = connect("ws/events")
-        val request = try {
-            checkNotNull(plaintext.poll(5, TimeUnit.SECONDS)) { "no plaintext socket was opened" }
-        } finally {
-            connection.disconnect()
-        }
-
-        assertEquals("https://relay.test/relay/ws/events/$AGENT?token=t", request.url.toString())
-        assertNull(secure.peek())
     }
 
     @Test
@@ -172,21 +158,16 @@ class WebSocketManagerSecureRouteTest {
 
     @Test
     fun aBlockedSecureChannel_opensNoSocketAtAll() {
-        for (reason in listOf(
-            BlockReason.OtherAccount,
-            BlockReason.KeysUnreadable,
-            BlockReason.NoAccount,
-            BlockReason.NoDeviceKey,
-        )) {
-            every { dialer.paramsFor(AGENT, Purpose.EVENTS, "") } throws SecureChannelBlockedException(reason)
+        for (reason in BlockReason.entries) {
+            every { dialer.paramsFor(AGENT, any(), any()) } throws SecureChannelBlockedException(reason)
 
-            assertOpensNothing("ws/events")
+            for (path in listOf("ws/events", "ws/sessions", "ws/autoscan", "ws/session/s-1")) assertOpensNothing(path)
         }
     }
 
     @Test
-    fun anIdThatCouldChangeTheRoute_opensNoSocket_alsoForAnAgentWithNoPin() {
-        every { dialer.paramsFor(any(), any(), any()) } returns null
+    fun anIdThatCouldChangeTheRoute_opensNoSocket_andAsksForNoKey() {
+        every { dialer.paramsFor(any(), any(), any()) } returns params(Purpose.EVENTS)
 
         for (sessionId in listOf("a/b", "a?b=1", "a#b", "a\nb", "x".repeat(256))) {
             assertOpensNothing("ws/session/$sessionId")
@@ -200,11 +181,12 @@ class WebSocketManagerSecureRouteTest {
 
     @Test
     fun anotherAgentsChannel_opensWithThatAgentAndItsToken_andARejectionNeverSignsTheUserOut() {
-        every { dialer.paramsFor(OTHER, Purpose.EVENTS, "") } returns null
+        val pinned = params(Purpose.EVENTS, agentId = OTHER)
+        every { dialer.paramsFor(OTHER, Purpose.EVENTS, "") } returns pinned
         val listener = AtomicReference<WebSocketListener>()
-        every { client.newWebSocket(any(), any()) } answers {
-            listener.set(secondArg())
-            plaintext += firstArg<Request>()
+        every { opener.open(any(), any(), any(), any()) } answers {
+            listener.set(arg(3))
+            secure += secondArg<Request>() to thirdArg<SecureConnectionParams>()
             mockk<WebSocket>(relaxed = true)
         }
         val sessionManager = mockk<SessionManager>(relaxed = true)
@@ -214,9 +196,10 @@ class WebSocketManagerSecureRouteTest {
             .createOtherAgentEventsConnection(OTHER, token = { "other-token" }, onStopped = { stops += it })
         connection.connect()
         try {
-            val request = checkNotNull(plaintext.poll(5, TimeUnit.SECONDS)) { "no socket was opened" }
+            val (request, used) = checkNotNull(secure.poll(5, TimeUnit.SECONDS)) { "no socket was opened" }
             // Never the connected agent's ID or token.
-            assertEquals("https://relay.test/relay/ws/events/$OTHER?token=other-token", request.url.toString())
+            assertEquals("https://relay.test/relay/ws/secure/$OTHER/events?token=other-token", request.url.toString())
+            assertSame(pinned, used)
 
             listener.get().onClosed(mockk(relaxed = true), 4001, "Invalid token")
             assertEquals(true, stops.poll(5, TimeUnit.SECONDS))
@@ -256,10 +239,13 @@ class WebSocketManagerSecureRouteTest {
     }
 
     @Test
-    fun aPathThatHasNoSecureConnection_opensNoSocket() {
-        every { dialer.paramsFor(any(), any(), any()) } returns null
+    fun aPathThatHasNoSecureConnection_isAnError_beforeAnyAttempt() {
+        val manager = manager(mockk(relaxed = true))
 
-        assertOpensNothing("ws/other")
+        assertThrows(IllegalArgumentException::class.java) { manager.createConnection("ws/other") }
+
+        assertTrue(plaintext.isEmpty())
+        assertTrue(secure.isEmpty())
     }
 
     private companion object {

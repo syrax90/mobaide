@@ -38,7 +38,7 @@ final class WorkspaceOrderSavesTests: XCTestCase {
             isAuthenticated: { true },
             relayServerURL: { "https://relay.example.com" },
             mintToken: { _ in "minted" },
-            client: client
+            secure: HTTPBackedAgentChannel(client: client)
         )
         let connection = Connection()
         let saves = WorkspaceOrderSaves(

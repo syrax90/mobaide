@@ -126,6 +126,8 @@ import com.mobaide.app.ui.common.movedByKey
 import com.mobaide.app.ui.common.PathSuggestionsUi
 import com.mobaide.app.ui.common.PathTextField
 import com.mobaide.app.ui.common.SecretTextField
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.workspaces.WorkspaceFormSheet
 import com.mobaide.app.ui.workspaces.WorkspacesUiEvent
 import com.mobaide.app.ui.workspaces.WorkspacesViewModel
@@ -141,6 +143,7 @@ fun CreateSessionScreen(
     // The GitHub setup terminal: opened on top of the wizard so Back returns to it.
     onSetupSessionOpened: (String) -> Unit = onSessionCreated,
     chatResumeViewModel: ChatResumeViewModel = hiltViewModel(),
+    connectionNotice: @Composable () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val resumeState by chatResumeViewModel.uiState.collectAsStateWithLifecycle()
@@ -203,6 +206,7 @@ fun CreateSessionScreen(
     LaunchedEffect(state.step) {
         if (state.step == CreateSessionStep.ModePick) viewModel.refreshCliAvailability()
     }
+    OnAccessRestored(viewModel::refreshCliAvailability)
 
     // System back navigates between steps before exiting the screen.
     BackHandler(enabled = state.step != CreateSessionStep.WorkspaceSelect) {
@@ -261,6 +265,11 @@ fun CreateSessionScreen(
             .fillMaxSize()
             .padding(padding)
             .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.systemBars))
+        // A blocked computer starts no session: its notice is the whole screen.
+        if (LocalSecureChannelBlock.current != null) {
+            Box(modifier = Modifier.padding(padding)) { connectionNotice() }
+            return@PixelScaffold
+        }
         run {
             val storedWorkspace = (state.selection as? WorkspaceSelection.Stored)?.let { sel ->
                 state.workspaces.firstOrNull { it.name == sel.name }
@@ -483,14 +492,14 @@ fun CreateSessionScreen(
             saving = state.typeEditorSaving,
             onSave = viewModel::saveCustomAgentType,
             onDismiss = viewModel::dismissTypeEditor,
-            ownerNote = if (state.computerTypes) CustomAgentTypesCopy.savedOn(state.computerName) else null,
+            ownerNote = CustomAgentTypesCopy.savedOn(state.computerName),
         )
     }
 
     state.deleteTypeTarget?.let { target ->
         DeleteCustomAgentTypeDialog(
             name = target.name,
-            computerName = state.computerName.takeIf { state.computerTypes },
+            computerName = state.computerName,
             deleting = state.deleteTypeInFlight,
             onConfirm = viewModel::confirmDeleteType,
             onDismiss = viewModel::dismissDeleteType,
@@ -498,16 +507,10 @@ fun CreateSessionScreen(
     }
 }
 
-/**
- * Delete confirmation for a custom agent type. On the account list the wording
- * covers the server's shortcut cascade so the destructive scope is explicit
- * before confirming. A computer that keeps its own list deletes only its copy.
- */
 @Composable
 private fun DeleteCustomAgentTypeDialog(
     name: String,
-    /** Set when the type lives on this computer only: its shortcuts stay. */
-    computerName: String?,
+    computerName: String,
     deleting: Boolean,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
@@ -518,14 +521,7 @@ private fun DeleteCustomAgentTypeDialog(
         onDismissRequest = { if (!deleting) onDismiss() },
         title = { Text("Delete agent type?") },
         text = {
-            Text(
-                if (computerName != null) {
-                    CustomAgentTypesCopy.deleteLocal(name, computerName)
-                } else {
-                    "Delete \"$name\"? Saved shortcuts for this agent type will " +
-                        "also be deleted. Running sessions are not affected."
-                },
-            )
+            Text(CustomAgentTypesCopy.deleteLocal(name, computerName))
         },
         confirmButton = {
             PixelTextButton(
@@ -1098,25 +1094,13 @@ private fun ModePickerStep(
                 }
             }
         }
-        if (state.addTypesAgainHint) {
-            item(key = "add_custom_types_again_hint") {
-                HandleRow(handle = null, reserveHandle = true) {
-                    Text(
-                        text = CustomAgentTypesCopy.ADD_AGAIN_HINT,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("add_custom_types_again_hint"),
-                    )
-                }
-            }
-        }
-        // Always enabled — the 20-type cap is not gated client-side (the cached
-        // list can be stale); the editor surfaces the server's 409 inline instead.
+        // The 20-type cap is not gated client-side (the cached list can be
+        // stale); the editor surfaces the server's 409 inline instead.
         item(key = "add_custom_type") {
             HandleRow(handle = null, reserveHandle = true) {
                 Card(
                     onClick = onAddCustomType,
-                    enabled = !submitting,
+                    enabled = !submitting && !state.customTypesNeedUpdate,
                     border = BorderStroke(2.dp, MaterialTheme.pixel.surface2),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1126,10 +1110,10 @@ private fun ModePickerStep(
                         headlineContent = { Text("Add custom agent…") },
                         supportingContent = {
                             Text(
-                                if (state.computerTypes) {
-                                    CustomAgentTypesCopy.ADD_HINT_LOCAL
+                                if (state.customTypesNeedUpdate) {
+                                    CustomAgentTypesCopy.NEED_UPDATE
                                 } else {
-                                    CustomAgentTypesCopy.ADD_HINT_ACCOUNT
+                                    CustomAgentTypesCopy.ADD_HINT
                                 },
                             )
                         },
@@ -1139,7 +1123,7 @@ private fun ModePickerStep(
                                 contentDescription = null,
                             )
                         },
-                        colors = listColorsFor(true),
+                        colors = listColorsFor(!state.customTypesNeedUpdate),
                     )
                 }
             }
@@ -1307,7 +1291,7 @@ private fun ModeChevron() {
 }
 
 /**
- * Mode-picker card for one account-scoped custom agent type. Tap commits the
+ * Mode-picker card for one custom agent type of the computer. Tap commits the
  * mode; long-press opens the Edit/Delete context menu (`ElevatedCard`'s
  * clickable overload has no long-press support, hence `combinedClickable`).
  *

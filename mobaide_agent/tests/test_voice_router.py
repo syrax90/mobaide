@@ -90,7 +90,7 @@ async def headers(voice_app) -> dict[str, str]:
 
 @pytest.fixture
 def relay(voice_app, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
-          mock_app_state):
+          mock_app_state, compatible_settings):
     mock_app_state.voice = voice_app.state.voice
     mock_app_state.cli_launchers = {}
     mock_app_state.cli_models_warmup = None
@@ -100,6 +100,7 @@ def relay(voice_app, relay_config, mock_session_manager, mock_event_bus, mock_br
         event_bus=mock_event_bus,
         broadcaster=mock_broadcaster,
         app_state=mock_app_state,
+        secure_settings=compatible_settings,
     )
 
 
@@ -449,13 +450,14 @@ class TestConnectSnapshots:
     async def test_relay_snapshot_publishes_voice_changed(
         self, tmp_path, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
         mock_app_state,
+        compatible_settings,
     ):
         voice = VoiceService(voice_dir=tmp_path / "voice", fake=True)
         mock_app_state.voice = voice
         mock_session_manager.list_sessions = MagicMock(return_value=[])
         client = RelayClient(
             config=relay_config, session_manager=mock_session_manager, event_bus=mock_event_bus,
-            broadcaster=mock_broadcaster, app_state=mock_app_state,
+            broadcaster=mock_broadcaster, app_state=mock_app_state, secure_settings=compatible_settings,
         )
 
         await client._handle_control(json.dumps({"type": "request_events_snapshot"}).encode(), AsyncMock())
@@ -467,6 +469,7 @@ class TestConnectSnapshots:
     async def test_failing_voice_status_does_not_abort_the_relay_snapshot(
         self, tmp_path, relay_config, mock_session_manager, mock_event_bus, mock_broadcaster,
         mock_app_state,
+        compatible_settings,
     ):
         class _BrokenVoice(VoiceService):
             def status(self):
@@ -476,7 +479,7 @@ class TestConnectSnapshots:
         mock_session_manager.list_sessions = MagicMock(return_value=[])
         client = RelayClient(
             config=relay_config, session_manager=mock_session_manager, event_bus=mock_event_bus,
-            broadcaster=mock_broadcaster, app_state=mock_app_state,
+            broadcaster=mock_broadcaster, app_state=mock_app_state, secure_settings=compatible_settings,
         )
         ws = AsyncMock()
 
@@ -533,11 +536,11 @@ class TestRelayVoiceDispatchIsOffTheReader:
 
     @pytest.fixture
     async def tunnel(self, slow_voice, relay_config, mock_session_manager, mock_event_bus,
-                     mock_broadcaster, mock_app_state):
+                     mock_broadcaster, mock_app_state, compatible_settings):
         mock_app_state.voice = slow_voice
         client = RelayClient(
             config=relay_config, session_manager=mock_session_manager, event_bus=mock_event_bus,
-            broadcaster=mock_broadcaster, app_state=mock_app_state,
+            broadcaster=mock_broadcaster, app_state=mock_app_state, secure_settings=compatible_settings,
         )
         ws = AsyncMock()
         client._ws = ws

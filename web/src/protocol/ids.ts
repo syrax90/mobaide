@@ -3,8 +3,7 @@
  *
  * An ID is a value. It is checked where it enters, percent-encoded where it
  * goes into a path, and never read back out of a URL to decide anything. A
- * route that does not have exactly the expected shape is refused: it never
- * falls through to a plaintext path.
+ * route that does not have exactly the expected shape is refused.
  */
 
 const AGENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;

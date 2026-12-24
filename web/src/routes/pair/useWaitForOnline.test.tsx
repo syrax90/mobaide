@@ -40,7 +40,6 @@ const agent = (online: boolean): Agent => ({
   lastSeenAt: null,
   agentVersion: null,
   agentProtocolVersion: null,
-  supportsUninstall: false,
   supportsDeviceOrders: false,
   strictMode: false,
 });

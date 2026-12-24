@@ -159,7 +159,7 @@ describe('enrolDevice', () => {
 
     expect(await result).toEqual({ kind: 'failed', reason });
     expect(await store.pinnedAgentKey(USER, AGENT)).toBeNull();
-    expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'plaintext' });
+    expect(await resolveAgentSecurity(AGENT)).toEqual({ mode: 'blocked', reason: 'notEnrolled' });
   });
 
   it('pins nothing when nobody proved the key of the code', async () => {

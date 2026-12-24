@@ -9,12 +9,9 @@ Subcommands:
                          applies the same or an older signed version.
 * ``pair-qr``          — initiate a QR pairing nonce, render the QR to the
                          terminal, and (with ``--wait``) block until the
-                         mobile app claims it. Replaces the legacy
-                         ``pair --id ... --token ...`` flow.
-* ``pair <code>``      — redeem a short pairing code minted in the Mobaide
-                         app and wait for the account holder to confirm
-                         this host. The direction that survives an air gap:
-                         nothing has to be copied *off* this machine.
+                         mobile app claims it.
+* ``pair``             — removed: pairing with a typed code carried no key of
+                         this computer. Only points to ``show-qr``.
 * ``show-trust-fp``    — print the fingerprint of the pinned relay signing
                          key, for comparing against what the app shows.
 * ``show-qr``          — re-render the most-recent pending QR (or initiate
@@ -22,8 +19,15 @@ Subcommands:
                          operators who lost the install-time render.
 * ``re-pair``          — tear down the running agent, blank credentials in
                          ``.env``, and start a fresh ``pair-qr`` cycle.
-                         Used when re-pairing to a different mobile account
-                         or rotating an agent's relay credentials.
+                         Rotates the relay credentials; ``--fresh`` also
+                         forgets the agent ID, to pair with a different
+                         account.
+* ``devices``, ``key``, ``mode``
+                       — the devices that may use this computer, its secure
+                         channel key, and strict mode (see
+                         ``mobaide.secure_channel.cli``).
+* ``uninstall``        — remove the agent from this computer (see
+                         ``mobaide.agent.uninstall_cli``).
 * ``voice``            — ``status | install | remove | benchmark`` for the
                          opt-in on-PC speech-to-text (see ``mobaide.voice.cli``).
 * ``--version``        — print ``__version__`` and exit.
@@ -40,8 +44,6 @@ import subprocess
 import sys
 import time
 import urllib.error as urllib_error
-from dataclasses import replace
-from datetime import datetime
 from pathlib import Path
 
 import uvicorn
@@ -57,8 +59,6 @@ _LOCAL_HEALTH_TIMEOUT_S = 3.0
 # Matches install.ps1 / install.sh's wait for the service's pending file.
 _SERVICE_PENDING_TIMEOUT_S = 60.0
 _SERVICE_PENDING_POLL_S = 0.5
-# Longest wait before the one retry of a throttled device-code approval.
-_ACCEPT_RETRY_MAX_WAIT_S = 10.0
 
 # The install scripts carry the release public key and write it on every run.
 _TRUST_KEY_REPAIR_HINT = "Run the Mobaide installer again to restore it."
@@ -135,45 +135,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Skip the best-effort service restart after a successful claim.",
     )
 
-    pair = sub.add_parser(
-        "pair",
-        help=(
-            "Redeem a pairing code shown in the Mobaide app and wait for "
-            "the account holder to confirm this machine."
-        ),
-    )
-    pair.add_argument(
-        "code",
-        help="The code the app displayed, e.g. WDJB-MJHT (case-insensitive).",
-    )
-    pair.add_argument(
-        "--yes",
-        action="store_true",
-        help=(
-            "Skip the interactive 'pair this machine to <account>?' prompt. "
-            "Required when stdin is not a terminal. Only pass this when the "
-            "code came from your own Mobaide account: pairing hands whoever "
-            "owns that account shell sessions on this machine."
-        ),
-    )
-    pair.add_argument(
-        "--force",
-        action="store_true",
-        help=(
-            "Pair even though this host already has relay credentials. "
-            "Without it an already-paired agent refuses, so a code sent by "
-            "someone else cannot silently move a working host."
-        ),
-    )
-    pair.add_argument(
-        "--prefix",
-        help="Override install prefix (default: install_paths.default_prefix()).",
-    )
-    pair.add_argument(
-        "--no-restart",
-        action="store_true",
-        help="Skip the best-effort service restart after a successful pairing.",
-    )
+    # Every argument that the removed verb took is still accepted, and ignored.
+    pair = sub.add_parser("pair", help="Removed. Use 'mobaide-agent show-qr'.")
+    pair.add_argument("code", nargs="?", help=argparse.SUPPRESS)
+    for flag in ("--yes", "--force", "--no-restart"):
+        pair.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
+    pair.add_argument("--prefix", help=argparse.SUPPRESS)
 
     show_trust_fp = sub.add_parser(
         "show-trust-fp",
@@ -226,7 +193,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--fresh",
         action="store_true",
         help=(
-            "Forget RELAY_AGENT_ID too (not just the token) so the next claim "
+            "Forget RELAY_AGENT_ID and the enrolled devices too (not just the "
+            "token) so the next claim "
             "registers a brand-new agent instead of re-registering the old "
             "one. Use this when pairing fails with HTTP 404 'Re-pair target "
             "agent does not exist' — the old agent_id is gone server-side "
@@ -244,6 +212,20 @@ def _build_parser() -> argparse.ArgumentParser:
     from mobaide.secure_channel.cli import add_parsers as add_secure_channel_parsers
 
     add_secure_channel_parsers(sub)
+    uninstall = sub.add_parser(
+        "uninstall",
+        help=(
+            "Remove the Mobaide agent from this computer: end its sessions, "
+            "stop its service, and delete its files."
+        ),
+    )
+    uninstall.add_argument(
+        "--prefix",
+        help="Override install prefix (default: install_paths.default_prefix()).",
+    )
+    uninstall.add_argument(
+        "--yes", action="store_true", help="Do not ask for confirmation."
+    )
     voice = sub.add_parser(
         "voice",
         help="Manage on-PC voice input (speech-to-text): status, install, remove, benchmark.",
@@ -350,6 +332,10 @@ def _dispatch(
         from mobaide.voice.cli import run as run_voice
 
         return run_voice(args)
+    if command == "uninstall":
+        from mobaide.agent.uninstall_cli import run as run_uninstall
+
+        return run_uninstall(args, stop_windows_agent=_stop_windows_agent)
     if command in ("devices", "key", "mode"):
         from mobaide.secure_channel.cli import run as run_secure_channel
 
@@ -362,6 +348,12 @@ def _secure_channel_dir(args: argparse.Namespace) -> Path:
     from mobaide.secure_channel.cli import directory_for
 
     return directory_for(args)
+
+
+def _browsers_refused(args: argparse.Namespace) -> bool:
+    from mobaide.secure_channel.store import SecureSettings
+
+    return SecureSettings(_secure_channel_dir(args)).refuse_browsers
 
 
 def _report_permission_denied(
@@ -626,6 +618,7 @@ def _run_pair_qr(args: argparse.Namespace) -> int:
         5   trust-key fingerprint mismatch with the relay's current key.
         6   pairing WebSocket failed (signature, transport, TTL).
         7   no relay pairing key known; no QR was shown.
+        8   the secure channel keys of this computer are not usable.
     """
     from mobaide.agent._env_writer import (
         env_path_for_prefix,
@@ -641,6 +634,7 @@ def _run_pair_qr(args: argparse.Namespace) -> int:
         write_credentials_to_env,
     )
     from mobaide.agent.pairing_qr import (
+        PairingKeysUnusable,
         compute_trust_key_fp,
         load_pending_pairing,
         pairing_display_payload,
@@ -651,6 +645,7 @@ def _run_pair_qr(args: argparse.Namespace) -> int:
         write_pairing_hints,
     )
     from mobaide.agent.pairing_ws import PairingWsClient, PairingWsError
+    from mobaide.agent.unlink import allow_pairing
     from mobaide.agent.updater import InstallLayout
 
     prefix = Path(args.prefix) if args.prefix else default_prefix()
@@ -672,6 +667,7 @@ def _run_pair_qr(args: argparse.Namespace) -> int:
         )
         return 2
     current_agent_id = env_kv.get("RELAY_AGENT_ID", "").strip() or None
+    allow_pairing(prefix)
 
     pinned_pub_key = read_trust_public_key(layout)
     if not pinned_pub_key:
@@ -723,14 +719,18 @@ def _run_pair_qr(args: argparse.Namespace) -> int:
             return 3
         save_pending_pairing(layout, pending)
 
+    try:
+        shown_payload = pairing_display_payload(
+            pending.qr_payload, secure_dir=_secure_channel_dir(args)
+        )
+    except PairingKeysUnusable as exc:
+        sys.stderr.write(f"mobaide-agent pair-qr: {exc}\n")
+        return 8
     sys.stdout.write(
         "[mobaide-agent] Pairing QR — scan from the Mobaide mobile app:\n"
     )
-    shown_payload = pairing_display_payload(
-        pending.qr_payload, prefix=prefix, secure_dir=_secure_channel_dir(args)
-    )
     render_qr_to_terminal(shown_payload)
-    write_pairing_hints(shown_payload)
+    write_pairing_hints(shown_payload, browsers_refused=_browsers_refused(args))
     sys.stdout.write(
         f"[mobaide-agent] Pairing nonce expires at {pending.expires_at}\n"
     )
@@ -793,321 +793,16 @@ def _pairing_keys(layout, relay_server_url: str) -> tuple[str, ...]:
     return pairing_verification_keys(layout)
 
 
-def _confirm_device_pairing(account_hint: str, hostname: str) -> bool:
-    """Ask the operator whether to hand this machine to ``account_hint``.
-
-    This prompt is the reversed flow's primary safeguard, not a courtesy.
-    Because the *browser* mints the code, a confirmation shown only in the
-    browser is answered by whoever minted it — so an attacker who talks
-    someone into running this command with the attacker's code would be
-    confirming their own request while the victim's machine becomes an
-    agent they own. The account name has to be read here, on the terminal
-    of the machine being given away.
-    """
-    sys.stdout.write(
-        f"\n[mobaide-agent] Pair '{hostname}' with Mobaide account "
-        f"{account_hint}?\n"
-        "[mobaide-agent] That account will be able to open terminal "
-        "sessions on this machine.\n"
-        "[mobaide-agent] If you did not just request this code in your own "
-        "Mobaide app, answer no.\n"
-    )
-    try:
-        answer = input("[mobaide-agent] Pair this machine? [y/N] ")
-    except EOFError:
-        return False
-    return answer.strip().lower() in ("y", "yes")
-
-
-def _strict_secure_mode(args: argparse.Namespace) -> bool:
-    """Whether the secure channel settings put this agent in strict mode.
-
-    Decision D10: strict mode refuses device-code pairing.
-    """
-    from mobaide.secure_channel.cli import directory_for
-    from mobaide.secure_channel.store import SecureSettings
-
-    return SecureSettings(directory_for(args)).strict_mode
-
-
 def _run_pair(args: argparse.Namespace) -> int:
-    """Redeem a device code and wait for the account holder's confirmation.
-
-    Returns:
-        0   paired.
-        2   ``.env`` missing or RELAY_SERVER_URL unset.
-        3   network error talking to the central server, or the relay
-            throttled the approval twice; the redemption stays on file.
-        4   trust key not pinned (run the installer again).
-        5   trust-key fingerprint mismatch with the relay's current key.
-        6   pairing WebSocket failed (signature, transport, TTL); the
-            redemption stays on file so a re-run can reconnect to it.
-        7   no relay pairing key known; stopped before the redeem and the
-            approval.
-        8   the relay refused the code (unknown, expired, already used).
-        9   refused locally: already paired, or the operator declined.
-    """
-    from mobaide.agent._env_writer import (
-        env_path_for_prefix,
-        parse_env_file,
+    """The removed way to pair. Kept so that an old instruction, a script or a
+    habit gets an answer instead of an argparse error."""
+    sys.stderr.write(
+        "mobaide-agent pair: pairing with a typed code is removed. Nothing was "
+        "paired. Run 'mobaide-agent show-qr' on this computer: it shows a QR "
+        "code and a pairing link. Scan the code with the Mobaide app. If it "
+        "cannot scan, copy the link and paste it into the app.\n"
     )
-    from mobaide.agent.install_paths import (
-        default_prefix,
-        read_trust_public_key,
-    )
-    from mobaide.agent.pairing_monitor import (
-        DeviceCodeRejected,
-        PairingMonitorError,
-        accept_device_code,
-        redeem_device_code,
-        write_credentials_to_env,
-    )
-    from mobaide.agent.pairing_qr import (
-        PendingDeviceCode,
-        clear_pending_device_code,
-        compute_trust_key_fp,
-        device_code_fingerprint,
-        load_pending_device_code,
-        new_redeemer_id,
-        save_pending_device_code,
-    )
-    from mobaide.agent.pairing_ws import PairingWsClient, PairingWsError
-    from mobaide.agent.updater import InstallLayout
-
-    prefix = Path(args.prefix) if args.prefix else default_prefix()
-    layout = InstallLayout(prefix=prefix)
-
-    env_file = env_path_for_prefix(prefix)
-    if not env_file.exists():
-        sys.stderr.write(
-            f"mobaide-agent pair: {env_file} does not exist.\n"
-            f"Run: python -m mobaide.agent.config init-env\n"
-        )
-        return 2
-    env_kv = parse_env_file(env_file)
-    relay_server_url = env_kv.get("RELAY_SERVER_URL", "").strip()
-    if not relay_server_url:
-        sys.stderr.write(
-            f"mobaide-agent pair: RELAY_SERVER_URL is empty in {env_file}.\n"
-            f"Set it before pairing.\n"
-        )
-        return 2
-    current_agent_id = env_kv.get("RELAY_AGENT_ID", "").strip() or None
-    if (
-        current_agent_id
-        and env_kv.get("RELAY_AGENT_TOKEN", "").strip()
-        and not args.force
-    ):
-        sys.stderr.write(
-            "mobaide-agent pair: this host already has relay credentials. "
-            "Re-pairing it would move it to whichever account issued the "
-            "code. If that is what you want, re-run with --force; to hand "
-            "the host to a different account, run 'mobaide-agent re-pair' "
-            "first.\n"
-        )
-        return 9
-    if _strict_secure_mode(args):
-        sys.stderr.write(
-            "mobaide-agent pair: this computer is in strict mode. A typed "
-            "device code carries no key of this computer, so strict mode "
-            "refuses it. Run 'mobaide-agent show-qr' and scan the code, or "
-            "open its pairing link.\n"
-        )
-        return 9
-
-    # Checked before the redeem, not after: redeeming spends the code, and
-    # a run that could never show the confirmation prompt must not spend it.
-    if not args.yes and not sys.stdin.isatty():
-        sys.stderr.write(
-            "mobaide-agent pair: stdin is not a terminal, so the "
-            "confirmation prompt cannot be shown. Re-run with --yes only "
-            "if the code came from your own Mobaide account.\n"
-        )
-        return 9
-
-    pinned_pub_key = read_trust_public_key(layout)
-    if not pinned_pub_key:
-        sys.stderr.write(
-            f"mobaide-agent pair: trust key not pinned at "
-            f"{layout.trust_public_key}.\n"
-            f"{_TRUST_KEY_REPAIR_HINT}\n"
-        )
-        return 4
-    pinned_fp = compute_trust_key_fp(pinned_pub_key)
-    # Before the redeem: redeeming spends the code.
-    pairing_keys = _pairing_keys(layout, relay_server_url)
-    if not pairing_keys:
-        sys.stderr.write(f"mobaide-agent pair: {_NO_PAIRING_KEY_HINT}\n")
-        return 7
-
-    # Resume a redemption this host already won: the relay hands the nonce
-    # out exactly once, so a run interrupted between redeem and claim can
-    # only continue from the local record.
-    code_fp = device_code_fingerprint(args.code)
-    stored = load_pending_device_code(layout, code_fp)
-    record = stored or PendingDeviceCode(
-        redeemer_id=new_redeemer_id(), code_fp=code_fp
-    )
-    hostname = socket.gethostname()
-    is_repair = bool(current_agent_id)
-
-    if record.pending is None:
-        save_pending_device_code(layout, record)
-        try:
-            pending, account_hint, is_repair = redeem_device_code(
-                relay_server_url,
-                pinned_fp,
-                code=args.code,
-                redeemer_id=record.redeemer_id,
-                hostname=hostname,
-                os_name=platform.system(),
-                current_agent_id=current_agent_id,
-            )
-        except DeviceCodeRejected as exc:
-            sys.stderr.write(f"mobaide-agent pair: {exc}\n")
-            clear_pending_device_code(layout)
-            return 8
-        except PairingMonitorError as exc:
-            sys.stderr.write(f"mobaide-agent pair: {exc}\n")
-            clear_pending_device_code(layout)
-            return 5
-        except (urllib_error.URLError, OSError) as exc:
-            sys.stderr.write(
-                f"mobaide-agent pair: cannot reach central server: {exc}\n"
-            )
-            return 3
-
-        if pending is None:
-            sys.stderr.write(
-                "mobaide-agent pair: this code was already redeemed from "
-                "this machine, and the pairing nonce is not recoverable. "
-                "Request a new code in the Mobaide app and run this "
-                "command again.\n"
-            )
-            clear_pending_device_code(layout)
-            return 8
-
-        # Persisted before the prompt, not after: the prompt blocks on human
-        # input, and a Ctrl-C or a dropped SSH session there would otherwise
-        # leave a code the relay has already spent with no local nonce to
-        # resume from. ``confirmed`` stays false, so the resume below still
-        # has to ask.
-        record = replace(record, pending=pending, account_hint=account_hint)
-        save_pending_device_code(layout, record)
-    else:
-        sys.stdout.write(
-            "[mobaide-agent] Resuming the pairing request this machine "
-            "already started.\n"
-        )
-
-    # Runs on every path, including a resume. This prompt is the reversed
-    # flow's primary control, so an interrupted run must not be able to slip
-    # past it by coming back with a nonce already on disk.
-    if not record.confirmed:
-        account_hint = record.account_hint or "an unknown account"
-        if not args.yes and not _confirm_device_pairing(account_hint, hostname):
-            sys.stderr.write(
-                "mobaide-agent pair: declined. The code has been used up "
-                "and cannot be redeemed again.\n"
-            )
-            clear_pending_device_code(layout)
-            return 9
-        if args.yes:
-            sys.stdout.write(
-                f"[mobaide-agent] Pairing '{hostname}' with Mobaide account "
-                f"{account_hint} (--yes).\n"
-            )
-        record = replace(record, confirmed=True)
-        save_pending_device_code(layout, record)
-
-    # Sent on every path that gets past the prompt, resume included, and
-    # before the wait: until the relay has it the request still polls as
-    # pending, so the account holder's confirm button does not exist and
-    # nothing can be registered or rotated behind this operator's back.
-    resume_cmd = f"mobaide-agent pair {args.code}" + (" --yes" if args.yes else "")
-    # The relay throttles redeem and accept per address with one bucket, so an
-    # accept right after the redeem (--yes) is refused once with a short wait.
-    try:
-        try:
-            accept_device_code(
-                relay_server_url, code=args.code, redeemer_id=record.redeemer_id
-            )
-        except DeviceCodeRejected as exc:
-            if exc.status != 429:
-                raise
-            time.sleep(min(_ACCEPT_RETRY_MAX_WAIT_S, exc.retry_after or 1.0))
-            accept_device_code(
-                relay_server_url, code=args.code, redeemer_id=record.redeemer_id
-            )
-    except DeviceCodeRejected as exc:
-        if exc.status == 429:
-            sys.stderr.write(
-                f"mobaide-agent pair: {exc}\n"
-                f"mobaide-agent pair: the approval was not recorded. Re-run "
-                f"'{resume_cmd}' to resume — it will not ask again.\n"
-            )
-            return 3
-        sys.stderr.write(f"mobaide-agent pair: {exc}\n")
-        clear_pending_device_code(layout)
-        return 8
-    except (urllib_error.URLError, OSError) as exc:
-        sys.stderr.write(
-            f"mobaide-agent pair: cannot reach central server: {exc}\n"
-            f"mobaide-agent pair: the approval was not recorded. Re-run "
-            f"'{resume_cmd}' to resume — it will not ask again.\n"
-        )
-        return 3
-
-    if is_repair:
-        sys.stdout.write(
-            "[mobaide-agent] Re-pairing the existing agent "
-            f"{current_agent_id}.\n"
-        )
-
-    pending = record.pending
-
-    sys.stdout.write(
-        "[mobaide-agent] Waiting for the pairing to be confirmed in the "
-        f"Mobaide app (until {pending.expires_at}). Press Ctrl-C to "
-        "abort.\n"
-    )
-    timeout_s = max(
-        1.0, datetime.fromisoformat(pending.expires_at).timestamp() - time.time()
-    )
-    try:
-        claim = asyncio.run(
-            PairingWsClient().wait_for_claim(
-                ws_url=pending.ws_url,
-                timeout_s=timeout_s,
-                trust_pub_keys_b64=pairing_keys,
-                expected_relay_url=pending.relay_url,
-            )
-        )
-    except PairingWsError as exc:
-        # The record deliberately survives a WebSocket failure. The relay
-        # holds the claimed credentials in ``claimed_token_raw`` for a
-        # reconnect on this same nonce, and the raw nonce exists nowhere
-        # else — clearing it here would turn a dropped connection into a
-        # burnt code, because a re-run would redeem under a fresh
-        # ``redeemer_id`` and be refused. A resume whose nonce has since
-        # expired is dropped by ``load_pending_device_code`` instead.
-        sys.stderr.write(
-            f"mobaide-agent pair: {exc}\n"
-            f"mobaide-agent pair: this redemption is still on file. Re-run "
-            f"'mobaide-agent pair {args.code}' before {pending.expires_at} "
-            "to reconnect and pick up the credentials.\n"
-        )
-        return 6
-
-    asyncio.run(write_credentials_to_env(env_file, claim))
-    clear_pending_device_code(layout)
-    sys.stdout.write(
-        f"[mobaide-agent] Paired as agent_id={claim.agent_id} "
-        f"({claim.agent_friendly_name}).\n"
-    )
-    if args.no_restart:
-        return 0
-    return _try_restart_service(prefix)
+    return 2
 
 
 def _run_show_trust_fp(args: argparse.Namespace) -> int:
@@ -1158,23 +853,27 @@ def _run_show_qr(args: argparse.Namespace) -> int:
     waited for, so this process does not initiate a nonce that the
     service then replaces. An agent that reports it is paired while
     ``.env`` holds no credentials started before they were blanked and
-    would never answer the QR, so nothing is rendered.
+    would never answer the QR, so nothing is rendered. An agent that the relay
+    unlinked waits for this command before it asks for a pairing.
 
     Returns:
         0   rendered, or already paired.
         7   no pending file to render (``--require-pending``, or the
             agent did not publish one in time).
+        8   the secure channel keys of this computer are not usable.
         9   the running agent is still paired with its old credentials.
         Other codes come from the ``pair-qr --print`` fall-through.
     """
     from mobaide.agent._env_writer import env_path_for_prefix, parse_env_file
     from mobaide.agent.install_paths import default_prefix
     from mobaide.agent.pairing_qr import (
+        PairingKeysUnusable,
         load_pending_pairing,
         pairing_display_payload,
         render_qr_to_terminal,
         write_pairing_hints,
     )
+    from mobaide.agent.unlink import allow_pairing
     from mobaide.agent.updater import InstallLayout
 
     prefix = Path(args.prefix) if args.prefix else default_prefix()
@@ -1186,10 +885,12 @@ def _run_show_qr(args: argparse.Namespace) -> int:
             "RELAY_AGENT_TOKEN", ""
         ).strip():
             sys.stdout.write(
-                "[mobaide-agent] Already paired. Run 'mobaide-agent re-pair' "
-                "to re-pair to a different account.\n"
+                "[mobaide-agent] Already paired. To let another device use this "
+                "computer, run 'mobaide-agent devices add'. To pair with a "
+                "different account, run 'mobaide-agent re-pair --fresh'.\n"
             )
             return 0
+    allow_pairing(prefix)
 
     pending = load_pending_pairing(layout)
     require_pending = getattr(args, "require_pending", False)
@@ -1226,15 +927,19 @@ def _run_show_qr(args: argparse.Namespace) -> int:
                 return 7
 
     if pending is not None:
+        try:
+            shown_payload = pairing_display_payload(
+                pending.qr_payload, secure_dir=_secure_channel_dir(args)
+            )
+        except PairingKeysUnusable as exc:
+            sys.stderr.write(f"mobaide-agent show-qr: {exc}\n")
+            return 8
         sys.stdout.write(
             "[mobaide-agent] Pending pairing QR — scan from the Mobaide "
             "mobile app:\n"
         )
-        shown_payload = pairing_display_payload(
-            pending.qr_payload, prefix=prefix, secure_dir=_secure_channel_dir(args)
-        )
         render_qr_to_terminal(shown_payload)
-        write_pairing_hints(shown_payload)
+        write_pairing_hints(shown_payload, browsers_refused=_browsers_refused(args))
         sys.stdout.write(
             f"[mobaide-agent] Pairing nonce expires at "
             f"{pending.expires_at}\n"
@@ -1317,8 +1022,9 @@ def _run_re_pair(args: argparse.Namespace) -> int:
       relay re-registers (rotates the token for) the *existing* agent row.
       Correct only when the agent still exists on the relay.
     * **--fresh (first-pair)** — blanks BOTH ``RELAY_AGENT_ID`` and
-      ``RELAY_AGENT_TOKEN`` so no ``current_agent_id`` is carried and the
-      relay registers a brand-new agent. Use this when the relay no longer
+      ``RELAY_AGENT_TOKEN`` and empties the device list, so no
+      ``current_agent_id`` is carried and the relay registers a brand-new
+      agent. Use this when the relay no longer
       has this agent: the claim 404s with "Re-pair target agent does not
       exist" because the id was removed from the account or the relay DB
       was redeployed. The default mode cannot recover from that — it keeps
@@ -1332,6 +1038,8 @@ def _run_re_pair(args: argparse.Namespace) -> int:
     Returns:
         0   .env rewritten; restart attempted (or skipped per --no-restart).
         2   .env missing.
+        8   the secure channel files are in use or cannot be read; nothing was
+            changed.
     """
     from mobaide.agent._env_writer import (
         blank_relay_credentials,
@@ -1339,7 +1047,9 @@ def _run_re_pair(args: argparse.Namespace) -> int:
     )
     from mobaide.agent.install_paths import default_prefix
     from mobaide.agent.pairing_qr import clear_pending_pairing
+    from mobaide.agent.unlink import allow_pairing
     from mobaide.agent.updater import InstallLayout
+    from mobaide.secure_channel.store import SecureStoreError, forget_devices
 
     prefix = Path(args.prefix) if args.prefix else default_prefix()
     layout = InstallLayout(prefix=prefix)
@@ -1352,13 +1062,21 @@ def _run_re_pair(args: argparse.Namespace) -> int:
         return 2
 
     fresh = getattr(args, "fresh", False)
+    if fresh:
+        try:
+            forget_devices(_secure_channel_dir(args))
+        except SecureStoreError as exc:
+            sys.stderr.write(f"mobaide-agent re-pair: {exc}. Nothing was changed.\n")
+            return 8
     blank_relay_credentials(env_file, clear_agent_id=fresh)
     clear_pending_pairing(layout)
+    allow_pairing(prefix)
     if fresh:
         sys.stdout.write(
             "[mobaide-agent] Blanked RELAY_AGENT_ID and RELAY_AGENT_TOKEN in "
             f"{env_file}; the next pairing claim first-pairs as a brand-new "
-            "agent.\n"
+            "agent. The list of enrolled devices is empty: each device scans a "
+            "code again.\n"
         )
     else:
         sys.stdout.write(
@@ -1517,12 +1235,7 @@ def _restart_windows_scheduled_task(name: str, prefix: Path | None = None) -> in
     from mobaide.agent.install_paths import default_prefix
 
     install = os.path.abspath(prefix if prefix is not None else default_prefix())
-    procs = _windows_processes()
-    try:
-        inside = procs.runs_inside_install(procs.list_processes(), os.getpid(), install)
-    except OSError:
-        inside = False
-    if inside:
+    if _inside_windows_agent(install):
         sys.stdout.write(
             f"[mobaide-agent] Not restarting {name}: this command is running "
             "inside one of the agent's own terminal sessions, and stopping the "
@@ -1530,11 +1243,7 @@ def _restart_windows_scheduled_task(name: str, prefix: Path | None = None) -> in
             "command again from a terminal outside Mobaide.\n"
         )
         return 0
-    _run_with_timeout(
-        ["schtasks.exe", "/End", "/TN", name], timeout=_AGENT_STOP_TIMEOUT_S,
-    )
-    _wait_for_windows_scheduled_task_ready(name)
-    _stop_leftover_windows_agent(install)
+    _end_windows_agent(name, install)
     rc, _, _ = _run_with_timeout(["schtasks.exe", "/Run", "/TN", name])
     if rc == 0:
         sys.stdout.write(f"[mobaide-agent] Restarted {name} Scheduled Task.\n")
@@ -1548,6 +1257,32 @@ def _restart_windows_scheduled_task(name: str, prefix: Path | None = None) -> in
     return 0
 
 
+def _stop_windows_agent(prefix: Path) -> bool:
+    """Stop the agent for good. False when this command runs inside one of its
+    terminal sessions and would end with it."""
+    install = os.path.abspath(prefix)
+    if _inside_windows_agent(install):
+        return False
+    _end_windows_agent("MobaideAgent", install)
+    return True
+
+
+def _inside_windows_agent(install: str) -> bool:
+    procs = _windows_processes()
+    try:
+        return procs.runs_inside_install(procs.list_processes(), os.getpid(), install)
+    except OSError:
+        return False
+
+
+def _end_windows_agent(name: str, install: str) -> None:
+    _run_with_timeout(
+        ["schtasks.exe", "/End", "/TN", name], timeout=_AGENT_STOP_TIMEOUT_S,
+    )
+    _wait_for_windows_scheduled_task_ready(name)
+    _stop_leftover_windows_agent(install)
+
+
 def _windows_processes():
     from mobaide.agent import windows_processes
 
@@ -1557,8 +1292,8 @@ def _windows_processes():
 def _stop_leftover_windows_agent(install: str) -> None:
     """Stop every process still running from ``install`` and wait for it.
 
-    Best-effort: a process that will not stop is reported, and the restart
-    goes ahead.
+    Best-effort: a process that will not stop is reported, and the caller
+    goes on.
     """
     procs = _windows_processes()
     try:
@@ -1577,9 +1312,9 @@ def _stop_leftover_windows_agent(install: str) -> None:
     if remaining:
         ids = ", ".join(str(pid) for pid in remaining)
         sys.stdout.write(
-            f"[mobaide-agent] Could not stop leftover agent process(es) {ids}; "
-            "the restarted agent may fail to start. Stop them from an elevated "
-            f"PowerShell:\n    Stop-Process -Force -Id {ids}\n"
+            f"[mobaide-agent] Could not stop leftover agent process(es) {ids}. "
+            "They keep the agent's port and files in use. Stop them from an "
+            f"elevated PowerShell:\n    Stop-Process -Force -Id {ids}\n"
         )
         return
     sys.stdout.write(

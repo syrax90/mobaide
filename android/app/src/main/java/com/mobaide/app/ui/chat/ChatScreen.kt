@@ -97,6 +97,7 @@ import com.mobaide.app.ui.preview.LocalPreviewLinkHandler
 import com.mobaide.app.ui.preview.PreviewHost
 import com.mobaide.app.ui.preview.PreviewMenuItem
 import com.mobaide.app.ui.preview.PreviewViewModel
+import com.mobaide.app.ui.preview.rememberPreviewState
 import com.mobaide.app.ui.sessions.panel.SessionsDrawer
 import com.mobaide.app.ui.sessions.panel.PanelStopTarget
 import com.mobaide.app.ui.sessions.panel.SessionsPanel
@@ -111,8 +112,9 @@ import com.mobaide.app.ui.terminal.FullScreenInputSheet
 import com.mobaide.app.ui.terminal.SaveTemplateDialog
 import com.mobaide.app.ui.terminal.TemplatesPickerSheet
 import com.mobaide.app.ui.terminal.TerminalOverflowMenu
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.securechannel.reconnectingText
-import com.mobaide.app.ui.securechannel.strictModeBlocks
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.PxDarkRule
 import com.mobaide.app.ui.theme.PxDarkSurface
@@ -151,11 +153,10 @@ fun ChatScreen(
     /** Shown under the reconnect pill while the chat is not live: the steps of a computer that refuses this device. */
     connectionNotice: @Composable () -> Unit = {},
     onOpenAgentSettings: () -> Unit = {},
-    onGetApproval: () -> Unit = {},
     previewViewModel: PreviewViewModel = hiltViewModel(),
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
-    val previewState by previewViewModel.uiState.collectAsStateWithLifecycle()
+    val previewState = rememberPreviewState(previewViewModel)
     val composer by viewModel.composer.collectAsStateWithLifecycle()
     val mentionFiles by viewModel.mentionFiles.collectAsStateWithLifecycle()
     val header by viewModel.header.collectAsStateWithLifecycle()
@@ -212,6 +213,10 @@ fun ChatScreen(
         }
     }
 
+    OnAccessRestored {
+        viewModel.onAccessRestored()
+        voiceViewModel.onAccessRestored()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         viewModel.onScreenVisible()
         previewViewModel.refresh()
@@ -456,10 +461,12 @@ fun ChatScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     val agentName = ui.state.agent?.title ?: header.kindLabel
                     val status = ui.status
+                    val waiting = !ui.loaded ||
+                        ui.items.isEmpty() && (status == ChatStatus.STARTING || status == ChatStatus.LOADING)
                     Box(modifier = Modifier.fillMaxSize().dismissKeyboardOnTap()) {
                         when {
-                            // A refused device never loads: the strict notice says why.
-                            !ui.loaded && strictModeBlocks() -> Unit
+                            // A device without access loads nothing: the notice says why.
+                            waiting && LocalSecureChannelBlock.current != null -> Unit
                             !ui.loaded -> ChatLoadingState("Opening the session…")
                             ui.items.isEmpty() && status == ChatStatus.STARTING ->
                                 ChatLoadingState(if (agentName.isBlank()) "Starting…" else "Starting $agentName…")
@@ -635,7 +642,6 @@ fun ChatScreen(
         state = previewState,
         viewModel = previewViewModel,
         onOpenAgentSettings = onOpenAgentSettings,
-        onGetApproval = onGetApproval,
         onOpenExternalLink = { url -> openExternalLink(context, url) },
     )
     if (showInfo) {
@@ -960,9 +966,9 @@ private fun ChatStartError(
     }
 }
 
-/** Same pill as the terminal's: it floats over the timeline and keeps its place, with [notice] under it. */
+/** Same pill as the terminal's: it floats over the timeline and keeps its place. [notice] replaces it. */
 @Composable
-private fun ReconnectingBanner(pill: Boolean, notice: @Composable () -> Unit) {
+internal fun ReconnectingBanner(pill: Boolean, notice: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -970,7 +976,7 @@ private fun ReconnectingBanner(pill: Boolean, notice: @Composable () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (pill && !strictModeBlocks()) {
+        if (pill && LocalSecureChannelBlock.current == null) {
             Box(
                 modifier = Modifier
                     .background(PxDarkSurface)
@@ -978,7 +984,7 @@ private fun ReconnectingBanner(pill: Boolean, notice: @Composable () -> Unit) {
                     .padding(horizontal = 16.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = reconnectingText().chromeCaps(),
+                    text = "Reconnecting…".chromeCaps(),
                     color = PxDarkText,
                     style = MaterialTheme.typography.labelMedium,
                 )

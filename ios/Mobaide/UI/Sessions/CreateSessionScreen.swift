@@ -72,8 +72,20 @@ private struct CreateSessionContent: View {
     }
 
     var body: some View {
+        wizard.secureChannelGate(container, title: "New Session", closeSheets: closeSheets)
+    }
+
+    private func closeSheets() {
+        workspaceSheet = nil
+        saveTemplateShown = false
+        baseBranchPickerShown = false
+        showContinueSession = false
+        model.typeEditorTarget = nil
+    }
+
+    private var wizard: some View {
         @Bindable var model = model
-        List {
+        return List {
             Group {
                 switch model.step {
                 case .workspaceSelect: workspaceSelectStep
@@ -182,7 +194,7 @@ private struct CreateSessionContent: View {
             CustomAgentTypeEditorSheet(
                 model: model,
                 target: target.type,
-                savedOn: model.typesAreLocal ? computerName : nil
+                computerName: computerName
             )
         }
         // The pick runs after the sheet is gone, so the push it may cause
@@ -211,11 +223,7 @@ private struct CreateSessionContent: View {
             }
             Button("Cancel", role: .cancel) { model.typeDeleteTarget = nil }
         } message: { type in
-            if model.typesAreLocal {
-                Text(CustomAgentTypesCopy.deleteLocal(type.name, computer: computerName))
-            } else {
-                Text("Delete \"\(type.name)\"? Saved shortcuts for this agent type will also be deleted. Running sessions are not affected.")
-            }
+            Text(CustomAgentTypesCopy.deleteLocal(type.name, computer: computerName))
         }
         .onChange(of: model.error) { _, newValue in
             if let newValue {
@@ -456,26 +464,22 @@ private struct CreateSessionContent: View {
             .onMove { source, destination in
                 model.moveModes(fromOffsets: source, toOffset: destination)
             }
-            if model.showsCustomTypesMovedHint {
-                Text(CustomAgentTypesCopy.movedHint)
-                    .font(.caption)
-                    .foregroundStyle(colors.textMuted)
-                    .accessibilityIdentifier("custom_types_moved_hint")
-            }
             Button {
-                // Always enabled — the 20-type cap is not gated client-side
-                // (the cached list can be stale); the editor surfaces the
-                // server's 409 inline instead.
+                // The 20-type cap is not gated client-side (the cached list
+                // can be stale); the editor surfaces the server's 409 inline
+                // instead.
                 model.startCreateType()
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Label("Add custom agent…", systemImage: "plus")
-                        .foregroundStyle(colors.accent)
-                    Text(model.typesAreLocal ? CustomAgentTypesCopy.addHintLocal : CustomAgentTypesCopy.addHintAccount)
+                        .foregroundStyle(model.customTypesNeedUpdate ? colors.gray : colors.accent)
+                    Text(model.customTypesNeedUpdate ? CustomAgentTypesCopy.needsUpdate : CustomAgentTypesCopy.addHint)
                         .font(.caption)
-                        .foregroundStyle(colors.textMuted)
+                        .foregroundStyle(model.customTypesNeedUpdate ? colors.warning : colors.textMuted)
                 }
             }
+            .disabled(model.customTypesNeedUpdate)
+            .accessibilityIdentifier("add_custom_type")
         } header: {
             // The step before is skipped when the wizard opens on a chosen
             // workspace, so this step names it.
@@ -534,7 +538,7 @@ private struct CreateSessionContent: View {
             .foregroundStyle(colors.gray)
     }
 
-    /// Mode card for one account-scoped custom agent type. Tap selects the
+    /// Mode card for one custom agent type of the computer. Tap selects the
     /// mode; the context menu carries Edit/Delete (iOS affordance for
     /// Android's long-press menu). Never `.disabled` — a disabled row would
     /// also swallow the context menu (the `SavedShortcutKeyButton` rule), and

@@ -228,6 +228,11 @@
             "default": false,
             "title": "Supports Uninstall",
             "type": "boolean"
+          },
+          "supports_uninstall_order": {
+            "default": false,
+            "title": "Supports Uninstall Order",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1632,7 +1637,7 @@
         "type": "object"
       },
       "PairingInitiateResponse": {
-        "description": "Server's reply to ``POST /api/pairing/initiate``.\n\n``qr_payload`` is the canonical ``MOBA1|...`` text the agent renders.\n``trust_key_fp`` is the SHA-256 fingerprint of the server's manifest\nsigning public key \u2014 the agent cross-checks this against its own\npinned key before trusting the flow. The pairing WS URL is *not*\nreturned: the agent derives it locally from ``RELAY_SERVER_URL`` +\n``nonce`` so a deployment-skewed server cannot hand back a buggy\nscheme (``https://...``) that the websockets client would reject.",
+        "description": "Server's reply to ``POST /api/pairing/initiate``.\n\n``qr_payload`` is the ``MOBA1|...`` text from which the agent makes the\n``MOBA2|...`` code that it shows.\n``trust_key_fp`` is the SHA-256 fingerprint of the server's manifest\nsigning public key \u2014 the agent cross-checks this against its own\npinned key before trusting the flow. The pairing WS URL is *not*\nreturned: the agent derives it locally from ``RELAY_SERVER_URL`` +\n``nonce`` so a deployment-skewed server cannot hand back a buggy\nscheme (``https://...``) that the websockets client would reject.",
         "properties": {
           "expires_at": {
             "title": "Expires At",
@@ -2563,13 +2568,13 @@
             }
           },
           {
-            "description": "Also make the agent uninstall itself from its host: at once when online, otherwise on its next connect within 30 days.",
+            "description": "Only for an agent of protocol version 8: also make the agent uninstall itself from its host, at once when online, otherwise on its next connect within 30 days. A newer agent only leaves the account, with or without this option.",
             "in": "query",
             "name": "uninstall",
             "required": false,
             "schema": {
               "default": false,
-              "description": "Also make the agent uninstall itself from its host: at once when online, otherwise on its next connect within 30 days.",
+              "description": "Only for an agent of protocol version 8: also make the agent uninstall itself from its host, at once when online, otherwise on its next connect within 30 days. A newer agent only leaves the account, with or without this option.",
               "title": "Uninstall",
               "type": "boolean"
             }

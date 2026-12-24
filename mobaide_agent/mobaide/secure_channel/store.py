@@ -1,6 +1,6 @@
 """What the agent keeps on disk for the secure channel.
 
-Three owner-only files in ``<state prefix>/secure_channel/``, outside the
+Owner-only files in ``<state prefix>/secure_channel/``, outside the
 release folders, so an update and a reinstall keep them and an uninstall
 deletes them:
 
@@ -11,7 +11,7 @@ deletes them:
 * ``pairing_secrets.json`` — the hash and the expiry of each pairing secret
   that a QR on this computer showed. Never the secret itself.
 * ``settings.json`` — the browser setting and the agent mode. A key
-  replacement keeps it.
+  replacement keeps it. Only the command at the computer writes "compatible".
 
 The running agent and the commands at the computer are different processes.
 They share these files: every change takes a file lock and writes atomically,
@@ -213,6 +213,28 @@ def replace_agent_key(directory: Path) -> KeyPair:
         _write_private(directory / DEVICES_FILE, {"devices": []})
         _write_private(directory / PAIRING_SECRETS_FILE, {"secrets": []})
         return key
+
+
+def forget_devices(directory: Path) -> None:
+    """Remove every device and every open pairing code, for an agent that gets a
+    new agent ID.
+
+    The agent key stays, so each device leaves a removal record, as after a
+    single removal: an approval from before cannot enrol it again.
+    """
+    with _locked(directory):
+        try:
+            records, removals = _device_file(directory)
+        except SecureStoreError as exc:
+            if isinstance(exc.__cause__, OSError):
+                raise
+            records, removals = {}, []
+        removals.extend(
+            RemovalRecord(removed_at=_removal_time(None, record), device_key=key)
+            for key, record in records.items()
+        )
+        _write_devices(directory, [], _kept_removals(removals, int(time.time())))
+        _write_private(directory / PAIRING_SECRETS_FILE, {"secrets": []})
 
 
 @dataclass(frozen=True)
@@ -603,7 +625,8 @@ class SecureSettings:
     """The agent settings of the secure channel, read again when another
     process changed them.
 
-    A file that cannot be read gives the safe values: browsers refused and
+    Strict mode is the default: only a stored "compatible" turns it off. A
+    file that cannot be read gives the safe values: browsers refused and
     strict mode, so a damaged file never opens a door.
     """
 
@@ -635,7 +658,22 @@ class SecureSettings:
 
     @property
     def strict_mode(self) -> bool:
-        return self._refresh().get("mode", MODE_COMPATIBLE) != MODE_COMPATIBLE
+        return self._refresh().get("mode", MODE_STRICT) != MODE_COMPATIBLE
+
+    def store_default_mode(self) -> None:
+        """Write strict mode when the file names no mode.
+
+        An agent from before protocol version 9 takes a missing mode for
+        compatible mode, so the default must be on disk before a rollback can
+        start such an agent. A damaged file stays as it is: every version
+        reads it as strict mode.
+        """
+        path = self._directory / SETTINGS_FILE
+        with _locked(self._directory):
+            raw = _read_json(path, missing=_NO_FILE)
+            values = {} if raw is _NO_FILE else raw
+            if isinstance(values, dict) and "mode" not in values:
+                _write_private(path, {**values, "mode": MODE_STRICT})
 
     def set_refuse_browsers(self, refuse: bool) -> bool:
         return self._update({"refuse_browsers": bool(refuse)})

@@ -3,18 +3,14 @@ import Observation
 
 /// The prompt of a device with no key for some computers of the account
 /// (PROTOCOL.md, "Secure channel client rules"). It names each candidate once
-/// per account and protects nothing. A candidate has no pin on this device,
-/// can use the secure channel or is strict, has no ticket or approval wait,
-/// and was not named before. A store that cannot be read or written shows no
-/// prompt, so a failed write never prompts in a loop.
+/// per account. A store that cannot be read or written shows no prompt, so a
+/// failed write never prompts in a loop.
 @MainActor
 @Observable
 final class EnrolmentPrompt {
     struct Candidate: Equatable, Sendable, Identifiable {
         let agentId: String
         let name: String
-        /// The computer refuses this device: strict mode.
-        let strict: Bool
         var id: String { agentId }
     }
 
@@ -97,32 +93,22 @@ final class EnrolmentPrompt {
             guard seen.insert(agentId).inserted,
                   status.approvalTickets[agentId] == nil,
                   status.approvalMarks[agentId] == nil,
-                  !account.asked.contains(agentId)
+                  !account.asked.contains(agentId),
+                  // A computer that never told its version cannot take a
+                  // device yet: it is named when it does.
+                  agent.canUseSecureChannel,
+                  status.state(of: agent) == .notEnrolled
             else { return nil }
-            let strict: Bool
-            switch status.state(of: agent) {
-            case .encryptedOnly:
-                strict = true
-            case .notEncrypted, .updateComputer:
-                // The hint of the status comes from this list: the entry says strict mode also before it arrives.
-                strict = agent.strict_mode
-                guard strict || agent.canUseSecureChannel else { return nil }
-            default:
-                return nil
-            }
-            return Candidate(agentId: agentId, name: agent.name, strict: strict)
+            return Candidate(agentId: agentId, name: agent.name)
         }
     }
 
-    /// The computers of the open prompt, each in its group of now: a mode
-    /// change while the prompt is open moves the computer to the other group.
+    /// The computers of the open prompt. One that is no candidate any more, for
+    /// example removed from the account, leaves the prompt.
     var shownCandidates: [Candidate] {
         guard let shown else { return [] }
-        let current = Dictionary(candidates.map { ($0.agentId, $0.strict) }, uniquingKeysWith: { first, _ in first })
-        return shown.candidates.map { candidate in
-            guard let strict = current[candidate.agentId], strict != candidate.strict else { return candidate }
-            return Candidate(agentId: candidate.agentId, name: candidate.name, strict: strict)
-        }
+        let current = Set(candidates.map(\.agentId))
+        return shown.candidates.filter { current.contains($0.agentId) }
     }
 
     /// A home screen is on top and shows nothing of its own: the prompt opens

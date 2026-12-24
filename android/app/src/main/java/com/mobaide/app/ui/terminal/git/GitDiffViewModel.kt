@@ -81,6 +81,7 @@ class GitDiffViewModel @Inject constructor(
 
     fun refresh() {
         reloads.update { it + 1 }
+        loadCapabilities()
     }
 
     fun holdWatch() = foregroundSessionTracker.holdWatch(sessionId)

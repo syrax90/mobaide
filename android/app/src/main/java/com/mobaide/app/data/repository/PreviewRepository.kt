@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * [state] holds the grants, `enabled` and `reason`: `previews.changed` keeps it
  * fresh, and leaving the connected state clears it. The grant calls are agent
- * calls (the request channel on an enrolled device); the launch call is the relay's own.
+ * calls (the request channel); the launch call is the relay's own.
  */
 class PreviewRepository(
     private val restApi: RestApi,

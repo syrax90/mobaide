@@ -32,8 +32,7 @@ final class CreateSessionModel {
         case pi
         case autoScan
         case shell
-        /// A custom agent type of the account, or of a computer that keeps its
-        /// own list, identified by its 12-hex id
+        /// A custom agent type of the connected computer, identified by its 12-hex id
         /// (the wire kind is `custom_<id>`). Holding only the id keeps the
         /// selection valid across renames and lets a remotely-deleted type
         /// surface the 404 at launch instead of silently falling back
@@ -156,13 +155,8 @@ final class CreateSessionModel {
     /// a single boolean guard would silently drop that confirmed destructive
     /// action. A repeat confirm of the same type stays a no-op.
     private(set) var deletesInFlightTypeIds: Set<String> = []
-    /// The connected computer keeps its own custom agent types: the cards,
-    /// the editor and the launch use its list, not the account list.
-    private(set) var typesAreLocal = false
-    /// The account list of the relay has types. With an empty list on a
-    /// computer that keeps its own, the picker says to add them again.
-    private(set) var accountHasCustomTypes = false
-    var showsCustomTypesMovedHint: Bool { typesAreLocal && customTypes.isEmpty && accountHasCustomTypes }
+    /// The Mobaide on the connected computer is too old to keep custom agent types.
+    private(set) var customTypesNeedUpdate = false
 
     private(set) var claudeAvailable: Bool?
     private(set) var codexAvailable: Bool?
@@ -434,8 +428,6 @@ final class CreateSessionModel {
         self.autoScanSetup = AutoScanSetupModel(agentAPI: agentAPI)
         self.autoScanTipsHidden = preferencesStore.isAutoScanTipsHidden()
         self.customTypes = customAgentTypesRepository.currentTypes
-        self.typesAreLocal = customAgentTypesRepository.isAgentLocal
-        self.accountHasCustomTypes = !customAgentTypesRepository.accountTypes.isEmpty
         self.modeOrder = customAgentTypesRepository.currentModeOrder
         self.activeScans = autoScanRepository.currentScans
         applyPrefill()
@@ -649,8 +641,7 @@ final class CreateSessionModel {
         case .autoScan: return autoScanEnabled || runningScan != nil
         case .shell: return true
         // No CLI probe for custom types — the agent runs the command of its own
-        // list, or the one the relay resolves; a launch failure surfaces from
-        // the agent instead.
+        // list, and a launch failure surfaces from the agent instead.
         case .custom: return true
         }
     }
@@ -903,10 +894,9 @@ final class CreateSessionModel {
             return
         }
         autoScanSetup.applyProbe(version)
-        Task { [weak self, customAgentTypesRepository] in
+        customTypesNeedUpdate = !version.customAgentTypesLocal
+        Task { [customAgentTypesRepository] in
             await customAgentTypesRepository.applyAgentCapability(version)
-            self?.typesAreLocal = customAgentTypesRepository.isAgentLocal
-            self?.accountHasCustomTypes = !customAgentTypesRepository.accountTypes.isEmpty
         }
         worktreeBaseSupported = version.gitCapability("worktree_base")
         claudeAvailable = version.cliAvailable("claude")
@@ -990,21 +980,12 @@ final class CreateSessionModel {
     func observeCustomTypes() async {
         for await types in customAgentTypesRepository.types() {
             customTypes = types
-            typesAreLocal = customAgentTypesRepository.isAgentLocal
-            accountHasCustomTypes = !customAgentTypesRepository.accountTypes.isEmpty
         }
     }
 
-    /// Best-effort cold-start seed (the bus reconcile owns steady-state): the
-    /// list of a computer that keeps its own, else the account list.
+    /// Best-effort: the computer's events own the steady state.
     func refreshCustomTypes() async {
-        if customAgentTypesRepository.isAgentLocal {
-            try? await customAgentTypesRepository.refreshAgentTypes()
-        } else {
-            try? await customAgentTypesRepository.refreshCustomTypes()
-        }
-        typesAreLocal = customAgentTypesRepository.isAgentLocal
-        accountHasCustomTypes = !customAgentTypesRepository.accountTypes.isEmpty
+        try? await customAgentTypesRepository.refreshAgentTypes()
     }
 
     // MARK: - Reorder
@@ -1452,25 +1433,15 @@ final class CreateSessionModel {
         } catch let apiError as APIError where Self.chatUnavailableDetail(apiError.errorBody) != nil {
             submitting = false
             self.error = Self.chatUnavailableMessage(Self.chatUnavailableDetail(apiError.errorBody))
-        } catch let apiError as APIError where Self.isAgentUpdateRequired(apiError.errorBody) {
-            // Relay-side gate: the agent's live tunnel negotiated a protocol
-            // too old to launch custom agent types.
-            submitting = false
-            self.error = "Update your agent to launch custom agent types"
         } catch let apiError as APIError where apiError.code == 400 && mode.isCustom
-            && ConflictDetail.stringOrNil(from: apiError.errorBody) == Self.relayOnlyCustomTypeDetail
-            && launchScopeKey.map({ agentAPI.secure?.route(agentId: $0) == .channel }) == true {
-            // On the secure channel the relay cannot add the launch command of
-            // a custom type. An agent without its own list answers with this
-            // exact detail; it starts the type after an update. The detail,
-            // not the probed list, decides, so the answer is right also before
-            // the probe. Any other reason shows in the generic text.
+            && ConflictDetail.stringOrNil(from: apiError.errorBody) == Self.relayOnlyCustomTypeDetail {
+            // An agent from before custom agent types on the computer.
             submitting = false
-            self.error = Self.customTypeNeedsAgentUpdateMessage
+            self.error = CustomAgentTypesCopy.needsUpdate
         } catch let apiError as APIError where apiError.code == 404 && mode.isCustom
             && ConflictDetail.string(from: apiError.errorBody) == "Custom agent type not found" {
             // The type was deleted between rendering the card and the launch —
-            // refresh so the stale card disappears. Keyed on the relay's exact
+            // refresh so the stale card disappears. Keyed on the agent's exact
             // detail string, not the status alone: a 404 from a concurrently
             // deleted workspace must fall through to the generic message.
             submitting = false
@@ -1484,17 +1455,6 @@ final class CreateSessionModel {
         }
     }
 
-    /// The relay's proto-gate 409 carries a top-level marker (unlike the codex
-    /// marker, which is matched anywhere in the body).
-    static func isAgentUpdateRequired(_ errorBody: String) -> Bool {
-        guard
-            let data = errorBody.data(using: .utf8),
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return false }
-        return object["agent_update_required"] as? Bool == true
-    }
-
-    static let customTypeNeedsAgentUpdateMessage = "Update Mobaide on this computer to start custom agent types."
     /// The `detail` of an agent from before custom agent types on the agent, for a custom kind.
     static let relayOnlyCustomTypeDetail = "Custom agent types can only be launched through the relay"
 
@@ -1610,9 +1570,8 @@ final class CreateSessionModel {
         }
     }
 
-    /// Pessimistic delete; a 403 means the type is already gone elsewhere
-    /// (repeat delete / another device) and counts as success — followed by a
-    /// best-effort refresh so the cards converge either way.
+    /// Pessimistic delete, on the connected computer only: another computer can
+    /// have a type with the same ID, so the saved shortcuts stay.
     /// `typeDeleteTarget` is deliberately not touched here: the alert's
     /// presentation binding clears it on dismissal, and nilling it from this
     /// async flow could tear down a confirmation freshly raised for a
@@ -1622,9 +1581,7 @@ final class CreateSessionModel {
         defer { deletesInFlightTypeIds.remove(type.id) }
         do {
             try await customAgentTypesRepository.deleteType(typeId: type.id)
-        } catch let apiError as APIError where apiError.code == 403 && !typesAreLocal {
-            await refreshCustomTypes()
-        } catch let apiError as APIError where apiError.code == 404 && typesAreLocal
+        } catch let apiError as APIError where apiError.code == 404
             && ConflictDetail.stringOrNil(from: apiError.errorBody) == "Custom agent type not found" {
             // Deleted on this computer already, from another device.
             await refreshCustomTypes()
@@ -1924,8 +1881,7 @@ final class CreateSessionModel {
         case .custom(let id):
             // Plain-terminal semantics plus the `cli` discriminator. Only the
             // type id goes on the wire: the command comes from the computer's
-            // own list, or from the relay for an agent without one. The
-            // client never sends it.
+            // own list.
             return CreateSessionRequest(
                 cwd: cwd,
                 workspace_name: workspaceName,
@@ -2210,8 +2166,8 @@ final class CreateSessionModel {
         PathCompletion.trimTrailingSeparator(lhs) == PathCompletion.trimTrailingSeparator(rhs)
     }
 
-    /// The `detail` of a `503 {chat_unavailable: true}` — flat through the
-    /// relay, nested under `detail` from the agent directly; nil otherwise.
+    /// The `detail` of a `503 {chat_unavailable: true}`, flat or nested under
+    /// `detail`; nil otherwise.
     static func chatUnavailableDetail(_ errorBody: String) -> String? {
         guard
             let data = errorBody.data(using: .utf8),

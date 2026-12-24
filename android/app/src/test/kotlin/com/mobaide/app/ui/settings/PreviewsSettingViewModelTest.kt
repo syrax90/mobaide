@@ -1,7 +1,6 @@
 package com.mobaide.app.ui.settings
 
 import com.mobaide.app.data.auth.TokenStore
-import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.dto.AgentSettingsResponse
 import com.mobaide.app.data.network.dto.KeepAwakeStatus
 import com.mobaide.app.data.network.dto.PreviewsSettings
@@ -19,14 +18,14 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.io.IOException
 
 /**
  * The "Allow previews" switch of [PreviewsSettingViewModel]: shown only for an
- * agent that has it and has sent its value; a save refused for the secure
- * channel rule says so, any other failure gets the generic error.
+ * agent that has it and has sent its value; a failed save says so and frees the box.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PreviewsSettingViewModelTest {
@@ -75,25 +74,19 @@ class PreviewsSettingViewModelTest {
     }
 
     @Test
-    fun aRefusedSave_namesTheSecureChannelRule_andAnyOtherFailureGetsTheGenericError() = runTest {
+    fun aFailedSave_saysSo_andShowsTheAgentsValueAgain() = runTest {
         coEvery { repository.previewsSettingSupported() } returns true
+        coEvery { repository.setPreviewsAllowed(false) } throws IOException("offline")
         settings.value = settings(PreviewsSettings(allowed = true))
         val vm = viewModel()
         runCurrent()
-        val cases = listOf(
-            ApiException(403, """{"detail":{"code":"secure_channel_required","message":"Use the secure channel."}}""") to
-                PreviewsSaveError.SecureChannelRequired,
-            ApiException(500, """{"detail":{"code":"storage_error","message":"disk full"}}""") to
-                PreviewsSaveError.Failed,
-            IOException("offline") to PreviewsSaveError.Failed,
-        )
 
-        for ((failure, error) in cases) {
-            coEvery { repository.setPreviewsAllowed(false) } throws failure
-            vm.setAllowed(false)
-            runCurrent()
-            assertEquals("$failure", error, vm.uiState.value.saveError)
-            assertNull(vm.uiState.value.saving)
-        }
+        vm.setAllowed(false)
+        runCurrent()
+
+        val state = vm.uiState.value
+        assertTrue(state.saveFailed)
+        assertNull(state.saving)
+        assertTrue(state.allowed)
     }
 }

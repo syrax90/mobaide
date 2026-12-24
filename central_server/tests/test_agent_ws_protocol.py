@@ -24,7 +24,6 @@ from central_server.manifest.store import ManifestStore, canonical_json
 from central_server.relay import mobile_ws
 from central_server.relay.envelope import (
     MIN_CLIENT_PROTOCOL_VERSION,
-    PROTOCOL_INCOMPATIBLE_CLOSE_CODE,
     PROTOCOL_VERSION,
     SUPPORTED_PROTOCOL_VERSIONS,
 )
@@ -38,8 +37,9 @@ from tests.conftest import AsgiWebSocket
 
 
 class TestAgentTunnelProtocolHandshake:
+    @pytest.mark.parametrize("version", [6, 7, 10])
     def test_unsupported_protocol_version_closes_with_4002(
-        self, app, registered_agent,
+        self, app, registered_agent, version,
     ):
         agent_id, raw_token = registered_agent
         client = TestClient(app)
@@ -48,18 +48,17 @@ class TestAgentTunnelProtocolHandshake:
                 "type": "auth",
                 "agent_id": agent_id,
                 "token": raw_token,
-                "protocol_version": 99,  # unsupported by this server
+                "protocol_version": version,
             }))
             # Server first sends the textual ``incompatible`` frame …
             incompat = json.loads(ws.receive_text())
             assert incompat["type"] == "incompatible"
-            assert incompat["min_client_version"] == MIN_CLIENT_PROTOCOL_VERSION
-            assert incompat["server_protocol_versions"] == list(
-                SUPPORTED_PROTOCOL_VERSIONS,
-            )
+            assert incompat["min_client_version"] == 8
+            assert incompat["server_protocol_versions"] == [8, 9]
             # … then closes with the protocol-incompatible code.
-            with pytest.raises(Exception):
+            with pytest.raises(WebSocketDisconnect) as excinfo:
                 ws.receive_text()
+            assert excinfo.value.code == 4002
 
         # The agent must NOT have been registered in routing — the 4002
         # close happens *before* register_agent in the production code.
@@ -93,8 +92,9 @@ class TestAgentTunnelProtocolHandshake:
             # ``hint.startswith("/")``.
             assert incompat["manifest_url"] == "/api/v1/agent/manifest.json"
 
+    @pytest.mark.parametrize("version", [8, 9])
     def test_compatible_protocol_version_emits_auth_ok_with_version_fields(
-        self, app, registered_agent,
+        self, app, registered_agent, version,
     ):
         agent_id, raw_token = registered_agent
         client = TestClient(app)
@@ -103,7 +103,7 @@ class TestAgentTunnelProtocolHandshake:
                 "type": "auth",
                 "agent_id": agent_id,
                 "token": raw_token,
-                "protocol_version": PROTOCOL_VERSION,
+                "protocol_version": version,
                 "agent_version": "0.1.0",
                 "capabilities": {},
             }))
@@ -300,7 +300,7 @@ class TestHandshakeVersionPersisted:
 
 
 class TestAgentUninstallHandshake:
-    """A removed agent asked to uninstall itself gets the command as its
+    """A removed agent with an uninstall request gets the command as its
     auth reply; the ``uninstall`` capability in the auth message is
     persisted for the clients' checkbox."""
 
@@ -325,6 +325,41 @@ class TestAgentUninstallHandshake:
             assert excinfo.value.code == 4001
 
         assert app.state.routing.is_agent_online(agent_id) is False
+
+    @pytest.mark.parametrize(
+        ("version", "reply"),
+        [(9, {"type": "agent_uninstall"}), (8, None)],
+        ids=["still v9", "went back to v8"],
+    )
+    async def test_an_unlink_reaches_a_removed_agent_only_while_it_unlinks(
+        self, app, registered_agent, client, api_auth_headers, version, reply,
+    ):
+        """An agent of version 8 would delete itself from its host. The owner
+        only took the agent out of the account."""
+        agent_id, raw_token = registered_agent
+        relay = TestClient(app)
+
+        def authenticate(ws, protocol_version: int) -> None:
+            ws.send_text(json.dumps({
+                "type": "auth",
+                "agent_id": agent_id,
+                "token": raw_token,
+                "protocol_version": protocol_version,
+            }))
+
+        with relay.websocket_connect("/ws/agent-tunnel") as ws:
+            authenticate(ws, 9)
+            assert json.loads(ws.receive_text())["type"] == "auth_ok"
+        resp = await client.delete(f"/api/agents/{agent_id}", headers=api_auth_headers)
+        assert resp.status_code == 204
+
+        with relay.websocket_connect("/ws/agent-tunnel") as ws:
+            authenticate(ws, version)
+            if reply is not None:
+                assert json.loads(ws.receive_text()) == reply
+            with pytest.raises(WebSocketDisconnect) as excinfo:
+                ws.receive_text()
+            assert excinfo.value.code == 4001
 
     async def test_wrong_token_for_removed_agent_is_a_plain_auth_failure(
         self, app, registered_agent, db,
@@ -401,6 +436,41 @@ class TestAgentDeviceOrdersHandshake:
             listed.append(by_id[agent_id]["supports_device_orders"])
 
         assert listed == [True, False]
+
+
+class TestAgentUninstallOrderHandshake:
+    """A phone offers the uninstall order only for an agent whose list entry
+    has ``supports_uninstall_order``, so the flag must follow the build that
+    last connected (PROTOCOL.md, "Unlink and uninstall")."""
+
+    async def test_capability_reaches_the_agent_list_apart_from_the_old_one_and_a_downgrade_clears_it(
+        self, app, registered_agent, client, api_auth_headers,
+    ):
+        agent_id, raw_token = registered_agent
+        relay = TestClient(app)
+        listed = []
+        for version, capabilities in (
+            (9, {"uninstall_order": True}),
+            (8, {"uninstall": True}),
+            (9, {"uninstall_order": "true"}),
+        ):
+            with relay.websocket_connect("/ws/agent-tunnel") as ws:
+                ws.send_text(json.dumps({
+                    "type": "auth",
+                    "agent_id": agent_id,
+                    "token": raw_token,
+                    "protocol_version": version,
+                    "capabilities": capabilities,
+                }))
+                assert json.loads(ws.receive_text())["type"] == "auth_ok"
+            resp = await client.get("/api/agents", headers=api_auth_headers)
+            by_id = {a["agent_id"]: a for a in resp.json()}
+            listed.append((
+                by_id[agent_id]["supports_uninstall_order"],
+                by_id[agent_id]["supports_uninstall"],
+            ))
+
+        assert listed == [(True, False), (False, True), (False, False)]
 
 
 class TestAgentApprovalTicketsHandshake:

@@ -5,7 +5,6 @@ import SwiftUI
 struct PreviewSheet: View {
     @Bindable var model: PreviewModel
     let onOpenAgentSettings: () -> Void
-    let onSecure: () -> Void
 
     private static let failureId = "failure"
 
@@ -135,35 +134,11 @@ struct PreviewSheet: View {
                 .foregroundStyle(colors.danger)
                 .accessibilityIdentifier("preview_port_error")
         }
-        if model.secureFirst {
-            secureFirstNotice
-                .id(Self.failureId)
-        } else if let error = model.error {
+        if let error = model.error {
             PixelErrorBanner(error)
                 .accessibilityIdentifier("preview_error")
                 .id(Self.failureId)
         }
-    }
-
-    /// Why the computer refused this device, and the action that lets it in.
-    private var secureFirstNotice: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(PreviewCopy.secureFirstTitle, systemImage: "lock.open")
-                .font(.headline)
-                .foregroundStyle(colors.warning)
-            Text(PreviewCopy.secureFirst)
-                .font(.callout)
-                .foregroundStyle(colors.text)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(SecureChannelCopy.secureAction, action: onSecure)
-                .buttonStyle(.pixelPrimary)
-                .accessibilityIdentifier("preview_secure_action")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .overlay(Rectangle().strokeBorder(colors.warning, lineWidth: 2))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("preview_secure_first")
     }
 
     private func row<Actions: View>(port: Int, detail: String?, @ViewBuilder actions: () -> Actions) -> some View {
@@ -210,24 +185,14 @@ struct PreviewSheet: View {
 struct PreviewPresenter: ViewModifier {
     @Bindable var model: PreviewModel
     let onOpenAgentSettings: () -> Void
-    let onSecure: () -> Void
 
-    /// Runs `onSecure` once the sheet is gone: it opens another sheet, and
-    /// SwiftUI drops a sheet presented while one closes.
-    @State private var secureAfterSheet = false
+    @Environment(\.appContainer) private var container
     @Environment(\.openURL) private var openURL
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: sheetPresented, onDismiss: {
-                guard secureAfterSheet else { return }
-                secureAfterSheet = false
-                onSecure()
-            }) {
-                PreviewSheet(model: model, onOpenAgentSettings: onOpenAgentSettings) {
-                    secureAfterSheet = true
-                    model.closeSheet()
-                }
+            .sheet(isPresented: sheetPresented) {
+                PreviewSheet(model: model, onOpenAgentSettings: onOpenAgentSettings)
             }
             .sheet(item: screenLaunchPage) { page in
                 SafariView(url: page.url).ignoresSafeArea()
@@ -247,23 +212,22 @@ struct PreviewPresenter: ViewModifier {
                 Text(pending.url.absoluteString + "\n\n" + PreviewCopy.linkHint(pending.link.port))
             }
             .alert(
-                model.secureFirst ? PreviewCopy.secureFirstTitle : "Couldn’t open the preview",
+                "Couldn’t open the preview",
                 isPresented: linkErrorPresented,
                 presenting: model.error
             ) { _ in
-                if model.secureFirst {
-                    Button(SecureChannelCopy.secureAction) {
-                        model.dismissLink()
-                        onSecure()
-                    }
-                    Button("Cancel", role: .cancel) { model.dismissLink() }
-                } else {
-                    Button("OK", role: .cancel) { model.dismissLink() }
-                }
+                Button("OK", role: .cancel) { model.dismissLink() }
             } message: { error in
                 Text(error)
             }
-            .task { await model.refresh() }
+            .task(id: container?.secureChannelStatus.accessEpoch) { await model.refresh() }
+            // The notice is on the screen underneath. An open page stays: the
+            // relay serves it, and the sheet closes after it.
+            .onChange(of: model.blocked && model.launchPage == nil) { _, close in
+                guard close else { return }
+                model.closeSheet()
+                model.dismissLink()
+            }
     }
 
     /// A swipe-down closes the sheet the same way as its Close button.

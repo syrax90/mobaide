@@ -47,7 +47,6 @@ final class PreviewModel {
     private(set) var openingPort: Int?
     private(set) var stoppingGrant: String?
     var error: String?
-    private var refusedUnencrypted = false
     var portError: String?
     var link: PendingLink?
     var sheetOpen = false
@@ -58,38 +57,50 @@ final class PreviewModel {
     @ObservationIgnored private let agentId: String?
     /// The connected agent's `strict_mode` in the agent list.
     @ObservationIgnored private let agentStrict: @MainActor () -> Bool
+    @ObservationIgnored private let accessBlocked: @MainActor () -> Bool
     @ObservationIgnored private var probe: Task<Void, Never>?
 
     init(
         repository: PreviewRepository,
         agentId: String?,
         sessionId: String,
-        agentStrict: @escaping @MainActor () -> Bool
+        agentStrict: @escaping @MainActor () -> Bool,
+        accessBlocked: @escaping @MainActor () -> Bool
     ) {
         self.repository = repository
         self.agentId = agentId
         self.sessionId = sessionId
         self.agentStrict = agentStrict
+        self.accessBlocked = accessBlocked
     }
 
     convenience init(container: AppContainer, sessionId: String) {
         let agents = container.agentRepository
+        let access = container.secureChannelStatus
         let agentId = container.tokenStore.getAgentId()
-        self.init(repository: container.previewRepository, agentId: agentId, sessionId: sessionId) {
-            agents.currentAgents.first(where: { $0.agent_id == agentId })?.strict_mode == true
-        }
+        self.init(
+            repository: container.previewRepository,
+            agentId: agentId,
+            sessionId: sessionId,
+            agentStrict: { agents.currentAgents.first(where: { $0.agent_id == agentId })?.strict_mode == true },
+            accessBlocked: {
+                guard access.isReady, let agentId else { return false }
+                return access.isBlocked(agentId)
+            }
+        )
     }
-
-    /// `error` is the computer's refusal of a device that is not encrypted: the way out is to secure this one.
-    var secureFirst: Bool { error != nil && refusedUnencrypted }
 
     var strictMode: Bool { agentStrict() }
 
+    /// This device has no access to the computer: nothing is asked or offered
+    /// here, and the notice of the session screen says why.
+    var blocked: Bool { accessBlocked() }
+
     /// The relay offers previews: the session's `⋯` menu shows "Preview…".
-    var menuVisible: Bool { relay == true }
+    var menuVisible: Bool { relay == true && !blocked }
 
     /// Chat links to a loopback port offer "Open preview".
-    var linksOffered: Bool { relay == true && agent == .yes && !strictMode }
+    var linksOffered: Bool { menuVisible && agent == .yes && !strictMode }
 
     var content: Content {
         if strictMode { return .strict }
@@ -112,9 +123,10 @@ final class PreviewModel {
     }
 
     /// Asks the relay and the agent again while either is not known; the
-    /// screen calls it each time it comes on screen. One at a time.
+    /// screen calls it each time it comes on screen, and when this device gets
+    /// access to the computer. One at a time.
     func refresh() async {
-        guard agentId != nil, !(relay == true && agent == .yes) else { return }
+        guard agentId != nil, !blocked, !(relay == true && agent == .yes) else { return }
         if let probe { return await probe.value }
         let task = Task { @MainActor in
             defer { self.probe = nil }
@@ -228,7 +240,10 @@ final class PreviewModel {
     }
 
     private func fail(_ error: Error, port: Int) {
-        refusedUnencrypted = PreviewCopy.isSecureFirst(error)
+        guard !blocked else {
+            link = nil
+            return
+        }
         self.error = PreviewCopy.errorText(error, port: port)
     }
 

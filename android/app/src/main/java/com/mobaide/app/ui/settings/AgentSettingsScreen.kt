@@ -30,6 +30,7 @@ import com.mobaide.app.ui.securechannel.AgentSecuritySection
 import com.mobaide.app.ui.securechannel.AgentSecurityViewModel
 import com.mobaide.app.ui.securechannel.DeviceApprovalHost
 import com.mobaide.app.ui.securechannel.DeviceApprovalViewModel
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.common.pixel.PixelSnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
@@ -76,6 +77,13 @@ fun AgentSettingsScreen(
         antigravityKeyViewModel.refresh()
         devicesViewModel.refresh()
     }
+    OnAccessRestored {
+        voiceViewModel.onAccessRestored()
+        keepAwakeViewModel.refresh()
+        previewsSettingViewModel.refresh()
+        antigravityKeyViewModel.refresh()
+    }
+    val blocked = securityState.security?.isBlocking == true
     val agentName = keepAwakeState.agentName
 
     PixelScaffold(
@@ -108,9 +116,7 @@ fun AgentSettingsScreen(
         ) {
             AgentSecurityHost(
                 uiState = securityState,
-                canScan = securityState.security.let {
-                    it != null && it !is AgentSecurityState.Encrypted && it != AgentSecurityState.UpdateComputer
-                },
+                canScan = blocked && securityState.security != AgentSecurityState.UpdateComputer,
                 onScanResult = securityViewModel::onScanResult,
                 onConfirmReplace = securityViewModel::confirmReplace,
                 onDismissEnrol = securityViewModel::dismissEnrol,
@@ -121,12 +127,16 @@ fun AgentSettingsScreen(
                         state = securityState.security,
                         onSecure = onSecure,
                         onRetryKeys = securityViewModel::retryKeys,
+                        onGetApproval = onGetApproval,
                     )
                     HorizontalDivider(thickness = 2.dp)
                 }
             }
 
-            if (devicesState.visible && devicesState.content != ComputerDevicesContent.NotEncrypted) {
+            // No setting of a computer can be read while this device has no access to it.
+            if (blocked) return@Column
+
+            if (devicesState.visible) {
                 ComputerDevicesSection(
                     state = devicesState,
                     onRetry = devicesViewModel::refresh,
@@ -135,12 +145,11 @@ fun AgentSettingsScreen(
                     onDismissRemove = devicesViewModel::dismissRemove,
                     onAllowBrowsersChange = devicesViewModel::setAllowBrowsers,
                     onApprove = approvalViewModel::open,
-                    onStrictModeChange = devicesViewModel::setStrictMode,
+                    onAskStrictMode = devicesViewModel::askStrictMode,
                     onStrictRefuseBrowsersChange = devicesViewModel::setStrictRefuseBrowsers,
                     onConfirmStrictMode = devicesViewModel::confirmStrictMode,
                     onDismissStrictMode = devicesViewModel::dismissStrictMode,
-                    computerName = agentName.takeUnless { it == DEFAULT_AGENT_NAME }.orEmpty(),
-                    onConfirmStrictModeOff = devicesViewModel::confirmStrictModeOff,
+                    previewsOffered = previewsState.visible,
                 )
                 HorizontalDivider(thickness = 2.dp)
             }

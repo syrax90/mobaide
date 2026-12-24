@@ -80,9 +80,7 @@ beforeEach(() => {
 });
 
 describe('channel URLs', () => {
-  it('builds the user channel against the origin with no relay rewrite', async () => {
-    // `ws/user-events` is an account endpoint: routed through the relay rewrite
-    // it would land at `relay/ws/user-events/{agentId}` and 404.
+  it('builds the user channel against the origin, not on an agent route', async () => {
     const seams = testSeams();
 
     createUserEventsChannel(seams.overrides).connect();
@@ -91,13 +89,13 @@ describe('channel URLs', () => {
     expect(seams.sockets[0]?.url).toBe(`${wsOrigin()}/ws/user-events?token=user-jwt`);
   });
 
-  it('rewrites the agent channel onto the relay tunnel', async () => {
+  it('builds the agent channel on the secure route', async () => {
     const seams = testSeams();
 
     createAgentEventsChannel('a1', seams.overrides).connect();
     await settle();
 
-    expect(seams.sockets[0]?.url).toBe(`${wsOrigin()}/relay/ws/events/a1?token=agent-jwt`);
+    expect(seams.sockets[0]?.url).toBe(`${wsOrigin()}/relay/ws/secure/a1/events?token=agent-jwt`);
   });
 
   it('opens no socket when no agent token can be minted', async () => {
@@ -132,7 +130,7 @@ describe('channel URLs', () => {
     seams.runReconnect();
     await settle();
 
-    expect(seams.sockets[0]?.url).toBe(`${wsOrigin()}/relay/ws/events/a1?token=agent-jwt`);
+    expect(seams.sockets[0]?.url).toBe(`${wsOrigin()}/relay/ws/secure/a1/events?token=agent-jwt`);
     channel.disconnect();
   });
 });
@@ -238,7 +236,7 @@ describe('identifier handling in channel URLs', () => {
     new SessionIoChannel('A1', 's 1&x', seams.overrides).channel.connect();
     await settle();
     expect(seams.sockets[0]?.url).toBe(
-      `${wsOrigin()}/relay/ws/session/A1/s%201%26x?token=agent-jwt`,
+      `${wsOrigin()}/relay/ws/secure/A1/session_io?token=agent-jwt&session_id=s%201%26x`,
     );
 
     for (const [agentId, sessionId] of [
@@ -254,13 +252,13 @@ describe('identifier handling in channel URLs', () => {
     expect(seams.sockets).toHaveLength(1);
   });
 
-  it('leaves an ordinary id byte-identical to the golden mapping', async () => {
+  it('leaves an ordinary id as it is', async () => {
     const seams = testSeams();
 
     createAgentEventsChannel('A1', seams.overrides).connect();
     await settle();
 
-    expect(seams.sockets[0]?.url).toBe(`${wsOrigin()}/relay/ws/events/A1?token=agent-jwt`);
+    expect(seams.sockets[0]?.url).toBe(`${wsOrigin()}/relay/ws/secure/A1/events?token=agent-jwt`);
   });
 });
 

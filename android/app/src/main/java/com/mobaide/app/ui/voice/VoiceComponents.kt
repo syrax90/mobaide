@@ -440,12 +440,20 @@ fun VoicePanel(
 ) {
     val useCloud: (@Composable () -> Unit)? = onUseCloud?.takeIf { !settings }?.let { switch ->
         {
-            PixelTextButton(
-                onClick = switch,
-                enabled = !engineSaving,
-                modifier = Modifier.testTag("voice_use_cloud_button"),
-            ) {
-                Text("Use ${CloudVoiceCopy.CLOUD_NAME} instead: nothing to install")
+            Column {
+                PixelTextButton(
+                    onClick = switch,
+                    enabled = !engineSaving,
+                    modifier = Modifier.testTag("voice_use_cloud_button"),
+                ) {
+                    Text("Use ${CloudVoiceCopy.CLOUD_NAME} instead: nothing to install")
+                }
+                // This switch skips the chooser, which says it otherwise.
+                Text(
+                    text = CloudVoiceCopy.CLOUD_ENCRYPTION_NOTE,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -469,9 +477,8 @@ fun VoicePanel(
                 )
                 if (lowResources) LowResourcesWarning(status.host.reasons)
                 Text(
-                    text = "$agentName transcribes what you say. The audio goes to it through the " +
-                        "Mobaide relay and is never stored. The text lands in the command field for " +
-                        "you to review and is never sent on its own.",
+                    text = "$agentName transcribes what you say. " +
+                        "${CloudVoiceCopy.localAudioNote(agentName)} ${CloudVoiceCopy.REVIEW_NOTE}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

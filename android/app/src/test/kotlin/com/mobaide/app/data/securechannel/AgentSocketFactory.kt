@@ -14,7 +14,7 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 
 /**
- * The relay and the agent behind the `requests` route, for tests only: each
+ * The relay and the agent behind the route of [purpose], for tests only: each
  * socket answers the handshake with [agent], reads the open request, and
  * answers each request with [respond]. Its answers come later on [scope], as
  * the answers of a real socket come on another thread.
@@ -23,6 +23,7 @@ internal class AgentSocketFactory(
     private val scope: CoroutineScope,
     private val agentId: String,
     val agent: TestAgent = TestAgent(),
+    private val purpose: Purpose = Purpose.REQUESTS,
 ) : WebSocket.Factory {
 
     val sockets = ArrayList<Socket>()
@@ -73,15 +74,17 @@ internal class AgentSocketFactory(
 
         fun closeFromRelay(code: Int) = listener.onClosed(this, code, "")
 
-        fun fromAgent(message: String) {
-            agent.seal(message).forEach { listener.onMessage(this, it.toByteString()) }
+        fun fromAgent(message: String) = fromAgent(message.toByteArray(Charsets.UTF_8))
+
+        fun fromAgent(message: ByteArray) {
+            agent.channel.seal(message).forEach { listener.onMessage(this, it.toByteString()) }
         }
 
         private fun answer(index: Int, frame: ByteArray) {
             if (closes.isNotEmpty()) return
             if (index == 0) {
                 val message2 = try {
-                    agent.answer(frame, buildPrologue(Purpose.REQUESTS, agentId))
+                    agent.answer(frame, buildPrologue(purpose, agentId))
                 } catch (e: NoiseException) {
                     closeFromRelay(SecureCloseCodes.HANDSHAKE_FAILED)
                     return

@@ -4,10 +4,9 @@ import { deletePreview } from '../../api/previewRepository';
 import { Modal } from '../../components/Modal';
 import { queryKeys } from '../../lib/queryKeys';
 import { parsePreviewPort } from '../../previews/previewLink';
-import { PREVIEW_TEXT, isSecureFirst, previewErrorText } from '../../previews/previewText';
+import { PREVIEW_TEXT, previewErrorText } from '../../previews/previewText';
 import { PREVIEWS_OFF_REASON, type PreviewGrant } from '../../protocol/dto/previews';
 import { PreviewOpenStatus } from './PreviewOpenStatus';
-import { PreviewSecureFirst } from './PreviewSecureFirst';
 import { usePreviewOpener } from './usePreviewOpener';
 import { usePreviews } from './usePreviewSupport';
 
@@ -220,13 +219,12 @@ export function PreviewDialog({
             </p>
           )}
         </form>
-        {stop.isError && isSecureFirst(stop.error) && <PreviewSecureFirst agentId={agentId} />}
-        {stop.isError && !isSecureFirst(stop.error) && (
+        {stop.isError && (
           <p className="agent-settings-error" role="alert">
             {previewErrorText(stop.error, stop.variables.port)}
           </p>
         )}
-        <PreviewOpenStatus agentId={agentId} state={opener.state} />
+        <PreviewOpenStatus state={opener.state} />
       </>
     );
   }

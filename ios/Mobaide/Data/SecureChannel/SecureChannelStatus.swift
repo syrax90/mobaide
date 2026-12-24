@@ -4,9 +4,11 @@ import Observation
 /// What the app shows for one computer. Android and web show the same texts.
 enum SecureChannelState: Equatable, Sendable {
     case encrypted(fingerprint: String)
-    /// No pinned key, and the computer can use the secure channel.
-    case notEncrypted
-    /// No pinned key, and the computer runs an older Mobaide or an unknown one.
+    /// No account on this device has a pinned key for this computer: the user
+    /// gets the approval of an enrolled phone, or enrols at the computer.
+    case notEnrolled
+    /// Like `notEnrolled`, but the computer runs a Mobaide from before the
+    /// secure channel: this app cannot use it.
     case updateComputer
     /// The open result said `device_not_enrolled`. The pin stays.
     case deviceRemoved(fingerprint: String)
@@ -26,29 +28,29 @@ enum SecureChannelState: Equatable, Sendable {
     /// The open result said `approval_refused`. The ticket is gone, the pin stays.
     case approvalRefused(fingerprint: String, reason: ApprovalTicket.Refusal)
     /// Another account on this device has a pinned key for this computer. The
-    /// signed-in account has none, and plaintext is not allowed.
+    /// signed-in account has none.
     case securedByOtherAccount
-    /// No pinned key, and the computer is in strict mode: it refused a
-    /// plaintext connection (`4026`, or `403` `secure_channel_required`), or
-    /// the agent list says so.
-    case encryptedOnly
     case keysUnreadable
 
     /// The device opens no usable connection to this computer in this state.
     var isBlocking: Bool {
-        switch self {
-        case .deviceRemoved, .keyChanged, .securedByOtherAccount, .keysUnreadable, .browsersRefused,
-             .approvalPending, .approvalCarried, .approvalUnread, .approvalRefused, .encryptedOnly:
-            true
-        case .encrypted, .notEncrypted, .updateComputer: false
-        }
+        if case .encrypted = self { return false }
+        return true
+    }
+
+    /// An open session shows the full notice, with the ways in, in place of the
+    /// chip. An approval on its way connects by itself, so its line on the chip
+    /// is enough.
+    var hasSessionNotice: Bool {
+        if case .approvalCarried = self { return false }
+        return isBlocking
     }
 
     /// The user can fix this state with a code from `mobaide-agent devices add`.
     var offersEnrolment: Bool {
         switch self {
-        case .notEncrypted, .deviceRemoved, .keyChanged, .securedByOtherAccount, .approvalPending, .approvalUnread,
-             .approvalRefused, .encryptedOnly:
+        case .notEnrolled, .deviceRemoved, .keyChanged, .securedByOtherAccount, .approvalPending, .approvalUnread,
+             .approvalRefused:
             true
         case .encrypted, .updateComputer, .keysUnreadable, .browsersRefused, .approvalCarried: false
         }
@@ -61,7 +63,7 @@ enum SecureChannelState: Equatable, Sendable {
              .approvalCarried(let fingerprint, _, _), .approvalUnread(let fingerprint, _),
              .approvalRefused(let fingerprint, _):
             fingerprint
-        case .notEncrypted, .updateComputer, .securedByOtherAccount, .encryptedOnly, .keysUnreadable:
+        case .notEnrolled, .updateComputer, .securedByOtherAccount, .keysUnreadable:
             nil
         }
     }
@@ -70,11 +72,14 @@ enum SecureChannelState: Equatable, Sendable {
 enum SecureChannelCopy {
     static let encrypted = "Encrypted"
     static let encryptedDetail = "Session traffic between this device and this computer is encrypted."
-    static let notEncrypted = "Not encrypted"
+    static let notEnrolled = "This computer accepts only encrypted devices."
+    static let approvalHint = "Approve this device from a phone that this computer already accepts."
+    /// Both ways in, the approval first.
+    static let notEnrolledDetail = approvalHint + " Or run mobaide-agent devices add on the computer and scan the code."
     static let secureAction = "Secure this computer"
     static let stepRun = "1. On the computer, run: mobaide-agent devices add"
     static let stepScan = "2. Scan the code that it shows."
-    static let updateComputer = "Not encrypted. Update Mobaide on your computer."
+    static let updateComputer = "Update Mobaide on this computer. Its version is too old for this app."
     static let deviceRemoved = "This device was removed from this computer."
     static let keyChanged = "This computer's key changed."
     static let keyChangedDetail = "Pair again at the computer: run mobaide-agent devices add and scan the code."
@@ -94,14 +99,12 @@ enum SecureChannelCopy {
     static let browsersRefusedDetail = "To allow them, turn on Allow browsers in this computer's device list "
         + "on an enrolled phone, or run on the computer: mobaide-agent devices browsers allow"
     static let approvalPending = "Waiting for the approval to reach this computer."
-    static let encryptedOnly = "This computer accepts only encrypted devices."
-    static let encryptedOnlyDetail = "To use it, approve this device from a phone that already uses this computer, "
-        + "or run mobaide-agent devices add on the computer and scan the code."
     static let approveFromDevice = "Approve from another device"
+    static let codeTitle = "Or use a code from the computer"
 
     static let approvalUnread = "Update Mobaide on this computer."
-    static let approvalRefusedDetail = "To use it, approve this device again from a phone that already uses "
-        + "this computer, or run mobaide-agent devices add on the computer and scan the code."
+    static let approvalRefusedDetail = "Approve this device again from a phone that this computer already accepts, "
+        + "or run mobaide-agent devices add on the computer and scan the code."
 
     static func approvalCarried(_ approvedBy: String, online: Bool) -> String {
         online
@@ -126,8 +129,7 @@ enum SecureChannelCopy {
     }
 
     static func approvalPendingDetail(_ approvedBy: String) -> String {
-        "\(approvedBy) approved this device. The approval arrives when \(approvedBy) next connects to "
-            + "this computer while the computer is online. "
+        "It arrives when \(approvedBy) next connects to this computer while the computer is online. "
             + "Or run mobaide-agent devices add on the computer and scan the code."
     }
 
@@ -137,14 +139,18 @@ enum SecureChannelCopy {
 
     static let minProtocolVersion = 8
 
-    static func pairedNotEncrypted(_ reason: String) -> String {
-        "The computer is paired, but it is not encrypted. \(reason)"
+    /// The title when an enrolment did not end with access.
+    static let noAccessTitle = "This device still has no access"
+    static let pairedSecureNext = "The computer is in your account. To use it on this device, secure this computer."
+
+    static func pairedNotEnrolled(_ reason: String) -> String {
+        "The computer is paired, but this device has no access to it yet. \(reason)"
     }
 
     static func line(_ state: SecureChannelState) -> String {
         switch state {
         case .encrypted: encrypted
-        case .notEncrypted: notEncrypted
+        case .notEnrolled: notEnrolled
         case .updateComputer: updateComputer
         case .deviceRemoved: deviceRemoved
         case .keyChanged: keyChanged
@@ -155,7 +161,6 @@ enum SecureChannelCopy {
         case .approvalCarried(_, let approvedBy, let online): approvalCarried(approvedBy, online: online)
         case .approvalUnread: approvalUnread
         case .approvalRefused(_, let reason): approvalRefused(reason)
-        case .encryptedOnly: encryptedOnly
         }
     }
 
@@ -164,12 +169,12 @@ enum SecureChannelCopy {
         switch state {
         case .encrypted: encryptedDetail
         case .keyChanged: keyChangedDetail
-        case .notEncrypted, .deviceRemoved, .securedByOtherAccount: stepRun + "\n" + stepScan
+        case .notEnrolled: notEnrolledDetail
+        case .deviceRemoved, .securedByOtherAccount: stepRun + "\n" + stepScan
         case .browsersRefused: browsersRefusedDetail
         case .approvalPending(_, let approvedBy): approvalPendingDetail(approvedBy)
         case .approvalUnread(_, let approvedBy): approvalUnreadDetail(approvedBy)
         case .approvalRefused: approvalRefusedDetail
-        case .encryptedOnly: encryptedOnlyDetail
         case .updateComputer, .keysUnreadable, .approvalCarried: nil
         }
     }
@@ -200,8 +205,8 @@ final class SecureChannelReporter: SecureChannelReporting, Sendable {
 ///
 /// The pins and the approval tickets come from the key store. "Removed", "key changed" and
 /// "approval refused" come only from the secure connections: an open result, or failed handshakes.
-/// None changes a key or opens a plaintext connection. The refusal reason is stored for the
-/// account, so it holds after a restart, when the computer says only `device_not_enrolled`.
+/// None changes a key. The refusal reason is stored for the account, so it holds after a restart,
+/// when the computer says only `device_not_enrolled`.
 @MainActor
 @Observable
 final class SecureChannelStatus {
@@ -224,21 +229,26 @@ final class SecureChannelStatus {
     /// Agent ID to the name of the device whose approval ticket this device
     /// holds for it.
     private(set) var approvalTickets: [String: String] = [:]
-    /// The agents with no pin that refused a plaintext connection: strict mode.
-    private(set) var encryptedOnlyAgents: Set<String> = []
-    /// The agents whose list entry has `strict_mode: true`. A pin wins over it.
-    private(set) var strictHintAgents: Set<String> = []
     /// The account whose keys the last read of the key store returned. nil
     /// before the first read, and while the keys cannot be read.
     private(set) var loadedUserId: String?
     private var issues: [String: Issue] = [:]
-    /// Set when a screen asks for the scanner of the agents list. A new value
-    /// for each request, so the same computer can be asked for twice.
-    private(set) var scanRequest: ScanRequest?
+    /// Counts each time a computer takes this device after a block. What a
+    /// screen asked for in the meantime was refused, so it loads again on a
+    /// new value.
+    private(set) var accessEpoch = 0
+    /// Set while a flow that gives this device access is open over the screen
+    /// that asked for it (`SecureAccessHost`).
+    private(set) var accessRequest: AccessRequest?
+    /// A full-screen cover runs these flows itself: no screen below it can open
+    /// a sheet over it.
+    var coverHostsAccess = false
 
-    struct ScanRequest: Equatable {
-        let number: Int
-        let agentId: String
+    enum AccessRequest: Equatable {
+        /// "Approve from another device": this device's approval code.
+        case approval
+        /// "Secure this computer": the steps, then the scanner.
+        case secure(agentId: String)
     }
 
     @ObservationIgnored private var handshakeFailures: [String: Int] = [:]
@@ -246,8 +256,10 @@ final class SecureChannelStatus {
     @ObservationIgnored private let orderQueue: SecureOrderQueue?
     @ObservationIgnored private let isAgentOnline: @MainActor (String) -> Bool
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
-    /// Runs after "Try again" read the keys: the connections open again.
-    @ObservationIgnored var onRetry: @MainActor () -> Void = {}
+    /// Runs with each rise of `accessEpoch`, for the connections that wait to
+    /// try again: the agent that takes this device, or nil when the keys can be
+    /// read again, which counts for every agent.
+    @ObservationIgnored var onAccess: @MainActor (_ agentId: String?) -> Void = { _ in }
 
     init(
         keyring: SecureChannelKeyring,
@@ -281,8 +293,9 @@ final class SecureChannelStatus {
         if keysUnreadable { return .keysUnreadable }
         guard let fingerprint = fingerprints[agentId] else {
             if pinnedByOtherAccounts.contains(agentId) { return .securedByOtherAccount }
-            if encryptedOnlyAgents.contains(agentId) || strictHintAgents.contains(agentId) { return .encryptedOnly }
-            return (protocolVersion ?? 0) >= SecureChannelCopy.minProtocolVersion ? .notEncrypted : .updateComputer
+            // The relay's hint selects only the text. An unknown version is not "too old".
+            if let protocolVersion, protocolVersion < SecureChannelCopy.minProtocolVersion { return .updateComputer }
+            return .notEnrolled
         }
         switch issues[agentId] {
         case .deviceRemoved:
@@ -308,8 +321,32 @@ final class SecureChannelStatus {
         state(agentId: agent.agent_id, protocolVersion: agent.agent_protocol_version)
     }
 
+    /// The key store was read: before that, no pin says nothing.
+    var isReady: Bool { keysUnreadable || loadedUserId != nil }
+
+    func isBlocked(_ agentId: String) -> Bool {
+        state(agentId: agentId, protocolVersion: nil).isBlocking
+    }
+
+    /// Runs `change` and counts it when it gave this device access to the agent.
+    private func countingAccess(agentId: String, _ change: () -> Void) {
+        let wasBlocked = isBlocked(agentId)
+        change()
+        if wasBlocked, !isBlocked(agentId) {
+            accessEpoch += 1
+            onAccess(agentId)
+        }
+    }
+
     /// Reads the key store again. Also the "Try again" action.
     func refresh() {
+        let wasUnreadable = keysUnreadable
+        defer {
+            if wasUnreadable, !keysUnreadable {
+                accessEpoch += 1
+                onAccess(nil)
+            }
+        }
         do {
             fingerprints = try keyring.pinnedAgentKeys().mapValues(SecureChannelKeyring.fingerprint(of:))
             pinnedByOtherAccounts = try keyring.agentsPinnedByOtherAccounts()
@@ -324,23 +361,17 @@ final class SecureChannelStatus {
         }
     }
 
-    /// The agents that the agent list shows in strict mode. An agent whose
-    /// hint went left strict mode, the relay says: its refusals are over too.
-    func setStrictHints(_ agentIds: Set<String>) {
-        guard strictHintAgents != agentIds else { return }
-        encryptedOnlyAgents.subtract(strictHintAgents.subtracting(agentIds))
-        strictHintAgents = agentIds
-    }
-
     /// A pin was written for this agent: what the old connections said is
     /// stale, also a stored reason that this start did not read yet.
     func pinChanged(agentId: String) {
-        issues[agentId] = nil
-        if let userId = keyring.userId {
-            try? orderQueue?.clearApprovalRefusal(agentId: agentId, userId: userId)
+        countingAccess(agentId: agentId) {
+            issues[agentId] = nil
+            if let userId = keyring.userId {
+                try? orderQueue?.clearApprovalRefusal(agentId: agentId, userId: userId)
+            }
+            handshakeFailures[agentId] = nil
+            refresh()
         }
-        handshakeFailures[agentId] = nil
-        refresh()
     }
 
     /// The reasons of refused approvals from before this start. A reason holds
@@ -379,11 +410,14 @@ final class SecureChannelStatus {
     func retry() {
         keyring.forgetCachedKeys()
         refresh()
-        onRetry()
     }
 
-    func requestScan(agentId: String) {
-        scanRequest = ScanRequest(number: (scanRequest?.number ?? 0) + 1, agentId: agentId)
+    func requestAccess(_ request: AccessRequest) {
+        accessRequest = request
+    }
+
+    func accessFlowEnded() {
+        accessRequest = nil
     }
 
     private func forgetAccount() {
@@ -391,7 +425,7 @@ final class SecureChannelStatus {
         handshakeFailures = [:]
         approvalMarks = [:]
         approvalTickets = [:]
-        encryptedOnlyAgents = []
+        accessRequest = nil
         loadedUserId = nil
     }
 
@@ -403,6 +437,15 @@ final class SecureChannelStatus {
     }
 
     private func apply(_ report: SecureChannelReport) {
+        switch report {
+        case .opened(let agentId), .handshakeCompleted(let agentId):
+            countingAccess(agentId: agentId) { take(report) }
+        default:
+            take(report)
+        }
+    }
+
+    private func take(_ report: SecureChannelReport) {
         switch report {
         case .handshakeFailed(let agentId):
             guard isAgentOnline(agentId) else { return }
@@ -449,14 +492,6 @@ final class SecureChannelStatus {
             }
         case .keysReadable:
             refresh()
-        case .secureChannelRequired(let agentId):
-            if !encryptedOnlyAgents.contains(agentId) {
-                encryptedOnlyAgents.insert(agentId)
-            }
-        case .plaintextServed(let agentId):
-            if encryptedOnlyAgents.contains(agentId) {
-                encryptedOnlyAgents.remove(agentId)
-            }
         }
     }
 }

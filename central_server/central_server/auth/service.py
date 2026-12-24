@@ -1640,8 +1640,8 @@ class AuthService:
         if self._routing is not None:
             agent_ids = await self._db.list_agents_for_user(user_id)
             for agent in agent_ids:
-                await self._routing.disconnect_agent(
-                    agent["agent_id"], WS_CLOSE_ADMIN_REVOKED, "user_deleted"
+                await self._routing.disconnect_removed_agent(
+                    agent["agent_id"], "user_deleted"
                 )
             await self._routing.disconnect_user(
                 user_id, WS_CLOSE_ADMIN_REVOKED, "user_deleted"
@@ -1770,8 +1770,8 @@ class AuthService:
         if self._routing is not None:
             agent_ids = await self._db.list_agents_for_user(user_id)
             for agent in agent_ids:
-                await self._routing.disconnect_agent(
-                    agent["agent_id"], WS_CLOSE_ADMIN_REVOKED, "user_purged"
+                await self._routing.disconnect_removed_agent(
+                    agent["agent_id"], "user_purged"
                 )
             await self._routing.disconnect_user(
                 user_id, WS_CLOSE_ADMIN_REVOKED, "user_purged"

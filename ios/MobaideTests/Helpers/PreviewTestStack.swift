@@ -40,13 +40,18 @@ struct PreviewTestStack {
         )
         let address = AddressBox(RelayRouting.AgentAddress(relayServerURL: "https://relay.test", agentId: Self.agentId))
         self.address = address
+        let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
         let agentAPI = AgentAPI(
             agent: { address.address },
             tokens: FakeAgentTokens(),
-            client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self])),
-            secure: nil
+            secure: HTTPBackedAgentChannel(client: client)
         )
-        repository = PreviewRepository(agentAPI: agentAPI, agentEventBus: bus, sessionManager: session.sessionManager)
+        repository = PreviewRepository(
+            agentAPI: agentAPI,
+            relayAPI: PreviewRelayAPI(agent: agentAPI.agent, tokens: agentAPI.tokens, client: client),
+            agentEventBus: bus,
+            sessionManager: session.sessionManager
+        )
     }
 
     /// Starts the repository and the bus and opens the events socket.

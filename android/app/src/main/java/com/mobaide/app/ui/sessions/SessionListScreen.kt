@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.mobaide.app.ui.securechannel.BlockEnrolmentPrompt
 import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,6 +119,8 @@ fun SessionListScreen(
             onSessionClick(sessionId)
         }
     }
+
+    OnAccessRestored(viewModel::probeAgentVersion)
 
     LifecycleResumeEffect(viewModel) {
         viewModel.onScreenResumed()

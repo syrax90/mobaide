@@ -24,15 +24,15 @@ reuses this harness's recipe outside pytest.
 3. registers an owner user over the **real REST flow** (`POST /api/auth/register`)
    and publishes a signed manifest made with run-time test keys,
 4. boots `python -m mobaide` **unpaired**, as after an install, pointed at the local
-   `ws://` relay with `MOBAIDE_AGENT_PAIRING_QR_VERSION=2` and `MOBAIDE_ENV=test`
-   (fake PTY, insecure-ws opt-in, tmp state),
+   `ws://` relay with `MOBAIDE_ENV=test` (fake PTY, insecure-ws opt-in, tmp state),
    plus `MOBAIDE_VOICE_FAKE=1` and an empty `MOBAIDE_VOICE_DIR` (voice input runs
    against a tiny generated model under the temp prefix and answers
    `fake transcript <n> ms`; `test_e2e_voice.py` drives enable → dictate →
    finish → delete → remove through the relay),
 5. pairs it through the **real QR flow**: reads the `MOBA2` code with
    `mobaide-agent show-qr --require-pending` (the service log never holds it),
-   claims it at the relay, and enrols `e2e_stack.device` on the secure channel,
+   claims it at the relay, and enrols `e2e_stack.device` on the secure channel.
+   No fixture creates an agent over REST, as no user does,
 6. gates readiness on `GET /api/health` → `agents_online >= 1` (not bare HTTP 200,
    which races into WS close 4012), then yields a `MockMobileClient`.
 
@@ -43,18 +43,36 @@ polls with that admin's token (`client.login(...)`), not the mobile-owner's —
 if this wiring is ever dropped, the readiness wait fails silently as a 45s
 timeout rather than an auth error.
 
-Tests that remove, restart or break their agent use the function-scoped `spawn_agent`
-fixture instead (`tests/e2e/conftest.py`): it provisions a dedicated agent for
-the `e2e_stack` owner on the shared relay, boots it with its own
-`MOBAIDE_AGENT_PREFIX`, and terminates it at test end, so the shared stack
-agent stays online (see `test_e2e_agent_uninstall.py`). It registers the agent
-over REST by default; with `claimed_by=<device>` the agent boots unpaired and
-that device pairs it by QR (`qr_version=` picks `MOBA1` or `MOBA2`).
+`e2e_stack.app` is that enrolled device, bound to the stack agent (`EnrolledApp` in
+`mock_mobile_client.py`). Its `request`, `create_session`, `drive_session` and
+`sessions_list` calls all go over the secure channel. A new test uses it, except when
+the test is about plaintext.
 
-`tests/e2e/test_e2e_session_echo.py` then mints a mobile token, creates a **SHELL** session
-via `POST /proxy/{agent_id}/api/sessions` (the agent's `FakePtyBackend` — no real
-shell, no `claude`/`codex` CLI), attaches the relay session WebSocket, and asserts
-a sent marker is echoed back through the binary `o` (output) frame.
+Tests that remove, restart or break their agent use the function-scoped `spawn_agent`
+fixture instead (`tests/e2e/conftest.py`): it boots a dedicated unpaired agent on the
+shared relay with its own `MOBAIDE_AGENT_PREFIX`, pairs it by its `MOBA2` code, and
+terminates it at test end, so the shared stack agent stays online (see
+`test_e2e_agent_uninstall.py`). The result has its own `app`.
+
+`compatible_agent` is the fixture for plaintext: an agent in compatible mode, for a device
+that is not enrolled. It runs `mobaide-agent mode compatible`, because an agent starts in
+strict mode. `test_e2e_compatible_mode.py` and `test_e2e_device_management.py` use
+it. `tapped_agent` also starts in compatible mode, for the tests that compare the two modes.
+Both stay until the plaintext path goes away.
+
+`tests/e2e/agent_pairing.py` lays out an agent prefix as the installer does, signs a
+manifest, and reads the code from the agent's output. `manual_stack.py` uses it too.
+
+`tests/e2e/test_e2e_session_echo.py` creates a **SHELL** session on the request channel
+(the agent's `FakePtyBackend` — no real shell, no `claude`/`codex` CLI), attaches to it
+over the secure channel, and asserts that a sent marker is echoed back through the
+binary `o` (output) frame.
+
+`tests/e2e/test_e2e_refused_version_update.py` covers an agent whose protocol version the
+relay refuses. The agent runs from a real release venv and speaks an old version. It gets
+close code 4002, reads the manifest outside the tunnel (plain HTTP here, because the harness
+relay has no TLS), installs the new release that the test serves, and exits with the restart
+code.
 
 `tests/e2e/test_e2e_real_shell.py` is the one test with a real shell: it boots
 its own agent through `spawn_agent` with `MOBAIDE_ENV=production` (real PTY),
@@ -79,9 +97,9 @@ drops or reroutes frames, between the device and the relay.
 
 `tests/e2e/test_e2e_strict_mode.py`, `test_e2e_custom_agent_types.py` and `test_e2e_secure_alerts.py` cover strict mode (plaintext refusals, close code 4026, `mobaide-agent mode`), custom agent types kept on the agent, and wake-notice alerts. They use the `TunnelTap` helper and the `tapped_agent` fixture in `conftest.py`, which record what the relay sees on the agent tunnel.
 
-`tests/e2e/test_e2e_preview.py` covers dev-server previews. Its `preview_stack` fixture (`conftest.py`) boots a second relay with previews on (`PREVIEW_ENABLED`, `PREVIEW_DOMAIN=preview.e2e.test:<port>`, `PREVIEW_INSECURE_HTTP`, as `manual_stack.py up --preview` does), so the shared `e2e_stack` relay keeps them off. Its agent is registered over REST and has no enrolled device, so the plaintext relay route can open grants. No DNS name resolves a preview host: the test connects to `127.0.0.1` and sends the preview `Host` header itself. A test opens a grant, spends the launch link as a browser does (the GET page, then its same-origin POST), and sends the preview cookie with each request.
+`tests/e2e/test_e2e_preview.py` covers dev-server previews. Its `preview_stack` fixture (`conftest.py`) boots a second relay with previews on (`PREVIEW_ENABLED`, `PREVIEW_DOMAIN=preview.e2e.test:<port>`, `PREVIEW_INSECURE_HTTP`, as `manual_stack.py up --preview` does), so the shared `e2e_stack` relay keeps them off. Its agent is in compatible mode, because strict mode serves no previews; an enrolled device opens the grants on the secure channel. No DNS name resolves a preview host: the test connects to `127.0.0.1` and sends the preview `Host` header itself. A test opens a grant, spends the launch link as a browser does (the GET page, then its same-origin POST), and sends the preview cookie with each request.
 
-- By default (and in CI) two tests run, with small Python servers as the dev server. In the first, a page, a POST body and a WebSocket go through the real relay and agent, and the dev server gets none of the preview's own headers. The second checks that a `304` and the answer to a `HEAD` request arrive complete, without a body.
+- By default (and in CI) three tests run, with small Python servers as the dev server. In the first, a page, a POST body and a WebSocket go through the real relay and agent, and the dev server gets none of the preview's own headers. The second checks that a `304` and the answer to a `HEAD` request arrive complete, without a body. The third uses an agent in the mode of a new install: it serves no preview, compatible mode turns previews on, and strict mode ends the open page.
 - `MOBAIDE_E2E_PREVIEW=1` adds Vite and Next.js dev servers, installed from npm into a temp dir: each page loads through the relay, and a source edit reaches the page through the HMR socket. It also checks that a 50 MB preview response does not slow terminal echo in another session. These tests skip when `node`, `npm` or the npm registry is missing.
 - `MOBAIDE_E2E_PREVIEW_SLOW=1` turns on the same tests and adds an HMR socket that stays idle for 10 minutes.
 

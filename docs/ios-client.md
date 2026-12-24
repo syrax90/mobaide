@@ -316,8 +316,9 @@ web panel (see "Route and sessions panel" in [web-client.md](web-client.md)).
   `ws/events` channel of each other online agent while the drawer is open.
   - It mints a token for that agent (`POST /api/agents/{id}/token`) and keeps
     it in memory only, never in `TokenStore`.
-  - The socket goes through `SecureTransportFactory`, so a pinned agent gets
-    the secure route.
+  - The socket goes through `SecureTransportFactory`, on the secure route. For
+    an agent that has no key on this device it waits, and connects when the
+    agent takes the device.
   - Holds are counted; a socket closes 30 s after its last hold. The drawer
     holds nothing while the app is in the background.
   - A resume from the background replaces every socket (`reconnectAll()`), as
@@ -501,20 +502,17 @@ reference CLA-154).
 - `SessionKind` is an open enum: unknown wire values are preserved verbatim as
   `.custom(String)`. `SessionResponse` has the nullable `kind_label` name
   snapshot.
-- `/api/custom-agent-types` CRUD in `CentralAPI` backs an
-  account-generation-guarded `CustomAgentTypesRepository`, wired to the
-  `UserEventBus` (`custom_type.created/updated/deleted`). For an agent with the
-  capability `custom_agent_types`, the app reads and writes the types on the
-  agent instead (`custom_agent_types.changed`). A deletion also purges
-  that kind's saved shortcuts locally, mirroring the server-side cascade.
+- `CustomAgentTypesRepository` reads and writes the types on the agent
+  (capability `custom_agent_types`, event `custom_agent_types.changed`). For an
+  agent without the capability, the "Add custom agent…" card is disabled and
+  says "Update Mobaide on this computer to use custom agent types."
 - The same repository holds the per-account mode order
   (`GET/PUT /api/session-mode-order`). It keeps the higher `version` and
   reconciles on user-events connect and on `session_mode_order.updated`.
 - `APP_PROTOCOL_VERSION` went to 7 for this feature, with four central DTO
   fixtures in the golden-fixture registry.
 - The create-session mode step has one card per custom type plus an "Add custom
-  agent…" card opening `CustomAgentTypeEditorSheet` (edit via long-press;
-  delete confirmation spells out the shortcut cascade).
+  agent…" card opening `CustomAgentTypeEditorSheet` (edit via long-press).
 - The workspace and mode steps have a **Reorder** / **Done** toolbar toggle
   (`EditMode` + `.onMove`). One save per drop. The workspace step also mirrors
   `projects.changed` live. See "Reorderable New-Session Lists" in
@@ -659,31 +657,25 @@ Antigravity and Terminal.
   a "Start Auto Scan…" long-press action, via
   `Route.createAutoScan(workspaceName:)`.
 
-### Device-code pairing (CLA-199)
+### Secure channel
 
-A "Pair with a code" action in the Agents screen's overflow menu opens a guarded
-mint → wait → confirm flow (`DeviceCodePairingState`), beside the CLA-102 QR
-scanner. The account-level `trust_key_fp` pin behind it is documented in
-[docs/qr-pairing.md](qr-pairing.md).
-
-### Secure channel (proto-v8)
-
-The client half of the secure channel. The app reads the full alert text from the agent's session row over the secure channel, because the wake notice has no title. A strict-mode switch (`StrictModeGate.swift`) warns about account devices that are not enrolled. An agent in strict mode shows the notice "accepts only encrypted devices". A push gets its session label from the [notification service extension](#notification-service-extension). PROTOCOL.md "proto-v8" is the contract.
+The app talks to an agent only over the secure channel. A device without a pinned key for a computer is not enrolled there: the app opens no connection to it, and each screen that needs the computer shows the two ways in (an approval from another device, or `mobaide-agent devices add`). After an approval or a scan the open screen fills without a restart. The app reads the full alert text from the agent's session row over the secure channel, because the wake notice has no title. A strict-mode switch can only turn the mode on, and warns about account devices that are not enrolled. A push gets its session label from the [notification service extension](#notification-service-extension). PROTOCOL.md "proto-v9" and "proto-v8" are the contract.
 
 | File | Role |
 |---|---|
 | `Data/SecureChannel/SecureChannelKeyStore.swift` | One device key per account and the pinned agent keys, in the keychain (`afterFirstUnlockThisDeviceOnly`). |
-| `Data/SecureChannel/SecureChannelKeyring.swift` | Decides for each agent: plaintext, secure only, or blocked. |
+| `Data/SecureChannel/SecureChannelKeyring.swift` | Decides for each agent: secure, or blocked with the reason. |
 | `Data/SecureChannel/NoiseIK.swift`, `SecureChannel.swift` | The Noise handshake and the records. |
-| `Data/SecureChannel/SecureTransportFactory.swift`, `SecureWebSocketConnection.swift` | The one place that opens an agent WebSocket; the secure route for a pinned agent. |
+| `Data/SecureChannel/SecureTransportFactory.swift`, `SecureWebSocketConnection.swift` | The one place that opens an agent WebSocket, always on the secure route. |
 | `Data/SecureChannel/SecureRequestChannel.swift` | Agent API calls on the request channel. |
 | `Data/SecureChannel/SecureEnrolment.swift` | Enrolment from a `MOBA2` code; pins the key only after the open result `ok`. |
-| `Data/SecureChannel/SecureChannelStatus.swift`, `UI/Agents/SecureChannelViews.swift` | The state line of each computer ("Encrypted", "Not encrypted", removed, key changed). |
+| `Data/SecureChannel/SecureChannelStatus.swift`, `UI/Agents/SecureChannelViews.swift` | The state line of each computer ("Encrypted", not enrolled, too old, removed, key changed). `secureChannelGate` replaces a screen by the notice while the computer is out of reach. `accessEpoch` counts the times that access came back, so a screen can load again. `onAccess` tells the waiting sockets of that computer to connect at once. |
+| `UI/Agents/SecureAccessHost.swift` | Presents the ways in from any screen. |
 | `Core/Protocol/WireID.swift` | Checks agent, session and user IDs where they enter. |
 
 The device name that the relay token request, the device hello, the approval code and "Approved by" carry comes from `DeviceIdentityStore.getDeviceName()`: the product name from the table in `Data/Auth/DeviceModelNames.swift` ("iPhone 16 Pro Max"). The simulator uses `SIMULATOR_MODEL_IDENTIFIER`. A model that is not in the table gives "iPhone", "iPad" or "iPod touch", else "Apple device", never the raw identifier. `UIDevice.current.name` gives only the generic model since iOS 16.
 
-The QR scanner reads `MOBA1` and `MOBA2`; see [qr-pairing.md](qr-pairing.md#version-2-code-moba2). A paste box (`UI/Common/CodePasteBox.swift`) takes a code or link as well. The device approval flows live in `Data/SecureChannel/SecureDeviceApproval.swift`, `SecureDeviceLinking.swift`, `SecureDeviceOrders.swift` and `SecureOrderQueue.swift`, with screens in `UI/Devices/`; the QR is drawn with CoreImage. See [qr-pairing.md](qr-pairing.md#approval-code-mobad).
+The QR scanner reads `MOBA1` and `MOBA2`; see [qr-pairing.md](qr-pairing.md#version-2-code-moba2). A paste box (`UI/Common/CodePasteBox.swift`) takes a code or link as well. The device approval flows live in `Data/SecureChannel/SecureDeviceApproval.swift`, `SecureDeviceLinking.swift`, `SecureDeviceOrders.swift` and `SecureOrderQueue.swift`, with screens in `UI/Devices/`; the QR is drawn with CoreImage. See [qr-pairing.md](qr-pairing.md#approval-code-mobae).
 
 After a failed open, the request channel holds new connections, as PROTOCOL.md "Secure channel client rules" says: 30 s after `device_not_enrolled` (4022), and 1 s doubling to 30 s after failed handshakes (4020). During the hold each call gets the offline 503 without connecting. An open connection, a new pin or `close()` ends the hold. When the auth state leaves fully connected (a computer switch or a disconnect), `SessionRepository`, `WorkspacesRepository` and `AutoScanRepository` empty their caches, so an offline or blocked computer shows none of the previous computer's data. A pull-to-refresh only reconnects the bus and keeps the lists. The Workspaces page shows the secure-channel banner instead of "No workspaces".
 
@@ -747,10 +739,9 @@ texts are in docs/features.md, "Dev-server Preview"; Android and web hold the
 same rules.
 
 - **Data.** `Models/PreviewDto.swift`; `AgentAPI` has the grant routes and
-  the switch (they take the request channel for an enrolled device like every
-  agent call), plus `getRelayVersion()` and `launchPreview(grantId:path:)`,
-  which go to the relay itself with the agent token and never take the request
-  channel. `Data/Repository/PreviewRepository.swift` keeps the
+  the switch, on the request channel like every agent call.
+  `Core/Networking/PreviewRelayAPI.swift` has the relay's own two calls, its
+  version and the launch, which go to the relay itself. `Data/Repository/PreviewRepository.swift` keeps the
   `previews.changed` snapshot; `AppContainer` starts it before the event bus.
 - **UI.** `UI/Preview/`: `PreviewModel` (one per session screen),
   `PreviewSheet`, `PreviewPresenter` (the sheet, the Safari sheet and the
@@ -1292,7 +1283,8 @@ reviewable file by file:
   `i`/`x`/`m`/`r`, decode `o`/`s`/`b`/`e`, nil for anything else; resize is
   `[0x72, rows>>8, rows&0xFF, cols>>8, cols&0xFF]`.
 - **WebSocketCore** mirrors `WebSocketConnection`:
-  - 1 s→30 s doubling backoff (reset on open and forceReconnect).
+  - 1 s→30 s doubling backoff (reset on open, forceReconnect and `retryNow`,
+    which ends the wait when a computer takes this device again).
   - A generation counter that drops events from superseded sockets;
     `disconnect()` and `forceReconnect()` also bump it, so a connect still
     waiting on the URL provider never opens a second socket.
@@ -1310,9 +1302,9 @@ reviewable file by file:
     no close frame: only an open WebSocket can take one.
   - Terminal close codes 4001/4010/4002 (HTTP 401 at upgrade ≡ 4001).
   - 4011/4012 deliberately fall through to reconnect.
-- **RelayRouting** ports `mapToRelayPath` and the URL assembly, including the raw
-  (never percent-encoded) `?token=`/`&token=` append and the
-  `{relay}/proxy/{agentId}` REST base.
+- **RelayRouting** assembles the URLs, including the raw (never percent-encoded)
+  `?token=`/`&token=` append. `{relay}/proxy/{agentId}` is only the internal
+  base address of `AgentAPI`: the calls go over the secure channel.
 
 ### Known deliberate deviations from Android
 

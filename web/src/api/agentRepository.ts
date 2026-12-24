@@ -1,6 +1,5 @@
 import { DEVICE_PLATFORM, getDeviceId, getDeviceName } from '../auth/deviceIdentity';
 import { isValidAgentId } from '../protocol/ids';
-import type { DeviceCodeBlockedReason } from '../routes/pair/pairCopy';
 import type { components } from './generated/central-server';
 import { relayClient } from './clients';
 import { toApiError } from './errors';
@@ -13,8 +12,6 @@ export interface Agent {
   lastSeenAt: string | null;
   agentVersion: string | null;
   agentProtocolVersion: number | null;
-  /** The build that last connected can uninstall itself when removed. */
-  supportsUninstall: boolean;
   /**
    * The build that last connected takes add and remove orders (PROTOCOL.md
    * "Secure channel device management", Capability). `false`: send and queue none.
@@ -22,8 +19,8 @@ export interface Agent {
   supportsDeviceOrders: boolean;
   /**
    * The relay stored that the agent is in strict mode (PROTOCOL.md "Secure
-   * channel strict mode", The list hint). A hint: it selects text and holds
-   * back plaintext tries, and a pin wins.
+   * channel strict mode", The list hint). Only a hint that previews are off:
+   * it never selects a route.
    */
   strictMode: boolean;
 }
@@ -54,7 +51,6 @@ function toAgents(rows: readonly AgentSummary[]): Agent[] {
         lastSeenAt: agent.last_seen_at,
         agentVersion: agent.agent_version ?? null,
         agentProtocolVersion: agent.agent_protocol_version ?? null,
-        supportsUninstall: agent.supports_uninstall ?? false,
         supportsDeviceOrders: agent.supports_device_orders ?? false,
         strictMode: agent.strict_mode ?? false,
       })),
@@ -85,57 +81,12 @@ export async function reorderAgents(agentIds: readonly string[]): Promise<Agent[
 }
 
 /**
- * Credentials the relay hands back exactly once, from a manual create or a
- * re-register. Nothing persists them — they go straight to the screen that
- * shows the operator what to paste into the agent host's `.env`.
+ * Remove an agent from the account. Mobaide stays on the computer: the relay
+ * cannot delete an install, and a browser cannot order it.
  */
-export interface AgentCredentials {
-  agentId: string;
-  name: string;
-  token: string;
-}
-
-export async function createAgent(name: string): Promise<AgentCredentials> {
-  const { data, error, response } = await relayClient.POST('/api/agents', {
-    body: { name },
-  });
-  if (error !== undefined || data === undefined) {
-    throw toApiError(response, error);
-  }
-  return { agentId: data.agent_id, name: data.name, token: data.token };
-}
-
-/**
- * Rotate an agent's credentials, invalidating the current token immediately.
- *
- * The response carries no name, and the list is deliberately not refetched:
- * nothing about the row changed, and both mobile clients leave it alone too.
- */
-export async function reregisterAgent(
-  agentId: string,
-  name: string,
-): Promise<AgentCredentials> {
-  const { data, error, response } = await relayClient.POST(
-    '/api/agents/{agent_id}/reregister',
-    { params: { path: { agent_id: agentId } } },
-  );
-  if (error !== undefined || data === undefined) {
-    throw toApiError(response, error);
-  }
-  return { agentId: data.agent_id, name, token: data.token };
-}
-
-/**
- * Remove an agent from the account. With `uninstall`, the agent also deletes
- * itself from its host: at once when online, otherwise on its next connect
- * within 30 days.
- */
-export async function deleteAgent(agentId: string, uninstall = false): Promise<void> {
+export async function deleteAgent(agentId: string): Promise<void> {
   const { error, response } = await relayClient.DELETE('/api/agents/{agent_id}', {
-    params: {
-      path: { agent_id: agentId },
-      ...(uninstall ? { query: { uninstall: true } } : {}),
-    },
+    params: { path: { agent_id: agentId } },
   });
   if (error !== undefined) {
     throw toApiError(response, error);
@@ -197,119 +148,6 @@ export async function claimPairing(
     agentFriendlyName: data.agent_friendly_name,
     wsDelivered: data.ws_delivered ?? null,
   };
-}
-
-export interface DeviceCodeMint {
-  requestId: string;
-  code: string;
-  expiresAt: string;
-  verificationCommand: string;
-}
-
-/**
- * Mint a short code for the operator to retype on the machine being paired.
- *
- * The reverse of {@link claimPairing}: nothing has to be copied *off* the agent
- * host, which is what makes it work over an SSH jump host or a VM console.
- * Minting supersedes this account's previous unredeemed code.
- */
-export async function mintDeviceCode(): Promise<DeviceCodeMint> {
-  const { data, error, response } = await relayClient.POST('/api/pairing/device-code', {});
-  if (error !== undefined || data === undefined) {
-    throw toApiError(response, error);
-  }
-  return {
-    requestId: data.request_id,
-    code: data.code,
-    expiresAt: data.expires_at,
-    verificationCommand: data.verification_command,
-  };
-}
-
-export type DeviceCodeStatusKind =
-  | 'pending'
-  | 'redeemed'
-  | 'confirmed'
-  | 'canceled'
-  | 'expired';
-
-export interface DeviceCodeStatus {
-  status: DeviceCodeStatusKind;
-  expiresAt: string;
-  /**
-   * Reported by the machine that entered the code, over an endpoint that
-   * authenticates nobody — so it identifies a host to a human who recognises
-   * it, and proves nothing on its own.
-   */
-  hostname: string | null;
-  os: string | null;
-  isRepair: boolean;
-  /**
-   * Set only when the redeeming host claims an agent this account already
-   * owns. Approving then moves that agent rather than adding one, so the
-   * confirm screen has to say so.
-   */
-  repairAgentName: string | null;
-  blockedReason: DeviceCodeBlockedReason | null;
-}
-
-export async function getDeviceCodeStatus(requestId: string): Promise<DeviceCodeStatus> {
-  const { data, error, response } = await relayClient.GET(
-    '/api/pairing/device-code/{request_id}',
-    { params: { path: { request_id: requestId } } },
-  );
-  if (error !== undefined || data === undefined) {
-    throw toApiError(response, error);
-  }
-  return {
-    status: data.status,
-    expiresAt: data.expires_at,
-    hostname: data.hostname ?? null,
-    os: data.os ?? null,
-    isRepair: data.is_repair,
-    repairAgentName: data.repair_agent_name ?? null,
-    blockedReason: data.blocked_reason ?? null,
-  };
-}
-
-/**
- * Approve a redeemed code, releasing credentials to the waiting agent.
- *
- * Sends the same device fields as {@link claimPairing} because the relay runs
- * the identical completion path: this browser has to land in the device
- * registry and in the nonce's `consumed_by` column either way.
- */
-export async function confirmDeviceCode(requestId: string): Promise<PairingClaimResult> {
-  const { data, error, response } = await relayClient.POST(
-    '/api/pairing/device-code/{request_id}/confirm',
-    {
-      params: { path: { request_id: requestId } },
-      body: {
-        mobile_device_id: getDeviceId(),
-        mobile_device_name: getDeviceName(),
-        platform: DEVICE_PLATFORM,
-      },
-    },
-  );
-  if (error !== undefined || data === undefined) {
-    throw toApiError(response, error);
-  }
-  return {
-    agentId: checkedAgentId(data.agent_id),
-    agentFriendlyName: data.agent_friendly_name,
-    wsDelivered: data.ws_delivered ?? null,
-  };
-}
-
-/** Abandon a pairing request and expire any nonce it handed out. */
-export async function cancelDeviceCode(requestId: string): Promise<void> {
-  const { error, response } = await relayClient.DELETE(
-    '/api/pairing/device-code/{request_id}',
-    { params: { path: { request_id: requestId } } },
-  );
-  if (error !== undefined) {
-    throw toApiError(response, error);
-  }
 }
 
 export interface TrustPin {

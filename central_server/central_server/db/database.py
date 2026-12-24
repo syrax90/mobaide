@@ -77,18 +77,21 @@ CREATE TABLE IF NOT EXISTS agents (
     sort_position          INTEGER,
     supports_device_orders INTEGER NOT NULL DEFAULT 0,
     supports_approval_tickets INTEGER NOT NULL DEFAULT 0,
-    strict_mode            INTEGER NOT NULL DEFAULT 0
+    strict_mode            INTEGER NOT NULL DEFAULT 0,
+    supports_uninstall_order INTEGER NOT NULL DEFAULT 0
 );
 
--- A removed agent that was asked to uninstall itself. Kept past the agents
+-- A removed agent that must still get agent_uninstall. Kept past the agents
 -- row so an agent that was offline at removal can still prove its old
--- credentials on its next connect and receive the uninstall command;
--- delivery is idempotent, so rows only leave by expiry.
+-- credentials on its next connect and receive the command; delivery is
+-- idempotent, so rows only leave by expiry. An agent below
+-- min_protocol_version does not get it.
 CREATE TABLE IF NOT EXISTS agent_uninstall_requests (
     agent_id    TEXT PRIMARY KEY,
     token_hash  TEXT NOT NULL,
     created_at  TEXT NOT NULL,
-    expires_at  TEXT NOT NULL
+    expires_at  TEXT NOT NULL,
+    min_protocol_version INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS mobile_devices (
@@ -364,8 +367,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_custom_agent_types_owner_name
 """
 
 
-# How long a removed agent that was offline can still collect its uninstall
-# command by reconnecting with its old credentials.
+# How long a removed agent that was offline can still collect its
+# ``agent_uninstall`` by reconnecting with its old credentials.
 AGENT_UNINSTALL_REQUEST_TTL = timedelta(days=30)
 
 
@@ -984,6 +987,29 @@ class Database:
                 )
             await self._conn.execute("PRAGMA user_version = 32")
 
+        if version < 33:
+            # Additive: whether the build that last connected takes the
+            # uninstall order of an enrolled phone, and which agents may
+            # collect an agent_uninstall request (PROTOCOL.md, "Unlink and
+            # uninstall").
+            col_cursor = await self._conn.execute("PRAGMA table_info(agents)")
+            agent_cols = {r[1] for r in await col_cursor.fetchall()}
+            if agent_cols and "supports_uninstall_order" not in agent_cols:
+                await self._conn.execute(
+                    "ALTER TABLE agents ADD COLUMN "
+                    "supports_uninstall_order INTEGER NOT NULL DEFAULT 0"
+                )
+            col_cursor = await self._conn.execute(
+                "PRAGMA table_info(agent_uninstall_requests)"
+            )
+            request_cols = {r[1] for r in await col_cursor.fetchall()}
+            if request_cols and "min_protocol_version" not in request_cols:
+                await self._conn.execute(
+                    "ALTER TABLE agent_uninstall_requests ADD COLUMN "
+                    "min_protocol_version INTEGER NOT NULL DEFAULT 0"
+                )
+            await self._conn.execute("PRAGMA user_version = 33")
+
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -1209,35 +1235,45 @@ class Database:
         return cursor.rowcount == 1
 
     async def record_uninstall_request(
-        self, agent_id: str, ttl: timedelta = AGENT_UNINSTALL_REQUEST_TTL
+        self,
+        agent_id: str,
+        ttl: timedelta = AGENT_UNINSTALL_REQUEST_TTL,
+        *,
+        min_protocol_version: int = 0,
     ) -> bool:
-        """Remember that ``agent_id`` must uninstall itself, keyed by its
-        current credential hash. Must run before ``delete_agent``, which
+        """Remember that ``agent_id`` must get ``agent_uninstall``, keyed by
+        its current credential hash. Must run before ``delete_agent``, which
         drops the row the hash is copied from. Returns ``False`` when the
-        agent does not exist.
+        agent does not exist. ``min_protocol_version`` is checked at delivery,
+        against the build that then connects.
         """
         now = datetime.now(timezone.utc)
         cursor = await self.conn.execute(
             "INSERT OR REPLACE INTO agent_uninstall_requests "
-            "(agent_id, token_hash, created_at, expires_at) "
-            "SELECT agent_id, token_hash, ?, ? FROM agents WHERE agent_id = ?",
-            (now.isoformat(), (now + ttl).isoformat(), agent_id),
+            "(agent_id, token_hash, created_at, expires_at, min_protocol_version) "
+            "SELECT agent_id, token_hash, ?, ?, ? FROM agents "
+            "WHERE agent_id = ?",
+            (
+                now.isoformat(), (now + ttl).isoformat(), min_protocol_version,
+                agent_id,
+            ),
         )
         await self.conn.commit()
         return cursor.rowcount == 1
 
     async def match_uninstall_request(
-        self, agent_id: str, raw_token: str
+        self, agent_id: str, raw_token: str, protocol_version: int
     ) -> bool:
         """True when ``agent_id`` + ``raw_token`` are the credentials of a
-        removed agent with an unexpired uninstall request."""
+        removed agent with an unexpired uninstall request for an agent of
+        ``protocol_version``."""
         cursor = await self.conn.execute(
-            "SELECT token_hash FROM agent_uninstall_requests "
+            "SELECT token_hash, min_protocol_version FROM agent_uninstall_requests "
             "WHERE agent_id = ? AND expires_at > ?",
             (agent_id, _now_iso()),
         )
         row = await cursor.fetchone()
-        if row is None:
+        if row is None or protocol_version < row["min_protocol_version"]:
             return False
         return secrets.compare_digest(_hash_token(raw_token), row["token_hash"])
 
@@ -1348,7 +1384,8 @@ class Database:
     _AGENT_COLUMNS = (
         "agent_id, name, owner_user_id, created_at, last_seen_at, "
         "agent_version, agent_protocol_version, supports_uninstall, "
-        "supports_device_orders, supports_approval_tickets, strict_mode"
+        "supports_device_orders, supports_approval_tickets, strict_mode, "
+        "supports_uninstall_order"
     )
 
     async def list_agents(self) -> list[dict]:
@@ -1585,6 +1622,7 @@ class Database:
         supports_device_orders: bool = False,
         supports_approval_tickets: bool = False,
         strict_mode: bool = False,
+        supports_uninstall_order: bool = False,
     ) -> None:
         """Record a successful agent handshake: bump ``last_seen_at`` and
         persist the version + protocol-version reported in the auth message.
@@ -1599,9 +1637,9 @@ class Database:
         from its auth message), so a stale write never clobbers a
         previously-stored value. ``last_seen_at`` is always refreshed.
         ``supports_uninstall``, ``supports_device_orders``,
-        ``supports_approval_tickets`` and ``strict_mode`` are always
-        overwritten: they describe the build that just connected, so a
-        downgrade must clear them.
+        ``supports_approval_tickets``, ``strict_mode`` and
+        ``supports_uninstall_order`` are always overwritten: they describe
+        the build that just connected, so a downgrade must clear them.
         """
         await self.conn.execute(
             "UPDATE agents "
@@ -1611,12 +1649,14 @@ class Database:
             "    supports_uninstall = ?, "
             "    supports_device_orders = ?, "
             "    supports_approval_tickets = ?, "
-            "    strict_mode = ? "
+            "    strict_mode = ?, "
+            "    supports_uninstall_order = ? "
             "WHERE agent_id = ?",
             (
                 _now_iso(), agent_version, agent_protocol_version,
                 int(supports_uninstall), int(supports_device_orders),
-                int(supports_approval_tickets), int(strict_mode), agent_id,
+                int(supports_approval_tickets), int(strict_mode),
+                int(supports_uninstall_order), agent_id,
             ),
         )
         await self.conn.commit()

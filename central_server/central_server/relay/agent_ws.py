@@ -107,11 +107,15 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         await _safe_close(websocket, 4001, "Missing agent_id or token")
         return
 
+    client_protocol_version = _coerce_int(
+        auth_msg.get("protocol_version"),
+        default=1,
+    )
     if not await auth_service.verify_agent_token(agent_id, agent_token):
-        # A removed agent asked to uninstall itself gets the command in
+        # A removed agent with an uninstall request gets the command in
         # place of auth_ok; any other bad credential is a plain 4001.
         if isinstance(agent_token, str) and await db.match_uninstall_request(
-            agent_id, agent_token
+            agent_id, agent_token, client_protocol_version
         ):
             try:
                 await websocket.send_text(
@@ -127,10 +131,6 @@ async def agent_tunnel(websocket: WebSocket) -> None:
         await _safe_close(websocket, 4001, "Invalid agent credentials")
         return
 
-    client_protocol_version = _coerce_int(
-        auth_msg.get("protocol_version"),
-        default=1,
-    )
     if client_protocol_version not in SUPPORTED_PROTOCOL_VERSIONS:
         try:
             await websocket.send_text(json.dumps({
@@ -223,12 +223,17 @@ async def agent_tunnel(websocket: WebSocket) -> None:
             isinstance(capabilities, dict)
             and capabilities.get("approval_tickets") is True
         )
+        supports_uninstall_order = (
+            isinstance(capabilities, dict)
+            and capabilities.get("uninstall_order") is True
+        )
         await db.update_agent_handshake_info(
             agent_id, reported_version, client_protocol_version,
             supports_uninstall=supports_uninstall,
             supports_device_orders=supports_device_orders,
             supports_approval_tickets=supports_approval_tickets,
             strict_mode=conn.strict_mode,
+            supports_uninstall_order=supports_uninstall_order,
         )
 
         manifest_record = _read_manifest(websocket.app)

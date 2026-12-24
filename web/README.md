@@ -52,7 +52,7 @@ All run from `web/`.
 Two independent OpenAPI schemas, two typed clients:
 
 - **Relay axis** (`openapi/central-server.json` → `src/api/generated/central-server.ts` → `relayClient`): routes the central server serves directly.
-- **Agent axis** (`openapi/agent.json` → `src/api/generated/agent.ts` → `createAgentClient(agentId)`): the relay's `/proxy/{agentId}/...` catch-all is untyped; the agent schema types the proxied surface.
+- **Agent axis** (`openapi/agent.json` → `src/api/generated/agent.ts` → `createAgentClient(agentId)`): the agent's own REST API, typed by the agent schema. The calls go over the secure channel; `/proxy/{agentId}` is only the internal base address of the client.
 
 `scripts/dump_openapi.py` builds both FastAPI apps in-process (no server, no
 env vars) and writes deterministic JSON with `info.version` pinned to

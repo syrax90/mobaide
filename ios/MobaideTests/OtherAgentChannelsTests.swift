@@ -44,18 +44,23 @@ final class OtherAgentChannelsTests: XCTestCase {
         StubURLProtocol.reset()
     }
 
-    private func makeStack() -> Stack {
+    private func makeStack(
+        transports: (FakeWebSocketTransportFactory) -> any WebSocketTransportFactory = { $0 },
+        secure: (any AgentRequestSecuring)? = nil
+    ) -> Stack {
         let factory = FakeWebSocketTransportFactory()
         let sleeper = ManualSleeper()
         let mint = Mint()
         let (states, auth) = AsyncStream.makeStream(of: AuthState.self)
         let channels = OtherAgentChannels(
-            webSocketFactory: .live(transportFactory: factory, sleeper: RecordingSleeper()),
+            webSocketFactory: .live(transportFactory: transports(factory), sleeper: RecordingSleeper()),
             authStates: { states },
             isAuthenticated: { true },
             relayServerURL: { "https://relay.example.com" },
             mintToken: { _ in mint.mint() },
-            client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self])),
+            secure: secure ?? HTTPBackedAgentChannel(
+                client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+            ),
             sleeper: sleeper,
             now: { mint.now }
         )
@@ -79,7 +84,7 @@ final class OtherAgentChannelsTests: XCTestCase {
         defer { hold?.release() }
 
         let first = try await stack.factory.connection(1)
-        XCTAssertEqual(first.url.path, "/relay/ws/events/agent-2")
+        XCTAssertEqual(first.url.path, "/relay/ws/secure/agent-2/events")
         XCTAssertEqual(token(of: first), stack.mint.issued[0])
         first.emit(.opened)
         first.emit(.text(snapshot("s1")))
@@ -108,6 +113,43 @@ final class OtherAgentChannelsTests: XCTestCase {
         let fourth = try await stack.factory.connection(4)
         XCTAssertEqual(token(of: fourth), stack.mint.issued[2])
         XCTAssertEqual(stack.mint.issued.count, 3)
+    }
+
+    /// The Sessions panel can hold a computer that this device has no key for:
+    /// its channel opens nothing and plans no retry until the key is there.
+    func testAComputerWithoutAccessOpensNoSocketUntilItIsPinned() async throws {
+        let identity = UserIdentityStore(keychain: InMemoryKeychainStore())
+        identity.saveUserSession(accessToken: "token", email: "user@example.com", userId: "u1", role: "user")
+        let keyring = SecureChannelKeyring(
+            keychain: InMemoryKeychainStore(accessibility: .afterFirstUnlockThisDeviceOnly),
+            userIdentityStore: identity
+        )
+        var secure: SecureTransportFactory?
+        let stack = makeStack(transports: { sockets in
+            let factory = SecureTransportFactory(
+                plain: sockets,
+                keyring: keyring,
+                device: { SecureDeviceIdentity(id: "0f8fad5b-d9cb-469f-a165-70867728950e", name: "iPhone") }
+            )
+            secure = factory
+            return factory
+        })
+        stack.auth.yield(.fullyConnected)
+        let hold = stack.channels.acquire("agent-2")
+        defer { hold?.release() }
+
+        await waitUntil { !stack.mint.issued.isEmpty }
+        let openedNothing = await stack.factory.assertNoConnection(beyond: 0)
+        XCTAssertTrue(openedNothing)
+        XCTAssertFalse(stack.sleeper.isWaiting, "a restart was planned")
+        XCTAssertEqual(stack.channels.states["agent-2"]?.connected ?? false, false)
+
+        XCTAssertTrue(keyring.ensureDeviceKey(userId: "u1"))
+        try keyring.pinAgentKey(X25519KeyPair().publicKey, userId: "u1", agentId: "agent-2", replacing: false)
+        try XCTUnwrap(secure).rerouteConnections(agentId: "agent-2")
+
+        let socket = try await stack.factory.connection(1)
+        XCTAssertEqual(socket.url.path, "/relay/ws/secure/agent-2/events")
     }
 
     func testHoldsAreCountedAndTheSocketLingersAfterTheLastRelease() async throws {
@@ -158,7 +200,7 @@ final class OtherAgentChannelsTests: XCTestCase {
         XCTAssertEqual(stack.channels.states["agent-2"]?.synced, false, "the old list is not the new socket's word")
         XCTAssertNil(stack.channels.states["agent-3"])
         let reopened = try await stack.factory.connection(3)
-        XCTAssertEqual(reopened.url.path, "/relay/ws/events/agent-2")
+        XCTAssertEqual(reopened.url.path, "/relay/ws/secure/agent-2/events")
         await waitUntil { !held.closeCalls.isEmpty && !lingering.closeCalls.isEmpty }
         XCTAssertFalse(held.closeCalls.isEmpty)
         XCTAssertFalse(lingering.closeCalls.isEmpty)

@@ -14,6 +14,8 @@ final class AgentSettingsRepository {
     private(set) var antigravityKeyOffered = false
     /// The last probe found `capabilities.agent_settings.previews`. Cleared with `settings`.
     private(set) var previewsSettingOffered = false
+    /// The agent has the "Allow previews" switch and has sent its value.
+    var offersPreviewsSetting: Bool { previewsSettingOffered && settings?.previews != nil }
 
     @ObservationIgnored private let agentAPI: AgentAPI
     @ObservationIgnored private let agentEventBus: AgentEventBus

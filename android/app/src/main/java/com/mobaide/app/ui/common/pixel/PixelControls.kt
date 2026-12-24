@@ -26,11 +26,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.mobaide.app.ui.theme.MobaideTheme
 import com.mobaide.app.ui.theme.pixel
+
+private const val DISABLED_ALPHA = 0.55f
 
 /**
  * The web checkbox: an 18dp square, no checkmark glyph — checked is a solid
@@ -69,7 +72,7 @@ fun PixelCheckbox(
         Box(
             modifier = Modifier
                 .size(18.dp)
-                .alpha(if (enabled) 1f else 0.55f)
+                .alpha(if (enabled) 1f else DISABLED_ALPHA)
                 .background(fill)
                 .pixelFrame(ring),
         )
@@ -110,7 +113,7 @@ fun PixelRadio(
         Box(
             modifier = Modifier
                 .size(16.dp)
-                .alpha(if (enabled) 1f else 0.55f)
+                .alpha(if (enabled) 1f else DISABLED_ALPHA)
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 .pixelFrame(ring),
             contentAlignment = Alignment.Center,
@@ -128,14 +131,22 @@ fun PixelRadio(
 
 /** Web has no switches; the M3 Switch stays, recolored into the system. */
 @Composable
-fun pixelSwitchColors(): SwitchColors = SwitchDefaults.colors(
-    checkedThumbColor = Color.White,
-    checkedTrackColor = MaterialTheme.pixel.brand,
-    checkedBorderColor = MaterialTheme.pixel.brand2,
-    uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
-)
+fun pixelSwitchColors(): SwitchColors {
+    val surface = MaterialTheme.colorScheme.surface
+    fun disabled(color: Color) = color.copy(alpha = DISABLED_ALPHA).compositeOver(surface)
+    return SwitchDefaults.colors(
+        checkedThumbColor = Color.White,
+        checkedTrackColor = MaterialTheme.pixel.brand,
+        checkedBorderColor = MaterialTheme.pixel.brand2,
+        uncheckedThumbColor = MaterialTheme.colorScheme.outline,
+        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+        // The M3 default is grey, which reads as off.
+        disabledCheckedThumbColor = disabled(Color.White),
+        disabledCheckedTrackColor = disabled(MaterialTheme.pixel.brand),
+        disabledCheckedBorderColor = disabled(MaterialTheme.pixel.brand2),
+    )
+}
 
 /**
  * Drop-in for M3 [FloatingActionButton]: square brand plate with the hard

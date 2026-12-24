@@ -19,8 +19,10 @@ private struct AutoScanDetailContent: View {
     @State private var toast: ToastMessage?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.mobaideColors) private var colors
+    private let container: AppContainer
 
     init(container: AppContainer, workspaceName: String) {
+        self.container = container
         _model = State(initialValue: AutoScanDetailModel(workspaceName: workspaceName, repository: container.autoScanRepository))
     }
 
@@ -59,6 +61,7 @@ private struct AutoScanDetailContent: View {
                 toast = ToastMessage(text: error.message)
             }
         }
+        .secureChannelGate(container, title: model.workspaceName)
     }
 
     private var headerCard: some View {

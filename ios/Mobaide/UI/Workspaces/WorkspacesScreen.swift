@@ -64,7 +64,7 @@ private struct WorkspacesContent: View {
             .task { await model.observeWorkspaces() }
             .task { await model.observeConnection() }
             .task { await model.observeAgents() }
-            .task {
+            .task(id: container.secureChannelStatus.accessEpoch) {
                 autoScanAnyWorkspace = (try? await container.agentAPI.getAgentVersion())?.autoScanCapability != nil
             }
             .onChange(of: model.message) { _, newValue in

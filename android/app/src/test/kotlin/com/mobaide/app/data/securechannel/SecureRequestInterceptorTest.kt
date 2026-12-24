@@ -22,9 +22,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [SecureRequestInterceptor]: an agent API call of a pinned agent goes to the
- * request channel and never to the relay's HTTP proxy route. The channel runs
- * against [AgentSocketFactory] on real threads, as the interceptor blocks.
+ * [SecureRequestInterceptor]: an agent API call goes to the request channel of
+ * a pinned agent, or nowhere, and never to the relay's HTTP proxy route. The
+ * channel runs against [AgentSocketFactory] on real threads, as the
+ * interceptor blocks.
  */
 class SecureRequestInterceptorTest {
 
@@ -34,8 +35,6 @@ class SecureRequestInterceptorTest {
     private val monitor = mockk<SecureChannelMonitor>(relaxed = true)
     private val interceptor = SecureRequestInterceptor(dialer, SecureRequestChannels(relay, monitor, scope))
     private val sentToTheProxyRoute = ArrayList<Request>()
-    private var proxyAnswer = 200 to "from the proxy route"
-    private val strictGate = FakeStrictModeGate()
 
     @After
     fun tearDown() {
@@ -60,7 +59,6 @@ class SecureRequestInterceptorTest {
         body: String? = null,
         token: String? = "agent-token",
         upgrade: Boolean = false,
-        interceptor: SecureRequestInterceptor = this.interceptor,
     ): Response {
         val request = Request.Builder()
             .url(url)
@@ -76,9 +74,9 @@ class SecureRequestInterceptorTest {
             Response.Builder()
                 .request(firstArg())
                 .protocol(Protocol.HTTP_1_1)
-                .code(proxyAnswer.first)
+                .code(200)
                 .message("OK")
-                .body(proxyAnswer.second.toResponseBody())
+                .body("from the network".toResponseBody())
                 .build()
         }
         return interceptor.intercept(chain)
@@ -113,29 +111,22 @@ class SecureRequestInterceptorTest {
     }
 
     @Test
-    fun aCallToAnAgentWithNoPin_goesOnAsItIs() {
-        every { dialer.paramsFor(AGENT, Purpose.REQUESTS) } returns null
-
-        val response = call("https://relay.test/proxy/$AGENT/api/sessions")
-
-        assertEquals("from the proxy route", response.body!!.string())
-        assertEquals(1, sentToTheProxyRoute.size)
-        assertTrue(relay.sockets.isEmpty())
-    }
-
-    @Test
     fun aBlockedSecureChannel_answers503_andSendsTheCallNowhere() {
         for ((reason, detail) in listOf(
+            BlockReason.NotEnrolled to "This computer accepts only encrypted devices.",
+            BlockReason.NoDeviceKey to SecureRequestInterceptor.KEYS_UNREADABLE_DETAIL,
             BlockReason.KeysUnreadable to SecureRequestInterceptor.KEYS_UNREADABLE_DETAIL,
             BlockReason.OtherAccount to SecureRequestInterceptor.OTHER_ACCOUNT_DETAIL,
             BlockReason.NoAccount to SecureRequestInterceptor.NO_ACCOUNT_DETAIL,
         )) {
             every { dialer.paramsFor(AGENT, Purpose.REQUESTS) } throws SecureChannelBlockedException(reason)
 
-            val response = call("https://relay.test/proxy/$AGENT/api/sessions")
+            for (method in listOf("GET", "DELETE")) {
+                val response = call("https://relay.test/proxy/$AGENT/api/sessions/s1", method = method)
 
-            assertEquals(503, response.code)
-            assertEquals(detail, response.detail())
+                assertEquals("$reason $method", 503, response.code)
+                assertEquals("$reason $method", detail, response.detail())
+            }
         }
         assertTrue(sentToTheProxyRoute.isEmpty())
         assertTrue(relay.sockets.isEmpty())
@@ -204,60 +195,6 @@ class SecureRequestInterceptorTest {
         assertTrue(relay.sockets.isEmpty())
     }
 
-
-    @Test
-    fun aStrictModeRefusalOfThePlaintextRoute_isExplained_andTheNextCallWaitsWithoutTheNetwork() {
-        every { dialer.paramsFor(AGENT, Purpose.REQUESTS) } returns null
-        val strict = SecureRequestInterceptor(dialer, SecureRequestChannels(relay, monitor, scope), strictGate)
-        proxyAnswer = 403 to """{"detail":"secure_channel_required"}"""
-        val url = "https://relay.test/proxy/$AGENT/api/sessions"
-
-        val refused = call(url, interceptor = strict)
-        val held = call(url, interceptor = strict)
-
-        assertEquals(403, refused.code)
-        assertEquals(SecureRequestInterceptor.STRICT_MODE_DETAIL, refused.detail())
-        assertEquals(403, held.code)
-        assertEquals(SecureRequestInterceptor.STRICT_MODE_DETAIL, held.detail())
-        assertEquals(1, sentToTheProxyRoute.size)
-        assertEquals(listOf(AGENT), strictGate.refused)
-    }
-
-    @Test
-    fun anotherAnswerOfThePlaintextRoute_goesOnAsItIs_andASuccessEndsTheWait() {
-        every { dialer.paramsFor(AGENT, Purpose.REQUESTS) } returns null
-        val strict = SecureRequestInterceptor(dialer, SecureRequestChannels(relay, monitor, scope), strictGate)
-        val url = "https://relay.test/proxy/$AGENT/api/sessions"
-
-        proxyAnswer = 403 to """{"detail":"User does not own this agent"}"""
-        val forbidden = call(url, interceptor = strict)
-        proxyAnswer = 200 to "[]"
-        val served = call(url, interceptor = strict)
-
-        assertEquals("User does not own this agent", forbidden.detail())
-        assertEquals("[]", served.body!!.string())
-        assertEquals(emptyList<String>(), strictGate.refused)
-        assertEquals(listOf(AGENT), strictGate.served)
-    }
-
-    /** Waits one window after a refusal, and keeps what the interceptor told it. */
-    private class FakeStrictModeGate : StrictModeGate {
-        private var wait = 0L
-        val refused = ArrayList<String>()
-        val served = ArrayList<String>()
-
-        override fun secureChannelRequired(agentId: String) {
-            refused += agentId
-            wait = StrictModeGate.STRICT_RETRY_MS
-        }
-
-        override fun plaintextServed(agentId: String) {
-            served += agentId
-            wait = 0L
-        }
-
-        override fun claimPlaintextTry(agentId: String): Long = wait
-    }
     private companion object {
         const val AGENT = "agent-1"
     }

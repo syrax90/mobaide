@@ -1,9 +1,8 @@
 import { PREVIEW_TEXT } from '../../previews/previewText';
-import { PreviewSecureFirst } from './PreviewSecureFirst';
 import type { PreviewOpenState } from './usePreviewOpener';
 
 /** What the last Open did: a wait, a refusal, or the link to click when the browser blocked the tab. */
-export function PreviewOpenStatus({ agentId, state }: { agentId: string; state: PreviewOpenState }) {
+export function PreviewOpenStatus({ state }: { state: PreviewOpenState }) {
   switch (state.status) {
     case 'idle':
     case 'opened':
@@ -15,9 +14,7 @@ export function PreviewOpenStatus({ agentId, state }: { agentId: string; state: 
         </p>
       );
     case 'error':
-      return state.secureFirst ? (
-        <PreviewSecureFirst agentId={agentId} />
-      ) : (
+      return (
         <p className="agent-settings-error" role="alert">
           {state.message}
         </p>

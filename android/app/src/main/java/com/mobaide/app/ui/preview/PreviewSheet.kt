@@ -1,6 +1,5 @@
 package com.mobaide.app.ui.preview
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,11 +43,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobaide.app.data.network.dto.PreviewCandidate
 import com.mobaide.app.data.network.dto.PreviewGrant
-import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.ui.chat.openExternalLink
 import com.mobaide.app.ui.common.pixel.PixelAlertDialog
 import com.mobaide.app.ui.common.pixel.PixelBottomSheet
@@ -56,14 +53,10 @@ import com.mobaide.app.ui.common.pixel.PixelButton
 import com.mobaide.app.ui.common.pixel.PixelButtonStyle
 import com.mobaide.app.ui.common.pixel.PixelTextButton
 import com.mobaide.app.ui.common.pixel.PixelTextFieldDefaults
-import com.mobaide.app.ui.securechannel.AgentSecurityAction
-import com.mobaide.app.ui.securechannel.AgentSecurityHost
-import com.mobaide.app.ui.securechannel.AgentSecurityLine
-import com.mobaide.app.ui.securechannel.AgentSecurityViewModel
-import com.mobaide.app.ui.securechannel.SecureChannelCopy
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
+import com.mobaide.app.ui.securechannel.OnAccessRestored
 import com.mobaide.app.ui.theme.ChromeFontFamily
 import com.mobaide.app.ui.theme.MobaideTheme
-import com.mobaide.app.ui.theme.pixel
 import com.mobaide.app.ui.util.openUrlInCustomTab
 
 const val PREVIEW_SHEET_TAG = "preview_sheet"
@@ -74,8 +67,6 @@ const val PREVIEW_ERROR_TAG = "preview_error"
 const val PREVIEW_STATUS_TAG = "preview_status"
 const val PREVIEW_OFF_ACTION_TAG = "preview_off_action"
 const val PREVIEW_RETRY_TAG = "preview_retry"
-const val PREVIEW_SECURE_FIRST_TAG = "preview_secure_first"
-const val PREVIEW_SECURE_ACTION_TAG = "preview_secure_action"
 const val PREVIEW_LINK_DIALOG_TAG = "preview_link_dialog"
 const val PREVIEW_LINK_OPEN_PREVIEW_TAG = "preview_link_open_preview"
 const val PREVIEW_LINK_OPEN_LINK_TAG = "preview_link_open_link"
@@ -104,6 +95,19 @@ fun rememberChatLinkOpener(): (String) -> Unit {
 }
 
 /**
+ * What a session screen shows of [viewModel]: nothing while the computer
+ * refuses this device, because the notice of the screen says why.
+ */
+@Composable
+fun rememberPreviewState(viewModel: PreviewViewModel): PreviewUiState {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val blocked = LocalSecureChannelBlock.current != null
+    LaunchedEffect(blocked) { if (blocked) viewModel.onAccessLost() }
+    OnAccessRestored(viewModel::refresh)
+    return if (blocked) PreviewUiState() else state
+}
+
+/**
  * The sheet and the link dialog of one session screen, and the one-shot
  * events of [viewModel]: a launch link opens in a Custom Tab, never in the app.
  */
@@ -112,7 +116,6 @@ fun PreviewHost(
     state: PreviewUiState,
     viewModel: PreviewViewModel,
     onOpenAgentSettings: () -> Unit,
-    onGetApproval: () -> Unit,
     onOpenExternalLink: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -125,58 +128,33 @@ fun PreviewHost(
             }
         }
     }
-    if (!state.sheetOpen && state.link == null) return
-    // Its own key: the connection notice of the same screen has a ViewModel of
-    // this class too, and both would show the dialogs of one enrolment.
-    val securityViewModel: AgentSecurityViewModel = hiltViewModel(key = "preview_security")
-    val securityState by securityViewModel.uiState.collectAsStateWithLifecycle()
-    val security = securityState.security
-    AgentSecurityHost(
-        uiState = securityState,
-        canScan = state.secureFirst && security != null && security !is AgentSecurityState.Encrypted,
-        onScanResult = securityViewModel::onScanResult,
-        onConfirmReplace = securityViewModel::confirmReplace,
-        onDismissEnrol = securityViewModel::dismissEnrol,
-        onGetApproval = onGetApproval,
-    ) { onSecure ->
-        val secureFirst = SecureFirst(security, onSecure, securityViewModel::retryKeys).takeIf { state.secureFirst }
-        if (state.sheetOpen) {
-            PreviewSheet(
-                state = state,
-                secureFirst = secureFirst,
-                onDismiss = viewModel::closeSheet,
-                onOpenPort = { port -> viewModel.open(port, null) },
-                onStop = viewModel::stop,
-                onSubmitPort = viewModel::openTypedPort,
-                onPortTextChange = viewModel::clearPortError,
-                onRetry = viewModel::retry,
-                onOpenAgentSettings = viewModel::openAgentSettings,
-            )
-        }
-        state.link?.let { pending ->
-            PreviewLinkDialog(
-                url = pending.url,
-                link = pending.link,
-                opening = state.openingPort != null,
-                error = state.error.takeUnless { state.sheetOpen },
-                secureFirst = secureFirst,
-                onOpenPreview = viewModel::openLinkPreview,
-                onOpenLink = {
-                    viewModel.dismissLink()
-                    onOpenExternalLink(pending.url)
-                },
-                onDismiss = viewModel::dismissLink,
-            )
-        }
+    if (state.sheetOpen) {
+        PreviewSheet(
+            state = state,
+            onDismiss = viewModel::closeSheet,
+            onOpenPort = { port -> viewModel.open(port, null) },
+            onStop = viewModel::stop,
+            onSubmitPort = viewModel::openTypedPort,
+            onPortTextChange = viewModel::clearPortError,
+            onRetry = viewModel::retry,
+            onOpenAgentSettings = viewModel::openAgentSettings,
+        )
+    }
+    state.link?.let { pending ->
+        PreviewLinkDialog(
+            url = pending.url,
+            link = pending.link,
+            opening = state.openingPort != null,
+            error = state.error.takeUnless { state.sheetOpen },
+            onOpenPreview = viewModel::openLinkPreview,
+            onOpenLink = {
+                viewModel.dismissLink()
+                onOpenExternalLink(pending.url)
+            },
+            onDismiss = viewModel::dismissLink,
+        )
     }
 }
-
-/** The notice for a device that the computer refuses until it is encrypted: its encryption state and the actions. */
-data class SecureFirst(
-    val security: AgentSecurityState?,
-    val onSecure: () -> Unit,
-    val onRetryKeys: () -> Unit,
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -190,7 +168,6 @@ fun PreviewSheet(
     onRetry: () -> Unit,
     onOpenAgentSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    secureFirst: SecureFirst? = null,
 ) {
     PixelBottomSheet(
         onDismissRequest = onDismiss,
@@ -206,7 +183,6 @@ fun PreviewSheet(
             onPortTextChange = onPortTextChange,
             onRetry = onRetry,
             onOpenAgentSettings = onOpenAgentSettings,
-            secureFirst = secureFirst,
         )
     }
 }
@@ -223,7 +199,6 @@ internal fun PreviewForm(
     onRetry: () -> Unit,
     onOpenAgentSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    secureFirst: SecureFirst? = null,
 ) {
     Column(
         modifier = modifier
@@ -262,7 +237,6 @@ internal fun PreviewForm(
             is PreviewSheetContent.Ready -> ReadyContent(
                 content = content,
                 state = state,
-                secureFirst = secureFirst,
                 onOpenPort = onOpenPort,
                 onStop = onStop,
                 onSubmitPort = onSubmitPort,
@@ -287,7 +261,6 @@ internal fun PreviewForm(
 private fun ReadyContent(
     content: PreviewSheetContent.Ready,
     state: PreviewUiState,
-    secureFirst: SecureFirst?,
     onOpenPort: (Int) -> Unit,
     onStop: (PreviewGrant) -> Unit,
     onSubmitPort: (String) -> Unit,
@@ -341,9 +314,7 @@ private fun ReadyContent(
         onSubmit = onSubmitPort,
         onTextChange = onPortTextChange,
     )
-    if (secureFirst != null) {
-        SecureFirstNotice(secureFirst)
-    } else state.error?.let { error ->
+    state.error?.let { error ->
         Text(
             text = error,
             style = MaterialTheme.typography.bodySmall,
@@ -352,45 +323,6 @@ private fun ReadyContent(
                 .semantics { liveRegion = LiveRegionMode.Polite }
                 .testTag(PREVIEW_ERROR_TAG),
         )
-    }
-}
-
-/** Why the computer refused this device, and the action that lets it in. */
-@Composable
-private fun SecureFirstNotice(notice: SecureFirst, modifier: Modifier = Modifier) {
-    val security = notice.security
-    if (security is AgentSecurityState.Encrypted) {
-        Status(PreviewCopy.SECURED)
-        return
-    }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .border(2.dp, MaterialTheme.pixel.warning)
-            .padding(12.dp)
-            .testTag(PREVIEW_SECURE_FIRST_TAG),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            SectionLabel(PreviewCopy.SECURE_FIRST_TITLE)
-            Text(text = PreviewCopy.SECURE_FIRST, style = MaterialTheme.typography.bodyMedium)
-        }
-        when (security) {
-            null -> Unit
-            AgentSecurityState.NotEncrypted -> PixelButton(
-                text = SecureChannelCopy.SECURE_ACTION,
-                onClick = notice.onSecure,
-                style = PixelButtonStyle.Primary,
-                modifier = Modifier.fillMaxWidth().testTag(PREVIEW_SECURE_ACTION_TAG),
-            )
-            else -> {
-                AgentSecurityLine(security)
-                AgentSecurityAction(state = security, onSecure = notice.onSecure, onRetryKeys = notice.onRetryKeys)
-            }
-        }
     }
 }
 
@@ -521,7 +453,6 @@ fun PreviewLinkDialog(
     onOpenLink: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    secureFirst: SecureFirst? = null,
 ) {
     PixelAlertDialog(
         onDismissRequest = onDismiss,
@@ -534,9 +465,7 @@ fun PreviewLinkDialog(
             ) {
                 Text(text = url, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
                 Text(PreviewCopy.linkHint(link.port))
-                if (secureFirst != null) {
-                    SecureFirstNotice(secureFirst)
-                } else error?.let { message ->
+                error?.let { message ->
                     Text(
                         text = message,
                         color = MaterialTheme.colorScheme.error,
@@ -620,18 +549,6 @@ private fun PreviewFormPreviewDark() {
     MobaideTheme(darkTheme = true) {
         PreviewForm(previewReady.copy(content = PreviewSheetContent.Off), {}, {}, {}, {}, {}, {}, {})
     }
-}
-
-@Preview(name = "Secure first light", showBackground = true, backgroundColor = 0xFFF4F4F4)
-@Composable
-private fun SecureFirstNoticePreviewLight() {
-    MobaideTheme(darkTheme = false) { SecureFirstNotice(SecureFirst(AgentSecurityState.NotEncrypted, {}, {})) }
-}
-
-@Preview(name = "Secure first dark", showBackground = true, backgroundColor = 0xFF121212)
-@Composable
-private fun SecureFirstNoticePreviewDark() {
-    MobaideTheme(darkTheme = true) { SecureFirstNotice(SecureFirst(AgentSecurityState.KeysUnreadable, {}, {})) }
 }
 
 @Preview(name = "Preview link light", showBackground = true)

@@ -1,14 +1,17 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubLocalStorage } from '../../test/localStorageStub';
 import type { Agent } from '../../api/agentRepository';
+import { enrolFailureMessage } from './pairCopy';
 
 const enrolment = vi.hoisted(
-  (): { answers: boolean[]; beforeQuestion: Promise<void> } => ({
+  (): { answers: boolean[]; beforeQuestion: Promise<void>; onlyReadsTheKeys: boolean } => ({
     answers: [],
     beforeQuestion: Promise.resolve(),
+    onlyReadsTheKeys: false,
   }),
 );
 
@@ -23,7 +26,6 @@ vi.mock('../../api/agentRepository', () => ({
         lastSeenAt: null,
         agentVersion: null,
         agentProtocolVersion: 8,
-        supportsUninstall: false,
         supportsDeviceOrders: false,
         strictMode: false,
       },
@@ -32,11 +34,18 @@ vi.mock('../../api/agentRepository', () => ({
   claimPairing: () => Promise.reject(new Error('not used')),
 }));
 
-// The stand-in records the answer that the page gives to the question.
+// The stand-in records the answer that the page gives to the question, or it
+// needs only the keys of the account.
 vi.mock('../../securechannel/enrol', () => ({
   enrolDevice: async (request: {
     confirmReplace: (saved: string, fresh: string) => Promise<boolean>;
   }) => {
+    if (enrolment.onlyReadsTheKeys) {
+      const keys = await accountDeviceKey();
+      return keys.kind === 'ready'
+        ? { kind: 'enrolled', fingerprint: 'a'.repeat(79) }
+        : { kind: 'failed', reason: keys.reason };
+    }
     await enrolment.beforeQuestion;
     const replace = await request.confirmReplace('a'.repeat(79), 'b'.repeat(79));
     enrolment.answers.push(replace);
@@ -45,10 +54,15 @@ vi.mock('../../securechannel/enrol', () => ({
 }));
 
 stubLocalStorage();
+vi.stubGlobal('IDBKeyRange', IDBKeyRange);
 
 const { useSessionStore } = await import('../../auth/sessionStore');
 const { Pair } = await import('./Pair');
 const { ENCRYPTION_COPY } = await import('../../securechannel/encryptionCopy');
+const { SecureChannelKeyStore } = await import('../../securechannel/keyStore');
+const { generateKeyPair } = await import('../../securechannel/noiseIk');
+const { accountDeviceKey, activateAccount, installSecureChannelRuntime } =
+  await import('../../securechannel/runtime');
 
 const KEY = 'a1'.repeat(32);
 const SECRET = 'b2'.repeat(32);
@@ -68,12 +82,14 @@ const enrolmentCode = () =>
 beforeEach(() => {
   enrolment.answers.length = 0;
   enrolment.beforeQuestion = Promise.resolve();
+  enrolment.onlyReadsTheKeys = false;
   useSessionStore.setState({ authState: { kind: 'userOnly' } });
   sessionStorage.clear();
 });
 
 afterEach(() => {
   cleanup();
+  installSecureChannelRuntime(null);
   localStorage.clear();
 });
 
@@ -85,9 +101,13 @@ function renderAndStartEnrolment() {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  fireEvent.change(screen.getByLabelText('Pairing code'), { target: { value: enrolmentCode() } });
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  enterCode();
   return view;
+}
+
+function enterCode() {
+  fireEvent.change(screen.getByLabelText('Pairing code or link'), { target: { value: enrolmentCode() } });
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
 }
 
 describe('Pair replace-key question', () => {
@@ -118,5 +138,31 @@ describe('Pair replace-key question', () => {
     await waitFor(() => {
       expect(enrolment.answers).toEqual([false]);
     });
+  });
+});
+
+describe('Pair with keys that the browser could not read', () => {
+  it('reads the keys again for the next code', async () => {
+    enrolment.onlyReadsTheKeys = true;
+    const store = new SecureChannelKeyStore(new IDBFactory());
+    const deviceKey = await generateKeyPair();
+    vi.spyOn(store, 'deviceKey')
+      .mockRejectedValueOnce(new Error('disk'))
+      .mockResolvedValue(deviceKey);
+    installSecureChannelRuntime({
+      keyStore: store,
+      userId: () => 'user-1',
+      x25519Supported: () => Promise.resolve(true),
+    });
+    activateAccount('user-1');
+
+    renderAndStartEnrolment();
+    fireEvent.click(await screen.findByRole('button', { name: ENCRYPTION_COPY.secureAction }));
+    expect(await screen.findByText(enrolFailureMessage('keysUnreadable'))).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    enterCode();
+    fireEvent.click(await screen.findByRole('button', { name: ENCRYPTION_COPY.secureAction }));
+
+    expect(await screen.findByRole('heading', { name: /is secured$/ })).toBeInTheDocument();
   });
 });

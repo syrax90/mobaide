@@ -228,7 +228,7 @@ fun VersionInfoResponse.previewCapability(): Boolean = runCatching {
 /**
  * `capabilities.custom_agent_types.local`: the agent keeps its own custom
  * agent types (`/api/custom-agent-types`). Explicit JSON `true` only; any
- * other agent uses the account list of the relay.
+ * other agent must be updated first.
  */
 fun VersionInfoResponse.customAgentTypesLocal(): Boolean = runCatching {
     (capabilities["custom_agent_types"] as? JsonObject)

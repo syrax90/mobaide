@@ -7,10 +7,10 @@ import {
   type KeepAwakeStatus,
   type PreviewsSettings,
 } from '../../protocol/dto/agentSettings';
-import { PREVIEW_TEXT, isSecureFirst } from '../../previews/previewText';
+import { PREVIEW_TEXT } from '../../previews/previewText';
 import { useAgentEvents } from '../../realtime/useAgentEvents';
 import { useVoiceReprobeOnline, voiceQueryFailed } from '../../voice/useVoiceStatus';
-import { AgentEncryptionDetails } from './AgentEncryption';
+import { AgentEncryptionDetails, useAgentBlock } from './AgentEncryption';
 import { AntigravityKeySetting } from './AntigravityKeySetting';
 import {
   useAgentSettings,
@@ -54,8 +54,13 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
   // the agent list says the agent came back online.
   useVoiceReprobeOnline(agent.agentId, agent.online);
 
+  const blocked = useAgentBlock(agent.agentId) !== null;
+
   let body;
-  if (capability.isPending && !probeFailed) {
+  if (blocked) {
+    // The encryption section below says why, and what to do.
+    body = null;
+  } else if (capability.isPending && !probeFailed) {
     body = (
       <p className="page-note" role="status">
         Checking {agent.name}…
@@ -89,7 +94,12 @@ export function AgentSettingsDialog({ agent, onClose }: AgentSettingsDialogProps
           status={settings.data.keep_awake}
         />
         {previewsSetting && previews !== undefined && (
-          <PreviewsSetting agentId={agent.agentId} agentName={agent.name} status={previews} />
+          <PreviewsSetting
+            agentId={agent.agentId}
+            agentName={agent.name}
+            status={previews}
+            strictMode={agent.strictMode}
+          />
         )}
         {antigravityKey && antigravity !== undefined && (
           <AntigravityKeySetting
@@ -171,13 +181,19 @@ function PreviewsSetting({
   agentId,
   agentName,
   status,
+  strictMode,
 }: {
   agentId: string;
   agentName: string;
   status: PreviewsSettings;
+  /** The agent list says that the computer is in strict mode, so no preview opens. */
+  strictMode: boolean;
 }) {
   const save = usePreviewsAllowedSetting(agentId);
   const checked = save.isPending ? (save.variables ?? status.allowed) : status.allowed;
+  let note: { text: string; alert: boolean } | null = null;
+  if (save.isError) note = { text: PREVIEW_TEXT.allowSaveFailed(agentName), alert: true };
+  else if (strictMode) note = { text: PREVIEW_TEXT.strict, alert: false };
   return (
     <>
       <CheckboxField
@@ -189,11 +205,12 @@ function PreviewsSetting({
           save.mutate(on);
         }}
       />
-      {save.isError && (
-        <p className="agent-settings-error" role="alert">
-          {isSecureFirst(save.error)
-            ? PREVIEW_TEXT.secureFirstSetting
-            : PREVIEW_TEXT.allowSaveFailed(agentName)}
+      {note !== null && (
+        <p
+          className={note.alert ? 'agent-settings-error' : 'page-note'}
+          role={note.alert ? 'alert' : 'status'}
+        >
+          {note.text}
         </p>
       )}
     </>

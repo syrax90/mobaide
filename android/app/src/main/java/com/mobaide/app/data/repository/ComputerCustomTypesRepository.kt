@@ -34,7 +34,7 @@ class ComputerCustomTypesRepository(
     /** Bumped by every `custom_agent_types.changed`, so an older REST answer never overwrites it. */
     private val events = AtomicLong()
 
-    /** The list of the connected computer, or null while it uses the account list. */
+    /** The list of the connected computer, or null while it is not known to keep one. */
     val state: StateFlow<ComputerCustomTypes?> = customTypes.observeComputerTypes()
 
     init {
@@ -58,9 +58,8 @@ class ComputerCustomTypesRepository(
     }
 
     /**
-     * Follows `custom_agent_types.local` of the connected computer. With it,
-     * the computer scope holds before the list loads, so no change goes to the
-     * account list. Without it (an older agent), the account list serves again.
+     * Follows `custom_agent_types.local` of the connected computer. An older
+     * agent has no list: this app then offers no custom agent types.
      */
     fun applyCapability(local: Boolean) {
         val agentId = tokenStore.getAgentId() ?: return

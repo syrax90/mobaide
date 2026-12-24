@@ -3,6 +3,7 @@ package com.mobaide.app.ui.workspaces
 import app.cash.turbine.test
 import com.mobaide.app.data.auth.TokenStore
 import com.mobaide.app.data.events.AgentEventBus
+import com.mobaide.app.data.network.ApiException
 import com.mobaide.app.data.network.RestApi
 import com.mobaide.app.data.network.dto.AgentSummaryResponse
 import com.mobaide.app.data.network.dto.AutoScanInstanceDto
@@ -20,6 +21,7 @@ import com.mobaide.app.data.repository.MetadataResult
 import com.mobaide.app.data.repository.PathSuggestionRepository
 import com.mobaide.app.data.repository.WorkspaceConflictException
 import com.mobaide.app.data.repository.WorkspacesRepository
+import com.mobaide.app.data.securechannel.SecureRequestInterceptor
 import com.mobaide.app.testing.MainDispatcherRule
 import io.mockk.Runs
 import io.mockk.coEvery
@@ -96,6 +98,7 @@ class WorkspacesViewModelTest {
         initialScans: List<AutoScanInstanceDto> = emptyList(),
         agentOnline: Boolean = true,
         initialConnection: AgentEventBus.ConnState = AgentEventBus.ConnState.Connected,
+        listFailure: Exception? = null,
     ): Fixture {
         val workspacesRepo = mockk<WorkspacesRepository>(relaxed = true)
         val autoScanRepo = mockk<AutoScanRepository>(relaxed = true)
@@ -103,7 +106,7 @@ class WorkspacesViewModelTest {
         val workspacesFlow = MutableStateFlow(initialWorkspaces)
         val scansFlow = MutableStateFlow(initialScans)
         every { workspacesRepo.observeWorkspaces() } returns workspacesFlow
-        coEvery { workspacesRepo.listWorkspaces() } returns initialWorkspaces
+        coEvery { workspacesRepo.listWorkspaces() } answers { listFailure?.let { throw it } ?: initialWorkspaces }
         every { autoScanRepo.observeScans() } returns scansFlow
         // Default: metadata repo returns empty cache + empty fresh — keeps
         // tests that don't care about filter UI uncluttered.
@@ -1174,5 +1177,36 @@ class WorkspacesViewModelTest {
         f.workspacesFlow.value = listOf(workspace("alpha"))
         advanceUntilIdle()
         assertEquals(listOf("alpha"), f.vm.uiState.value.workspaces.map { it.name })
+    }
+
+    @Test
+    fun aListThatThisDeviceMayNotRead_postsNoMessage_becauseTheNoticeSaysWhy() = runTest {
+        val f = newFixture(
+            initialWorkspaces = emptyList(),
+            listFailure = ApiException(503, """{"detail":"${SecureRequestInterceptor.NOT_ENROLLED_DETAIL}"}"""),
+        )
+
+        f.vm.events.test {
+            advanceUntilIdle()
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertFalse(f.vm.uiState.value.isLoading)
+        coVerify(exactly = 1) { f.workspacesRepo.listWorkspaces() }
+    }
+
+    @Test
+    fun aListThatFailsForAnotherReason_postsTheReason() = runTest {
+        val f = newFixture(
+            initialWorkspaces = emptyList(),
+            listFailure = ApiException(503, """{"detail":"Agent is offline"}"""),
+        )
+
+        f.vm.events.test {
+            advanceUntilIdle()
+            assertEquals(WorkspacesUiEvent.Message("Failed to load workspaces: Agent is offline"), awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertFalse(f.vm.uiState.value.isLoading)
     }
 }

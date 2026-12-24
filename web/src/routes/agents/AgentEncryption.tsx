@@ -27,8 +27,6 @@ export function encryptionLine(state: AgentEncryption): string | null {
       return null;
     case 'encrypted':
       return ENCRYPTION_COPY.encrypted;
-    case 'canSecure':
-      return ENCRYPTION_COPY.notEncrypted;
     case 'updateComputer':
       return ENCRYPTION_COPY.updateComputer;
     case 'removed':
@@ -51,44 +49,15 @@ export function encryptionLine(state: AgentEncryption): string | null {
       return ENCRYPTION_COPY.keysUnreadable;
     case 'browserUnsupported':
       return ENCRYPTION_COPY.updateBrowser;
-    case 'strictRequired':
-      return ENCRYPTION_COPY.strictRequired;
+    case 'notEnrolled':
+      return ENCRYPTION_COPY.notEnrolled;
   }
 }
 
 function lineTone(state: AgentEncryption): string {
   if (state.kind === 'encrypted') return 'encryption-ok';
   // A held ticket blocks, but it is the expected state after an approval.
-  if (state.kind === 'ticketHeld') return 'encryption-open';
-  return isBlockingEncryption(state) ? 'encryption-blocked' : 'encryption-open';
-}
-
-/**
- * The open lock of a computer that is not encrypted: the shackle is lifted to
- * the right, as in the iOS `lock.open` symbol and the Android icon.
- */
-function OpenLockIcon() {
-  return (
-    <svg className="encryption-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <rect x="7" y="1" width="7" height="2" />
-      <rect x="7" y="3" width="2" height="5" />
-      <rect x="12" y="3" width="2" height="3" />
-      <rect x="1" y="8" width="10" height="2" />
-      <rect x="1" y="10" width="4" height="3" />
-      <rect x="7" y="10" width="4" height="3" />
-      <rect x="1" y="13" width="10" height="3" />
-    </svg>
-  );
-}
-
-/** The line of a state, with the open lock when the state is "not encrypted". */
-function EncryptionLabel({ state, text }: { state: AgentEncryption; text: string }) {
-  return (
-    <span className="encryption-label">
-      {lineTone(state) === 'encryption-open' && state.kind !== 'ticketHeld' && <OpenLockIcon />}
-      {text}
-    </span>
-  );
+  return state.kind === 'ticketHeld' ? 'encryption-open' : 'encryption-blocked';
 }
 
 /** The two steps of "Secure this computer" in a browser. */
@@ -103,9 +72,9 @@ export function SecureSteps() {
   );
 }
 
-function SecureAction({ primary = false }: { primary?: boolean }) {
+function SecureAction() {
   return (
-    <Link className={primary ? 'button button-primary' : 'button'} to={SECURE_PATH}>
+    <Link className="button" to={SECURE_PATH}>
       {ENCRYPTION_COPY.secureAction}
     </Link>
   );
@@ -119,14 +88,13 @@ function SecureAction({ primary = false }: { primary?: boolean }) {
  */
 function needsSecureAction(state: AgentEncryption): boolean {
   return (
-    state.kind === 'canSecure' ||
     state.kind === 'removed' ||
     state.kind === 'approvalPending' ||
     state.kind === 'ticketUnread' ||
     state.kind === 'approvalRefused' ||
     state.kind === 'otherAccount' ||
     state.kind === 'keyChanged' ||
-    state.kind === 'strictRequired'
+    state.kind === 'notEnrolled'
   );
 }
 
@@ -144,17 +112,23 @@ export function BrowsersRefusedSteps() {
 }
 
 /**
- * The two ways in to a computer in strict mode (PROTOCOL.md "Secure channel
- * strict mode"): an approval from an enrolled phone, or a code from the computer.
+ * The two ways in for a browser that is not enrolled (PROTOCOL.md "Secure
+ * channel client rules"): an approval from an enrolled phone, or a code from
+ * the computer.
  */
-export function StrictRequiredSteps() {
+export function NotEnrolledSteps() {
   return (
     <>
       <ol className="encryption-steps">
-        <li>{ENCRYPTION_COPY.strictRequiredStepApprove}</li>
-        <li>{ENCRYPTION_COPY.strictRequiredStepCode}</li>
+        <li>{ENCRYPTION_COPY.notEnrolledStepApprove}</li>
+        <li>
+          {ENCRYPTION_COPY.notEnrolledStepCode} <code>{ENCRYPTION_COPY.secureCommand}</code>.{' '}
+          {ENCRYPTION_COPY.notEnrolledStepCodeNext}
+        </li>
       </ol>
-      <p className="encryption-hint">{ENCRYPTION_COPY.strictRequiredBrowsersNote}</p>
+      <p className="encryption-hint">
+        {ENCRYPTION_COPY.notEnrolledBrowsersNote} <code>{ENCRYPTION_COPY.browsersAllowCommand}</code>
+      </p>
     </>
   );
 }
@@ -183,22 +157,17 @@ export function useApprovalDialog(): { open: () => void; dialog: ReactNode } {
   };
 }
 
-function ApproveFromOtherDeviceButton({ onClick }: { onClick: () => void }) {
+function ApproveFromOtherDeviceButton({
+  onClick,
+  primary = false,
+}: {
+  onClick: () => void;
+  primary?: boolean;
+}) {
   return (
-    <button type="button" className="button" onClick={onClick}>
+    <button type="button" className={primary ? 'button button-primary' : 'button'} onClick={onClick}>
       {ENCRYPTION_COPY.approveFromOtherDevice}
     </button>
-  );
-}
-
-/** "Approve from another device", next to "Secure this computer", with its own dialog. */
-function ApproveFromOtherDeviceAction() {
-  const approval = useApprovalDialog();
-  return (
-    <>
-      <ApproveFromOtherDeviceButton onClick={approval.open} />
-      {approval.dialog}
-    </>
   );
 }
 
@@ -225,21 +194,29 @@ function TryAgainAction() {
 }
 
 /** The state of one computer as rows of an agent card's `<dl>`. */
-export function AgentEncryptionRows({ agent }: { agent: Agent }) {
+export function AgentEncryptionRows({
+  agent,
+  onApproveFromOtherDevice,
+}: {
+  agent: Agent;
+  /** Opens the approval in a host that outlives this row (see `useApprovalDialog`). */
+  onApproveFromOtherDevice: () => void;
+}) {
   const state = useAgentEncryption(agent);
   const line = encryptionLine(state);
   if (line === null) return null;
   return (
-    <>
-      <div>
-        <dt>Encryption</dt>
-        <dd className={`encryption-line ${lineTone(state)}`}>
-          <EncryptionLabel state={state} text={line} />
-          {needsSecureAction(state) && <SecureLink />}
-          {state.kind === 'keysUnreadable' && <TryAgainAction />}
-        </dd>
-      </div>
-    </>
+    <div>
+      <dt>Encryption</dt>
+      <dd className={`encryption-line ${lineTone(state)}`}>
+        <span>{line}</span>
+        {state.kind === 'notEnrolled' && (
+          <ApproveFromOtherDeviceButton primary onClick={onApproveFromOtherDevice} />
+        )}
+        {needsSecureAction(state) && <SecureLink />}
+        {state.kind === 'keysUnreadable' && <TryAgainAction />}
+      </dd>
+    </div>
   );
 }
 
@@ -263,20 +240,17 @@ export function AgentEncryptionDetails({
       role={state.kind === 'ticketHeld' ? 'status' : blocking ? 'alert' : undefined}
       aria-label="Encryption"
     >
-      <p className="encryption-title">
-        <EncryptionLabel state={state} text={line} />
-      </p>
+      <p className="encryption-title">{line}</p>
       {state.kind === 'encrypted' && <p>{ENCRYPTION_COPY.encryptedDetail}</p>}
       {state.kind === 'keyChanged' && <p>{ENCRYPTION_COPY.keyChangedDetailWeb}</p>}
+      {state.kind === 'keysUnreadable' && <p>{ENCRYPTION_COPY.keysUnreadableDetailWeb}</p>}
       {state.kind === 'approvalPending' && <p>{approvalPendingDetail(state.approverName)}</p>}
       {state.kind === 'ticketUnread' && <p>{approvalNeedsUpdateDetail(state.approverName)}</p>}
       {state.kind === 'approvalRefused' && <p>{ENCRYPTION_COPY.approvalRefusedDetail}</p>}
       {state.kind === 'browsersRefused' && <BrowsersRefusedSteps />}
-      {state.kind === 'strictRequired' && <StrictRequiredSteps />}
-      {(state.kind === 'canSecure' || state.kind === 'removed' || state.kind === 'otherAccount') && (
-        <SecureSteps />
-      )}
-      {'fingerprint' in state && (
+      {state.kind === 'notEnrolled' && <NotEnrolledSteps />}
+      {(state.kind === 'removed' || state.kind === 'otherAccount') && <SecureSteps />}
+      {'fingerprint' in state && state.fingerprint !== undefined && (
         // Collapsed: 64 hex digits take much room, and the scanned code already
         // proved the key. It is for a check against `mobaide-agent key`.
         <details className="advanced encryption-fingerprint">
@@ -287,8 +261,11 @@ export function AgentEncryptionDetails({
       )}
       {needsSecureAction(state) && (
         <div className="button-row">
-          <SecureAction primary={state.kind === 'canSecure'} />
-          <ApproveFromOtherDeviceButton onClick={onApproveFromOtherDevice ?? own.open} />
+          <ApproveFromOtherDeviceButton
+            primary={state.kind === 'notEnrolled'}
+            onClick={onApproveFromOtherDevice ?? own.open}
+          />
+          <SecureAction />
         </div>
       )}
       {state.kind === 'keysUnreadable' && (
@@ -302,10 +279,9 @@ export function AgentEncryptionDetails({
 }
 
 /**
- * Above the sessions of a computer. Only a blocking state gets the full
- * block: it replaces the connection error that the list would show. "Not
- * encrypted" is one line with the link, as a reminder until the device is
- * enrolled. An encrypted computer shows nothing here.
+ * Above the sessions or the git changes of a computer: why this browser cannot
+ * reach it and what to do, in place of the connection error of the list. An
+ * encrypted computer shows nothing here.
  */
 export function AgentSecurityNotice({ agent }: { agent: EncryptionSubject }) {
   // Held here: the notice below goes away once an approval pins the computer.
@@ -327,36 +303,21 @@ function SecurityNoticeBody({
 }) {
   const state = useAgentEncryption(agent);
   if (state.kind === 'loading' || state.kind === 'encrypted') return null;
-  if (state.kind === 'updateComputer') {
-    return (
-      <p className="page-note encryption-open" role="status">
-        <EncryptionLabel state={state} text={ENCRYPTION_COPY.updateComputer} />
-      </p>
-    );
-  }
-  if (state.kind === 'canSecure') {
-    return (
-      <p className="page-note encryption-reminder encryption-open" role="status">
-        <EncryptionLabel state={state} text={ENCRYPTION_COPY.notEncrypted} />
-        <SecureLink />
-      </p>
-    );
-  }
   return <AgentEncryptionDetails agent={agent} onApproveFromOtherDevice={onApproveFromOtherDevice} />;
 }
 
 export interface AgentBlock {
   message: string;
-  /** The next step is a new code from `mobaide-agent devices add`. */
+  /** The next step is an approval or a new code from `mobaide-agent devices add`. */
   needsCode: boolean;
   /** A line under the message. */
   detail?: string;
   /** The computer refuses browsers: show the two ways to allow them. */
   browsersRefused?: boolean;
-  /** The computer is in strict mode: show the two ways in. */
-  strictRequired?: boolean;
-  /** The computer refused the approval: offer a new approval next to the code. */
-  approvalRefused?: boolean;
+  /** This browser is not enrolled with the computer: show the two ways in. */
+  notEnrolled?: boolean;
+  /** The computer does not list this browser: show the steps of a new code. */
+  codeSteps?: boolean;
   /** This device holds an approval and brings it itself: a wait, not an error. */
   waiting?: boolean;
   /** Present when trying again can help without a step at the computer. */
@@ -365,12 +326,11 @@ export interface AgentBlock {
 
 /** The encryption subject of a computer that a screen knows only by its ID. */
 export function useEncryptionSubject(agentId: string): EncryptionSubject {
-  // Reads the list that the sessions screen keeps; it asks for nothing itself.
+  // The shared list. A screen that was opened by its address has none yet.
   const agents = useQuery({
     queryKey: queryKeys.agents(),
     queryFn: listAgents,
     ...wsBackedQueryOptions,
-    enabled: false,
   });
   const row = agents.data?.find((agent) => agent.agentId === agentId);
   return {
@@ -394,13 +354,16 @@ export function useAgentBlock(agentId: string): AgentBlock | null {
     return {
       message,
       needsCode: false,
+      detail: ENCRYPTION_COPY.keysUnreadableDetailWeb,
       retry: () => {
         void reloadAccountKeys();
       },
     };
   }
   if (state.kind === 'browsersRefused') return { message, needsCode: false, browsersRefused: true };
-  if (state.kind === 'strictRequired') return { message, needsCode: true, strictRequired: true };
+  if (state.kind === 'notEnrolled') {
+    return { message, needsCode: true, notEnrolled: true };
+  }
   if (state.kind === 'approvalPending') {
     return { message, needsCode: true, detail: approvalPendingDetail(state.approverName) };
   }
@@ -409,14 +372,21 @@ export function useAgentBlock(agentId: string): AgentBlock | null {
     return { message, needsCode: true, detail: approvalNeedsUpdateDetail(state.approverName) };
   }
   if (state.kind === 'approvalRefused') {
-    return {
-      message,
-      needsCode: true,
-      detail: ENCRYPTION_COPY.approvalRefusedDetail,
-      approvalRefused: true,
-    };
+    return { message, needsCode: true, detail: ENCRYPTION_COPY.approvalRefusedDetail };
+  }
+  if (state.kind === 'removed' || state.kind === 'otherAccount') {
+    return { message, needsCode: true, codeSteps: true };
   }
   return { message, needsCode: needsSecureAction(state) };
+}
+
+/**
+ * The notice of an open session whose connection is down: every state that
+ * waits for the user. A held approval connects by itself, so it stays a line
+ * over the session.
+ */
+export function openSessionBlock(block: AgentBlock | null): AgentBlock | null {
+  return block?.waiting === true ? null : block;
 }
 
 /**
@@ -428,11 +398,8 @@ export function AgentBlockNotice({
   onApproveFromOtherDevice,
 }: {
   block: AgentBlock;
-  /**
-   * Opens the approval in a host that outlives this notice (see
-   * `useApprovalDialog`). Without it, the notice holds its own dialog.
-   */
-  onApproveFromOtherDevice?: () => void;
+  /** Opens the approval in a host that outlives this notice (see `useApprovalDialog`). */
+  onApproveFromOtherDevice: () => void;
 }) {
   const { retry } = block;
   if (block.waiting === true) {
@@ -447,24 +414,16 @@ export function AgentBlockNotice({
       <p>{block.message}</p>
       {block.detail !== undefined && <p>{block.detail}</p>}
       {block.browsersRefused === true && <BrowsersRefusedSteps />}
-      {block.strictRequired === true && <StrictRequiredSteps />}
-      {block.strictRequired === true || block.approvalRefused === true ? (
+      {block.notEnrolled === true && <NotEnrolledSteps />}
+      {block.codeSteps === true && <SecureSteps />}
+      {block.needsCode && (
         <div className="button-row">
-          {onApproveFromOtherDevice !== undefined ? (
-            <ApproveFromOtherDeviceButton onClick={onApproveFromOtherDevice} />
-          ) : (
-            <ApproveFromOtherDeviceAction />
-          )}
-          <Link className="button" to={SECURE_PATH}>
-            {ENCRYPTION_COPY.secureAction}
-          </Link>
+          <ApproveFromOtherDeviceButton
+            primary={block.notEnrolled === true}
+            onClick={onApproveFromOtherDevice}
+          />
+          <SecureAction />
         </div>
-      ) : (
-        block.needsCode && (
-          <Link className="button" to={SECURE_PATH}>
-            {ENCRYPTION_COPY.secureAction}
-          </Link>
-        )
       )}
       {retry !== undefined && (
         <button type="button" className="button" onClick={retry}>

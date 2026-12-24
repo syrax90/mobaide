@@ -22,7 +22,12 @@ import { sessionDialogLabel, sessionKindLabel, worktreeInUse } from '../sessions
 import { terminalPath } from '../sessions/terminalPath';
 import { StopSessionDialog } from '../sessions/StopSessionDialog';
 import { useStopSession } from '../sessions/useStopSession';
-import { AgentBlockNotice, useAgentBlock, useApprovalDialog } from '../agents/AgentEncryption';
+import {
+  AgentBlockNotice,
+  openSessionBlock,
+  useAgentBlock,
+  useApprovalDialog,
+} from '../agents/AgentEncryption';
 import { ConnectionOverlay } from '../terminal/ConnectionOverlay';
 import { useSessionGitMenu } from '../terminal/git/useSessionGitMenu';
 import { useSessionGone } from '../terminal/useSessionGone';
@@ -441,11 +446,11 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
     ...(state.acp_session_id !== null ? [{ label: 'Session ID', value: state.acp_session_id }] : []),
   ];
 
-  // A computer in strict mode lets in only enrolled devices: the full notice
-  // with its two ways in, as above the session list, instead of the chip.
-  const strictBlock = !closed && !live && block?.strictRequired === true ? block : null;
+  // A computer that this browser has no access to gets the full notice, as
+  // above the session list, instead of the chip.
+  const accessBlock = !closed && !live ? openSessionBlock(block) : null;
   const overlay =
-    closed || live || strictBlock !== null
+    closed || live || accessBlock !== null
       ? null
       : (block?.message ?? (channelStopped ? 'Disconnected' : 'Reconnecting…'));
 
@@ -515,8 +520,8 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
           </MenuButton>
         </header>
 
-        {strictBlock !== null && (
-          <AgentBlockNotice block={strictBlock} onApproveFromOtherDevice={approval.open} />
+        {accessBlock !== null && (
+          <AgentBlockNotice block={accessBlock} onApproveFromOtherDevice={approval.open} />
         )}
         {approval.dialog}
 
@@ -527,6 +532,7 @@ function ChatView({ model, session, headerLabel, worktreeShared }: ChatViewProps
             onRestart={restart}
             onFork={state.fork.at_answer && !closed ? requestFork : undefined}
             forkDisabled={!canFork}
+            accessBlocked={accessBlock !== null}
           >
             <ConnectionOverlay
               message={overlay}

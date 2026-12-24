@@ -26,7 +26,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.mobaide.app.data.securechannel.AgentSecurityState
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
 import com.mobaide.app.data.repository.SwitchDestination
@@ -52,8 +51,8 @@ import com.mobaide.app.ui.sessions.SessionListScreen
 import com.mobaide.app.ui.securechannel.EnrolmentPromptHost
 import com.mobaide.app.ui.securechannel.GetApprovalScreen
 import com.mobaide.app.ui.securechannel.LocalEnrolmentPromptBlockers
+import com.mobaide.app.ui.securechannel.LocalSecureChannelBlock
 import com.mobaide.app.ui.securechannel.SecureChannelNoticeSection
-import com.mobaide.app.ui.securechannel.strictModeBlocks
 import com.mobaide.app.ui.settings.AgentSettingsScreen
 import com.mobaide.app.ui.settings.SettingsScreen
 import com.mobaide.app.ui.support.SupportScreen
@@ -342,6 +341,7 @@ fun AppNavigation(
                 workspaceName = entry.arguments?.getString("workspaceName").orEmpty(),
                 viewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -370,6 +370,7 @@ fun AppNavigation(
                 onSetupSessionOpened = { sessionId ->
                     navController.navigate(Routes.sessionDetail(sessionId))
                 },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -436,12 +437,8 @@ fun AppNavigation(
             val openAgentSettings: () -> Unit = {
                 navController.navigate(Routes.AGENT_SETTINGS) { launchSingleTop = true }
             }
-            // A session screen shows the full notice only for strict mode; other blocks keep the pill alone.
-            val strictNotice: @Composable () -> Unit = {
-                SecureChannelNoticeSection(
-                    onGetApproval = openGetApproval,
-                    shows = { it is AgentSecurityState.StrictMode },
-                )
+            val accessNotice: @Composable () -> Unit = {
+                SecureChannelNoticeSection(onGetApproval = openGetApproval)
             }
             when (screenKind) {
                 SessionScreenKind.Chat -> ChatScreen(
@@ -458,9 +455,8 @@ fun AppNavigation(
                     onSwitchSession = onSwitchSession,
                     onSwitchAfterStop = onSwitchAfterStop,
                     onCreateSession = onCreateSession,
-                    connectionNotice = strictNotice,
+                    connectionNotice = accessNotice,
                     onOpenAgentSettings = openAgentSettings,
-                    onGetApproval = openGetApproval,
                 )
                 SessionScreenKind.Terminal -> TerminalScreen(
                     viewModel = hiltViewModel(),
@@ -476,11 +472,10 @@ fun AppNavigation(
                     onSwitchSession = onSwitchSession,
                     onSwitchAfterStop = onSwitchAfterStop,
                     onCreateSession = onCreateSession,
-                    connectionNotice = strictNotice,
+                    connectionNotice = accessNotice,
                     onOpenAgentSettings = openAgentSettings,
-                    onGetApproval = openGetApproval,
                 )
-                null -> SessionRouteLoading(onBack = onBack, notice = strictNotice)
+                null -> SessionRouteLoading(onBack = onBack, notice = accessNotice)
             }
         }
 
@@ -511,6 +506,7 @@ fun AppNavigation(
                 onResultMessageShown = {
                     entry.savedStateHandle[Routes.RESULT_GIT_CONFLICT_MESSAGE] = null
                 },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -541,6 +537,7 @@ fun AppNavigation(
                         ),
                     )
                 },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -556,6 +553,7 @@ fun AppNavigation(
             GitDiffScreen(
                 viewModel = hiltViewModel(),
                 onBack = { navController.popBackStack() },
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -567,6 +565,7 @@ fun AppNavigation(
                 workspaceName = entry.arguments?.getString("workspaceName").orEmpty(),
                 onBack = { navController.popBackStack() },
                 viewModel = hiltViewModel(),
+                connectionNotice = { SecureChannelNoticeSection(onGetApproval = openGetApproval) },
             )
         }
 
@@ -669,7 +668,7 @@ private fun NavBackStackEntry.isStopHandOff(): Boolean =
 /** Shown for the moment a cold-started session route needs to learn which screen it is. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SessionRouteLoading(onBack: () -> Unit, notice: @Composable () -> Unit = {}) {
+private fun SessionRouteLoading(onBack: () -> Unit, notice: @Composable () -> Unit) {
     PixelScaffold(
         topBar = {
             PixelTopBar(
@@ -684,8 +683,8 @@ private fun SessionRouteLoading(onBack: () -> Unit, notice: @Composable () -> Un
     ) { padding ->
         Column(modifier = Modifier.padding(padding)) {
             notice()
-            // A computer in strict mode never opens the session for this device: no endless spinner.
-            if (!strictModeBlocks()) LoadingIndicator()
+            // A blocked computer opens no session: no endless spinner.
+            if (LocalSecureChannelBlock.current == null) LoadingIndicator()
         }
     }
 }

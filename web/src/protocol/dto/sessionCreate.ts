@@ -12,10 +12,8 @@
  * buckets exist to prevent. `z.object` would strip it silently; `strictObject`
  * makes it throw.
  *
- * `resolved_command` / `resolved_name` are deliberately absent: they are
- * server-only. The relay strips any client-supplied values before injecting the
- * stored ones (`central_server/relay/mobile_proxy.py::_resolve_custom_kind`);
- * omitting them here is the client-side half of the same rule.
+ * `resolved_command` / `resolved_name` are deliberately absent: a client never
+ * names the command of a custom agent type.
  */
 import { z } from 'zod';
 import { optionalWireString } from '../wireSchema';

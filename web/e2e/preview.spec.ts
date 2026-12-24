@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
-import { SERVER_INFO, json, signIn, stubRelay } from './fixtures';
+import { FakeAgent, agentVersion, ok } from './fakeAgent';
+import { SERVER_INFO, json, signIn, stubRelay, type RelayStub } from './fixtures';
 
 const AGENT_ID = 'agent-00000001';
 
@@ -19,16 +20,6 @@ const SESSION_ROW = {
   exit_reason: null,
 };
 
-/** The agent's `GET /api/version` with `capabilities.preview`. */
-const AGENT_VERSION = {
-  name: 'mobaide-agent',
-  server_version: '1.6.0',
-  protocol_versions: [7],
-  min_client_version: 1,
-  capabilities: { preview: true },
-  latest_agent_version: null,
-};
-
 const GRANT = {
   id: 'g1',
   port: 5173,
@@ -42,50 +33,42 @@ const GRANT = {
 const LAUNCH_URL = 'http://p-e2e.preview.test/__mobaide/launch?t=one-time';
 
 /**
- * The relay with previews, one running session, an agent with previews on and
- * one dev server in the session. Every request the Open makes is recorded.
+ * The relay with previews, and an agent with one running session, previews on
+ * and one dev server in the session. Every request the Open makes is recorded.
  */
-async function stubPreviews(page: Page): Promise<string[]> {
+async function stubPreviews(page: Page): Promise<{ relay: RelayStub; calls: string[] }> {
   const calls: string[] = [];
-  await stubRelay(page, { ...SERVER_INFO, capabilities: { preview: true } });
-  await page.route('**/proxy/*/api/sessions', (route) => route.fulfill(json([SESSION_ROW])));
-  await page.route('**/proxy/*/api/version', (route) => route.fulfill(json(AGENT_VERSION)));
-  await page.route('**/api/mobile/refresh', (route) =>
-    route.fulfill({ ...json({ detail: 'no' }), status: 401 }),
+  const relay = await stubRelay(page, { ...SERVER_INFO, capabilities: { preview: true } });
+  const agent = await FakeAgent.start(page, { agentId: AGENT_ID, sessions: [SESSION_ROW] });
+  agent.on('GET', '/api/version', () => ok(agentVersion({ preview: true })));
+  agent.on('GET', '/api/previews', () =>
+    ok({
+      enabled: true,
+      reason: null,
+      grants: [],
+      candidates: [{ port: 5173, process_name: 'vite', session_id: 's1' }],
+    }),
   );
-  await page.route(/\/proxy\/[^/]+\/api\/previews(\?.*)?$/, (route) => {
-    const request = route.request();
-    if (request.method() === 'POST') {
-      calls.push(`POST /api/previews ${request.postData() ?? ''}`);
-      return route.fulfill({ ...json(GRANT), status: 201 });
-    }
-    return route.fulfill(
-      json({
-        enabled: true,
-        reason: null,
-        grants: [],
-        candidates: [{ port: 5173, process_name: 'vite', session_id: 's1' }],
-      }),
-    );
+  agent.on('POST', '/api/previews', (call) => {
+    calls.push(`POST /api/previews ${JSON.stringify(call.body)}`);
+    return { status: 201, body: GRANT };
   });
+  // The relay's own route: a plain request with the token of this agent.
   await page.route(/\/api\/preview\/agents\/[^/]+\/grants\/[^/]+\/launch$/, (route) => {
     const request = route.request();
-    calls.push(`launch ${new URL(request.url()).pathname} ${request.postData() ?? ''}`);
+    const token = request.headers()['authorization'] ?? 'no token';
+    calls.push(`launch ${new URL(request.url()).pathname} ${request.postData() ?? ''} ${token}`);
     return route.fulfill(json({ url: LAUNCH_URL, expires_in: 60 }));
   });
   // The new tab is a page of the same context, so the preview host is routed there.
   await page.context().route('http://p-e2e.preview.test/**', (route) =>
     route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Dev server</title><p>vite</p>' }),
   );
-  await page.routeWebSocket(/\/relay\/ws\/events\//, (ws) => {
-    ws.send(JSON.stringify({ type: 'sessions.changed', payload: { sessions: [SESSION_ROW] } }));
-  });
-  await page.routeWebSocket(/\/relay\/ws\/session\//, () => undefined);
-  return calls;
+  return { relay, calls };
 }
 
 test('Preview… opens the dev server of the session in a new tab with no opener', async ({ page }) => {
-  const calls = await stubPreviews(page);
+  const { relay, calls } = await stubPreviews(page);
   await page.goto('/login');
   await signIn(page);
   await expect(page).toHaveURL(/:\d+\/$/);
@@ -105,7 +88,8 @@ test('Preview… opens the dev server of the session in a new tab with no opener
   expect(await tab.evaluate('window.opener === null')).toBe(true);
   expect(calls).toEqual([
     'POST /api/previews {"port":5173,"session_id":"s1"}',
-    `launch /api/preview/agents/${AGENT_ID}/grants/g1/launch {"path":null}`,
+    `launch /api/preview/agents/${AGENT_ID}/grants/g1/launch {"path":null} Bearer agent-access-1`,
   ]);
+  expect(relay.strayAgentTraffic).toEqual([]);
   await expect(dialog.getByRole('alert')).toHaveCount(0);
 });

@@ -178,6 +178,23 @@ def read_trust_public_key(layout) -> str | None:
     return text or None
 
 
+def is_running_managed_release(layout) -> bool:
+    """True when the running interpreter lives under ``<prefix>/releases``.
+
+    The installed agent runs as ``<prefix>/releases/<v>/venv/bin/python`` (the
+    launcher execs that interpreter), so its ``sys.prefix`` resolves under
+    ``layout.releases_dir``. A developer / source-checkout run uses an
+    interpreter outside that tree. Both sides are ``resolve()``-d so a
+    symlinked prefix (Homebrew ``/usr/local``) still compares correctly.
+    """
+    try:
+        running = Path(sys.prefix).resolve()
+        releases = layout.releases_dir.resolve()
+    except OSError:
+        return False
+    return running.is_relative_to(releases)
+
+
 def is_release_complete(release_dir: Path) -> bool:
     """Return True if ``release_dir`` holds a fully-installed agent release.
 

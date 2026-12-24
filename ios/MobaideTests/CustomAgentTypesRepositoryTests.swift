@@ -1,12 +1,9 @@
 import XCTest
 @testable import Mobaide
 
-/// `CustomAgentTypesRepository` — the custom-agent-type sibling of
-/// `ShortcutsRepository`: REST delegation over `StubURLProtocol`, the
-/// user-token requirement, the account-generation guard on refresh AND every
-/// mutation, and the cache mutations driven both by REST round-trips and by
-/// `applyUpserted` / `applyDeleted` (the entrypoints `UserEventBus` calls for
-/// `custom_type.*` pushes). Mirrors Android `CustomAgentTypesRepositoryTest`.
+/// The custom agent types come only from the connected computer: its own list
+/// over its API and its `custom_agent_types.changed` events. The list of
+/// another computer, or of one that this app left, never shows.
 @MainActor
 final class CustomAgentTypesRepositoryTests: XCTestCase {
     override func setUp() {
@@ -14,15 +11,55 @@ final class CustomAgentTypesRepositoryTests: XCTestCase {
         StubURLProtocol.reset()
     }
 
-    private func makeRepo(loggedIn: Bool = true) -> CustomAgentTypesRepository {
-        AgentHarness(session: SessionHarness(userLoggedIn: loggedIn)).customAgentTypesRepository
+    /// The computer that the app is connected to; a test moves it.
+    private final class Connection: @unchecked Sendable {
+        private let lock = NSLock()
+        private var id: String? = "A1"
+
+        var agentId: String? {
+            get { lock.withLock { id } }
+            set { lock.withLock { id = newValue } }
+        }
     }
 
-    /// Repo plus its (Sendable) identity store, for tests that flip the
-    /// signed-in account while a request is in flight.
-    private func makeRepoWithIdentity() -> (repo: CustomAgentTypesRepository, identity: UserIdentityStore) {
-        let session = SessionHarness(userLoggedIn: true)
-        return (AgentHarness(session: session).customAgentTypesRepository, session.userIdentityStore)
+    private struct Stack {
+        let repo: CustomAgentTypesRepository
+        let events: AsyncStream<AgentEvent>.Continuation
+        let auth: AsyncStream<AuthState>.Continuation
+        let connection: Connection
+    }
+
+    /// A repository that is connected to the computer `A1`, whose API answers
+    /// from `StubURLProtocol`.
+    private func makeStack() -> Stack {
+        let connection = Connection()
+        let (events, eventSink) = AsyncStream.makeStream(of: AgentEvent.self)
+        let (states, authSink) = AsyncStream.makeStream(of: AuthState.self)
+        let repo = CustomAgentTypesRepository(
+            centralAPI: TerminalTestSupport.stubbedCentralAPI(),
+            userIdentityStore: SessionHarness(userLoggedIn: true).userIdentityStore,
+            agentAPI: AgentAPI(
+                baseURL: { "http://agent.example.com" },
+                tokens: FakeAgentTokens(token: AgentToken(value: "tok")),
+                client: HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
+            ),
+            connectedAgentId: { connection.agentId }
+        )
+        repo.start(agentEvents: events, authStates: states)
+        return Stack(repo: repo, events: eventSink, auth: authSink, connection: connection)
+    }
+
+    /// The computer sent this list.
+    private func receive(_ types: [CustomAgentTypeDto], on stack: Stack) async {
+        stack.events.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: types)))
+        await waitUntil("the computer list") { stack.repo.isAgentLocal && stack.repo.currentTypes == types }
+    }
+
+    private func version(capabilities: String) throws -> VersionInfoResponse {
+        try WireJSON.decoder().decode(VersionInfoResponse.self, from: Data("""
+            {"name":"agent","server_version":"1.0.0","protocol_versions":[9],"min_client_version":1,
+             "capabilities":\(capabilities)}
+            """.utf8))
     }
 
     private func typeJSON(
@@ -32,161 +69,6 @@ final class CustomAgentTypesRepositoryTests: XCTestCase {
         updatedAt: String = "2026-07-28T12:00:00Z"
     ) -> String {
         #"{"id":"\#(id)","name":"\#(name)","command":"\#(command)","created_at":"2026-07-28T12:00:00Z","updated_at":"\#(updatedAt)"}"#
-    }
-
-    // MARK: - Refresh
-
-    func testRefreshReplacesCacheWholesale() async throws {
-        let repo = makeRepo()
-        StubURLProtocol.enqueue(status: 200, body: "[\(typeJSON()),\(typeJSON(id: "ffffffffffff", name: "Goose"))]")
-        try await repo.refreshCustomTypes()
-        XCTAssertEqual(repo.currentTypes.map(\.id), ["ab12cd34ef56", "ffffffffffff"])
-        XCTAssertEqual(StubURLProtocol.requests.first?.url?.path, "/api/custom-agent-types")
-
-        StubURLProtocol.enqueue(status: 200, body: "[\(typeJSON(id: "ffffffffffff", name: "Goose"))]")
-        try await repo.refreshCustomTypes()
-        XCTAssertEqual(
-            repo.currentTypes.map(\.id), ["ffffffffffff"],
-            "a refresh replaces the whole snapshot, never merges"
-        )
-    }
-
-    func testRefreshWhileLoggedOutThrowsWithoutNetwork() async {
-        let repo = makeRepo(loggedIn: false)
-        do {
-            try await repo.refreshCustomTypes()
-            XCTFail("expected APIError")
-        } catch let error as APIError {
-            XCTAssertEqual(error, APIError(code: -1, errorBody: "Not signed in"))
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-        XCTAssertTrue(StubURLProtocol.requests.isEmpty, "no request may leave without a user token")
-    }
-
-    func testRefreshDiscardsResponseWhenUserLogsOutMidFlight() async throws {
-        let (repo, identity) = makeRepoWithIdentity()
-        StubURLProtocol.enqueue(status: 200, body: "[\(typeJSON())]")
-        StubURLProtocol.onRequest = { _ in identity.clearUserSession() }
-
-        try await repo.refreshCustomTypes()
-
-        XCTAssertTrue(
-            repo.currentTypes.isEmpty,
-            "a response landing after logout must not silently repopulate the cleared cache"
-        )
-    }
-
-    func testRefreshDiscardsResponseWhenAccountSwitchesMidFlight() async throws {
-        let (repo, identity) = makeRepoWithIdentity()
-        StubURLProtocol.enqueue(status: 200, body: "[\(typeJSON())]")
-        StubURLProtocol.onRequest = { _ in
-            identity.saveUserSession(
-                accessToken: "user-token-2",
-                email: "other@example.com",
-                userId: "u2",
-                role: "user"
-            )
-        }
-
-        try await repo.refreshCustomTypes()
-
-        XCTAssertTrue(
-            repo.currentTypes.isEmpty,
-            "the previous account's list must never leak into the next account's cache"
-        )
-    }
-
-    func testRefreshAppliesWhenTokenRotatesForSameUserMidFlight() async throws {
-        let (repo, identity) = makeRepoWithIdentity()
-        StubURLProtocol.enqueue(status: 200, body: "[\(typeJSON())]")
-        StubURLProtocol.onRequest = { _ in
-            identity.saveUserSession(
-                accessToken: "rotated-token",
-                email: "user@example.com",
-                userId: "u1",
-                role: "user"
-            )
-        }
-
-        try await repo.refreshCustomTypes()
-
-        XCTAssertEqual(
-            repo.currentTypes.map(\.id), ["ab12cd34ef56"],
-            "the guard keys on the user id, not the token — a token refresh mid-flight must not drop data"
-        )
-    }
-
-    // MARK: - Mutations
-
-    func testCreatePostsAndUpsertsWithoutRelisting() async throws {
-        let repo = makeRepo()
-        StubURLProtocol.enqueue(status: 201, body: typeJSON())
-        let created = try await repo.createType(name: "Aider", command: "aider --model sonnet")
-
-        XCTAssertEqual(created.id, "ab12cd34ef56")
-        XCTAssertEqual(repo.currentTypes.map(\.id), ["ab12cd34ef56"])
-        XCTAssertEqual(StubURLProtocol.requests.count, 1, "the returned row is applied — no follow-up list fetch")
-        XCTAssertEqual(StubURLProtocol.requests.first?.httpMethod, "POST")
-        let body = try WireJSON.decoder().decode(JSONValue.self, from: StubURLProtocol.bodies[0])
-        XCTAssertEqual(body, ["name": "Aider", "command": "aider --model sonnet"])
-    }
-
-    func testUpdatePatchesBothFieldsAndAppliesRow() async throws {
-        let repo = makeRepo()
-        await repo.applyUpserted(makeCustomAgentType())
-        StubURLProtocol.enqueue(status: 200, body: typeJSON(name: "Aider 2", command: "aider --pro", updatedAt: "u2"))
-
-        let updated = try await repo.updateType(typeId: "ab12cd34ef56", name: "Aider 2", command: "aider --pro")
-
-        XCTAssertEqual(updated.name, "Aider 2")
-        XCTAssertEqual(StubURLProtocol.requests.first?.httpMethod, "PATCH")
-        XCTAssertEqual(StubURLProtocol.requests.first?.url?.path, "/api/custom-agent-types/ab12cd34ef56")
-        let body = try WireJSON.decoder().decode(JSONValue.self, from: StubURLProtocol.bodies[0])
-        XCTAssertEqual(
-            body, ["name": "Aider 2", "command": "aider --pro"],
-            "both fields always go on the wire — the server 422s an empty PATCH"
-        )
-        XCTAssertEqual(repo.currentTypes.map(\.name), ["Aider 2"], "the bumped row replaces in place")
-    }
-
-    func testCreateDiscardsCacheWriteWhenAccountSwitchesMidFlight() async throws {
-        let (repo, identity) = makeRepoWithIdentity()
-        StubURLProtocol.enqueue(status: 201, body: typeJSON())
-        StubURLProtocol.onRequest = { _ in
-            identity.saveUserSession(
-                accessToken: "user-token-2",
-                email: "other@example.com",
-                userId: "u2",
-                role: "user"
-            )
-        }
-
-        let created = try await repo.createType(name: "Aider", command: "aider --model sonnet")
-
-        XCTAssertEqual(created.id, "ab12cd34ef56", "the server row is still returned on mismatch")
-        XCTAssertTrue(
-            repo.currentTypes.isEmpty,
-            "a create landing after an account switch must not write the previous account's row into the cache"
-        )
-    }
-
-    // MARK: - The list of a computer that keeps its own
-
-    /// A repository whose connected computer `A1` keeps its own list, fed by `events`.
-    private func makeLocalRepo(events: AsyncStream<AgentEvent>) -> CustomAgentTypesRepository {
-        let client = HTTPClient(session: HTTPClient.makeSession(protocolClasses: [StubURLProtocol.self]))
-        let agentAPI = AgentAPI(
-            baseURL: { "http://agent.example.com" }, tokens: FakeAgentTokens(token: AgentToken(value: "tok")), client: client
-        )
-        let repo = CustomAgentTypesRepository(
-            centralAPI: TerminalTestSupport.stubbedCentralAPI(),
-            userIdentityStore: SessionHarness(userLoggedIn: true).userIdentityStore,
-            agentAPI: agentAPI,
-            connectedAgentId: { "A1" }
-        )
-        repo.start(agentEvents: events, authStates: AsyncStream.makeStream(of: AuthState.self).stream)
-        return repo
     }
 
     private func waitUntil(
@@ -204,10 +86,9 @@ final class CustomAgentTypesRepositoryTests: XCTestCase {
     /// A `custom_agent_types.changed` that arrives while a GET is in flight
     /// is newer than the GET's answer, which must not overwrite it.
     func testAnEventDuringARefreshOfTheComputerListWins() async throws {
-        let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
-        let repo = makeLocalRepo(events: events)
-        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [])))
-        await waitUntil("the computer list") { repo.isAgentLocal }
+        let stack = makeStack()
+        let repo = stack.repo
+        await receive([], on: stack)
         StubURLProtocol.enqueue(
             status: 200, body: #"{"types":[\#(typeJSON(id: "aaaaaaaaaaaa", name: "Old"))]}"#
         )
@@ -215,7 +96,7 @@ final class CustomAgentTypesRepositoryTests: XCTestCase {
 
         let refresh = Task { try await repo.refreshAgentTypes() }
         await waitUntil("the GET") { StubURLProtocol.requests.count == 1 }
-        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()])))
+        stack.events.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()])))
         await waitUntil("the event") { repo.currentTypes.map(\.id) == ["ab12cd34ef56"] }
         StubURLProtocol.releaseHeld()
         try await refresh.value
@@ -227,16 +108,15 @@ final class CustomAgentTypesRepositoryTests: XCTestCase {
     /// Another device deletes the type while this device's update is in
     /// flight: the update's answer must not bring the deleted type back.
     func testAnEventDuringAnUpdateOnTheComputerWins() async throws {
-        let (events, sink) = AsyncStream.makeStream(of: AgentEvent.self)
-        let repo = makeLocalRepo(events: events)
-        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [makeCustomAgentType()])))
-        await waitUntil("the computer list") { repo.currentTypes.map(\.id) == ["ab12cd34ef56"] }
+        let stack = makeStack()
+        let repo = stack.repo
+        await receive([makeCustomAgentType()], on: stack)
         StubURLProtocol.enqueue(status: 200, body: typeJSON(id: "ab12cd34ef56", name: "Renamed"))
         StubURLProtocol.hold = { _ in true }
 
         let update = Task { try await repo.updateType(typeId: "ab12cd34ef56", name: "Renamed", command: "x") }
         await waitUntil("the PATCH") { StubURLProtocol.requests.count == 1 }
-        sink.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [])))
+        stack.events.yield(.customAgentTypesChanged(CustomAgentTypesResponse(types: [])))
         await waitUntil("the event") { repo.currentTypes.isEmpty }
         StubURLProtocol.releaseHeld()
         _ = try await update.value
@@ -244,17 +124,139 @@ final class CustomAgentTypesRepositoryTests: XCTestCase {
         XCTAssertEqual(repo.currentTypes, [])
     }
 
-    // MARK: - Push-driven cache mutations
+    // MARK: - The capability of the computer
 
-    func testApplyUpsertedAppendsThenReplacesInPlacePreservingOrder() async {
-        let repo = makeRepo()
-        await repo.applyUpserted(makeCustomAgentType(id: "aaaaaaaaaaaa", name: "First"))
-        await repo.applyUpserted(makeCustomAgentType(id: "ab12cd34ef56", name: "Aider"))
-        await repo.applyUpserted(makeCustomAgentType(id: "ffffffffffff", name: "Goose"))
+    /// Without the capability the computer has no custom agent types. The app
+    /// asks nobody else for them, the relay neither.
+    func testAComputerWithoutTheCapabilityHasNoTypesAndNothingIsAsked() async throws {
+        let stack = makeStack()
 
-        await repo.applyUpserted(makeCustomAgentType(id: "ab12cd34ef56", name: "Aider 2", updatedAt: "u2"))
+        await stack.repo.applyAgentCapability(try version(capabilities: #"{"custom_agent_types":{"local":false}}"#))
+        try await stack.repo.refreshAgentTypes()
 
-        XCTAssertEqual(repo.currentTypes.map(\.id), ["aaaaaaaaaaaa", "ab12cd34ef56", "ffffffffffff"])
-        XCTAssertEqual(repo.currentTypes[1].name, "Aider 2")
+        XCTAssertFalse(stack.repo.isAgentLocal)
+        XCTAssertEqual(stack.repo.currentTypes, [])
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    func testTheCapabilityReadsTheListOfTheComputerOneTime() async throws {
+        let stack = makeStack()
+        let local = try version(capabilities: #"{"custom_agent_types":{"local":true}}"#)
+        StubURLProtocol.enqueue(status: 200, body: #"{"types":[\#(typeJSON())]}"#)
+
+        await stack.repo.applyAgentCapability(local)
+        await stack.repo.applyAgentCapability(local)
+
+        XCTAssertEqual(stack.repo.currentTypes.map(\.id), ["ab12cd34ef56"])
+        XCTAssertEqual(
+            StubURLProtocol.requests.map { $0.url?.absoluteString },
+            ["http://agent.example.com/api/custom-agent-types"]
+        )
+
+        // The computer was downgraded: its list goes.
+        await stack.repo.applyAgentCapability(try version(capabilities: "{}"))
+        XCTAssertFalse(stack.repo.isAgentLocal)
+        XCTAssertEqual(stack.repo.currentTypes, [])
+    }
+
+    // MARK: - Refresh
+
+    func testRefreshReplacesTheListWholesale() async throws {
+        let stack = makeStack()
+        await receive([makeCustomAgentType(), makeCustomAgentType(id: "ffffffffffff", name: "Goose")], on: stack)
+
+        StubURLProtocol.enqueue(status: 200, body: #"{"types":[\#(typeJSON(id: "ffffffffffff", name: "Goose"))]}"#)
+        try await stack.repo.refreshAgentTypes()
+
+        XCTAssertEqual(
+            stack.repo.currentTypes.map(\.id), ["ffffffffffff"],
+            "a refresh replaces the whole snapshot, never merges"
+        )
+    }
+
+    func testAnAnswerThatLandsAfterASwitchOfTheComputerIsNotApplied() async throws {
+        let stack = makeStack()
+        await receive([], on: stack)
+        let connection = stack.connection
+        StubURLProtocol.enqueue(status: 200, body: #"{"types":[\#(typeJSON())]}"#)
+        StubURLProtocol.onRequest = { _ in connection.agentId = "A2" }
+
+        try await stack.repo.refreshAgentTypes()
+
+        XCTAssertFalse(stack.repo.isAgentLocal)
+        XCTAssertTrue(stack.repo.currentTypes.isEmpty, "the list of one computer must not show for another one")
+
+        connection.agentId = "A1"
+        StubURLProtocol.enqueue(status: 201, body: typeJSON())
+        let created = try await stack.repo.createType(name: "Aider", command: "aider --model sonnet")
+
+        XCTAssertEqual(created.id, "ab12cd34ef56", "the row is still returned")
+        XCTAssertTrue(stack.repo.currentTypes.isEmpty)
+    }
+
+    func testLeavingTheConnectedStateForgetsTheList() async {
+        let stack = makeStack()
+        await receive([makeCustomAgentType()], on: stack)
+
+        stack.auth.yield(.userOnly)
+        await waitUntil("the list goes") { stack.repo.currentTypes.isEmpty }
+
+        XCTAssertFalse(stack.repo.isAgentLocal)
+    }
+
+    // MARK: - Mutations
+
+    func testCreatePostsAndUpsertsWithoutRelisting() async throws {
+        let stack = makeStack()
+        await receive([], on: stack)
+        StubURLProtocol.enqueue(status: 201, body: typeJSON())
+        let created = try await stack.repo.createType(name: "Aider", command: "aider --model sonnet")
+
+        XCTAssertEqual(created.id, "ab12cd34ef56")
+        XCTAssertEqual(stack.repo.currentTypes.map(\.id), ["ab12cd34ef56"])
+        XCTAssertEqual(StubURLProtocol.requests.count, 1, "the returned row is applied — no follow-up list fetch")
+        XCTAssertEqual(StubURLProtocol.requests.first?.httpMethod, "POST")
+        XCTAssertEqual(
+            StubURLProtocol.requests.first?.url?.absoluteString, "http://agent.example.com/api/custom-agent-types"
+        )
+        let body = try WireJSON.decoder().decode(JSONValue.self, from: StubURLProtocol.bodies[0])
+        XCTAssertEqual(body, ["name": "Aider", "command": "aider --model sonnet"])
+    }
+
+    func testUpdatePatchesBothFieldsAndReplacesTheRowInPlace() async throws {
+        let stack = makeStack()
+        await receive([
+            makeCustomAgentType(id: "aaaaaaaaaaaa", name: "First"),
+            makeCustomAgentType(),
+            makeCustomAgentType(id: "ffffffffffff", name: "Goose"),
+        ], on: stack)
+        StubURLProtocol.enqueue(status: 200, body: typeJSON(name: "Aider 2", command: "aider --pro", updatedAt: "u2"))
+
+        let updated = try await stack.repo.updateType(typeId: "ab12cd34ef56", name: "Aider 2", command: "aider --pro")
+
+        XCTAssertEqual(updated.name, "Aider 2")
+        XCTAssertEqual(StubURLProtocol.requests.first?.httpMethod, "PATCH")
+        XCTAssertEqual(StubURLProtocol.requests.first?.url?.path, "/api/custom-agent-types/ab12cd34ef56")
+        let body = try WireJSON.decoder().decode(JSONValue.self, from: StubURLProtocol.bodies[0])
+        XCTAssertEqual(
+            body, ["name": "Aider 2", "command": "aider --pro"],
+            "both fields always go on the wire — the server 422s an empty PATCH"
+        )
+        XCTAssertEqual(stack.repo.currentTypes.map(\.name), ["First", "Aider 2", "Goose"])
+    }
+
+    func testDeleteGoesToTheComputerAndDropsTheRow() async throws {
+        let stack = makeStack()
+        await receive([makeCustomAgentType(), makeCustomAgentType(id: "ffffffffffff", name: "Goose")], on: stack)
+        StubURLProtocol.enqueue(status: 204, body: "")
+
+        try await stack.repo.deleteType(typeId: "ab12cd34ef56")
+
+        XCTAssertEqual(StubURLProtocol.requests.map(\.httpMethod), ["DELETE"])
+        XCTAssertEqual(
+            StubURLProtocol.requests.first?.url?.absoluteString,
+            "http://agent.example.com/api/custom-agent-types/ab12cd34ef56"
+        )
+        XCTAssertEqual(stack.repo.currentTypes.map(\.id), ["ffffffffffff"])
     }
 }

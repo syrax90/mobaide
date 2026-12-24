@@ -58,7 +58,6 @@ const AGENT: Agent = {
   lastSeenAt: null,
   agentVersion: null,
   agentProtocolVersion: null,
-  supportsUninstall: false,
   supportsDeviceOrders: false,
   strictMode: false,
 };
@@ -194,25 +193,20 @@ describe('AgentSettingsDialog "Allow previews"', () => {
     expect(screen.queryByRole('checkbox', { name: ALLOW }) !== null).toBe(shown);
   });
 
-  it.each([
-    [
-      'secure_channel_required from the agent',
-      { detail: { code: 'secure_channel_required', message: 'Use an encrypted device.' } },
-      'end-to-end encryption',
-    ],
-    ['secure_channel_required from the relay', { detail: 'secure_channel_required' }, 'end-to-end encryption'],
-    ['any other refusal', { detail: { code: 'internal', message: 'boom' } }, `Couldn’t save this setting on ${AGENT.name}`],
-  ])('explains a save refused with %s', async (_label, body, text) => {
+  it('says that a save was refused, and keeps the setting', async () => {
     agentApi.version = () => Promise.resolve(WITH_PREVIEWS_SWITCH);
     agentApi.settings = () => Promise.resolve(ALLOWED);
-    agentApi.allowPreviews = () => Promise.reject(toApiError(new Response(null, { status: 403 }), body));
+    agentApi.allowPreviews = () =>
+      Promise.reject(
+        toApiError(new Response(null, { status: 403 }), { detail: { code: 'internal', message: 'boom' } }),
+      );
     render(dialog(AGENT));
     await advance(1);
 
     fireEvent.click(screen.getByRole('checkbox', { name: ALLOW }));
     await advance(1);
 
-    expect(screen.getByRole('alert')).toHaveTextContent(text);
+    expect(screen.getByRole('alert')).toHaveTextContent(`Couldn’t save this setting on ${AGENT.name}`);
     expect(screen.getByRole('checkbox', { name: ALLOW })).toBeChecked();
   });
 });

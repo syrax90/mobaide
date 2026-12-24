@@ -95,9 +95,9 @@ final class SecureWebSocketConnectionTests: XCTestCase {
         connection.start()
     }
 
-    /// Runs the handshake and the first records. Returns the agent's channel,
-    /// after it read the open request and sent the open result `ok`.
-    private func open(
+    /// Runs the handshake. Returns the agent's channel, after it read the open
+    /// request.
+    private func handshake(
         timing: SecureConnectionTiming = SecureConnectionTiming(),
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) async throws -> SecureChannel {
@@ -111,9 +111,18 @@ final class SecureWebSocketConnectionTests: XCTestCase {
         socket.emit(.binary(accepted.message2))
         await waitUntil("the open request") { records.count == 1 }
         _ = try accepted.channel.open(records[0])
-        socket.emit(.binary(try accepted.channel.seal(Data(#"{"ok":true}"#.utf8))[0]))
-        await waitUntil("the connection opens") { log.openedCount == 1 }
         return accepted.channel
+    }
+
+    /// The handshake and then the open result `ok`.
+    private func open(
+        timing: SecureConnectionTiming = SecureConnectionTiming(),
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) async throws -> SecureChannel {
+        let channel = try await handshake(timing: timing, now: now)
+        socket.emit(.binary(try channel.seal(Data(#"{"ok":true}"#.utf8))[0]))
+        await waitUntil("the connection opens") { log.openedCount == 1 }
+        return channel
     }
 
     /// Random bytes in blocks of 4096. A record body has 65,518 bytes, which
@@ -160,6 +169,17 @@ final class SecureWebSocketConnectionTests: XCTestCase {
         XCTAssertTrue(sent)
         XCTAssertEqual(try accepted.channel.open(records[1]), Data("from the device".utf8))
         XCTAssertEqual(log.all.count, 2, "the relay's text frame reached nobody")
+    }
+
+    func testAnOpenResultWithTheNumberOneAsOkClosesWith4021() async throws {
+        let channel = try await handshake()
+
+        socket.emit(.binary(try channel.seal(Data(#"{"ok":1}"#.utf8))[0]))
+        await waitUntil("the close", timeout: .seconds(5)) { log.closeCode != nil }
+
+        XCTAssertEqual(log.closeCode, SecureChannelCloseCode.recordInvalid)
+        XCTAssertEqual(socket.closeCalls.last?.code, SecureChannelCloseCode.recordInvalid)
+        XCTAssertEqual(log.openedCount, 0)
     }
 
     func testARecordThatWasChangedClosesWith4021AndNothingAfterItCounts() async throws {

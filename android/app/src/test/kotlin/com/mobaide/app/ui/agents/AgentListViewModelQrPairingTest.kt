@@ -1,6 +1,8 @@
 package com.mobaide.app.ui.agents
 
+import android.content.Intent
 import com.mobaide.app.data.auth.ConnectionStore
+import com.mobaide.app.data.auth.DevLoginHandoff
 import com.mobaide.app.data.auth.DeviceIdentityStore
 import com.mobaide.app.data.auth.SessionManager
 import com.mobaide.app.data.auth.TokenStore
@@ -12,11 +14,14 @@ import com.mobaide.app.data.repository.AgentRepository
 import com.mobaide.app.data.repository.DeviceRepository
 import com.mobaide.app.data.repository.AgentSwitchCoordinator
 import com.mobaide.app.data.repository.AutoResumeClaim
+import com.mobaide.app.data.securechannel.EnrolResult
 import com.mobaide.app.data.securechannel.SecureChannelEnrolment
 import com.mobaide.app.data.securechannel.SecureChannelManager
 import com.mobaide.app.data.securechannel.SecureChannelSnapshot
+import com.mobaide.app.data.securechannel.SecureOrders
 import com.mobaide.app.data.security.TrustKeyPinning
 import com.mobaide.app.testing.MainDispatcherRule
+import com.mobaide.app.ui.securechannel.EnrolDialogState
 import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -30,12 +35,14 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.io.IOException
+import java.util.Base64
 
 /**
  * Unit tests for the QR pairing orchestration on [AgentListViewModel].
@@ -55,6 +62,9 @@ class AgentListViewModelQrPairingTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @After
+    fun tearDown() = DevLoginHandoff.discard()
 
     private fun agent(id: String, online: Boolean = true): AgentSummaryResponse =
         AgentSummaryResponse(
@@ -87,6 +97,7 @@ class AgentListViewModelQrPairingTest {
         val deviceIdentityStore: DeviceIdentityStore,
         val trustKeyPinning: TrustKeyPinning,
         val agentsFlow: MutableStateFlow<List<AgentSummaryResponse>>,
+        val enrolment: SecureChannelEnrolment = mockk(relaxed = true),
     )
 
     private fun newFixture(): Fixture {
@@ -117,8 +128,7 @@ class AgentListViewModelQrPairingTest {
     }
 
     private fun Fixture.buildVm(): AgentListViewModel = AgentListViewModel(
-        agentRepository, tokenStore,
-        sessionManager, agentEventBus, deviceIdentityStore, trustKeyPinning,
+        agentRepository, tokenStore, deviceIdentityStore, trustKeyPinning,
         AgentSwitchCoordinator(
             agentRepository, connectionStore, tokenStore,
             sessionManager, agentEventBus, deviceIdentityStore, AutoResumeClaim(),
@@ -126,8 +136,9 @@ class AgentListViewModelQrPairingTest {
         mockk<SecureChannelManager>(relaxed = true).also {
             every { it.snapshot } returns MutableStateFlow(SecureChannelSnapshot())
         },
-        mockk<SecureChannelEnrolment>(relaxed = true),
+        enrolment,
         mockk<DeviceRepository>(relaxed = true),
+        AgentRemovals(agentRepository, tokenStore, sessionManager, agentEventBus, mockk<SecureOrders>()),
     )
 
     companion object {
@@ -193,6 +204,32 @@ class AgentListViewModelQrPairingTest {
         val state = vm.uiState.value.qrPairing
         assertTrue("expected Confirming, got $state", state is QrPairingState.Confirming)
         assertEquals(payload, (state as QrPairingState.Confirming).payload)
+    }
+
+    @Test
+    fun aPairingCodeOfTheLaunchIntent_isTakenOnce_andOnlyAfterTheListLoaded() = runTest {
+        val payload = freshPayload()
+        val code = with(payload) { "$version|$relayUrl|$nonce|$trustKeyFp|$expUnix" }
+        val intent = mockk<Intent>(relaxed = true)
+        every { intent.getStringExtra(DevLoginHandoff.EXTRA_PAIRING_CODE) } returns code
+        DevLoginHandoff.offer(intent)
+        val fx = newFixture()
+        coEvery { fx.trustKeyPinning.verifyOrPin(any(), any()) } returns TrustKeyPinning.VerifyResult.Pinned
+        coEvery { fx.agentRepository.refreshAgents() } throws IOException("offline")
+
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+        assertEquals(QrPairingState.Idle, vm.uiState.value.qrPairing)
+
+        coEvery { fx.agentRepository.refreshAgents() } just Runs
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals(QrPairingState.Confirming(payload), vm.uiState.value.qrPairing)
+
+        vm.dismissQrPairing()
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals(QrPairingState.Idle, vm.uiState.value.qrPairing)
     }
 
     @Test
@@ -304,6 +341,40 @@ class AgentListViewModelQrPairingTest {
             "QrPairingState.Success must NEVER carry a token field — found: $propNames",
             propNames.any { it.contains("token", ignoreCase = true) },
         )
+    }
+
+    @Test
+    fun aPastedPairingLink_pairsTheComputer_andEnrolsThisDeviceOnceItIsOnline() = runTest {
+        val agentKey = "a1".repeat(32)
+        val secret = "b2".repeat(32)
+        val exp = System.currentTimeMillis() / 1000L + 60
+        val code = "MOBA2|https://relay.test|nonce-abc|${"f".repeat(64)}|$exp|$agentKey|$secret|"
+        val link = "https://mobaide.test/pair#" +
+            Base64.getUrlEncoder().withoutPadding().encodeToString(code.toByteArray())
+        val fx = newFixture()
+        coEvery { fx.trustKeyPinning.verifyOrPin(any(), any()) } returns TrustKeyPinning.VerifyResult.Pinned
+        coEvery { fx.agentRepository.claimAgentByPairing(any(), any(), any(), any(), any(), any()) } returns
+            PairingClaimResponse(agent_id = "agent-99", agent_friendly_name = "lab-host", ws_delivered = true)
+        coEvery { fx.enrolment.enrol("agent-99", agentKey, secret, false) } returns EnrolResult.Enrolled
+        val vm = fx.buildVm()
+        advanceUntilIdle()
+
+        vm.onCodeText(Result.success(link))
+        runCurrent()
+        vm.confirmQrClaim()
+        runCurrent()
+        assertTrue(vm.uiState.value.qrPairing is QrPairingState.WaitingForOnline)
+        coVerify(exactly = 0) { fx.enrolment.enrol(any(), any(), any(), any()) }
+
+        fx.agentsFlow.value = listOf(agent("agent-99", online = true))
+        advanceTimeBy(1500L)
+        runCurrent()
+
+        coVerify(exactly = 1) { fx.enrolment.enrol("agent-99", agentKey, secret, false) }
+        val done = vm.uiState.value.enrol as EnrolDialogState.Done
+        assertEquals("lab-host", done.agentName)
+        assertTrue(done.afterPairing)
+        assertEquals(QrPairingState.Idle, vm.uiState.value.qrPairing)
     }
 
     @Test

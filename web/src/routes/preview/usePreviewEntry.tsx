@@ -5,6 +5,7 @@ import type { MenuItem } from '../../components/MenuButton';
 import { queryKeys, wsBackedQueryOptions } from '../../lib/queryKeys';
 import { matchPreviewLink, type PreviewLink } from '../../previews/previewLink';
 import { PREVIEW_TEXT } from '../../previews/previewText';
+import { useAgentBlock } from '../agents/AgentEncryption';
 import { AgentSettingsDialog } from '../agents/AgentSettingsDialog';
 import { CompassIcon } from '../chat/ChatIcons';
 import { PreviewDialog } from './PreviewDialog';
@@ -20,7 +21,9 @@ type Open =
 /**
  * Preview for one session screen: the ⋯ menu entry (only when the relay
  * offers previews), the dialogs it opens, and the handler for `localhost`
- * links in chat output (only when the agent offers previews too).
+ * links in chat output (only when the agent offers previews too). While the
+ * secure channel keeps this browser out there is none of them: the access
+ * notice of the screen says why.
  */
 export function usePreviewEntry(agentId: string, sessionId: string): {
   menuItem: MenuItem | null;
@@ -29,6 +32,11 @@ export function usePreviewEntry(agentId: string, sessionId: string): {
 } {
   const support = usePreviewSupport(agentId);
   const [open, setOpen] = useState<Open>(null);
+  const blocked = useAgentBlock(agentId) !== null;
+  const offered = support.relay && !blocked;
+  // Closed, not only hidden: it must not come back over the approval dialog
+  // once this browser gets access. The agent settings show the block themselves.
+  if (blocked && (open?.kind === 'dialog' || open?.kind === 'link')) setOpen(null);
   const agents = useQuery({
     queryKey: queryKeys.agents(),
     queryFn: listAgents,
@@ -37,7 +45,7 @@ export function usePreviewEntry(agentId: string, sessionId: string): {
   });
   const agent = agents.data?.find((row) => row.agentId === agentId);
   const strictMode = agent?.strictMode === true;
-  const linksOffered = support.relay && support.agent.data === true && !strictMode;
+  const linksOffered = offered && support.agent.data === true && !strictMode;
 
   const close = useCallback(() => {
     setOpen(null);
@@ -52,7 +60,7 @@ export function usePreviewEntry(agentId: string, sessionId: string): {
 
   const menuItem = useMemo<MenuItem | null>(
     () =>
-      support.relay
+      offered
         ? {
             id: 'preview',
             label: PREVIEW_TEXT.menu,
@@ -63,7 +71,7 @@ export function usePreviewEntry(agentId: string, sessionId: string): {
             },
           }
         : null,
-    [support.relay],
+    [offered],
   );
 
   let dialog: ReactNode = null;
