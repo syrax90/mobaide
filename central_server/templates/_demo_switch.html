@@ -1,10 +1,10 @@
 {#
-  The demo clip switch shared by the agent pages and the Auto Scan page: one
-  clip per client behind a tab switch that opens on the web app. With
-  scripting off, or before site.js wires it (see setUpDemoSwitch), every panel
-  renders under its own heading with the browser's own video controls, and
-  nothing plays by itself. One switch per page: site.js wires the first
-  [data-demo-switch] only.
+  The demo clip switch shared by the agent pages, the Auto Scan page and the
+  localhost preview page: one clip per client behind a tab switch that opens
+  on the web app. With scripting off, or before site.js wires it (see
+  setUpDemoSwitch), every panel renders under its own heading with the
+  browser's own video controls, and nothing plays by itself. One switch per
+  page: site.js wires the first [data-demo-switch] only.
 
   Import it `with context` (the clip URLs need `asset_version`). Called with
   a `{% call %}` block, the block fills the steps column beside or below the
